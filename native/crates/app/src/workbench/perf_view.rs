@@ -2,7 +2,6 @@
 //! with the system, the port's startup marks, the extension activation times and the raw marks of each source.
 
 use std::path::PathBuf;
-use std::process::Command;
 
 use gpui::{Context, Window};
 
@@ -124,15 +123,12 @@ fn system_info(machine: &Machine, screen_reader: bool, empty_workspace: bool) ->
 }
 
 /// `os.freemem()` on macOS: free pages times the page size (libuv's `uv_get_free_memory`).
+#[cfg(target_os = "macos")]
 pub(crate) fn free_memory() -> f64 {
-    let vm_stat = run("vm_stat", &[]);
+    let vm_stat = std::process::Command::new("vm_stat").output().map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default();
     let page_size = vm_stat.split("page size of ").nth(1).and_then(|rest| rest.split(' ').next()).and_then(|size| size.parse::<f64>().ok()).unwrap_or(16384.);
     let free_pages = vm_stat.lines().find(|line| line.starts_with("Pages free:")).and_then(|line| line.split(':').nth(1)).and_then(|pages| pages.trim().trim_end_matches('.').parse::<f64>().ok()).unwrap_or_default();
     free_pages * page_size
-}
-
-fn run(program: &str, args: &[&str]) -> String {
-    Command::new(program).args(args).output().map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default()
 }
 
 #[cfg(test)]

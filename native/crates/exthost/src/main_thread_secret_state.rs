@@ -1,7 +1,8 @@
 //! mainThreadSecretState.ts over the macOS Keychain. Upstream encrypts each secret with Electron safeStorage,
 //! whose key lives in the Keychain, and keeps it in application storage under `secret://<key>`. The port stores
 //! each secret as a generic password item instead: service `Code - OSS Secret Storage`, account the same
-//! `{"extensionId","key"}` key, so the Keychain encrypts it and no key handling is needed here.
+//! `{"extensionId","key"}` key, so the Keychain encrypts it and no key handling is needed here. On Linux each
+//! secret is a Secret Service item with the same `service` and `account` attributes (keytar's layout).
 
 use std::collections::BTreeMap;
 
@@ -15,11 +16,11 @@ use serde_json::{Value, json};
 
 use crate::rpc::{Arg, Message, Reply};
 
-/// Linux has no keychain here yet: secrets stay in memory, as secrets.ts does without encryption.
 #[cfg(target_os = "linux")]
-type KeychainError = std::io::Error;
+use futures::executor::block_on;
+#[cfg(target_os = "linux")]
+use oo7::Error as KeychainError;
 
-#[cfg(target_os = "macos")]
 const SERVICE: &str = "Code - OSS Secret Storage";
 /// errSecItemNotFound.
 #[cfg(target_os = "macos")]
@@ -32,14 +33,19 @@ pub struct MainThreadSecretState {
 enum Secrets {
     #[cfg(target_os = "macos")]
     Keychain(SecKeychain),
+    #[cfg(target_os = "linux")]
+    Keyring(oo7::Keyring),
     /// Extension tests: application storage is in memory, and so are the secrets kept in it.
     Memory(BTreeMap<String, String>),
 }
 
 impl MainThreadSecretState {
+    /// The default collection of the Secret Service (gnome-keyring, KWallet), unlocked.
     #[cfg(target_os = "linux")]
     pub fn keychain() -> Result<Self, KeychainError> {
-        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "the Secret Service is not supported yet"))
+        let keyring = block_on(oo7::Keyring::new())?;
+        block_on(keyring.unlock())?;
+        Ok(MainThreadSecretState { secrets: Secrets::Keyring(keyring) })
     }
 
     #[cfg(target_os = "macos")]
@@ -110,6 +116,11 @@ impl MainThreadSecretState {
                 Err(error) if error.code() == ITEM_NOT_FOUND => Ok(None),
                 Err(error) => Err(error),
             },
+            #[cfg(target_os = "linux")]
+            Secrets::Keyring(keyring) => {
+                let Some(item) = block_on(keyring.search_items(&[("service", SERVICE), ("account", account)]))?.into_iter().next() else { return Ok(None) };
+                Ok(Some(String::from_utf8_lossy(&block_on(item.secret())?).into_owned()))
+            }
         }
     }
 
@@ -121,6 +132,8 @@ impl MainThreadSecretState {
             }
             #[cfg(target_os = "macos")]
             Secrets::Keychain(keychain) => keychain.set_generic_password(SERVICE, account, value.as_bytes()),
+            #[cfg(target_os = "linux")]
+            Secrets::Keyring(keyring) => block_on(keyring.create_item(SERVICE, &[("service", SERVICE), ("account", account)], value, true)),
         }
     }
 
@@ -137,14 +150,29 @@ impl MainThreadSecretState {
                 Err(error) if error.code() == ITEM_NOT_FOUND => Ok(false),
                 Err(error) => Err(error),
             },
+            #[cfg(target_os = "linux")]
+            Secrets::Keyring(keyring) => {
+                let items = block_on(keyring.search_items(&[("service", SERVICE), ("account", account)]))?;
+                for item in &items {
+                    block_on(item.delete())?;
+                }
+                Ok(!items.is_empty())
+            }
         }
     }
 
     /// The account of every secret, for `secretStorageService.keys()`.
     #[cfg(target_os = "linux")]
     fn accounts(&self) -> Result<Vec<String>, KeychainError> {
-        let Secrets::Memory(secrets) = &self.secrets;
-        Ok(secrets.keys().cloned().collect())
+        let keyring = match &self.secrets {
+            Secrets::Memory(secrets) => return Ok(secrets.keys().cloned().collect()),
+            Secrets::Keyring(keyring) => keyring,
+        };
+        let mut accounts = Vec::new();
+        for item in block_on(keyring.search_items(&[("service", SERVICE)]))? {
+            accounts.extend(block_on(item.attributes())?.remove("account"));
+        }
+        Ok(accounts)
     }
 
     /// The account of every secret, for `secretStorageService.keys()`.
@@ -215,6 +243,15 @@ mod tests {
         let keychain = CreateOptions::new().password("test").create(dir.join("test.keychain")).unwrap();
         check_flow(&mut MainThreadSecretState { secrets: Secrets::Keychain(keychain) });
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// oo7's file backend, the one it uses inside a Flatpak, stands in for the Secret Service.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn secrets_in_a_keyring() {
+        let file = block_on(oo7::file::UnlockedKeyring::temporary(oo7::Secret::text("test"))).unwrap();
+        let keyring = oo7::Keyring::File(std::sync::Arc::new(async_lock::RwLock::new(Some(oo7::file::Keyring::Unlocked(file)))));
+        check_flow(&mut MainThreadSecretState { secrets: Secrets::Keyring(keyring) });
     }
 
     #[test]

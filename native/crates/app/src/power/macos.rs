@@ -93,8 +93,10 @@ fn speed_limit() -> i64 {
     status.find(CFString::new("CPU_Speed_Limit")).and_then(|value| value.downcast::<CFNumber>()).and_then(|number| number.to_i64()).unwrap_or(100)
 }
 
+pub(super) type Assertion = u32;
+
 /// An IOPM assertion for a powerSaveBlocker type; `None` when IOKit refuses it.
-pub(super) fn create_assertion(blocker_type: &str) -> Option<u32> {
+pub(super) fn create_assertion(blocker_type: &str) -> Option<Assertion> {
     let assertion_type = match blocker_type {
         "prevent-display-sleep" => "NoDisplaySleepAssertion",
         _ => "NoIdleSleepAssertion",

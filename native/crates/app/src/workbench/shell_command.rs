@@ -1,5 +1,5 @@
 //! installActions.ts and nativeHostMainService.ts's macOS Shell Command: `/usr/local/bin/<applicationName>` links to
-//! the app's bin/code, which port/tools/package-app writes from code.sh.
+//! the app's bin/code, which port/tools/package-app writes from code.sh; on Linux `~/.local/bin/<applicationName>`.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ use crate::product;
 impl Workbench {
     pub(super) fn register_shell_command_commands(&mut self) {
         self.commands.register("workbench.action.installCommandLine", |workbench, _, window, cx| {
-            let link = shell_command_link(&workbench.app_root, Path::new("/usr/local/bin"));
+            let link = shell_command_link(&workbench.app_root, &command_folder());
             cx.spawn_in(window, async move |_, cx| {
                 let installed = match link {
                     Ok(link) => install_shell_command(&link, cx).await,
@@ -27,7 +27,7 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("workbench.action.uninstallCommandLine", |workbench, _, window, cx| {
-            let link = shell_command_link(&workbench.app_root, Path::new("/usr/local/bin"));
+            let link = shell_command_link(&workbench.app_root, &command_folder());
             cx.spawn_in(window, async move |_, cx| {
                 let uninstalled = match link {
                     Ok(link) => uninstall_shell_command(&link, cx).await,
@@ -53,18 +53,44 @@ fn application_name() -> &'static str {
 }
 
 fn shell_command_link(app_root: &Path, bin: &Path) -> Result<ShellCommandLink, String> {
-    let target = app_root.join("bin/code");
+    let target = shell_script(app_root);
     if !target.exists() {
         return Err(format!("Unable to find shell script in '{}'", target.display()));
     }
     Ok(ShellCommandLink { source: bin.join(application_name()), target })
 }
 
+/// The app's command line script: package-app writes `<bundle>/Contents/Resources/app/bin/code`.
+#[cfg(target_os = "macos")]
+fn shell_script(app_root: &Path) -> PathBuf {
+    app_root.join("bin/code")
+}
+
+/// package-linux writes `bin/<applicationName>` beside `resources/app`, as VS Code's Linux archive.
+#[cfg(target_os = "linux")]
+fn shell_script(app_root: &Path) -> PathBuf {
+    app_root.ancestors().nth(2).unwrap_or(app_root).join("bin").join(application_name())
+}
+
+/// The folder in PATH the command goes to: on Linux the user's own, which needs no privileges and which the
+/// desktop file's `Exec=<applicationName>` finds.
+fn command_folder() -> PathBuf {
+    match cfg!(target_os = "linux") {
+        true => PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/bin"),
+        false => PathBuf::from("/usr/local/bin"),
+    }
+}
+
 /// `installShellCommand`: unless the link is there already, always through `osascript` with administrator
-/// privileges; `Ok(false)` when the user cancelled the privileges prompt.
+/// privileges; `Ok(false)` when the user cancelled the privileges prompt. Linux, where upstream has no Shell
+/// Command, links into the user's own `~/.local/bin` without a prompt.
 async fn install_shell_command(link: &ShellCommandLink, cx: &mut AsyncWindowContext) -> Result<bool, String> {
     if is_installed(link).map_err(|error| error.to_string())? {
         return Ok(true);
+    }
+    if cfg!(target_os = "linux") {
+        let installed = Command::new("/bin/sh").arg("-c").arg(install_script(link)).status().is_ok_and(|status| status.success());
+        return installed.then_some(true).ok_or_else(|| format!("Unable to install the shell command '{}'.", link.source.display()));
     }
     let message = format!("{} will now prompt with 'osascript' for Administrator privileges to install the shell command.", product::name_short());
     if !confirm_escalation(&message, cx).await {
@@ -80,7 +106,7 @@ async fn uninstall_shell_command(link: &ShellCommandLink, cx: &mut AsyncWindowCo
     match std::fs::remove_file(&link.source) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
-        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+        Err(error) if cfg!(target_os = "macos") && error.kind() == ErrorKind::PermissionDenied => {
             let message = format!("{} will now prompt with 'osascript' for Administrator privileges to uninstall the shell command.", product::name_short());
             if !confirm_escalation(&message, cx).await {
                 return Ok(false);

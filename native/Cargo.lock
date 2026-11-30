@@ -265,6 +265,7 @@ dependencies = [
  "ttf-parser",
  "url",
  "wuff",
+ "zbus 5.19.0",
 ]
 
 [[package]]
@@ -1711,15 +1712,18 @@ name = "exthost"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-lock",
  "base64",
  "block2 0.6.2",
  "config",
  "ed25519-dalek",
  "files",
  "flate2",
+ "futures",
  "md-5",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "oo7",
  "search",
  "security-framework",
  "semver",

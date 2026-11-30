@@ -1,6 +1,7 @@
 //! platform/update (update.ts, abstractUpdateService.ts, updateService.darwin.ts) for the port's macOS app: the feed
 //! at product.json `updateUrl` names the newest build, which is downloaded in the background, verified and installed
-//! by a helper after the app quits. The feed format is in port/notes.md ("Update feed").
+//! by a helper after the app quits. On Linux (updateService.linux.ts) a found build waits in AvailableForDownload and
+//! Download opens its link in the browser. The feed format is in port/notes.md ("Update feed").
 
 pub mod install;
 pub mod unattended_restart;
@@ -363,6 +364,10 @@ impl UpdateService {
     /// The connection turned metered during an automatic check: `deferAutomaticDownload`, as the darwin flow's
     /// check without download (`checkForUpdateNoDownload`).
     fn found_update(&mut self, update: Update, explicit: bool, cx: &mut Context<Self>) {
+        if cfg!(target_os = "linux") {
+            self.set_state(State::AvailableForDownload { update }, cx);
+            return;
+        }
         if explicit || !self.metered {
             self.download(update, explicit, cx);
             return;
@@ -379,6 +384,13 @@ impl UpdateService {
         if !explicit && self.metered {
             eprintln!("[update] update#downloadUpdate - skipping download because connection is metered");
             self.deferred = true;
+            return;
+        }
+        if cfg!(target_os = "linux") {
+            // updateService.linux.ts: the package type is unknown, so product.json `downloadUrl` beats the archive.
+            let download_url = crate::product::get("downloadUrl").as_str().filter(|url| !url.is_empty()).unwrap_or(&update.url).to_owned();
+            cx.open_url(&download_url);
+            self.set_state(State::Idle { error: None, not_available: false }, cx);
             return;
         }
         let update = update.clone();
@@ -460,9 +472,11 @@ impl UpdateService {
     }
 }
 
-/// Squirrel's read-only check, then the feed.
+/// Squirrel's read-only check (macOS), then the feed.
 fn find_update(config: &Config, channel: &str) -> anyhow::Result<Option<Update>> {
-    install::check_writable(&config.bundle)?;
+    if cfg!(target_os = "macos") {
+        install::check_writable(&config.bundle)?;
+    }
     let url = feed_url(&config.update_url, exthost::gallery::CURRENT_TARGET_PLATFORM, channel);
     let (status, body) = fetch_feed(&url)?;
     if status != 200 {

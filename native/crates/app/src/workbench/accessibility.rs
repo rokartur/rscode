@@ -132,7 +132,7 @@ impl Workbench {
         }
     }
 
-    /// `isMotionReduced`: `workbench.reduceMotion` on, or auto with the macOS Reduce Motion setting, read on each call
+    /// `isMotionReduced`: `workbench.reduceMotion` on, or auto with the OS reduce motion setting, read on each call
     /// as Chromium's `prefers-reduced-motion` query follows it. Gates the `.monaco-enable-motion` animations.
     pub(crate) fn is_motion_reduced(&self) -> bool {
         match self.setting("workbench.reduceMotion").as_str() {
@@ -140,9 +140,8 @@ impl Workbench {
             Some("off") => false,
             #[cfg(target_os = "macos")]
             _ => objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
-            // Chromium on Linux follows GTK's gtk-enable-animations, not read yet.
             #[cfg(target_os = "linux")]
-            _ => false,
+            _ => crate::power::animations_disabled(),
         }
     }
 
@@ -544,14 +543,43 @@ pub(crate) fn screen_reader_running() -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().isVoiceOverEnabled() || ASSISTIVE_APP_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Chromium on Linux asks AT-SPI's `ScreenReaderEnabled`, not read yet.
+/// Chromium on Linux: AT-SPI's `org.a11y.Status` `ScreenReaderEnabled`, which Orca sets while it runs. Kept up to date
+/// by `watch_assistive_apps`.
 #[cfg(target_os = "linux")]
 pub(crate) fn screen_reader_running() -> bool {
-    false
+    SCREEN_READER_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn watch_assistive_apps(_cx: &mut gpui::App) {}
+static SCREEN_READER_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Watches `ScreenReaderEnabled` on the AT-SPI bus launcher, redrawing the windows when it changes. Run once at startup.
+#[cfg(target_os = "linux")]
+pub(crate) fn watch_assistive_apps(cx: &mut gpui::App) {
+    use futures::StreamExt;
+    use std::sync::atomic::Ordering;
+    let (sender, mut changes) = futures::channel::mpsc::unbounded();
+    std::thread::spawn(move || {
+        let status = zbus::blocking::Connection::session().and_then(|session| zbus::blocking::Proxy::new(&session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status"));
+        let Ok(status) = status else { return };
+        if status.get_property::<bool>("ScreenReaderEnabled").ok() == Some(true) {
+            SCREEN_READER_ENABLED.store(true, Ordering::Relaxed);
+            drop(sender.unbounded_send(()));
+        }
+        for change in status.receive_property_changed::<bool>("ScreenReaderEnabled") {
+            let Ok(enabled) = change.get() else { continue };
+            if SCREEN_READER_ENABLED.swap(enabled, Ordering::Relaxed) != enabled && sender.unbounded_send(()).is_err() {
+                return;
+            }
+        }
+    });
+    cx.spawn(async move |cx| {
+        while changes.next().await.is_some() {
+            cx.update(|cx| cx.refresh_windows());
+        }
+    })
+    .detach();
+}
 
 #[cfg(target_os = "macos")]
 static ASSISTIVE_APP_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

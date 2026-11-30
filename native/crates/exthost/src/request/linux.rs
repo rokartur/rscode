@@ -32,10 +32,8 @@ pub(super) fn send(options: &Request, proxy: Option<&SessionProxy>, proxy_author
         let (scheme, address) = proxy.rules.split_once("://").unwrap_or(("http", &proxy.rules));
         // Chromium's `socks` is SOCKS4.
         let scheme = if scheme == "socks" { "socks4" } else { scheme };
-        // `<local>` (names without a dot) has no curl counterpart and is left out.
-        let bypass: Vec<&str> = proxy.bypass_rules.split(',').map(str::trim).filter(|rule| !rule.is_empty() && *rule != "<local>").collect();
         curl.arg("--proxy").arg(if address.is_empty() { String::new() } else { format!("{scheme}://{address}") });
-        curl.arg("--noproxy").arg(bypass.join(","));
+        curl.arg("--noproxy").arg(no_proxy(&proxy.bypass_rules, options.url));
     }
     if let Some(authorization) = proxy_authorization {
         curl.arg("--proxy-header").arg(format!("Proxy-Authorization: {authorization}"));
@@ -58,4 +56,36 @@ pub(super) fn send(options: &Request, proxy: Option<&SessionProxy>, proxy_author
     let status = body.split_off(body.len().saturating_sub(3));
     let status = std::str::from_utf8(&status).ok().and_then(|status| status.parse().ok()).context("curl gave no status")?;
     Ok(Response { status, body })
+}
+
+/// curl's `--noproxy` for Chromium's bypass rules. curl has no `<local>` (a host name without a dot, not an IP
+/// literal), so the request's own host joins the list when it is one.
+fn no_proxy(bypass_rules: &str, url: &str) -> String {
+    let mut hosts: Vec<&str> = bypass_rules.split(',').map(str::trim).filter(|rule| !rule.is_empty() && *rule != "<local>").collect();
+    let host = url_host(url);
+    if bypass_rules.split(',').any(|rule| rule.trim() == "<local>") && !host.is_empty() && !host.contains(['.', ':', '[']) {
+        hosts.push(host);
+    }
+    hosts.join(",")
+}
+
+/// The host of `scheme://user@host:port/path`; an IPv6 literal gives `[`.
+fn url_host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    host.split(':').next().unwrap_or(host)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::no_proxy;
+
+    #[test]
+    fn local_bypasses_hosts_without_a_dot() {
+        assert_eq!(no_proxy("a.example,<local>", "http://intranet:8080/x"), "a.example,intranet");
+        assert_eq!(no_proxy("a.example,<local>", "https://user@www.example.com/"), "a.example");
+        assert_eq!(no_proxy("<local>", "http://[::1]:3000/"), "");
+        assert_eq!(no_proxy("a.example", "http://intranet/"), "a.example");
+    }
 }

@@ -10,10 +10,18 @@ use sha2::{Digest, Sha256};
 
 /// The app bundle the running executable sits in (`<bundle>.app/Contents/MacOS/<executable>`); none when it runs
 /// out of a build folder.
+#[cfg(target_os = "macos")]
 pub fn running_bundle() -> Option<PathBuf> {
     let executable = std::env::current_exe().ok()?;
     let bundle = executable.parent()?.parent()?.parent()?;
     (bundle.extension()? == "app" && executable.parent()?.ends_with("Contents/MacOS")).then(|| bundle.to_path_buf())
+}
+
+/// The Linux archive's folder (port/tools/package-linux): the executable beside `resources/app`.
+#[cfg(target_os = "linux")]
+pub fn running_bundle() -> Option<PathBuf> {
+    let folder = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    folder.join("resources/app").is_dir().then_some(folder)
 }
 
 /// Squirrel.Mac's `<bundle id>.ShipIt` cache folder: the download (`update`, removed at startup) and the helper's log.

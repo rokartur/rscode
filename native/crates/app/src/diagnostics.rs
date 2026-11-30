@@ -305,14 +305,12 @@ fn format_workspace_stats(stats: &WorkspaceStats) -> String {
 }
 
 /// The running machine, as Node's `os` reports it on macOS.
+#[cfg(target_os = "macos")]
 pub fn machine() -> Machine {
     let sysctl = |key: &str| std::process::Command::new("/usr/sbin/sysctl").args(["-n", key]).output().map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned()).unwrap_or_default();
-    let mut load_average = [0f64; 3];
-    // SAFETY: getloadavg writes at most the 3 elements it is given.
-    unsafe { libc::getloadavg(load_average.as_mut_ptr(), 3) };
     Machine {
         os_type: "Darwin".into(),
-        arch: std::env::consts::ARCH.replace("aarch64", "arm64").replace("x86_64", "x64"),
+        arch: node_arch(),
         release: sysctl("kern.osrelease"),
         cpu_model: sysctl("machdep.cpu.brand_string"),
         cpu_count: sysctl("hw.ncpu").parse().unwrap_or_default(),
@@ -320,9 +318,53 @@ pub fn machine() -> Machine {
         cpu_speed: sysctl("hw.cpufrequency").parse::<u64>().map_or(2400, |hz| hz / 1_000_000),
         total_memory: sysctl("hw.memsize").parse().unwrap_or_default(),
         free_memory: crate::workbench::perf_view::free_memory(),
-        load_average,
+        load_average: load_average(),
         vm_hint: virtual_machine_hint(),
     }
+}
+
+/// The running machine, as Node's `os` reports it on Linux: libuv linux.c reads `/proc/cpuinfo`, `/proc/meminfo`
+/// (`MemAvailable` is the free memory) and cpufreq's `scaling_cur_freq`.
+#[cfg(target_os = "linux")]
+pub fn machine() -> Machine {
+    let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+    let cpuinfo = read("/proc/cpuinfo");
+    let meminfo = read("/proc/meminfo");
+    Machine {
+        os_type: "Linux".into(),
+        arch: node_arch(),
+        release: read("/proc/sys/kernel/osrelease").trim().to_owned(),
+        cpu_model: proc_field(&cpuinfo, "model name").unwrap_or("unknown").to_owned(),
+        cpu_count: cpuinfo.lines().filter(|line| line.split(':').next().is_some_and(|key| key.trim() == "processor")).count(),
+        cpu_speed: read("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq").trim().parse::<u64>().map_or(0, |khz| khz / 1000),
+        total_memory: proc_kilobytes(&meminfo, "MemTotal"),
+        free_memory: proc_kilobytes(&meminfo, "MemAvailable"),
+        load_average: load_average(),
+        vm_hint: virtual_machine_hint(),
+    }
+}
+
+/// The value of the first `key: value` line of a `/proc` file.
+#[cfg(any(target_os = "linux", test))]
+fn proc_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().find_map(|line| line.split_once(':').filter(|(name, _)| name.trim() == key).map(|(_, value)| value.trim()))
+}
+
+/// A `/proc/meminfo` entry (`MemTotal:  16314764 kB`) in bytes.
+#[cfg(any(target_os = "linux", test))]
+fn proc_kilobytes(meminfo: &str, key: &str) -> f64 {
+    proc_field(meminfo, key).and_then(|value| value.trim_end_matches("kB").trim().parse::<f64>().ok()).map_or(0., |kilobytes| kilobytes * 1024.)
+}
+
+fn node_arch() -> String {
+    std::env::consts::ARCH.replace("aarch64", "arm64").replace("x86_64", "x64")
+}
+
+fn load_average() -> [f64; 3] {
+    let mut load_average = [0f64; 3];
+    // SAFETY: getloadavg writes at most the 3 elements it is given.
+    unsafe { libc::getloadavg(load_average.as_mut_ptr(), 3) };
+    load_average
 }
 
 /// base/node/id.ts `virtualMachineHint`: the share of external interface addresses whose MAC has a VM vendor prefix.

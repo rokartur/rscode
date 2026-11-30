@@ -12,8 +12,8 @@ fn temp_dir(name: &str) -> PathBuf {
 
 fn app_with_script(dir: &Path) -> PathBuf {
     let app_root = dir.join("VSRustium.app/Contents/Resources/app");
-    std::fs::create_dir_all(app_root.join("bin")).unwrap();
-    std::fs::write(app_root.join("bin/code"), "#!/usr/bin/env bash\n").unwrap();
+    std::fs::create_dir_all(shell_script(&app_root).parent().unwrap()).unwrap();
+    std::fs::write(shell_script(&app_root), "#!/usr/bin/env bash\n").unwrap();
     app_root
 }
 
@@ -21,7 +21,7 @@ fn app_with_script(dir: &Path) -> PathBuf {
 fn the_link_needs_the_apps_script() {
     let dir = temp_dir("missing");
     let error = shell_command_link(&dir, &dir.join("bin")).unwrap_err();
-    assert_eq!(error, format!("Unable to find shell script in '{}'", dir.join("bin/code").display()));
+    assert_eq!(error, format!("Unable to find shell script in '{}'", shell_script(&dir).display()));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

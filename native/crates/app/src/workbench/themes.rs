@@ -34,18 +34,19 @@ pub struct HostColorScheme {
 
 /// Electron's `nativeTheme.shouldUseDarkColors` and `shouldUseHighContrastColors` on macOS.
 #[cfg(target_os = "macos")]
-pub fn host_color_scheme() -> HostColorScheme {
+pub fn host_color_scheme(_cx: &gpui::App) -> HostColorScheme {
     let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
     let style = defaults.stringForKey(&objc2_foundation::NSString::from_str("AppleInterfaceStyle"));
     let high_contrast = objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast();
     HostColorScheme { dark: style.is_some_and(|style| style.to_string() == "Dark"), high_contrast }
 }
 
-/// shortcut: light without high contrast, the scheme Electron reports when it finds no GTK or portal preference;
-/// reading the portal's `color-scheme` is a port/todo.md Linux gap.
+/// Electron on Linux: dark from the xdg-desktop-portal `color-scheme`, which GPUI reads and watches;
+/// `shouldUseHighContrastColors` is macOS and Windows only, so never high contrast.
 #[cfg(target_os = "linux")]
-pub fn host_color_scheme() -> HostColorScheme {
-    HostColorScheme::default()
+pub fn host_color_scheme(cx: &gpui::App) -> HostColorScheme {
+    let dark = matches!(cx.window_appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark);
+    HostColorScheme { dark, high_contrast: false }
 }
 
 /// themeConfiguration.ts `getColorThemeSettingId`: the setting that names the color theme for this host scheme.
@@ -341,7 +342,7 @@ impl Workbench {
 
     /// `hostColorService.onDidChangeColorScheme` with `isPreferredColorSchemeChange`.
     pub fn host_color_scheme_changed(&mut self, cx: &mut Context<Self>) {
-        let (previous, current) = (self.host_colors, host_color_scheme());
+        let (previous, current) = (self.host_colors, host_color_scheme(cx));
         self.host_colors = current;
         let settings = self.settings.lock().unwrap();
         let enabled = |key| settings.get_value(Some(key), &Default::default()) == Some(json!(true));

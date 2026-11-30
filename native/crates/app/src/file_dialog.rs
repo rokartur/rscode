@@ -30,7 +30,9 @@ pub fn show_open_dialog(dialog: FileDialog, cx: &App) -> oneshot::Receiver<Vec<P
     if !cfg!(test) {
         return macos::show_open_dialog(dialog, cx);
     }
-    let picked = cx.prompt_for_paths(PathPromptOptions { files: dialog.files, directories: dialog.folders, multiple: dialog.multiple, prompt: None });
+    // labels.ts `mnemonicButtonLabel` on Linux: `&&` marks the mnemonic as GTK's `_`.
+    let prompt = dialog.button_label.map(|label| label.replace("&&", "_").into());
+    let picked = cx.prompt_for_paths(PathPromptOptions { files: dialog.files, directories: dialog.folders, multiple: dialog.multiple, prompt });
     gpui_prompt(picked, cx, |picked| picked.unwrap_or_default())
 }
 

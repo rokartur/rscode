@@ -1,4 +1,4 @@
-//! platform/meteredConnection on macOS: whether the OS reports the network path as metered, the native side of
+//! platform/meteredConnection on macOS and Linux: whether the OS reports the network path as metered, the native side of
 //! meteredConnection.ts `getIsBrowserConnectionMetered`, and the `network.meteredConnection` setting over it.
 
 #[cfg(target_os = "macos")]
@@ -52,9 +52,25 @@ pub fn watch(updates: UnboundedSender<bool>) {
     }
 }
 
-/// Chromium's `navigator.connection` on Linux reports no metered state either; the setting alone decides.
+/// Chromium's `navigator.connection` on Linux reports no metered state either; as on macOS the OS decides:
+/// NetworkManager's `Metered` (NMMetered) is `YES` or `GUESS_YES`. Sent first, then on every change.
 #[cfg(target_os = "linux")]
-pub fn watch(_updates: UnboundedSender<bool>) {}
+pub fn watch(updates: UnboundedSender<bool>) {
+    std::thread::spawn(move || {
+        let manager = zbus::blocking::Connection::system().and_then(|system| zbus::blocking::Proxy::new(&system, "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager"));
+        let Ok(manager) = manager else { return };
+        let is_metered = |metered: u32| matches!(metered, 1 | 3);
+        if let Ok(metered) = manager.get_property::<u32>("Metered") {
+            drop(updates.unbounded_send(is_metered(metered)));
+        }
+        for change in manager.receive_property_changed::<u32>("Metered") {
+            let Ok(metered) = change.get() else { continue };
+            if updates.unbounded_send(is_metered(metered)).is_err() {
+                return;
+            }
+        }
+    });
+}
 
 /// `AbstractMeteredConnectionService`: `on` always, `off` never, `auto` (or any other value) the OS state.
 pub fn is_metered(setting: Option<&str>, os_metered: bool) -> bool {

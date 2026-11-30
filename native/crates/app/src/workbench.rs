@@ -758,7 +758,7 @@ impl Workbench {
             extension_commands: HashMap::new(),
             skip_dialogs: false,
             gallery_url: exthost::gallery::SERVICE_URL.into(),
-            host_colors: themes::host_color_scheme(),
+            host_colors: themes::host_color_scheme(cx),
             app_icon: None,
             wait_files: Vec::new(),
             restored_at: None,

@@ -11,11 +11,11 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
-use linux::{create_assertion, release_assertion, screen_locked};
+use linux::{Assertion, create_assertion, release_assertion, screen_locked};
 #[cfg(target_os = "linux")]
-pub use linux::{on_battery_power, system_idle_time, thermal_state, watch, watch_accessibility_display};
+pub use linux::{animations_disabled, on_battery_power, system_idle_time, thermal_state, watch, watch_accessibility_display};
 #[cfg(target_os = "macos")]
-use macos::{create_assertion, release_assertion, screen_locked};
+use macos::{Assertion, create_assertion, release_assertion, screen_locked};
 #[cfg(target_os = "macos")]
 pub use macos::{on_battery_power, system_idle_time, thermal_state, watch, watch_accessibility_display};
 
@@ -42,7 +42,7 @@ fn thermal_state_name(state: isize) -> &'static str {
 #[derive(Default)]
 pub struct PowerSaveBlockers {
     next_id: i64,
-    assertions: HashMap<i64, u32>,
+    assertions: HashMap<i64, Assertion>,
 }
 
 impl PowerSaveBlockers {

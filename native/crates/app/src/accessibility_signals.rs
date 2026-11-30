@@ -1,7 +1,7 @@
 //! platform/accessibilitySignal: the signals of accessibilitySignalService.ts with their sounds and settings,
-//! `checkEnabledState`, the volume, and playback of the upstream mp3 files through NSSound.
+//! `checkEnabledState`, the volume, and playback of the upstream mp3 files through NSSound, on Linux through
+//! PipeWire's or PulseAudio's player.
 
-#[cfg(target_os = "macos")]
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -104,6 +104,8 @@ pub struct SoundPlayer {
     media: PathBuf,
     #[cfg(target_os = "macos")]
     sounds: HashMap<&'static str, Retained<NSSound>>,
+    #[cfg(target_os = "linux")]
+    players: HashMap<&'static str, std::process::Child>,
 }
 
 impl SoundPlayer {
@@ -112,12 +114,29 @@ impl SoundPlayer {
             media: app_root.join("src/vs/platform/accessibilitySignal/browser/media"),
             #[cfg(target_os = "macos")]
             sounds: HashMap::new(),
+            #[cfg(target_os = "linux")]
+            players: HashMap::new(),
         }
     }
 
     #[cfg(target_os = "linux")]
-    pub fn play(&mut self, file_name: &'static str, _volume_percent: f64) {
-        eprintln!("Error while playing sound: no audio output on Linux yet ({})", self.media.join(file_name).display());
+    pub fn play(&mut self, file_name: &'static str, volume_percent: f64) {
+        use std::process::Command;
+        // A replayed sound starts over, as the macOS player's stop and rewind; the kill and wait also reap a player that ended.
+        if let Some(mut previous) = self.players.remove(file_name) {
+            let _ = previous.kill();
+            let _ = previous.wait();
+        }
+        let path = self.media.join(file_name);
+        let volume = volume_percent / 100.;
+        // Both decode mp3 through libsndfile 1.1 or later; paplay's volume is linear up to 65536.
+        let player = Command::new("pw-play").arg(format!("--volume={volume}")).arg(&path).spawn().or_else(|_| Command::new("paplay").arg(format!("--volume={}", (volume * 65536.) as u32)).arg(&path).spawn());
+        match player {
+            Ok(player) => {
+                self.players.insert(file_name, player);
+            }
+            Err(error) => eprintln!("Error while playing sound: {error} ({})", path.display()),
+        }
     }
 
     #[cfg(target_os = "macos")]

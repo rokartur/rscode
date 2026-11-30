@@ -170,6 +170,7 @@ fn an_explicit_check_without_an_update_says_so_once(cx: &mut gpui::TestAppContex
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn a_read_only_bundle_fails_the_check_with_squirrels_message_when_explicit(cx: &mut gpui::TestAppContext) {
     let bundle = PathBuf::from("/System/Applications/Calculator.app");
     let (service, events) = service_with(Ok(Config { update_url: "http://127.0.0.1:9".into(), build: build(), bundle, staging: std::env::temp_dir().join("vsrustium-service-unused") }), cx);
@@ -227,6 +228,7 @@ fn a_metered_connection_defers_the_automatic_check_until_it_is_not_metered(cx: &
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn an_update_found_on_a_metered_connection_waits_for_download(cx: &mut gpui::TestAppContext) {
     let bundle = writable_bundle("metered-download");
     let body = String::from_utf8(release("bbbb", "1.149.0", 2_000)).unwrap();
@@ -253,6 +255,7 @@ fn an_update_found_on_a_metered_connection_waits_for_download(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn a_deferred_download_starts_once_the_connection_is_not_metered(cx: &mut gpui::TestAppContext) {
     let bundle = writable_bundle("metered-resume");
     let (service, _) = service_with(Ok(config("http://127.0.0.1:9/feed.json".into(), &bundle)), cx);
@@ -269,6 +272,25 @@ fn a_deferred_download_starts_once_the_connection_is_not_metered(cx: &mut gpui::
         service.set_metered(false, cx);
         assert_eq!(service.state().type_name(), "downloading");
     });
+}
+
+#[gpui::test]
+#[cfg(target_os = "linux")]
+fn an_update_found_on_linux_waits_and_download_opens_its_link(cx: &mut gpui::TestAppContext) {
+    let bundle = writable_bundle("linux-download");
+    let body = String::from_utf8(release("bbbb", "1.149.0", 2_000)).unwrap();
+    let reply: &'static str = Box::leak(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_boxed_str());
+    let (url, _) = serve(Box::leak(Box::new([reply])));
+    let (service, _) = service_with(Ok(config(url, &bundle)), cx);
+    service.update(cx, |service, cx| {
+        service.reconfigure("manual", "latest", cx);
+        service.check_for_updates(true, cx);
+    });
+    cx.run_until_parked();
+    let State::AvailableForDownload { update } = service.read_with(cx, |service, _| service.state().clone()) else { panic!("no update found") };
+    service.update(cx, |service, cx| service.download_update(true, cx));
+    assert_eq!(cx.opened_url(), Some(update.url));
+    assert_eq!(service.read_with(cx, |service, _| service.state().type_name()), "idle");
 }
 
 #[gpui::test]
