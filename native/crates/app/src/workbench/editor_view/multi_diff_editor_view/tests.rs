@@ -382,6 +382,15 @@ fn the_content_menu_floats_over_the_diffs(cx: &mut TestAppContext) {
     let window = cx.update(|window, _| window.viewport_size());
     assert_eq!(f32::from(menu.size.height), 28.);
     assert!(f32::from(window.width - menu.right()) >= 28., "28px from the diffs' right edge");
+    let bottom = menu.bottom();
+    workbench.update(cx, |workbench, _| {
+        let entry = crate::menus::Entry::Command { id: "port.undo".into(), precondition: None, toggled: None, alt: None };
+        workbench.menus.push(crate::menus::MenuItem { menu: crate::menus::MenuId::MultiDiffEditorContent, entry, title: "Undo".into(), group: "navigation".into(), order: 1., when: None });
+    });
+    draw(cx);
+    let menu = cx.debug_bounds("multi-diff-floating-menu").unwrap();
+    // The reference's toolbar of two actions: 30px high, as far from the bottom as the single button.
+    assert_eq!((f32::from(menu.size.height), menu.bottom()), (30., bottom));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -39,8 +39,10 @@ impl Workbench {
     /// style.css `.multi-diff-root-floating-menu`: 28px from the right (`spacing-size280`), 24px from the bottom.
     pub(super) fn multi_diff_floating_menu(&self, context: &HashMap<String, serde_json::Value>, resource: serde_json::Value, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let actions = self.content_menu_actions(MenuId::MultiDiffEditorContent, context);
+        let single = actions.len() == 1;
         let widget = self.floating_toolbar("multi-diff-floating-menu", actions, resource, window, cx)?;
-        Some(widget.right(px(28.)).bottom(px(24.)).into_any_element())
+        // The reference's `.monaco-toolbar` over the diffs is 26px high, not 22px as in an editor: 30px with the padding.
+        Some(widget.when(!single, |widget| widget.h(px(30.))).right(px(28.)).bottom(px(24.)).into_any_element())
     }
 
     /// The absolutely placed toolbar of `actions`, none without actions; the caller places it.
