@@ -170,6 +170,45 @@ fn a_collapsed_view_stays_collapsed_in_the_panel(cx: &mut TestAppContext) {
         assert!(workbench.view_pane_expanded(container, "vscode-containers.views.images"));
         assert!(!workbench.view_pane_expanded(container, "vscode-containers.views.networks"), "\"visibility\": \"collapsed\"");
     });
+    // paneviewlet.css `.pane.horizontal:not(.expanded) > .pane-header > .icon`: only the collapsed strip draws the icon.
+    assert!(cx.debug_bounds("pane-icon-vscode-containers.views.networks").is_some());
+    assert!(cx.debug_bounds("pane-icon-vscode-containers.views.images").is_none());
+}
+
+/// viewDescriptorService.ts `moveViewsWithoutSaving`: a view moved into a side bar container comes in expanded
+/// (`ViewVisibilityState.Expand`); a workspace without a stored state for it there, `views.customizations` being per
+/// profile, starts it with its descriptor's `collapsed` (viewContainerModel.ts `add`).
+#[gpui::test]
+fn a_moved_collapsed_view_keeps_its_descriptor_collapsed_in_another_workspace(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/activity-bar-containers");
+    let containers = scan_extension(&fixtures.join("vscode-containers"), false).unwrap();
+    let networks = "vscode-containers.views.networks";
+    let explorer = PaneContainer::Explorer;
+    let build = |profile_storage: Option<Arc<Mutex<storage::Storage>>>, cx: &mut gpui::Context<Workbench>| {
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        if let Some(profile_storage) = profile_storage {
+            workbench.profile_storage = profile_storage;
+        }
+        workbench.set_tree_views(std::slice::from_ref(&containers));
+        workbench
+    };
+
+    let (workbench, window) = cx.add_window_view(|_, cx| build(None, cx));
+    workbench.update(window, |workbench, cx| {
+        workbench.move_view_to_container(networks, crate::workbench::view_locations::EXPLORER_CONTAINER, cx);
+        workbench.layout_view_panes(700., cx);
+        assert!(workbench.view_pane_expanded(explorer, networks), "a moved view comes in expanded");
+    });
+
+    let profile_storage = workbench.read_with(window, |workbench, _| workbench.profile_storage.clone());
+    let (workbench, window) = cx.add_window_view(|_, cx| build(Some(profile_storage), cx));
+    workbench.update(window, |workbench, cx| {
+        workbench.layout_view_panes(700., cx);
+        assert!(workbench.panes(explorer).view.as_ref().expect("laid out").ids().contains(&networks));
+        assert!(!workbench.view_pane_expanded(explorer, networks), "\"visibility\": \"collapsed\"");
+    });
 }
 
 /// testing.contribution.ts: Testing is a `ViewPaneContainer` whose Test Explorer, shown once a controller registers,
@@ -242,6 +281,45 @@ fn an_extension_container_is_shown_from_the_command_palette(cx: &mut TestAppCont
     for label in ["Port Panes: Focus on First View", "Port Panel: Focus on Panel First View", "Testing: Focus on Test Sample View"] {
         assert_eq!(labels.iter().filter(|shown| *shown == label).count(), 1, "{label}: {labels:?}");
     }
+
+    // views.ts `registerViewContainer` gives the container an open command, so its item menu opens with Configure Keybinding.
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeQuickOpen", Vec::new(), window, cx)));
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_composite_context_menu("workbench.view.extension.portPanes", Part::SideBar, gpui::Bounds::default(), window, cx));
+    workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("a context menu shows");
+        let crate::menus::MenuAction::Command { id, title, .. } = &menu.levels[0].actions[0] else { panic!("a command first") };
+        assert_eq!((title.as_str(), id.as_str()), ("Configure Keybinding", "configureKeybinding/workbench.view.extension.portPanes"));
+    });
+}
+
+/// compositeBar.ts `CompositeDragAndDrop.drop` opens a container dropped on the panel focused (`openComposite(id, true)`):
+/// a contributed one on its first view, outlined over its message (treeView.ts `updateContentAreas`), Extensions on
+/// its search box.
+#[gpui::test]
+fn a_container_dropped_on_the_panel_opens_focused(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/contributed-panes");
+    let extension = scan_extension(&fixture, false).unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.set_tree_views(std::slice::from_ref(&extension));
+        workbench
+    });
+    cx.update(|window, cx| {
+        window.activate_window();
+        drop(window.draw(cx));
+    });
+    workbench.update_in(cx, |workbench, window, cx| workbench.drop_composite("workbench.view.extension.portPanes", Part::Panel, None, window, cx));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    workbench.update_in(cx, |workbench, window, _| assert!(workbench.tree_views.focus["portPanes.first"].is_focused(window)));
+    assert!(cx.debug_bounds("tree-view-outline-portPanes.first").is_some());
+    assert!(cx.debug_bounds("tree-view-outline-portPanes.second").is_none());
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.drop_composite(crate::workbench::extensions_view::VIEWLET_ID, Part::Panel, None, window, cx));
+    workbench.update_in(cx, |workbench, window, _| assert!(workbench.extensions_viewlet.search_focus.is_focused(window)));
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert!(cx.debug_bounds("pane-header-workbench.views.extensions.installed").is_some());
 }
 
 /// viewsExtensionPoint.ts `viewsContainers.panel`: the container is a panel tab, not an activity bar item, its views

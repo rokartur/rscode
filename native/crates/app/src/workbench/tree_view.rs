@@ -546,16 +546,20 @@ impl Workbench {
         let guides = self.tree_guides_in_group(group.clone(), depths, &active);
         // `.monaco-tl-row` starts at the 4px row margin, its guides 16px further (TreeGuides adds 3px to the inset).
         let rows: Vec<AnyElement> = tree_rows.into_iter().enumerate().map(|(index, (item, depth))| div().relative().child(self.tree_row(id, tree, item, depth, index, focused, window, cx)).children(guides.row(index, 4.)).into_any_element()).collect();
+        // treeView.ts `updateContentAreas`: a message over an empty tree makes the view's node the focus target, outlined.
+        let outlined = focused && message.is_some() && rows.is_empty();
         let body = div()
             .id(id)
             .group(group)
             .track_focus(&focus)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .overflow_y_scroll()
             .children(message)
             .children(rows)
+            .when(outlined, |body| body.child(self.focus_outline().debug_selector(move || format!("tree-view-outline-{id}"))))
             .can_drop(move |dragged, _, _| dragged.downcast_ref::<DraggedTreeItems>().is_some_and(|dragged| accepts_drop(id, controller.as_ref(), dragged)))
             .on_drop(cx.listener(move |workbench, dragged: &DraggedTreeItems, _, cx| workbench.drop_tree_items(id, None, dragged, cx)))
             .into_any_element();

@@ -83,7 +83,7 @@ impl Workbench {
     }
 
     pub(super) fn workspace_trust_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let header = ModalHeader { icon: "shield", title: "Workspace Trust", json_title: "", json_command: "", resource: None, args: Vec::new() };
+        let header = ModalHeader { icon: "shield", title: "Workspace Trust", json_title: "", json_command: "", json_args: Vec::new(), resource: None, args: Vec::new() };
         let part_focus = self.trust_editor.part_focus.clone().expect("the editor is open");
         self.modal_editor_part(header, &part_focus, window, cx, |workbench, _, _, window, cx| workbench.workspace_trust_editor_part(window, cx).1)
     }

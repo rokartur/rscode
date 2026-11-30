@@ -76,8 +76,8 @@ const FILTER_ACTIONS: &[(&str, &str, &str, FilterKind)] = &[
 pub struct SettingsEditor {
     pub open: bool,
     /// The settings target tab: User, Workspace, or Folder with its folder.
-    target: Target,
-    folder: Option<PathBuf>,
+    pub(super) target: Target,
+    pub(super) folder: Option<PathBuf>,
     groups: Vec<SettingsGroup>,
     model: Model,
     inspections: Vec<Inspection>,
@@ -868,7 +868,7 @@ impl Workbench {
     }
 
     pub(super) fn settings_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let header = ModalHeader { icon: "settings", title: "Settings", json_title: "Open Settings (JSON)", json_command: "workbench.action.openSettingsJson", resource: None, args: Vec::new() };
+        let header = ModalHeader { icon: "settings", title: "Settings", json_title: "Open Settings (JSON)", json_command: "workbench.action.openSettingsJson", json_args: Vec::new(), resource: None, args: Vec::new() };
         let focus = self.settings_editor.modal_focus.clone();
         self.modal_editor_part(header, &focus, window, cx, |workbench, width, height, window, cx| workbench.settings_editor_pane(width, height, window, cx))
     }

@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use gpui::{AppContext, Bounds, Context, Div, InteractiveElement, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Window};
+use gpui::{AppContext, Bounds, Context, Div, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Window, prelude::FluentBuilder};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -55,12 +55,11 @@ fn toggle_pinned_command(part: Part, id: &str) -> String {
 }
 
 /// `openCommandActionDescriptor.id` of the containers that have one (viewContainerModel.ts `keybindingId`).
-fn container_open_command(container: &str) -> Option<&'static str> {
+fn container_open_command(container: &'static str) -> Option<&'static str> {
     match container {
-        "workbench.view.explorer" => Some("workbench.view.explorer"),
-        "workbench.view.debug" => Some("workbench.view.debug"),
-        "workbench.view.extensions" => Some("workbench.view.extensions"),
-        TESTING_CONTAINER => Some(TESTING_CONTAINER),
+        "workbench.view.explorer" | "workbench.view.debug" | "workbench.view.extensions" => Some(container),
+        // views.ts `registerViewContainer` gives an extension's container `{ id: viewContainer.id }`, Testing's included.
+        extension if extension.starts_with("workbench.view.extension.") => Some(extension),
         _ => None,
     }
 }
@@ -292,7 +291,7 @@ impl Workbench {
     }
 
     /// viewContainerModel.ts `keybindingId`: the container's open command, else its first view's that has one.
-    fn composite_keybinding_command(&self, container: &str) -> Option<&'static str> {
+    fn composite_keybinding_command(&self, container: &'static str) -> Option<&'static str> {
         container_open_command(container).or_else(|| self.views_in(container).iter().find_map(|view| view_open_command(view.id)))
     }
 
@@ -358,6 +357,7 @@ impl Workbench {
     pub(super) fn activity_composite_item(&self, item: Stateful<Div>, bar: &'static str, id: &'static str, title: &'static str, icon: SharedString, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = self.color(if active { "modernActivityBarItem.activeForeground" } else { "activityBar.inactiveForeground" });
         let dragged = DraggedComposite { id: composite_container(id), label: title.into(), icon: Some(icon), foreground, background: self.color("modernActivityBar.background") };
+        let item = item.when(bar == "activity", |item| item.child(self.activity_item_focus_indicator(id, active, cx)));
         let item = self.with_composite_menu(item, bar, id, Part::SideBar, cx).on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()));
         self.with_composite_drop(item, bar, id, Part::SideBar, cx)
     }

@@ -52,6 +52,19 @@ impl Workbench {
             (target, false) => Some(default_settings_resource(target)),
         }
     }
+
+    /// preferences.contribution.ts `updatePreferencesEditorMenuItem(ForWorkspaceFolders)`: the command and arguments
+    /// of Open Settings (UI) on a workspace file or a folder's settings.json.
+    pub(super) fn open_workspace_settings_ui_action(&self, scheme: &str, path: &Path) -> Option<(&'static str, Vec<Value>)> {
+        match unsupported_settings::settings_file_target(&self.settings.lock().unwrap(), scheme, path)? {
+            (Target::Workspace, _) => Some(("workbench.action.openWorkspaceSettings", Vec::new())),
+            (Target::WorkspaceFolder, _) => {
+                let folder = path.parent().and_then(Path::parent).expect("a folder's settings.json is in its .vscode");
+                Some(("_workbench.action.openFolderSettings", vec![crate::editor::uri_value("file", folder)]))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// `sanitizeOpenSettingsArgs`: the query, the setting to reveal (`revealSetting.key`, `.edit`) and `openToSide`.

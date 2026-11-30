@@ -134,6 +134,7 @@ impl Workbench {
         });
         self.context_menus_shown += 1;
         self.editor_groups.title_menu_group = None;
+        self.keybindings_editor.more_menu_open = false;
         self.context_menu = Some(ContextMenu {
             levels: vec![MenuLevel { actions, origin, width, focused: None, parent: None }],
             keybindings,

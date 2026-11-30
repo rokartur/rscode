@@ -119,6 +119,9 @@ impl Workbench {
         let container = if part == Part::SideBar { self.side_bar_container() } else { self.active_container_in(part) };
         // The extensions viewlet is no view container in the port; its open command focuses its search box.
         let Some(container) = container else { return drop(self.execute_command("workbench.view.extensions", Vec::new(), window, cx)) };
+        if container == super::extensions_view::VIEWLET_ID {
+            return self.open_extensions_viewlet(window, cx);
+        }
         let views = self.views_in(container);
         if let Some(view) = views.iter().find(|view| self.is_view_visible(view.id)).or(views.first()) {
             drop(self.execute_command(&format!("{}.focus", view.id), Vec::new(), window, cx));

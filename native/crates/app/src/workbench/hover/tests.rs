@@ -909,3 +909,48 @@ fn the_title_bar_toolbars_are_tab_stops_in_the_dom_order(cx: &mut TestAppContext
     let outline = workbench.update_in(cx, |workbench, _, cx| workbench.drawn_action_bar_item_bounds("activity", "workbench.view.explorer", cx));
     assert_eq!(Some(outline), cx.debug_bounds("workbench.view.explorer"));
 }
+
+/// hoverService.ts `setupManagedHover` `onFocus`: an action the keyboard focuses shows its hover after the delay and a
+/// focus moving on hides it; an activity bar item's `setupDelayedHover` shows none on focus.
+#[gpui::test]
+fn a_keyboard_focused_action_shows_its_hover(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-focused-action", cx);
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let after_delay = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        let before = workbench.update(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned));
+        cx.executor().advance_clock(Duration::from_millis(1500));
+        cx.run_until_parked();
+        (before, workbench.update(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)))
+    };
+
+    workbench.update_in(cx, |workbench, window, cx| assert!(workbench.focus_action_bar("activity", window, cx)));
+    assert_eq!(after_delay(cx), (None, None));
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(after_delay(cx), (None, Some("Customize Layout...".to_string())));
+    cx.simulate_keystrokes("right");
+    let (before, after) = after_delay(cx);
+    assert_eq!(before, None);
+    assert!(after.is_some_and(|text| text.starts_with("Toggle Primary Side Bar")));
+}
+
+#[gpui::test]
+fn a_focused_activity_item_draws_the_reference_focus_indicator(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("activity-focus-indicator", cx);
+    cx.update(|window, _| window.activate_window());
+    workbench.update_in(cx, |workbench, window, cx| assert!(workbench.focus_action_bar("activity", window, cx)));
+    cx.run_until_parked();
+    let (scale, border, indicator) = workbench.update_in(cx, |workbench, window, _| (window.scale_factor(), workbench.theme.color("focusBorder").unwrap(), workbench.theme.color("activityBar.activeBorder").unwrap()));
+    let outline_radii = |cx: &mut gpui::VisualTestContext| cx.read_rendered_frame(|scene, _| scene.quads.iter().filter(|quad| quad.border_color == border.into() && quad.border_widths.top.0 > 0. && quad.bounds.size.width.0 <= 38. * scale).map(|quad| quad.corner_radii.top_left.0 / scale).collect::<Vec<_>>());
+    let left_bars = |cx: &mut gpui::VisualTestContext| cx.read_rendered_frame(|scene, _| scene.quads.iter().filter(|quad| quad.background == indicator.into() && quad.bounds.size.width.0 == 2. * scale).count());
+
+    assert_eq!((outline_radii(cx), left_bars(cx)), (vec![], 1), "the unchecked Explorer item: the left indicator");
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx));
+        assert!(workbench.focus_action_bar("activity", window, cx));
+    });
+    cx.run_until_parked();
+    let radii = outline_radii(cx);
+    assert_eq!((!radii.is_empty() && radii.iter().all(|radius| *radius == 4.), left_bars(cx)), (true, 0), "the checked Explorer item: a rounded outline {radii:?}");
+}

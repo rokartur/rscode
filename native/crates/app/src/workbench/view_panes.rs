@@ -410,10 +410,17 @@ impl Workbench {
         self.layout_panes(container, height, views, false, cx);
     }
 
-    /// The shown views moved into the container from their own, expanded at first.
+    /// The shown views moved into the container from their own, each with its descriptor's `collapsed`
+    /// (viewContainerModel.ts `add` without a stored state: a workspace that has not seen the move).
     pub(super) fn moved_views_in(&self, container: &str) -> Vec<(&'static str, bool)> {
         let views = self.views_in(container).into_iter().filter(|view| view.default_container != container && self.movable_view_shown(view));
-        views.map(|view| (view.id, false)).collect()
+        views.map(|view| (view.id, self.view_collapsed_by_default(view.id))).collect()
+    }
+
+    /// The view descriptor's `collapsed`: Outline and Timeline (outline.contribution.ts, timeline.contribution.ts) and a
+    /// contributed `"visibility": "collapsed"` view.
+    pub(super) fn view_collapsed_by_default(&self, id: &str) -> bool {
+        [OUTLINE_VIEW, TIMELINE_VIEW].contains(&id) || self.contributed_view_collapsed(id)
     }
 
     /// The container's views by id with whether each starts collapsed: viewContainerModel.ts order (stored, else
@@ -729,14 +736,15 @@ impl Workbench {
             background,
             foreground,
         };
-        div().flex_none().when(column, |header| header.h_full()).child(
+        // paneview.css: a strip narrower than the header and its margins shrinks the header, as a flex item.
+        div().flex_none().when(column, |header| header.h_full().flex().flex_shrink(1.).min_w_0()).child(
             div()
                 .id(("pane-header", index))
                 .debug_selector(move || format!("pane-header-{id}"))
                 .track_focus(focus)
                 .relative()
                 .h(px(HEADER_SIZE))
-                .when(column, |header| header.h_full().w(px(HEADER_SIZE)).flex_col().pt(px(2.)))
+                .when(column, |header| header.h_full().w(px(HEADER_SIZE)).min_w_0().flex_col().pt(px(2.)))
                 // paneview.css: .pane-header is cursor: pointer.
                 .cursor_pointer()
                 .mx(px(4.))
@@ -750,9 +758,11 @@ impl Workbench {
                 .when_some(border, |header, border| header.child(div().absolute().top_0().left(px(4.)).right(px(4.)).h(px(1.)).bg(border)))
                 // paneviewlet.css: the view's progress bar 20px into its pane, over the header's bottom.
                 .children(self.scoped_progress_bar(id).map(|bar| bar.bottom_0()))
-                .child(self.icon(chevron, 16., 16., foreground).mx(px(2.)))
+                .child(self.icon(chevron, 16., 16., foreground).mx(px(2.)).when(column, |chevron| chevron.flex_none().mb(px(2.))))
+                // paneviewlet.css `.pane.horizontal:not(.expanded)`: the view's `containerIcon` under the chevron, no title.
+                .when(column, |header| header.child(self.icon(self.view_container_icon(id), 16., 16., foreground).flex_none().mt(px(4.)).debug_selector(move || format!("pane-icon-{id}"))))
                 // paneviewlet.css: the title ellipsizes to make room for the actions ("Gr..." beside Graph's).
-                .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
+                .when(!column, |header| header.child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(title.to_string())))
                 // paneviewlet.css `.pane-header .description`: 10px after the title, normal weight, only while expanded.
                 .when(id == OPEN_EDITORS_VIEW, |header| header.children(self.open_editors_dirty_badge(cx)))
                 .when(id == BREAKPOINTS_VIEW, |header| header.children(self.breakpoints_hint()))

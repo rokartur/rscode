@@ -317,10 +317,36 @@ impl Workbench {
             self.show_hover(false, window, cx);
             return;
         }
-        let delay = Duration::from_millis(self.setting("workbench.hover.delay").as_u64().unwrap_or(1500));
+        let delay = self.hover_delay();
         self.hovers.pending = Some(cx.spawn_in(window, async move |workbench, cx| {
             cx.background_executor().timer(delay).await;
             let _ = workbench.update_in(cx, |workbench, window, cx| workbench.show_hover(true, window, cx));
+        }));
+    }
+
+    fn hover_delay(&self) -> Duration {
+        Duration::from_millis(self.setting("workbench.hover.delay").as_u64().unwrap_or(1500))
+    }
+
+    /// setupManagedHover's `onFocus`: an action item the keyboard focused shows its hover after the delay while it
+    /// keeps the focus. A composite bar item's `setupDelayedHover` (its `group`) shows none on focus.
+    pub(super) fn hover_focused_action_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(focused) = window.focused(cx) else { return };
+        let Some(id) = self.focused_action_bar_item(window).and_then(|bounds| self.painted_hover_within(bounds)) else { return };
+        let Some((_, target)) = self.hovers.painted.borrow().get(&id).cloned() else { return };
+        if target.options.group.is_some() {
+            return;
+        }
+        self.hovers.target = Some(target);
+        self.hovers.dismissed = false;
+        let delay = self.hover_delay();
+        self.hovers.pending = Some(cx.spawn_in(window, async move |workbench, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                if focused.is_focused(window) {
+                    workbench.show_hover(true, window, cx);
+                }
+            });
         }));
     }
 

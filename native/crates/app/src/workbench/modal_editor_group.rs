@@ -36,10 +36,19 @@ impl Workbench {
         self.open_file_in_active_group(scheme, path, true, window, cx);
     }
 
-    /// The Settings, Keyboard Shortcuts, Profiles or Workspace Trust editor (`path`) in the modal group, pinned,
-    /// activated where it is already.
+    /// The Settings, Keyboard Shortcuts, Profiles or Workspace Trust editor (`path`) in the modal group, else in the
+    /// active group, pinned, activated where it is already.
     pub(super) fn open_preferences_editor(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.enter_modal_group(window, cx);
+        // preferencesService.ts: Settings takes `getEditorGroupFromOptions`, Keyboard Shortcuts `MODAL_GROUP`, Profiles
+        // and Workspace Trust `RequiresModal`; editorGroupFinder.ts lets `useModal: off` win over the last two.
+        let modal = match path {
+            SETTINGS_EDITOR_PATH => self.uses_modal_group(),
+            _ => self.setting("workbench.editor.useModal") != json!("off"),
+        };
+        match modal {
+            true => self.enter_modal_group(window, cx),
+            false => self.leave_side_group(),
+        }
         let path = Path::new(path);
         match self.editors.editors.iter().position(|editor| editor.document().is(PREFERENCES_EDITOR_SCHEME, path)) {
             Some(index) => self.editors.activate(index),
@@ -230,13 +239,12 @@ impl Workbench {
                 _ => Some(self.keybindings_editor_widget(window, cx)),
             };
         }
-        let (resource, json_title, json_command, uri) = self.with_group(MODAL_GROUP, |workbench| {
+        let (resource, (json_title, json_command, json_args), uri) = self.with_group(MODAL_GROUP, |workbench| {
             let editor = workbench.editors.active().expect("an open modal group has an active editor");
-            let path = editor.document().path.clone();
-            let (json_title, json_command) = workbench.modal_editor_title_action(&path);
-            (workbench.modal_resource_label(editor), json_title, json_command, editor.document().uri())
+            let document = editor.document();
+            (workbench.modal_resource_label(editor), workbench.modal_editor_title_action(&document.scheme, &document.path), document.uri())
         });
-        let header = ModalHeader { icon: "", title: "", json_title, json_command, resource: Some(resource), args: vec![uri] };
+        let header = ModalHeader { icon: "", title: "", json_title, json_command, json_args, resource: Some(resource), args: vec![uri] };
         let focus = self.editor_focus.clone();
         Some(self.modal_editor_part(header, &focus, window, cx, |workbench, _, _, window, cx| {
             let body = |workbench: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
@@ -261,15 +269,18 @@ impl Workbench {
         }))
     }
 
-    /// `ModalEditorEditorTitle`: preferences.contribution.ts's Open Settings (UI) on a settings file and Open Keyboard
-    /// Shortcuts on keybindings.json.
-    fn modal_editor_title_action(&self, path: &std::path::Path) -> (&'static str, &'static str) {
+    /// `ModalEditorEditorTitle`: preferences.contribution.ts's Open Settings (UI) on a user, workspace or folder
+    /// settings file and Open Keyboard Shortcuts on keybindings.json.
+    fn modal_editor_title_action(&self, scheme: &str, path: &Path) -> (&'static str, &'static str, Vec<Value>) {
         if self.keybindings.user_file.as_deref() == Some(path) {
-            return ("Open Keyboard Shortcuts", "workbench.action.openGlobalKeybindings");
+            return ("Open Keyboard Shortcuts", "workbench.action.openGlobalKeybindings", Vec::new());
         }
-        match self.is_user_settings_file(path) {
-            true => ("Open Settings (UI)", "workbench.action.openSettings2"),
-            false => ("", ""),
+        if self.is_user_settings_file(path) {
+            return ("Open Settings (UI)", "workbench.action.openSettings2", Vec::new());
+        }
+        match self.open_workspace_settings_ui_action(scheme, path) {
+            Some((command, args)) => ("Open Settings (UI)", command, args),
+            None => ("", "", Vec::new()),
         }
     }
 

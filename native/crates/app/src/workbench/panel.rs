@@ -493,6 +493,8 @@ impl Workbench {
     /// composite title), several as panes with the container's "..." (`MenuId.ViewContainerTitle`).
     fn panel_container_content(&mut self, container: &'static str, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, Option<AnyElement>) {
         if container == super::extensions_view::VIEWLET_ID {
+            let height = self.composite_bar(self.container_location(container)).content_bounds.get().size.height;
+            self.layout_extensions_panes(f32::from(height), cx);
             return (self.extensions_view(window, cx).into_any_element(), Some(self.extensions_title_actions(cx).into_any_element()));
         }
         let mut views: Vec<&'static str> = self.views_in(container).into_iter().filter(|view| self.movable_view_shown(view)).map(|view| view.id).collect();
@@ -510,7 +512,7 @@ impl Workbench {
         let content = self.composite_bar(part).content_bounds.get().size;
         let size = f32::from(if horizontal { content.width } else { content.height });
         let panes_of = super::view_locations::pane_container(container);
-        self.layout_panes(panes_of, size, views.iter().map(|&view| (view, self.contributed_view_collapsed(view))).collect(), horizontal, cx);
+        self.layout_panes(panes_of, size, views.iter().map(|&view| (view, self.view_collapsed_by_default(view))).collect(), horizontal, cx);
         let panes = views.into_iter().map(|view| self.movable_view_pane(view, window, cx)).collect();
         let ordered = self.ordered_panes(&self.panes(panes_of).view.as_ref().expect("laid out above").ids(), panes, window, cx);
         let more = self.has_view_toggle(panes_of.key()).then(|| self.action_bar_item(container, "more", self.view_container_more_actions(panes_of.key(), cx), cx).into_any_element());
