@@ -189,6 +189,27 @@ fn settings_json_joins_the_settings_editor_in_the_modal_group(cx: &mut TestAppCo
     workbench.read_with(cx, |workbench, _| assert!(!workbench.modal_group_open() && !workbench.settings_editor.open));
 }
 
+/// modalEditorPart.ts: the modal's overlay is in front of the main part, so a wheel over the Settings editor scrolls
+/// its list, not the text editor of the main part's group below it.
+#[gpui::test]
+fn a_wheel_over_the_settings_modal_scrolls_the_settings_list(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = preferences_window(cx, "wheel");
+    let file = dir.join("a.txt");
+    std::fs::write(&file, (0..400).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
+    run(&workbench, "workbench.action.openSettings2", cx);
+    let sash = cx.debug_bounds("settings-sash").expect("the Settings editor is drawn");
+    let over_list = sash.center() + gpui::point(gpui::px(100.), gpui::px(0.));
+    cx.simulate_event(gpui::ScrollWheelEvent { position: over_list, delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-60.))), ..Default::default() });
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| {
+        assert_eq!(workbench.with_group(0, |workbench| workbench.editors.active().unwrap().scroll.top), 0.);
+        let top = workbench.settings_editor.tree.logical_scroll_top();
+        assert!(top.item_ix > 0 || top.offset_in_item > gpui::px(0.), "the settings list scrolled");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// editorCommands.ts `MoveModalEditorToMainWindowAction`: the modal's editors join the main part's group, its active
 /// editor active and focused there; the Settings editor draws in that group once settings.json closes.
 #[gpui::test]
