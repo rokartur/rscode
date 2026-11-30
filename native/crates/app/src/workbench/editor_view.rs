@@ -584,8 +584,13 @@ impl Workbench {
         let foreground = if active && readonly { self.foreground_or("tab.activeForeground") } else { action_foreground };
         // textFileService.ts decorations: a deleted file's label is struck through in `list.errorForeground`.
         let orphaned = editor.document().scheme == "file" && self.text_files.orphaned.contains(&editor.document().path);
-        // multiEditorTabsControl.ts: the label takes the file's decorations per `workbench.editor.decorations`.
-        let decoration = (editor.document().scheme == "file").then(|| self.file_decoration(&editor.document().path, false)).flatten();
+        // multiEditorTabsControl.ts: the label takes the decorations of the input's resource per `workbench.editor.decorations`;
+        // a merge editor's resource is its result.
+        let (scheme, path) = match self.editors.merges.get(&editor.model_id) {
+            Some(merge) => (&merge.result.scheme, &merge.result.path),
+            None => (&editor.document().scheme, &editor.document().path),
+        };
+        let decoration = (scheme == "file").then(|| self.file_decoration(path, false)).flatten();
         let decoration_color = self.decoration_color(decoration.as_ref(), self.setting("workbench.editor.decorations.colors") != json!(false));
         // multiEditorTabsControl.ts: no badges in compact sticky tabs, for lack of room.
         let badge = self.decoration_badge(decoration.as_ref(), foreground).filter(|_| !compact && self.setting("workbench.editor.decorations.badges") != json!(false));
@@ -2868,8 +2873,8 @@ impl Workbench {
         } else if let Some(editor) = self.active_text_editor_control().filter(|editor| !self.shows_webview(editor) && !self.playground_active() && !matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | super::disassembly_view::DISASSEMBLY_SCHEME | MULTI_DIFF_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME)) {
             // WalkThroughPart has no `getControl`: its focused snippet gives the status bar no editor entries.
             let [selection, indentation, encoding, eol, language] = Self::editor_status_entries(editor, &self.languages);
-            // `toEditorWithEncodingSupport` of a MultiDiffEditorInput is null: no encoding entry.
-            let encoding = self.editors.active_multi_diff().is_none().then_some(encoding);
+            // `toEditorWithEncodingSupport` of a MultiDiffEditorInput or a MergeEditorInput is null: no encoding entry.
+            let encoding = (self.editors.active_multi_diff().is_none() && self.editors.active_merge().is_none()).then_some(encoding);
             items.extend([selection, indentation].into_iter().chain(encoding).chain([eol, language]));
         }
         items.extend(self.media_preview_status_entries());

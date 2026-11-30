@@ -46,12 +46,14 @@ pub struct MergeInput {
     pub synced_scroll: [f32; 3],
     /// `getInitialResultValue`: the result's lines when the editor opened.
     pub initial_result: Vec<String>,
+    /// The count of the context menu the result title's More Actions... showed, drawn active while that menu is open.
+    pub more_menu: Option<usize>,
 }
 
 impl MergeInput {
     pub fn new(base: Side, input1: InputData, input2: InputData, result: Side, initial_result: Vec<String>) -> Self {
         let reset_pending = initial_result.iter().any(|line| line.starts_with("<<<<<<<"));
-        MergeInput { base, input1, input2, result, model: None, reset_pending, placed_zones: Vec::new(), active_range: None, focused_input: None, input_editors: [None, None], placed_input_zones: Default::default(), synced_scroll: [0.; 3], initial_result }
+        MergeInput { base, input1, input2, result, model: None, reset_pending, placed_zones: Vec::new(), active_range: None, focused_input: None, input_editors: [None, None], placed_input_zones: Default::default(), synced_scroll: [0.; 3], initial_result, more_menu: None }
     }
 
     /// The code editor of the focused input, `None` while the result has the focus.
