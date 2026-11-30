@@ -145,6 +145,20 @@ fn extension_ids(folder: &Path) -> Vec<String> {
     ids
 }
 
+/// Where `id` is installed in `folder`: its `extensions.json` entry, else the folder whose package.json names it.
+pub fn extension_folder(folder: &Path, id: &str) -> Option<PathBuf> {
+    if let Some(Value::Array(entries)) = parse(&folder.join("extensions.json")) {
+        let entry = entries.iter().find(|entry| entry["identifier"]["id"].as_str().is_some_and(|other| other.eq_ignore_ascii_case(id)))?;
+        return match entry["relativeLocation"].as_str() {
+            Some(relative) => Some(folder.join(relative)),
+            None => entry["location"]["path"].as_str().map(PathBuf::from),
+        };
+    }
+    let children = std::fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path());
+    // shortcut: of two versions the greater folder name wins (1.9 over 1.10), compare versions if that bites.
+    children.filter(|path| parse(&path.join("package.json")).is_some_and(|manifest| exthost::extension_management::gallery_extension_id(&manifest) == id)).max()
+}
+
 /// What `write` changed, for the report.
 #[derive(Debug, Default, PartialEq)]
 pub struct Written {

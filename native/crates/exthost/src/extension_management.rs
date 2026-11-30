@@ -66,18 +66,32 @@ impl UserExtensions {
     /// `install(vsix)`: checks the engine, extracts into `<publisher>.<name>-<version>` and adds it to the profile,
     /// replacing other versions. Returns the installed extension as the host gets it.
     pub fn install_vsix(&self, vsix: &Path) -> anyhow::Result<ScannedExtension> {
-        self.install(vsix, None)
+        let (archive, manifest) = read_vsix(vsix)?;
+        self.install(&manifest, None, |temp| archive.extract("extension", temp))
+    }
+
+    /// An extension folder of another editor (port feature, the settings import): copied as a VSIX is extracted,
+    /// without that editor's `__metadata`.
+    pub fn install_folder(&self, folder: &Path) -> anyhow::Result<ScannedExtension> {
+        let manifest_file = folder.join("package.json");
+        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&manifest_file).with_context(|| format!("reading {}", manifest_file.display()))?)?;
+        manifest.as_object_mut().context("package.json is not an object")?.remove("__metadata");
+        self.install(&manifest, None, |temp| {
+            copy_folder(folder, temp)?;
+            Ok(std::fs::write(temp.join("package.json"), serde_json::to_vec(&manifest)?)?)
+        })
     }
 
     /// `InstallGalleryExtensionTask`: the downloaded VSIX of `gallery`, which must be the extension and version it names.
     /// The same version already installed only gets the gallery metadata.
     pub fn install_gallery(&self, vsix: &Path, gallery: &GalleryExtension) -> anyhow::Result<ScannedExtension> {
-        self.install(vsix, Some(gallery))
+        let (archive, manifest) = read_vsix(vsix)?;
+        self.install(&manifest, Some(gallery), |temp| archive.extract("extension", temp))
     }
 
-    fn install(&self, vsix: &Path, gallery: Option<&GalleryExtension>) -> anyhow::Result<ScannedExtension> {
-        let (archive, manifest) = read_vsix(vsix)?;
-        let id = gallery_extension_id(&manifest);
+    /// `fill` writes the extension's files into the temporary folder that becomes its location.
+    fn install(&self, manifest: &Value, gallery: Option<&GalleryExtension>, fill: impl FnOnce(&Path) -> anyhow::Result<()>) -> anyhow::Result<ScannedExtension> {
+        let id = gallery_extension_id(manifest);
         let version = manifest["version"].as_str().unwrap_or_default();
         if let Some(gallery) = gallery
             && (!gallery.id.eq_ignore_ascii_case(&id) || gallery.version != version)
@@ -111,9 +125,9 @@ impl UserExtensions {
                 // Installing a VSIX always replaces the folder of the same version, installed or marked as removed.
                 self.unset_for_removal(&key)?;
                 if location.exists() {
-                    delete_folder(&location).with_context(|| format!("Please restart {} before reinstalling {}.", crate::product_name(), display_name(&manifest)))?;
+                    delete_folder(&location).with_context(|| format!("Please restart {} before reinstalling {}.", crate::product_name(), display_name(manifest)))?;
                 }
-                self.extract(&archive, &location)?;
+                self.extract(fill, &location)?;
             }
             Some(gallery) => {
                 let has_pre_release = existing.is_some_and(|existing| existing["metadata"]["hasPreReleaseVersion"] == true);
@@ -135,7 +149,7 @@ impl UserExtensions {
                     if location.exists() {
                         delete_folder(&location)?;
                     }
-                    self.extract(&archive, &location)?;
+                    self.extract(fill, &location)?;
                 }
             }
         }
@@ -264,10 +278,10 @@ impl UserExtensions {
     }
 
     /// `extractUserExtension`: into a `.<id>` folder first, `__metadata` written, then renamed into place.
-    fn extract(&self, archive: &Archive, location: &Path) -> anyhow::Result<()> {
+    fn extract(&self, fill: impl FnOnce(&Path) -> anyhow::Result<()>, location: &Path) -> anyhow::Result<()> {
         let temp = self.folder.join(format!(".{}", unique_suffix()));
         std::fs::create_dir_all(&temp)?;
-        let extracted = archive.extract("extension", &temp).and_then(|()| {
+        let extracted = fill(&temp).and_then(|()| {
             let manifest_file = temp.join("package.json");
             let mut manifest: Value = serde_json::from_slice(&std::fs::read(&manifest_file)?)?;
             let size = folder_size(&temp);
@@ -343,6 +357,7 @@ impl UserExtensions {
 pub enum Job {
     InstallVsix(PathBuf),
     InstallGallery(PathBuf, Box<GalleryExtension>),
+    InstallFolder(PathBuf),
     Uninstall(String),
     /// An enablement change: the extensions to start and the ids to stop, nothing on disk.
     Delta(Vec<ScannedExtension>, Vec<String>),
@@ -368,6 +383,11 @@ impl WindowExtensions {
             }
             Job::InstallGallery(vsix, gallery) => {
                 let installed = self.user.install_gallery(&vsix, &gallery)?;
+                let id = installed.id.clone();
+                (vec![installed], vec![id])
+            }
+            Job::InstallFolder(folder) => {
+                let installed = self.user.install_folder(&folder)?;
                 let id = installed.id.clone();
                 (vec![installed], vec![id])
             }
@@ -463,6 +483,24 @@ fn delete_folder(location: &Path) -> anyhow::Result<()> {
     let renamed = location.with_file_name(format!("{name}.{}{DELETED_FOLDER_POSTFIX}", unique_suffix()));
     std::fs::rename(location, &renamed)?;
     Ok(std::fs::remove_dir_all(renamed)?)
+}
+
+/// Symbolic links are copied as links.
+fn copy_folder(from: &Path, to: &Path) -> anyhow::Result<()> {
+    for child in std::fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
+        let child = child?;
+        let target = to.join(child.file_name());
+        let kind = child.file_type()?;
+        if kind.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(child.path())?, &target)?;
+        } else if kind.is_dir() {
+            std::fs::create_dir_all(&target)?;
+            copy_folder(&child.path(), &target)?;
+        } else {
+            std::fs::copy(child.path(), &target)?;
+        }
+    }
+    Ok(())
 }
 
 fn folder_size(folder: &Path) -> u64 {

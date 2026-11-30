@@ -1,7 +1,8 @@
 //! `workbench.action.importSettings` and its first-run offer (port feature, Artur): pick an installed VS Code,
 //! Cursor or VSCodium, see what will be imported, and write it into the current profile; the extensions are
-//! installed again from Open VSX.
+//! installed again from Open VSX, and the ones Open VSX cannot give are copied from that editor's extensions folder.
 
+use exthost::extension_management::Job;
 use gpui::{Context, Window};
 use serde_json::Value;
 
@@ -99,12 +100,13 @@ impl Workbench {
                 extensions: if chosen.contains(&3) { import.extensions } else { Vec::new() },
                 disabled_extensions: if chosen.contains(&3) { import.disabled_extensions } else { Vec::new() },
             };
-            let _ = workbench.update_in(cx, |workbench, window, cx| workbench.write_settings_import(source.name, import, window, cx));
+            let _ = workbench.update_in(cx, |workbench, window, cx| workbench.write_settings_import(&source, import, window, cx));
         })
         .detach();
     }
 
-    fn write_settings_import(&mut self, name: &'static str, import: Import, window: &mut Window, cx: &mut Context<Self>) {
+    fn write_settings_import(&mut self, source: &Source, import: Import, window: &mut Window, cx: &mut Context<Self>) {
+        let name = source.name;
         let Some(profile) = self.user_data_profiles.state.as_ref().map(|state| state.current.clone()) else { return };
         let settings_file = self.settings.lock().unwrap().user_files().settings.clone();
         let target = Target { settings: &settings_file, keybindings: &profile.keybindings_resource, snippets_home: &profile.snippets_home };
@@ -126,7 +128,7 @@ impl Workbench {
             }
         }
         let message = format!(
-            "Imported from {name}: {} settings, {} keyboard shortcuts, {} snippet files; installing {} extensions from Open VSX.",
+            "Imported from {name}: {} settings, {} keyboard shortcuts, {} snippet files; installing {} extensions from Open VSX, else from {name}'s extensions folder.",
             written.settings,
             written.keybindings,
             written.snippets,
@@ -137,9 +139,23 @@ impl Workbench {
         if missing.is_empty() {
             return;
         }
-        let failed = self.install_gallery_extensions(missing, window, cx);
+        let from_gallery = self.install_gallery_extensions(missing, window, cx);
+        let extensions_dir = source.extensions_dir.clone();
         cx.spawn(async move |workbench, cx| {
-            let failed = failed.await;
+            let mut failed = Vec::new();
+            for (id, reason) in from_gallery.await {
+                // A publisher the user did not trust stays out.
+                let folder = settings_import::extension_folder(&extensions_dir, &id).filter(|_| reason != super::trusted_publishers::CANCELED);
+                let Some(folder) = folder else {
+                    failed.push((id, reason));
+                    continue;
+                };
+                let Ok(reply) = workbench.update(cx, |workbench, _| workbench.host.run_extensions(Job::InstallFolder(folder))) else { return };
+                match reply.await.unwrap_or_else(|_| Err("The extension host is not running.".into())) {
+                    Ok(running) => drop(workbench.update(cx, |workbench, cx| workbench.set_running_extensions(running, cx))),
+                    Err(error) => failed.push((id, format!("{reason} Copying it from {name} failed: {error}"))),
+                }
+            }
             if failed.is_empty() {
                 return;
             }
@@ -226,15 +242,12 @@ pub(super) mod tests {
         url
     }
 
-    /// extensionManagementService.ts `installGalleryExtensions`: the extensions of two untrusted publishers ask for
-    /// trust once, in one dialog that names both.
-    #[gpui::test]
-    fn imported_extensions_ask_for_publisher_trust_once(cx: &mut TestAppContext) {
-        let gallery_url = two_publisher_gallery();
+    /// A window whose profile lives in a fresh temporary `dir`, installing from `gallery_url`.
+    fn import_window<'a>(name: &str, gallery_url: String, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-settings-import-trust-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("code-gpui-settings-import-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let user = dir.join("data/User");
         std::fs::create_dir_all(&user).unwrap();
@@ -248,14 +261,41 @@ pub(super) mod tests {
             workbench.gallery_url = gallery_url;
             workbench
         });
+        (workbench, cx, dir)
+    }
+
+    /// extensionManagementService.ts `installGalleryExtensions`: the extensions of two untrusted publishers ask for
+    /// trust once, in one dialog that names both.
+    #[gpui::test]
+    fn imported_extensions_ask_for_publisher_trust_once(cx: &mut TestAppContext) {
+        let (workbench, cx, dir) = import_window("trust", two_publisher_gallery(), cx);
         let ids = vec!["redhat.vscode-yaml".to_owned(), "beta.vscode-yaml".to_owned()];
+        let source = Source { name: "VS Code", user_dir: dir.join("Code/User"), extensions_dir: dir.join(".vscode/extensions") };
         let import = Import { extensions: ids, disabled_extensions: vec!["beta.vscode-yaml".into()], ..Import::default() };
-        workbench.update_in(cx, |workbench, window, cx| workbench.write_settings_import("VS Code", import, window, cx));
+        workbench.update_in(cx, |workbench, window, cx| workbench.write_settings_import(&source, import, window, cx));
         cx.run_until_parked();
         let messages: Vec<String> = workbench.read_with(cx, |workbench, _| workbench.dialogs.iter().map(|shown| shown.dialog.message.clone()).collect());
         assert_eq!(messages, ["Do you trust publishers \"Red Hat\" and \"Beta\"?"]);
         let disabled = workbench.read_with(cx, |workbench, _| crate::extension_enablement::identifiers(&workbench.profile_storage.lock().unwrap(), crate::extension_enablement::DISABLED_EXTENSIONS_STORAGE_PATH));
         assert_eq!(disabled.iter().map(|identifier| identifier.id.as_str()).collect::<Vec<_>>(), ["beta.vscode-yaml"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An extension Open VSX does not have is copied from the source's extensions folder; one missing there too is
+    /// reported with the gallery's reason alone. The test host does not run, so the copy fails with that error.
+    #[gpui::test]
+    fn extensions_open_vsx_lacks_are_copied_from_the_source(cx: &mut TestAppContext) {
+        let empty = serde_json::json!({ "results": [{ "extensions": [], "resultMetadata": [{ "metadataType": "ResultCount", "metadataItems": [{ "name": "TotalCount", "count": 0 }] }] }] });
+        let (workbench, cx, dir) = import_window("copy", serve_gallery(empty.to_string()), cx);
+        let source = Source { name: "VS Code", user_dir: dir.join("Code/User"), extensions_dir: dir.join(".vscode/extensions") };
+        std::fs::create_dir_all(source.extensions_dir.join("alpha.one-1.0.0")).unwrap();
+        std::fs::write(source.extensions_dir.join("alpha.one-1.0.0/package.json"), r#"{ "name": "one", "publisher": "alpha", "version": "1.0.0" }"#).unwrap();
+        let import = Import { extensions: vec!["alpha.one".into(), "beta.two".into()], ..Import::default() };
+        workbench.update_in(cx, |workbench, window, cx| workbench.write_settings_import(&source, import, window, cx));
+        cx.run_until_parked();
+        let messages: Vec<String> = workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().map(|item| item.message.raw.clone()).collect());
+        let expected = "Extensions from VS Code that were not installed:\nalpha.one: The extension 'alpha.one' cannot be installed because it was not found. Copying it from VS Code failed: The extension host is not running.\nbeta.two: The extension 'beta.two' cannot be installed because it was not found.";
+        assert!(messages.iter().any(|message| message == expected), "{messages:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

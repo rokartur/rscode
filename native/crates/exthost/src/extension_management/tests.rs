@@ -51,6 +51,22 @@ fn installs_a_vsix_into_the_profile() {
 }
 
 #[test]
+fn installs_another_editors_extension_folder_without_its_metadata() {
+    let fixture = Fixture::new("folder");
+    let folder = fixture.root.join("vscode/port.sample-1.0.0-darwin-arm64");
+    std::fs::create_dir_all(folder.join("out")).unwrap();
+    let manifest = json!({ "name": "Sample", "publisher": "Port", "version": "1.0.0", "engines": { "vscode": "^1.80.0" }, "__metadata": { "id": "marketplace-uuid", "source": "gallery" } });
+    std::fs::write(folder.join("package.json"), manifest.to_string()).unwrap();
+    std::fs::write(folder.join("out/main.js"), "exports.activate = () => {};").unwrap();
+    let installed = fixture.extensions.install_folder(&folder).unwrap();
+    assert_eq!(installed.location, fixture.extensions.folder.join("port.sample-1.0.0"));
+    assert!(installed.location.join("out/main.js").is_file());
+    assert_eq!(installed.description["uuid"], Value::Null);
+    assert_eq!(fixture.profile_ids(), [("port.sample".to_owned(), "port.sample-1.0.0".to_owned())]);
+    assert!(folder.join("package.json").is_file(), "the source folder stays");
+}
+
+#[test]
 fn keeps_double_spaces_in_manifest_strings() {
     let fixture = Fixture::new("spaces");
     let manifest = json!({ "name": "sample", "publisher": "port", "version": "1.0.0", "engines": { "vscode": "^1.80.0" }, "description": "a  b" }).to_string();

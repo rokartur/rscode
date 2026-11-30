@@ -87,6 +87,15 @@ fn an_empty_profile_takes_keybindings_json_with_its_comments() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+#[test]
+fn finds_an_extensions_folder_by_extensions_json_else_by_its_manifest() {
+    let vscode = source("VS Code").extensions_dir;
+    assert_eq!(extension_folder(&vscode, "rust-lang.rust-analyzer"), Some(vscode.join("rust-lang.rust-analyzer-0.3.2000")));
+    assert_eq!(extension_folder(&vscode, "vscodevim.vim"), None);
+    let vscodium = source("VSCodium").extensions_dir;
+    assert_eq!(extension_folder(&vscodium, "vscodevim.vim"), Some(vscodium.join("vscodevim.vim-1.29.0")));
+}
+
 /// The extensions VS Code has disabled (`extensionsIdentifiers/disabled` in its global storage) are read, and the
 /// database is opened read-only.
 #[test]
