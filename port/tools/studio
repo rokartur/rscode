@@ -29,7 +29,7 @@ stale=$(mktemp)
 trap 'rm -f "$stale" "$sync_lock"' EXIT
 # A mirror without alternates still has the full .git of the old rsync copy: replace it with a light one.
 # A mixed reset moves only the index, so file mtimes and the cargo build stay as they are.
-# A mirror of a tree without src/ (split, roadmap milestone 22) reads upstream from the Studio's 1.147.0 reference: upstream -> ~/Developer/vscode-ref.
+# A mirror of a tree without src/ (split, milestone 22) reads upstream from the Studio's 1.147.0 reference: upstream -> ~/Developer/vscode-ref.
 ssh studio "cd ~/$work/$name && bash -c 'test -f .git/objects/info/alternates || { rm -rf .git && git init -q && echo ~/$work/git.git/objects > .git/objects/info/alternates; }; git reset -q $head && git clean -fdq && { git cat-file -e HEAD:src 2>/dev/null || test -e upstream || ln -s ~/Developer/vscode-ref upstream; } && git ls-files -m -z'" > "$stale"
 # Diff against HEAD, not the index: staged changes (a merge being resolved) must travel too.
 # openrsync has no --ignore-missing-args: leave out files deleted here.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Product shell checks that need the window (roadmap section 19), run on the Studio after a release build:
+// Product shell checks that need the window (milestone 19), run on the Studio after a release build:
 // - relaunch: changing `window.nativeTabs` in settings.json must ask to restart; Restart must start the app again
 //   with the same arguments and quit this one.
 //   port/tools/studio 'port/tools/shell-gui-check'

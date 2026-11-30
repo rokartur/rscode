@@ -20,7 +20,7 @@ Equal versions: report "VSRustium follows the newest release" and stop. Otherwis
 
 ## 3. Triage
 
-The **skip set** is everything the port leaves out by Artur's decisions: AI (chat, agents, agent host, sessions, Copilot, MCP, language models, inline chat, embeddings, speech), sign-in and accounts (authentication, GitHub sign-in), Settings Sync, remote and tunnels, Microsoft services (experiments, surveys, issue reporter), telemetry, and the integrated browser. The full list is in `port/notes.md` (the "Decision (Artur)" lines) and the "Decisions (Artur)" rows of `port/roadmap.md`.
+The **skip set** is everything the port leaves out by Artur's decisions: the "removed parts" row of the ledger's Work table (`rg -n '^\| Decisions' port/ledger.md`), with the reasons in the "Decision (Artur)" lines of `port/notes.md`.
 
 Read the diff of every group except "removed by decision" (`git -C upstream diff <from> <to> -- <files>`) and give each change one verdict:
 
@@ -37,7 +37,7 @@ Done when every row and file of the tool's output, outside "removed by decision"
 Write `port/plans/uplift-<from>-to-<to>.md`:
 
 1. Summary: both versions, the tool's group counts, lines to port against lines skipped.
-2. Setup: check out `<to>` in `~/Developer/vscode-ref` on the Studio, compile it and its extensions (see `port/notes.md` "Reference"), refresh the pixel-check baseline and the api-tests reference numbers (`port/results/api-tests-reference.md`), `git -C upstream checkout <to>`, refresh `port/patches/` against it, bump `VERSION`, rerun `bun port/tools/gen-ledger.ts` for new rows.
+2. Setup: check out `<to>` in `~/Developer/vscode-ref` on the Studio, compile it and its extensions (the "Reference" line under Layout in `port/notes.md`), refresh the pixel-check baseline and the api-tests reference numbers (`port/results/api-tests-reference.md`), `git -C upstream checkout <to>`, refresh `port/patches/` against it, bump `VERSION`, rerun `bun port/tools/gen-ledger.ts` for new rows.
 3. Work items grouped by milestone, each with its row, the change, the upstream files and the check that proves it (ui-pair, api-tests suite, cargo test).
 4. Skipped: one line per skip-set area with its line count.
 5. A session split: about 3000 changed lines to port per session, grouped by milestone so sessions touch different files.

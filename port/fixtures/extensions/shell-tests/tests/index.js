@@ -1,4 +1,4 @@
-// Product shell round trips (roadmap section 19): MainThreadPower and MainThreadMeteredConnection answer the host
+// Product shell round trips (milestone 19): MainThreadPower and MainThreadMeteredConnection answer the host
 // with what macOS reports, and the host sees the product's name, URL scheme and version.
 const assert = require('assert');
 const { execFileSync } = require('child_process');

@@ -11,6 +11,7 @@ const workStatuses = ['open', 'in progress', 'waiting on Artur', 'later', 'done'
 const unitStatuses = ['todo', 'stub', 'ported', 'verified', 'removed', 'n/a'];
 const gapClasses = ['1', '2', '3', 'scheduling', 'linux'];
 const unfinished = (status: string) => ['ported', 'todo', 'stub'].includes(status);
+const maxEvidence = 2000;
 const errors: string[] = [];
 
 const milestones = new Map<string, string>();
@@ -27,13 +28,17 @@ for (const line of rowsOf(head.split('\n## Work')[1])) {
 // Evidence may hold `|` (MOCHA_GREP alternations), so the row ends at the last cell.
 const unitsOf = new Map<string, string[]>();
 for (const line of rowsOf(unitsTable)) {
-	const match = line.match(/^\| (\S+) \| [^|]+ \| (M\d+)? ?\| (\S+) \| ([^|]*?) ?\| .* \|$/);
+	const match = line.match(/^\| (\S+) \| [^|]+ \| (M\d+)? ?\| (\S+) \| ([^|]*?) ?\| (.*) \|$/);
 	if (!match) {
 		errors.push(`unit row does not parse: ${line.slice(0, 80)}`);
 		continue;
 	}
-	const [, id, milestone, status, gapCell] = match;
+	const [, id, milestone, status, gapCell, evidence] = match;
 	const gaps = gapCell ? gapCell.split(' <br> ') : [];
+	// Evidence names the checks; the story behind them goes to port/notes.md.
+	if (evidence.length > maxEvidence) {
+		errors.push(`\`${id}\`: evidence is ${evidence.length} chars, over ${maxEvidence}`);
+	}
 	if (!unitStatuses.includes(status)) {
 		errors.push(`\`${id}\`: unknown status "${status}"`);
 	}

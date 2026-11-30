@@ -1,4 +1,4 @@
-// Telemetry stays inert end to end (roadmap section 19): the API reports telemetry off, a telemetry logger never
+// Telemetry stays inert end to end (milestone 19): the API reports telemetry off, a telemetry logger never
 // reaches its sender, and the telemetry and experimentation packages resolve to the host's inert modules.
 const assert = require('assert');
 const vscode = require('vscode');

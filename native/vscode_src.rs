@@ -1,4 +1,4 @@
-// The VS Code tree the port reads (roadmap milestone 22): $VSCODE_SRC (relative to the repo root), else upstream/.
+// The VS Code tree the port reads (milestone 22): $VSCODE_SRC (relative to the repo root), else upstream/.
 // Included by the build scripts of app, diff, exthost and files, which export it as env!("VSCODE_SRC");
 // port/tools/vscode-src.sh and port/tools/vscode-src.ts resolve it the same way.
 fn emit_vscode_src() -> std::path::PathBuf {

@@ -34,7 +34,7 @@ Ask only for inputs that cannot be derived from the repository, issue, trace, or
 - Do not use `TestAppContext`, deterministic test executors, reduced test-only CRDT settings, fake clocks, fake filesystems, or fake services merely because setup is easier.
 - A narrow benchmark seam may simulate an external boundary such as a PTY, server, or filesystem event, but everything after that boundary should follow the production path.
 - A performance fix should normally include or extend a benchmark that reproduces its problem. If it does not, explain why before implementing the fix.
-- Every benchmark or profile invocation run by an agent must have a hard timeout of at most five minutes. Use `timeout_ms <= 300000` with the terminal tool.
+- Every benchmark or profile invocation run by an agent must have a hard timeout of at most five minutes. Run it on the Studio (`port/tools/studio 'cd native && timeout 300 cargo bench ...'`), never on this machine.
 - Run smoke and quick modes before measured runs. Never start an unbounded profile or Criterion run.
 - Do not run measured benchmarks concurrently. Parallel benchmark processes contaminate each other's results.
 - Preserve correctness assertions in benchmark fixtures. Faster output that loses work is not an improvement.
@@ -352,12 +352,12 @@ Do not treat a benchmark that only passes on the fixed branch as valid before un
 
 ## Profile with Instruments and xctrace
 
-Use the normal optimized `release-fast` build for benchmark timing. For attribution-focused profiling on macOS, build the exact target with linker deduplication disabled:
+Use the normal optimized `release` build for benchmark timing. For attribution-focused profiling on macOS, build the exact target with linker deduplication disabled:
 
 ```sh
 RUSTFLAGS="-C link-arg=-Wl,-no_deduplicate -C codegen-units=1" \
   cargo bench -p <package> --bench <target> \
-  --features bench-support --profile release-fast --no-run
+  --features bench-support --release --no-run
 ```
 
 These flags improve Rust symbol attribution but change code generation. Do not use that build for baseline timing numbers.
@@ -365,17 +365,17 @@ These flags improve Rust symbol attribution but change code generation. Do not u
 Run `dsymutil` on the exact executable printed by Cargo:
 
 ```sh
-dsymutil target/release-fast/deps/<target>-<hash>
+dsymutil target/release/deps/<target>-<hash>
 ```
 
-Prefer the `zed-bench` Instruments template, which combines Time Profiler data, CPU counters, and hang or microhang tables. Fall back to `Time Profiler` if it is unavailable:
+Record with the `Time Profiler` template:
 
 ```sh
-rm -rf /tmp/zed-profiles/<name>.trace
+rm -rf /tmp/gpui-profiles/<name>.trace
 xctrace record \
-  --template "zed-bench" \
-  --output /tmp/zed-profiles/<name>.trace \
-  --launch -- target/release-fast/deps/<target>-<hash> \
+  --template "Time Profiler" \
+  --output /tmp/gpui-profiles/<name>.trace \
+  --launch -- target/release/deps/<target>-<hash> \
   --bench <workload-filter> --profile-time 10
 ```
 
@@ -383,7 +383,7 @@ Running a Criterion executable directly requires `--bench`. `--profile-time` rep
 
 Inspect the trace table of contents and export only focused tables such as `time-sample`; never load a complete `.trace` or large XML export into agent context. Filter by target PID, main thread when investigating foreground stalls, running state, and timer-fired samples. Symbolicate with the exact binary, dSYM, architecture, and load address using `atos`, then use `rustfilt` for Rust names.
 
-If the profile contains a large `<deduplicated_symbol>` bucket or implausible functions, stop treating its symbol-level attribution as actionable and recapture with `-Wl,-no_deduplicate`. Report both flat leaf and inclusive bottom-up profiles. Load the `xctrace-rust-profile` skill for the complete export and symbolication workflow.
+If the profile contains a large `<deduplicated_symbol>` bucket or implausible functions, stop treating its symbol-level attribution as actionable and recapture with `-Wl,-no_deduplicate`. Report both flat leaf and inclusive bottom-up profiles.
 
 Trace bundles can contain process environments, paths, source, and credentials. Keep them local, inspect focused exports, and never paste raw trace metadata into a shared thread.
 

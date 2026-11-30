@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// What VoiceOver reads (roadmap section 19): opens the port, or the reference with REF_APP=1, on a copy of
+// What VoiceOver reads (milestone 19): opens the port, or the reference with REF_APP=1, on a copy of
 // port/fixtures/workspace with notes.txt, then dumps the window's accessibility tree through cua-driver (the AX API
 // VoiceOver uses) after each step: the editor focused, two lines down, the Explorer focused, and Accessibility Help
 // (Alt+F1). For the port it exits 1 when the Explorer tree, its rows, the editor text area or the help's text are missing. Run on the Studio:

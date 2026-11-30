@@ -1,5 +1,5 @@
 #!/bin/bash
-# Network capture (roadmap section 19): runs vsrustium on a copy of port/fixtures/workspace with a fresh user data
+# Network capture (milestone 19): runs vsrustium on a copy of port/fixtures/workspace with a fresh user data
 # dir and no user action for DURATION seconds (default 600) and lists every process of its tree that sent or got
 # bytes over a non-loopback interface (nettop, 1 s samples; the tree sampled 5 times a second). Run on the Studio after a release build:
 #   port/tools/studio 'port/tools/network-capture'      env DURATION=<s>, ARGS="<more vsrustium arguments>",

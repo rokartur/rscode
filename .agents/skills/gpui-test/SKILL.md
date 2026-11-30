@@ -1,7 +1,7 @@
 ---
 name: gpui-test
 description: >-
-  Use when writing, debugging, or reproducing GPUI tests in Zed, including
+  Use when writing, debugging, or reproducing GPUI tests in the port (native/), including
   gpui::test arguments, TestAppContext parameters, scheduler seeds,
   ITERATIONS/SEED reproduction, parking failures, and pending task traces.
 ---
@@ -9,6 +9,8 @@ description: >-
 # GPUI Test Debugging
 
 Use this skill when the user asks about `#[gpui::test]`, GPUI test seeds or iterations, deterministic scheduler failures, parking/pending task failures, or how to reproduce a flaky GPUI test.
+
+Every command below runs on the Studio from `native/`: `port/tools/studio 'cd native && SEED=3 cargo test -q -p app <test_name> -- --nocapture'`. The port's GPUI is the vendored `native/vendor/wu/crates/gpui`.
 
 ## What `#[gpui::test]` does
 
