@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use crate::commands::Outcome;
 use crate::contextkey;
-use crate::menus::{EDITOR_ACTIONS_TOGGLE, Entry, MenuAction, MenuId, MenuItem, TITLE_BAR_TOGGLES, menu_actions, menu_group_actions};
+use crate::menus::{EDITOR_ACTIONS_TOGGLE, Entry, MenuAction, MenuId, MenuItem, TITLE_BAR_TOGGLES, compare_menu_items, menu_actions, menu_group_actions};
 
 const REVEAL_PATH_COMMAND: &str = "workbench.action.revealPathInFinder";
 /// The command center's one item, `CommandCenterCenter`.
@@ -74,16 +74,20 @@ impl Workbench {
         self.show_context_menu_actions(actions, &context, Bounds { origin: pointer, size: Size::default() }, Vec::new(), window, cx);
     }
 
-    /// titlebarPart.ts `globalToolbarMenu`: the buttons of `MenuId.TitleBar`'s `group`, `0_leading` or `navigation`.
+    /// titlebarPart.ts `globalToolbarMenu`: the buttons of `MenuId.TitleBar`'s `group`, `0_leading` or `navigation`; a
+    /// submenu is a dropdown (`SubmenuEntryActionViewItem`), left out while it has no actions.
     pub(super) fn title_bar_global_buttons(&self, group: &str, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Vec<(String, Stateful<Div>)> {
         let context = self.key_context(window);
+        let mut items: Vec<&MenuItem> = self.menus.iter().filter(|item| item.menu == MenuId::TitleBar && item.group == group && item.when.as_ref().is_none_or(|when| when.evaluate(&context))).collect();
+        items.sort_by(|a, b| compare_menu_items(a, b));
         let mut buttons = Vec::new();
-        for action in menu_group_actions(&self.menus, MenuId::TitleBar, &context, |item_group| item_group == group) {
-            // shortcut: a submenu gets no dropdown button, port SubmenuItemActionViewItem when an extension needs one.
-            let MenuAction::Command { id, title, .. } = action else { continue };
-            let button = match id.as_str() {
-                "notifications.toggleList" => self.notifications_title_bar_item(foreground, cx),
-                _ => self.command_button(&id, title, Vec::new(), foreground, cx),
+        for item in items {
+            let title = crate::nls::localize_in("TitleBar", &item.title).into_owned();
+            let (id, button) = match &item.entry {
+                Entry::Command { id, .. } if id == "notifications.toggleList" => (id.clone(), self.notifications_title_bar_item(foreground, cx)),
+                Entry::Command { id, .. } => (id.clone(), self.command_button(id, title, Vec::new(), foreground, cx)),
+                Entry::Submenu { submenu, .. } if menu_actions(&self.menus, *submenu, &context).is_empty() => continue,
+                Entry::Submenu { submenu, .. } => (format!("{submenu:?}"), self.submenu_button(*submenu, self.submenu_icons.get(submenu), title, context.clone(), Vec::new(), foreground, cx)),
             };
             let selector = format!("title-bar-action-{id}");
             buttons.push((id, button.debug_selector(move || selector)));

@@ -174,6 +174,10 @@ fn the_title_bar_menu_shows_contributed_global_actions(cx: &mut TestAppContext) 
             let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
             workbench.menus.push(MenuItem { menu: MenuId::TitleBar, entry, title: id.into(), group: group.into(), order: 1., when: None });
         }
+        let entry = Entry::Command { id: "port.inside".into(), precondition: None, toggled: None, alt: None };
+        workbench.menus.push(MenuItem { menu: MenuId::Test, entry, title: "port.inside".into(), group: String::new(), order: 1., when: None });
+        let entry = Entry::Submenu { submenu: MenuId::Test, toggled: None };
+        workbench.menus.push(MenuItem { menu: MenuId::TitleBar, entry, title: "port.submenu".into(), group: "navigation".into(), order: 2., when: None });
     });
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
@@ -183,6 +187,11 @@ fn the_title_bar_menu_shows_contributed_global_actions(cx: &mut TestAppContext) 
     let nav = left("title-bar-action-port.nav", cx);
     let bell = left("title-bar-action-notifications.toggleList", cx);
     assert!(lead < customize && customize < nav && nav < bell, "{lead:?} {customize:?} {nav:?} {bell:?}");
+    let submenu = cx.debug_bounds("title-bar-action-Test").expect("the submenu's dropdown");
+    assert!(nav < submenu.left() && submenu.left() < bell, "the submenu sorts after port.nav: {submenu:?}");
+    cx.simulate_click(submenu.center(), Modifiers::default());
+    assert_eq!(menu_titles(&workbench, cx), ["port.inside"], "the dropdown opens the submenu");
+    workbench.update(cx, |workbench, _| workbench.context_menu = None);
     let more = cx.debug_bounds("title-bar-more").expect("the overflow holds port.more");
     workbench.update_in(cx, |workbench, window, cx| workbench.show_editor_title_menu(more, true, window, cx));
     assert_eq!(menu_titles(&workbench, cx), ["port.more"]);

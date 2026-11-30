@@ -6,6 +6,7 @@ use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
 use super::super::editor_groups::MAIN_PART;
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
+use crate::menus::{Entry, MenuId, MenuItem};
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
@@ -254,4 +255,27 @@ fn an_editor_windows_title_bar_toolbars_are_its_own_tab_stops(cx: &mut TestAppCo
     window_cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
     window_cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.is_compact_part(part)));
+}
+
+/// titlebarPart.ts `globalActionsEnabled`: an editor window's title bar shows `MenuId.TitleBar`'s actions until it
+/// turns compact.
+#[gpui::test]
+fn an_editor_windows_title_bar_shows_the_global_actions_until_compact(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("title-global", &["a.txt", "b.txt"], cx);
+    workbench.update(cx, |workbench, _| {
+        for (id, group) in [("port.lead", "0_leading"), ("port.nav", "navigation")] {
+            let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+            workbench.menus.push(MenuItem { menu: MenuId::TitleBar, entry, title: id.into(), group: group.into(), order: 1., when: None });
+        }
+    });
+    run(&workbench, "workbench.action.moveEditorToNewWindow", cx);
+    let handle = editor_window(&workbench, cx);
+    let mut window_cx = VisualTestContext::from_window(handle, cx);
+    let drawn = |cx: &mut VisualTestContext| ["title-bar-action-port.lead", "title-bar-action-port.nav"].map(|selector| cx.debug_bounds(selector).is_some());
+
+    window_cx.run_until_parked();
+    assert_eq!(drawn(&mut window_cx), [true; 2]);
+    handle.update(&mut window_cx, |_, window, cx| workbench.update(cx, |workbench, cx| drop(workbench.execute_command("workbench.action.enableCompactAuxiliaryWindow", vec![], window, cx)))).unwrap();
+    window_cx.run_until_parked();
+    assert_eq!(drawn(&mut window_cx), [false; 2]);
 }
