@@ -255,7 +255,10 @@ impl Workbench {
         div()
             .id("repl-session-select")
             .relative()
-            .min_w(px(100.))
+            // actionbar.css `.select-container`: `flex: 1` up to 170px. shortcut: fixed 170px, where the reference
+            // shrinks to 60px in a panel too narrow for its actions; flex it if a narrow panel matters.
+            .w(px(170.))
+            .overflow_hidden()
             .h(px(24.))
             .flex()
             .items_center()
