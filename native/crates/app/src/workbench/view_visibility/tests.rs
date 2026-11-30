@@ -109,6 +109,17 @@ fn the_debug_container_more_actions_list_its_view_container_title_items(cx: &mut
     }).collect();
     assert!(commands.contains(&"c.more"), "{menu:?}");
     assert!(!commands.contains(&"c.explorer"), "{menu:?}");
+    // debugViewlet.ts `debug.toggleReplIgnoreFocus` in group `3_toggleRepl` of the Views submenu, before the view toggles.
+    let views = menu.iter().find_map(|action| match action {
+        MenuAction::Submenu { title, actions, .. } if title == "Views" => Some(actions.clone()),
+        _ => None,
+    });
+    let views = views.expect("the Views submenu");
+    assert!(matches!(&views[0], MenuAction::Command { id, title, checked: false, .. } if id == "debug.toggleReplIgnoreFocus" && title == "Debug Console"), "{views:?}");
+    assert!(matches!(views[1], MenuAction::Separator), "{views:?}");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.container_more_menu.is_some_and(|(container, shown)| container == "debug" && shown == workbench.context_menus_shown)), "the `...` shows pressed");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("debug.toggleReplIgnoreFocus", Vec::new(), window, cx)));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.panel_view_visible(crate::workbench::debug_console::DEBUG_PANEL_ID)));
 }
 
 /// modernUI padding.css and debugViewlet.css: beside the launch picker the title label takes `flex: 1` and the actions

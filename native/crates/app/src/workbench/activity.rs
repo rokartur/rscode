@@ -137,6 +137,8 @@ impl Workbench {
             "workbench.view.scm" => badges.push(Badge::Number(self.scm_badge())),
             "workbench.view.extensions" => badges.push(Badge::Number(self.extensions_badge().map_or(0, |(count, _)| count as u64))),
             "workbench.view.testing" => badges.extend(self.testing_badge()),
+            // debugService.ts `onDidChangeCallStack`: the Call Stack's container counts the sessions without a parent.
+            "workbench.view.debug" => badges.push(Badge::Number(self.debug.sessions.iter().filter(|session| session.parent.is_none()).count() as u64)),
             _ => {}
         }
         badges

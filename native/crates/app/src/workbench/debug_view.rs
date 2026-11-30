@@ -430,7 +430,7 @@ impl Workbench {
 
     /// A tree row; listWidget.ts `MouseController` moves the list focus to a clicked or right-clicked row and the
     /// selection to a clicked one.
-    pub(super) fn debug_row(&self, key: String, depth: usize, twistie: Option<bool>, selected: bool, list_focused: bool, cx: &Context<Self>) -> gpui::Stateful<Div> {
+    pub(super) fn debug_row(&self, key: String, depth: usize, twistie_expanded: Option<bool>, selected: bool, list_focused: bool, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let is_focus = self.debug_view.focused_row.as_deref() == Some(key.as_str());
         let (clicked, right_clicked) = (key.clone(), key.clone());
         let row = div()
@@ -442,7 +442,8 @@ impl Workbench {
             .flex()
             .items_center()
             .cursor_pointer()
-            .pl(px(INDENT * depth as f32 + 4.))
+            // abstractTree.ts `DefaultIndent` (8px) plus the twistie's translateX(3px) (tree.css).
+            .pl(px(INDENT * depth as f32 + 11.))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, _, cx| {
                 workbench.debug_view.focused_row = Some(clicked.clone());
                 workbench.debug_view.selected = Some(clicked.clone());
@@ -452,14 +453,15 @@ impl Workbench {
                 workbench.debug_view.focused_row = Some(right_clicked.clone());
                 cx.notify();
             }));
-        let mut row = self.list_row_selection(row, selected, is_focus, list_focused);
+        let row = self.list_row_selection(row, selected, is_focus, list_focused);
         let foreground = self.foreground_or("icon.foreground");
-        row = match twistie {
-            Some(true) => row.child(self.icon("chevron-down", 16., 16., foreground)),
-            Some(false) => row.child(self.icon("chevron-right", 16., 16., foreground)),
-            None => row.child(div().w(px(16.)).flex_none()),
-        };
-        row
+        // tree.css `.monaco-tl-twistie`: 16px and `padding-right: 6px` less the 3px shift, before the contents.
+        let twistie = div().w(px(19.)).flex_none();
+        row.child(match twistie_expanded {
+            Some(true) => twistie.child(self.icon("chevron-down", 16., 16., foreground)),
+            Some(false) => twistie.child(self.icon("chevron-right", 16., 16., foreground)),
+            None => twistie,
+        })
     }
 
     /// debugExpressionRenderer.ts `renderExpressionValue`: numbers, strings and booleans in their token colors.
@@ -491,7 +493,11 @@ impl Workbench {
                 true => variable.name.clone(),
                 false => format!("{} =", variable.name),
             };
-            label = label.child(div().text_color(self.color("debugTokenExpression.name")).when(dimmed, |name| name.opacity(0.5)).child(self.find_highlighted_text(name, highlights)));
+            // Only the debug hover passes matches: outside a `.pane-body`, style.css recolors them with `list.highlightForeground`.
+            let color = self.color("list.highlightForeground");
+            let byte = |chars: usize| name.char_indices().nth(chars).map_or(name.len(), |(byte, _)| byte);
+            let styles: Vec<_> = highlights.iter().map(|range| (byte(range.start)..byte(range.end), gpui::HighlightStyle { color: Some(color.into()), ..Default::default() })).collect();
+            label = label.child(div().text_color(self.color("debugTokenExpression.name")).when(dimmed, |name| name.opacity(0.5)).child(gpui::StyledText::new(name).with_highlights(styles)));
         }
         label.children(lazy_button).child(div().when(!variable.name.is_empty(), |value| value.ml(px(6.))).text_color(self.value_color(variable)).overflow_hidden().text_ellipsis().child(variable.value.clone()))
     }
@@ -773,6 +779,19 @@ impl Workbench {
         div().flex().min_w_0().ml(px(10.4)).mr(px(12.)).justify_end().items_center().overflow_hidden().child(name).child(badge)
     }
 
+    /// breakpointsView.ts `updateSize` and debugViewlet.ts `updateBreakpointsMaxSize`: the body fits up to
+    /// `MAX_VISIBLE_BREAKPOINTS` (9) rows and grows no further while another debug view is expanded.
+    pub(super) fn limit_breakpoints_pane(&mut self) {
+        let model = &self.debug.model;
+        let new_function = usize::from(self.debug_view.editing == Some(Editing::NewFunctionBreakpoint));
+        let rows = model.exception_breakpoints_for(self.debug.focus.session.as_deref()).count() + model.function_breakpoints.len() + new_function + model.breakpoints.len() + model.instruction_breakpoints.len();
+        let minimum = (9. * ROW_HEIGHT).min(rows as f32 * ROW_HEIGHT);
+        let Some(view) = self.panes_mut(super::view_panes::PaneContainer::Debug).view.as_mut() else { return };
+        let Some(index) = view.ids().iter().position(|&id| id == BREAKPOINTS_VIEW) else { return };
+        let all_others_collapsed = (0..view.ids().len()).all(|other| other == index || !view.is_expanded(other));
+        view.set_body_limits(index, minimum, if all_others_collapsed { f32::INFINITY } else { minimum });
+    }
+
     fn breakpoint_rows(&self, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let mut rows = Vec::new();
         let model = &self.debug.model;
@@ -794,7 +813,7 @@ impl Workbench {
             let icon = if !breakpoint.base.enabled || !model.breakpoints_activated { "debug-breakpoint-function-disabled" } else { "debug-breakpoint-function" };
             rows.push(
                 self.debug_row(format!("function/{id}"), 0, None, self.row_selected(&format!("function/{id}")), list_focused, cx)
-                    .child(self.breakpoint_icon(icon, 16.))
+                    .child(self.breakpoint_row_icon(icon))
                     .child(self.debug_checkbox(&id, breakpoint.base.enabled, cx))
                     .child(div().child(breakpoint.name.clone()))
                     .into_any_element(),
@@ -814,7 +833,7 @@ impl Workbench {
             let uri = breakpoint.uri.clone();
             rows.push(
                 self.debug_row(format!("breakpoint/{id}"), 0, None, self.row_selected(&format!("breakpoint/{id}")), list_focused, cx)
-                    .child(self.breakpoint_icon(icon, 16.))
+                    .child(self.breakpoint_row_icon(icon))
                     .child(self.debug_checkbox(&id, breakpoint.base.enabled, cx))
                     .child(div().flex_none().child(name))
                     .child(div().flex_1().min_w_0().ml(px(6.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.)).text_color(description).child(folder))
@@ -840,7 +859,7 @@ impl Workbench {
             };
             rows.push(
                 self.debug_row(format!("instruction/{id}"), 0, None, self.row_selected(&format!("instruction/{id}")), list_focused, cx)
-                    .child(self.breakpoint_icon(icon, 16.))
+                    .child(self.breakpoint_row_icon(icon))
                     .child(self.debug_checkbox(&id, breakpoint.base.enabled, cx))
                     .child(div().child(format!("0x{:x}", breakpoint.address)))
                     .into_any_element(),
@@ -878,12 +897,21 @@ impl Workbench {
         self.icon(file, size, size, self.color(color))
     }
 
+    /// debugViewlet.css `.breakpoint > .codicon`, 19px wide in the twistie's place (`.breakpoint { margin-left: -19px }`).
+    fn breakpoint_row_icon(&self, icon: &str) -> Div {
+        div().w(px(19.)).ml(px(-19.)).flex_none().flex().justify_center().child(self.breakpoint_icon(icon, 16.))
+    }
+
     /// The enablement checkbox of a breakpoint row (breakpointsView.ts `createCheckbox`).
     fn debug_checkbox(&self, id: &str, enabled: bool, cx: &mut Context<Self>) -> Div {
         let id = id.to_owned();
         let border = self.color("checkbox.border");
         let background = self.color("checkbox.background");
-        let mut checkbox = div().id(gpui::SharedString::from(format!("check-{id}"))).size(px(16.)).mx(px(4.)).rounded(px(3.)).border_1().border_color(border).bg(background).flex().items_center().justify_center();
+        // debugViewlet.css `.breakpoint .monaco-custom-toggle.monaco-checkbox`: 18px, `margin-right: 4px`.
+        let mut checkbox = div().id(gpui::SharedString::from(format!("check-{id}"))).debug_selector({
+            let id = id.clone();
+            move || format!("check-{id}")
+        }).size(px(18.)).flex_none().mr(px(4.)).rounded(px(3.)).border_1().border_color(border).bg(background).flex().items_center().justify_center();
         if enabled {
             checkbox = checkbox.child(self.icon("check", 14., 14., self.color("checkbox.foreground")));
         }
@@ -1071,6 +1099,38 @@ mod tests {
     use crate::languages::Languages;
     use crate::theme::load_theme;
 
+    /// breakpointsView.ts `updateSize`: beside expanded debug views the Breakpoints body is as tall as its rows, and the
+    /// others share the rest by weight, as `restoreViewSizes` runs after it.
+    #[gpui::test]
+    fn the_breakpoints_pane_is_as_tall_as_its_rows(cx: &mut TestAppContext) {
+        let (workbench, cx, _host) = super::super::variable_menu::tests::stopped_session(cx, json!({}));
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug.model.add_breakpoints(&json!({ "scheme": "file", "path": "/app.js" }), vec![crate::debug::BreakpointData::at(5)]);
+            workbench.show_debug_view(cx);
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let sizes = workbench.read_with(cx, |workbench, _| {
+            let view = workbench.panes(super::super::view_panes::PaneContainer::Debug).view.as_ref().unwrap();
+            view.ids().iter().copied().zip(view.sizes().iter().copied()).collect::<Vec<_>>()
+        });
+        assert_eq!(sizes, [(VARIABLES_VIEW, 392.), (WATCH_VIEW, 238.), (CALL_STACK_VIEW, 294.), (BREAKPOINTS_VIEW, super::super::view_panes::HEADER_SIZE + ROW_HEIGHT)]);
+    }
+
+    /// debugViewlet.css: a breakpoint's icon takes the twistie's place (`margin-left: -19px`), so its checkbox lines up
+    /// with the exception rows' 30px into the row.
+    #[gpui::test]
+    fn a_breakpoint_checkbox_starts_where_the_twistie_ends(cx: &mut TestAppContext) {
+        let (workbench, cx, _host) = super::super::variable_menu::tests::stopped_session(cx, json!({}));
+        let id = workbench.update(cx, |workbench, cx| {
+            workbench.debug.model.add_breakpoints(&json!({ "scheme": "file", "path": "/app.js" }), vec![crate::debug::BreakpointData::at(5)]);
+            workbench.show_debug_view(cx);
+            workbench.debug.model.breakpoints[0].id().to_owned()
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let row = cx.debug_bounds(format!("breakpoint/{id}").leak()).expect("the breakpoint row");
+        let checkbox = cx.debug_bounds(format!("check-{id}").leak()).expect("the breakpoint's checkbox");
+        assert_eq!(checkbox.left() - row.left(), px(30.));
+    }
     #[gpui::test]
     fn every_section_header_shows_while_a_session_runs(cx: &mut TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -1183,6 +1243,21 @@ mod tests {
         // The test text system shapes bold .SystemUIFont as wide as regular, so this checks the 11px; ui-pair checks the weight.
         let bold = shape(gpui::FontWeight::BOLD, cx);
         assert!((width - bold).abs() < px(0.5), "debugViewlet.css `.debug-pane .scope`: {width:?} for bold 11px {bold:?}");
+    }
+
+    /// abstractTree.ts `DefaultIndent` 8px, then tree.css's 16px twistie with its 6px padding: a scope's label starts
+    /// 30px into its row, as ui-pair `debug/visualizer.json` local.png measures in the reference.
+    #[gpui::test]
+    fn a_scope_label_starts_after_the_tree_s_twistie(cx: &mut TestAppContext) {
+        let (workbench, cx, _host) = super::super::variable_menu::tests::stopped_session(cx, json!({}));
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug.scopes = vec![Variable { name: "Local: main".into(), variables_reference: 4, ..Variable::default() }];
+            workbench.show_debug_view(cx);
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let row = cx.debug_bounds("scope/Local: main").expect("the scope row");
+        let label = cx.debug_bounds("scope/Local: main/label").expect("the scope row's label");
+        assert_eq!(label.left() - row.left(), px(30.));
     }
 
     /// debug.contribution.css: a watch row's `.expression` label is 11px monospace on macOS.

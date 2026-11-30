@@ -214,7 +214,7 @@ impl Workbench {
         if !self.outline_pane.find.open {
             return None;
         }
-        let look = TreeFindLook { input: InputId::OutlineFind, message: self.outline_find_message(), filter_mode: self.outline_pane.view_state.filter_on_type, fuzzy: self.outline_find_fuzzy() };
+        let look = TreeFindLook { input: InputId::OutlineFind, message: self.outline_find_message(), filter_mode: self.outline_pane.view_state.filter_on_type, fuzzy: self.outline_find_fuzzy(), input_width: super::explorer_find::INPUT_WIDTH };
         Some(self.tree_find_widget(look, |workbench, window, cx| workbench.close_outline_find(window, cx), window, cx))
     }
 

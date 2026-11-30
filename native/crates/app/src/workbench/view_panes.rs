@@ -123,9 +123,8 @@ fn size_limits(expanded: bool, (minimum, maximum): (f32, f32)) -> (f32, f32) {
 }
 
 impl PaneView {
-    /// `addPanes` at their minimum sizes, the first layout, then `restoreViewSizes`: each pane at its stored size,
-    /// else its weight's share (`computeInitialSizes`) of the container's height, which is the pane view's and its
-    /// bottom gap.
+    /// `addPanes` at their minimum sizes, the first layout, then `restoreViewSizes` (`restore_sizes`). The pane view's
+    /// height and its bottom gap are the container's.
     pub fn new(height: f32, bottom_gap: f32, panes: &[(&'static str, bool, Option<f32>)], horizontal: bool) -> Self {
         let views = panes.iter().map(|&(_, expanded, _)| {
             let (minimum, maximum) = size_limits(expanded, default_body_limits(horizontal));
@@ -133,10 +132,6 @@ impl PaneView {
         });
         let mut split = SplitView::new(height, views.collect());
         split.layout(height);
-        let total_weight: f32 = panes.iter().map(|&(id, _, _)| view_weight(id)).sum();
-        for (index, &(id, _, size)) in panes.iter().enumerate() {
-            split.resize_view(index, size.unwrap_or((height + bottom_gap) * view_weight(id) / total_weight));
-        }
         let mut pane_view = PaneView {
             ids: panes.iter().map(|&(id, _, _)| id).collect(),
             expanded: panes.iter().map(|&(_, expanded, _)| expanded).collect(),
@@ -145,8 +140,19 @@ impl PaneView {
             split,
             horizontal,
         };
-        pane_view.remember_expanded_sizes();
+        let sizes: Vec<_> = panes.iter().map(|&(_, _, size)| size).collect();
+        pane_view.restore_sizes(height + bottom_gap, &sizes);
         pane_view
+    }
+
+    /// viewPaneContainer.ts `restoreViewSizes`: each pane at its stored size, else its weight's share
+    /// (`computeInitialSizes`) of the container's height.
+    pub fn restore_sizes(&mut self, container_height: f32, stored: &[Option<f32>]) {
+        let total_weight: f32 = self.ids.iter().map(|&id| view_weight(id)).sum();
+        for (index, &id) in self.ids.iter().enumerate() {
+            self.split.resize_view(index, stored[index].unwrap_or(container_height * view_weight(id) / total_weight));
+        }
+        self.remember_expanded_sizes();
     }
 
     pub fn ids(&self) -> &[&'static str] {
@@ -385,7 +391,16 @@ impl Workbench {
         self.layout_container(PaneContainer::Search, height, vec![(SEARCH_VIEW, false)], cx);
         let mut debug = self.debug_views();
         debug.extend(self.shown_views_of("debug").into_iter().map(|id| (id, true)));
-        self.layout_container(PaneContainer::Debug, height, debug, cx);
+        let created = self.layout_container(PaneContainer::Debug, height, debug, cx);
+        self.limit_breakpoints_pane();
+        // breakpointsView.ts `layoutBody` sets the pane's limits in the first layout, before `restoreViewSizes`.
+        if created {
+            let bottom_gap = self.pane_view_bottom_gap();
+            let panes = self.panes_mut(PaneContainer::Debug);
+            let view = panes.view.as_mut().expect("created above");
+            let stored: Vec<_> = view.ids().iter().map(|&id| panes.stored_sizes.get(id).copied()).collect();
+            view.restore_sizes(height + bottom_gap, &stored);
+        }
         self.layout_extensions_panes(height, cx);
         // testing.contribution.ts: the Test Explorer's `when` is `testing.providerCount > 0`.
         let mut testing = if self.testing.controllers.is_empty() { Vec::new() } else { vec![(TESTING_VIEW, false)] };
@@ -398,16 +413,16 @@ impl Workbench {
         }
     }
 
-    /// The container's own views still in it, then the views moved into it.
-    fn layout_container(&mut self, container: PaneContainer, height: f32, own: Vec<(&'static str, bool)>, cx: &mut Context<Self>) {
+    /// The container's own views still in it, then the views moved into it; whether it made a new pane view.
+    fn layout_container(&mut self, container: PaneContainer, height: f32, own: Vec<(&'static str, bool)>, cx: &mut Context<Self>) -> bool {
         let id = container.container_id();
         // A container moved to a panel is laid out there (panel.rs `panel_container_content`).
         if self.container_location(id) != super::layout::Part::SideBar {
-            return;
+            return false;
         }
         let mut views: Vec<_> = own.into_iter().filter(|(view, _)| self.stays_in(view, id)).collect();
         views.extend(self.moved_views_in(id));
-        self.layout_panes(container, height, views, false, cx);
+        self.layout_panes(container, height, views, false, cx)
     }
 
     /// The shown views moved into the container from their own, each with its descriptor's `collapsed`
@@ -424,8 +439,8 @@ impl Workbench {
     }
 
     /// The container's views by id with whether each starts collapsed: viewContainerModel.ts order (stored, else
-    /// declared) and collapsed state (stored, else the descriptor's `collapsed`).
-    pub(super) fn layout_panes(&mut self, container: PaneContainer, height: f32, mut descriptors: Vec<(&'static str, bool)>, horizontal: bool, cx: &mut Context<Self>) {
+    /// declared) and collapsed state (stored, else the descriptor's `collapsed`); whether it made a new pane view.
+    pub(super) fn layout_panes(&mut self, container: PaneContainer, height: f32, mut descriptors: Vec<(&'static str, bool)>, horizontal: bool, cx: &mut Context<Self>) -> bool {
         let panes = self.panes_mut(container);
         for &(id, _) in &descriptors {
             panes.focus.entry(id).or_insert_with(|| cx.focus_handle().tab_stop(true));
@@ -433,7 +448,7 @@ impl Workbench {
         let laid_out = panes.view.as_ref().is_some_and(|view| view.horizontal == horizontal && view.ids().len() == descriptors.len() && descriptors.iter().all(|(id, _)| view.ids().contains(id)));
         if laid_out {
             panes.view.as_mut().expect("checked above").layout(height);
-            return;
+            return false;
         }
         let storage_id = container_storage_id(container.key());
         let workspace_state = self.workspace_storage.lock().unwrap().get(&storage_id).and_then(|raw| serde_json::from_str::<Value>(raw).ok()).unwrap_or_default();
@@ -453,6 +468,7 @@ impl Workbench {
             pane_states.push((id, !state["collapsed"].as_bool().unwrap_or(collapsed_by_default), size));
         }
         panes.view = Some(PaneView::new(height, bottom_gap, &pane_states, horizontal));
+        true
     }
 
     /// viewContainerModel.ts `updateState`: collapsed and size per view in the workspace, order in the profile.
@@ -969,6 +985,16 @@ mod tests {
     fn equal_shares_are_of_the_container_with_its_bottom_gap() {
         let view = PaneView::new(662., BOTTOM_GAP, &[(SCM_CHANGES_VIEW, true, None), (SCM_HISTORY_VIEW, true, None)], false);
         assert_eq!(view.sizes(), vec![328., 334.]);
+    }
+
+    // The reference's stopped debug-node fixture: three breakpoint rows, Loaded Scripts collapsed.
+    #[test]
+    fn the_breakpoints_limit_before_the_weights_leaves_variables_the_larger_share() {
+        let panes = [(VARIABLES_VIEW, true, None), (WATCH_VIEW, true, None), (CALL_STACK_VIEW, true, None), (LOADED_SCRIPTS_VIEW, false, None), (super::super::debug_view::BREAKPOINTS_VIEW, true, None)];
+        let mut view = PaneView::new(662., BOTTOM_GAP, &panes, false);
+        view.set_body_limits(4, 66., 66.);
+        view.restore_sizes(662. + BOTTOM_GAP, &[None; 5]);
+        assert_eq!(view.sizes(), vec![201., 148., 191., 28., 94.]);
     }
 
     #[test]

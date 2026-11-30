@@ -434,7 +434,8 @@ impl Workbench {
     }
 }
 
-/// `v.iconClass`, `ThemeIcon.asClassName`'s `codicon codicon-{id}`; without one the action has no icon.
+/// `v.iconClass`, `ThemeIcon.asClassName`'s `codicon codicon-{id}`; without one the action has no icon, as
+/// variablesView.ts's `class: v.iconClass || 'debug-viz-icon'` ignores a Uri `iconPath` and no CSS styles `debug-viz-icon`.
 fn visualizer_icon(visualizer: &Value) -> Option<String> {
     let class = visualizer["iconClass"].as_str()?;
     class.split(' ').find_map(|part| part.strip_prefix("codicon-")).map(str::to_owned)
@@ -528,6 +529,7 @@ mod tests {
         let applicable = workbench.read_with(cx, |workbench, _| workbench.debug.visualizers.applicable.clone());
         assert_eq!(applicable, HashMap::from([(("s".to_owned(), 4, "x".to_owned()), vec![tree_visualizer()])]));
         assert_eq!(visualizer_icon(&tree_visualizer()).as_deref(), Some("graph"));
+        assert_eq!(visualizer_icon(&json!({ "iconPath": { "dark": { "path": "/x/icon.svg" } } })), None, "variablesView.ts draws no `iconPath`");
     }
 
     /// variablesView.ts `useVisualizer` on a tree: the row shows the tree's item, its children come from

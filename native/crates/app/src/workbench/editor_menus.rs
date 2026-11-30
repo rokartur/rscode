@@ -187,12 +187,15 @@ impl Workbench {
         let mut context = self.key_context(window);
         context.insert("editorLineNumber".into(), json!(line + 1));
         let arg = json!({ "lineNumber": line + 1, "uri": document_uri(editor) });
-        let mut actions = self.test_gutter_actions(line as u32 + 1, window);
-        let menu = crate::menus::menu_actions(&self.menus, MenuId::EditorLineNumberContext, &context);
-        if !actions.is_empty() && !menu.is_empty() {
-            actions.push(MenuAction::Separator);
+        // editorLineNumberMenu.ts `doShow`: the generators' groups sorted by name (`1_testing`, `2_debug`), then the menu.
+        let groups = [self.test_gutter_actions(line as u32 + 1, window), self.debug_gutter_actions(line as u32 + 1), crate::menus::menu_actions(&self.menus, MenuId::EditorLineNumberContext, &context)];
+        let mut actions = Vec::new();
+        for group in groups.into_iter().filter(|group| !group.is_empty()) {
+            if !actions.is_empty() {
+                actions.push(MenuAction::Separator);
+            }
+            actions.extend(group);
         }
-        actions.extend(menu);
         self.show_context_menu_actions(actions, &context, point_anchor(pointer), vec![arg], window, cx);
     }
 

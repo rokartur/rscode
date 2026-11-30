@@ -41,6 +41,8 @@ const INDENT: f32 = 8.;
 /// contentWidgets.ts: a widget keeps 22px from the page's top and bottom.
 const PAGE_PADDING: f32 = 22.;
 const FIND_PADDING: f32 = 30.;
+/// The find input's width in the reference's debug hover, 19px wider than in a view pane (ui-pair `debug/hover-find.json`).
+const FIND_INPUT_WIDTH: f32 = 174.5;
 
 pub(super) struct DebugHover {
     /// `hoverPosition`: the empty anchor under the mouse and the mouse there.
@@ -507,7 +509,7 @@ impl Workbench {
             .debug_selector(|| "debug-hover-tree".into())
             .track_scroll(&self.debug_hover.tree_scroll).flex().flex_col().h(px(height)).pt(px(padding)).overflow_y_scroll().cursor_pointer().children(rows);
         let find = find_open.then(|| {
-            let look = TreeFindLook { input: InputId::DebugHoverFind, message: self.debug_hover_find_message(), filter_mode: self.debug_hover_find_filter_mode(), fuzzy: self.debug_hover_find_fuzzy() };
+            let look = TreeFindLook { input: InputId::DebugHoverFind, message: self.debug_hover_find_message(), filter_mode: self.debug_hover_find_filter_mode(), fuzzy: self.debug_hover_find_fuzzy(), input_width: FIND_INPUT_WIDTH };
             self.tree_find_widget(look, |workbench, window, cx| workbench.close_debug_hover_find(window, cx), window, cx)
         });
         let tree = div().relative().child(rows).children(find);
