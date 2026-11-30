@@ -116,8 +116,7 @@ impl Workbench {
         match row {
             VariableMenuRow::Variable { menu, session, parent_reference, variable } => {
                 context.insert("debugProtocolVariableMenuContext".into(), json!(""));
-                // `getVariablesContext`; shortcut: the container is its `variablesReference` only, not the scope's or variable's protocol object.
-                let args = json!({ "sessionId": session, "container": { "variablesReference": parent_reference }, "variable": protocol_variable(variable) });
+                let args = json!({ "sessionId": session, "container": self.variable_container(*menu, session, *parent_reference), "variable": protocol_variable(variable) });
                 (*menu, vec![args])
             }
             VariableMenuRow::WatchExpression { id, name } => {
@@ -129,6 +128,22 @@ impl Workbench {
                 (MenuId::DebugWatchContext, vec![protocol_variable(variable)])
             }
         }
+    }
+
+    /// variablesView.ts `getVariablesContext` `container`: the parent scope's or variable's `toDebugProtocolObject`, or
+    /// `{ expression }` for the hover's evaluated expression (debugHover.ts finds it in the scopes without `supportsEvaluateForHovers`).
+    fn variable_container(&self, menu: MenuId, session: &str, parent_reference: i64) -> Value {
+        if menu == MenuId::DebugHoverContext
+            && let Some(shown) = self.debug_hover.shown.as_ref().filter(|shown| shown.value.variables_reference == parent_reference)
+        {
+            let evaluated = self.debug.session(session).is_some_and(|session| session.capabilities["supportsEvaluateForHovers"] == true);
+            return if evaluated { json!({ "expression": shown.value.name }) } else { protocol_variable(&shown.value) };
+        }
+        if let Some(scope) = self.debug.scopes.iter().find(|scope| scope.variables_reference == parent_reference) {
+            return json!({ "name": scope.name, "variablesReference": scope.variables_reference, "expensive": scope.expensive });
+        }
+        let mut siblings = self.debug.children.iter().filter(|((owner, _), _)| owner == session).flat_map(|(_, children)| children);
+        siblings.find(|child| child.variables_reference == parent_reference).map_or(Value::Null, protocol_variable)
     }
 
     /// variablesView.ts `canSetExpressionValue`.
@@ -413,6 +428,24 @@ pub(super) mod tests {
         let id = workbench.read_with(cx, |workbench, _| workbench.debug.model.watch_expressions[0].id.clone());
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("debug.removeWatchExpression", vec![json!({ "watchExpressionId": id, "name": "obj.x" })], window, cx)));
         assert!(workbench.read_with(cx, |workbench, _| workbench.debug.model.watch_expressions.is_empty()));
+    }
+
+    /// variablesView.ts `getVariablesContext`: `container` is the parent scope's or variable's protocol object.
+    #[gpui::test]
+    fn a_variable_row_menu_passes_its_parent_as_the_container(cx: &mut TestAppContext) {
+        let (workbench, cx, _host) = stopped_session(cx, json!({}));
+        workbench.update_in(cx, |workbench, _, _| {
+            workbench.debug.scopes = vec![Variable { name: "Local".into(), variables_reference: 4, ..Variable::default() }];
+            let parent = Variable { variables_reference: 7, ..variable("obj", "{...}", Some("obj")) };
+            workbench.debug.children.insert(("s".into(), 4), vec![parent]);
+        });
+        let container = |parent_reference: i64, cx: &mut gpui::VisualTestContext| {
+            let row = VariableMenuRow::Variable { menu: MenuId::DebugVariablesContext, session: "s".into(), parent_reference, variable: variable("x", "1", None) };
+            workbench.read_with(cx, |workbench, _| workbench.variable_menu_context(&row, &mut HashMap::new()).1[0]["container"].clone())
+        };
+        assert_eq!(container(4, cx), json!({ "name": "Local", "variablesReference": 4, "expensive": false }));
+        let parent = container(7, cx);
+        assert_eq!((&parent["name"], &parent["variablesReference"], &parent["evaluateName"]), (&json!("obj"), &json!(7), &json!("obj")));
     }
 
     /// variablesView.ts SET_VARIABLE_ID and `VariablesRenderer.getInputBoxOptions`: Set Value opens the row's input, which
