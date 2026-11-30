@@ -508,6 +508,9 @@ impl Workbench {
         }
         context.insert("breakpointsExist".into(), json!(!self.debug.model.breakpoints.is_empty()));
         context.insert("watchExpressionsExist".into(), json!(!self.debug.model.watch_expressions.is_empty()));
+        context.insert("variablesFocused".into(), json!(self.debug_view.list_focus[super::debug_view::VARIABLES_VIEW].is_focused(window)));
+        context.insert("watchExpressionsFocused".into(), json!(self.debug_view.list_focus[super::debug_view::WATCH_VIEW].is_focused(window)));
+        context.insert("expressionSelected".into(), json!(self.debug_view.editing.is_some()));
         context.insert("loadedScriptsSupported".into(), json!(focused.is_some_and(|session| session.capabilities["supportsLoadedSourcesRequest"] == true)));
         context.insert("stepBackSupported".into(), json!(focused.is_some_and(|session| session.capabilities["supportsStepBack"] == true)));
         context.insert("restartFrameSupported".into(), json!(focused.is_some_and(|session| session.capabilities["supportsRestartFrame"] == true)));

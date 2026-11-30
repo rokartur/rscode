@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::debug_service::answer;
-use super::debug_view::Editing;
+use super::debug_view::{Editing, VARIABLES_VIEW, WATCH_VIEW};
 use crate::commands::Outcome;
 use crate::debug::DataBreakpoint;
 use crate::debug::session::Variable;
@@ -146,6 +146,73 @@ impl Workbench {
         siblings.find(|child| child.variables_reference == parent_reference).map_or(Value::Null, protocol_variable)
     }
 
+    /// The Variables or Watch view's element its keybindings act on: the focused view's list focus, or its selection.
+    fn focused_tree_element(&self, selection: bool, window: &Window) -> Option<VariableMenuRow> {
+        let prefix = match self.focused_movable_view(window)? {
+            VARIABLES_VIEW => "scope/",
+            WATCH_VIEW => "watch/",
+            _ => return None,
+        };
+        let key = if selection { self.debug_view.selected.as_deref() } else { self.debug_view.focused_row.as_deref() }?;
+        key.starts_with(prefix).then(|| self.tree_element(key)).flatten()
+    }
+
+    /// The Variables or Watch row of a key as `variables_rows` and `watch_rows` build them; a scope row is none.
+    fn tree_element(&self, key: &str) -> Option<VariableMenuRow> {
+        let session = self.debug.focus.session.clone().unwrap_or_default();
+        for scope in &self.debug.scopes {
+            if let Some(path) = key.strip_prefix(&format!("scope/{}/", scope.name))
+                && let Some(row) = self.variable_at(&session, scope.variables_reference, path, false)
+            {
+                return Some(row);
+            }
+        }
+        for expression in &self.debug.model.watch_expressions {
+            let watch_key = format!("watch/{}", expression.id);
+            if key == watch_key {
+                return Some(VariableMenuRow::WatchExpression { id: expression.id.clone(), name: expression.name.clone() });
+            }
+            if let Some(path) = key.strip_prefix(&format!("{watch_key}/"))
+                && let Some(value) = self.debug.watch_values.get(&expression.id)
+                && let Some(row) = self.variable_at(&session, value.variables_reference, path, true)
+            {
+                return Some(row);
+            }
+        }
+        None
+    }
+
+    fn variable_at(&self, session: &str, reference: i64, path: &str, watch: bool) -> Option<VariableMenuRow> {
+        for variable in self.debug.children.get(&(session.to_owned(), reference))? {
+            if path == variable.name {
+                let (session, parent_reference, variable) = (session.to_owned(), reference, variable.clone());
+                return Some(if watch { VariableMenuRow::WatchVariable { session, parent_reference, variable } } else { VariableMenuRow::Variable { menu: MenuId::DebugVariablesContext, session, parent_reference, variable } });
+            }
+            if let Some(rest) = path.strip_prefix(variable.name.as_str()).and_then(|rest| rest.strip_prefix('/'))
+                && let Some(row) = self.variable_at(session, variable.variables_reference, rest, watch)
+            {
+                return Some(row);
+            }
+        }
+        None
+    }
+
+    /// The command argument the row's menu passes.
+    fn tree_element_argument(&self, row: &VariableMenuRow) -> Value {
+        self.variable_menu_context(row, &mut HashMap::new()).1.remove(0)
+    }
+
+    /// A watch expression's id from the command's argument, else the Watch view's focused expression.
+    fn watch_expression_argument(&self, args: &[Value], window: &Window) -> Option<String> {
+        if let Some(arg) = args.first() {
+            return arg["watchExpressionId"].as_str().map(str::to_owned);
+        }
+        match self.focused_tree_element(false, window)? {
+            VariableMenuRow::WatchExpression { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
     /// variablesView.ts `canSetExpressionValue`.
     pub(super) fn can_set_variable_value(&self, variable: &Variable) -> bool {
         let Some(session) = self.debug.focused_session() else { return false };
@@ -212,13 +279,18 @@ impl Workbench {
     }
 
     pub(super) fn register_variable_menu_commands(&mut self) {
-        // variablesView.ts SET_VARIABLE_ID on `variableInternalContext`, the row the menu opened on.
-        // shortcut: without an argument (Enter in the Variables view) it does nothing; the views keep no list focus.
+        // variablesView.ts SET_VARIABLE_ID on `variableInternalContext`, the row the menu opened on; debugCommands.ts
+        // `debug.setVariable` (Enter) on the Variables view's focused variable.
         self.commands.register("debug.setVariable", |workbench, args, window, cx| {
-            if args.is_empty() {
-                return Outcome::done();
-            }
-            if let Some(target) = workbench.debug_view.menu_variable.clone() {
+            let target = if args.is_empty() {
+                match workbench.focused_tree_element(false, window) {
+                    Some(VariableMenuRow::Variable { session, parent_reference, variable, .. }) => Some(Editing::Variable { session, parent_reference, name: variable.name, watch: false }),
+                    _ => None,
+                }
+            } else {
+                workbench.debug_view.menu_variable.clone()
+            };
+            if let Some(target) = target {
                 workbench.start_debug_view_edit(target, window, cx);
             }
             Outcome::done()
@@ -251,10 +323,11 @@ impl Workbench {
                 Outcome::done()
             });
         }
-        // variablesView.ts COPY_VALUE_ID: the expression's or variable's value evaluated again, else the shown value.
-        // shortcut: without an argument (Cmd+C in the views) it copies nothing; the views keep no tree selection to read.
+        // variablesView.ts COPY_VALUE_ID: the expression's or variable's value evaluated again, else the shown value;
+        // without an argument (Cmd+C) the focused view's selected row.
         self.commands.register("workbench.debug.viewlet.action.copyValue", |workbench, args, window, cx| {
-            let Some(arg) = args.first() else { return Outcome::done() };
+            let selected = workbench.focused_tree_element(true, window).map(|row| workbench.tree_element_argument(&row));
+            let Some(arg) = args.first().or(selected.as_ref()) else { return Outcome::done() };
             let (element_context, expression, value) = match arg.get("variable") {
                 Some(variable) => ("variables", evaluate_name_or_value(variable), variable["value"].clone()),
                 None if arg.get("watchExpressionId").is_some() => {
@@ -292,8 +365,9 @@ impl Workbench {
             Outcome::done()
         });
         // watchExpressionsView.ts CopyExpression and CopyAllWatchExpressions.
-        self.commands.register("debug.copyWatchExpression", |_, args, _, cx| {
-            let Some(name) = args.first().and_then(|arg| arg["name"].as_str()) else { return Outcome::done() };
+        self.commands.register("debug.copyWatchExpression", |workbench, args, window, cx| {
+            let selected = workbench.focused_tree_element(true, window).map(|row| workbench.tree_element_argument(&row));
+            let Some(name) = args.first().or(selected.as_ref()).and_then(|arg| arg["name"].as_str()) else { return Outcome::done() };
             cx.write_to_clipboard(ClipboardItem::new_string(name.to_owned()));
             Outcome::done()
         });
@@ -305,16 +379,16 @@ impl Workbench {
             cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\n")));
             Outcome::done()
         });
-        // debugCommands.ts EDIT_EXPRESSION_COMMAND_ID and REMOVE_EXPRESSION_COMMAND_ID on the row's expression.
-        // shortcut: without an argument (F2, Enter, Cmd+Backspace) they do nothing; the views keep no list focus.
+        // debugCommands.ts EDIT_EXPRESSION_COMMAND_ID and REMOVE_EXPRESSION_COMMAND_ID on the row's expression, or
+        // without an argument (Enter, Cmd+Backspace) on the Watch view's focused expression.
         self.commands.register("debug.renameWatchExpression", |workbench, args, window, cx| {
-            let Some(id) = args.first().and_then(|arg| arg["watchExpressionId"].as_str()) else { return Outcome::done() };
-            workbench.start_debug_view_edit(super::debug_view::Editing::Watch(id.to_owned()), window, cx);
+            let Some(id) = workbench.watch_expression_argument(&args, window) else { return Outcome::done() };
+            workbench.start_debug_view_edit(super::debug_view::Editing::Watch(id), window, cx);
             Outcome::done()
         });
         self.commands.register("debug.removeWatchExpression", |workbench, args, window, cx| {
-            let Some(id) = args.first().and_then(|arg| arg["watchExpressionId"].as_str()) else { return Outcome::done() };
-            workbench.debug.model.remove_watch_expressions(Some(id));
+            let Some(id) = workbench.watch_expression_argument(&args, window) else { return Outcome::done() };
+            workbench.debug.model.remove_watch_expressions(Some(&id));
             workbench.store_debug_model();
             workbench.refresh_focus(window, cx);
             Outcome::done()
@@ -526,6 +600,50 @@ pub(super) mod tests {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("debug.breakWhenValueChanges", Vec::new(), window, cx)));
         let added = workbench.read_with(cx, |workbench, _| workbench.debug.model.data_breakpoints.iter().map(|breakpoint| (breakpoint.data_id.clone(), breakpoint.access_type.clone(), breakpoint.description.clone())).collect::<Vec<_>>());
         assert_eq!(added, [("d1".to_owned(), "write".to_owned(), "x".to_owned())]);
+    }
+
+    /// debug.contribution.ts COPY_VALUE_ID, watchExpressionsView.ts CopyExpression and debugCommands.ts
+    /// `debug.setVariable`, EDIT_EXPRESSION_COMMAND_ID and REMOVE_EXPRESSION_COMMAND_ID from their keys on the clicked row.
+    #[gpui::test]
+    fn the_variable_and_watch_keys_act_on_the_clicked_row(cx: &mut TestAppContext) {
+        let (workbench, cx, host) = stopped_session(cx, json!({ "supportsSetVariable": true }));
+        let id = workbench.update(cx, |workbench, cx| {
+            workbench.debug.scopes = vec![Variable { name: "Local".into(), variables_reference: 4, ..Variable::default() }];
+            workbench.debug.children.insert(("s".into(), 4), vec![variable("x", "1", Some("obj.x"))]);
+            workbench.debug_view.expand_first_scope = true;
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), std::env::temp_dir().join("vsrustium-variable-keys/keybindings.json"));
+            workbench.debug.model.add_watch_expression("a + b");
+            workbench.show_debug_view(cx);
+            workbench.debug.model.watch_expressions[0].id.clone()
+        });
+        let click = |key: &'static str, cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| drop(window.draw(cx)));
+            let row = cx.debug_bounds(key).unwrap_or_else(|| panic!("the {key} row"));
+            cx.simulate_click(row.center(), gpui::Modifiers::none());
+        };
+        let clipboard = |cx: &mut gpui::VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text());
+        let stop_editing = |cx: &mut gpui::VisualTestContext| workbench.update(cx, |workbench, _| workbench.debug_view.editing.take());
+
+        click("scope/Local/x", cx);
+        cx.run_until_parked();
+        host.try_iter().for_each(drop);
+        cx.simulate_keystrokes("cmd-c");
+        cx.run_until_parked();
+        let request = sent_request(&host, "evaluate");
+        assert_eq!(request["arguments"], json!({ "expression": "obj.x", "frameId": 9, "context": "variables" }));
+        respond(&workbench, cx, &request, true, json!({ "result": "1", "variablesReference": 0 }));
+        assert_eq!(clipboard(cx).as_deref(), Some("1"));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(stop_editing(cx), Some(Editing::Variable { session: "s".into(), parent_reference: 4, name: "x".into(), watch: false }));
+
+        click(format!("watch/{id}").leak(), cx);
+        cx.simulate_keystrokes("cmd-alt-c");
+        assert_eq!(clipboard(cx).as_deref(), Some("a + b"));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(stop_editing(cx), Some(Editing::Watch(id)));
+        workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.debug_view.list_focus[WATCH_VIEW], cx));
+        cx.simulate_keystrokes("cmd-backspace");
+        assert!(workbench.read_with(cx, |workbench, _| workbench.debug.model.watch_expressions.is_empty()));
     }
 
     pub(in crate::workbench) fn stopped_session(cx: &mut TestAppContext, capabilities: Value) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext, std::sync::mpsc::Receiver<HostMessage>) {
