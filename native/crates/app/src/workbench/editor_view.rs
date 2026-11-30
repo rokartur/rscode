@@ -1369,6 +1369,7 @@ impl Workbench {
                             .children(self.editor_message_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                             .children(self.standalone_color_picker_widget(editor, metrics.content_left(), metrics.char_width, cx))
                             .children(self.ghost_text_lines(editor, metrics.content_left()))
+                            .children(self.inline_completions_hints_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                             .children(self.inspect_tokens_widget(editor, metrics.content_left(), metrics.char_width, window))
                     }),
             )
@@ -2240,7 +2241,9 @@ impl Workbench {
                             return;
                         }
                         workbench.editor_message_mouse_moved(index, cx);
-                        workbench.content_hover.row_target = Some((index, visible_at(workbench, event.position.x)));
+                        let hover_x = layout_x_at(workbench, event.position.x);
+                        let hovered = workbench.editors.active().map_or(hover_x, |editor| editor.line_layout(index).model_x(hover_x));
+                        workbench.content_hover.row_target = Some((index, hovered));
                         workbench.definition_link_mouse_moved(index, visible_at(workbench, event.position.x), event.modifiers, event.pressed_button.is_some(), cx);
                         match event.pressed_button {
                             Some(MouseButton::Left) if workbench.text_drag.is_some() => workbench.drag_text(index, visible_at(workbench, event.position.x), event.modifiers.alt, cx),

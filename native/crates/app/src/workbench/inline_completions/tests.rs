@@ -800,6 +800,26 @@ fn an_item_for_another_line_is_not_reused(cx: &mut TestAppContext) {
     assert_eq!(view(&workbench, cx), "hello\nhello[world]");
 }
 
+/// inlineCompletionsHintsWidget.ts with `showToolbar: always`: the toolbar shows above the ghost text and asks for
+/// every item explicitly.
+#[gpui::test]
+fn the_always_shown_toolbar_sits_above_the_ghost_text(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_provider(cx, "inline-hints-always", "x\nfoo");
+    workbench.update(cx, |workbench, _| workbench.update_setting("editor.inlineSuggest.showToolbar", json!("always")));
+    type_text(&workbench, cx, "b");
+    let items = json!([{ "insertText": "foobar", "range": range(2, 1, 2, 5), "idx": 0 }]);
+    assert_eq!(asked(&provide(&receiver, items.clone(), cx)), [(2, 5, 0)]);
+    assert_eq!(asked(&answer(&receiver, json!({ "items": items }), cx)), [(2, 5, 1)], "the toolbar asks explicitly");
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    let hints = cx.debug_bounds("inline-suggestion-hints").expect("the toolbar shows");
+    let line_top = workbench.read_with(cx, |workbench, _| workbench.text_area_bounds.get().origin.y + workbench.editors.viewport.line_height);
+    assert_eq!(hints.bottom(), px(line_top + 2.), "the reference's box ends 2px into line 2");
+    assert_eq!(hints.size.height, px(1. + 4. + 25.5 + 4. + 1.), "the labels without keybindings inside the 4px padding and the border");
+}
+
 /// hintsWidget/hoverParticipant.ts: a hover over the ghost text asks for every item and shows the toolbar of
 /// inlineCompletionsHintsWidget.ts: Previous, the count and Next, `MenuId.InlineSuggestionToolbar`'s primary items,
 /// then behind "..." its secondary items, a separator, the list's commands and `MenuId.InlineCompletionsActions`.
@@ -830,15 +850,38 @@ fn the_hover_over_the_ghost_text_shows_the_inline_suggestion_toolbar(cx: &mut Te
         assert!(cx.debug_bounds(selector).is_some(), "{selector} is drawn");
     }
     assert!(cx.debug_bounds("inline-suggestion-editor.action.inlineSuggest.acceptNextLine").is_none(), "Accept Line is secondary");
+    // The reference's DOM: the count's 19.5px line inside its label's 3px padding.
+    assert_eq!(cx.debug_bounds("inline-suggestion-count").unwrap().size.height, px(25.5));
     let more = cx.debug_bounds("inline-suggestion-more").expect("the toolbar has a ...");
     cx.simulate_mouse_down(more.center(), gpui::MouseButton::Left, gpui::Modifiers::default());
     cx.run_until_parked();
-    let titles = workbench.read_with(cx, |workbench, _| {
+    let (titles, left) = workbench.read_with(cx, |workbench, _| {
         let menu = workbench.context_menu.as_ref().expect("the ... menu shows");
-        menu.levels[0].actions.iter().map(|action| match action {
+        let titles = menu.levels[0].actions.iter().map(|action| match action {
             MenuAction::Command { title, .. } => title.clone(),
             _ => "-".into(),
-        }).collect::<Vec<_>>()
+        }).collect::<Vec<_>>();
+        (titles, menu.levels[0].origin.x)
     });
     assert_eq!(titles, ["Accept Line", "Always Show Toolbar", "-", "Port List Command", "Port Inline Action"]);
+    assert_eq!(left, more.left(), "the dropdown's default `AnchorAlignment.LEFT`");
+}
+
+#[gpui::test]
+fn the_chars_around_the_ghost_text_and_the_empty_area_after_it_anchor_the_hover(cx: &mut TestAppContext) {
+    use crate::workbench::content_hover::Anchor;
+    let (workbench, cx, receiver) = open_with_provider(cx, "inline-hover-anchors", "foo");
+    type_text(&workbench, cx, "b");
+    provide_list(&receiver, json!({ "items": [{ "insertText": "foobar", "range": range(1, 1, 1, 5) }] }), cx);
+    assert_eq!(view(&workbench, cx), "foob[ar]");
+    workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        let parts_at = |start, end| workbench.inline_completions_hover_parts(editor, Anchor { model_id: editor.model_id, line: 0, start, end }).len();
+        // inlineCompletionsController.ts `shouldShowHoverAt`: `Range.containsPosition` takes both ends.
+        assert_eq!(parts_at(3, 4), 1, "the char before the ghost text");
+        assert_eq!(parts_at(4, 4), 1, "the ghost text");
+        assert_eq!(parts_at(2, 3), 0, "a char off it");
+        assert_eq!(workbench.inline_completions_empty_area_anchor(editor, 0), Some(Anchor { model_id: editor.model_id, line: 0, start: 4, end: 4 }));
+        assert_eq!(workbench.inline_completions_empty_area_anchor(editor, 1), None);
+    });
 }

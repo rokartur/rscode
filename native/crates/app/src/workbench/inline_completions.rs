@@ -4,14 +4,19 @@
 // The AI parts (inline edits, next edit suggestions, the chat agent's completions) are removed by decision; a list
 // item with `isInlineEdit` is dropped.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{AnyElement, ClickEvent, Context, Div, MouseButton, Stateful, Task, Window, div, prelude::*, px};
+use gpui::{AnyElement, BoxShadow, ClickEvent, Context, Div, MouseButton, Size, Stateful, Task, Window, canvas, deferred, div, point, prelude::*, px, rgba};
 use serde_json::{Value, json};
 
 use super::Workbench;
 use super::content_hover::{Anchor, Part, PartContent, Participant};
+use super::content_hover_view::RADIUS;
+use super::editor_message::layout_in_page;
+use super::peek_view::UI_FONT;
 use super::hover::{HoverContent, HoverOptions};
 use crate::menus::{ALWAYS_SHOW_INLINE_TOOLBAR, MenuAction, MenuId, menu_actions, menu_group_actions};
 use super::editor_view::EDITOR_FONT;
@@ -67,6 +72,10 @@ pub(super) struct InlineCompletions {
     suggest_item: Option<SuggestItem>,
     /// `isShiftKeyPressed`: the suggest item previews the other of insert and replace.
     shift: bool,
+    /// `InlineCompletionsHintsWidget.position`: the primary ghost text's first column, the leftmost one while it
+    /// stays on its line.
+    hints_position: Option<Position>,
+    hints_size: Rc<Cell<Option<Size<f32>>>>,
 }
 
 #[derive(PartialEq)]
@@ -170,6 +179,7 @@ impl Workbench {
         self.commands.register(ALWAYS_SHOW_INLINE_TOOLBAR, |workbench, _, _, cx| {
             let always = workbench.setting(SHOW_TOOLBAR) == "always";
             workbench.update_setting(SHOW_TOOLBAR, json!(if always { "onHover" } else { "always" }));
+            workbench.ask_explicitly_for_the_hints(cx);
             cx.notify();
             Outcome::done()
         });
@@ -477,6 +487,11 @@ impl Workbench {
             self.quick_suggest_inline_completions_changed(cx);
             return;
         }
+        let first = ghosts.first().filter(|ghost| !ghost.parts.is_empty()).map(|ghost| Position::new(ghost.line, ghost.parts[0].column));
+        self.inline_completions.hints_position = match (first, self.inline_completions.hints_position) {
+            (Some(first), Some(session)) if session.line == first.line => Some(Position::new(first.line, first.column.min(session.column))),
+            (first, _) => first,
+        };
         self.inline_completions.ghosts = ghosts.clone();
         let line_height = self.editors.viewport.line_height;
         let Some(editor) = self.editors.active_mut() else { return };
@@ -510,6 +525,16 @@ impl Workbench {
         }
         cx.notify();
         self.quick_suggest_inline_completions_changed(cx);
+        self.ask_explicitly_for_the_hints(cx);
+    }
+
+    /// inlineCompletionsHintsWidget.ts "request explicit": the always shown toolbar's count needs every item.
+    fn ask_explicitly_for_the_hints(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.editors.active() else { return };
+        let shown = self.inline_completions.hints_position.is_some() && self.suggest_setting(editor, SHOW_TOOLBAR) == "always";
+        if shown && !self.inline_completions.fetched.as_ref().is_some_and(|fetched| fetched.explicit) {
+            self.trigger_inline_completions_explicitly(cx);
+        }
     }
 
     /// `canShowQuickSuggest`: a visible inline suggestion (`inlineSuggestionVisible`) lets the suggest widget open by
@@ -835,19 +860,26 @@ impl Workbench {
     }
 
     /// hoverParticipant.ts `computeSync` with inlineCompletionsController.ts `shouldShowHoverAt`: one part while
-    /// `editor.inlineSuggest.showToolbar` is `onHover` and the anchor starts at a part of the primary ghost text.
-    // shortcut: the char after a mid-line ghost text anchors the hover too (upstream: only the injected text), upgrade
-    // when the mouse target tells injected text apart.
+    /// `editor.inlineSuggest.showToolbar` is `onHover` and the anchor's range contains a part of the primary ghost text:
+    /// the injected text, the char before it and the char after it.
     pub(super) fn inline_completions_hover_parts(&self, editor: &OpenEditor, anchor: Anchor) -> Vec<Part> {
         if self.suggest_setting(editor, SHOW_TOOLBAR) != "onHover" || self.inline_completions.model_id != Some(editor.model_id) {
             return Vec::new();
         }
         let Some(ghost) = self.inline_completions.ghosts.first() else { return Vec::new() };
-        if ghost.line != anchor.line || !ghost.parts.iter().any(|part| part.column == anchor.start) {
+        if ghost.line != anchor.line || !ghost.parts.iter().any(|part| (anchor.start..=anchor.end).contains(&part.column)) {
             return Vec::new();
         }
         let (start, end) = (Position::new(anchor.line, anchor.start), Position::new(anchor.line, anchor.end));
         vec![Part { participant: Participant::InlineCompletions, ordinal: 0, start, end, content: PartContent::InlineCompletions, source: None }]
+    }
+
+    /// hoverParticipant.ts `suggestHoverAnchor` for `CONTENT_EMPTY`: the empty area after line `line` anchors at
+    /// its end while a part of the primary ghost text is there.
+    pub(super) fn inline_completions_empty_area_anchor(&self, editor: &OpenEditor, line: usize) -> Option<Anchor> {
+        let end = editor.document().lines.get(line)?.chars().count();
+        let ghost = self.inline_completions.ghosts.first().filter(|_| self.inline_completions.model_id == Some(editor.model_id))?;
+        (ghost.line == line && ghost.parts.iter().any(|part| part.column == end)).then_some(Anchor { model_id: editor.model_id, line, start: end, end })
     }
 
     /// inlineCompletionsHintsWidget.ts `InlineSuggestionHintsContentWidget` without its border: Previous, the
@@ -866,9 +898,12 @@ impl Workbench {
             .p(px(4.))
             .flex()
             .items_center()
+            // actionbar.css: the labels' 11px under the hover's 19.5px line height.
+            .text_size(px(11.))
+            .line_height(px(19.5))
             .text_color(self.color("editorHoverWidget.foreground"))
             .child(self.inline_hint_button("editor.action.inlineSuggest.showPrevious", "Previous", "chevron-left", cycles, &context, cx))
-            .child(div().id("inline-suggestion-count").debug_selector(|| "inline-suggestion-count".into()).min_w(px(19.)).flex().justify_center().children(count.map(|count| format!("{}/{count}", selected + 1))))
+            .child(div().id("inline-suggestion-count").debug_selector(|| "inline-suggestion-count".into()).min_w(px(19. + 2. * 3.)).p(px(3.)).flex().justify_center().children(count.map(|count| format!("{}/{count}", selected + 1))))
             .child(self.inline_hint_button("editor.action.inlineSuggest.showNext", "Next", "chevron-right", cycles, &context, cx));
         for action in menu_group_actions(&self.menus, MenuId::InlineSuggestionToolbar, &context, |group| group.starts_with("primary")) {
             let MenuAction::Command { id, title, enabled, .. } = action else { continue };
@@ -907,10 +942,61 @@ impl Workbench {
                     let args = command["command"]["arguments"].as_array().cloned().unwrap_or_default();
                     workbench.commands.register(format!("{LIST_COMMAND}{index}"), move |workbench, _, window, cx| workbench.execute_command(&id, args.clone(), window, cx));
                 }
-                workbench.show_dropdown_menu_actions(secondary.clone(), &context, bounds.get(), Vec::new(), window, cx);
+                workbench.show_context_menu_actions(secondary.clone(), &context, bounds.get(), Vec::new(), window, cx);
             }))
             .child(gpui::canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full());
         toolbar.child(more)
+    }
+
+    /// `InlineSuggestionHintsContentWidget` with its border while `editor.inlineSuggest.showToolbar` is `always`:
+    /// ABOVE the hints position, else BELOW (`allowEditorOverflow`), left of the ghost text there.
+    pub(super) fn inline_completions_hints_widget(&self, editor: &OpenEditor, content_left: f32, char_width: f32, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let position = self.inline_completions.hints_position.filter(|_| self.inline_completions.model_id == Some(editor.model_id))?;
+        if self.suggest_setting(editor, SHOW_TOOLBAR) != "always" || editor.folding.is_hidden(position.line) {
+            return None;
+        }
+        let view_line = editor.position_view_line(position, false);
+        let anchor_left = editor.segment_pixel_left(editor.segment(view_line), position.column, char_width);
+        let anchor_top = editor.line_top(view_line, self.editors.viewport) - editor.scroll.top;
+        let measured = self.inline_completions.hints_size.get();
+        let size = measured.unwrap_or(Size { width: 0., height: 0. });
+        let layout = layout_in_page(anchor_left - editor.scroll.left + content_left, anchor_top, self.editors.viewport.line_height, size, self.text_area_bounds.get(), window.viewport_size().map(f32::from));
+        let hints_size = self.inline_completions.hints_size.clone();
+        let measure = canvas(
+            move |bounds, window, cx| {
+                // Size inside the border: the reference box ends 2px into the line (bottom 70, line top 68), its cached height 2px short.
+                let size = bounds.size.map(f32::from);
+                if hints_size.get() != Some(size) {
+                    super::part_view::redraw_after_frame(window, cx);
+                }
+                hints_size.set(Some(size));
+            },
+            |_, _, _, _| (),
+        )
+        .absolute()
+        .inset_0();
+        let high_contrast = self.theme.kind.is_high_contrast();
+        let widget = div()
+            .id("inline-suggestion-hints")
+            .debug_selector(|| "inline-suggestion-hints".into())
+            .absolute()
+            .left(px(layout.left))
+            .top(px(layout.top))
+            .border_1()
+            .border_color(self.color("editorHoverWidget.border"))
+            .rounded(px(RADIUS))
+            .font_family(UI_FONT)
+            .cursor_default()
+            .occlude()
+            .when(measured.is_none(), |widget| widget.invisible())
+            .when(high_contrast, |widget| widget.bg(self.color("editorHoverWidget.background")))
+            .when(!high_contrast, |widget| {
+                // --vscode-shadow-lg under frostedGlass.css's `.monaco-hover`.
+                widget.child(self.frosted_glass("editorHoverWidget.background", RADIUS)).shadow(vec![BoxShadow { color: rgba(0x00000024).into(), offset: point(px(0.), px(0.)), blur_radius: px(12.), spread_radius: px(0.), inset: false }])
+            })
+            .child(self.inline_completions_hover_toolbar(window, cx))
+            .child(measure);
+        Some(deferred(widget).with_priority(1).into_any_element())
     }
 
     /// `createCommandAction`: an icon button whose tooltip appends its keybinding; actionbar.css dims it disabled.
@@ -933,7 +1019,7 @@ impl Workbench {
         let keys = self.keybindings.resolver.lookup_primary_keybinding(&id, context).map(|item| item.keybinding.iter().flat_map(|chord| chord.key_caps()).collect::<Vec<_>>()).unwrap_or_default();
         // `unthemedKeybindingLabelOptions`: the key borders take the text's color.
         let border = self.color("editorHoverWidget.foreground");
-        let key = |key: String| div().mx(px(2.)).px(px(3.)).py(px(2.)).border_1().border_color(border).rounded(px(3.)).text_size(px(8.)).line_height(px(10.)).child(key);
+        let key = |key: String| div().min_w(px(12. + 2. * 3. + 2.)).flex().justify_center().px(px(3.)).py(px(2.)).border_1().border_color(border).rounded(px(3.)).text_size(px(8.)).line_height(px(10.)).child(key);
         let selector = format!("inline-suggestion-{id}");
         let item = div()
             .id(selector.clone())
@@ -944,7 +1030,7 @@ impl Workbench {
             .mr(px(2.))
             .rounded(px(4.))
             .child(title)
-            .when(!keys.is_empty(), |item| item.child(div().flex().items_center().ml(px(4.)).opacity(0.6).children(keys.into_iter().map(key))));
+            .when(!keys.is_empty(), |item| item.child(div().flex().items_center().gap(px(4.)).ml(px(4.)).p(px(3.)).opacity(0.6).children(keys.into_iter().map(key))));
         if !enabled {
             return item.opacity(0.4);
         }
