@@ -35,6 +35,8 @@ pub struct TestingView {
     /// Where the run and the debug group dropdowns' chevrons last painted.
     pub run_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pub debug_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    /// The chevron whose menu showed, with that menu's `context_menus_shown` count.
+    pub open_dropdown: Option<(&'static str, usize)>,
     pub filter: TestingFilter,
 }
 
@@ -49,6 +51,7 @@ impl TestingView {
             continuous_dropdown_bounds: Default::default(),
             run_dropdown_bounds: Default::default(),
             debug_dropdown_bounds: Default::default(),
+            open_dropdown: None,
             filter: TestingFilter::new(cx),
         }
     }
@@ -158,11 +161,16 @@ impl Workbench {
             workbench.cancel_test_runs();
             Outcome::done()
         });
-        self.commands.register("testing.refreshTests", |workbench, _, _, _| {
-            let controllers: Vec<String> = workbench.testing.controllers.iter().filter(|(_, controller)| controller.capabilities & 2 != 0).map(|(id, _)| id.clone()).collect();
-            for controller in controllers {
-                workbench.host.send("ExtHostTesting", "$refreshTests", vec![json!(controller)]);
-            }
+        self.commands.register("testing.refreshTests", |workbench, args, _, cx| {
+            let mut controllers: Vec<String> = super::testing_item_menu::test_ids(&args).iter().map(|id| crate::testing::root_id(id).to_owned()).collect();
+            controllers.sort();
+            controllers.dedup();
+            workbench.refresh_tests(&controllers, cx);
+            Outcome::done()
+        });
+        self.commands.register("testing.cancelTestRefresh", |workbench, _, _, cx| {
+            workbench.testing.refreshes.clear();
+            cx.notify();
             Outcome::done()
         });
         self.commands.register("testing.clearTestResults", |workbench, _, _, cx| {
@@ -253,9 +261,12 @@ impl Workbench {
         let has_tests = !self.testing.collection.roots.is_empty();
         let mut actions = div().flex().gap(px(2.)).mr(px(4.));
         if has_tests {
-            // testExplorerActions.ts `RefreshTestsAction` shows `when: canRefreshTests`.
-            if self.testing.controllers.values().any(|controller| controller.capabilities & 2 != 0) {
-                actions = actions.child(self.search_action("refresh", "testing.refreshTests", true, cx));
+            // testExplorerActions.ts `refreshMenus`: Refresh Tests, or Cancel Test Refresh while refreshing.
+            if self.testing.controllers.values().any(|controller| controller.capabilities & super::testing_service::CAPABILITY_REFRESH != 0) {
+                actions = actions.child(match self.testing.refreshes.is_empty() {
+                    true => self.search_action("refresh", "testing.refreshTests", true, cx),
+                    false => self.search_action("stop", "testing.cancelTestRefresh", true, cx),
+                });
             }
             // `getRunGroupDropdown`: a chevron beside Run Tests and Debug Tests once their group has two profiles.
             let run_dropdown = self.testing.group_profile_count(GROUP_RUN) > 1;
@@ -415,9 +426,11 @@ impl Workbench {
     }
 
     /// dropdownWithPrimaryActionViewItem.ts's chevron beside its primary action, overlapping it by 3px; a press
-    /// shows `show` anchored at the chevron.
+    /// shows `show` anchored at the chevron, which takes `toolbar.activeBackground` while it is open (style.css
+    /// `.monaco-dropdown.active .action-label`).
     fn dropdown_chevron(&self, id: &'static str, bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>, show: fn(&mut Self, gpui::Bounds<gpui::Pixels>, &mut Window, &mut Context<Self>), cx: &mut Context<Self>) -> Div {
         let hover = self.color("toolbar.hoverBackground");
+        let open = self.context_menu.is_some() && self.testing_view.open_dropdown == Some((id, self.context_menus_shown));
         let chevron = self
             .icon("chevron-down", 16., 12., self.foreground_or("icon.foreground"))
             .h(px(22.))
@@ -427,10 +440,12 @@ impl Workbench {
             .rounded(px(4.))
             .cursor_pointer()
             .hover(|action| action.bg(hover))
+            .when(open, |action| action.bg(self.color("toolbar.activeBackground")))
             .child(super::output_view::bounds_tracker(bounds.clone()))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 show(workbench, bounds.get(), window, cx);
+                workbench.testing_view.open_dropdown = Some((id, workbench.context_menus_shown));
             }));
         // dropdown.css `margin-left: -3px` as a 13px slot: Taffy sizes a `flex: none` row without the negative margin,
         // which pushed the view title's actions out of the side bar.
