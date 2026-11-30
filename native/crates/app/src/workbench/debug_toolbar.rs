@@ -369,7 +369,8 @@ impl Workbench {
         }
         let (folder, name) = self.selected_launch();
         let mut text = name.unwrap_or_default();
-        if let Some(folder) = folder.filter(|_| !text.is_empty() && self.workspace_folders().len() > 1) {
+        // debugConfigurationManager.ts `getLaunches()` ends with the user settings launch, so it always counts more than one.
+        if let Some(folder) = folder.filter(|_| !text.is_empty()) {
             text = format!("{text} ({})", folder.file_name().unwrap_or_default().to_string_lossy());
         }
         let entry = crate::main_thread_status_bar::StatusEntry {

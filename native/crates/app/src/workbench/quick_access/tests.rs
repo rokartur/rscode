@@ -322,6 +322,13 @@ fn the_debug_picker_lists_and_starts_the_launch_configurations(cx: &mut TestAppC
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.quick_inputs.current().is_none(), workbench.debug.selected.clone())), (true, Some((Some(folder.clone()), "Launch lazy.js".into()))), "the pick is selected and started");
+    // debugStatus.ts: `getLaunches()` always holds the user settings launch too, so the folder's name follows.
+    let status = workbench.update(cx, |workbench, _| {
+        workbench.debug.first_session_started = true;
+        workbench.update_debug_status();
+        workbench.status_entries.iter().find(|entry| entry.entry_id == "status.debug").map(|entry| entry.text.clone())
+    });
+    assert_eq!(status.as_deref(), Some("$(debug-alt-small) Launch lazy.js (folder)"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
