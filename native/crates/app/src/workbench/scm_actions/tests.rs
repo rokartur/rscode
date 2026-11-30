@@ -383,9 +383,9 @@ fn a_hovered_row_shows_its_inline_actions(cx: &mut TestAppContext) {
         workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
     });
     cx.run_until_parked();
-    for (row, command, right) in [("scm-group-0-2", "git.stageAll", 8. + 18. + 4. + 11.), ("scm-resource-0-2-1", "git.stage", 8. + 11.)] {
+    for (row, command, right) in [("scm-group-0-2", "git.stageAll", 4. + 19. + 6. + 11.), ("scm-resource-0-2-1", "git.stage", 8. + 11.)] {
         let bounds = cx.debug_bounds(row).unwrap_or_else(|| panic!("the view shows {row}"));
-        // The 22px button's center: past the row's 8px padding and, on the group row, its count badge.
+        // The 22px button's center: past the row's padding (4px on a group, 8px on a resource) and the group's count badge.
         let button = gpui::point(bounds.right() - gpui::px(right), bounds.center().y);
         cx.simulate_mouse_move(button, None, gpui::Modifiers::none());
         cx.run_until_parked();
@@ -393,6 +393,34 @@ fn a_hovered_row_shows_its_inline_actions(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert_eq!(ran.borrow_mut().pop(), Some(command), "{row}: the hovered row's inline action runs on click");
     }
+}
+
+/// scmViewPane.ts `ResourceGroupRenderer` and `ResourceRenderer`: the count badge 4px from the row's end, as
+/// countBadge.css sizes it, and a resource's label hover as labels.ts titles it, its path then the decoration's tooltip.
+#[gpui::test]
+fn a_changes_row_draws_its_count_and_hovers_its_path(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-row-count-hover", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    let raw = json!([1, { "scheme": "file", "path": "/w/repo/a.ts" }, [null, null], "Modified", false, false, "", null, null, null]);
+    request(&workbench, cx, "$registerGroups", vec![json!(0), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw]]]]])]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let mut decorations = workbench.decorations.borrow_mut();
+        decorations.register(9);
+        let data = crate::decorations::DecorationData { weight: 0, bubble: false, tooltip: Some("Modified".into()), letter: Some("M".into()), color: None };
+        decorations.set(9, "/w/repo/a.ts", Some(data));
+        drop(decorations);
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+    });
+    cx.run_until_parked();
+    let (row, badge) = (cx.debug_bounds("scm-group-0-2").unwrap(), cx.debug_bounds("scm-group-count-0-2").unwrap());
+    assert_eq!((f32::from(row.right() - badge.right()), f32::from(badge.size.width), f32::from(badge.size.height)), (4., 19., 19.));
+    let resource = cx.debug_bounds("scm-resource-0-2-1").unwrap();
+    cx.simulate_mouse_move(resource.center(), None, gpui::Modifiers::none());
+    cx.executor().advance_clock(std::time::Duration::from_millis(1500));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)).as_deref(), Some("/w/repo/a.ts \u{2022} Modified"));
 }
 
 /// scmHistoryViewPane.ts `_onContextMenu`: each `scm/historyItemRef/context` command the item's refs show is a
@@ -437,4 +465,29 @@ fn a_history_item_menu_offers_each_ref_action_per_ref(cx: &mut TestAppContext) {
     });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("git.graph.checkout.refs/tags/v1", args.clone(), window, cx)));
     assert_eq!(ran.borrow().as_slice(), [[args, vec![json!("refs/tags/v1")]].concat()]);
+}
+
+/// activity.ts `SCMActiveResourceContextKeyController`: git's editor title Open Changes shows while a group lists the
+/// active editor's resource (`scmActiveResourceHasChanges`).
+#[gpui::test]
+fn the_active_resource_has_changes_while_a_group_lists_it(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-active-resource", cx);
+    let dir = std::env::temp_dir().join(format!("code-gpui-scm-active-resource-repo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    let root = dir.to_string_lossy().to_string();
+    request(&workbench, cx, "$registerSourceControl", register(3, &root));
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
+    cx.run_until_parked();
+    let keys = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let context = workbench.key_context(window);
+            (context.get("scmActiveResourceHasChanges").cloned(), context.get("scmActiveResourceRepository").cloned())
+        })
+    };
+    assert_eq!(keys(cx), (Some(json!(false)), Some(json!("scm3"))));
+    let raw = json!([1, { "scheme": "file", "path": format!("{root}/a.txt") }, [null, null], "Modified", false, false, "", null, null, null]);
+    request(&workbench, cx, "$registerGroups", vec![json!(3), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw]]]]])]);
+    assert_eq!(keys(cx), (Some(json!(true)), Some(json!("scm3"))));
+    std::fs::remove_dir_all(dir).unwrap();
 }

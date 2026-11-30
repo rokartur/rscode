@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use exthost::scan::scan_extension;
-use gpui::TestAppContext;
+use gpui::{TestAppContext, px};
 
 use crate::editor::MODAL_GROUP;
 use crate::host_sync::HostSync;
@@ -67,6 +67,17 @@ fn use_modal_off_opens_keybindings_json_in_the_active_group(cx: &mut TestAppCont
         assert_eq!(workbench.editors.id, 0);
         assert!(!workbench.modal_group_open());
     });
+
+    // preferencesService.ts:392 and editorGroupFinder.ts: the preferences editors open as tabs of the active group.
+    for command in ["workbench.action.openSettings2", "workbench.action.openGlobalKeybindings", "workbench.profiles.actions.manageProfiles", "workbench.trust.manage"] {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
+        cx.run_until_parked();
+    }
+    workbench.read_with(cx, |workbench, _| {
+        assert!(!workbench.modal_group_open());
+        let paths: Vec<_> = workbench.editors.group_tabs(0).0.iter().map(|editor| editor.document().path.to_string_lossy().into_owned()).collect();
+        assert_eq!(paths, [keybindings.to_string_lossy().as_ref(), "/settingseditor", "/keybindingseditor", "/profileseditor", "/workspacetrusteditor"]);
+    });
 }
 
 /// preferencesService.ts `openGlobalKeybindingSettings(true)` with `workbench.settings.openDefaultKeybindings`: the
@@ -127,22 +138,40 @@ fn the_modal_header_shows_the_modal_editor_title_menu(cx: &mut TestAppContext) {
             let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
             workbench.menus.push(MenuItem { menu: MenuId::ModalEditorEditorTitle, entry, title: id.into(), group: group.into(), order: 0., when: crate::contextkey::Expr::deserialize(when) });
         }
+        let entry = Entry::Command { id: "port.inside".into(), precondition: None, toggled: None, alt: None };
+        workbench.menus.push(MenuItem { menu: MenuId::Test, entry, title: "port.inside".into(), group: String::new(), order: 1., when: None });
+        let entry = Entry::Submenu { submenu: MenuId::Test, toggled: None };
+        workbench.menus.push(MenuItem { menu: MenuId::ModalEditorEditorTitle, entry, title: "port.submenu".into(), group: "navigation".into(), order: 2., when: None });
     });
     run(&workbench, "workbench.action.openGlobalKeybindingsFile", cx);
     let modal = cx.debug_bounds("modal-editor-action-port.modal").expect("port.modal is drawn");
     let open = cx.debug_bounds("workbench.action.openGlobalKeybindings").expect("Open Keyboard Shortcuts is drawn");
     assert!(modal.left() < open.left(), "order 0 before order 1");
+    // modalEditorPart.css: `.actions-container { gap: 4px }`.
+    let tie = cx.debug_bounds("modal-editor-action-port.tie").expect("port.tie is drawn");
+    assert_eq!(tie.left() - modal.right(), px(4.));
     assert!(cx.debug_bounds("modal-editor-action-port.hidden").is_none());
     let more = cx.debug_bounds("modal-editor-more").expect("the overflow holds port.modalMore");
     cx.simulate_click(more.center(), gpui::Modifiers::default());
     let titles = workbench.read_with(cx, |workbench, _| {
         let menu = workbench.context_menu.as_ref().expect("the overflow menu shows");
+        // dropdown.ts: `AnchorAlignment.LEFT` without an `anchorAlignmentProvider`.
+        assert_eq!(menu.levels[0].origin.x, more.left());
         menu.levels[0].actions.iter().filter_map(|action| match action {
             MenuAction::Command { title, .. } => Some(title.clone()),
             _ => None,
         }).collect::<Vec<_>>()
     });
     assert_eq!(titles, ["port.modalMore"]);
+    cx.simulate_keystrokes("escape");
+    // menuEntryActionViewItem.ts `SubmenuEntryActionViewItem`: a submenu is a dropdown of its actions.
+    let submenu = cx.debug_bounds("modal-editor-action-Test").expect("the submenu's dropdown");
+    assert!(open.left() < submenu.left(), "order 2 after order 1");
+    cx.simulate_click(submenu.center(), gpui::Modifiers::default());
+    workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("the dropdown opens the submenu");
+        assert!(matches!(&menu.levels[0].actions[..], [MenuAction::Command { title, .. }] if title == "port.inside"));
+    });
 
     cx.simulate_keystrokes("escape");
     run(&workbench, "workbench.action.openGlobalKeybindings", cx);
@@ -176,6 +205,74 @@ fn settings_json_joins_the_settings_editor_in_the_modal_group(cx: &mut TestAppCo
     run(&workbench, "workbench.action.closeModalEditor", cx);
     assert!(cx.debug_bounds("settings-sash").is_none());
     workbench.read_with(cx, |workbench, _| assert!(!workbench.modal_group_open() && !workbench.settings_editor.open));
+}
+
+/// preferences.contribution.ts `updatePreferencesEditorMenuItem(ForWorkspaceFolders)`: a folder's settings.json and the
+/// workspace file get Open Settings (UI) in the modal's header and the editor title, opening the folder's and the
+/// workspace's settings.
+#[gpui::test]
+fn workspace_settings_files_get_open_settings_ui(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-modal-workspace-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for folder in ["a", "b"] {
+        std::fs::create_dir_all(dir.join(folder).join(".vscode")).unwrap();
+        std::fs::write(dir.join(folder).join(".vscode/settings.json"), "{}").unwrap();
+    }
+    let workspace_file = dir.join("w.code-workspace");
+    std::fs::write(&workspace_file, r#"{ "folders": [{ "path": "a" }, { "path": "b" }] }"#).unwrap();
+    let workspace = config::workspace::Workspace::from_file(workspace_file.clone());
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()));
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), std::sync::Arc::new(std::sync::Mutex::new(settings)), HostSync::new(std::sync::mpsc::channel().0), cx)
+    });
+    let open = |path: std::path::PathBuf, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_preferences_file("file", path, window, cx));
+        cx.run_until_parked();
+    };
+
+    open(dir.join("b/.vscode/settings.json"), cx);
+    let folder_action = cx.debug_bounds("_workbench.action.openFolderSettings").expect("the folder settings get Open Settings (UI)");
+    cx.simulate_click(folder_action.center(), gpui::Modifiers::default());
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.settings_editor.open);
+        assert_eq!((workbench.settings_editor.target, workbench.settings_editor.folder.clone()), (config::service::Target::WorkspaceFolder, Some(dir.join("b"))));
+    });
+
+    open(workspace_file, cx);
+    let workspace_action = cx.debug_bounds("workbench.action.openWorkspaceSettings").expect("the workspace file gets Open Settings (UI)");
+    cx.simulate_click(workspace_action.center(), gpui::Modifiers::default());
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.settings_editor.target, config::service::Target::Workspace));
+
+    run(&workbench, "workbench.action.closeModalEditor", cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a/.vscode/settings.json"), true, window, cx));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.modal_group_open()));
+    assert!(cx.debug_bounds("_workbench.action.openFolderSettings").is_some(), "the editor title has Open Settings (UI) too");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// modalEditorPart.ts: the modal's overlay is in front of the main part, so a wheel over the Settings editor scrolls
+/// its list, not the text editor of the main part's group below it.
+#[gpui::test]
+fn a_wheel_over_the_settings_modal_scrolls_the_settings_list(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = preferences_window(cx, "wheel");
+    let file = dir.join("a.txt");
+    std::fs::write(&file, (0..400).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
+    run(&workbench, "workbench.action.openSettings2", cx);
+    let sash = cx.debug_bounds("settings-sash").expect("the Settings editor is drawn");
+    let over_list = sash.center() + gpui::point(gpui::px(100.), gpui::px(0.));
+    cx.simulate_event(gpui::ScrollWheelEvent { position: over_list, delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-60.))), ..Default::default() });
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| {
+        assert_eq!(workbench.with_group(0, |workbench| workbench.editors.active().unwrap().scroll.top), 0.);
+        let top = workbench.settings_editor.tree.logical_scroll_top();
+        assert!(top.item_ix > 0 || top.offset_in_item > gpui::px(0.), "the settings list scrolled");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// editorCommands.ts `MoveModalEditorToMainWindowAction`: the modal's editors join the main part's group, its active

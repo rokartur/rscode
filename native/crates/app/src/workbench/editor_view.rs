@@ -419,17 +419,26 @@ impl Workbench {
         actions.extend(self.terminal_editor_title_action(bar, cx).map(|action| (0., action)));
         let resource = self.editors.pane_editor().map(|editor| editor.document().uri()).into_iter().collect::<Vec<_>>();
         let foreground = self.color("icon.foreground");
-        // preferences.contribution.ts `_workbench.openUserSettingsEditor` (order 1) on a user settings.json outside a
+        // preferences.contribution.ts Open Settings (UI) (order 1) on a user, workspace or folder settings file outside a
         // diff editor, and editor.contribution.ts Toggle Layout of a side by side editor, left of Split Editor.
-        let settings_file = self.editors.active_diff().is_none() && self.editors.pane_editor().is_some_and(|editor| self.is_user_settings_file(&editor.document().path));
-        let side_by_side = self.editors.side_group().is_some();
-        for (order, icon, title, command, shown) in [(1., "go-to-file", "Open Settings (UI)", "workbench.action.openSettings2", settings_file), (f64::MAX, "editor-layout", "Toggle Layout", "workbench.action.toggleSplitEditorInGroupLayout", side_by_side)] {
-            if shown {
-                let button = self.icon(icon, 22., 16., foreground).id(title).cursor_pointer().on_click(cx.listener(move |workbench, _, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))));
+        let settings_ui = self.editors.pane_editor().filter(|_| self.editors.active_diff().is_none()).and_then(|editor| {
+            let document = editor.document();
+            match self.is_user_settings_file(&document.path) {
+                true => Some(("workbench.action.openSettings2", Vec::new())),
+                false => self.open_workspace_settings_ui_action(&document.scheme, &document.path),
+            }
+        });
+        let toggle_layout = self.editors.side_group().is_some().then(|| ("workbench.action.toggleSplitEditorInGroupLayout", Vec::new()));
+        for (order, icon, title, action) in [(1., "go-to-file", "Open Settings (UI)", settings_ui), (f64::MAX, "editor-layout", "Toggle Layout", toggle_layout)] {
+            if let Some((command, args)) = action {
+                let button = self.icon(icon, 22., 16., foreground).id(title).debug_selector(move || command.into()).cursor_pointer().on_click(cx.listener(move |workbench, _, window, cx| drop(workbench.execute_command(command, args.clone(), window, cx))));
                 actions.push((order, self.title_action(bar, &actions.len().to_string(), button, cx)));
             }
         }
-        for item in self.menus.iter().filter(|item| item.menu == crate::menus::MenuId::EditorTitle && item.group == "navigation" && item.when.as_ref().is_none_or(|when| when.evaluate(&context))) {
+        let mut navigation: Vec<_> = self.menus.iter().filter(|item| item.menu == crate::menus::MenuId::EditorTitle && item.group == "navigation" && item.when.as_ref().is_none_or(|when| when.evaluate(&context))).collect();
+        // `MenuInfo.compareMenuItems`: equal orders sort by title (the stable sort by order below keeps it).
+        navigation.sort_by(|a, b| crate::command_palette::locale_compare(&a.title, &b.title));
+        for item in navigation {
             match &item.entry {
                 crate::menus::Entry::Command { id, .. } => {
                     let button = self.command_button(id, item.title.clone(), resource.clone(), foreground, cx);
@@ -598,8 +607,13 @@ impl Workbench {
         let foreground = if active && readonly { self.foreground_or("tab.activeForeground") } else { action_foreground };
         // textFileService.ts decorations: a deleted file's label is struck through in `list.errorForeground`.
         let orphaned = editor.document().scheme == "file" && self.text_files.orphaned.contains(&editor.document().path);
-        // multiEditorTabsControl.ts: the label takes the file's decorations per `workbench.editor.decorations`.
-        let decoration = (editor.document().scheme == "file").then(|| self.file_decoration(&editor.document().path, false)).flatten();
+        // multiEditorTabsControl.ts: the label takes the decorations of the input's resource per `workbench.editor.decorations`;
+        // a merge editor's resource is its result.
+        let (scheme, path) = match self.editors.merges.get(&editor.model_id) {
+            Some(merge) => (&merge.result.scheme, &merge.result.path),
+            None => (&editor.document().scheme, &editor.document().path),
+        };
+        let decoration = (scheme == "file").then(|| self.file_decoration(path, false)).flatten();
         let decoration_color = self.decoration_color(decoration.as_ref(), self.setting("workbench.editor.decorations.colors") != json!(false));
         // multiEditorTabsControl.ts: no badges in compact sticky tabs, for lack of room.
         let badge = self.decoration_badge(decoration.as_ref(), foreground).filter(|_| !compact && self.setting("workbench.editor.decorations.badges") != json!(false));
@@ -1413,6 +1427,7 @@ impl Workbench {
                             .children(self.editor_message_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                             .children(self.standalone_color_picker_widget(editor, metrics.content_left(), metrics.char_width, cx))
                             .children(self.ghost_text_lines(editor, metrics.content_left()))
+                            .children(self.inline_completions_hints_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                             .children(self.inspect_tokens_widget(editor, metrics.content_left(), metrics.char_width, window))
                     }),
             )
@@ -2284,7 +2299,9 @@ impl Workbench {
                             return;
                         }
                         workbench.editor_message_mouse_moved(index, cx);
-                        workbench.content_hover.row_target = Some((index, visible_at(workbench, event.position.x)));
+                        let hover_x = layout_x_at(workbench, event.position.x);
+                        let hovered = workbench.editors.active().map_or(hover_x, |editor| editor.line_layout(index).model_x(hover_x));
+                        workbench.content_hover.row_target = Some((index, hovered));
                         workbench.definition_link_mouse_moved(index, visible_at(workbench, event.position.x), event.modifiers, event.pressed_button.is_some(), cx);
                         match event.pressed_button {
                             Some(MouseButton::Left) if workbench.text_drag.is_some() => workbench.drag_text(index, visible_at(workbench, event.position.x), event.modifiers.alt, cx),
@@ -2909,8 +2926,8 @@ impl Workbench {
         } else if let Some(editor) = self.active_text_editor_control().filter(|editor| !self.shows_webview(editor) && !self.playground_active() && !matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | super::disassembly_view::DISASSEMBLY_SCHEME | MULTI_DIFF_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME)) {
             // WalkThroughPart has no `getControl`: its focused snippet gives the status bar no editor entries.
             let [selection, indentation, encoding, eol, language] = Self::editor_status_entries(editor, &self.languages);
-            // `toEditorWithEncodingSupport` of a MultiDiffEditorInput is null: no encoding entry.
-            let encoding = self.editors.active_multi_diff().is_none().then_some(encoding);
+            // `toEditorWithEncodingSupport` of a MultiDiffEditorInput or a MergeEditorInput is null: no encoding entry.
+            let encoding = (self.editors.active_multi_diff().is_none() && self.editors.active_merge().is_none()).then_some(encoding);
             items.extend([selection, indentation].into_iter().chain(encoding).chain([eol, language]));
         }
         items.extend(self.media_preview_status_entries());
@@ -3640,6 +3657,28 @@ mod tests {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         assert!(cx.debug_bounds("split-button-primary-port.debug").is_some(), "the command run from the dropdown is the primary");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// menuService.ts `compareMenuItems`: git's Open Changes and merge-conflict's Next Conflict share `navigation@2` and sort by title.
+    #[gpui::test]
+    fn editor_title_actions_of_one_order_sort_by_title(cx: &mut TestAppContext) {
+        use crate::menus::{Entry, MenuId, MenuItem};
+        let (dir, workbench, cx) = workbench_in("editor-title-order", "{}", cx);
+        cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| {
+            for (id, title, icon) in [("port.openChange", "Open Changes", "compare-changes"), ("port.next", "Next Conflict", "arrow-down")] {
+                let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+                workbench.menus.push(MenuItem { menu: MenuId::EditorTitle, entry, title: title.into(), group: "navigation".into(), order: 2., when: None });
+                workbench.command_icons.insert(id.into(), crate::menus::CommandIcon::Codicon(icon.into()));
+            }
+            workbench.open_file(file.clone(), true, window, cx);
+        });
+        cx.run_until_parked();
+        let x = |cx: &mut VisualTestContext, selector: &'static str| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws")).left();
+        assert!(x(cx, "codicon-arrow-down") < x(cx, "codicon-compare-changes"), "Next Conflict before Open Changes");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

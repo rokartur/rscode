@@ -676,7 +676,7 @@ impl Workbench {
     }
 
     pub(super) fn profiles_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let header = ModalHeader { icon: "settings", title: "Profiles", json_title: "", json_command: "", resource: None, args: Vec::new() };
+        let header = ModalHeader { icon: "settings", title: "Profiles", json_title: "", json_command: "", json_args: Vec::new(), resource: None, args: Vec::new() };
         let focus = self.user_data_profiles.editor.focus.clone().expect("the editor is open");
         self.modal_editor_part(header, &focus, window, cx, |workbench, width, height, window, cx| workbench.profiles_editor_pane(width, height, window, cx))
     }

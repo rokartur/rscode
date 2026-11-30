@@ -34,6 +34,16 @@ fn a_click_on_an_injection_goes_to_its_column() {
 }
 
 #[test]
+fn a_hover_takes_the_char_under_the_mouse() {
+    // "ab" + "abc" (3 columns wide) + "cd": a hover x on a char's right half stays on that char.
+    let layout = LineLayout::new("abcd", 4, [(2, 3., "abc")]);
+    assert_eq!(layout.model_x(1.8), 1.8);
+    assert_eq!(layout.model_x(3.), 2.);
+    assert_eq!(layout.model_x(5.5), 2.5);
+    assert_eq!(layout.model_x(9.), 6.);
+}
+
+#[test]
 fn tab_stops_count_the_injected_chars() {
     // viewLineRenderer.ts `_renderLine` over "a" + "xy" + "\tb": the tab reaches visible column 4 from 3, one column.
     let layout = LineLayout::new("a\tb", 4, [(1, 2.5, "xy")]);

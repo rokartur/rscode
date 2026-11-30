@@ -55,12 +55,16 @@ fn open_merge_editor_resets_the_conflict_and_accepts_incoming(cx: &mut TestAppCo
     });
     run(&workbench, cx, "_open.mergeEditor", vec![args]);
 
-    let (name, result, unhandled) = workbench.read_with(cx, |workbench, _| {
+    let (name, result, unhandled, cursor) = workbench.read_with(cx, |workbench, _| {
         let name = workbench.editor_name(&workbench.editors.editors[0]);
-        let result = workbench.editors.active().unwrap().document().lines.join("\n");
-        (name, result, workbench.editors.active_merge().unwrap().model.as_ref().unwrap().unhandled_count())
+        let result = workbench.merge_result().unwrap();
+        let unhandled = workbench.editors.active_merge().unwrap().model.as_ref().unwrap().unhandled_count();
+        (name, result.document().lines.join("\n"), unhandled, result.selection().head)
     });
     assert_eq!(name, "Merging: result.txt");
+    assert_eq!(cursor, Position::new(0, 0), "the reset leaves the result's cursor at Ln 1, Col 1");
+    assert!(cx.debug_bounds("editor-status-workbench.action.editor.changeEOL").is_some(), "the result's status entries show");
+    assert!(cx.debug_bounds("editor-status-workbench.action.editor.changeEncoding").is_none(), "`toEditorWithEncodingSupport` of a merge editor is null");
     // mergeEditorInputModel.ts: conflict markers reset the result to base with the conflict unhandled.
     assert_eq!(result, "one\ntwo\nthree");
     assert_eq!(unhandled, 1);
@@ -105,6 +109,9 @@ fn open_merge_editor_resets_the_conflict_and_accepts_incoming(cx: &mut TestAppCo
     cx.simulate_click(more, gpui::Modifiers::none());
     let titles = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("More Actions opens its menu").levels[0].actions.iter().map(|action| format!("{action:?}")).collect::<Vec<_>>().join(" "));
     assert!(titles.contains("test.secondary"), "{titles}");
+    // style.css `.action-item.active`: "..." draws `toolbar.activeBackground` while its menu is open.
+    let open = workbench.read_with(cx, |workbench, _| workbench.editors.active_merge().unwrap().more_menu == Some(workbench.context_menus_shown));
+    assert!(open, "the merge result's More Actions is active while its menu shows");
     workbench.update_in(cx, |workbench, window, cx| workbench.hide_context_menu(window, cx));
     cx.run_until_parked();
     let action = cx.debug_bounds("merge-result-action-test.result").expect("the result title shows the contributed command").center();

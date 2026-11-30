@@ -401,7 +401,7 @@ impl Workbench {
                 let item = &result.items[test];
                 let capabilities = self.test_capabilities(test);
                 context = self.test_item_context(test, window);
-                context.insert("testResultOutdated".into(), json!(false));
+                context.insert("testResultOutdated".into(), json!(item.retired));
                 context.insert("testResultState".into(), json!(result_state_context(item.own_state)));
                 if !item.item["uri"].is_null() {
                     primary.push(ResultsAction::new("go-to-file", "Go to Test", "vscode.revealTest", vec![json!(test)]));
@@ -609,10 +609,11 @@ impl Workbench {
     pub(super) fn results_floating_action(&self, window: &Window) -> Option<(String, String, Value)> {
         let Some(InspectSubject::Message { result, task, test, message }) = &self.testing_view.results_subject else { return None };
         let element = ResultsElement::Message { result: result.clone(), task: *task, test: test.clone(), message: *message };
-        let value = &self.result_by_id(result)?.items[test].tasks[*task].messages[*message];
+        let item = &self.result_by_id(result)?.items[test];
+        let value = &item.tasks[*task].messages[*message];
         let mut context: HashMap<String, Value> = self.key_context(window);
         context.insert("testMessage".into(), json!(value["contextValue"].as_str().unwrap_or_default()));
-        context.insert("testResultOutdated".into(), json!(false));
+        context.insert("testResultOutdated".into(), json!(item.retired));
         let first = menu_actions(&self.menus, MenuId::TestMessageContent, &context).into_iter().find_map(|action| match action {
             MenuAction::Command { id, title, .. } => Some((id, title)),
             _ => None,

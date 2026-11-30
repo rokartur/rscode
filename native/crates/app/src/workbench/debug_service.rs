@@ -816,7 +816,7 @@ impl Workbench {
                         workbench.enable_dependent_breakpoints(&session_id, &hit, cx);
                     }
                     if focus_now {
-                        workbench.focus_after_stop(&session_id, id, window, cx);
+                        workbench.focus_after_stop(&session_id, id, &body["reason"], window, cx);
                     }
                     cx.notify();
                 });
@@ -905,8 +905,8 @@ impl Workbench {
     }
 
     /// The focus after a stop: the focused session or none focused takes the stopped thread
-    /// (debugService.ts `onDidStop` with `focusStackFrame`), and `debug.openDebug: openOnDebugBreak` shows the view.
-    fn focus_after_stop(&mut self, session_id: &str, thread_id: i64, window: &mut Window, cx: &mut Context<Self>) {
+    /// (debugService.ts `onDidStop` with `focusStackFrame`), and `debug.openDebug: openOnDebugBreak` shows the view on a breakpoint.
+    fn focus_after_stop(&mut self, session_id: &str, thread_id: i64, reason: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.debug.focus.session.as_deref();
         let focused_is_running = self.debug.focused_session().is_none_or(|session| session.state(self.debug.focus.thread) != State::Stopped);
         if focused.is_none() || focused == Some(session_id) || focused_is_running {
@@ -915,7 +915,8 @@ impl Workbench {
             let reveal = if self.setting("debug.focusEditorOnBreak") == json!(false) { Reveal::PreservingFocus } else { Reveal::TakingFocus };
             self.set_debug_focus(target, reveal, window, cx);
         }
-        if self.setting("debug.openDebug") == "openOnDebugBreak" {
+        let suppressed = self.debug.session(session_id).is_some_and(|session| session.options["suppressDebugView"] == true);
+        if reason == "breakpoint" && self.setting("debug.openDebug") == "openOnDebugBreak" && !suppressed {
             self.show_debug_view(cx);
         }
         if self.setting("debug.focusWindowOnBreak") != false {
@@ -2114,5 +2115,38 @@ mod tests {
         }
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.search.value.clone()), "@category:debuggers 'Plain Text'");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// debugSession.ts `handleStop`: `openOnDebugBreak` opens the view only for a `breakpoint` stop, and not with `suppressDebugView`.
+    #[gpui::test]
+    fn only_a_breakpoint_stop_opens_the_run_and_debug_view(cx: &mut gpui::TestAppContext) {
+        use super::super::search_view::SideBarView;
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (sender, host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        let mut view_after_stop = |reason: &str, options: Value| {
+            workbench.update_in(cx, |workbench, _, _| {
+                let mut session = crate::debug::session::Session::new("s".into(), 1, json!({ "name": "s", "type": "node", "request": "launch" }), json!({}), None, options);
+                session.initialized = true;
+                workbench.debug.sessions = vec![session];
+                workbench.side_bar_view = SideBarView::Explorer;
+            });
+            let accept = |message: Value| exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadDebugService", method: "$acceptDAMessage".into(), args: vec![json!(1), message] };
+            let stopped = json!({ "type": "event", "seq": 0, "event": "stopped", "body": { "reason": reason, "threadId": 1 } });
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_debug_request(accept(stopped), window, cx)));
+            for (command, body) in [("threads", json!({ "threads": [{ "id": 1, "name": "main" }] })), ("stackTrace", json!({ "stackFrames": [] }))] {
+                cx.run_until_parked();
+                let request = host.try_iter().filter(|message| message.method == "$sendDAMessage").map(|message| message.args[1].clone()).find(|request| request["command"] == command).unwrap();
+                let response = json!({ "type": "response", "seq": 0, "request_seq": request["seq"], "success": true, "command": command, "body": body });
+                workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_debug_request(accept(response), window, cx)));
+            }
+            cx.run_until_parked();
+            workbench.read_with(cx, |workbench, _| workbench.side_bar_view)
+        };
+        assert_eq!(view_after_stop("debugger statement", json!({})), SideBarView::Explorer);
+        assert_eq!(view_after_stop("breakpoint", json!({ "suppressDebugView": true })), SideBarView::Explorer);
+        assert_eq!(view_after_stop("breakpoint", json!({})), SideBarView::Debug);
     }
 }

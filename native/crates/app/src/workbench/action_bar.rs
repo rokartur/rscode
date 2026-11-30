@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use gpui::{App, BorderStyle, Bounds, Context, Div, FocusHandle, InteractiveElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Stateful, Styled, Window, canvas, outline};
+use gpui::{App, BorderStyle, Bounds, Context, Div, FocusHandle, InteractiveElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Stateful, Styled, IntoElement, Window, canvas, fill, outline, px};
 
 use super::Workbench;
 
@@ -48,12 +48,14 @@ impl Workbench {
         let drawn = self.action_bars.drawn.clone();
         let border = self.theme.color("focusBorder");
         let painted = focus.clone();
+        // `activity_item_focus_indicator` draws the activity bar's, which depends on the item being checked.
+        let own_indicator = bar == "activity";
         item.relative()
             .track_focus(&focus.clone().tab_stop(tab_stop))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(
                 canvas(move |bounds, _, _| drawn.borrow_mut().entry(bar).or_default().push(DrawnItem { focus, bounds }), move |bounds, _, window, _| {
-                    if let Some(border) = border.filter(|_| painted.is_focused(window)) {
+                    if let Some(border) = border.filter(|_| !own_indicator && painted.is_focused(window)) {
                         window.paint_quad(outline(bounds, border, BorderStyle::Solid));
                     }
                 })
@@ -72,6 +74,29 @@ impl Workbench {
         let Some(items) = drawn.get(bar).filter(|items| !items.is_empty()).or_else(|| previous.get(bar)) else { return true };
         let last = self.action_bars.last.get(bar).filter(|last| items.iter().any(|item| &item.focus == *last));
         last.unwrap_or(&items[0].focus) == focus
+    }
+
+    /// activityaction.css: a focused checked activity item's label has a rounded `focusBorder` outline outside it, an
+    /// unchecked one the 2px `activityBar.activeBorder` indicator on its left edge.
+    pub(super) fn activity_item_focus_indicator(&self, key: &str, checked: bool, cx: &App) -> impl IntoElement {
+        let focus = self.action_bar_focus("activity", key, cx);
+        let border = self.theme.color("focusBorder");
+        let indicator = self.theme.color("activityBar.activeBorder");
+        canvas(|_, _, _| {}, move |bounds, _, window, _| {
+            if !focus.is_focused(window) {
+                return;
+            }
+            let quad = match (checked, border, indicator) {
+                (true, Some(border), _) => outline(bounds.dilate(px(1.)), border, BorderStyle::Solid).corner_radii(px(4.)),
+                (false, _, Some(indicator)) => fill(Bounds::new(bounds.origin, gpui::size(px(2.), bounds.size.height)), indicator),
+                _ => return,
+            };
+            window.paint_quad(quad);
+        })
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
     }
 
     pub(super) fn action_bar_focus(&self, bar: &'static str, key: &str, cx: &App) -> FocusHandle {
@@ -135,6 +160,8 @@ impl Workbench {
         cx.stop_propagation();
         window.focus(&focus, cx);
         self.action_bars.last.insert(bar, focus);
+        self.dismiss_hover(cx);
+        self.hover_focused_action_item(window, cx);
     }
 
     /// The bar holding the focused item.

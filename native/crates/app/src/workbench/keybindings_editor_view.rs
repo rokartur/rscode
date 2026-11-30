@@ -106,6 +106,7 @@ pub(super) struct ModalHeader {
     pub title: &'static str,
     pub json_title: &'static str,
     pub json_command: &'static str,
+    pub json_args: Vec<Value>,
     /// A text editor's file icon, name and description, drawn in place of `icon` and `title`.
     pub resource: Option<AnyElement>,
     /// The arguments of the editor actions: a text editor's resource.
@@ -116,6 +117,8 @@ pub struct KeybindingsEditor {
     pub open: bool,
     /// The modal editor part's maximized state, which the Settings editor in it shares.
     pub(super) maximized: bool,
+    /// The modal header's `...` showed the open context menu.
+    pub(super) more_menu_open: bool,
     /// The size of the editor area group that shows the Settings or Keyboard Shortcuts editor, measured last frame.
     pub(super) group_pane_size: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     model: Model,
@@ -177,6 +180,7 @@ impl KeybindingsEditor {
         KeybindingsEditor {
             open: false,
             maximized: false,
+            more_menu_open: false,
             group_pane_size: Default::default(),
             model: Model::default(),
             model_generation: 0,
@@ -883,7 +887,7 @@ impl Workbench {
 
     /// The modal editor part: the dimmed window, the dialog with its header, and the Keyboard Shortcuts editor.
     pub(super) fn keybindings_editor_widget(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let header = ModalHeader { icon: "record-keys", title: "Keyboard Shortcuts", json_title: "Open Keyboard Shortcuts (JSON)", json_command: "workbench.action.openGlobalKeybindingsFile", resource: None, args: Vec::new() };
+        let header = ModalHeader { icon: "record-keys", title: "Keyboard Shortcuts", json_title: "Open Keyboard Shortcuts (JSON)", json_command: "workbench.action.openGlobalKeybindingsFile", json_args: Vec::new(), resource: None, args: Vec::new() };
         let focus = self.keybindings_editor.modal_focus.clone();
         self.modal_editor_part(header, &focus, window, cx, |workbench, width, height, window, cx| workbench.keybindings_editor_pane(width, height, window, cx).into_any_element())
     }
@@ -983,7 +987,7 @@ impl Workbench {
     fn modal_header(&self, header: ModalHeader, context: HashMap<String, Value>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let foreground = self.foreground_or("titleBar.activeForeground");
         let (mut editor_actions, more) = self.modal_editor_menu_actions(&header.args, context, foreground, cx);
-        let action = |name: &'static str, title: &'static str, command: &'static str| {
+        let action = |name: &'static str, title: &'static str, command: &'static str, args: Vec<Value>| {
             self.icon(name, 22., 16., foreground)
                 .id(command)
                 .debug_selector(move || command.into())
@@ -992,7 +996,7 @@ impl Workbench {
                 .hover(|item| item.bg(self.color("toolbar.hoverBackground")))
                 .child(self.action_hover(title, command, super::hover::HoverOptions::mouse()))
                 .on_click(cx.listener(move |workbench, _, window, cx| {
-                    let outcome = workbench.execute_command(command, Vec::new(), window, cx);
+                    let outcome = workbench.execute_command(command, args.clone(), window, cx);
                     super::keyboard::report_failure(outcome, cx);
                 }))
         };
@@ -1027,16 +1031,16 @@ impl Workbench {
                 if !header.json_command.is_empty() {
                     // preferences.contribution.ts: Open Keyboard Shortcuts (JSON) has no order, the others order 1.
                     let order = if header.json_command == "workbench.action.openGlobalKeybindingsFile" { 0. } else { 1. };
-                    editor_actions.push((order, header.json_title.to_string(), action("go-to-file", header.json_title, header.json_command)));
+                    editor_actions.push((order, header.json_title.to_string(), action("go-to-file", header.json_title, header.json_command, header.json_args)));
                 }
                 // menuService.ts compareMenuItems: by order, then by title.
                 editor_actions.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| crate::command_palette::locale_compare(&a.1, &b.1)));
                 let shown = !editor_actions.is_empty() || more.is_some();
-                row.children(editor_actions.into_iter().map(|(_, _, action)| action)).children(more).when(shown, |row| row.child(div().mx(px(4.)).w(px(1.)).h(px(16.)).bg(foreground).opacity(0.3)))
+                row.when(shown, |row| row.child(div().flex().items_center().gap(px(4.)).children(editor_actions.into_iter().map(|(_, _, action)| action)).children(more))).when(shown, |row| row.child(div().mx(px(4.)).w(px(1.)).h(px(16.)).bg(foreground).opacity(0.3)))
             })
-            .child(action("open-in-product", "Open Modal Editor in Main Window", "workbench.action.moveModalEditorToMain"))
-            .child(action(if self.keybindings_editor.maximized { "screen-normal" } else { "screen-full" }, maximize_title, "workbench.action.toggleModalEditorMaximized").ml(px(4.)))
-            .child(action("close", "Close Modal Editor", CLOSE_MODAL_COMMAND).ml(px(4.)))
+            .child(action("open-in-product", "Open Modal Editor in Main Window", "workbench.action.moveModalEditorToMain", Vec::new()))
+            .child(action(if self.keybindings_editor.maximized { "screen-normal" } else { "screen-full" }, maximize_title, "workbench.action.toggleModalEditorMaximized", Vec::new()).ml(px(4.)))
+            .child(action("close", "Close Modal Editor", CLOSE_MODAL_COMMAND, Vec::new()).ml(px(4.)))
     }
 
     /// modalEditorPart.ts `createEditorActions(MenuId.ModalEditorEditorTitle)`: the menu's `navigation` items with
@@ -1045,10 +1049,14 @@ impl Workbench {
         let menu = crate::menus::MenuId::ModalEditorEditorTitle;
         let mut buttons = Vec::new();
         for item in self.menus.iter().filter(|item| item.menu == menu && item.group == "navigation" && item.when.as_ref().is_none_or(|when| when.evaluate(&context))) {
-            // shortcut: a submenu gets no dropdown button, port SubmenuItemActionViewItem when an extension needs one.
-            let crate::menus::Entry::Command { id, .. } = &item.entry else { continue };
+            // A submenu is a dropdown (`SubmenuEntryActionViewItem`), left out while it has no actions.
+            let (id, button) = match &item.entry {
+                crate::menus::Entry::Command { id, .. } => (id.clone(), self.command_button(id, item.title.clone(), args.to_vec(), foreground, cx)),
+                crate::menus::Entry::Submenu { submenu, .. } if crate::menus::menu_actions(&self.menus, *submenu, &context).is_empty() => continue,
+                crate::menus::Entry::Submenu { submenu, .. } => (format!("{submenu:?}"), self.submenu_button(*submenu, self.submenu_icons.get(submenu), item.title.clone(), context.clone(), args.to_vec(), foreground, cx)),
+            };
             let selector = format!("modal-editor-action-{id}");
-            buttons.push((item.order, item.title.clone(), self.command_button(id, item.title.clone(), args.to_vec(), foreground, cx).debug_selector(move || selector)));
+            buttons.push((item.order, item.title.clone(), button.debug_selector(move || selector)));
         }
         let secondary = crate::menus::menu_group_actions(&self.menus, menu, &context, |group| group != "navigation");
         if secondary.is_empty() {
@@ -1057,17 +1065,20 @@ impl Workbench {
         let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
         let measured = bounds.clone();
         let args = args.to_vec();
+        let open = self.context_menu.is_some() && self.keybindings_editor.more_menu_open;
         let more = self
             .icon("toolbar-more", 22., 16., foreground)
             .id("modal-editor-more")
             .debug_selector(|| "modal-editor-more".into())
             .rounded(px(4.))
+            .when(open, |button| button.bg(self.color("toolbar.activeBackground")))
             .cursor_pointer()
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
             .child(self.hover_target("modal-editor-more-hover", super::hover::HoverContent::Text("More Actions...".into()), super::hover::HoverOptions::mouse()))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                workbench.show_dropdown_menu_actions(secondary.clone(), &context, bounds.get(), args.clone(), window, cx);
+                workbench.show_context_menu_actions(secondary.clone(), &context, bounds.get(), args.clone(), window, cx);
+                workbench.keybindings_editor.more_menu_open = true;
             }))
             .child(gpui::canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full());
         (buttons, Some(more))

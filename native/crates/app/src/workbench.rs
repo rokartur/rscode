@@ -530,6 +530,8 @@ pub struct Workbench {
     manage_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
     /// Each view container title's `...`, the anchor of its menu.
     container_more_bounds: Rc<std::cell::RefCell<HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
+    /// The container whose `...` opened the menu, with that menu's `context_menus_shown`.
+    container_more_menu: Option<(&'static str, usize)>,
     context_menus_shown: usize,
     pub(crate) notifications: notifications_view::NotificationsUi,
     /// Extension status bar entries, in statusbarModel.ts order.
@@ -906,6 +908,7 @@ impl Workbench {
             context_menu: None,
             manage_bounds: Rc::default(),
             container_more_bounds: Rc::default(),
+            container_more_menu: None,
             context_menus_shown: 0,
             notifications: notifications_view::NotificationsUi::new(cx),
             status_entries: Vec::new(),
@@ -1348,9 +1351,18 @@ impl Workbench {
             .text_color(if active { self.color("commandCenter.foreground") } else { foreground })
             .hover(|center| center.bg(self.color("commandCenter.activeBackground")).border_color(self.color("commandCenter.activeBorder")).text_color(self.color("commandCenter.activeForeground")))
             .text_size(px(12.))
-            // `.command-center-center.multiple`: 12px padding on each side, outside the 38vw.
-            .when_some(self.command_center_debug_actions(window, cx), |center, actions| center.w(px(viewport_width * 0.38 + 2. + 24.)).pl(px(12.)).pr(px(12.)).child(actions))
-            .child(div().debug_selector(|| "command-center-label".into()).child(self.command_center_label()))
+            // `.command-center-center.multiple`: 12px padding on each side, outside the 38vw; compact mode's toolbars
+            // share the width (`flex: 1`) around commandCenterControl.ts's `circleSmallFilled` spacer.
+            .map(|center| match self.command_center_debug_actions(window, cx) {
+                Some(actions) => center
+                    .w(px(viewport_width * 0.38 + 2. + 24.))
+                    .pl(px(12.))
+                    .pr(px(12.))
+                    .child(actions.flex_1().min_w_0().overflow_hidden())
+                    .child(div().debug_selector(|| "command-center-spacer".into()).px(px(8.)).opacity(0.5).child(self.icon("circle-small-filled", 16., 16., self.color("commandCenter.foreground"))))
+                    .child(div().debug_selector(|| "command-center-label".into()).flex_1().min_w_0().child(div().pl(px(8.)).child(self.command_center_label()))),
+                None => center.child(div().debug_selector(|| "command-center-label".into()).child(self.command_center_label())),
+            })
             .child(self.hover_target("command-center", HoverContent::Text(self.command_center_tooltip()), HoverOptions::instant()))
             .on_mouse_down(MouseButton::Right, cx.listener(show_command_center_context_menu))
             // A Cmd+click belongs to the title's menu, which upstream takes in the capture phase.
@@ -1424,8 +1436,8 @@ impl Workbench {
         ];
         // titlebarPart.ts `createActionToolBar`: the editor, layout and global actions are one toolbar, one tab stop.
         let mut actions = Vec::new();
-        // titlebarPart.ts: `MenuId.TitleBar`'s `0_leading` group and a separator lead the toolbar.
-        if !auxiliary {
+        // titlebarPart.ts: `MenuId.TitleBar`'s `0_leading` group and a separator lead the toolbar, but in a compact window.
+        if !compact {
             let leading = self.title_bar_global_buttons(TITLE_BAR_LEADING_GROUP, foreground, window, cx);
             if !leading.is_empty() {
                 actions.extend(leading.into_iter().map(|(id, button)| title_item(actions_bar, &id, button, cx)));
@@ -1457,7 +1469,7 @@ impl Workbench {
             }
         }
         // titlebarPart.ts: the global actions (`MenuId.TitleBar`, the bell) come after the layout controls.
-        if !auxiliary {
+        if !compact {
             let global = self.title_bar_global_buttons("navigation", foreground, window, cx);
             actions.extend(global.into_iter().map(|(id, button)| title_item(actions_bar, &id, button, cx)));
         }
@@ -1483,7 +1495,7 @@ impl Workbench {
             actions.push(title_item(actions_bar, "manage", manage, cx));
         }
         // The toolbar's overflow ends it: the editor actions' secondary ones, Customize Layout and the other global groups.
-        let global_overflow = !auxiliary && !self.title_bar_global_secondary_actions(&self.key_context(window)).is_empty();
+        let global_overflow = !compact && !self.title_bar_global_secondary_actions(&self.key_context(window)).is_empty();
         if editor_actions && (layout_control_enabled || self.editors.active_index().is_some()) || global_overflow {
             let more = self.editor_title_more_button(foreground, true, cx);
             actions.push(title_item(actions_bar, "more", more, cx));

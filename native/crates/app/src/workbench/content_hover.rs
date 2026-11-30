@@ -290,7 +290,7 @@ impl Workbench {
         };
         if show {
             let anchor = match mouse.target {
-                MouseTarget::Text { line, visible } => anchor_at(editor, line, visible),
+                MouseTarget::Text { line, visible } => anchor_at(editor, line, visible).or_else(|| self.inline_completions_empty_area_anchor(editor, line)),
                 MouseTarget::Widget | MouseTarget::Other => None,
             };
             if self.start_showing_or_update_hover(anchor, Mode::Delayed, HoverSource::Mouse, false, Some(mouse.position), cx) {

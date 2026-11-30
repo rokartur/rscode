@@ -5,12 +5,18 @@
 use std::collections::HashMap;
 
 use exthost::session::ForwardedRequest;
-use gpui::{Context, Window};
+use gpui::{Context, Task, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::commands::Outcome;
+use super::testing_item_menu::HAS_NON_DEFAULT_PROFILE;
 use crate::testing::{GROUP_COVERAGE, GROUP_DEBUG, GROUP_RUN, Profile, ResultState, TestCollection, TestResult, default_profile};
+
+/// testTypes.ts `TestControllerCapability`.
+pub(super) const CAPABILITY_REFRESH: u64 = 1 << 1;
+const CAPABILITY_CODE_RELATED_TO_TEST: u64 = 1 << 2;
+const CAPABILITY_TEST_RELATED_TO_CODE: u64 = 1 << 3;
 
 /// A `$registerTestController` registration: its label and `TestControllerCapability` bits.
 #[derive(Clone, Debug)]
@@ -29,6 +35,9 @@ pub struct TestingService {
     pub continuous: Vec<super::testing_continuous::ContinuousRun>,
     /// testExclusions.ts: the hidden tests' ids, in the order they were hidden.
     pub excluded: Vec<String>,
+    /// testServiceImpl.ts `testRefreshCancellations`: dropping a refresh cancels its requests.
+    pub refreshes: HashMap<u64, Task<()>>,
+    next_refresh: u64,
     subscribed: bool,
     next_run: u64,
 }
@@ -41,6 +50,11 @@ impl TestingService {
     /// The state of a test in the newest result that ran it (`testResultService.getStateById`).
     pub fn state_of(&self, id: &str) -> Option<ResultState> {
         self.results.iter().find(|result| result.items.contains_key(id)).map(|result| result.computed_state(id))
+    }
+
+    /// Whether the newest result with the test has it retired (treeProjection.ts `item.retired`).
+    pub fn is_retired(&self, id: &str) -> bool {
+        self.results.iter().find(|result| result.items.contains_key(id)).is_some_and(|result| result.items[id].retired)
     }
 
     pub fn is_running(&self) -> bool {
@@ -64,6 +78,60 @@ fn now_millis() -> u64 {
 }
 
 impl Workbench {
+    /// The workbench's testingContextKeys.ts keys of testServiceImpl.ts, testProfileService.ts `refreshContextKeys`
+    /// and testResultService.ts.
+    pub(super) fn testing_service_context(&self, context: &mut HashMap<String, Value>) {
+        let testing = &self.testing;
+        let any_controller = |capability: u64| json!(testing.controllers.values().any(|controller| controller.capabilities & capability != 0));
+        let mut profiles = 0;
+        for profile in &testing.profiles {
+            profiles |= if profiles & profile.group != 0 { HAS_NON_DEFAULT_PROFILE } else { profile.group };
+        }
+        let active_editor_has_tests = self.editors.active().is_some_and(|editor| testing.collection.tests_in_file(&editor.document().path.to_string_lossy()).next().is_some());
+        for (key, value) in [
+            ("testing.providerCount", json!(testing.controllers.len())),
+            ("testing.canRefresh", any_controller(CAPABILITY_REFRESH)),
+            ("testing.canGoToRelatedCode", any_controller(CAPABILITY_CODE_RELATED_TO_TEST)),
+            ("testing.canGoToRelatedTest", any_controller(CAPABILITY_TEST_RELATED_TO_CODE)),
+            ("testing.isRefreshing", json!(!testing.refreshes.is_empty())),
+            ("testing.activeEditorHasTests", json!(active_editor_has_tests)),
+            ("testing.hasRunnableTests", json!(profiles & GROUP_RUN != 0)),
+            ("testing.hasDebuggableTests", json!(profiles & GROUP_DEBUG != 0)),
+            ("testing.hasCoverableTests", json!(profiles & GROUP_COVERAGE != 0)),
+            ("testing.hasNonDefaultProfile", json!(profiles & HAS_NON_DEFAULT_PROFILE != 0)),
+            // `refreshContextKeys` never sets the `HasConfigurable` bit in 1.147.0.
+            ("testing.hasConfigurableProfile", json!(false)),
+            ("testing.hasAnyResults", json!(!testing.results.is_empty())),
+            ("testing.isRunning", json!(testing.is_running())),
+        ] {
+            context.insert(key.to_owned(), value);
+        }
+    }
+
+    /// testServiceImpl.ts `refreshTests` of the controllers, or of all with none: `testing.isRefreshing` holds until
+    /// they answer.
+    pub(super) fn refresh_tests(&mut self, controllers: &[String], cx: &mut Context<Self>) {
+        let all: Vec<String>;
+        let controllers = if controllers.is_empty() {
+            all = self.testing.controllers.keys().cloned().collect();
+            &all
+        } else {
+            controllers
+        };
+        let replies: Vec<_> = controllers.iter().map(|id| self.host.call_cancellable("ExtHostTesting", "$refreshTests", vec![json!(id)])).collect();
+        let id = self.testing.next_refresh;
+        self.testing.next_refresh += 1;
+        let task = cx.spawn(async move |this, cx| {
+            futures::future::join_all(replies).await;
+            let _ = this.update(cx, |workbench, cx| {
+                workbench.testing.refreshes.remove(&id);
+                cx.notify();
+            });
+        });
+        self.testing.refreshes.insert(id, task);
+        cx.notify();
+    }
+
     /// MainThreadTesting's methods.
     pub(crate) fn handle_testing_request(&mut self, request: ForwardedRequest, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let args = request.args;
@@ -164,7 +232,13 @@ impl Workbench {
             "$updateTestStateInRun" => self.apply_test_run_update(&text(0), &json!({ "type": "state", "taskId": arg(1), "testId": arg(2), "state": arg(3), "duration": arg(4) })),
             "$appendTestMessagesInRun" => self.apply_test_run_update(&text(0), &json!({ "type": "messages", "taskId": arg(1), "testId": arg(2), "messages": arg(3) })),
             "$appendOutputToRun" => self.apply_test_run_update(&text(0), &json!({ "type": "output", "taskId": arg(1), "output": arg(2), "location": arg(3), "testId": arg(4) })),
-            "$markTestRetired" => {}
+            "$markTestRetired" => {
+                if let Ok(test_ids) = serde_json::from_value::<Option<Vec<String>>>(arg(0)) {
+                    for result in &mut testing.results {
+                        result.mark_retired(test_ids.as_deref());
+                    }
+                }
+            }
             "$appendCoverage" | "$getCoverageDetails" => return Outcome::Ready(Ok(json!([]))),
             _ => {}
         }
@@ -348,5 +422,65 @@ mod tests {
             runs.push((asked_first, ran, completed));
         }
         assert_eq!(runs, [(true, false, true), (true, true, false)]);
+    }
+
+    /// testingContextKeys.ts's workbench keys: testServiceImpl.ts's controllers and refreshes, testProfileService.ts
+    /// `refreshContextKeys`, testResultService.ts; `testing.providerCount > 0` shows the Test Explorer's commands.
+    #[gpui::test]
+    fn the_workbench_context_has_the_testing_service_keys(cx: &mut TestAppContext) {
+        let (workbench, cx, host) = crate::workbench::testing_gutter::tests::workbench_with_tests("testing-context", &[("c\0t", "t", 1)], cx);
+        const KEYS: [&str; 13] = [
+            "testing.providerCount",
+            "testing.canRefresh",
+            "testing.canGoToRelatedCode",
+            "testing.canGoToRelatedTest",
+            "testing.isRefreshing",
+            "testing.activeEditorHasTests",
+            "testing.hasRunnableTests",
+            "testing.hasDebuggableTests",
+            "testing.hasCoverableTests",
+            "testing.hasNonDefaultProfile",
+            "testing.hasConfigurableProfile",
+            "testing.hasAnyResults",
+            "testing.isRunning",
+        ];
+        let state = |cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, _| {
+                let context = workbench.key_context(window);
+                let focus_shown = crate::command_palette::enabled_commands(&workbench.quick_access.menu, &context, &workbench.commands).iter().any(|pick| pick.id == "workbench.view.testing.focus");
+                (KEYS.map(|key| context.get(key).cloned().unwrap_or_default()), focus_shown)
+            })
+        };
+        workbench.update(cx, |workbench, _| workbench.set_command_palette_menu(crate::command_palette::menu(&[])));
+        let (keys, focus_shown) = state(cx);
+        assert_eq!((keys[0].clone(), keys[1].clone(), focus_shown), (json!(0), json!(false), false));
+
+        workbench.update(cx, |workbench, _| {
+            workbench.testing.controllers.insert("c".into(), super::Controller { label: "c".into(), capabilities: super::CAPABILITY_REFRESH });
+        });
+        let (keys, focus_shown) = state(cx);
+        assert_eq!(keys, [json!(1), json!(true), json!(false), json!(false), json!(false), json!(true), json!(true), json!(true), json!(false), json!(true), json!(false), json!(false), json!(false)]);
+        assert!(focus_shown);
+
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("testing.refreshTests", Vec::new(), window, cx)));
+        cx.run_until_parked();
+        let refreshes: Vec<_> = host.try_iter().filter(|message| message.method == "$refreshTests").collect();
+        assert_eq!(refreshes.iter().map(|message| (message.args.clone(), message.cancellable)).collect::<Vec<_>>(), [(vec![json!("c")], true)]);
+        assert_eq!(state(cx).0[4], json!(true), "isRefreshing holds until the controller answers");
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("testing.cancelTestRefresh", Vec::new(), window, cx)));
+        cx.run_until_parked();
+        assert!(refreshes[0].reply.as_ref().unwrap().is_canceled());
+        assert_eq!(state(cx).0[4], json!(false));
+
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("testing.refreshTests", Vec::new(), window, cx)));
+        cx.run_until_parked();
+        let refresh = host.try_iter().find(|message| message.method == "$refreshTests").unwrap();
+        refresh.reply.unwrap().send(Ok(serde_json::Value::Null)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(state(cx).0[4], json!(false), "the answer ends the refresh");
+
+        workbench.update(cx, |workbench, _| drop(workbench.testing.create_result(None, json!({}))));
+        let (keys, _) = state(cx);
+        assert_eq!((keys[11].clone(), keys[12].clone()), (json!(true), json!(true)));
     }
 }

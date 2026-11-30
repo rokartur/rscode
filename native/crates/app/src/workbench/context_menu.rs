@@ -69,7 +69,7 @@ pub struct ContextMenu {
     /// None when nothing had focus, as a title bar right-click in a window without editors.
     pub(super) focus_to_return: Option<FocusHandle>,
     /// Counts the menus shown; a new count restarts the open animation.
-    shown: usize,
+    pub(super) shown: usize,
     _enable_mouse_up: Task<()>,
     _blur: Subscription,
     _window_deactivated: Subscription,
@@ -134,6 +134,7 @@ impl Workbench {
         });
         self.context_menus_shown += 1;
         self.editor_groups.title_menu_group = None;
+        self.keybindings_editor.more_menu_open = false;
         self.context_menu = Some(ContextMenu {
             levels: vec![MenuLevel { actions, origin, width, focused: None, parent: None }],
             keybindings,

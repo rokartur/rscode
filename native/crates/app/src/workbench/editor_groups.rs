@@ -927,22 +927,25 @@ impl Workbench {
         }
         let workbench = cx.entity();
         let guard = canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
+            // A hitbox, not the bounds: the modal part's overlay over the group takes the mouse and the wheel.
+            |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
                 let pressed = workbench.clone();
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture && bounds.contains(&event.position) {
+                let pressed_hitbox = hitbox.clone();
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && pressed_hitbox.is_hovered(window) {
                         pressed.update(cx, |workbench, cx| workbench.focus_group(group, window, cx));
                     }
                 });
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                    if phase == DispatchPhase::Capture && event.pressed_button.is_none() && bounds.contains(&event.position) {
+                let moved_hitbox = hitbox.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && event.pressed_button.is_none() && moved_hitbox.is_hovered(window) {
                         cx.stop_propagation();
                     }
                 });
                 let scrolled = workbench.clone();
                 window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture && bounds.contains(&event.position) {
+                    if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
                         cx.stop_propagation();
                         scrolled.update(cx, |workbench, cx| workbench.with_group(group, |workbench| workbench.editor_wheel(event, window, cx)));
                     }

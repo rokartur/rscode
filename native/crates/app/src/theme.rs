@@ -604,6 +604,7 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         ),
         "activityBar.background" => (Hex("#333333"), Hex("#2C2C2C"), Hex("#000000")),
         "activityBar.foreground" => (Hex("#FFFFFF"), Hex("#FFFFFF"), Hex("#FFFFFF")),
+        "activityBar.activeBorder" => (Key("activityBar.foreground"), Key("activityBar.foreground"), Key("contrastBorder")),
         "activityBar.inactiveForeground" => (
             Transparent(&Key("activityBar.foreground"), 0.4),
             Transparent(&Key("activityBar.foreground"), 0.4),
@@ -1016,6 +1017,7 @@ fn hc_light_default(key: &str) -> ColorValue {
         "minimap.foregroundOpacity" => Hex("#000f"),
         "activityBar.background" => Hex("#FFFFFF"),
         "activityBar.foreground" => Key("editor.foreground"),
+        "activityBar.activeBorder" => Key("contrastBorder"),
         "activityBar.inactiveForeground" => Key("editor.foreground"),
         "surface.background" => Key("sideBar.background"),
         "surface.border" => Key("contrastBorder"),

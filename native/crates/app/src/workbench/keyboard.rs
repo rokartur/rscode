@@ -312,6 +312,7 @@ impl Workbench {
             cx.stop_propagation();
             if !self.hovers.is_sticky() {
                 self.dismiss_hover(cx);
+                self.hover_focused_action_item(window, cx);
             }
         }
     }
@@ -616,6 +617,7 @@ impl Workbench {
         }
         self.scm_key_context(window, &mut context);
         self.debug_context(window, &mut context);
+        self.testing_service_context(&mut context);
         self.testing_continuous_context(&mut context);
         self.keybindings_editor_context(window, &mut context);
         self.settings_editor_context(window, &mut context);

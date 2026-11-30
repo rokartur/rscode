@@ -1,14 +1,17 @@
 //! testingDecorations.ts's gutter actions generator: the `getContextMenuActions` of the line's
 //! `RunSingleTestDecoration` or `MultiRunTestDecoration`, which the editor gutter's menu shows first.
 
-use gpui::Window;
+use gpui::{Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
 use super::testing_item_menu::HAS_NON_DEFAULT_PROFILE;
 use crate::commands::Outcome;
 use crate::menus::{MenuAction, MenuId, menu_actions};
+use crate::quick_input::{Entry as PickEntry, Item};
 use crate::testing::{GROUP_COVERAGE, GROUP_DEBUG, GROUP_RUN, ResultState, parent_id};
+
+const MAX_TESTS_IN_SUBMENU: usize = 30;
 
 impl Workbench {
     pub(super) fn register_testing_gutter_commands(&mut self) {
@@ -16,7 +19,15 @@ impl Workbench {
         self.commands.register("_revealTestInExplorer", |workbench, args, window, cx| {
             let Some(id) = args.first().and_then(|arg| arg.as_str().or(arg["extId"].as_str())) else { return Outcome::done() };
             workbench.expand_test_ancestors(id);
-            workbench.execute_command("workbench.view.testing", Vec::new(), window, cx)
+            workbench.testing_view.selected = Some(id.to_owned());
+            workbench.testing_view.reveal_pending.set(true);
+            workbench.open_testing_view(args.get(1) == Some(&json!(true)), window, cx);
+            Outcome::done()
+        });
+        self.commands.register("_testing.gutterPickAndRun", |workbench, args, window, cx| {
+            let tests: Vec<String> = args.iter().filter_map(|arg| arg.as_str().map(str::to_owned)).collect();
+            workbench.pick_and_run_test(&tests, window, cx);
+            Outcome::done()
         });
     }
 
@@ -71,6 +82,25 @@ impl Workbench {
                 actions.push(self.bound_action(title, "vscode.runTestsById", args));
             }
         }
+        let labeled = self.multi_test_labels(tests);
+        if !actions.is_empty() && !labeled.is_empty() {
+            actions.push(MenuAction::Separator);
+        }
+        for (label, id) in labeled.iter().take(MAX_TESTS_IN_SUBMENU) {
+            let stripped = crate::command_palette::strip_icons(label);
+            let title = stripped.split('\n').next().unwrap_or_default().to_owned();
+            let submenu = self.test_context_menu_actions(id, window);
+            actions.push(MenuAction::Submenu { title, actions: submenu, checked: false });
+        }
+        let overflow = labeled.len().saturating_sub(MAX_TESTS_IN_SUBMENU);
+        if overflow > 0 {
+            actions.push(self.bound_action(&format!("{overflow} more tests..."), "_testing.gutterPickAndRun", tests.iter().map(|id| json!(id)).collect()));
+        }
+        actions
+    }
+
+    /// The line's tests with their labels, prefixed by their parents' until the labels differ, sorted by sortText or label.
+    fn multi_test_labels(&self, tests: &[String]) -> Vec<(String, String)> {
         let items = &self.testing.collection.items;
         let label_of = |id: &str| items.get(id).map_or(String::new(), |test| test.label().to_owned());
         let mut labeled: Vec<(String, Option<&str>, &String)> = tests.iter().map(|id| (label_of(id), parent_id(id), id)).collect();
@@ -93,18 +123,36 @@ impl Workbench {
         }
         let sort_key = |id: &str| items.get(id).map_or(String::new(), |test| test.item["sortText"].as_str().unwrap_or(test.label()).to_owned());
         labeled.sort_by(|a, b| crate::command_palette::locale_compare(&sort_key(a.2), &sort_key(b.2)));
-        let labeled: Vec<(String, String)> = labeled.into_iter().map(|(label, _, id)| (label, id.clone())).collect();
-        if !actions.is_empty() && !labeled.is_empty() {
-            actions.push(MenuAction::Separator);
-        }
-        // shortcut: no `MAX_TESTS_IN_SUBMENU` (30) overflow item with its pick, until a line holds more tests.
-        for (label, id) in labeled {
-            let stripped = crate::command_palette::strip_icons(&label);
-            let title = stripped.split('\n').next().unwrap_or_default().to_owned();
-            let submenu = self.test_context_menu_actions(&id, window);
-            actions.push(MenuAction::Submenu { title, actions: submenu, checked: false });
-        }
-        actions
+        labeled.into_iter().map(|(label, _, id)| (label, id.clone())).collect()
+    }
+
+    /// `MultiRunTestDecoration.pickAndRun`: a test of the line, then one of its gutter actions.
+    fn pick_and_run_test(&mut self, tests: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let labeled = self.multi_test_labels(tests);
+        let entries = labeled.iter().enumerate().map(|(index, (label, _))| PickEntry::Item(Item { handle: index as i64, label: label.clone(), ..Item::default() })).collect();
+        let picked_test = self.debug_pick("Select a test to run", entries, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(index) = picked_test.await.ok().flatten().and_then(|handle| handle.parse::<usize>().ok()) else { return };
+            let (label, id) = &labeled[index];
+            let Ok((picked_action, commands)) = this.update_in(cx, |workbench, window, cx| {
+                let mut commands = Vec::new();
+                let mut entries = Vec::new();
+                for action in workbench.test_context_menu_actions(id, window) {
+                    match action {
+                        MenuAction::Command { id, title, .. } => {
+                            entries.push(PickEntry::Item(Item { handle: commands.len() as i64, label: title, ..Item::default() }));
+                            commands.push(id);
+                        }
+                        MenuAction::Separator => entries.push(PickEntry::Separator(None)),
+                        MenuAction::Submenu { .. } => {}
+                    }
+                }
+                (workbench.debug_pick(label, entries, window, cx), commands)
+            }) else { return };
+            let Some(index) = picked_action.await.ok().flatten().and_then(|handle| handle.parse::<usize>().ok()) else { return };
+            let _ = this.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(&commands[index], Vec::new(), window, cx)));
+        })
+        .detach();
     }
 
     /// An item running `command` with `args`, registered under an id of its own since a menu passes every item the
@@ -113,7 +161,7 @@ impl Workbench {
         MenuAction::Command { id: self.bound_command(command, args), title: title.into(), enabled: true, checked: false, alt: None }
     }
 
-    fn bound_command(&mut self, command: &str, args: Vec<Value>) -> String {
+    pub(super) fn bound_command(&mut self, command: &str, args: Vec<Value>) -> String {
         let id = format!("_testing.bound:{command}:{}", Value::from(args.clone()));
         if self.commands.get(&id).is_none() {
             let command = command.to_owned();

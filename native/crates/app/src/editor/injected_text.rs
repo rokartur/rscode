@@ -235,6 +235,25 @@ impl LineLayout {
         self.text_x[self.column_at(x)]
     }
 
+    /// `x` in the model text's x for a hover, which takes the char under the mouse (mouseTarget.ts
+    /// `createMouseTargetFromHitTestPosition`'s range): an x on an injection is its column's.
+    pub fn model_x(&self, x: f32) -> f32 {
+        let mut injected = 0.;
+        let mut injections = self.injections.iter().peekable();
+        for column in 0..=self.len() {
+            while let Some((_, width, _)) = injections.next_if(|(at, ..)| *at == column) {
+                if x < self.text_x[column] + injected + width {
+                    return self.text_x[column];
+                }
+                injected += width;
+            }
+            if column < self.len() && x < self.text_x[column + 1] + injected {
+                break;
+            }
+        }
+        x - injected
+    }
+
     pub fn injection_column(&self, index: usize) -> usize {
         self.injections[index].0
     }

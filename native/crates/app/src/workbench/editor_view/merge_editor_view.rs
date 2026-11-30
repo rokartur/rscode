@@ -21,8 +21,8 @@ use crate::quick_input::{Entry, Item, Kind, QuickInput};
 use crate::workbench::host_requests::uri_parts;
 use crate::workbench::hover::{HoverContent, HoverOptions};
 
-/// mergeEditor.css `.code-view > .title` height.
-const TITLE_HEIGHT: f32 = 24.;
+/// mergeEditor.css `.code-view > .header` height.
+const TITLE_HEIGHT: f32 = 30.;
 /// mergeEditor.css `.code-view > .container > .gutter`.
 const GUTTER_WIDTH: f32 = 24.;
 /// mergeEditor.css `.merge-accept-gutter-marker`: 28px wide with a 4px left margin.
@@ -408,6 +408,9 @@ impl Workbench {
         let merge = self.editors.active_merge_mut().expect("synced above");
         if std::mem::take(&mut merge.reset_pending) {
             self.reset_merge_result(cx);
+            // The reference resets the result model before its code editor attaches: the cursor stays at Ln 1, Col 1.
+            let result = self.editors.active_merge().expect("synced above").result.clone();
+            self.editors.model_mut(&result.scheme, &result.path).expect("synced above").set_selections(vec![crate::editor::Selection::caret(Position::new(0, 0))]);
         }
         let zones = self.merge_view_zones();
         let height = |zone: &Zone| self.merge_zone_height(zone.kind);
@@ -842,10 +845,12 @@ impl Workbench {
             .collect()
     }
 
-    /// `.code-view > .title`: the label, its description and detail, with their `$(icon)`s as codicons.
+    /// codeEditorView.ts `.header` and mergeEditor.css: the 13px title, then the 12px description and detail with
+    /// their `$(icon)`s as codicons; an input's detail follows a half-transparent "•".
     fn merge_title(&self, title: &str, description: Option<&str>, detail: Option<&str>) -> Div {
         let (foreground, dim) = (self.color("foreground"), self.color("descriptionForeground"));
-        let label = |text: &str, color: Rgba| self.highlighted_label(text, &[], color, 14., color).text_color(color);
+        let label = |text: &str, color: Rgba, icon_size: f32| self.highlighted_label(text, &[], color, icon_size, color).text_color(color);
+        let detail = detail.map(|detail| div().flex().items_center().text_size(px(12.)).text_color(dim).child(div().opacity(0.5).pr(px(3.)).child("\u{2022}")).child(label(detail, dim, 13.)));
         div()
             .h(px(TITLE_HEIGHT))
             .flex_none()
@@ -856,9 +861,9 @@ impl Workbench {
             .overflow_hidden()
             .whitespace_nowrap()
             .text_size(px(13.))
-            .child(label(title, foreground).flex_none())
-            .children(description.map(|description| label(description, dim).flex_none()))
-            .children(detail.map(|detail| label(detail, dim)))
+            .child(label(title, foreground, 14.).flex_none())
+            .children(description.map(|description| label(description, dim, 14.).flex_none().text_size(px(12.))))
+            .children(detail)
     }
 
     /// resultCodeEditorView.ts title: "Result", the result's path, the remaining conflicts counter and Reset. Complete
@@ -868,25 +873,29 @@ impl Workbench {
         let counter = if count == 1 { "1 Conflict Remaining".to_string() } else { format!("{count} Conflicts Remaining") };
         let path = self.merge_result_path(result);
         // mergeEditor.css `.code-view.result > .header > .description`: the path alone shrinks, cut with an ellipsis.
-        let path = div().debug_selector(|| "merge-result-path".into()).min_w_0().overflow_hidden().text_ellipsis().text_color(self.color("descriptionForeground")).child(path);
+        let path = div().debug_selector(|| "merge-result-path".into()).min_w_0().overflow_hidden().text_ellipsis().text_size(px(12.)).text_color(self.color("descriptionForeground")).child(path);
         self.merge_title("Result", None, None)
             .child(path)
             .child(
+                // The counter is an ActionBar's `.action-label`: 11px with 3px of padding (actionbar.css).
                 div()
                     .id("merge-counter")
                     .debug_selector(|| "merge-counter".into())
                     .flex_none()
                     .ml_auto()
+                    .px(px(3.))
+                    .text_size(px(11.))
                     .text_color(self.color("descriptionForeground"))
                     .when(count > 0, |counter| counter.cursor_pointer().on_click(cx.listener(|workbench, _, _, cx| workbench.go_to_unhandled_conflict(true, cx))))
                     .child(counter),
             )
-            .children(self.merge_result_toolbar(window, cx))
+            // mergeEditor.css `.header > span`: the toolbar's 6px right padding; its buttons touch.
+            .child(div().flex().flex_none().pr(px(6.)).children(self.merge_result_toolbar(merge, window, cx)))
     }
 
     /// codeEditorView.ts `TitleMenu` of `MergeInputResultToolbar` (`mergeEditor/result/title`): the `primary` group
     /// as icon buttons, Reset sorted among them, the other groups behind "More Actions...".
-    fn merge_result_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::Stateful<Div>> {
+    fn merge_result_toolbar(&self, merge: &MergeInput, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::Stateful<Div>> {
         let menu = crate::menus::MenuId::MergeInputResultToolbar;
         let context = self.key_context(window);
         let foreground = self.color("icon.foreground");
@@ -904,18 +913,25 @@ impl Workbench {
         if !secondary.is_empty() {
             let bounds = std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default()));
             let measured = bounds.clone();
+            // style.css `.action-item.active`: the button of the open menu.
+            let open = self.context_menu.is_some() && merge.more_menu == Some(self.context_menus_shown);
             let more = self
                 .icon("toolbar-more", 22., 16., foreground)
                 .id("merge-result-more")
                 .debug_selector(|| "merge-result-more".into())
                 .flex_none()
                 .rounded(px(4.))
+                .when(open, |button| button.bg(self.color("toolbar.activeBackground")))
                 .cursor_pointer()
                 .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
                 .child(self.hover_target("merge-result-more-hover", HoverContent::Text("More Actions...".into()), HoverOptions::mouse()))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     workbench.show_dropdown_menu_actions(secondary.clone(), &context, bounds.get(), Vec::new(), window, cx);
+                    let shown = workbench.context_menus_shown;
+                    if let Some(merge) = workbench.editors.active_merge_mut() {
+                        merge.more_menu = Some(shown);
+                    }
                 }))
                 .child(gpui::canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full());
             buttons.push(more);
@@ -951,7 +967,7 @@ impl Workbench {
             Input::Two => ("merge.acceptAllInput2", "mergeEditor.compareInput2WithBase", "Accept All Current Changes from Right", "merge-input2-action"),
         };
         // `MergeInput1Toolbar` and `MergeInput2Toolbar`: Accept All and Compare With Base.
-        let toolbar = div().ml_auto().flex().child(self.merge_toolbar_button(accept_all, "check-all", accept_title, cx)).child(self.merge_toolbar_button(compare, "git-compare", "Compare With Base", cx));
+        let toolbar = div().ml_auto().pr(px(6.)).flex().child(self.merge_toolbar_button(accept_all, "check-all", accept_title, cx)).child(self.merge_toolbar_button(compare, "git-compare", "Compare With Base", cx));
         let pane = div().flex().flex_col().child(self.merge_title(&input_title(merge, input), data.description.as_deref(), data.detail.as_deref()).child(toolbar));
         let (Some(editor), Some(model)) = (merge.input_editors[input as usize].as_ref(), merge.model.as_ref()) else { return pane };
         let show_non_conflicting = self.merge_show_non_conflicting();

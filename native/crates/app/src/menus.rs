@@ -1341,7 +1341,7 @@ pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Con
 }
 
 /// `MenuInfo.compareMenuItems`: groups by name with `navigation` first and no group last, then order, then title.
-fn compare_menu_items(a: &MenuItem, b: &MenuItem) -> Ordering {
+pub fn compare_menu_items(a: &MenuItem, b: &MenuItem) -> Ordering {
     if a.group != b.group {
         match (a.group.as_str(), b.group.as_str()) {
             ("", _) => return Ordering::Greater,

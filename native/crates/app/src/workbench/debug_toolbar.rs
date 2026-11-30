@@ -99,8 +99,20 @@ impl Workbench {
         }
         let storage = self.profile_storage.lock().unwrap();
         let x = storage.get(POSITION_KEY).and_then(|value| value.parse::<f32>().ok()).filter(|x| !x.is_nan()).unwrap_or(0.5);
-        let y = storage.get(Y_KEY).and_then(|value| value.parse::<f32>().ok()).unwrap_or(0.);
+        let y = storage.get(Y_KEY).and_then(|value| value.parse::<f32>().ok()).unwrap_or_else(|| self.debug_toolbar_y_default());
         (x, y)
+    }
+
+    /// debugToolBar.ts `yDefault`: layout.ts `mainContainerOffset.top`, below the banner and the title bar.
+    fn debug_toolbar_y_default(&self) -> f32 {
+        self.banner_height() + self.title_bar_height(false)
+    }
+
+    /// debugToolBar.ts `yRange`: from the top to the bottom of the title bar and the editor tabs.
+    fn debug_toolbar_y_max(&self) -> f32 {
+        let title_bar = if self.setting("window.commandCenter") != Value::Bool(false) { 35. } else { 28. };
+        let tabs = if self.setting("workbench.editor.showTabs") == "none" { 0. } else { 35. };
+        title_bar + tabs
     }
 
     fn store_debug_toolbar_position(&mut self, x: f32, y: f32) {
@@ -131,8 +143,7 @@ impl Workbench {
         }
         let window_width = f32::from(window.viewport_size().width);
         let (x, y) = self.debug_toolbar_position();
-        // debugToolBar.ts `yRange`: from the top to the bottom of the title bar and the editor tabs.
-        let y = y.clamp(0., 28. + 35.);
+        let y = y.clamp(0., self.debug_toolbar_y_max());
         let left = (x * window_width - width / 2.).clamp(0., (window_width - width).max(0.));
         let mut bar = div()
             .id("debug-toolbar")
@@ -158,7 +169,7 @@ impl Workbench {
                         cx.stop_propagation();
                         // Double click on the gripper centers the toolbar again (#8250).
                         if event.click_count == 2 {
-                            workbench.store_debug_toolbar_position(0.5, 0.);
+                            workbench.store_debug_toolbar_position(0.5, workbench.debug_toolbar_y_default());
                             cx.notify();
                             return;
                         }
@@ -182,7 +193,7 @@ impl Workbench {
         }
         let context = self.key_context(window);
         let actions = self.debug_toolbar_actions(&context, window.modifiers().alt);
-        let mut bar = div().debug_selector(|| "command-center-debug".into()).flex().items_center().gap(px(4.)).mr(px(8.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let mut bar = div().debug_selector(|| "command-center-debug".into()).flex().items_center().gap(px(4.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         for (command, title, enabled) in actions {
             bar = bar.child(self.debug_toolbar_item(command, title, enabled, &context, &[], window, cx));
         }
@@ -358,7 +369,8 @@ impl Workbench {
         }
         let (folder, name) = self.selected_launch();
         let mut text = name.unwrap_or_default();
-        if let Some(folder) = folder.filter(|_| !text.is_empty() && self.workspace_folders().len() > 1) {
+        // debugConfigurationManager.ts `getLaunches()` ends with the user settings launch, so it always counts more than one.
+        if let Some(folder) = folder.filter(|_| !text.is_empty()) {
             text = format!("{text} ({})", folder.file_name().unwrap_or_default().to_string_lossy());
         }
         let entry = crate::main_thread_status_bar::StatusEntry {
@@ -434,7 +446,8 @@ mod tests {
     #[gpui::test]
     fn the_stop_dropdown_opens_the_debug_toolbar_stop_menu(cx: &mut TestAppContext) {
         let (workbench, cx) = stopped(cx);
-        assert!(cx.debug_bounds("debug-toolbar").is_some(), "the toolbar floats by default");
+        let toolbar = cx.debug_bounds("debug-toolbar").expect("the toolbar floats by default");
+        assert_eq!(toolbar.top(), gpui::px(35.), "debugToolBar.ts `yDefault`: below the title bar");
         let chevron = cx.debug_bounds("debug-toolbar-stop-dropdown").expect("Stop has a dropdown with terminateDebuggeeSupported");
         cx.simulate_click(chevron.center(), gpui::Modifiers::none());
         let (origin, ids) = workbench.read_with(cx, |workbench, _| {
@@ -447,6 +460,19 @@ mod tests {
         });
         assert_eq!(origin, chevron.bottom_left());
         assert_eq!(ids, ["workbench.action.debug.disconnect"]);
+    }
+
+    /// debugService.ts `onDidChangeCallStack`: Run and Debug's activity badge counts the sessions without a parent.
+    #[gpui::test]
+    fn the_run_and_debug_activity_counts_the_root_sessions(cx: &mut TestAppContext) {
+        let (workbench, cx) = stopped(cx);
+        workbench.update(cx, |workbench, _| {
+            let mut child = crate::debug::session::Session::new("c".into(), 2, json!({ "name": "c", "type": "node", "request": "launch" }), json!({}), None, json!({}));
+            child.parent = Some("s".into());
+            workbench.debug.sessions.push(child);
+        });
+        let badges = workbench.read_with(cx, |workbench, _| workbench.container_badges("workbench.view.debug"));
+        assert!(matches!(badges[..], [crate::workbench::activity::Badge::Number(1)]), "{badges:?}");
     }
 
     /// debugActionViewItems.ts `FocusSessionActionViewItem`: with two sessions the select lists them and focuses the chosen one.
@@ -509,7 +535,9 @@ mod tests {
         set_toolbar_location(&workbench, "commandCenter", cx);
         let actions = cx.debug_bounds("command-center-debug").expect("the command center shows the debug actions");
         let label = cx.debug_bounds("command-center-label").unwrap();
-        assert!(actions.right() <= label.left(), "{actions:?} {label:?}");
+        let spacer = cx.debug_bounds("command-center-spacer").expect("commandCenterControl.ts's spacer between the groups");
+        assert!(actions.right() <= spacer.left() && spacer.right() <= label.left(), "{actions:?} {spacer:?} {label:?}");
+        assert_eq!(actions.size.width, label.size.width, "compact mode's toolbars share the width");
         assert!(workbench.read_with(cx, |workbench, _| workbench.command_center_debugging()), "statusbarColorProvider.ts colors the command center");
         assert!(cx.debug_bounds("debug-toolbar").is_none(), "no floating toolbar");
     }

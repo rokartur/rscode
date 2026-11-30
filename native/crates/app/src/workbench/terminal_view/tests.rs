@@ -128,3 +128,24 @@ fn the_resize_overlay_hides_half_a_second_after_the_resize(cx: &mut gpui::TestAp
     cx.run_until_parked();
     assert!(cx.debug_bounds("terminal-resize-overlay").is_none());
 }
+
+/// terminalInstance.ts `attachCustomKeyEventHandler`: with Tab Focus Mode on, Tab is not passed to the terminal and
+/// moves the focus; with it off the terminal keeps the focus and takes the key.
+#[gpui::test]
+fn in_tab_focus_mode_tab_leaves_the_terminal(cx: &mut gpui::TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.update(|window, _| window.activate_window());
+    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx));
+    cx.run_until_parked();
+    let terminal_focused = |cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.terminal_view.focus.is_focused(window));
+    assert!(terminal_focused(cx));
+    cx.simulate_keystrokes("tab");
+    assert!(terminal_focused(cx));
+
+    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("editor.action.toggleTabFocusMode", Vec::new(), window, cx));
+    cx.simulate_keystrokes("tab");
+    assert!(!terminal_focused(cx));
+}
