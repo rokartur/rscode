@@ -964,7 +964,7 @@ impl Workbench {
             .flex()
             .items_center()
             .when_some(count, |widgets, count| {
-                widgets.child(div().mr(px(3.)).px(px(3.)).pt(px(2.)).pb(px(3.)).rounded(px(2.)).text_size(px(11.)).text_color(self.color("descriptionForeground")).child(count))
+                widgets.child(div().mr(px(3.)).px(px(3.)).pt(px(2.)).pb(px(3.)).rounded(px(4.)).text_size(px(11.)).text_color(self.color("descriptionForeground")).child(count))
             })
             .child(clear)
             .child(filter);
@@ -1713,7 +1713,7 @@ impl Workbench {
             .px(px(6.))
             .flex()
             .items_center()
-            .rounded(px(2.))
+            .rounded(px(4.))
             .border_1()
             .border_color(border)
             .bg(self.color(background))

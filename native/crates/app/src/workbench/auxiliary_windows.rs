@@ -523,7 +523,7 @@ impl Workbench {
                 let radius = px(if super::is_tahoe_or_newer() { 16. } else { 10. });
                 bar.child(div().absolute().inset_0().border_1().rounded_bl(radius).rounded_br(radius).border_color(border))
             })
-            .child(div().h(px(22.)).flex().child(self.editor_status_items(foreground, window, cx)))
+            .child(self.status_bar_side(self.editor_status_items(foreground, window, cx)).h(px(22.)))
     }
 
     /// The overlays of the active window (quick input, menus, dialogs, hovers): the main window's while it is the

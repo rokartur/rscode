@@ -436,6 +436,12 @@ fn less_prominent(color: Rgba, background: Rgba, factor: f32, transparency: f32)
     from_hsla(h, s, l, round3(a * transparency as f64))
 }
 
+/// CSS `color-mix(in srgb, color amount, background)`.
+pub(crate) fn color_mix(color: Rgba, amount: f32, background: Rgba) -> Rgba {
+    let mix = |c: f32, b: f32| c * amount + b * (1. - amount);
+    Rgba { r: mix(color.r, background.r), g: mix(color.g, background.g), b: mix(color.b, background.b), a: mix(color.a, background.a) }
+}
+
 /// `Color.makeOpaque`: RGBA's `_clampUint8` truncates each blended byte (`| 0`). The alpha is RGBA's, rounded to 3
 /// decimals; the math is JS doubles.
 fn make_opaque(color: Rgba, background: Rgba) -> Rgba {
@@ -651,6 +657,9 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "modernPanel.border" => (Key("surface.border"), Key("surface.border"), Key("surface.border")),
         "editor.border" => (Key("surface.border"), Key("surface.border"), Key("surface.border")),
         "modernActivityBarItem.activeForeground" => (Key("modernTab.activeForeground"), Key("modernTab.activeForeground"), Key("modernTab.activeForeground")),
+        "modernEditorTab.hoverForeground" => (Key("modernTab.hoverForeground"), Key("modernTab.hoverForeground"), Key("modernTab.hoverForeground")),
+        "modernActivityBarItem.hoverBackground" => (Key("modernTab.hoverBackground"), Key("modernTab.hoverBackground"), Key("modernTab.hoverBackground")),
+        "modernActivityBarItem.hoverForeground" => (Key("modernTab.hoverForeground"), Key("modernTab.hoverForeground"), Key("modernTab.hoverForeground")),
         "editor.foreground" => (Hex("#BBBBBB"), Hex("#333333"), Hex("#FFFFFF")),
         "editorLineNumber.foreground" => (Hex("#858585"), Hex("#237893"), Hex("#FFFFFF")),
         "editorActiveLineNumber.foreground" => (Hex("#c6c6c6"), Hex("#0B216F"), Key("contrastActiveBorder")),
@@ -763,6 +772,7 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
             Key("editorGroupHeader.tabsBackground"),
         ),
         "tab.border" => (Hex("#252526"), Hex("#F3F3F3"), Key("contrastBorder")),
+        "tab.divider" => (Key("tab.border"), Key("tab.border"), Key("tab.border")),
         "tab.activeForeground" => (Hex("#FFFFFF"), Hex("#333333"), Hex("#FFFFFF")),
         "tab.inactiveForeground" => (Transparent(&Key("tab.activeForeground"), 0.5), Transparent(&Key("tab.activeForeground"), 0.7), Hex("#FFFFFF")),
         "editorBracketMatch.background" => (Hex("#0064001A"), Hex("#0064001A"), Hex("#0064001A")),
@@ -1075,6 +1085,9 @@ fn hc_light_default(key: &str) -> ColorValue {
         "modernPanel.border" => Key("surface.border"),
         "editor.border" => Key("surface.border"),
         "modernActivityBarItem.activeForeground" => Key("modernTab.activeForeground"),
+        "modernEditorTab.hoverForeground" => Key("modernTab.hoverForeground"),
+        "modernActivityBarItem.hoverBackground" => Key("modernTab.hoverBackground"),
+        "modernActivityBarItem.hoverForeground" => Key("modernTab.hoverForeground"),
         "editor.foreground" => Key("foreground"),
         "editorLineNumber.foreground" => Hex("#292929"),
         "editorActiveLineNumber.foreground" => Key("contrastActiveBorder"),
@@ -1111,6 +1124,7 @@ fn hc_light_default(key: &str) -> ColorValue {
         "breadcrumb.focusForeground" | "breadcrumb.activeSelectionForeground" => Lighten(&Key("foreground"), 0.1),
         "breadcrumbPicker.background" => Key("editorWidget.background"),
         "tab.border" => Key("contrastBorder"),
+        "tab.divider" => Key("tab.border"),
         "tab.activeForeground" | "tab.inactiveForeground" => Hex("#292929"),
         "textLink.foreground" => Hex("#0F4A85"),
         "textLink.activeForeground" => Hex("#0F4A85"),
@@ -1540,6 +1554,23 @@ mod tests {
     fn builtin_theme(id: &str) -> Theme {
         let folder = Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults");
         load_theme(&[scan_extension(&folder, true).unwrap()], id).unwrap()
+    }
+
+    /// The reference's hovered inactive tab under Dark Modern: `color(srgb 0.20651 ...)`, foreground 6% over #2B2B2B.
+    #[test]
+    fn color_mix_matches_the_reference_tab_hover_fill() {
+        let mixed = color_mix(parse_hex("#CCCCCC").unwrap(), 0.06, parse_hex("#2B2B2B").unwrap());
+        assert!((mixed.r - 0.20651).abs() < 0.0001, "{mixed:?}");
+        assert_eq!(mixed.a, 1.);
+    }
+
+    #[test]
+    fn activity_bar_hover_colors_fall_back_to_modern_tab_ones() {
+        let theme = builtin_theme("Default High Contrast");
+        assert!(theme.color("modernTab.hoverBackground").is_some());
+        assert_eq!(theme.color("modernActivityBarItem.hoverBackground"), theme.color("modernTab.hoverBackground"));
+        assert_eq!(theme.color("modernActivityBarItem.hoverForeground"), theme.color("modernTab.hoverForeground"));
+        assert_eq!(theme.color("modernEditorTab.hoverForeground"), theme.color("modernTab.hoverForeground"));
     }
 
     /// colorThemeData.ts `_loadSyntaxTokens`: a JSON theme's `tokenColors` path and a theme that is a .tmTheme file.

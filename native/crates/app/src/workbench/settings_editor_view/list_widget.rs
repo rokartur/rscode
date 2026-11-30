@@ -359,7 +359,7 @@ impl Workbench {
                 .px(px(4.))
                 .flex()
                 .items_center()
-                .rounded(px(2.))
+                .rounded(px(4.))
                 .border_1()
                 .border_color(border)
                 .bg(self.color("settings.textInputBackground"))

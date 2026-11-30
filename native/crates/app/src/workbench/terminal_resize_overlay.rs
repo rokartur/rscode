@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use alacritty_terminal::grid::Dimensions;
-use gpui::{BoxShadow, Context, div, hsla, point, prelude::*, px};
+use gpui::{BoxShadow, Context, div, point, prelude::*, px, rgba};
 
 use super::Workbench;
 
@@ -43,7 +43,8 @@ impl Workbench {
         if *shown != id {
             return None;
         }
-        let shadow = BoxShadow { color: hsla(0., 0., 0., 0.5), offset: point(px(0.), px(2.)), blur_radius: px(8.), spread_radius: px(0.), inset: false };
+        // modernUI shadows.css: --vscode-shadow-lg, a 12px blur; GPUI's blur_radius is the sigma, half the CSS blur.
+        let shadow = BoxShadow { color: rgba(0x00000024).into(), offset: point(px(0.), px(0.)), blur_radius: px(6.), spread_radius: px(0.), inset: false };
         let high_contrast = self.theme.kind.is_high_contrast();
         Some(
             div().absolute().inset_0().flex().items_center().justify_center().child(
@@ -51,7 +52,8 @@ impl Workbench {
                     .debug_selector(|| "terminal-resize-overlay".into())
                     .px(px(10.))
                     .py(px(4.))
-                    .rounded(px(4.))
+                    // modernUI roundedCorners.css: cornerRadius-large.
+                    .rounded(px(8.))
                     .bg(self.color("editorWidget.background"))
                     .text_color(self.color("editorWidget.foreground"))
                     .border_1()

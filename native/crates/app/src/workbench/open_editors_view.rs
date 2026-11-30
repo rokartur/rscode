@@ -243,7 +243,7 @@ impl Workbench {
             .min_w(px(18.))
             .px(px(4.))
             .py(px(2.))
-            .rounded(px(2.))
+            .rounded(px(4.))
             .when_some(self.theme.color("contrastBorder"), |badge, border| badge.border_1().border_color(border))
             .text_size(px(11.))
             .line_height(px(13.))

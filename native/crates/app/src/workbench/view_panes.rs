@@ -551,7 +551,8 @@ impl Workbench {
             };
             let more = (!pane.draws_more && self.has_view_toggle(container.key())).then(|| self.container_title_more(container, id, cx));
             // paneviewlet.css: a merged view's progress bar sits 2px above its pane, over the title's bottom.
-            let title = self.side_bar_title_text(title).children(self.scoped_progress_bar(id).map(|bar| bar.bottom_0())).when(id == FILE_VIEW, |title| title.child(self.explorer_title_actions(window, cx))).children(pane.actions.map(|actions| self.action_bar(id, false, div().flex().flex_none().child(actions), cx))).children(more);
+            // explorerView.ts `PRESERVE_MERGED_WORKSPACE_NAME_CASE_CLASS`: the folder's name keeps its case.
+            let title = self.side_bar_title_shared(self.view_header_text(&title, id == FILE_VIEW), false).children(self.scoped_progress_bar(id).map(|bar| bar.bottom_0())).when(id == FILE_VIEW, |title| title.child(self.explorer_title_actions(window, cx))).children(pane.actions.map(|actions| self.action_bar(id, false, div().flex().flex_none().child(actions), cx))).children(more);
             let body = div().flex_1().min_h_0().flex().flex_col().child(pane.body);
             return frame.child(title).child(body);
         }
@@ -713,10 +714,16 @@ impl Workbench {
             || (id == OUTLINE_VIEW && self.outline_pane.focus.is_focused(window))
             || self.setting("workbench.view.alwaysShowHeaderActions") == json!(true);
         let foreground = self.foreground_or("sideBarSectionHeader.foreground");
-        let background = self.color("sideBar.background");
+        // modernUI paneHeaders.css: in the panel the header takes the panel's background and separator colors.
+        let in_panel = self.container_location(container.container_id()) == super::layout::Part::Panel;
+        let background = self.color(if in_panel { "panel.background" } else { "sideBar.background" });
         let horizontal = self.panes(container).view.as_ref().is_some_and(PaneView::is_horizontal);
         // paneview.ts `style`: side by side the border is the pane's left one, not the header's top one.
-        let border = self.theme.color("sideBarSectionHeader.border").or(self.theme.color("surface.border")).filter(|_| index > 0 && !horizontal);
+        let border = match in_panel {
+            true => self.theme.color("panelSectionHeader.border").or(self.theme.color("panel.border")),
+            false => self.theme.color("sideBarSectionHeader.border"),
+        };
+        let border = border.or(self.theme.color("surface.border")).filter(|_| index > 0 && !horizontal);
         let column = horizontal && !expanded;
         let chevron = if expanded { "chevron-down" } else { "chevron-right" };
         let dragged = DraggedPane {
@@ -748,11 +755,11 @@ impl Workbench {
                 .hover(|header| header.bg(self.color("list.hoverBackground")))
                 .text_color(foreground)
                 .when_some(border, |header, border| header.child(div().absolute().top_0().left(px(4.)).right(px(4.)).h(px(1.)).bg(border)))
-                // paneviewlet.css: the view's progress bar 20px into its pane, over the header's bottom.
-                .children(self.scoped_progress_bar(id).map(|bar| bar.bottom_0()))
+                // modernUI padding.css: the view's progress bar 24px into its pane (paneviewlet.css 20px).
+                .children(self.scoped_progress_bar(id).map(|bar| bar.top(px(24.))))
                 .child(self.icon(chevron, 16., 16., foreground).mx(px(2.)))
                 // paneviewlet.css: the title ellipsizes to make room for the actions ("Gr..." beside Graph's).
-                .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
+                .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(self.view_header_text(&title, id == FILE_VIEW)))
                 // paneviewlet.css `.pane-header .description`: 10px after the title, normal weight, only while expanded.
                 .when(id == OPEN_EDITORS_VIEW, |header| header.children(self.open_editors_dirty_badge(cx)))
                 .when(id == BREAKPOINTS_VIEW, |header| header.children(self.breakpoints_hint()))
@@ -767,7 +774,7 @@ impl Workbench {
                 // extensionsViews.ts `renderHeader`: the count badge after the actions, at the right end.
                 .when(container == PaneContainer::Extensions, |header| header.children(self.extensions_view_badge(id).map(|badge| badge.when(!has_actions, |badge| badge.ml_auto()))))
                 .when(id == FILE_VIEW, |header| header.child(self.explorer_title_actions(window, cx)))
-                .when(focused && self.panes(container).pointer_focused != Some(id), |header| header.child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(self.color("focusBorder"))))
+                .when(focused && self.panes(container).pointer_focused != Some(id), |header| header.child(div().absolute().inset(px(1.)).rounded(px(3.)).border_1().border_color(self.color("focusBorder"))))
                 .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                     let panes = workbench.panes_mut(container);
                     panes.pointer_focused = (!event.is_keyboard()).then_some(id);

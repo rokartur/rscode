@@ -756,7 +756,7 @@ impl Workbench {
             let bounds = self.timeline.toolbar_bounds.clone();
             let tracker = canvas(move |painted, _, _| bounds.borrow_mut().insert(index, painted), |_, _, _, _| {}).absolute().size_full();
             let focused = toolbar_focused && index == self.timeline.toolbar_index;
-            bar = bar.child(item.relative().child(tracker).when(focused, |item| item.child(div().absolute().inset_0().rounded(px(5.)).border_1().border_color(self.color("focusBorder")))));
+            bar = bar.child(item.relative().child(tracker).when(focused, |item| item.child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(self.color("focusBorder")))));
         }
         bar
     }

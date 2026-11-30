@@ -13,6 +13,7 @@ use gpui::{
 use serde_json::json;
 
 use super::Workbench;
+use crate::theme::ThemeKind;
 use super::activity::{BadgeContent, visible_badge};
 use super::hover::{HoverContent, HoverOptions, HoverPosition};
 use super::layout::{Alignment, Part, Position};
@@ -25,6 +26,8 @@ const ACTIVE_PANEL_KEY: &str = "workbench.panelpart.activepanelid";
 const ACTIVE_AUXILIARY_BAR_KEY: &str = "workbench.auxiliarybar.activepanelid";
 /// The composite title's height (`--vscode-workbench-titleHeight` of a pane composite part).
 const TITLE_HEIGHT: f32 = 32.;
+/// connectedPaneTabs.css `.action-item.icon`: `spacing-size360`.
+const ICON_TAB_WIDTH: f32 = 36.;
 /// views.css `.viewpane-filter-container` `max-width` in a panel title.
 const FILTER_MAX_WIDTH: f32 = 200.;
 const FILTER_MIN_WIDTH: f32 = 150.;
@@ -437,10 +440,14 @@ impl Workbench {
         let tabs_bar = title_bars(part)[0];
         let mut tabs: Vec<AnyElement> = Vec::new();
         let mut overflowing = Vec::new();
+        let mut previous_inactive = false;
         for tab in self.part_tabs(part) {
             match shown.contains(&tab.id) {
                 true => {
-                    let item = self.action_bar_item(tabs_bar, tab.id, self.panel_tab(&tab, Some(tab.id) == active, tabs.is_empty(), background, window, cx), cx);
+                    let checked = Some(tab.id) == active;
+                    let divider = previous_inactive && !checked;
+                    previous_inactive = !checked;
+                    let item = self.action_bar_item(tabs_bar, tab.id, self.panel_tab(&tab, checked, tabs.is_empty(), divider, background, window, cx), cx);
                     let item = self.with_composite_menu(item, tabs_bar, tab.id, part, cx);
                     tabs.push(self.with_composite_drop(item, tabs_bar, tab.id, part, cx).into_any_element());
                 }
@@ -538,7 +545,7 @@ impl Workbench {
     fn pane_composite_title(&self, part: Part, tabs: Vec<AnyElement>, view_actions: Option<(&'static str, AnyElement)>, actions: Vec<GlobalAction>, drop_feedback: bool, cx: &mut Context<Self>) -> Div {
         let [tabs_bar, global_bar] = title_bars(part);
         let foreground = self.color("icon.foreground");
-        let bottom_line = div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.color("surface.border"));
+        let bottom_line = div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border());
         let bar = self.composite_bar(part);
         let background = if drop_feedback { self.color("editorGroup.dropBackground") } else { self.tab_strip_background() };
         div()
@@ -574,9 +581,12 @@ impl Workbench {
     /// A composite bar tab (`.action-item` with 16px padding); the checked one is the part's own fill, connected to
     /// the content. Its width is the fractional one Chromium lays out: GPUI rounds a text element's width up, which
     /// made the Problems tab with its badge 2px wider than the reference's.
-    fn panel_tab(&self, view: &CompositeTab, active: bool, first: bool, background: &str, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn panel_tab(&self, view: &CompositeTab, active: bool, first: bool, divider: bool, background: &str, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = if active { self.foreground_or("panelTitle.activeForeground") } else { self.foreground_or("panelTitle.inactiveForeground") };
         let id = view.id;
+        let hover_group = SharedString::from(format!("panel-tab-{id}"));
+        // tabs.css `text-transform: none !important` on panel tabs; only the uppercase setting changes them.
+        let label = self.view_header_text(view.title, true);
         let dragged = DraggedComposite { id, label: view.title.into(), icon: None, foreground, background: self.color(background) };
         let status_badge = self.tab_status_badge(view).and_then(|content| {
             let foreground = self.foreground_or("activityBarBadge.foreground");
@@ -621,11 +631,13 @@ impl Workbench {
             .items_center()
             .cursor_pointer()
             .text_color(foreground)
-            // connectedPaneTabs.css: the checked tab's indicator starts at `top: -strokeWidth`, its top stroke on the card's.
-            .when(active, |tab| tab.debug_selector(|| "active-composite-tab".into()).mt(px(-1.)).h(px(TITLE_HEIGHT + 1.)).bg(self.color(background)).rounded_tr(px(7.)).border_t_1().border_r_1().border_color(self.color("surface.border")))
-            // connectedPaneTabs.css: the first tab's top left corner is the part's, square in compact density.
-            .when(active && !(first && self.compact_density()), |tab| tab.rounded_tl(px(7.)))
-            .child(div().flex_none().w(px(text_width(view.title, 13., window))).whitespace_nowrap().line_height(px(24.)).child(view.title))
+            .when(active, |tab| tab.child(self.connected_pane_tab_fill(first, false, background)))
+            .when(!active, |tab| tab.hover(|tab| tab.text_color(self.foreground_or("modernTab.hoverForeground"))).child(self.inactive_pane_tab_hover(&hover_group, false)).group(hover_group.clone()))
+            // connectedPaneTabs.css `.tab-divider`: 1x16px between two inactive tabs, transparent without `tab.divider`.
+            .when_some(self.theme.color("tab.divider").filter(|_| divider), |tab, color| {
+                tab.child(div().debug_selector(|| "panel-tab-divider".into()).absolute().left_0().top(px((TITLE_HEIGHT - 16.) / 2.)).w(px(1.)).h(px(16.)).bg(color))
+            })
+            .child(div().flex_none().w(px(text_width(&label, 13., window))).whitespace_nowrap().line_height(px(24.)).child(label))
             .children(status_badge)
             .children(badge)
             .child(self.panel_tab_hover(view, window))
@@ -639,6 +651,60 @@ impl Workbench {
                 Some(view) => (view.open)(workbench, window, cx),
                 None => workbench.show_view_container(id, cx),
             }))
+    }
+
+    /// connectedPaneTabs.css `--modern-ui-connected-tab-border`: `modernPanel.border`, `contrastBorder` in high contrast.
+    pub(super) fn connected_pane_tab_border(&self) -> Rgba {
+        match self.theme.kind {
+            ThemeKind::HighContrastDark | ThemeKind::HighContrastLight => self.color("contrastBorder"),
+            _ => self.color("modernPanel.border"),
+        }
+    }
+
+    /// modernUI tabs.css: a hovered inactive tab's `.active-item-indicator`, 24px high and inset 2px at the sides, in
+    /// modernTab.hoverBackground; a dashed contrastActiveBorder outline in high contrast. An icon tab's is 24px square
+    /// and centered (connectedPaneTabs.css).
+    pub(super) fn inactive_pane_tab_hover(&self, group: &SharedString, icon: bool) -> Div {
+        let indicator = div().absolute().top(px((TITLE_HEIGHT - 24.) / 2.)).h(px(24.)).rounded(px(4.));
+        let indicator = if icon { indicator.left(px((ICON_TAB_WIDTH - 24.) / 2.)).w(px(24.)) } else { indicator.left(px(2.)).right(px(2.)) };
+        if self.theme.kind.is_high_contrast() {
+            let border = self.color("contrastActiveBorder");
+            return indicator.border_1().border_dashed().border_color(gpui::transparent_black()).group_hover(group.clone(), move |indicator| indicator.border_color(border));
+        }
+        let background = self.color("modernTab.hoverBackground");
+        indicator.group_hover(group.clone(), move |indicator| indicator.bg(background))
+    }
+
+    /// connectedPaneTabs.css: the checked tab's `.active-item-indicator` from `top: -strokeWidth` with its
+    /// `.tab-connected-edge` and the 7px shoulders curving into the strip's bottom line. The first tab meets the part's
+    /// corner: no left edge or shoulder, its outer left corner square in compact density. A footer's tab opens upward
+    /// (`.footer`, `scaleY(-1)`).
+    pub(super) fn connected_pane_tab_fill(&self, first: bool, footer: bool, background: &str) -> Div {
+        let surface = self.color(background);
+        let border = self.connected_pane_tab_border();
+        let radius = px(7.);
+        let fill = div().absolute().left_0().right_0().bg(surface).border_r_1().border_color(border).when(!first, |fill| fill.border_l_1());
+        let round_left = !(first && self.compact_density());
+        let fill = match footer {
+            false => fill.top(px(-1.)).bottom_0().border_t_1().rounded_tr(radius).when(round_left, |fill| fill.rounded_tl(radius)),
+            true => fill.top_0().bottom(px(-1.)).border_b_1().rounded_br(radius).when(round_left, |fill| fill.rounded_bl(radius)),
+        };
+        let shoulder = |piece: Div| match footer {
+            false => piece.absolute().bottom_0().size(radius).bg(surface),
+            true => piece.absolute().top_0().size(radius).bg(surface),
+        };
+        let strip_corner = || match footer {
+            false => div().size_full().bg(self.tab_strip_background()).border_b_1().border_color(border),
+            true => div().size_full().bg(self.tab_strip_background()).border_t_1().border_color(border),
+        };
+        let left_corner = if footer { strip_corner().border_r_1().rounded_tr(radius) } else { strip_corner().border_r_1().rounded_br(radius) };
+        let right_corner = if footer { strip_corner().border_l_1().rounded_tl(radius) } else { strip_corner().border_l_1().rounded_bl(radius) };
+        div()
+            .absolute()
+            .inset_0()
+            .child(fill.debug_selector(|| "active-composite-tab".into()))
+            .when(!first, |tab| tab.child(shoulder(div().left(-radius)).child(left_corner)))
+            .child(shoulder(div().right(-radius)).child(right_corner))
     }
 
     /// compositeBarActions.ts `computeTitle`: the name and the keybinding of the open command of the container's
@@ -844,7 +910,7 @@ fn panel_tab_width(view: &CompositeTab, workbench: &Workbench, window: &Window) 
         Some(_) => 18.,
         None => workbench.painted_tab_badge(view).map_or(0., |badge| 2. + badge_width(text_width(&badge.number.to_string(), 10., window))),
     };
-    32. + text_width(view.title, 13., window) + badge
+    32. + text_width(&workbench.view_header_text(view.title, true), 13., window) + badge
 }
 
 /// `.badge-content`: `min-width: 16px` around the text and its 5px side padding.

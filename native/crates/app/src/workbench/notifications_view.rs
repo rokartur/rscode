@@ -36,7 +36,7 @@ const SPAM_LIMIT: usize = 3;
 /// The 1.147 floating layout: the toasts end 4px above the status bar, the center 8px.
 const TOASTS_OFFSET: f32 = 4.;
 const CENTER_OFFSET: f32 = 8.;
-/// window.ts `DEFAULT_CUSTOM_TITLEBAR_HEIGHT`, which the top right position adds.
+/// window.ts `DEFAULT_CUSTOM_TITLEBAR_HEIGHT`.
 const TITLE_BAR_HEIGHT: f32 = 35.;
 const CENTER_HEADER_HEIGHT: f32 = 35.;
 /// The center's 8px corners inside its 1px border, which clip its header and rows.
@@ -487,7 +487,7 @@ impl Workbench {
         let position = self.notifications_position();
         if self.notifications.center_visible {
             let center = self.notifications_center(viewport, window, cx);
-            return Some(place(center, position, CENTER_OFFSET).into_any_element());
+            return Some(place(center, position, CENTER_OFFSET, self.is_status_bar_visible()).into_any_element());
         }
         if self.notifications.toasts.is_empty() {
             return None;
@@ -508,7 +508,8 @@ impl Workbench {
                     .border_1()
                     .border_color(self.color("notificationToast.border"))
                     .rounded(px(8.))
-                    .bg(self.color("notifications.background"))
+                    .relative()
+                    .child(self.frosted_glass("notifications.background", 8.))
                     .shadow(vec![shadow()])
                     .overflow_hidden()
                     .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
@@ -523,8 +524,8 @@ impl Workbench {
                     .child(toast),
             )
         }).collect::<Vec<_>>();
-        let container = div().id("notification-toasts").role(gpui::Role::List).aria_label("Notification Toast").flex().flex_col().occlude().track_focus(&self.notifications.focus).children(toasts);
-        Some(place(container, position, TOASTS_OFFSET).into_any_element())
+        let container = div().id("notification-toasts").debug_selector(|| "notification-toasts".into()).role(gpui::Role::List).aria_label("Notification Toast").flex().flex_col().occlude().track_focus(&self.notifications.focus).children(toasts);
+        Some(place(container, position, TOASTS_OFFSET, self.is_status_bar_visible()).into_any_element())
     }
 
     /// `getNotificationsPosition`.
@@ -583,7 +584,8 @@ impl Workbench {
             .rounded(px(8.))
             .overflow_hidden()
             .shadow(vec![shadow()])
-            .bg(self.color("notifications.background"))
+            .relative()
+            .child(self.frosted_glass("notifications.background", 8.))
             .text_color(self.color("notifications.foreground"))
             .occlude()
             .role(gpui::Role::List)
@@ -977,12 +979,15 @@ enum Position {
 }
 
 /// The toasts and the center sit `offset` from the window corner of `position`, clear of the status or title bar.
-fn place<E: Styled>(element: E, position: Position, offset: f32) -> E {
+/// modernUI notificationsDialogs.css: the center sits 36px from the window's bottom (`.nostatusbar` 32px) or, at the
+/// top right, its top; the toasts 4px less.
+fn place<E: Styled>(element: E, position: Position, offset: f32, status_bar_visible: bool) -> E {
     let element = element.absolute();
+    let bottom = px(if status_bar_visible { STATUS_BAR_HEIGHT } else { 24. } + offset);
     match position {
-        Position::BottomRight => element.right(px(offset)).bottom(px(STATUS_BAR_HEIGHT + offset)),
-        Position::BottomLeft => element.left(px(offset)).bottom(px(STATUS_BAR_HEIGHT + offset)),
-        Position::TopRight => element.right(px(offset)).top(px(TITLE_BAR_HEIGHT + offset)),
+        Position::BottomRight => element.right(px(offset)).bottom(bottom),
+        Position::BottomLeft => element.left(px(offset)).bottom(bottom),
+        Position::TopRight => element.right(px(offset)).top(px(28. + offset)),
     }
 }
 

@@ -359,7 +359,7 @@ impl Workbench {
         let foreground = self.color(if active { "modernActivityBarItem.activeForeground" } else { "activityBar.inactiveForeground" });
         let dragged = DraggedComposite { id: composite_container(id), label: title.into(), icon: Some(icon), foreground, background: self.color("modernActivityBar.background") };
         let item = self.with_composite_menu(item, bar, id, Part::SideBar, cx).on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()));
-        self.with_composite_drop(item, bar, id, Part::SideBar, cx)
+        self.with_composite_drop(item, bar, id, Part::SideBar, cx).group(super::ACTIVITY_ITEM_GROUP)
     }
 
     /// shortcut: the drag image draws the codicon, not a product icon theme's glyph; take `styled_icon`'s lookup when a

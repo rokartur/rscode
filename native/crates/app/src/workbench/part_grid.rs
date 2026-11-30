@@ -440,6 +440,16 @@ impl Workbench {
         if self.compact_density() { (2., 4.) } else { (3., 5.) }
     }
 
+    /// A label's (margin, padding) on each side: statusbarpart.css and modernUI statusBar.css drop the margins of the
+    /// first left or last right entry (`edge`, 6px padding) and of an entry with a background (8px); 4px in compact density.
+    pub(super) fn status_label_spacing(&self, background: bool, edge: bool) -> (f32, f32) {
+        if !edge && !background {
+            return self.status_item_spacing();
+        }
+        let padding = if self.compact_density() { 4. } else if edge { 6. } else { 8. };
+        (0., padding)
+    }
+
     /// Forgets the laid out grid so the next render reads the folder's stored layout.
     pub(super) fn reset_part_grid(&mut self) {
         self.part_grid.grid = None;
@@ -579,13 +589,13 @@ impl Workbench {
         }));
     }
 
-    /// partGrid.css `.part-grid-gap-sash::after`: three 2px dots 4px apart across the sash's middle, hidden while
-    /// the sash highlights or the grippers receded.
+    /// partGrid.css `.part-grid-gap-sash::after`: three 2px dots across the sash's middle, 5px apart by modernUI
+    /// sashHandles.css's more specific `:not(.disabled)` rule, hidden while the sash highlights or the grippers receded.
     fn sash_gripper(&self, vertical: bool, width: f32, height: f32) -> Div {
         let color = self.color("modernSash.gripForeground");
         let (cx, cy) = (width / 2., height / 2.);
         let dot = |dx: f32, dy: f32| div().absolute().left(px(cx + dx - 1.)).top(px(cy + dy - 1.)).size(px(2.)).rounded_full().bg(color);
-        let offsets = [-4., 0., 4.];
+        let offsets = [-5., 0., 5.];
         div().absolute().inset_0().children(offsets.map(|offset| if vertical { dot(0., offset) } else { dot(offset, 0.) }))
     }
 
@@ -611,7 +621,7 @@ impl Workbench {
             .h(px(height))
             // sashHandles.css: compact cards meet edge to edge, without grips.
             .when(!active && !compact && !self.part_grid.grippers_hidden, |element| element.child(self.sash_gripper(vertical, width, height)))
-            .when(active, |sash| sash.child(div().absolute().top_0().left_0().right_0().bottom(px(highlight_inset)).bg(hover_border)));
+            .when(active, |sash| sash.child(div().absolute().top_0().left_0().right_0().bottom(px(highlight_inset)).rounded(px(self.sash_hover_size() / 2.)).bg(hover_border)));
         let cursor = match (vertical, state) {
             (true, SashState::AtMinimum) => CursorStyle::ResizeRight,
             (true, SashState::AtMaximum) => CursorStyle::ResizeLeft,

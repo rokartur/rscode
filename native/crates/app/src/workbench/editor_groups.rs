@@ -793,7 +793,7 @@ impl Workbench {
             .when(floating, |card| match self.compact_density() {
                 // editorBorder.css: a compact editor has no left border unless it meets the window's left edge.
                 true => card.border_t_1().border_r_1().border_b_1().when(self.part_at_left_edge(super::layout::Part::Editor), |card| card.border_l_1()).border_color(gpui::transparent_black()),
-                false => card.border_1().rounded(px(8.)).border_color(self.color("surface.border")),
+                false => card.border_1().rounded(px(8.)).border_color(self.editor_part_border()),
             })
             .pl(px(left))
             .pr(px(right))
@@ -1148,7 +1148,8 @@ impl Workbench {
             .when(active, |element| {
                 // `--vscode-sash-hover-size`, centered in the sash.
                 let (size, hover) = (self.sash_size(), self.sash_hover_size());
-                let highlight = div().absolute().bg(hover_border);
+                // modernUI roundedCorners.css: the highlight's ends are rounded by half its size.
+                let highlight = div().absolute().rounded(px(hover / 2.)).bg(hover_border);
                 element.child(match vertical {
                     true => highlight.top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)),
                     false => highlight.left_0().right_0().top(px((size - hover) / 2.)).h(px(hover)),

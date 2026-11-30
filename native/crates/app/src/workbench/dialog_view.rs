@@ -301,7 +301,7 @@ impl Workbench {
             .rounded(px(8.))
             .border_1()
             .border_color(self.color("widget.border"))
-            .bg(self.color("editorWidget.background"))
+            .child(self.frosted_glass("editorWidget.background", 8.))
             .text_color(foreground)
             .text_size(px(13.))
             .line_height(px(18.2))

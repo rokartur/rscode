@@ -121,7 +121,7 @@ impl Workbench {
             "workbench.views.extensions.searchOutdated" if !pane.extensions.is_empty() => {
                 let command = "workbench.extensions.action.updateAllExtensions";
                 // actionbar.css `.action-label` of an action without an icon: its title, 11px, 3px padding.
-                let label = div().id(command).px(px(3.)).rounded(px(5.)).text_size(px(11.)).cursor_pointer().hover(|label| label.bg(self.color("toolbar.hoverBackground"))).child("Update All Extensions").on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                let label = div().id(command).px(px(3.)).rounded(px(4.)).text_size(px(11.)).cursor_pointer().hover(|label| label.bg(self.color("toolbar.hoverBackground"))).child("Update All Extensions").on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     drop(workbench.execute_command(command, Vec::new(), window, cx));
                 }));

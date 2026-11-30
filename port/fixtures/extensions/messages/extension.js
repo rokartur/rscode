@@ -33,6 +33,17 @@ const shows = {
 		right.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
 		right.show();
 	},
+	// Two adjacent entries with backgrounds on each side: `visible-background-color-neighbor`.
+	backgrounds: async () => {
+		const entries = [['Left warning', 'Left', 6, 'warning'], ['Left error', 'Left', 5, 'error'], ['Right warning', 'Right', 1001, 'warning'], ['Right error', 'Right', 1000, 'error']];
+		for (const [text, side, priority, kind] of entries) {
+			const entry = vscode.window.createStatusBarItem(`portMessages.${text.replace(' ', '')}`, vscode.StatusBarAlignment[side], priority);
+			entry.text = text;
+			entry.command = 'portMessages.info';
+			entry.backgroundColor = new vscode.ThemeColor(`statusBarItem.${kind}Background`);
+			entry.show();
+		}
+	},
 	openDialog: () => vscode.window.showOpenDialog({ canSelectMany: true, openLabel: 'Pick Files', filters: { 'JSON': ['json'] } }),
 	saveDialog: () => vscode.window.showSaveDialog({ saveLabel: 'Store', title: 'Save from an extension' }),
 	inlayHints: async () => {

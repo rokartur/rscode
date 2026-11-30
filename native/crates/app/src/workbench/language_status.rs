@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions, text_width};
 use super::quick_input_view::icon_at;
-use super::status_entries::EDITOR_STATUS_PRIORITY;
+use super::status_entries::{EDITOR_STATUS_PRIORITY, has_background};
 use crate::commands::Outcome;
 use crate::editor::marker_decorations::MAX_MARKER_DECORATIONS;
 use crate::language_features::{Candidate, LanguageFeatures};
@@ -199,13 +199,14 @@ impl Workbench {
     }
 
     /// The combined entry, which goes left of the language entry, and the pinned entries, which go right of it.
-    /// The pinned entries come with their status bar id and name.
-    pub(super) fn language_status_items(&self, foreground: Rgba, cx: &mut Context<Self>) -> (Option<AnyElement>, Vec<(String, String, AnyElement)>) {
+    /// The pinned entries come with their status bar id and name and whether they paint a background.
+    pub(super) fn language_status_items(&self, foreground: Rgba, cx: &mut Context<Self>) -> (Option<AnyElement>, Vec<(String, String, bool, AnyElement)>) {
         let view = self.language_status_view();
         let dedicated = view.dedicated.iter().map(|status| {
             let entry = dedicated_entry(status);
-            let item = self.extension_status_item(&entry, foreground, cx).into_any_element();
-            (entry.id, entry.name, item)
+            let item = self.extension_status_item(&entry, false, foreground, cx).into_any_element();
+            let background = has_background(&entry);
+            (entry.id, entry.name, background, item)
         }).collect();
         (self.combined_language_status_item(&view, foreground, cx), dedicated)
     }

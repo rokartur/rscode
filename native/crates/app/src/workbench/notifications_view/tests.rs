@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use config::registry::Registry;
 use config::service::Settings;
 use exthost::scan::scan_extension;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{TestAppContext, VisualTestContext, px};
 use serde_json::{Value, json};
 
 use crate::commands::Outcome;
@@ -111,6 +111,29 @@ fn the_position_moves_the_bell_between_status_bar_sides_and_the_title_bar(cx: &m
     assert_eq!(sides(&workbench, "workbench.action.setNotificationsPosition.bottomLeft", cx), (true, false, false));
     assert_eq!(sides(&workbench, "workbench.action.setNotificationsPosition.topRight", cx), (false, false, true));
     assert_eq!(sides(&workbench, "workbench.action.setNotificationsPosition.bottomRight", cx), (false, true, false));
+}
+
+#[gpui::test]
+fn toasts_keep_the_modern_ui_insets_from_the_window_edges(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(cx);
+    drop(show_message(&workbench, vec![json!(1), json!("Hello"), json!({}), json!([])], cx));
+    let window_height = workbench.update_in(cx, |_, window, _| window.viewport_size().height);
+    let bottom_inset = |cx: &mut VisualTestContext| f32::from(window_height - cx.debug_bounds("notification-toasts").unwrap().bottom());
+    assert_eq!(bottom_inset(cx), 32.);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.toggleStatusbarVisibility", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(bottom_inset(cx), 28.);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.setNotificationsPosition.topRight", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(f32::from(cx.debug_bounds("notification-toasts").unwrap().top()), 32.);
+}
+
+#[gpui::test]
+fn the_bell_ends_the_status_bar_at_the_right_edge(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(cx);
+    let width = workbench.update_in(cx, |_, window, _| window.viewport_size().width);
+    let bell = cx.debug_bounds("status-bar-entry-status.notifications").unwrap();
+    assert_eq!(bell.right(), width - px(12.));
 }
 
 fn progress(workbench: &gpui::Entity<Workbench>, method: &str, args: Vec<Value>, cx: &mut VisualTestContext) {

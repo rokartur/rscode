@@ -320,7 +320,7 @@ impl Workbench {
             let active = self.side_bar_view == SideBarView::Contributed(id) && self.is_part_visible(Part::SideBar);
             let icon = match (&container.icon, active) {
                 (ContainerIcon::Codicon(name), true) => self.active_view_icon(name),
-                (ContainerIcon::Codicon(name), false) => self.icon(name, 36., 24., inactive),
+                (ContainerIcon::Codicon(name), false) => self.inactive_view_icon(name, inactive),
                 (ContainerIcon::File(path), _) => {
                     let color = if active { self.color("modernActivityBarItem.activeForeground") } else { inactive };
                     div().w(px(36.)).h(px(36.)).flex().items_center().justify_center().child(svg().external_path(path.to_string_lossy().into_owned()).size(px(24.)).text_color(color))

@@ -427,7 +427,7 @@ impl Workbench {
             let text = if state == State::Loading { "Loading..." } else { "No suggestions." };
             widget = widget.flex_row().items_center().child(div().pl(px(22.)).child(text));
         } else {
-            widget = widget.child(self.suggest_rows(height - 2. - status_bar_height, cx));
+            widget = widget.child(self.suggest_rows(height - 2. - status_bar_height, status_bar_height > 0., cx));
             if status_bar_height > 0. {
                 widget = widget.child(self.suggest_status_bar(item_height, window, cx));
             }
@@ -782,7 +782,7 @@ impl Workbench {
             .child(right)
     }
 
-    fn suggest_rows(&self, height: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn suggest_rows(&self, height: f32, with_status_bar: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let item_height = LINE_HEIGHT;
         let visible = ((height / item_height).floor() as usize).max(1);
         let (top, focused) = (self.suggest.widget.top, self.suggest.widget.focused);
@@ -807,8 +807,8 @@ impl Workbench {
             let index = top + offset;
             let row = self.suggest_row(&item, index, focused == Some(index), frozen, cx);
             // roundedCorners.css: rows are 4px; suggestWidget.css clips the list to the widget's 8px inner corners, which
-            // GPUI cannot, so the first and last rows take them.
-            list = list.child(row.rounded(px(4.)).when(offset == 0, |row| row.rounded_t(px(RADIUS))).when(offset + 1 == shown, |row| row.rounded_b(px(RADIUS))));
+            // GPUI cannot, so the first and last rows take them; the last row keeps 4px above the status bar.
+            list = list.child(row.rounded(px(4.)).when(offset == 0, |row| row.rounded_t(px(RADIUS))).when(offset + 1 == shown && !with_status_bar, |row| row.rounded_b(px(RADIUS))));
         }
         list
     }

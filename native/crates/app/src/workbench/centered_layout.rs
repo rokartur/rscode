@@ -168,7 +168,7 @@ impl Workbench {
             .left(px(x - size / 2.))
             .w(px(size))
             .cursor(CursorStyle::ResizeColumn)
-            .when(active, |sash| sash.child(div().absolute().top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)).bg(hover_border)))
+            .when(active, |sash| sash.child(div().absolute().top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)).rounded(px(hover / 2.)).bg(hover_border)))
             .on_hover(cx.listener(move |workbench, over: &bool, window, cx| {
                 let layout = &mut workbench.centered_layout;
                 if !*over {

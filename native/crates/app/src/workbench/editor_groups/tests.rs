@@ -50,6 +50,21 @@ fn groups(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> (V
 }
 
 #[gpui::test]
+fn a_divider_separates_two_inactive_tabs_only(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("divider", &["a.txt", "b.txt", "c.txt"], cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.editors.activate(0);
+        workbench.editors_changed(cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tab-divider-1").is_none(), "the tab after the active one has no divider");
+    let divider = cx.debug_bounds("tab-divider-2").expect("a divider between two inactive tabs");
+    let tab = cx.debug_bounds("tab-name-2").expect("the third tab's name");
+    assert_eq!((divider.size.width, divider.size.height), (gpui::px(1.), gpui::px(16.)));
+    assert!((divider.center().y - tab.center().y).abs() < gpui::px(1.), "centered on the tab: {divider:?} {tab:?}");
+}
+
+#[gpui::test]
 fn split_editor_shows_the_same_model_in_a_new_group_to_the_right(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("split", &["a.txt"], cx);
     workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().move_to(Position::new(1, 3), false));

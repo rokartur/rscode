@@ -932,7 +932,7 @@ impl Workbench {
             .left(px(boundary - size / 2.))
             .w(px(size))
             .cursor(gpui::CursorStyle::ResizeColumn)
-            .when(active, |sash| sash.child(div().absolute().top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)).bg(hover_border)))
+            .when(active, |sash| sash.child(div().absolute().top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)).rounded(px(hover / 2.)).bg(hover_border)))
             .on_hover(cx.listener(|workbench, over: &bool, window, cx| {
                 workbench.multi_diff_sash.hovered = false;
                 workbench.multi_diff_sash.hover = None;
@@ -1010,7 +1010,7 @@ impl Workbench {
             let (index, depth) = match row {
                 TreeRow::Folder { path, label, depth } => {
                     let focused = focused_row.as_ref() == Some(&FileListRow::Folder(path.clone()));
-                    return self.multi_diff_folder_row(input, path, label, depth, cx).when(focused, |row| row.when_some(focus_outline, |row, color| row.border_1().border_color(color)));
+                    return self.multi_diff_folder_row(input, path, label, depth, cx).mx(px(4.)).rounded(px(4.)).when(focused, |row| row.when_some(focus_outline, |row, color| row.border_1().border_color(color)));
                 }
                 TreeRow::Resource { index, depth } => (index, depth),
             };
@@ -1023,6 +1023,9 @@ impl Workbench {
             };
             div()
                 .id(("multi-diff-file-list-item", index))
+                // modernUI padding.css and roundedCorners.css: rows inset 4px from the list's sides, 4px corners.
+                .mx(px(4.))
+                .rounded(px(4.))
                 .h(px(22.))
                 .px(px(8.))
                 .when(tree, |row| row.pl(px(8. + TWISTIE + INDENT * depth as f32)))
@@ -1460,13 +1463,14 @@ impl Workbench {
             own + room_after(editor, line, room)
         };
         let (width, gutter_width) = split;
-        let border = self.theme.color("diffEditor.border");
+        // modernUI shadows.css: the modified side's left border in surface.border.
+        let border = self.color("surface.border");
         let pair = |original_cell: Div, modified_cell: Div| {
             div()
                 .flex()
                 .child(original_cell.w(px(width)).flex_none())
                 .child(div().w(px(gutter_width)).flex_none())
-                .child(modified_cell.flex_1().min_w_0().when_some(border, |cell, border| cell.border_l_1().border_color(border)))
+                .child(modified_cell.flex_1().min_w_0().border_l_1().border_color(border))
         };
         let inline = |cell: Div| div().flex().child(div().w(px(gutter_width)).flex_none()).child(cell.flex_1().min_w_0());
         match row {

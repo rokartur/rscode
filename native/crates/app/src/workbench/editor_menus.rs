@@ -64,7 +64,7 @@ impl Workbench {
         self.icon("ellipsis", 22., 16., color)
             .id(if in_title_bar { "title-bar-more" } else { "editor-title-more" })
             .debug_selector(move || if in_title_bar { "title-bar-more" } else { "editor-title-more" }.into())
-            .rounded(px(5.))
+            .rounded(px(4.))
             .when(open, |icon| icon.bg(self.color("toolbar.activeBackground")))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))

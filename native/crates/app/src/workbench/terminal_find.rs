@@ -154,7 +154,7 @@ impl Workbench {
             .pl(px(4.))
             .pr(px(2.))
             .border_1()
-            .rounded(px(2.))
+            .rounded(px(4.))
             .cursor_text()
             .bg(self.color("input.background"))
             .border_color(border)

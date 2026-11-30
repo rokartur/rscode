@@ -152,7 +152,7 @@ impl Workbench {
     pub(super) fn debug_side_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let foreground = self.foreground_or("sideBar.foreground");
         let (has_start, actions) = self.debug_container_actions(window, cx);
-        let title = self.side_bar_title_shared(crate::nls::localize_in(DEBUG_CONTAINER, "Run and Debug").into_owned(), has_start).child(actions);
+        let title = self.side_bar_title_shared(self.view_header_text(&crate::nls::localize_in(DEBUG_CONTAINER, "Run and Debug"), false), has_start).child(actions);
         let frame = self.side_bar_frame().text_color(foreground).child(title);
         let container = super::view_panes::PaneContainer::Debug;
         let ids = self.panes(container).view.as_ref().expect("panes are laid out before they draw").ids().to_vec();
@@ -505,7 +505,7 @@ impl Workbench {
             .flex_none()
             .self_center()
             .ml(px(3.))
-            .rounded(px(5.))
+            .rounded(px(4.))
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -664,15 +664,18 @@ impl Workbench {
         }
         let label_background = self.color("debugView.stateLabelBackground");
         let label_foreground = self.color("debugView.stateLabelForeground");
-        let state_label = |text: String| div().ml_auto().mr(px(8.)).px(px(4.)).rounded(px(3.)).text_size(px(10.)).bg(label_background).text_color(label_foreground).child(text.to_uppercase());
+        // callStackView.ts: the state labels are `.monaco-count-badge.long`, which modernUI padding.css and
+        // roundedCorners.css pad 2px 4px to an 18px minimum height with 4px corners.
+        let state_label = |text: String| div().ml_auto().mr(px(8.)).px(px(4.)).py(px(2.)).min_h(px(18.)).flex().items_center().rounded(px(4.)).text_size(px(10.)).bg(label_background).text_color(label_foreground).child(text.to_uppercase());
         for (session, session_depth) in shown {
             let depth = session_depth + usize::from(several);
             if several {
                 // `SessionsRenderer`: the state of the session's first stopped thread.
                 let state = session.threads.iter().find(|thread| thread.stopped).map_or_else(|| "Running".to_owned(), |thread| thread.state_label());
-                // modernUI fontRamp.css: session state labels are `text-transform: capitalize` at `fontSize.label1`.
+                // modernUI fontRamp.css: session state labels are `text-transform: capitalize` at `fontSize.label2`, and
+                // padding.css drops their right margin.
                 let state = super::capitalize_words(&state);
-                let state = div().flex_none().ml_auto().mr(px(8.)).px(px(4.)).rounded(px(3.)).text_size(px(12.)).bg(label_background).text_color(label_foreground).child(state);
+                let state = div().flex_none().ml_auto().px(px(4.)).py(px(2.)).min_h(px(18.)).flex().items_center().rounded(px(4.)).text_size(px(11.)).bg(label_background).text_color(label_foreground).child(state);
                 let item = CallStackItem::Session(session.id.clone());
                 rows.push(self.debug_row(format!("session/{}", session.id), session_depth, Some(true), false, list_focused, cx).child(self.icon("bug", 16., 16., self.foreground_or("icon.foreground"))).child(div().min_w_0().truncate().child(session.name.clone())).child(state).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element());
             }

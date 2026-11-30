@@ -309,6 +309,7 @@ use crate::theme::{ColorThemeEntry, Theme, ThemeKind};
 const COMMAND_CENTER: &str = "title-command-center";
 /// titlebarPart.ts `actionToolBar`: the editor, layout and global actions.
 const TITLE_ACTIONS: &str = "title-actions";
+const ACTIVITY_ITEM_GROUP: &str = "activity-item";
 const TITLE_BAR_TOOLBARS: [&str; 3] = [COMMAND_CENTER, update_title_bar::TOOLBAR, TITLE_ACTIONS];
 
 pub struct Workbench {
@@ -1289,9 +1290,10 @@ impl Workbench {
     }
 
     /// The command center's Go Back and Go Forward (`MenuId.CommandCenter` orders 1 and 2): enabled by their
-    /// `canNavigateBack`/`canNavigateForward` precondition, pointer only then (actionbar.css `.disabled`).
-    fn navigation_button(&self, icon: &'static str, title: &'static str, command: &'static str, enabled: bool, foreground: Rgba, disabled: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.icon(icon, 22., 16., if enabled { foreground } else { disabled })
+    /// `canNavigateBack`/`canNavigateForward` precondition, pointer only then (actionbar.css `.disabled`). modernUI
+    /// commandCenter.css keeps both states in `commandCenter.foreground`.
+    fn navigation_button(&self, icon: &'static str, title: &'static str, command: &'static str, enabled: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.icon(icon, 22., 16., self.color("commandCenter.foreground"))
             .id(command)
             .rounded(px(4.))
             .when(enabled, |button| {
@@ -1328,7 +1330,6 @@ impl Workbench {
         let opacity = if active { 1. } else { 0.6 };
         let command_center_visible = !compact && self.setting("window.commandCenter") != Value::Bool(false);
         let layout_control_enabled = self.setting("workbench.layoutControl.enabled") != Value::Bool(false);
-        // Disabled codicon actions take disabledForeground (actionbar.css .disabled .action-label:not(.icon)).
         let disabled = self.color("disabledForeground");
         let command_center = div()
             .id("command-center-center")
@@ -1371,8 +1372,8 @@ impl Workbench {
             true => {
                 let mut items = Vec::new();
                 if contextkey::truthy(Some(&self.setting("workbench.navigationControl.enabled"))) {
-                    let back = self.navigation_button("arrow-left", "Go Back", "workbench.action.navigateBack", self.can_navigate(true), foreground, disabled, cx);
-                    let forward = self.navigation_button("arrow-right", "Go Forward", "workbench.action.navigateForward", self.can_navigate(false), foreground, disabled, cx).ml(px(4.)).mr(px(10.));
+                    let back = self.navigation_button("arrow-left", "Go Back", "workbench.action.navigateBack", self.can_navigate(true), cx);
+                    let forward = self.navigation_button("arrow-right", "Go Forward", "workbench.action.navigateForward", self.can_navigate(false), cx).ml(px(4.)).mr(px(10.));
                     items.push(title_item(command_center_bar, "back", back, cx));
                     items.push(title_item(command_center_bar, "forward", forward, cx));
                 }
@@ -1584,7 +1585,7 @@ impl Workbench {
         let mut items: Vec<_> = containers.map(|(icon, _, title, command, view)| {
             let active = view.is_some_and(|view| self.side_bar_view == view) && self.side_bar_visible();
             let drag_icon = self.codicon_svg(icon);
-            let icon = if active { self.active_view_icon(icon) } else { self.icon(icon, 36., 24., inactive) };
+            let icon = if active { self.active_view_icon(icon) } else { self.inactive_view_icon(icon, inactive) };
             let item = self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, title, drag_icon, active, cx)
                 .debug_selector(move || command.to_owned())
                 .cursor_pointer()
@@ -1684,7 +1685,7 @@ impl Workbench {
             return None;
         }
         let active = self.side_bar_view == SideBarView::Testing && self.side_bar_visible();
-        let icon = if active { self.active_view_icon("beaker") } else { self.icon("beaker", 36., 24., inactive) };
+        let icon = if active { self.active_view_icon("beaker") } else { self.inactive_view_icon("beaker", inactive) };
         let command = "workbench.view.testing";
         Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, "Testing", self.codicon_svg("beaker"), active, cx).debug_selector(move || command.to_owned()).cursor_pointer().child(self.action_hover("Testing", command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
     }
@@ -1699,6 +1700,16 @@ impl Workbench {
             indicator.when_some(self.theme.color("modernActivityBarItem.activeBackground"), |indicator, background| indicator.bg(background))
         };
         div().relative().child(indicator).child(self.icon(name, 36., 24., self.color("modernActivityBarItem.activeForeground")))
+    }
+
+    /// modernUI activityBar.css `.action-item:not(.checked):hover`: the same 32px indicator in
+    /// modernActivityBarItem.hoverBackground, and the icon in hoverForeground.
+    fn inactive_view_icon(&self, name: &str, inactive: Rgba) -> Div {
+        let hover_background = self.color("modernActivityBarItem.hoverBackground");
+        let hover_foreground = self.foreground_or("modernActivityBarItem.hoverForeground");
+        let indicator = div().absolute().top(px(2.)).left(px(2.)).size(px(32.)).rounded(px(4.)).group_hover(ACTIVITY_ITEM_GROUP, |indicator| indicator.bg(hover_background));
+        let icon = self.styled_icon(name, 36., 24., |icon| icon.text_color(inactive).group_hover(ACTIVITY_ITEM_GROUP, |icon| icon.text_color(hover_foreground)));
+        div().relative().child(indicator).child(icon)
     }
 
     /// style.css `.hc-black .monaco-list:not(.element-focused):focus:before`: in high contrast a focused list
@@ -2020,7 +2031,7 @@ impl Workbench {
 
     /// The composite title bar: the view's name and its actions.
     fn side_bar_title_text(&self, name: String) -> Div {
-        self.side_bar_title_shared(name, false)
+        self.side_bar_title_shared(self.view_header_text(&name, false), false)
     }
 
     /// modernUI padding.css `.title-label`: beside the launch picker (`has-start-debug-action-item`) the label takes
@@ -2041,7 +2052,13 @@ impl Workbench {
             // label and actions (part.css), so nothing in the title moves when a theme defines it.
             .when_some(self.theme.color("sideBarTitle.border"), |title, border| title.child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(border)))
             // part.css `.title-label h2`: ellipsis where `.title-actions` (8px padding-left) takes the room.
-            .child(div().debug_selector(|| "side-bar-title-label".into()).self_start().min_w_0().when(has_start_debug, |label| label.flex_grow(1.).flex_basis(px(0.))).truncate().pl(px(8.)).line_height(px(32.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(capitalize_words(&name)))
+            .child(div().debug_selector(|| "side-bar-title-label".into()).self_start().min_w_0().when(has_start_debug, |label| label.flex_grow(1.).flex_basis(px(0.))).truncate().pl(px(8.)).line_height(px(32.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(name))
+    }
+
+    /// modernUI fontRamp.css: view, part and panel tab headers capitalize their words, all caps with
+    /// `workbench.experimental.modernUIUppercaseViewHeaders`; a workspace name the user chose keeps its case.
+    fn view_header_text(&self, text: &str, preserve_case: bool) -> String {
+        header_case(text, self.setting("workbench.experimental.modernUIUppercaseViewHeaders") == true, preserve_case)
     }
 
     /// The letterpress of an empty group, `size` wide (256px, 200px in a part of several groups): the VSRustium logo
@@ -2066,12 +2083,23 @@ impl Workbench {
         let window_id = window.window_handle().window_id();
         self.status_entry_bounds.borrow_mut().retain(|(drawn_in, ..)| *drawn_in != window_id);
         // statusbarpart.css: pointer only on items with a command; status.message has none.
-        let restricted_mode = self.restricted_mode_status_item(foreground, cx).and_then(|item| self.status_bar_entry("status.workspaceTrust", "Workspace Trust", None, item, cx));
-        let left_bell = self.notifications_status_item(true, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", "Notifications", None, item, cx));
+        let restricted_mode = self.restricted_mode_status_item(foreground, cx).and_then(|item| self.status_bar_entry("status.workspaceTrust", "Workspace Trust", None, true, item, cx));
+        let left_bell = self.notifications_status_item(true, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", "Notifications", None, false, item, cx));
         let hidden_entries = self.hidden_status_entries();
         let problems_first = restricted_mode.is_none() && left_bell.is_none() && !self.status_entries.iter().any(|entry| entry.align_left && entry.priority > PROBLEMS_PRIORITY && !hidden_entries.contains(&entry.id));
         let problems = self.problems_status_item(problems_first, foreground, cx);
-        let problems = self.status_bar_entry("status.problems", "Problems", None, problems, cx);
+        let problems = self.status_bar_entry("status.problems", "Problems", None, false, problems, cx);
+        let mut left = Vec::from_iter(restricted_mode.into_iter().chain(left_bell));
+        left.extend(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx));
+        left.extend(problems);
+        left.extend(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx));
+        left.extend(self.status_bar_message().and_then(|message| self.status_bar_entry("status.message", "Status Message", None, false, message, cx)));
+        left.extend(self.window_progress_entry(cx.background_executor().now()).and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx)));
+        left.extend(self.terminal_recording_status_entry().and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx)));
+        let mut right = self.extension_status_items(false, |priority| priority > EDITOR_STATUS_PRIORITY, foreground, cx);
+        right.extend(self.editor_status_items(foreground, window, cx));
+        right.extend(self.extension_status_items(false, |priority| priority <= EDITOR_STATUS_PRIORITY, foreground, cx));
+        right.extend(self.notifications_status_item(false, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", "Notifications", None, false, item, cx)));
         let height = self.status_bar_height();
         div()
             .relative()
@@ -2093,8 +2121,8 @@ impl Workbench {
                 let radius = px(if is_tahoe_or_newer() { 16. } else { 10. });
                 bar.child(div().absolute().inset_0().border_1().rounded_bl(radius).rounded_br(radius).border_color(border))
             })
-            .child(div().h(px(height - 4.)).flex().children(restricted_mode).children(left_bell).child(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx)).children(problems).child(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx)).children(self.status_bar_message().and_then(|message| self.status_bar_entry("status.message", "Status Message", None, message, cx))).children(self.window_progress_entry(cx.background_executor().now()).and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx))).children(self.terminal_recording_status_entry().and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx))))
-            .child(div().h(px(height - 4.)).flex().child(self.extension_status_items(false, |priority| priority > EDITOR_STATUS_PRIORITY, foreground, cx)).child(self.editor_status_items(foreground, window, cx)).child(self.extension_status_items(false, |priority| priority <= EDITOR_STATUS_PRIORITY, foreground, cx)).children(self.notifications_status_item(false, foreground, cx).and_then(|item| self.status_bar_entry("status.notifications", "Notifications", None, item, cx))))
+            .child(self.status_bar_side(left).h(px(height - 4.)))
+            .child(self.status_bar_side(right).h(px(height - 4.)))
     }
 
     /// The `status.message` entry: multi-chord mode, else the latest status message (notificationsStatus.ts).
@@ -2170,6 +2198,12 @@ fn letterpress_path() -> String {
 fn capitalize_words(text: &str) -> String {
     text.split(' ').map(|word| word.chars().next().map_or_else(String::new, |first| first.to_uppercase().chain(word.chars().skip(1)).collect())).collect::<Vec<_>>().join(" ")
 }
+fn header_case(text: &str, uppercase: bool, preserve_case: bool) -> String {
+    if uppercase {
+        return text.to_uppercase();
+    }
+    if preserve_case { text.to_string() } else { capitalize_words(text) }
+}
 #[cfg(test)]
 mod scroll_frame_time;
 #[cfg(test)]
@@ -2190,6 +2224,13 @@ mod tests {
     #[test]
     fn capitalize_words_uppercases_each_word_s_first_letter() {
         assert_eq!(super::capitalize_words("Run and debug  x"), "Run And Debug  X");
+    }
+
+    #[test]
+    fn view_headers_capitalize_keep_the_workspace_name_or_go_all_caps() {
+        assert_eq!(super::header_case("npm scripts", false, false), "Npm Scripts");
+        assert_eq!(super::header_case("Explorer: my folder", false, true), "Explorer: my folder");
+        assert_eq!(super::header_case("Explorer: my folder", true, true), "EXPLORER: MY FOLDER");
     }
 
     #[gpui::test]

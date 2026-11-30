@@ -37,15 +37,28 @@ pub(super) struct DrawnStatusEntry {
 
 impl Workbench {
     /// The entries of one side whose priority `keep` accepts, in statusbarModel.ts order.
-    pub(super) fn extension_status_items(&self, left: bool, keep: impl Fn(f64) -> bool, foreground: Rgba, cx: &mut Context<Self>) -> Div {
-        let mut items = div().h_full().flex();
-        for entry in self.status_entries.iter().filter(|entry| entry.align_left == left && keep(entry.priority)) {
-            items = items.children(self.status_bar_extension_entry(entry, foreground, cx));
-        }
-        items
+    pub(super) fn extension_status_items(&self, left: bool, keep: impl Fn(f64) -> bool, foreground: Rgba, cx: &mut Context<Self>) -> Vec<(bool, AnyElement)> {
+        let entries = self.status_entries.iter().filter(|entry| entry.align_left == left && keep(entry.priority));
+        entries.filter_map(|entry| self.status_bar_extension_entry(entry, foreground, cx)).collect()
     }
 
-    pub(super) fn extension_status_item(&self, entry: &StatusEntry, foreground: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// One status bar side: statusbarPart.ts `updateVisibleBackgroundColorNeighbors` puts 4px (2px in compact density)
+    /// between two adjacent drawn entries with backgrounds.
+    pub(super) fn status_bar_side(&self, items: Vec<(bool, AnyElement)>) -> Div {
+        let gap = if self.compact_density() { 2. } else { 4. };
+        let mut side = div().h_full().flex();
+        let mut previous_background = false;
+        for (background, item) in items {
+            if background && previous_background {
+                side = side.child(div().w(px(gap)).flex_none());
+            }
+            side = side.child(item);
+            previous_background = background;
+        }
+        side
+    }
+
+    pub(super) fn extension_status_item(&self, entry: &StatusEntry, first_visible: bool, foreground: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
         let own_color = entry.kind.is_none().then(|| entry.color.as_ref().and_then(|color| self.entry_color(color))).flatten();
         let (color, background) = match entry.kind {
             Some(kind) => (self.color(&format!("statusBarItem.{kind}Foreground")), self.theme.color(&format!("statusBarItem.{kind}Background"))),
@@ -72,7 +85,7 @@ impl Workbench {
         }
         let label = label.when_some(own_color, |label, color| label.text_color(color));
         let command = entry.command.clone();
-        let (margin, padding) = self.status_item_spacing();
+        let (margin, padding) = self.status_label_spacing(has_background(entry), first_visible);
         let item = div()
             .id(gpui::SharedString::from(format!("status-entry-{}", entry.entry_id)))
             .relative()
@@ -143,13 +156,14 @@ impl Workbench {
         label
     }
 
-    pub(super) fn status_bar_extension_entry(&self, entry: &StatusEntry, foreground: Rgba, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.status_bar_entry(&entry.id, &entry.name, entry.extension_id.as_deref(), self.extension_status_item(entry, foreground, cx), cx)
+    pub(super) fn status_bar_extension_entry(&self, entry: &StatusEntry, foreground: Rgba, cx: &mut Context<Self>) -> Option<(bool, AnyElement)> {
+        let item = self.extension_status_item(entry, false, foreground, cx);
+        self.status_bar_entry(&entry.id, &entry.name, entry.extension_id.as_deref(), has_background(entry), item, cx)
     }
 
     /// statusbarModel.ts: the entry is listed in the context menu, not drawn while hidden, and its right click shows the
-    /// menu with Hide.
-    pub(super) fn status_bar_entry(&self, id: &str, name: &str, extension_id: Option<&str>, element: impl IntoElement, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// menu with Hide. Returns whether it paints a background (`has-background-color`) with the element.
+    pub(super) fn status_bar_entry(&self, id: &str, name: &str, extension_id: Option<&str>, background: bool, element: impl IntoElement, cx: &mut Context<Self>) -> Option<(bool, AnyElement)> {
         let entry = DrawnStatusEntry { id: id.to_owned(), name: name.to_owned(), extension_id: extension_id.map(str::to_owned) };
         self.drawn_status_entries.borrow_mut().push(entry.clone());
         if self.hidden_status_entries().iter().any(|hidden| hidden == id) {
@@ -161,7 +175,7 @@ impl Workbench {
         let focus = self.status_entry_focus.clone();
         let focus_id = id.to_owned();
         let status_bar_focus = self.status_bar_focus.clone();
-        let label_left = px(self.status_item_spacing().0);
+        let label_left = px(self.status_label_spacing(background, false).0);
         let border = self.theme.color("focusBorder");
         let item = div()
             .debug_selector(move || selector)
@@ -182,7 +196,7 @@ impl Workbench {
                     window.paint_quad(outline(label, border, BorderStyle::Solid));
                 }
             }).absolute().size_full());
-        Some(item.into_any_element())
+        Some((background, item.into_any_element()))
     }
 
     /// statusbarPart.ts `getContextMenuActions`: Hide Status Bar, one toggle per entry id, then for the entry under the
@@ -306,6 +320,11 @@ impl Workbench {
     }
 }
 
+/// statusbarItem.ts: `has-background-color` for an own background or a kind other than standard.
+pub(super) fn has_background(entry: &StatusEntry) -> bool {
+    entry.background_color.is_some() || entry.kind.is_some()
+}
+
 fn status_item_hover_key(kind: Option<&str>, part: &str) -> String {
     match kind {
         Some(kind) => format!("statusBarItem.{kind}Hover{part}"),
@@ -416,5 +435,42 @@ mod tests {
         assert!(cx.debug_bounds("status-bar-entry-pub.ext.entry").is_some());
         let stored = workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get("workbench.statusbar.hidden").map(str::to_owned));
         assert_eq!(stored, None, "showing the last hidden entry removes the key");
+    }
+
+    /// statusbarPart.ts `updateVisibleBackgroundColorNeighbors`: modernUI statusBar.css's 4px between two adjacent
+    /// entries with backgrounds, none after a plain one.
+    #[gpui::test]
+    fn adjacent_entries_with_backgrounds_get_a_gap(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = load_theme(&[themes], "Dark Modern").unwrap();
+        let entry = |id: &str, kind, priority| StatusEntry {
+            entry_id: id.into(),
+            extension_id: Some("pub.ext".into()),
+            id: id.into(),
+            name: id.into(),
+            text: id.into(),
+            tooltip: None,
+            command: None,
+            color: None,
+            background_color: None,
+            kind,
+            align_left: true,
+            priority,
+            secondary: 0,
+            show_progress: false,
+        };
+        let (_workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.status_entries.extend([entry("warning", Some("warning"), 9.), entry("error", Some("error"), 8.), entry("plain", None, 7.)]);
+            workbench
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let warning = cx.debug_bounds("status-bar-entry-warning").expect("the entry is drawn");
+        let error = cx.debug_bounds("status-bar-entry-error").expect("the entry is drawn");
+        let plain = cx.debug_bounds("status-bar-entry-plain").expect("the entry is drawn");
+        assert_eq!(error.left() - warning.right(), gpui::px(4.));
+        assert_eq!(plain.left() - error.right(), gpui::px(0.));
     }
 }

@@ -431,20 +431,36 @@ impl Workbench {
     }
 
     /// The `::before` layer of frostedGlass.css: the surface color at `frosted_glass_opacity` over a 12px blur of what
-    /// is behind it, inside a 1px border with `radius` corners.
+    /// is behind it, inside a 1px border with `radius` corners. Without glass the solid surface color.
     pub(super) fn frosted_glass(&self, surface: &str, radius: f32) -> impl IntoElement {
         let mut color = self.color(surface);
-        color.a *= self.frosted_glass_opacity();
+        let glass = self.frosted_glass_enabled();
+        if glass {
+            color.a *= self.frosted_glass_opacity();
+        }
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
                 // Inside the 1px border, so the corners follow the padding box.
                 let radii = gpui::Corners::all(px(radius - 1.));
-                window.paint_backdrop_blur(bounds, radii, px(12.), color);
+                match glass {
+                    true => window.paint_backdrop_blur(bounds, radii, px(12.), color),
+                    false => window.paint_quad(gpui::fill(bounds, color).corner_radii(radii)),
+                }
             },
         )
         .absolute()
         .inset_0()
+    }
+
+    /// frostedGlass.contribution.ts `update`: `workbench.modernUIFrostedGlass` on, transparency not reduced
+    /// (`workbench.reduceTransparency` on, or the macOS setting frostedGlass.css's `prefers-reduced-transparency`
+    /// reads whatever the setting says) and no high contrast theme.
+    pub(super) fn frosted_glass_enabled(&self) -> bool {
+        self.setting("workbench.modernUIFrostedGlass") != false
+            && self.setting("workbench.reduceTransparency") != "on"
+            && !system_reduces_transparency()
+            && !self.theme.kind.is_high_contrast()
     }
 
     /// frostedGlass.contribution.ts `getOpacity`: `workbench.modernUIFrostedGlassOpacity` percent, 80 by default,
@@ -938,8 +954,8 @@ impl Workbench {
         // its focused row 1px solid list.focusOutline, inside the row.
         let list_focused = input.hide_input && self.quick_inputs.focus.is_focused(window);
         let outline = match list_focused {
-            true => self.theme.color("list.focusOutline").filter(|_| focused).map(|color| div().absolute().inset_0().rounded(px(3.)).border_1().border_color(color)),
-            false => self.theme.color("contrastActiveBorder").filter(|_| focused).map(|color| div().absolute().inset_0().rounded(px(3.)).border_1().border_dashed().border_color(color)),
+            true => self.theme.color("list.focusOutline").filter(|_| focused).map(|color| div().absolute().inset_0().rounded(px(4.)).border_1().border_color(color)),
+            false => self.theme.color("contrastActiveBorder").filter(|_| focused).map(|color| div().absolute().inset_0().rounded(px(4.)).border_1().border_dashed().border_color(color)),
         };
         let header = row.header.clone();
         // quickInputList.ts `focusInsideSeparator`: the separator's buttons also show while an item of its section is active or under the pointer.
@@ -948,8 +964,9 @@ impl Workbench {
             .id(("quick-input-row", row_index))
             .relative()
             .h(px(item_height(row)))
+            // modernUI roundedCorners.css: list rows 4px, over quickInput.css's 3px.
             .cursor_pointer()
-            .rounded(px(3.))
+            .rounded(px(4.))
             .when_some(background, |row, background| row.bg(background))
             .when_some(foreground, |row, color| row.text_color(color))
             .child(entry)
@@ -1200,6 +1217,15 @@ pub(super) fn icon_at(chars: &[char]) -> Option<(String, usize)> {
     let name = inner.split('~').next().unwrap_or_default();
     let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     valid.then(|| (name.to_owned(), close + 1))
+}
+
+/// Chromium's `prefers-reduced-transparency: reduce`: the macOS Reduce Transparency setting, read on each call.
+fn system_reduces_transparency() -> bool {
+    #[cfg(target_os = "macos")]
+    return objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceTransparency();
+    // shortcut: the Linux desktop's reduced transparency is not read; read it when a Linux user needs it.
+    #[cfg(target_os = "linux")]
+    return false;
 }
 
 #[cfg(test)]

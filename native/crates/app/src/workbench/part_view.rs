@@ -101,7 +101,7 @@ impl Workbench {
             }
             CachedPart::StatusBar => {
                 let main_group = self.part_active_group(super::editor_groups::MAIN_PART).expect("the main part has a group");
-                self.with_group(main_group, |workbench| workbench.status_bar(window, cx))
+                self.with_group(main_group, |workbench| workbench.status_bar(window, cx)).w_full()
             }
             _ => unreachable!("{part:?} is drawn by the workbench"),
         };

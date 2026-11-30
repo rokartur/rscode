@@ -440,7 +440,7 @@ impl Workbench {
             .icon("close", 20., 16., self.foreground_or("icon.foreground"))
             .id("tree-find-close")
             .ml(px(4.))
-            .rounded(px(5.))
+            .rounded(px(4.))
             .cursor_pointer()
             .hover(|close| close.bg(self.color("toolbar.hoverBackground")))
             .on_click(cx.listener(move |workbench, _, window, cx| close(workbench, window, cx)));

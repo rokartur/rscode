@@ -62,22 +62,34 @@ impl Workbench {
         let hover = HoverOptions::composite_bar(if footer { HoverPosition::Above } else { HoverPosition::Below });
         let unpinned = self.unpinned_containers(super::layout::Part::SideBar);
         let containers = self.activity_bar_containers().into_iter().filter(|(command, _)| !unpinned.iter().any(|id| id == command));
-        let tabs: Vec<_> = containers.map(|(command, title)| {
+        let hover_group = SharedString::from(super::ACTIVITY_ITEM_GROUP);
+        let tabs: Vec<_> = containers.enumerate().map(|(index, (command, title))| {
             let view = self.compact_activity_view(command);
             let active = view == self.side_bar_view;
             let color = if active { self.color("activityBarTop.foreground") } else { self.color("activityBarTop.inactiveForeground") };
-            let tab = self.action_bar_item(COMPACT_ACTIVITY_BAR, command, self.compact_activity_icon(command, color).h(px(32.)).id(command), cx);
+            let hover_color = if active { color } else { self.foreground_or("modernTab.hoverForeground") };
+            let tab = div()
+                .id(command)
+                .relative()
+                .h(px(32.))
+                .when(active, |tab| tab.child(self.connected_pane_tab_fill(index == 0, footer, "sideBar.background")))
+                .when(!active, |tab| tab.child(self.inactive_pane_tab_hover(&hover_group, true)))
+                .child(self.compact_activity_icon(command, color, hover_color));
+            let tab = self.action_bar_item(COMPACT_ACTIVITY_BAR, command, tab, cx);
             self.activity_composite_item(tab, COMPACT_ACTIVITY_BAR, command, title, self.compact_activity_drag_icon(command), active, cx)
                 .debug_selector(move || command.to_owned())
                 .cursor_pointer()
-                .when(active, |tab| tab.bg(self.color("sideBar.background")).when(footer, |tab| tab.rounded_b(px(7.))).when(!footer, |tab| tab.rounded_t(px(7.))))
                 .child(self.action_hover(title, command, hover))
                 .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| match view {
                     SideBarView::Generated(id) => workbench.generated_activity_item_clicked(active, id, event, cx),
                     _ => workbench.activity_item_clicked(active, command, event, window, cx),
                 }))
         }).collect();
-        self.action_bar(COMPACT_ACTIVITY_BAR, false, div().h(px(32.)).flex_none().flex().bg(self.tab_strip_background()), cx).children(tabs)
+        // connectedPaneTabs.css: the strip's line under a header, over a footer; padding.css: 2px between the tabs.
+        let line = div().absolute().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border());
+        let line = if footer { line.top_0() } else { line.bottom_0() };
+        let strip = div().relative().h(px(32.)).flex_none().flex().gap(px(2.)).bg(self.tab_strip_background()).child(line);
+        self.action_bar(COMPACT_ACTIVITY_BAR, false, strip, cx).children(tabs)
     }
 
     /// `compact_activity_icon`'s glyph as a drag image.
@@ -108,18 +120,19 @@ impl Workbench {
     }
 
     /// An `activity_bar_containers` entry's 16px icon: the compact bar's codicon of a built-in container, else the
-    /// icon its activity bar item shows.
-    fn compact_activity_icon(&self, container: &'static str, color: Rgba) -> Div {
+    /// icon its activity bar item shows; `hover` while its item is hovered.
+    fn compact_activity_icon(&self, container: &'static str, color: Rgba, hover: Rgba) -> Div {
+        let style = move |icon: gpui::Svg| icon.text_color(color).group_hover(super::ACTIVITY_ITEM_GROUP, move |icon| icon.text_color(hover));
         if let Some((_, icon, ..)) = VIEW_CONTAINERS.into_iter().find(|(_, _, _, command, _)| *command == container) {
-            return self.icon(icon, 36., 16., color);
+            return self.styled_icon(icon, 36., 16., style);
         }
         match self.compact_activity_view(container) {
-            SideBarView::Testing => self.icon("beaker", 36., 16., color),
+            SideBarView::Testing => self.styled_icon("beaker", 36., 16., style),
             SideBarView::Contributed(id) => match &self.tree_views.containers.iter().find(|contributed| contributed.id == id).expect("a contributed container").icon {
-                ContainerIcon::Codicon(name) => self.icon(name, 36., 16., color),
-                ContainerIcon::File(path) => div().w(px(36.)).flex().items_center().justify_center().child(svg().external_path(path.to_string_lossy().into_owned()).size(px(16.)).text_color(color)),
+                ContainerIcon::Codicon(name) => self.styled_icon(name, 36., 16., style),
+                ContainerIcon::File(path) => div().w(px(36.)).flex().items_center().justify_center().child(style(svg().external_path(path.to_string_lossy().into_owned()).size(px(16.)))),
             },
-            _ => self.icon(self.generated_container_view(container).expect("a container with a view").icon, 36., 16., color),
+            _ => self.styled_icon(self.generated_container_view(container).expect("a container with a view").icon, 36., 16., style),
         }
     }
 

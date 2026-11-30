@@ -166,7 +166,16 @@ impl Workbench {
             let outer_left = self.part_at_left_edge(super::layout::Part::Editor);
             return self.compact_card_strokes("editor.border", [false, true, true, outer_left], outer_left);
         }
-        div().absolute().inset(px(-1.)).border_1().rounded(px(8.)).border_color(self.color("surface.border"))
+        div().absolute().inset(px(-1.)).border_1().rounded(px(8.)).border_color(self.editor_part_border())
+    }
+
+    /// editorBorder.css `.floating-panels .part.editor`; connectedEditorTabs.css takes `modernPanel.border` in high contrast.
+    pub(super) fn editor_part_border(&self) -> Rgba {
+        if self.theme.kind.is_high_contrast() {
+            return self.color("modernPanel.border");
+        }
+        let theme = &self.theme;
+        theme.color("editor.border").or(theme.color("surface.border")).or(theme.color("widget.border")).unwrap_or(gpui::transparent_black().into())
     }
 
     /// One strip behind every tab; the active tab is an editor-colored fill whose bottom shoulders curve
@@ -575,7 +584,15 @@ impl Workbench {
         let sticky_sizing = self.sticky_tab_width(index);
         let compact = sticky_sizing == Some(28.);
         let readonly = self.readonly(&editor.document().scheme, &editor.document().path).is_some();
-        let action_foreground = if active { self.foreground_or("modernEditorTab.activeForeground") } else { self.foreground_or("tab.inactiveForeground") };
+        let action_foreground = match active {
+            true => self.foreground_or("modernEditorTab.activeForeground"),
+            // modernUI tabs.css: high contrast keeps `color-mix(foreground 50%, transparent)`, the others tab.inactiveForeground.
+            false if self.theme.kind.is_high_contrast() => crate::theme::color_mix(self.color("foreground"), 0.5, gpui::transparent_black().into()),
+            false => self.foreground_or("tab.inactiveForeground"),
+        };
+        // modernUI tabs.css `.tab:hover:not(.active)`: the label and the action in modernEditorTab.hoverForeground.
+        let hover_foreground = self.foreground_or("modernEditorTab.hoverForeground");
+        let tab_group = gpui::SharedString::from(format!("tab-{index}"));
         // tabs.css colors `.tab-label:not(.monaco-decoration-itemColor)`: a decorated label (read-only, no color of its
         // own) inherits the tab's color from multieditortabscontrol.css, `tab.activeForeground` when active.
         let foreground = if active && readonly { self.foreground_or("tab.activeForeground") } else { action_foreground };
@@ -643,7 +660,7 @@ impl Workbench {
             _ => action_icon,
         };
         let action_group = gpui::SharedString::from(format!("tab-action-{index}"));
-        let tab_group = gpui::SharedString::from(format!("tab-{index}"));
+        let action_icon_of = |name: &str| self.styled_icon(name, 20., 16., |icon| icon.text_color(action_foreground).when(!active, |icon| icon.group_hover(tab_group.clone(), |icon| icon.text_color(hover_foreground))));
         let close = div()
             .id(("close", index))
             .debug_selector(move || format!("tab-action-{index}"))
@@ -651,8 +668,8 @@ impl Workbench {
             .relative()
             .rounded(px(4.))
             .hover(|action| action.bg(self.color("toolbar.hoverBackground")))
-            .child(self.icon(rest_icon, 20., 16., action_foreground).group_hover(action_group.clone(), |icon| icon.invisible()))
-            .child(self.icon(action_icon, 20., 16., action_foreground).absolute().top_0().left_0().invisible().group_hover(action_group, |icon| icon.visible()))
+            .child(action_icon_of(rest_icon).group_hover(action_group.clone(), |icon| icon.invisible()))
+            .child(action_icon_of(action_icon).absolute().top_0().left_0().invisible().group_hover(action_group, |icon| icon.visible()))
             // The tab's ActionBar has no hover delegate, so it makes an instant one (actionbar.ts).
             .when(sticky, |close| close.child(self.hover_target(("tab-unpin-hover", index), super::hover::HoverContent::Text("Unpin Editor".into()), super::hover::HoverOptions::managed())))
             .on_click(cx.listener(move |workbench, _, window, cx| {
@@ -673,6 +690,10 @@ impl Workbench {
             .flex_none()
             .flex()
             .text_color(foreground)
+            // GPUI lays text out before group hitboxes exist, so the label's hover color is the tab's own hover style.
+            .when(!active && decoration_color.is_none() && !orphaned, |tab| tab.hover(move |tab| tab.text_color(hover_foreground)))
+            .when(!active && !upper, |tab| tab.child(self.inactive_tab_hover_fill(tab_group.clone())))
+            .when(self.shows_tab_divider(index, active, row), |tab| tab.child(self.tab_divider().debug_selector(move || format!("tab-divider-{index}"))))
             .when_some(sticky_sizing, |tab, width| tab.w(px(width)))
             .map(|tab| match (file_icon, compact) {
                 (Some(icon), true) => tab.pl(px(5.)).child(icon.mt(px(content_top))),
@@ -765,6 +786,29 @@ impl Workbench {
                     .child(fill().right(px(clip.right)).w(radius).border_r_1().rounded_tr(radius))
             })
             .child(shoulder(div().right(px(clip.right) - radius)).child(strip_corner().border_l_1().rounded_bl(radius)))
+    }
+
+    /// connectedEditorTabs.css: a hovered inactive tab's `.tab-fill` is inset 2px at the sides, reaches 1px below the
+    /// tab and takes `color-mix(foreground 6%, strip background)`.
+    fn inactive_tab_hover_fill(&self, tab_group: gpui::SharedString) -> Div {
+        let background = crate::theme::color_mix(self.color("foreground"), 0.06, self.tab_strip_background());
+        // shortcut: a theme's own tab hover colors (modernTabColorCustomizations.ts) are not read; port that module when a theme needs them.
+        div().absolute().left(px(2.)).right(px(2.)).top_0().bottom(px(-1.)).rounded(px(4.)).group_hover(tab_group, move |fill| fill.bg(background))
+    }
+
+    /// connectedEditorTabs.css `.tab:not(.active) + .tab:not(.active) > .tab-divider`: 1x16px of tab.divider at the
+    /// tab's start, vertically centered; high contrast hides it in the upper bar.
+    fn shows_tab_divider(&self, index: usize, active: bool, row: TabRow) -> bool {
+        let first = match row {
+            TabRow::Main { first, .. } => first,
+            TabRow::Upper if self.theme.kind.is_high_contrast() => return false,
+            TabRow::Upper => index == 0,
+        };
+        !active && !first && self.editors.active_index() != Some(index - 1)
+    }
+
+    fn tab_divider(&self) -> Div {
+        div().absolute().left_0().top(gpui::relative(0.5)).mt(px(-8.)).w(px(1.)).h(px(16.)).bg(self.color("tab.divider"))
     }
 
     pub(super) fn document_icon(&self, editor: &OpenEditor, line_height: f32, foreground: Rgba) -> Option<Div> {
@@ -2791,7 +2835,7 @@ impl Workbench {
 
     /// The column selection, tab focus and overtype mode items, then with an editor open its selection, indentation, encoding, end of line and
     /// language items (editorStatus.ts), right to left before the notifications bell.
-    pub(super) fn editor_status_items(&self, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Div {
+    pub(super) fn editor_status_items(&self, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Vec<(bool, gpui::AnyElement)> {
         // editorStatus.ts `updateColumnSelectionModeElement`, `updateTabFocusModeElement` and `updateInputModeElement`: prominent entries.
         let mut items = Vec::new();
         if self.editors.active().is_some() && self.setting("editor.columnSelection") == true {
@@ -2896,7 +2940,8 @@ impl Workbench {
                 .relative()
                 .h_full()
                 .flex_none()
-                .when(!compact, |item| item.mx(px(margin)).px(px(padding)))
+                .when(!compact && index >= prominent_items, |item| item.mx(px(margin)).px(px(padding)))
+                .when(index < prominent_items, |item| item.px(px(self.status_label_spacing(true, false).1)))
                 .when(compact, |item| item.mr(px(compact_right_margin)).px(px(compact_padding)))
                 .flex()
                 .items_center()
@@ -2917,23 +2962,22 @@ impl Workbench {
             };
             let name = super::status_entries::editor_status_entry_name(id);
             if index >= prominent_items {
-                return (id.to_owned(), name.to_owned(), item.into_any_element());
+                return (id.to_owned(), name.to_owned(), false, item.into_any_element());
             }
-            // `.prominent-kind` colors the container around the label's 3px margins, with modernUI statusBar.css
-            // cornerRadius.small (4px).
+            // `.prominent-kind` colors the container, a `has-background-color` one with no label margins, with
+            // modernUI statusBar.css cornerRadius.small (4px).
             let item = div().h_full().flex_none().rounded(px(4.)).text_color(prominent.1).when_some(prominent.0, |container, background| container.bg(background)).child(item);
-            (id.to_owned(), name.to_owned(), item.into_any_element())
+            (id.to_owned(), name.to_owned(), true, item.into_any_element())
         });
-        let mut items: Vec<(String, String, gpui::AnyElement)> = items.collect();
+        let mut items: Vec<(String, String, bool, gpui::AnyElement)> = items.collect();
         if let Some(language_index) = language_index {
-            let detection = self.language_detection_status_item(foreground, cx).map(|item| ("status.languageDetectionStatus".to_owned(), "Language Detection".to_owned(), item));
+            let detection = self.language_detection_status_item(foreground, cx).map(|item| ("status.languageDetectionStatus".to_owned(), "Language Detection".to_owned(), false, item));
             items.splice(language_index + 1..language_index + 1, detection.into_iter().chain(pinned));
             if let Some(combined) = combined {
-                items.insert(language_index, ("status.languageStatus".to_owned(), "Editor Language Status".to_owned(), combined));
+                items.insert(language_index, ("status.languageStatus".to_owned(), "Editor Language Status".to_owned(), false, combined));
             }
         }
-        let items: Vec<_> = items.into_iter().filter_map(|(id, name, item)| self.status_bar_entry(&id, &name, None, item, cx)).collect();
-        div().h_full().flex().text_color(foreground).children(items)
+        items.into_iter().filter_map(|(id, name, background, item)| self.status_bar_entry(&id, &name, None, background, item, cx)).collect()
     }
 
     /// `getCodeEditor(editorService.activeTextEditorControl)`, which the status bar and breadcrumbs follow: a diff

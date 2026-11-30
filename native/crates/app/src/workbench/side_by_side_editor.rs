@@ -186,7 +186,7 @@ impl Workbench {
             true => sash.left_0().right_0().top(gpui::relative(ratio)).mt(px(-size / 2.)).h(px(size)),
             false => sash.top_0().bottom_0().left(gpui::relative(ratio)).ml(px(-size / 2.)).w(px(size)),
         };
-        let highlight = div().absolute().bg(hover_border);
+        let highlight = div().absolute().rounded(px(hover / 2.)).bg(hover_border);
         let highlight = match vertical {
             true => highlight.left_0().right_0().top(px((size - hover) / 2.)).h(px(hover)),
             false => highlight.top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)),
