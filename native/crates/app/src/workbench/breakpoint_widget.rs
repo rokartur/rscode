@@ -82,6 +82,16 @@ pub fn breakpoint_icon(breakpoint: &Breakpoint, model: &DebugModel, debug_active
     ("debug-breakpoint", message)
 }
 
+/// breakpointEditorContribution.ts and debug.contribution.css: the color of the dot a stack frame glyph draws over a
+/// plain or conditional breakpoint; the frame's own color rule comes last, so only the plain one's dot stays red.
+fn stack_frame_dot(breakpoint_icon: &str, frame_icon: &str) -> Option<&'static str> {
+    match breakpoint_icon {
+        "debug-breakpoint" => Some("debugIcon.breakpointForeground"),
+        "debug-breakpoint-conditional" => Some(icon_file_and_color(frame_icon).1),
+        _ => None,
+    }
+}
+
 /// The codicon file of a debug icon id (codiconsLibrary.ts aliases) and the color debug.contribution's rules give it.
 pub fn icon_file_and_color(icon: &str) -> (&'static str, &'static str) {
     match icon {
@@ -178,20 +188,28 @@ impl Workbench {
         let breakpoint = model.breakpoints_in(&uri_string).find(|breakpoint| breakpoint.line_number() == line);
         let mut cell = div().id(("glyph-margin", index)).relative().w(px(width)).h(px(line_height)).flex_none().flex().items_center().justify_center();
         let frame = self.stack_frame_glyph(editor, line);
-        match breakpoint {
-            Some(breakpoint) => {
+        let mut dot = None;
+        match (breakpoint, frame) {
+            // The breakpoint and frame decorations share one glyph element: codicon.css draws debug-stackframe's `::before`
+            // (registered after the breakpoints') and debug.contribution.css adds a dot `::after` to the plain ones.
+            // shortcut: debug-breakpoint-unsupported, registered after debug-stackframe, keeps its own glyph upstream; draw it if a debugger reports one.
+            (Some(breakpoint), Some(frame)) => dot = stack_frame_dot(breakpoint_icon(breakpoint, model, debug_active, dirty).0, frame),
+            (Some(breakpoint), None) => {
                 let (icon, _) = breakpoint_icon(breakpoint, model, debug_active, dirty);
                 cell = cell.child(div().absolute().inset_0().flex().items_center().justify_center().child(self.breakpoint_icon(icon, 16.)));
             }
             // breakpointEditorContribution.ts `onMouseMove`: the hint only where breakpoints can be set.
-            None if frame.is_none() && self.debug_view_hint_line() == Some((uri_string.clone(), index)) && self.can_set_breakpoints_in(editor) => {
+            (None, None) if self.debug_view_hint_line() == Some((uri_string.clone(), index)) && self.can_set_breakpoints_in(editor) => {
                 cell = cell.child(div().absolute().inset_0().flex().items_center().justify_center().opacity(0.4).child(self.breakpoint_icon("debug-hint", 16.)));
             }
-            None if frame.is_none() => cell = cell.children(self.test_glyph(editor, line, cx)),
-            None => {}
+            (None, None) => cell = cell.children(self.test_glyph(editor, line, cx)),
+            (None, Some(_)) => {}
         }
         if let Some(icon) = frame {
             cell = cell.child(div().absolute().inset_0().flex().items_center().justify_center().child(self.breakpoint_icon(icon, 16.)));
+        }
+        if let Some(color) = dot {
+            cell = cell.child(div().absolute().inset_0().flex().items_center().justify_center().child(self.icon("debug-stackframe-dot", 16., 16., self.color(color))));
         }
         let uri = editor.document().uri();
         let hover_uri = uri_string.clone();
@@ -489,4 +507,45 @@ impl Workbench {
 
 fn gutter_args(args: &[Value]) -> (Value, u32) {
     (args.first().cloned().unwrap_or_default(), args.get(1).and_then(Value::as_u64).unwrap_or(1) as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use gpui::TestAppContext;
+    use serde_json::json;
+
+    use super::super::Workbench;
+    use crate::debug::BreakpointData;
+    use crate::debug::session::Session;
+
+    /// debug.contribution.css: a plain breakpoint under the stopped frame draws the frame's glyph with a dot, not its circle.
+    #[gpui::test]
+    fn a_breakpoint_under_the_stopped_frame_draws_the_stack_frame_dot(cx: &mut TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("vsrustium-{}", crate::test_name()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.js");
+        std::fs::write(&file, "x\n".repeat(10)).unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.debug.model.add_breakpoints(&json!({ "scheme": "file", "path": file.to_string_lossy() }), vec![BreakpointData::at(2)]);
+            let mut session = Session::new("s".into(), 1, json!({ "name": "s", "type": "node", "request": "launch" }), json!({}), None, json!({}));
+            session.set_threads(&[json!({ "id": 1, "name": "main" })]);
+            let thread = session.thread_mut(1).unwrap();
+            thread.stopped = true;
+            thread.frames = vec![crate::debug::session::StackFrame { id: 3, source: json!({ "path": file.to_string_lossy() }), line: 2, column: 1, ..Default::default() }];
+            workbench.debug.sessions = vec![session];
+            let focus = super::super::debug_service::DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(3) };
+            workbench.set_debug_focus(focus, super::super::debug_service::Reveal::TakingFocus, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("codicon-debug-stackframe").is_some(), "the frame's glyph");
+        assert!(cx.debug_bounds("codicon-debug-stackframe-dot").is_some(), "the breakpoint's dot over it");
+        assert!(cx.debug_bounds("codicon-circle-filled").is_none(), "no breakpoint circle");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
