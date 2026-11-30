@@ -195,8 +195,8 @@ impl Workbench {
     fn schedule_inlay_hints(&mut self, delay: Duration, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active().filter(|editor| Some(editor.model_id) == self.inlay_hints.model_id) else { return };
         let handles = self.inlay_hint_handles(editor);
-        // `_update` returns without a provider (inlayHintsController.ts:189), so no scroll asks.
-        if handles.is_empty() {
+        // `_update` returns while off or without a provider (inlayHintsController.ts:180, :184), before its scroll listener.
+        if handles.is_empty() || self.suggest_setting(editor, "editor.inlayHints.enabled") == "off" {
             return;
         }
         let debounce_key = format!("{}{handles:?}", editor.document().uri());

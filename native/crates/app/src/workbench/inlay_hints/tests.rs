@@ -164,3 +164,28 @@ fn a_scroll_redraws_the_editor_only(cx: &mut TestAppContext) {
     assert_eq!(notified.get(), 0, "the answer draws the editor part alone");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// `_update` returns while `editor.inlayHints.enabled` is `off` (inlayHintsController.ts:180), before its scroll listener.
+#[gpui::test]
+fn a_scroll_asks_nothing_while_hints_are_off(cx: &mut TestAppContext) {
+    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let dir = std::env::temp_dir().join(format!("code-gpui-inlay-hints-off-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "let x = 1;\n").unwrap();
+    let workspace = config::workspace::Workspace::folder(dir.clone());
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (sender, receiver) = std::sync::mpsc::channel::<HostMessage>();
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(dark_modern(), app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(sender), cx);
+        workbench.open_file(dir.join("a.txt"), true, window, cx);
+        workbench.update_user_setting("editor.inlayHints.enabled", json!("off"));
+        workbench.language_features.register(REGISTER, vec![json!(1), json!("*"), json!(null), json!(2)]);
+        workbench.inlay_hints_registrations_changed(cx);
+        workbench
+    });
+    workbench.update(cx, |workbench, cx| workbench.inlay_hints_scrolled(cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(receiver.try_iter().filter(|message| message.method == "$provideInlayHints").count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
