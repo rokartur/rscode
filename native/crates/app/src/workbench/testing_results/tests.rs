@@ -104,6 +104,52 @@ fn a_results_rows_menu_shows_its_actions_and_the_contributed_items(cx: &mut Test
     assert_eq!((args[0]["$mid"].clone(), args[0]["tests"][0]["item"]["extId"].clone(), args[1]["taskId"].clone(), args[1]["resultId"].clone()), (json!(16), json!("c\0f\0b"), json!("t1"), json!("r1")));
 }
 
+/// mainThreadTesting.ts `$markTestRetired`: the tests under the ids, or all, are retired in every result and their
+/// rows and explorer items take `testResultOutdated`.
+#[gpui::test]
+fn retired_tests_take_test_result_outdated(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-retired", TESTS, cx);
+    let retire = |test_ids: Value| exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTesting", method: "$markTestRetired".into(), args: vec![test_ids] };
+    let outdated = |workbench: &Workbench, window: &gpui::Window| -> Vec<bool> {
+        let row = |test: &str| titles(&workbench.results_actions(&ResultsElement::Test { result: "r1".into(), task: 0, test: test.into() }, window).2).contains(&"Ext Outdated".to_owned());
+        vec![row("c\0f\0b"), row("c\0f\0c"), workbench.test_item_context("c\0f\0b", window)["testResultOutdated"] == true, workbench.testing.results[1].items["c\0f\0a"].retired]
+    };
+    let (partial, all) = workbench.update_in(cx, |workbench, window, cx| {
+        add_results(workbench);
+        let when = crate::contextkey::Expr::deserialize("testResultOutdated");
+        workbench.menus.push(MenuItem { when, ..contributed(MenuId::TestPeekElement, "ext.outdated", "Ext Outdated") });
+        drop(workbench.handle_testing_request(retire(json!(["c\0f\0b"])), window, cx));
+        let partial = outdated(workbench, window);
+        drop(workbench.handle_testing_request(retire(Value::Null), window, cx));
+        (partial, outdated(workbench, window))
+    });
+    assert_eq!(partial, [true, false, true, false]);
+    assert_eq!(all, [true, true, true, true]);
+    let (failed, retired) = workbench.read_with(cx, |workbench, _| (workbench.color("testing.iconFailed"), workbench.color("testing.iconFailed.retired")));
+    assert_eq!((retired.r, retired.g, retired.b), (failed.r, failed.g, failed.b));
+    assert!((retired.a - failed.a * 0.7).abs() < 0.01, "{retired:?}");
+}
+
+/// testResultsTree.ts `TreeActionsProvider`: a contributed `inline` item draws with its command's icon.
+#[gpui::test]
+fn a_contributed_inline_result_action_draws_its_icon(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-inline-icon", TESTS, cx);
+    workbench.update(cx, |workbench, cx| {
+        add_results(workbench);
+        workbench.menus.push(MenuItem { group: "inline".into(), ..contributed(MenuId::TestPeekElement, "ext.inline", "Ext Inline") });
+        workbench.command_icons.insert("ext.inline".into(), crate::menus::CommandIcon::Codicon("beaker".into()));
+        workbench.open_panel_view(crate::workbench::testing_view::TEST_RESULTS_VIEW_ID, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let row = cx.debug_bounds("codicon-pass").expect("the passed test's row draws").center();
+    cx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("codicon-go-to-file").is_some(), "the hovered row draws its actions");
+    assert!(cx.debug_bounds("codicon-beaker").is_some(), "the inline item draws its icon");
+}
+
 /// testResultsViewContent.ts `populateFloatingClick`: an opened message shows the first `testing/message/content`
 /// item, run with the message's `getMessageArgs`; opening a test opens its first message.
 #[gpui::test]

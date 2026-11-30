@@ -120,6 +120,47 @@ fn a_line_with_two_tests_shows_run_all_and_a_submenu_per_test(cx: &mut TestAppCo
     assert_eq!(titles(submenu), ["Run Test", "Debug Test", "Execute Using Profile...", "Reveal in Test Explorer"]);
 }
 
+/// testingDecorations.ts `MAX_TESTS_IN_SUBMENU`: past 30 tests the line's menu ends in "{0} more tests...", whose
+/// `pickAndRun` picks one of all the tests, then one of its actions.
+#[gpui::test]
+fn a_line_with_more_than_30_tests_picks_the_rest_from_a_quick_pick(cx: &mut TestAppContext) {
+    let ids: Vec<(String, String)> = (0..31).map(|index| (format!("c\0t{index:02}"), format!("t{index:02}"))).collect();
+    let tests: Vec<(&str, &str, u32)> = ids.iter().map(|(id, label)| (id.as_str(), label.as_str(), 3)).collect();
+    let (workbench, cx, host) = workbench_with_tests("test-gutter-overflow", &tests, cx);
+    let actions = workbench.update_in(cx, |workbench, window, _| workbench.test_gutter_actions(3, window));
+    assert_eq!(actions.len(), 3 + 30 + 1);
+    assert_eq!(titles(&actions)[32..], ["t29 >", "1 more tests..."]);
+
+    let accept = |handle: i64, cx: &mut VisualTestContext| {
+        let shown = workbench.update_in(cx, |workbench, window, cx| {
+            let input = workbench.quick_inputs.current().expect("a pick shows");
+            let shown = (input.placeholder.clone(), input.items().iter().filter_map(|entry| match entry {
+                crate::quick_input::Entry::Item(item) => Some(item.label.clone()),
+                _ => None,
+            }).collect::<Vec<_>>());
+            let id = input.id;
+            let input = workbench.quick_inputs.get_mut(id).unwrap();
+            input.set_active_items(&[handle]);
+            input.accept_from_ui();
+            workbench.flush_quick_input_events(window, cx);
+            shown
+        });
+        cx.run_until_parked();
+        shown
+    };
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(&command_titled(&actions, "1 more tests..."), vec![json!({ "lineNumber": 3 })], window, cx)));
+    cx.run_until_parked();
+    let (placeholder, labels) = accept(30, cx);
+    assert_eq!(placeholder.as_deref(), Some("Select a test to run"));
+    assert_eq!(labels.len(), 31);
+    assert_eq!(labels[30], "t30");
+    let (placeholder, labels) = accept(0, cx);
+    assert_eq!(placeholder.as_deref(), Some("t30"));
+    assert_eq!(labels, ["Run Test", "Debug Test", "Execute Using Profile...", "Reveal in Test Explorer"]);
+    let runs: Vec<_> = host.try_iter().filter(|message| message.method == "$runControllerTests").map(|message| message.args[0][0]["testIds"].clone()).collect();
+    assert_eq!(runs, [json!(["c\0t30"])]);
+}
+
 /// testing.contribution.ts `_revealTestInExplorer`: the test's parents expand and the Testing view opens.
 #[gpui::test]
 fn reveal_in_test_explorer_expands_the_tests_parents(cx: &mut TestAppContext) {
@@ -131,4 +172,43 @@ fn reveal_in_test_explorer_expands_the_tests_parents(cx: &mut TestAppContext) {
         expanded
     });
     assert_eq!(expanded, ["c", "c\0s"]);
+}
+
+/// testingExplorerView.ts `revealById`: the revealed row is selected and scrolled to the middle of the tree.
+#[gpui::test]
+fn reveal_in_test_explorer_selects_and_scrolls_to_the_row(cx: &mut TestAppContext) {
+    let ids: Vec<(String, String)> = (0..200).map(|index| (format!("c\0t{index:03}"), format!("t{index:03}"))).collect();
+    let tests: Vec<(&str, &str, u32)> = ids.iter().map(|(id, label)| (id.as_str(), label.as_str(), 3)).collect();
+    let (workbench, cx, _host) = workbench_with_tests("test-gutter-reveal-scroll", &tests, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.testing.controllers.insert("c".into(), crate::workbench::testing_service::Controller { label: "c".into(), capabilities: 0 });
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        drop(workbench.execute_command("_revealTestInExplorer", vec![json!("c\0t100")], window, cx));
+    });
+    for _ in 0..2 {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+    }
+    cx.run_until_parked();
+    let (selected, viewport, scroll_top) = workbench.read_with(cx, |workbench, _| {
+        let view = &workbench.testing_view;
+        (view.selected.clone(), f32::from(view.scroll.bounds().size.height), -f32::from(view.scroll.offset().y))
+    });
+    assert_eq!(selected.as_deref(), Some("c\0t100"));
+    let focus = |cx: &mut VisualTestContext| cx.update(|window, cx| workbench.read_with(cx, |workbench, _| (workbench.testing_view.filter.focus.is_focused(window), workbench.testing_view.tree_focus.is_focused(window))));
+    assert_eq!(focus(cx), (false, false), "a reveal without focus leaves the focus where it was");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.view.testing", Vec::new(), window, cx)));
+    assert_eq!(focus(cx), (true, false), "the opened view focuses its filter box");
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.testing_view.tree_focus.clone(), cx));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        window.blur(cx);
+        drop(workbench.execute_command("workbench.view.testing", Vec::new(), window, cx));
+    });
+    assert_eq!(focus(cx), (false, true), "the tree gets the focus back once it had it last");
+    // Row 101: a lone controller's root is not drawn.
+    let middle = 22. * 100. - (viewport - 22.) / 2.;
+    assert!(viewport > 0. && (scroll_top - middle).abs() < 1., "scroll top {scroll_top}, viewport {viewport}");
 }

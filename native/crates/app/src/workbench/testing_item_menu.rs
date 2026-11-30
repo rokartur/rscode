@@ -151,7 +151,7 @@ impl Workbench {
             ("testing.isContinuousModeOn", json!(supports_continuous && testing.is_continuous_for(id))),
             ("testing.isParentRunningContinuously", json!(supports_continuous && testing.is_continuous_for_a_parent_of(id))),
             ("testing.supportsContinuousRun", json!(supports_continuous)),
-            ("testResultOutdated", json!(false)),
+            ("testResultOutdated", json!(testing.is_retired(id))),
             ("testResultState", json!(state)),
         ] {
             context.insert(key.to_owned(), value);

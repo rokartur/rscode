@@ -35,7 +35,16 @@ pub struct TestingView {
     /// Where the run and the debug group dropdowns' chevrons last painted.
     pub run_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pub debug_dropdown_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
+    /// The chevron whose menu showed, with that menu's `context_menus_shown` count.
+    pub open_dropdown: Option<(&'static str, usize)>,
     pub filter: TestingFilter,
+    /// The tree's selected (and focused) row, its focus and scroll, and a reveal waiting for the tree's next paint.
+    pub selected: Option<String>,
+    pub tree_focus: gpui::FocusHandle,
+    pub scroll: gpui::ScrollHandle,
+    pub reveal_pending: std::cell::Cell<bool>,
+    /// testingExplorerView.ts `lastFocusState`: whether the tree, not the filter box, had the focus last.
+    pub last_focus_tree: std::cell::Cell<bool>,
 }
 
 impl TestingView {
@@ -49,7 +58,13 @@ impl TestingView {
             continuous_dropdown_bounds: Default::default(),
             run_dropdown_bounds: Default::default(),
             debug_dropdown_bounds: Default::default(),
+            open_dropdown: None,
             filter: TestingFilter::new(cx),
+            selected: None,
+            tree_focus: cx.focus_handle(),
+            scroll: gpui::ScrollHandle::new(),
+            reveal_pending: std::cell::Cell::new(false),
+            last_focus_tree: std::cell::Cell::new(false),
         }
     }
 }
@@ -97,8 +112,8 @@ impl Workbench {
     }
 
     pub(super) fn register_testing_commands(&mut self) {
-        self.commands.register("workbench.view.testing", |workbench, _, _, cx| {
-            workbench.show_view_container(super::view_locations::TESTING_CONTAINER, cx);
+        self.commands.register("workbench.view.testing", |workbench, _, window, cx| {
+            workbench.open_testing_view(true, window, cx);
             Outcome::done()
         });
         self.register_testing_continuous_commands();
@@ -158,11 +173,16 @@ impl Workbench {
             workbench.cancel_test_runs();
             Outcome::done()
         });
-        self.commands.register("testing.refreshTests", |workbench, _, _, _| {
-            let controllers: Vec<String> = workbench.testing.controllers.iter().filter(|(_, controller)| controller.capabilities & 2 != 0).map(|(id, _)| id.clone()).collect();
-            for controller in controllers {
-                workbench.host.send("ExtHostTesting", "$refreshTests", vec![json!(controller)]);
-            }
+        self.commands.register("testing.refreshTests", |workbench, args, _, cx| {
+            let mut controllers: Vec<String> = super::testing_item_menu::test_ids(&args).iter().map(|id| crate::testing::root_id(id).to_owned()).collect();
+            controllers.sort();
+            controllers.dedup();
+            workbench.refresh_tests(&controllers, cx);
+            Outcome::done()
+        });
+        self.commands.register("testing.cancelTestRefresh", |workbench, _, _, cx| {
+            workbench.testing.refreshes.clear();
+            cx.notify();
             Outcome::done()
         });
         self.commands.register("testing.clearTestResults", |workbench, _, _, cx| {
@@ -241,6 +261,17 @@ impl Workbench {
         });
     }
 
+    /// `openView(Testing.ExplorerViewId, focus)`: `TestingExplorerView.focus` gives the focus back to the tree or
+    /// the filter box, whichever had it last.
+    pub(super) fn open_testing_view(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_view_container(super::view_locations::TESTING_CONTAINER, cx);
+        if focus {
+            let view = &self.testing_view;
+            let target = if view.last_focus_tree.get() { view.tree_focus.clone() } else { view.filter.focus.clone() };
+            window.focus(&target, cx);
+        }
+    }
+
     /// Whether Testing has a view: the Test Explorer once a controller registers (its `when` is
     /// `testing.providerCount > 0`), or a view contributed to `test`.
     pub(super) fn testing_container_shown(&self) -> bool {
@@ -251,11 +282,19 @@ impl Workbench {
     pub(super) fn testing_view_pane(&self, window: &Window, cx: &mut Context<Self>) -> super::view_panes::ViewPane {
         let running = self.testing.is_running();
         let has_tests = !self.testing.collection.roots.is_empty();
+        if self.testing_view.tree_focus.is_focused(window) {
+            self.testing_view.last_focus_tree.set(true);
+        } else if self.testing_view.filter.focus.is_focused(window) {
+            self.testing_view.last_focus_tree.set(false);
+        }
         let mut actions = div().flex().gap(px(2.)).mr(px(4.));
         if has_tests {
-            // testExplorerActions.ts `RefreshTestsAction` shows `when: canRefreshTests`.
-            if self.testing.controllers.values().any(|controller| controller.capabilities & 2 != 0) {
-                actions = actions.child(self.search_action("refresh", "testing.refreshTests", true, cx));
+            // testExplorerActions.ts `refreshMenus`: Refresh Tests, or Cancel Test Refresh while refreshing.
+            if self.testing.controllers.values().any(|controller| controller.capabilities & super::testing_service::CAPABILITY_REFRESH != 0) {
+                actions = actions.child(match self.testing.refreshes.is_empty() {
+                    true => self.search_action("refresh", "testing.refreshTests", true, cx),
+                    false => self.search_action("stop", "testing.cancelTestRefresh", true, cx),
+                });
             }
             // `getRunGroupDropdown`: a chevron beside Run Tests and Debug Tests once their group has two profiles.
             let run_dropdown = self.testing.group_profile_count(GROUP_RUN) > 1;
@@ -286,7 +325,7 @@ impl Workbench {
             }
             actions = actions.child(self.search_action("collapse-all", "testing.collapseAll", true, cx));
         }
-        let mut body = div().id("testing-tree").debug_selector(|| "testing-tree".into()).flex_1().min_h_0().overflow_y_scroll().flex().flex_col();
+        let mut body = div().id("testing-tree").debug_selector(|| "testing-tree".into()).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.testing_view.scroll).track_focus(&self.testing_view.tree_focus).flex().flex_col();
         if !has_tests {
             // testing.contribution.ts `registerViewWelcomeContent` of the Test Explorer.
             body = body.child(div().px(px(20.)).py(px(13.)).text_size(px(13.)).child("No tests have been found in this workspace yet."));
@@ -297,7 +336,8 @@ impl Workbench {
             for id in self.testing_top_level() {
                 self.test_rows(&id, 0, visible.as_ref(), &mut rows, window, cx);
             }
-            body = body.children(rows);
+            self.reveal_selected_test_row(rows.iter().position(|(id, _)| self.testing_view.selected.as_ref() == Some(id)), rows.len(), window);
+            body = body.children(rows.into_iter().map(|(_, row)| row));
         }
         let filter = has_tests.then(|| self.testing_filter_box(window, cx));
         let body = div().flex_1().min_h_0().flex().flex_col().children(filter).child(body).into_any_element();
@@ -323,7 +363,7 @@ impl Workbench {
     }
 
     /// The rows of the test and its expanded descendants that the filter leaves `visible` (all of them without one).
-    fn test_rows(&self, id: &str, depth: usize, visible: Option<&HashSet<String>>, rows: &mut Vec<gpui::AnyElement>, window: &Window, cx: &mut Context<Self>) {
+    fn test_rows(&self, id: &str, depth: usize, visible: Option<&HashSet<String>>, rows: &mut Vec<(String, gpui::AnyElement)>, window: &Window, cx: &mut Context<Self>) {
         if visible.is_some_and(|visible| !visible.contains(id)) {
             return;
         }
@@ -334,10 +374,22 @@ impl Workbench {
         let expanded = expandable && !self.testing_view.collapsed.contains(id) && (depth == 0 || self.testing_view.expanded.contains(id));
         let state = self.testing.state_of(id).unwrap_or_default();
         let (icon, color) = state_icon(state);
-        let icon_color = self.foreground_or(color);
+        // icons.ts: `.computed-state.retired` takes the state's retired color; Running has none.
+        let icon_color = match state != ResultState::Running && self.testing.is_retired(id) {
+            true => self.foreground_or(&format!("{color}.retired")),
+            false => self.foreground_or(color),
+        };
         let twistie_color = self.foreground_or("icon.foreground");
         let hover = self.color("list.hoverBackground");
         let (row_id, toggle_id, menu_id, expand) = (id.to_owned(), id.to_owned(), id.to_owned(), item.expand);
+        // listWidget.ts: the focused tree draws the active selection colors and outlines its focused row.
+        let selected = self.testing_view.selected.as_deref() == Some(id);
+        let tree_focused = self.testing_view.tree_focus.is_focused(window);
+        let selection = match tree_focused {
+            true => self.color("list.activeSelectionBackground"),
+            false => self.color("list.inactiveSelectionBackground"),
+        };
+        let focus_outline = self.theme.color("list.focusOutline").or(self.theme.color("focusBorder")).filter(|_| selected && tree_focused);
         let mut actions = div().ml_auto().flex();
         for action in self.test_row_inline_actions(id, window) {
             let MenuAction::Command { id: command, title, .. } = action else { continue };
@@ -356,9 +408,12 @@ impl Workbench {
             .pl(px(8. * depth as f32 + 4.))
             .flex()
             .items_center()
+            .relative()
             .rounded(px(4.))
             .cursor_pointer()
-            .hover(move |row| row.bg(hover))
+            .when(!selected, |row| row.hover(move |row| row.bg(hover)))
+            .when(selected, |row| row.bg(selection))
+            .when_some(focus_outline, |row, outline| row.child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(outline)))
             .child(match expandable {
                 true => self.icon(if expanded { "chevron-down" } else { "chevron-right" }, 16., 16., twistie_color),
                 false => div().w(px(16.)).flex_none(),
@@ -376,6 +431,8 @@ impl Workbench {
             workbench.show_test_item_menu(&menu_id, gpui::Bounds::new(event.position, Default::default()), window, cx);
         }));
         row = row.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
+            workbench.testing_view.selected = Some(row_id.clone());
+            window.focus(&workbench.testing_view.tree_focus.clone(), cx);
             if event.click_count() == 2 {
                 workbench.reveal_test(&row_id, window, cx);
                 return;
@@ -401,11 +458,30 @@ impl Workbench {
             }
             cx.notify();
         }));
-        rows.push(row.into_any_element());
+        rows.push((id.to_owned(), row.into_any_element()));
         if expanded {
             for child in children {
                 self.test_rows(child, depth + 1, visible, rows, window, cx);
             }
+        }
+    }
+
+    /// testingExplorerView.ts `revealById`: `reveal(focusTarget, 0.5)` once the tree has painted with the row.
+    fn reveal_selected_test_row(&self, index: Option<usize>, count: usize, window: &Window) {
+        if !self.testing_view.reveal_pending.get() {
+            return;
+        }
+        let scroll = &self.testing_view.scroll;
+        let viewport = f32::from(scroll.bounds().size.height);
+        if viewport <= 0. {
+            window.request_animation_frame();
+            return;
+        }
+        self.testing_view.reveal_pending.set(false);
+        let Some(index) = index else { return };
+        let list = crate::list_tree::ListScroll { count, row_height: ROW_HEIGHT, viewport, scroll_top: -f32::from(scroll.offset().y) };
+        if let Some(scroll_top) = crate::list_tree::reveal_scroll_top(list, index, true) {
+            scroll.set_offset(gpui::point(px(0.), px(-scroll_top)));
         }
     }
 
@@ -414,10 +490,17 @@ impl Workbench {
         menu_group_actions(&self.test_item_menus(), MenuId::TestItem, &self.test_item_context(id, window), |group| group == "inline")
     }
 
+    /// Whether the menu the chevron `id` showed is still the one open.
+    pub(super) fn dropdown_open(&self, id: &str) -> bool {
+        self.context_menu.is_some() && self.testing_view.open_dropdown.is_some_and(|(open, shown)| open == id && shown == self.context_menus_shown)
+    }
+
     /// dropdownWithPrimaryActionViewItem.ts's chevron beside its primary action, overlapping it by 3px; a press
-    /// shows `show` anchored at the chevron.
+    /// shows `show` anchored at the chevron, which takes `toolbar.activeBackground` while it is open (style.css
+    /// `.monaco-dropdown.active .action-label`).
     fn dropdown_chevron(&self, id: &'static str, bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>, show: fn(&mut Self, gpui::Bounds<gpui::Pixels>, &mut Window, &mut Context<Self>), cx: &mut Context<Self>) -> Div {
         let hover = self.color("toolbar.hoverBackground");
+        let open = self.dropdown_open(id);
         let chevron = self
             .icon("chevron-down", 16., 12., self.foreground_or("icon.foreground"))
             .h(px(22.))
@@ -427,10 +510,12 @@ impl Workbench {
             .rounded(px(4.))
             .cursor_pointer()
             .hover(|action| action.bg(hover))
+            .when(open, |action| action.bg(self.color("toolbar.activeBackground")))
             .child(super::output_view::bounds_tracker(bounds.clone()))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 show(workbench, bounds.get(), window, cx);
+                workbench.testing_view.open_dropdown = Some((id, workbench.context_menus_shown));
             }));
         // dropdown.css `margin-left: -3px` as a 13px slot: Taffy sizes a `flex: none` row without the negative margin,
         // which pushed the view title's actions out of the side bar.
@@ -504,7 +589,12 @@ impl Workbench {
             ResultState::Unset => (if multiple { "run-all" } else { "run" }, "testing.runAction"),
             state => state_icon(state),
         };
-        let color: Rgba = self.foreground_or(color);
+        // testingDecorations.ts: `testing-run-glyph retired` when a test of the line is retired; the run icons have no retired color.
+        let retired = state != ResultState::Unset && state != ResultState::Running && tests.iter().any(|id| self.testing.is_retired(id));
+        let color: Rgba = match retired {
+            true => self.foreground_or(&format!("{color}.retired")),
+            false => self.foreground_or(color),
+        };
         let click_action = self.setting("testing.defaultGutterClickAction");
         let index = line as usize - 1;
         Some(

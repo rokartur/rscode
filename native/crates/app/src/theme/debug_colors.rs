@@ -46,10 +46,21 @@ pub(super) fn debug_default(key: &str) -> Option<[ColorValue; 4]> {
         "testing.iconPassed" | "testing.runAction" => [Hex("#73c991"), Hex("#73c991"), Hex("#73c991"), Hex("#007100")],
         "testing.iconQueued" => [Key("list.warningForeground"), Key("list.warningForeground"), Key("list.warningForeground"), Key("list.warningForeground")],
         "testing.iconUnset" | "testing.iconSkipped" => [Hex("#848484"), Hex("#848484"), Hex("#848484"), Hex("#848484")],
+        "testing.iconFailed.retired" => retired(&Key("testing.iconFailed")),
+        "testing.iconErrored.retired" => retired(&Key("testing.iconErrored")),
+        "testing.iconPassed.retired" => retired(&Key("testing.iconPassed")),
+        "testing.iconQueued.retired" => retired(&Key("testing.iconQueued")),
+        "testing.iconUnset.retired" => retired(&Key("testing.iconUnset")),
+        "testing.iconSkipped.retired" => retired(&Key("testing.iconSkipped")),
         "debugExceptionWidget.border" => [Hex("#a31515"), Hex("#a31515"), Hex("#a31515"), Hex("#a31515")],
         "debugExceptionWidget.background" => [Hex("#420b0d"), Hex("#f1dfde"), Hex("#420b0d"), Hex("#f1dfde")],
         "list.errorForeground" => [Hex("#F88070"), Hex("#B01011"), ColorValue::None, ColorValue::None],
         "list.warningForeground" => [Hex("#CCA700"), Hex("#855F00"), ColorValue::None, ColorValue::None],
         _ => return Option::None,
     })
+}
+
+/// testing/browser/theme.ts `testStatesToRetiredIconColors`: `transparent(color, 0.7)`.
+fn retired(color: &'static ColorValue) -> [ColorValue; 4] {
+    [Transparent(color, 0.7), Transparent(color, 0.7), Transparent(color, 0.7), Transparent(color, 0.7)]
 }
