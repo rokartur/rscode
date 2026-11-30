@@ -345,7 +345,11 @@ impl Workbench {
         let expanded = expandable && !self.testing_view.collapsed.contains(id) && (depth == 0 || self.testing_view.expanded.contains(id));
         let state = self.testing.state_of(id).unwrap_or_default();
         let (icon, color) = state_icon(state);
-        let icon_color = self.foreground_or(color);
+        // icons.ts: `.computed-state.retired` takes the state's retired color; Running has none.
+        let icon_color = match state != ResultState::Running && self.testing.is_retired(id) {
+            true => self.foreground_or(&format!("{color}.retired")),
+            false => self.foreground_or(color),
+        };
         let twistie_color = self.foreground_or("icon.foreground");
         let hover = self.color("list.hoverBackground");
         let (row_id, toggle_id, menu_id, expand) = (id.to_owned(), id.to_owned(), id.to_owned(), item.expand);
@@ -524,7 +528,12 @@ impl Workbench {
             ResultState::Unset => (if multiple { "run-all" } else { "run" }, "testing.runAction"),
             state => state_icon(state),
         };
-        let color: Rgba = self.foreground_or(color);
+        // testingDecorations.ts: `testing-run-glyph retired` when a test of the line is retired; the run icons have no retired color.
+        let retired = state != ResultState::Unset && state != ResultState::Running && tests.iter().any(|id| self.testing.is_retired(id));
+        let color: Rgba = match retired {
+            true => self.foreground_or(&format!("{color}.retired")),
+            false => self.foreground_or(color),
+        };
         let click_action = self.setting("testing.defaultGutterClickAction");
         let index = line as usize - 1;
         Some(

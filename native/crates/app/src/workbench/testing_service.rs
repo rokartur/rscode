@@ -52,6 +52,11 @@ impl TestingService {
         self.results.iter().find(|result| result.items.contains_key(id)).map(|result| result.computed_state(id))
     }
 
+    /// Whether the newest result with the test has it retired (treeProjection.ts `item.retired`).
+    pub fn is_retired(&self, id: &str) -> bool {
+        self.results.iter().find(|result| result.items.contains_key(id)).is_some_and(|result| result.items[id].retired)
+    }
+
     pub fn is_running(&self) -> bool {
         self.results.iter().any(|result| result.completed_at.is_none())
     }
@@ -227,7 +232,12 @@ impl Workbench {
             "$updateTestStateInRun" => self.apply_test_run_update(&text(0), &json!({ "type": "state", "taskId": arg(1), "testId": arg(2), "state": arg(3), "duration": arg(4) })),
             "$appendTestMessagesInRun" => self.apply_test_run_update(&text(0), &json!({ "type": "messages", "taskId": arg(1), "testId": arg(2), "messages": arg(3) })),
             "$appendOutputToRun" => self.apply_test_run_update(&text(0), &json!({ "type": "output", "taskId": arg(1), "output": arg(2), "location": arg(3), "testId": arg(4) })),
-            "$markTestRetired" => {}
+            "$markTestRetired" => {
+                let test_ids: Option<Vec<String>> = serde_json::from_value(arg(0)).expect("mainThreadTesting.ts `$markTestRetired(testIds: string[] | undefined)`");
+                for result in &mut testing.results {
+                    result.mark_retired(test_ids.as_deref());
+                }
+            }
             "$appendCoverage" | "$getCoverageDetails" => return Outcome::Ready(Ok(json!([]))),
             _ => {}
         }

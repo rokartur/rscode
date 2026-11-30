@@ -325,6 +325,8 @@ pub struct ResultItem {
     pub tasks: Vec<TaskState>,
     pub own_state: ResultState,
     pub own_duration: Option<f64>,
+    /// From an outdated run, after the extension's `TestController.invalidateTestResults`.
+    pub retired: bool,
 }
 
 impl ResultItem {
@@ -395,7 +397,7 @@ impl TestResult {
             let id = item["extId"].as_str().unwrap_or_default().to_owned();
             if !self.items.contains_key(&id) {
                 let tasks = vec![TaskState::default(); self.tasks.len()];
-                self.items.insert(id.clone(), ResultItem { item: item.clone(), expand: 0, parent: parent.clone(), children: Vec::new(), tasks, own_state: ResultState::Unset, own_duration: None });
+                self.items.insert(id.clone(), ResultItem { item: item.clone(), expand: 0, parent: parent.clone(), children: Vec::new(), tasks, own_state: ResultState::Unset, own_duration: None, retired: false });
                 match &parent {
                     Some(parent) => self.items.get_mut(parent).expect("added before its children").children.push(id.clone()),
                     None => self.roots.push(id.clone()),
@@ -455,6 +457,15 @@ impl TestResult {
             self.mark_task_complete(&task);
         }
         self.completed_at = Some(now);
+    }
+
+    /// testResult.ts `markRetired`: the tests under `test_ids`, or all of them.
+    pub fn mark_retired(&mut self, test_ids: Option<&[String]>) {
+        for (id, item) in &mut self.items {
+            if test_ids.is_none_or(|ids| ids.iter().any(|retired| id == retired || id.starts_with(&format!("{retired}\0")))) {
+                item.retired = true;
+            }
+        }
     }
 
     /// getComputedState.ts: the item's own state raised by its children's.
