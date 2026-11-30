@@ -195,6 +195,19 @@ fn reveal_in_test_explorer_selects_and_scrolls_to_the_row(cx: &mut TestAppContex
         (view.selected.clone(), f32::from(view.scroll.bounds().size.height), -f32::from(view.scroll.offset().y))
     });
     assert_eq!(selected.as_deref(), Some("c\0t100"));
+    let focus = |cx: &mut VisualTestContext| cx.update(|window, cx| workbench.read_with(cx, |workbench, _| (workbench.testing_view.filter.focus.is_focused(window), workbench.testing_view.tree_focus.is_focused(window))));
+    assert_eq!(focus(cx), (false, false), "a reveal without focus leaves the focus where it was");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.view.testing", Vec::new(), window, cx)));
+    assert_eq!(focus(cx), (true, false), "the opened view focuses its filter box");
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.testing_view.tree_focus.clone(), cx));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        window.blur(cx);
+        drop(workbench.execute_command("workbench.view.testing", Vec::new(), window, cx));
+    });
+    assert_eq!(focus(cx), (false, true), "the tree gets the focus back once it had it last");
     // Row 101: a lone controller's root is not drawn.
     let middle = 22. * 100. - (viewport - 22.) / 2.;
     assert!(viewport > 0. && (scroll_top - middle).abs() < 1., "scroll top {scroll_top}, viewport {viewport}");

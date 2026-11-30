@@ -21,7 +21,8 @@ impl Workbench {
             workbench.expand_test_ancestors(id);
             workbench.testing_view.selected = Some(id.to_owned());
             workbench.testing_view.reveal_pending.set(true);
-            workbench.execute_command("workbench.view.testing", Vec::new(), window, cx)
+            workbench.open_testing_view(args.get(1) == Some(&json!(true)), window, cx);
+            Outcome::done()
         });
         self.commands.register("_testing.gutterPickAndRun", |workbench, args, window, cx| {
             let tests: Vec<String> = args.iter().filter_map(|arg| arg.as_str().map(str::to_owned)).collect();

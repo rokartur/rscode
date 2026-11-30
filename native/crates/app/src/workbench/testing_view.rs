@@ -43,6 +43,8 @@ pub struct TestingView {
     pub tree_focus: gpui::FocusHandle,
     pub scroll: gpui::ScrollHandle,
     pub reveal_pending: std::cell::Cell<bool>,
+    /// testingExplorerView.ts `lastFocusState`: whether the tree, not the filter box, had the focus last.
+    pub last_focus_tree: std::cell::Cell<bool>,
 }
 
 impl TestingView {
@@ -62,6 +64,7 @@ impl TestingView {
             tree_focus: cx.focus_handle(),
             scroll: gpui::ScrollHandle::new(),
             reveal_pending: std::cell::Cell::new(false),
+            last_focus_tree: std::cell::Cell::new(false),
         }
     }
 }
@@ -109,8 +112,8 @@ impl Workbench {
     }
 
     pub(super) fn register_testing_commands(&mut self) {
-        self.commands.register("workbench.view.testing", |workbench, _, _, cx| {
-            workbench.show_view_container(super::view_locations::TESTING_CONTAINER, cx);
+        self.commands.register("workbench.view.testing", |workbench, _, window, cx| {
+            workbench.open_testing_view(true, window, cx);
             Outcome::done()
         });
         self.register_testing_continuous_commands();
@@ -258,6 +261,17 @@ impl Workbench {
         });
     }
 
+    /// `openView(Testing.ExplorerViewId, focus)`: `TestingExplorerView.focus` gives the focus back to the tree or
+    /// the filter box, whichever had it last.
+    pub(super) fn open_testing_view(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_view_container(super::view_locations::TESTING_CONTAINER, cx);
+        if focus {
+            let view = &self.testing_view;
+            let target = if view.last_focus_tree.get() { view.tree_focus.clone() } else { view.filter.focus.clone() };
+            window.focus(&target, cx);
+        }
+    }
+
     /// Whether Testing has a view: the Test Explorer once a controller registers (its `when` is
     /// `testing.providerCount > 0`), or a view contributed to `test`.
     pub(super) fn testing_container_shown(&self) -> bool {
@@ -268,6 +282,11 @@ impl Workbench {
     pub(super) fn testing_view_pane(&self, window: &Window, cx: &mut Context<Self>) -> super::view_panes::ViewPane {
         let running = self.testing.is_running();
         let has_tests = !self.testing.collection.roots.is_empty();
+        if self.testing_view.tree_focus.is_focused(window) {
+            self.testing_view.last_focus_tree.set(true);
+        } else if self.testing_view.filter.focus.is_focused(window) {
+            self.testing_view.last_focus_tree.set(false);
+        }
         let mut actions = div().flex().gap(px(2.)).mr(px(4.));
         if has_tests {
             // testExplorerActions.ts `refreshMenus`: Refresh Tests, or Cancel Test Refresh while refreshing.
