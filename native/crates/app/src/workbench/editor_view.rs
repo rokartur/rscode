@@ -420,7 +420,10 @@ impl Workbench {
                 actions.push((order, self.title_action(bar, &actions.len().to_string(), button, cx)));
             }
         }
-        for item in self.menus.iter().filter(|item| item.menu == crate::menus::MenuId::EditorTitle && item.group == "navigation" && item.when.as_ref().is_none_or(|when| when.evaluate(&context))) {
+        let mut navigation: Vec<_> = self.menus.iter().filter(|item| item.menu == crate::menus::MenuId::EditorTitle && item.group == "navigation" && item.when.as_ref().is_none_or(|when| when.evaluate(&context))).collect();
+        // `MenuInfo.compareMenuItems`: equal orders sort by title (the stable sort by order below keeps it).
+        navigation.sort_by(|a, b| crate::command_palette::locale_compare(&a.title, &b.title));
+        for item in navigation {
             match &item.entry {
                 crate::menus::Entry::Command { id, .. } => {
                     let button = self.command_button(id, item.title.clone(), resource.clone(), foreground, cx);
@@ -3596,6 +3599,28 @@ mod tests {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         assert!(cx.debug_bounds("split-button-primary-port.debug").is_some(), "the command run from the dropdown is the primary");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// menuService.ts `compareMenuItems`: git's Open Changes and merge-conflict's Next Conflict share `navigation@2` and sort by title.
+    #[gpui::test]
+    fn editor_title_actions_of_one_order_sort_by_title(cx: &mut TestAppContext) {
+        use crate::menus::{Entry, MenuId, MenuItem};
+        let (dir, workbench, cx) = workbench_in("editor-title-order", "{}", cx);
+        cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| {
+            for (id, title, icon) in [("port.openChange", "Open Changes", "compare-changes"), ("port.next", "Next Conflict", "arrow-down")] {
+                let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+                workbench.menus.push(MenuItem { menu: MenuId::EditorTitle, entry, title: title.into(), group: "navigation".into(), order: 2., when: None });
+                workbench.command_icons.insert(id.into(), crate::menus::CommandIcon::Codicon(icon.into()));
+            }
+            workbench.open_file(file.clone(), true, window, cx);
+        });
+        cx.run_until_parked();
+        let x = |cx: &mut VisualTestContext, selector: &'static str| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws")).left();
+        assert!(x(cx, "codicon-arrow-down") < x(cx, "codicon-compare-changes"), "Next Conflict before Open Changes");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
