@@ -462,6 +462,19 @@ mod tests {
         assert_eq!(ids, ["workbench.action.debug.disconnect"]);
     }
 
+    /// debugService.ts `onDidChangeCallStack`: Run and Debug's activity badge counts the sessions without a parent.
+    #[gpui::test]
+    fn the_run_and_debug_activity_counts_the_root_sessions(cx: &mut TestAppContext) {
+        let (workbench, cx) = stopped(cx);
+        workbench.update(cx, |workbench, _| {
+            let mut child = crate::debug::session::Session::new("c".into(), 2, json!({ "name": "c", "type": "node", "request": "launch" }), json!({}), None, json!({}));
+            child.parent = Some("s".into());
+            workbench.debug.sessions.push(child);
+        });
+        let badges = workbench.read_with(cx, |workbench, _| workbench.container_badges("workbench.view.debug"));
+        assert!(matches!(badges[..], [crate::workbench::activity::Badge::Number(1)]), "{badges:?}");
+    }
+
     /// debugActionViewItems.ts `FocusSessionActionViewItem`: with two sessions the select lists them and focuses the chosen one.
     #[gpui::test]
     fn the_focus_session_select_focuses_the_chosen_session(cx: &mut TestAppContext) {
