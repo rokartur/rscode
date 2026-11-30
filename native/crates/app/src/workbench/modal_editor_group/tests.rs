@@ -67,6 +67,17 @@ fn use_modal_off_opens_keybindings_json_in_the_active_group(cx: &mut TestAppCont
         assert_eq!(workbench.editors.id, 0);
         assert!(!workbench.modal_group_open());
     });
+
+    // preferencesService.ts:392 and editorGroupFinder.ts: the preferences editors open as tabs of the active group.
+    for command in ["workbench.action.openSettings2", "workbench.action.openGlobalKeybindings", "workbench.profiles.actions.manageProfiles", "workbench.trust.manage"] {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
+        cx.run_until_parked();
+    }
+    workbench.read_with(cx, |workbench, _| {
+        assert!(!workbench.modal_group_open());
+        let paths: Vec<_> = workbench.editors.group_tabs(0).0.iter().map(|editor| editor.document().path.to_string_lossy().into_owned()).collect();
+        assert_eq!(paths, [keybindings.to_string_lossy().as_ref(), "/settingseditor", "/keybindingseditor", "/profileseditor", "/workspacetrusteditor"]);
+    });
 }
 
 /// preferencesService.ts `openGlobalKeybindingSettings(true)` with `workbench.settings.openDefaultKeybindings`: the

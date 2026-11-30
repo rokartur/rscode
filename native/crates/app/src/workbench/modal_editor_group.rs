@@ -36,10 +36,19 @@ impl Workbench {
         self.open_file_in_active_group(scheme, path, true, window, cx);
     }
 
-    /// The Settings, Keyboard Shortcuts, Profiles or Workspace Trust editor (`path`) in the modal group, pinned,
-    /// activated where it is already.
+    /// The Settings, Keyboard Shortcuts, Profiles or Workspace Trust editor (`path`) in the modal group, else in the
+    /// active group, pinned, activated where it is already.
     pub(super) fn open_preferences_editor(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.enter_modal_group(window, cx);
+        // preferencesService.ts: Settings takes `getEditorGroupFromOptions`, Keyboard Shortcuts `MODAL_GROUP`, Profiles
+        // and Workspace Trust `RequiresModal`; editorGroupFinder.ts lets `useModal: off` win over the last two.
+        let modal = match path {
+            SETTINGS_EDITOR_PATH => self.uses_modal_group(),
+            _ => self.setting("workbench.editor.useModal") != json!("off"),
+        };
+        match modal {
+            true => self.enter_modal_group(window, cx),
+            false => self.leave_side_group(),
+        }
         let path = Path::new(path);
         match self.editors.editors.iter().position(|editor| editor.document().is(PREFERENCES_EDITOR_SCHEME, path)) {
             Some(index) => self.editors.activate(index),
