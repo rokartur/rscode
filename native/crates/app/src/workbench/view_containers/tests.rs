@@ -278,6 +278,15 @@ fn an_extension_container_is_shown_from_the_command_palette(cx: &mut TestAppCont
     for label in ["Port Panes: Focus on First View", "Port Panel: Focus on Panel First View", "Testing: Focus on Test Sample View"] {
         assert_eq!(labels.iter().filter(|shown| *shown == label).count(), 1, "{label}: {labels:?}");
     }
+
+    // views.ts `registerViewContainer` gives the container an open command, so its item menu opens with Configure Keybinding.
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeQuickOpen", Vec::new(), window, cx)));
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_composite_context_menu("workbench.view.extension.portPanes", Part::SideBar, gpui::Bounds::default(), window, cx));
+    workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("a context menu shows");
+        let crate::menus::MenuAction::Command { id, title, .. } = &menu.levels[0].actions[0] else { panic!("a command first") };
+        assert_eq!((title.as_str(), id.as_str()), ("Configure Keybinding", "configureKeybinding/workbench.view.extension.portPanes"));
+    });
 }
 
 /// viewsExtensionPoint.ts `viewsContainers.panel`: the container is a panel tab, not an activity bar item, its views

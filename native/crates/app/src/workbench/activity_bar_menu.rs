@@ -55,12 +55,11 @@ fn toggle_pinned_command(part: Part, id: &str) -> String {
 }
 
 /// `openCommandActionDescriptor.id` of the containers that have one (viewContainerModel.ts `keybindingId`).
-fn container_open_command(container: &str) -> Option<&'static str> {
+fn container_open_command(container: &'static str) -> Option<&'static str> {
     match container {
-        "workbench.view.explorer" => Some("workbench.view.explorer"),
-        "workbench.view.debug" => Some("workbench.view.debug"),
-        "workbench.view.extensions" => Some("workbench.view.extensions"),
-        TESTING_CONTAINER => Some(TESTING_CONTAINER),
+        "workbench.view.explorer" | "workbench.view.debug" | "workbench.view.extensions" => Some(container),
+        // views.ts `registerViewContainer` gives an extension's container `{ id: viewContainer.id }`, Testing's included.
+        extension if extension.starts_with("workbench.view.extension.") => Some(extension),
         _ => None,
     }
 }
@@ -292,7 +291,7 @@ impl Workbench {
     }
 
     /// viewContainerModel.ts `keybindingId`: the container's open command, else its first view's that has one.
-    fn composite_keybinding_command(&self, container: &str) -> Option<&'static str> {
+    fn composite_keybinding_command(&self, container: &'static str) -> Option<&'static str> {
         container_open_command(container).or_else(|| self.views_in(container).iter().find_map(|view| view_open_command(view.id)))
     }
 
