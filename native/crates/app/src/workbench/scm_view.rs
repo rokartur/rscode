@@ -456,19 +456,34 @@ impl Workbench {
         if self.scm.active_editor.as_ref() == Some(&key) {
             return;
         }
-        let repository = self
-            .scm
-            .model
-            .providers
-            .iter()
-            .filter(|provider| provider.root_uri["scheme"] == json!(key.0) && provider.root_uri["path"].as_str().is_some_and(|root| key.1.starts_with(root)))
-            .max_by_key(|provider| provider.root_uri["path"].as_str().map_or(0, str::len))
-            .map(|provider| provider.handle);
+        let repository = self.scm_repository_of(&key.0, &key.1).map(|provider| provider.handle);
         self.scm.active_editor = Some(key);
         if repository.is_some() && repository != self.scm.active {
             self.scm.active = repository;
             self.refresh_scm_status_entries();
         }
+    }
+
+    /// `scmService.getRepository`: the deepest repository root holding the resource.
+    fn scm_repository_of(&self, scheme: &str, path: &std::path::Path) -> Option<&Provider> {
+        self.scm
+            .model
+            .providers
+            .iter()
+            .filter(|provider| provider.root_uri["scheme"] == json!(scheme) && provider.root_uri["path"].as_str().is_some_and(|root| path.starts_with(root)))
+            .max_by_key(|provider| provider.root_uri["path"].as_str().map_or(0, str::len))
+    }
+
+    /// activity.ts `SCMActiveResourceContextKeyController`: the active editor's repository and whether one of its
+    /// groups lists the editor's resource.
+    fn scm_active_resource_context(&self, context: &mut HashMap<String, Value>) {
+        let Some(document) = self.editors.pane_editor().map(|editor| editor.document()) else { return };
+        let Some(provider) = self.scm_repository_of(&document.scheme, &document.path) else { return };
+        let is_resource = |resource: &Resource| resource.uri["scheme"] == json!(document.scheme) && resource.uri["path"].as_str().is_some_and(|path| document.path == std::path::Path::new(path));
+        let has_changes = provider.groups.iter().any(|group| group.resources.iter().any(is_resource));
+        context.insert("scmActiveResourceHasChanges".into(), json!(has_changes));
+        // mainThreadSCM.ts `MainThreadSCMProvider.id`, not the extension's `id`.
+        context.insert("scmActiveResourceRepository".into(), json!(format!("scm{}", provider.handle)));
     }
 
     /// activity.ts `_updateStatusBar`: the active repository's `statusBarCommands` as `status.scm.<index>` entries.
@@ -587,6 +602,7 @@ impl Workbench {
 
     /// The key context while the view has focus: the repository and the input's state.
     pub(in crate::workbench) fn scm_key_context(&self, window: &Window, context: &mut HashMap<String, Value>) {
+        self.scm_active_resource_context(context);
         let Some(provider) = self.active_scm_provider() else { return };
         context.insert("scm.providerCount".into(), json!(self.scm.model.providers.len()));
         if self.scm.input_focus.is_focused(window) {
@@ -982,16 +998,21 @@ impl Workbench {
         let actions = self.inline_actions(MenuId::ScmResourceGroupContext, None, &context, vec![Self::group_arg(provider, group)], foreground, cx);
         let key = (provider.handle, group.handle);
         let selected = self.scm.selected == Some((provider.handle, group.handle, None));
+        // countBadge.css under fontRamp.css: 19px high and wide at least, 10px text, 6px after the actions.
+        let badge_selector = format!("scm-group-count-{}-{}", provider.handle, group.handle);
         let badge = div()
-            .ml(px(4.))
-            .min_w(px(18.))
-            .h(px(18.))
-            .px(px(5.))
-            .rounded(px(11.))
+            .debug_selector(move || badge_selector)
+            .flex_none()
+            .ml(px(6.))
+            .min_w(px(19.))
+            .h(px(19.))
+            .px(px(6.))
+            .rounded_full()
             .flex()
             .items_center()
             .justify_center()
-            .text_size(px(11.))
+            .text_size(px(10.))
+            .line_height(px(11.))
             .bg(self.color("badge.background"))
             .text_color(self.color("badge.foreground"))
             .child(group.resources.len().to_string());
@@ -1006,7 +1027,8 @@ impl Workbench {
             // abstractTree.ts `indentSize`: the twistie 8px further in than the input row's and the actions, and the
             // label after the twistie's 6px padding (tree.css), measured against the reference with ui-pair.
             .pl(px(INDENT * (1 + level) as f32 + 3.))
-            .pr(px(8.))
+            // scm.css `.resource-group`: 4px right padding.
+            .pr(px(4.))
             .flex()
             .items_center()
             .rounded(px(4.))
@@ -1046,7 +1068,16 @@ impl Workbench {
         let context = self.scm_context(provider, Some(group), Some(resource), window);
         let args = vec![Self::resource_arg(provider, group, resource)];
         let actions = self.inline_actions(MenuId::ScmResourceStateContext, None, &context, args.clone(), foreground, cx);
-        let decoration = self.scm_decoration(&path);
+        let decoration = self.file_decoration(&path, false);
+        // labels.ts titles the label with its path, then the decoration's tooltip.
+        let title = match decoration.as_ref().and_then(|decoration| decoration.tooltip.as_deref()) {
+            Some(tooltip) => format!("{} \u{2022} {tooltip}", crate::quick_input::path_label(&path, None)),
+            None => crate::quick_input::path_label(&path, None),
+        };
+        let letter = decoration.and_then(|decoration| {
+            let color = decoration.color.as_deref().and_then(|color| self.theme.color(color)).unwrap_or(foreground);
+            Some((decoration.letter?, color))
+        });
         let language = self.languages.language_of(&path, "").to_string();
         let icon = self.file_icons.as_ref().and_then(|icons| icons.file_icon(&path, &language, self.theme.kind, 13., ROW_HEIGHT, foreground)).unwrap_or_else(|| div().w(px(16.)));
         let key = (provider.handle, group.handle, Some(resource.handle));
@@ -1059,6 +1090,7 @@ impl Workbench {
             .debug_selector(|| id.to_string())
             .group(id.clone())
             .h(px(ROW_HEIGHT))
+            .relative()
             // The icon at the indent, measured against the reference with ui-pair.
             .pl(px(INDENT * (2 + level + tree_depth.unwrap_or(0)) as f32))
             .pr(px(8.))
@@ -1086,19 +1118,16 @@ impl Workbench {
                 let actions = crate::menus::menu_group_actions(&workbench.menus, MenuId::ScmResourceStateContext, &context, |group| group != "inline");
                 workbench.show_context_menu_actions(actions, &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
             }))
+            .child(self.hover_target(gpui::SharedString::from(format!("{id}-hover")), HoverContent::Text(title), HoverOptions::mouse()))
             .child(icon.mr(px(6.)))
             // scmViewPane.ts `fileDecorations: { colors: false }`: only the letter takes the decoration's color.
             .child(div().flex_none().whitespace_nowrap().when(resource.strike_through, |name| name.line_through()).child(name))
             .child(div().flex_1().min_w_0().ml(px(6.)).overflow_hidden().whitespace_nowrap().text_size(px(12.)).opacity(0.7).child(folder))
             .child(div().invisible().group_hover(id, |actions| actions.visible()).child(actions))
-            .children(decoration.map(|(letter, color)| div().w(px(16.)).ml(px(4.)).text_size(px(12.)).text_color(color).child(letter)))
-    }
-
-    /// The letter and color the decorations service has for a resource (git's `IFileDecorationProvider`).
-    fn scm_decoration(&self, path: &std::path::Path) -> Option<(String, Rgba)> {
-        let decoration = self.file_decoration(path, false)?;
-        let color = decoration.color.as_deref().and_then(|color| self.theme.color(color)).unwrap_or(self.foreground_or("sideBar.foreground"));
-        Some((decoration.letter?, color))
+            // scm.css `.monaco-icon-label::after`: a centered 16px box 5px after the label, at fontRamp.css's 11px.
+            .children(letter.map(|(letter, color)| {
+                div().flex_none().w(px(16.)).ml(px(5.)).flex().justify_center().text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).opacity(0.75).text_color(color).child(letter)
+            }))
     }
 
     /// The `inline` group of a menu as icon buttons (`createAndFillInActionBarActions` with `primaryGroup` inline or

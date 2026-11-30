@@ -189,7 +189,8 @@ impl Workbench {
     }
 
     fn editor_type_control_key(&self) -> String {
-        let active = self.editors.active().map(|editor| (editor.model_id, self.active_editor_type().map(|(_, current)| current), self.editors.active_diff().is_some()));
+        // The group's active editor (its tab), not the model it edits: a merge editor over a file opened before is a new editor.
+        let active = self.editors.active_tab().map(|editor| (editor.model_id, self.active_editor_type().map(|(_, current)| current), self.editors.active_diff().is_some()));
         format!("{active:?} {} {}", self.setting("breadcrumbs.showEditorType"), self.setting("workbench.editor.hiddenEditorTypes"))
     }
 

@@ -420,7 +420,10 @@ impl Workbench {
                 actions.push((order, self.title_action(bar, &actions.len().to_string(), button, cx)));
             }
         }
-        for item in self.menus.iter().filter(|item| item.menu == crate::menus::MenuId::EditorTitle && item.group == "navigation" && item.when.as_ref().is_none_or(|when| when.evaluate(&context))) {
+        let mut navigation: Vec<_> = self.menus.iter().filter(|item| item.menu == crate::menus::MenuId::EditorTitle && item.group == "navigation" && item.when.as_ref().is_none_or(|when| when.evaluate(&context))).collect();
+        // `MenuInfo.compareMenuItems`: equal orders sort by title (the stable sort by order below keeps it).
+        navigation.sort_by(|a, b| crate::command_palette::locale_compare(&a.title, &b.title));
+        for item in navigation {
             match &item.entry {
                 crate::menus::Entry::Command { id, .. } => {
                     let button = self.command_button(id, item.title.clone(), resource.clone(), foreground, cx);
@@ -581,8 +584,13 @@ impl Workbench {
         let foreground = if active && readonly { self.foreground_or("tab.activeForeground") } else { action_foreground };
         // textFileService.ts decorations: a deleted file's label is struck through in `list.errorForeground`.
         let orphaned = editor.document().scheme == "file" && self.text_files.orphaned.contains(&editor.document().path);
-        // multiEditorTabsControl.ts: the label takes the file's decorations per `workbench.editor.decorations`.
-        let decoration = (editor.document().scheme == "file").then(|| self.file_decoration(&editor.document().path, false)).flatten();
+        // multiEditorTabsControl.ts: the label takes the decorations of the input's resource per `workbench.editor.decorations`;
+        // a merge editor's resource is its result.
+        let (scheme, path) = match self.editors.merges.get(&editor.model_id) {
+            Some(merge) => (&merge.result.scheme, &merge.result.path),
+            None => (&editor.document().scheme, &editor.document().path),
+        };
+        let decoration = (scheme == "file").then(|| self.file_decoration(path, false)).flatten();
         let decoration_color = self.decoration_color(decoration.as_ref(), self.setting("workbench.editor.decorations.colors") != json!(false));
         // multiEditorTabsControl.ts: no badges in compact sticky tabs, for lack of room.
         let badge = self.decoration_badge(decoration.as_ref(), foreground).filter(|_| !compact && self.setting("workbench.editor.decorations.badges") != json!(false));
@@ -2865,8 +2873,8 @@ impl Workbench {
         } else if let Some(editor) = self.active_text_editor_control().filter(|editor| !self.shows_webview(editor) && !self.playground_active() && !matches!(editor.document().scheme.as_str(), super::extension_editor::EXTENSION_EDITOR_SCHEME | super::welcome_page::WALKTHROUGH_SCHEME | super::disassembly_view::DISASSEMBLY_SCHEME | MULTI_DIFF_EDITOR_SCHEME | TERMINAL_EDITOR_SCHEME)) {
             // WalkThroughPart has no `getControl`: its focused snippet gives the status bar no editor entries.
             let [selection, indentation, encoding, eol, language] = Self::editor_status_entries(editor, &self.languages);
-            // `toEditorWithEncodingSupport` of a MultiDiffEditorInput is null: no encoding entry.
-            let encoding = self.editors.active_multi_diff().is_none().then_some(encoding);
+            // `toEditorWithEncodingSupport` of a MultiDiffEditorInput or a MergeEditorInput is null: no encoding entry.
+            let encoding = (self.editors.active_multi_diff().is_none() && self.editors.active_merge().is_none()).then_some(encoding);
             items.extend([selection, indentation].into_iter().chain(encoding).chain([eol, language]));
         }
         items.extend(self.media_preview_status_entries());
@@ -3596,6 +3604,28 @@ mod tests {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         assert!(cx.debug_bounds("split-button-primary-port.debug").is_some(), "the command run from the dropdown is the primary");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// menuService.ts `compareMenuItems`: git's Open Changes and merge-conflict's Next Conflict share `navigation@2` and sort by title.
+    #[gpui::test]
+    fn editor_title_actions_of_one_order_sort_by_title(cx: &mut TestAppContext) {
+        use crate::menus::{Entry, MenuId, MenuItem};
+        let (dir, workbench, cx) = workbench_in("editor-title-order", "{}", cx);
+        cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "one\n").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| {
+            for (id, title, icon) in [("port.openChange", "Open Changes", "compare-changes"), ("port.next", "Next Conflict", "arrow-down")] {
+                let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+                workbench.menus.push(MenuItem { menu: MenuId::EditorTitle, entry, title: title.into(), group: "navigation".into(), order: 2., when: None });
+                workbench.command_icons.insert(id.into(), crate::menus::CommandIcon::Codicon(icon.into()));
+            }
+            workbench.open_file(file.clone(), true, window, cx);
+        });
+        cx.run_until_parked();
+        let x = |cx: &mut VisualTestContext, selector: &'static str| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws")).left();
+        assert!(x(cx, "codicon-arrow-down") < x(cx, "codicon-compare-changes"), "Next Conflict before Open Changes");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
