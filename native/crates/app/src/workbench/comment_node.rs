@@ -22,6 +22,8 @@ mod tests;
 const EDITING: u64 = 0;
 /// review.css `.comment-reactions`: 8px above the 25px row.
 pub(super) const REACTIONS_ROW: f32 = 8. + 25.;
+/// review.css `.review-widget .action-item`: each reaction and the picker are action items 4px after the previous.
+const ACTION_ITEM_MARGIN: f32 = 4.;
 
 impl Workbench {
     /// `CommentNode.update` on a mode change: a comment switched to Editing opens its edit form with its text, one
@@ -247,7 +249,8 @@ impl Workbench {
             let count = reaction["count"].as_u64();
             let button = div()
                 .id(gpui::SharedString::from(format!("comment-reaction-{controller}-{thread}-{}-{index}", comment["uniqueIdInThread"])))
-                .mr(px(7.))
+                .debug_selector(move || format!("comment-reaction-{index}"))
+                .ml(px(ACTION_ITEM_MARGIN))
                 .px(px(4.))
                 .py(px(1.))
                 .flex()
@@ -272,6 +275,8 @@ impl Workbench {
             let picker = self
                 .icon("reactions", 26., 16., self.foreground_or("icon.foreground"))
                 .id(gpui::SharedString::from(format!("comment-reaction-picker-{controller}-{thread}-{}", comment["uniqueIdInThread"])))
+                .debug_selector(|| "comment-reaction-picker".into())
+                .ml(px(ACTION_ITEM_MARGIN))
                 .h(px(16.))
                 .mt(px(3.))
                 .cursor_pointer()
