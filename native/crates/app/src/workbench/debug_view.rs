@@ -1085,7 +1085,7 @@ mod tests {
     use crate::theme::load_theme;
 
     /// breakpointsView.ts `updateSize`: beside expanded debug views the Breakpoints body is as tall as its rows, and the
-    /// space it leaves goes to the others.
+    /// others share the rest by weight, as `restoreViewSizes` runs after it.
     #[gpui::test]
     fn the_breakpoints_pane_is_as_tall_as_its_rows(cx: &mut TestAppContext) {
         let (workbench, cx, _host) = super::super::variable_menu::tests::stopped_session(cx, json!({}));
@@ -1094,11 +1094,11 @@ mod tests {
             workbench.show_debug_view(cx);
         });
         cx.update(|window, cx| drop(window.draw(cx)));
-        let breakpoints = workbench.read_with(cx, |workbench, _| {
+        let sizes = workbench.read_with(cx, |workbench, _| {
             let view = workbench.panes(super::super::view_panes::PaneContainer::Debug).view.as_ref().unwrap();
-            view.sizes()[view.ids().iter().position(|&id| id == BREAKPOINTS_VIEW).unwrap()]
+            view.ids().iter().copied().zip(view.sizes().iter().copied()).collect::<Vec<_>>()
         });
-        assert_eq!(breakpoints, super::super::view_panes::HEADER_SIZE + ROW_HEIGHT);
+        assert_eq!(sizes, [(VARIABLES_VIEW, 392.), (WATCH_VIEW, 238.), (CALL_STACK_VIEW, 294.), (BREAKPOINTS_VIEW, super::super::view_panes::HEADER_SIZE + ROW_HEIGHT)]);
     }
     #[gpui::test]
     fn every_section_header_shows_while_a_session_runs(cx: &mut TestAppContext) {
