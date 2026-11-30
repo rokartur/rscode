@@ -150,6 +150,16 @@ impl Workbench {
         self.movable_views().into_iter().find(|view| view.id == id)
     }
 
+    /// viewPane.ts `getIcon`: the view's `containerIcon`, else views.ts `defaultViewIcon`.
+    pub(super) fn view_container_icon(&self, id: &str) -> &'static str {
+        match self.movable_view(id) {
+            Some(view) => view.icon,
+            // testing.contribution.ts `containerIcon: testingViewIcon`.
+            None if id == super::testing_view::TESTING_VIEW => "beaker",
+            None => "window",
+        }
+    }
+
     /// `getViewContainerByViewId`: the stored container while it exists, else the default one.
     pub(super) fn view_container(&self, view: &MovableView) -> &'static str {
         let customizations = self.view_customizations();

@@ -493,6 +493,8 @@ impl Workbench {
     /// composite title), several as panes with the container's "..." (`MenuId.ViewContainerTitle`).
     fn panel_container_content(&mut self, container: &'static str, window: &mut Window, cx: &mut Context<Self>) -> (AnyElement, Option<AnyElement>) {
         if container == super::extensions_view::VIEWLET_ID {
+            let height = self.composite_bar(self.container_location(container)).content_bounds.get().size.height;
+            self.layout_extensions_panes(f32::from(height), cx);
             return (self.extensions_view(window, cx).into_any_element(), Some(self.extensions_title_actions(cx).into_any_element()));
         }
         let mut views: Vec<&'static str> = self.views_in(container).into_iter().filter(|view| self.movable_view_shown(view)).map(|view| view.id).collect();
