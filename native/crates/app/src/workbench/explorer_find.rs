@@ -27,7 +27,7 @@ const FIND_DELAY: Duration = Duration::from_millis(250);
 /// `searchInWorkspace`: the file search's `maxResults`.
 const MAX_FILE_RESULTS: usize = 512;
 /// The input's width in the reference: `.monaco-tree-type-filter-input` is the widget's flex 1.
-const INPUT_WIDTH: f32 = 155.5;
+pub(super) const INPUT_WIDTH: f32 = 155.5;
 
 pub struct ExplorerFind {
     pub focus: FocusHandle,
@@ -57,6 +57,7 @@ pub(super) struct TreeFindLook {
     pub message: Option<String>,
     pub filter_mode: bool,
     pub fuzzy: bool,
+    pub input_width: f32,
 }
 
 struct FindResult {
@@ -378,13 +379,13 @@ impl Workbench {
 
     pub(super) fn explorer_find_widget(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let find = &self.explorer.find;
-        let look = TreeFindLook { input: InputId::ExplorerFind, message: find.message.clone(), filter_mode: self.explorer_find_filter_mode(), fuzzy: self.explorer_find_fuzzy() };
+        let look = TreeFindLook { input: InputId::ExplorerFind, message: find.message.clone(), filter_mode: self.explorer_find_filter_mode(), fuzzy: self.explorer_find_fuzzy(), input_width: INPUT_WIDTH };
         find.open.then(|| self.tree_find_widget(look, |workbench, window, cx| workbench.close_explorer_find(window, cx), window, cx))
     }
 
     /// tree.css `.monaco-tree-type-filter`: the input with its toggles and the close action, at the tree's top right.
     pub(super) fn tree_find_widget(&self, look: TreeFindLook, close: fn(&mut Workbench, &mut Window, &mut Context<Workbench>), window: &Window, cx: &mut Context<Self>) -> Div {
-        let TreeFindLook { input: input_id, message, filter_mode, fuzzy } = look;
+        let TreeFindLook { input: input_id, message, filter_mode, fuzzy, input_width } = look;
         let focused = self.input_focus(input_id).is_focused(window);
         let border = match (&message, focused) {
             (Some(_), _) => self.color("inputValidation.warningBorder"),
@@ -402,7 +403,7 @@ impl Workbench {
                     // Over the input's bottom border, half a point left of its outer edge as in the reference capture.
                     .top(px(21.))
                     .left(px(-1.5))
-                    .w(px(INPUT_WIDTH + 1.))
+                    .w(px(input_width + 1.))
                     .p(px(4.8))
                     .text_size(px(12.))
                     .line_height(px(17.))
@@ -417,7 +418,7 @@ impl Workbench {
             .debug_selector(|| "tree-find-input".into())
             .relative()
             .flex_none()
-            .w(px(INPUT_WIDTH))
+            .w(px(input_width))
             .h(px(23.))
             .flex()
             .bg(self.color("input.background"))

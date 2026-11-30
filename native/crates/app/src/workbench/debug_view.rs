@@ -491,7 +491,11 @@ impl Workbench {
                 true => variable.name.clone(),
                 false => format!("{} =", variable.name),
             };
-            label = label.child(div().text_color(self.color("debugTokenExpression.name")).when(dimmed, |name| name.opacity(0.5)).child(self.find_highlighted_text(name, highlights)));
+            // Only the debug hover passes matches: outside a `.pane-body`, style.css recolors them with `list.highlightForeground`.
+            let color = self.color("list.highlightForeground");
+            let byte = |chars: usize| name.char_indices().nth(chars).map_or(name.len(), |(byte, _)| byte);
+            let styles: Vec<_> = highlights.iter().map(|range| (byte(range.start)..byte(range.end), gpui::HighlightStyle { color: Some(color.into()), ..Default::default() })).collect();
+            label = label.child(div().text_color(self.color("debugTokenExpression.name")).when(dimmed, |name| name.opacity(0.5)).child(gpui::StyledText::new(name).with_highlights(styles)));
         }
         label.children(lazy_button).child(div().when(!variable.name.is_empty(), |value| value.ml(px(6.))).text_color(self.value_color(variable)).overflow_hidden().text_ellipsis().child(variable.value.clone()))
     }
