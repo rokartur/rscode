@@ -425,12 +425,17 @@ impl Workbench {
         menu_group_actions(&self.test_item_menus(), MenuId::TestItem, &self.test_item_context(id, window), |group| group == "inline")
     }
 
+    /// Whether the menu the chevron `id` showed is still the one open.
+    pub(super) fn dropdown_open(&self, id: &str) -> bool {
+        self.context_menu.is_some() && self.testing_view.open_dropdown.is_some_and(|(open, shown)| open == id && shown == self.context_menus_shown)
+    }
+
     /// dropdownWithPrimaryActionViewItem.ts's chevron beside its primary action, overlapping it by 3px; a press
     /// shows `show` anchored at the chevron, which takes `toolbar.activeBackground` while it is open (style.css
     /// `.monaco-dropdown.active .action-label`).
     fn dropdown_chevron(&self, id: &'static str, bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>, show: fn(&mut Self, gpui::Bounds<gpui::Pixels>, &mut Window, &mut Context<Self>), cx: &mut Context<Self>) -> Div {
         let hover = self.color("toolbar.hoverBackground");
-        let open = self.context_menu.is_some() && self.testing_view.open_dropdown == Some((id, self.context_menus_shown));
+        let open = self.dropdown_open(id);
         let chevron = self
             .icon("chevron-down", 16., 12., self.foreground_or("icon.foreground"))
             .h(px(22.))

@@ -52,6 +52,29 @@ fn the_run_group_chevron_keeps_the_view_title_actions_in_the_side_bar(cx: &mut T
     }
 }
 
+/// style.css `.monaco-dropdown.active .action-label`: the chevron stays active while its own menu is open.
+#[gpui::test]
+fn the_run_group_chevron_is_active_while_its_menu_is_open(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with(vec![profile(1, "Fast", GROUP_RUN, true, false), profile(2, "Slow", GROUP_RUN, false, false)], cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        drop(workbench.execute_command("workbench.view.testing", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let chevron = cx.debug_bounds("codicon-chevron-down").expect("the chevron draws").center();
+    cx.simulate_click(chevron, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_some() && workbench.dropdown_open("testing-run-dropdown")));
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.hide_context_menu(window, cx);
+        workbench.show_run_group_dropdown(GROUP_RUN, gpui::Bounds::default(), window, cx);
+    });
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.dropdown_open("testing-run-dropdown")), "a menu shown another way leaves the chevron inactive");
+}
+
 /// testingExplorerView.ts `getTestConfigGroupActions` for the run group of a controller with two run profiles,
 /// one configurable, and a `testing/profiles/context` contribution for the run group only.
 #[gpui::test]
