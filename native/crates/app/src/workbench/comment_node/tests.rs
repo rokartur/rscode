@@ -64,6 +64,29 @@ fn a_reaction_tooltip_names_its_count_or_reactors() {
     assert_eq!(reaction_tooltip(&reaction(5, vec!["Ann", "Bob"]), true), "Toggle reaction, Ann, Bob and 3 more reacted with +1");
 }
 
+/// review.css `.review-widget .action-item`: a reaction sits 4px into the comment's contents and the picker 4px after it.
+#[gpui::test]
+fn reactions_are_action_items_4px_apart(cx: &mut TestAppContext) {
+    let (workbench, cx, _, dir) = open(cx, "comment-reaction-row", "one\ntwo\n");
+    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    request("$updateCommentControllerFeatures", vec![json!(1), json!({ "reactionHandler": true })], cx);
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 4 });
+    request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann", "commentReactions": [{ "label": "+1", "count": 2 }] });
+    request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource, json!({ "comments": [comment], "collapseState": 1 })], cx);
+    cx.run_until_parked();
+    let node = cx.debug_bounds("comment-node-0").expect("the zone shows its comment");
+    let reaction = cx.debug_bounds("comment-reaction-0").expect("the reaction with a count shows");
+    let picker = cx.debug_bounds("comment-reaction-picker").expect("the reaction handler adds the picker");
+    // The node's 20px padding, then the contents' 20px.
+    assert_eq!(f32::from(reaction.left() - node.left()), 20. + 20. + 4.);
+    assert_eq!(f32::from(picker.left() - reaction.right()), 4.);
+}
+
 /// The picker registers one `reaction.command.<label>` per reaction; the next picker replaces them.
 #[gpui::test]
 fn the_reaction_picker_registers_a_command_per_reaction(cx: &mut TestAppContext) {
