@@ -19,6 +19,8 @@ impl Workbench {
         self.commands.register("_revealTestInExplorer", |workbench, args, window, cx| {
             let Some(id) = args.first().and_then(|arg| arg.as_str().or(arg["extId"].as_str())) else { return Outcome::done() };
             workbench.expand_test_ancestors(id);
+            workbench.testing_view.selected = Some(id.to_owned());
+            workbench.testing_view.reveal_pending.set(true);
             workbench.execute_command("workbench.view.testing", Vec::new(), window, cx)
         });
         self.commands.register("_testing.gutterPickAndRun", |workbench, args, window, cx| {

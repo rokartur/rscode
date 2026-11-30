@@ -38,6 +38,11 @@ pub struct TestingView {
     /// The chevron whose menu showed, with that menu's `context_menus_shown` count.
     pub open_dropdown: Option<(&'static str, usize)>,
     pub filter: TestingFilter,
+    /// The tree's selected (and focused) row, its focus and scroll, and a reveal waiting for the tree's next paint.
+    pub selected: Option<String>,
+    pub tree_focus: gpui::FocusHandle,
+    pub scroll: gpui::ScrollHandle,
+    pub reveal_pending: std::cell::Cell<bool>,
 }
 
 impl TestingView {
@@ -53,6 +58,10 @@ impl TestingView {
             debug_dropdown_bounds: Default::default(),
             open_dropdown: None,
             filter: TestingFilter::new(cx),
+            selected: None,
+            tree_focus: cx.focus_handle(),
+            scroll: gpui::ScrollHandle::new(),
+            reveal_pending: std::cell::Cell::new(false),
         }
     }
 }
@@ -297,7 +306,7 @@ impl Workbench {
             }
             actions = actions.child(self.search_action("collapse-all", "testing.collapseAll", true, cx));
         }
-        let mut body = div().id("testing-tree").debug_selector(|| "testing-tree".into()).flex_1().min_h_0().overflow_y_scroll().flex().flex_col();
+        let mut body = div().id("testing-tree").debug_selector(|| "testing-tree".into()).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.testing_view.scroll).track_focus(&self.testing_view.tree_focus).flex().flex_col();
         if !has_tests {
             // testing.contribution.ts `registerViewWelcomeContent` of the Test Explorer.
             body = body.child(div().px(px(20.)).py(px(13.)).text_size(px(13.)).child("No tests have been found in this workspace yet."));
@@ -308,7 +317,8 @@ impl Workbench {
             for id in self.testing_top_level() {
                 self.test_rows(&id, 0, visible.as_ref(), &mut rows, window, cx);
             }
-            body = body.children(rows);
+            self.reveal_selected_test_row(rows.iter().position(|(id, _)| self.testing_view.selected.as_ref() == Some(id)), rows.len(), window);
+            body = body.children(rows.into_iter().map(|(_, row)| row));
         }
         let filter = has_tests.then(|| self.testing_filter_box(window, cx));
         let body = div().flex_1().min_h_0().flex().flex_col().children(filter).child(body).into_any_element();
@@ -334,7 +344,7 @@ impl Workbench {
     }
 
     /// The rows of the test and its expanded descendants that the filter leaves `visible` (all of them without one).
-    fn test_rows(&self, id: &str, depth: usize, visible: Option<&HashSet<String>>, rows: &mut Vec<gpui::AnyElement>, window: &Window, cx: &mut Context<Self>) {
+    fn test_rows(&self, id: &str, depth: usize, visible: Option<&HashSet<String>>, rows: &mut Vec<(String, gpui::AnyElement)>, window: &Window, cx: &mut Context<Self>) {
         if visible.is_some_and(|visible| !visible.contains(id)) {
             return;
         }
@@ -353,6 +363,14 @@ impl Workbench {
         let twistie_color = self.foreground_or("icon.foreground");
         let hover = self.color("list.hoverBackground");
         let (row_id, toggle_id, menu_id, expand) = (id.to_owned(), id.to_owned(), id.to_owned(), item.expand);
+        // listWidget.ts: the focused tree draws the active selection colors and outlines its focused row.
+        let selected = self.testing_view.selected.as_deref() == Some(id);
+        let tree_focused = self.testing_view.tree_focus.is_focused(window);
+        let selection = match tree_focused {
+            true => self.color("list.activeSelectionBackground"),
+            false => self.color("list.inactiveSelectionBackground"),
+        };
+        let focus_outline = self.theme.color("list.focusOutline").or(self.theme.color("focusBorder")).filter(|_| selected && tree_focused);
         let mut actions = div().ml_auto().flex();
         for action in self.test_row_inline_actions(id, window) {
             let MenuAction::Command { id: command, title, .. } = action else { continue };
@@ -371,9 +389,12 @@ impl Workbench {
             .pl(px(8. * depth as f32 + 4.))
             .flex()
             .items_center()
+            .relative()
             .rounded(px(4.))
             .cursor_pointer()
-            .hover(move |row| row.bg(hover))
+            .when(!selected, |row| row.hover(move |row| row.bg(hover)))
+            .when(selected, |row| row.bg(selection))
+            .when_some(focus_outline, |row, outline| row.child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(outline)))
             .child(match expandable {
                 true => self.icon(if expanded { "chevron-down" } else { "chevron-right" }, 16., 16., twistie_color),
                 false => div().w(px(16.)).flex_none(),
@@ -391,6 +412,8 @@ impl Workbench {
             workbench.show_test_item_menu(&menu_id, gpui::Bounds::new(event.position, Default::default()), window, cx);
         }));
         row = row.on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
+            workbench.testing_view.selected = Some(row_id.clone());
+            window.focus(&workbench.testing_view.tree_focus.clone(), cx);
             if event.click_count() == 2 {
                 workbench.reveal_test(&row_id, window, cx);
                 return;
@@ -416,11 +439,30 @@ impl Workbench {
             }
             cx.notify();
         }));
-        rows.push(row.into_any_element());
+        rows.push((id.to_owned(), row.into_any_element()));
         if expanded {
             for child in children {
                 self.test_rows(child, depth + 1, visible, rows, window, cx);
             }
+        }
+    }
+
+    /// testingExplorerView.ts `revealById`: `reveal(focusTarget, 0.5)` once the tree has painted with the row.
+    fn reveal_selected_test_row(&self, index: Option<usize>, count: usize, window: &Window) {
+        if !self.testing_view.reveal_pending.get() {
+            return;
+        }
+        let scroll = &self.testing_view.scroll;
+        let viewport = f32::from(scroll.bounds().size.height);
+        if viewport <= 0. {
+            window.request_animation_frame();
+            return;
+        }
+        self.testing_view.reveal_pending.set(false);
+        let Some(index) = index else { return };
+        let list = crate::list_tree::ListScroll { count, row_height: ROW_HEIGHT, viewport, scroll_top: -f32::from(scroll.offset().y) };
+        if let Some(scroll_top) = crate::list_tree::reveal_scroll_top(list, index, true) {
+            scroll.set_offset(gpui::point(px(0.), px(-scroll_top)));
         }
     }
 

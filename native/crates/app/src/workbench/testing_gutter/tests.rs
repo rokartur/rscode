@@ -173,3 +173,29 @@ fn reveal_in_test_explorer_expands_the_tests_parents(cx: &mut TestAppContext) {
     });
     assert_eq!(expanded, ["c", "c\0s"]);
 }
+
+/// testingExplorerView.ts `revealById`: the revealed row is selected and scrolled to the middle of the tree.
+#[gpui::test]
+fn reveal_in_test_explorer_selects_and_scrolls_to_the_row(cx: &mut TestAppContext) {
+    let ids: Vec<(String, String)> = (0..200).map(|index| (format!("c\0t{index:03}"), format!("t{index:03}"))).collect();
+    let tests: Vec<(&str, &str, u32)> = ids.iter().map(|(id, label)| (id.as_str(), label.as_str(), 3)).collect();
+    let (workbench, cx, _host) = workbench_with_tests("test-gutter-reveal-scroll", &tests, cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.testing.controllers.insert("c".into(), crate::workbench::testing_service::Controller { label: "c".into(), capabilities: 0 });
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        drop(workbench.execute_command("_revealTestInExplorer", vec![json!("c\0t100")], window, cx));
+    });
+    for _ in 0..2 {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+    }
+    cx.run_until_parked();
+    let (selected, viewport, scroll_top) = workbench.read_with(cx, |workbench, _| {
+        let view = &workbench.testing_view;
+        (view.selected.clone(), f32::from(view.scroll.bounds().size.height), -f32::from(view.scroll.offset().y))
+    });
+    assert_eq!(selected.as_deref(), Some("c\0t100"));
+    // Row 101: a lone controller's root is not drawn.
+    let middle = 22. * 100. - (viewport - 22.) / 2.;
+    assert!(viewport > 0. && (scroll_top - middle).abs() < 1., "scroll top {scroll_top}, viewport {viewport}");
+}
