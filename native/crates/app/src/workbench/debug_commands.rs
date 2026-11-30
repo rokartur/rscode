@@ -318,14 +318,22 @@ impl Workbench {
         let Some(editor) = self.editors.active() else { return Outcome::done() };
         let head = editor.selections[0].head;
         let line = head.line as u32 + 1;
-        let (uri, uri_string, path) = (editor.document().uri(), editor.document().uri_string(), editor.document().path.clone());
+        let (uri, path) = (editor.document().uri(), editor.document().path.clone());
         let on_focused_frame = self.debug.focused_frame().is_some_and(|frame| frame.line == line && frame.path().map(PathBuf::from) == Some(path.clone()));
         let column = on_focused_frame.then_some(head.column as u32 + 1);
+        self.run_to_line(&uri, line, column, window, cx);
+        Outcome::done()
+    }
+
+    /// debugService.ts `runTo`, from Run to Cursor and the gutter's Run to Line.
+    pub(super) fn run_to_line(&mut self, uri: &Value, line: u32, column: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        let uri_string = crate::debug::uri_string(uri);
+        let path = PathBuf::from(uri["path"].as_str().unwrap_or_default());
         let exists = self.debug.model.breakpoints_in(&uri_string).any(|breakpoint| breakpoint.line_number() == line && (column.is_none() || breakpoint.column() == column));
         let mut breakpoint = None;
         let mut sends = Vec::new();
         if !exists {
-            let change = self.debug.model.add_breakpoints(&uri, vec![BreakpointData { column, ..BreakpointData::at(line) }]);
+            let change = self.debug.model.add_breakpoints(uri, vec![BreakpointData { column, ..BreakpointData::at(line) }]);
             breakpoint = change.added.first().cloned();
             self.breakpoints_changed(change, false, cx);
             let sessions: Vec<String> = self.debug.sessions.iter().map(|session| session.id.clone()).collect();
@@ -348,7 +356,6 @@ impl Workbench {
             let _ = this.update_in(cx, |workbench, window, cx| workbench.run_to(breakpoint, &path, window, cx));
         })
         .detach();
-        Outcome::done()
     }
 
     /// The rest of `runTo` once the breakpoint is in place: it is removed at the next stop or end.

@@ -113,7 +113,7 @@ impl Workbench {
         MenuAction::Command { id: self.bound_command(command, args), title: title.into(), enabled: true, checked: false, alt: None }
     }
 
-    fn bound_command(&mut self, command: &str, args: Vec<Value>) -> String {
+    pub(super) fn bound_command(&mut self, command: &str, args: Vec<Value>) -> String {
         let id = format!("_testing.bound:{command}:{}", Value::from(args.clone()));
         if self.commands.get(&id).is_none() {
             let command = command.to_owned();
