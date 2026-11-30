@@ -233,9 +233,10 @@ impl Workbench {
             "$appendTestMessagesInRun" => self.apply_test_run_update(&text(0), &json!({ "type": "messages", "taskId": arg(1), "testId": arg(2), "messages": arg(3) })),
             "$appendOutputToRun" => self.apply_test_run_update(&text(0), &json!({ "type": "output", "taskId": arg(1), "output": arg(2), "location": arg(3), "testId": arg(4) })),
             "$markTestRetired" => {
-                let test_ids: Option<Vec<String>> = serde_json::from_value(arg(0)).expect("mainThreadTesting.ts `$markTestRetired(testIds: string[] | undefined)`");
-                for result in &mut testing.results {
-                    result.mark_retired(test_ids.as_deref());
+                if let Ok(test_ids) = serde_json::from_value::<Option<Vec<String>>>(arg(0)) {
+                    for result in &mut testing.results {
+                        result.mark_retired(test_ids.as_deref());
+                    }
                 }
             }
             "$appendCoverage" | "$getCoverageDetails" => return Outcome::Ready(Ok(json!([]))),
