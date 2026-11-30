@@ -312,6 +312,7 @@ impl Workbench {
             cx.stop_propagation();
             if !self.hovers.is_sticky() {
                 self.dismiss_hover(cx);
+                self.hover_focused_action_item(window, cx);
             }
         }
     }
