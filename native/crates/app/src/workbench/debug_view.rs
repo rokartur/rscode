@@ -773,6 +773,19 @@ impl Workbench {
         div().flex().min_w_0().ml(px(10.4)).mr(px(12.)).justify_end().items_center().overflow_hidden().child(name).child(badge)
     }
 
+    /// breakpointsView.ts `updateSize` and debugViewlet.ts `updateBreakpointsMaxSize`: the body fits up to
+    /// `MAX_VISIBLE_BREAKPOINTS` (9) rows and grows no further while another debug view is expanded.
+    pub(super) fn limit_breakpoints_pane(&mut self) {
+        let model = &self.debug.model;
+        let new_function = usize::from(self.debug_view.editing == Some(Editing::NewFunctionBreakpoint));
+        let rows = model.exception_breakpoints_for(self.debug.focus.session.as_deref()).count() + model.function_breakpoints.len() + new_function + model.breakpoints.len() + model.instruction_breakpoints.len();
+        let minimum = (9. * ROW_HEIGHT).min(rows as f32 * ROW_HEIGHT);
+        let Some(view) = self.panes_mut(super::view_panes::PaneContainer::Debug).view.as_mut() else { return };
+        let Some(index) = view.ids().iter().position(|&id| id == BREAKPOINTS_VIEW) else { return };
+        let all_others_collapsed = (0..view.ids().len()).all(|other| other == index || !view.is_expanded(other));
+        view.set_body_limits(index, minimum, if all_others_collapsed { f32::INFINITY } else { minimum });
+    }
+
     fn breakpoint_rows(&self, list_focused: bool, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let mut rows = Vec::new();
         let model = &self.debug.model;
@@ -1071,6 +1084,22 @@ mod tests {
     use crate::languages::Languages;
     use crate::theme::load_theme;
 
+    /// breakpointsView.ts `updateSize`: beside expanded debug views the Breakpoints body is as tall as its rows, and the
+    /// space it leaves goes to the others.
+    #[gpui::test]
+    fn the_breakpoints_pane_is_as_tall_as_its_rows(cx: &mut TestAppContext) {
+        let (workbench, cx, _host) = super::super::variable_menu::tests::stopped_session(cx, json!({}));
+        workbench.update(cx, |workbench, cx| {
+            workbench.debug.model.add_breakpoints(&json!({ "scheme": "file", "path": "/app.js" }), vec![crate::debug::BreakpointData::at(5)]);
+            workbench.show_debug_view(cx);
+        });
+        cx.update(|window, cx| drop(window.draw(cx)));
+        let breakpoints = workbench.read_with(cx, |workbench, _| {
+            let view = workbench.panes(super::super::view_panes::PaneContainer::Debug).view.as_ref().unwrap();
+            view.sizes()[view.ids().iter().position(|&id| id == BREAKPOINTS_VIEW).unwrap()]
+        });
+        assert_eq!(breakpoints, super::super::view_panes::HEADER_SIZE + ROW_HEIGHT);
+    }
     #[gpui::test]
     fn every_section_header_shows_while_a_session_runs(cx: &mut TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();

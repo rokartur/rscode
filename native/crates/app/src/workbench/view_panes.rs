@@ -386,6 +386,7 @@ impl Workbench {
         let mut debug = self.debug_views();
         debug.extend(self.shown_views_of("debug").into_iter().map(|id| (id, true)));
         self.layout_container(PaneContainer::Debug, height, debug, cx);
+        self.limit_breakpoints_pane();
         self.layout_extensions_panes(height, cx);
         // testing.contribution.ts: the Test Explorer's `when` is `testing.providerCount > 0`.
         let mut testing = if self.testing.controllers.is_empty() { Vec::new() } else { vec![(TESTING_VIEW, false)] };
