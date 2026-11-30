@@ -157,6 +157,22 @@ fn an_automatic_request_shows_the_light_bulb_and_cmd_period_applies_from_the_men
     assert!(released.contains(&json!(1)), "the replaced automatic list is released: {released:?}");
 }
 
+/// lightBulbWidget.ts `update`: line 1 without room puts the light bulb in the glyph margin, unless another glyph
+/// (`hasDecoration`) is there; then it sits inline at the line's start.
+#[gpui::test]
+fn a_glyph_on_line_1_keeps_the_light_bulb_inline(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open("let x\nlet y", cx);
+    workbench.update(cx, |workbench, _| {
+        let uri = workbench.editors.active().unwrap().document().uri();
+        workbench.debug.model.add_breakpoints(&uri, vec![crate::debug::BreakpointData::at(1)]);
+    });
+    answer(&receiver, json!([edit_action("Add a", "a")]), cx);
+    workbench.read_with(cx, |workbench, _| {
+        let lightbulb = workbench.code_actions.lightbulb.as_ref().expect("an action shows the light bulb");
+        assert_eq!((lightbulb.line, lightbulb.column), (0, Some(0)));
+    });
+}
+
 /// actionWidget.ts: the list takes the focus, so typed keys navigate it (listWidget.ts `TypeNavigationController`)
 /// rather than edit the text, and the widget hides when the focus leaves it.
 #[gpui::test]

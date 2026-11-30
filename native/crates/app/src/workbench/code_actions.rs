@@ -611,6 +611,7 @@ impl Workbench {
         };
         let number = line + 1;
         let count = lines.len();
+        let decorated = self.glyph_margin_decorated(editor, number as u32);
         let mut effective = number;
         let mut gutter = false;
         if !line_has_space {
@@ -619,7 +620,7 @@ impl Workbench {
                 let previous = empty_or_indented(number - 1);
                 let next = !end_line && empty_or_indented(number + 1);
                 let current = empty_or_indented(number);
-                if !next && !previous {
+                if !next && !previous && !decorated {
                     gutter = true;
                 } else if previous || end_line {
                     effective -= 1;
@@ -627,7 +628,8 @@ impl Workbench {
                     effective += 1;
                 }
             } else if number == 1 && (number == count || !empty_or_indented(number + 1) && !empty_or_indented(number)) {
-                gutter = true;
+                // With a glyph there the light bulb goes inline on line 1, over its first column.
+                gutter = !decorated;
             } else if number < count && !is_folded(number + 1) {
                 effective += 1;
             } else if (utf16_column(&lines[line], position.column) + 1) as f32 * space_width < 22. {
@@ -646,6 +648,17 @@ impl Workbench {
             }
         };
         self.code_actions.lightbulb = Some(LightBulb { model_id: editor.model_id, line, column, set, icon, color, title });
+    }
+
+    /// `hasDecoration`: another glyph margin decoration on the 1-based line, a breakpoint
+    /// (breakpointEditorContribution.ts), a stack frame (callStackEditorContribution.ts) or a test (testingDecorations.ts).
+    fn glyph_margin_decorated(&self, editor: &OpenEditor, line: u32) -> bool {
+        let uri = editor.document().uri_string();
+        let path = editor.document().path.to_string_lossy().into_owned();
+        let tests_shown = self.setting("testing.gutterEnabled") != false && editor.document().scheme == "file";
+        self.debug.model.breakpoints_in(&uri).any(|breakpoint| breakpoint.line_number() == line)
+            || self.stack_frame_glyph(editor, line).is_some()
+            || tests_shown && !self.tests_at_line(&path, line).is_empty()
     }
 
     /// `computeLightBulbInfo`: the icon for AI and preferred quick fixes and the title with the keybinding.

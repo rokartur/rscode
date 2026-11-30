@@ -240,7 +240,7 @@ impl Workbench {
         frames
     }
 
-    fn stack_frame_glyph(&self, editor: &OpenEditor, line: u32) -> Option<&'static str> {
+    pub(super) fn stack_frame_glyph(&self, editor: &OpenEditor, line: u32) -> Option<&'static str> {
         let frames = self.stack_frames_in(editor);
         let (_, is_top, _) = frames.into_iter().find(|(frame_line, _, session_focused)| *frame_line == line && *session_focused)?;
         Some(if is_top { "debug-stackframe" } else { "debug-stackframe-focused" })
