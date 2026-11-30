@@ -172,6 +172,42 @@ fn a_collapsed_view_stays_collapsed_in_the_panel(cx: &mut TestAppContext) {
     });
 }
 
+/// viewDescriptorService.ts `moveViewsWithoutSaving`: a view moved into a side bar container comes in expanded
+/// (`ViewVisibilityState.Expand`); a workspace without a stored state for it there, `views.customizations` being per
+/// profile, starts it with its descriptor's `collapsed` (viewContainerModel.ts `add`).
+#[gpui::test]
+fn a_moved_collapsed_view_keeps_its_descriptor_collapsed_in_another_workspace(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/activity-bar-containers");
+    let containers = scan_extension(&fixtures.join("vscode-containers"), false).unwrap();
+    let networks = "vscode-containers.views.networks";
+    let explorer = PaneContainer::Explorer;
+    let build = |profile_storage: Option<Arc<Mutex<storage::Storage>>>, cx: &mut gpui::Context<Workbench>| {
+        let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        if let Some(profile_storage) = profile_storage {
+            workbench.profile_storage = profile_storage;
+        }
+        workbench.set_tree_views(std::slice::from_ref(&containers));
+        workbench
+    };
+
+    let (workbench, window) = cx.add_window_view(|_, cx| build(None, cx));
+    workbench.update(window, |workbench, cx| {
+        workbench.move_view_to_container(networks, crate::workbench::view_locations::EXPLORER_CONTAINER, cx);
+        workbench.layout_view_panes(700., cx);
+        assert!(workbench.view_pane_expanded(explorer, networks), "a moved view comes in expanded");
+    });
+
+    let profile_storage = workbench.read_with(window, |workbench, _| workbench.profile_storage.clone());
+    let (workbench, window) = cx.add_window_view(|_, cx| build(Some(profile_storage), cx));
+    workbench.update(window, |workbench, cx| {
+        workbench.layout_view_panes(700., cx);
+        assert!(workbench.panes(explorer).view.as_ref().expect("laid out").ids().contains(&networks));
+        assert!(!workbench.view_pane_expanded(explorer, networks), "\"visibility\": \"collapsed\"");
+    });
+}
+
 /// testing.contribution.ts: Testing is a `ViewPaneContainer` whose Test Explorer, shown once a controller registers,
 /// comes first (order -999), with the views extensions contribute to `test` as panes after it. A contributed view alone
 /// shows the container and merges into it, titled "Testing" as in the reference.

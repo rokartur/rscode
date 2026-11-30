@@ -510,7 +510,7 @@ impl Workbench {
         let content = self.composite_bar(part).content_bounds.get().size;
         let size = f32::from(if horizontal { content.width } else { content.height });
         let panes_of = super::view_locations::pane_container(container);
-        self.layout_panes(panes_of, size, views.iter().map(|&view| (view, self.contributed_view_collapsed(view))).collect(), horizontal, cx);
+        self.layout_panes(panes_of, size, views.iter().map(|&view| (view, self.view_collapsed_by_default(view))).collect(), horizontal, cx);
         let panes = views.into_iter().map(|view| self.movable_view_pane(view, window, cx)).collect();
         let ordered = self.ordered_panes(&self.panes(panes_of).view.as_ref().expect("laid out above").ids(), panes, window, cx);
         let more = self.has_view_toggle(panes_of.key()).then(|| self.action_bar_item(container, "more", self.view_container_more_actions(panes_of.key(), cx), cx).into_any_element());

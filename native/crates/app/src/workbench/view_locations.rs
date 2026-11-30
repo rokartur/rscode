@@ -269,7 +269,18 @@ impl Workbench {
             }
         }
         self.save_view_customizations(&customizations);
+        self.store_moved_view_expanded(view.id, container);
         cx.notify();
+    }
+
+    /// `moveViewsWithoutSaving` adds the view with `ViewVisibilityState.Expand`: it comes in expanded whatever its
+    /// descriptor's `collapsed`, and the container model's `updateState` stores that in the workspace.
+    fn store_moved_view_expanded(&self, view: &str, container: &'static str) {
+        let storage_id = super::view_visibility::container_storage_id(pane_container(container).key());
+        let mut storage = self.workspace_storage.lock().unwrap();
+        let mut state = storage.get(&storage_id).and_then(|raw| serde_json::from_str::<Value>(raw).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+        state[view]["collapsed"] = json!(false);
+        storage.set(&storage_id, state.to_string());
     }
 
     /// `moveViewToLocation`: a new generated container in the part, the view moved into it.

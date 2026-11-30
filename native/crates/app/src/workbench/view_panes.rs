@@ -410,10 +410,17 @@ impl Workbench {
         self.layout_panes(container, height, views, false, cx);
     }
 
-    /// The shown views moved into the container from their own, expanded at first.
+    /// The shown views moved into the container from their own, each with its descriptor's `collapsed`
+    /// (viewContainerModel.ts `add` without a stored state: a workspace that has not seen the move).
     pub(super) fn moved_views_in(&self, container: &str) -> Vec<(&'static str, bool)> {
         let views = self.views_in(container).into_iter().filter(|view| view.default_container != container && self.movable_view_shown(view));
-        views.map(|view| (view.id, false)).collect()
+        views.map(|view| (view.id, self.view_collapsed_by_default(view.id))).collect()
+    }
+
+    /// The view descriptor's `collapsed`: Outline and Timeline (outline.contribution.ts, timeline.contribution.ts) and a
+    /// contributed `"visibility": "collapsed"` view.
+    pub(super) fn view_collapsed_by_default(&self, id: &str) -> bool {
+        [OUTLINE_VIEW, TIMELINE_VIEW].contains(&id) || self.contributed_view_collapsed(id)
     }
 
     /// The container's views by id with whether each starts collapsed: viewContainerModel.ts order (stored, else
