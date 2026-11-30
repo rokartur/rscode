@@ -138,6 +138,10 @@ fn the_modal_header_shows_the_modal_editor_title_menu(cx: &mut TestAppContext) {
             let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
             workbench.menus.push(MenuItem { menu: MenuId::ModalEditorEditorTitle, entry, title: id.into(), group: group.into(), order: 0., when: crate::contextkey::Expr::deserialize(when) });
         }
+        let entry = Entry::Command { id: "port.inside".into(), precondition: None, toggled: None, alt: None };
+        workbench.menus.push(MenuItem { menu: MenuId::Test, entry, title: "port.inside".into(), group: String::new(), order: 1., when: None });
+        let entry = Entry::Submenu { submenu: MenuId::Test, toggled: None };
+        workbench.menus.push(MenuItem { menu: MenuId::ModalEditorEditorTitle, entry, title: "port.submenu".into(), group: "navigation".into(), order: 2., when: None });
     });
     run(&workbench, "workbench.action.openGlobalKeybindingsFile", cx);
     let modal = cx.debug_bounds("modal-editor-action-port.modal").expect("port.modal is drawn");
@@ -154,6 +158,15 @@ fn the_modal_header_shows_the_modal_editor_title_menu(cx: &mut TestAppContext) {
         }).collect::<Vec<_>>()
     });
     assert_eq!(titles, ["port.modalMore"]);
+    cx.simulate_keystrokes("escape");
+    // menuEntryActionViewItem.ts `SubmenuEntryActionViewItem`: a submenu is a dropdown of its actions.
+    let submenu = cx.debug_bounds("modal-editor-action-Test").expect("the submenu's dropdown");
+    assert!(open.left() < submenu.left(), "order 2 after order 1");
+    cx.simulate_click(submenu.center(), gpui::Modifiers::default());
+    workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("the dropdown opens the submenu");
+        assert!(matches!(&menu.levels[0].actions[..], [MenuAction::Command { title, .. }] if title == "port.inside"));
+    });
 
     cx.simulate_keystrokes("escape");
     run(&workbench, "workbench.action.openGlobalKeybindings", cx);

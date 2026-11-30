@@ -1046,10 +1046,14 @@ impl Workbench {
         let menu = crate::menus::MenuId::ModalEditorEditorTitle;
         let mut buttons = Vec::new();
         for item in self.menus.iter().filter(|item| item.menu == menu && item.group == "navigation" && item.when.as_ref().is_none_or(|when| when.evaluate(&context))) {
-            // shortcut: a submenu gets no dropdown button, port SubmenuItemActionViewItem when an extension needs one.
-            let crate::menus::Entry::Command { id, .. } = &item.entry else { continue };
+            // A submenu is a dropdown (`SubmenuEntryActionViewItem`), left out while it has no actions.
+            let (id, button) = match &item.entry {
+                crate::menus::Entry::Command { id, .. } => (id.clone(), self.command_button(id, item.title.clone(), args.to_vec(), foreground, cx)),
+                crate::menus::Entry::Submenu { submenu, .. } if crate::menus::menu_actions(&self.menus, *submenu, &context).is_empty() => continue,
+                crate::menus::Entry::Submenu { submenu, .. } => (format!("{submenu:?}"), self.submenu_button(*submenu, self.submenu_icons.get(submenu), item.title.clone(), context.clone(), args.to_vec(), foreground, cx)),
+            };
             let selector = format!("modal-editor-action-{id}");
-            buttons.push((item.order, item.title.clone(), self.command_button(id, item.title.clone(), args.to_vec(), foreground, cx).debug_selector(move || selector)));
+            buttons.push((item.order, item.title.clone(), button.debug_selector(move || selector)));
         }
         let secondary = crate::menus::menu_group_actions(&self.menus, menu, &context, |group| group != "navigation");
         if secondary.is_empty() {
