@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use exthost::scan::scan_extension;
-use gpui::TestAppContext;
+use gpui::{TestAppContext, px};
 
 use crate::editor::MODAL_GROUP;
 use crate::host_sync::HostSync;
@@ -147,11 +147,16 @@ fn the_modal_header_shows_the_modal_editor_title_menu(cx: &mut TestAppContext) {
     let modal = cx.debug_bounds("modal-editor-action-port.modal").expect("port.modal is drawn");
     let open = cx.debug_bounds("workbench.action.openGlobalKeybindings").expect("Open Keyboard Shortcuts is drawn");
     assert!(modal.left() < open.left(), "order 0 before order 1");
+    // modalEditorPart.css: `.actions-container { gap: 4px }`.
+    let tie = cx.debug_bounds("modal-editor-action-port.tie").expect("port.tie is drawn");
+    assert_eq!(tie.left() - modal.right(), px(4.));
     assert!(cx.debug_bounds("modal-editor-action-port.hidden").is_none());
     let more = cx.debug_bounds("modal-editor-more").expect("the overflow holds port.modalMore");
     cx.simulate_click(more.center(), gpui::Modifiers::default());
     let titles = workbench.read_with(cx, |workbench, _| {
         let menu = workbench.context_menu.as_ref().expect("the overflow menu shows");
+        // dropdown.ts: `AnchorAlignment.LEFT` without an `anchorAlignmentProvider`.
+        assert_eq!(menu.levels[0].origin.x, more.left());
         menu.levels[0].actions.iter().filter_map(|action| match action {
             MenuAction::Command { title, .. } => Some(title.clone()),
             _ => None,
