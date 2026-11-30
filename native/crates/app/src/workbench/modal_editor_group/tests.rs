@@ -189,6 +189,53 @@ fn settings_json_joins_the_settings_editor_in_the_modal_group(cx: &mut TestAppCo
     workbench.read_with(cx, |workbench, _| assert!(!workbench.modal_group_open() && !workbench.settings_editor.open));
 }
 
+/// preferences.contribution.ts `updatePreferencesEditorMenuItem(ForWorkspaceFolders)`: a folder's settings.json and the
+/// workspace file get Open Settings (UI) in the modal's header and the editor title, opening the folder's and the
+/// workspace's settings.
+#[gpui::test]
+fn workspace_settings_files_get_open_settings_ui(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-modal-workspace-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for folder in ["a", "b"] {
+        std::fs::create_dir_all(dir.join(folder).join(".vscode")).unwrap();
+        std::fs::write(dir.join(folder).join(".vscode/settings.json"), "{}").unwrap();
+    }
+    let workspace_file = dir.join("w.code-workspace");
+    std::fs::write(&workspace_file, r#"{ "folders": [{ "path": "a" }, { "path": "b" }] }"#).unwrap();
+    let workspace = config::workspace::Workspace::from_file(workspace_file.clone());
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()));
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), std::sync::Arc::new(std::sync::Mutex::new(settings)), HostSync::new(std::sync::mpsc::channel().0), cx)
+    });
+    let open = |path: std::path::PathBuf, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_preferences_file("file", path, window, cx));
+        cx.run_until_parked();
+    };
+
+    open(dir.join("b/.vscode/settings.json"), cx);
+    let folder_action = cx.debug_bounds("_workbench.action.openFolderSettings").expect("the folder settings get Open Settings (UI)");
+    cx.simulate_click(folder_action.center(), gpui::Modifiers::default());
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.settings_editor.open);
+        assert_eq!((workbench.settings_editor.target, workbench.settings_editor.folder.clone()), (config::service::Target::WorkspaceFolder, Some(dir.join("b"))));
+    });
+
+    open(workspace_file, cx);
+    let workspace_action = cx.debug_bounds("workbench.action.openWorkspaceSettings").expect("the workspace file gets Open Settings (UI)");
+    cx.simulate_click(workspace_action.center(), gpui::Modifiers::default());
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.settings_editor.target, config::service::Target::Workspace));
+
+    run(&workbench, "workbench.action.closeModalEditor", cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a/.vscode/settings.json"), true, window, cx));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.modal_group_open()));
+    assert!(cx.debug_bounds("_workbench.action.openFolderSettings").is_some(), "the editor title has Open Settings (UI) too");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// modalEditorPart.ts: the modal's overlay is in front of the main part, so a wheel over the Settings editor scrolls
 /// its list, not the text editor of the main part's group below it.
 #[gpui::test]

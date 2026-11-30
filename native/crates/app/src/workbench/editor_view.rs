@@ -410,13 +410,19 @@ impl Workbench {
         actions.extend(self.terminal_editor_title_action(bar, cx).map(|action| (0., action)));
         let resource = self.editors.pane_editor().map(|editor| editor.document().uri()).into_iter().collect::<Vec<_>>();
         let foreground = self.color("icon.foreground");
-        // preferences.contribution.ts `_workbench.openUserSettingsEditor` (order 1) on a user settings.json outside a
+        // preferences.contribution.ts Open Settings (UI) (order 1) on a user, workspace or folder settings file outside a
         // diff editor, and editor.contribution.ts Toggle Layout of a side by side editor, left of Split Editor.
-        let settings_file = self.editors.active_diff().is_none() && self.editors.pane_editor().is_some_and(|editor| self.is_user_settings_file(&editor.document().path));
-        let side_by_side = self.editors.side_group().is_some();
-        for (order, icon, title, command, shown) in [(1., "go-to-file", "Open Settings (UI)", "workbench.action.openSettings2", settings_file), (f64::MAX, "editor-layout", "Toggle Layout", "workbench.action.toggleSplitEditorInGroupLayout", side_by_side)] {
-            if shown {
-                let button = self.icon(icon, 22., 16., foreground).id(title).cursor_pointer().on_click(cx.listener(move |workbench, _, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))));
+        let settings_ui = self.editors.pane_editor().filter(|_| self.editors.active_diff().is_none()).and_then(|editor| {
+            let document = editor.document();
+            match self.is_user_settings_file(&document.path) {
+                true => Some(("workbench.action.openSettings2", Vec::new())),
+                false => self.open_workspace_settings_ui_action(&document.scheme, &document.path),
+            }
+        });
+        let toggle_layout = self.editors.side_group().is_some().then(|| ("workbench.action.toggleSplitEditorInGroupLayout", Vec::new()));
+        for (order, icon, title, action) in [(1., "go-to-file", "Open Settings (UI)", settings_ui), (f64::MAX, "editor-layout", "Toggle Layout", toggle_layout)] {
+            if let Some((command, args)) = action {
+                let button = self.icon(icon, 22., 16., foreground).id(title).debug_selector(move || command.into()).cursor_pointer().on_click(cx.listener(move |workbench, _, window, cx| drop(workbench.execute_command(command, args.clone(), window, cx))));
                 actions.push((order, self.title_action(bar, &actions.len().to_string(), button, cx)));
             }
         }
