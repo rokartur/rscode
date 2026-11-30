@@ -69,7 +69,7 @@ pub struct ContextMenu {
     /// None when nothing had focus, as a title bar right-click in a window without editors.
     pub(super) focus_to_return: Option<FocusHandle>,
     /// Counts the menus shown; a new count restarts the open animation.
-    shown: usize,
+    pub(super) shown: usize,
     _enable_mouse_up: Task<()>,
     _blur: Subscription,
     _window_deactivated: Subscription,

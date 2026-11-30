@@ -367,6 +367,14 @@ impl Workbench {
     }
 
     pub(super) fn register_debug_console_commands(&mut self) {
+        // debugViewlet.ts, in the Run and Debug container's Views submenu.
+        self.commands.register("debug.toggleReplIgnoreFocus", |workbench, _, window, cx| {
+            match workbench.panel_view_visible(DEBUG_PANEL_ID) {
+                true => workbench.close_panel_view(DEBUG_PANEL_ID, cx),
+                false => workbench.open_debug_console(false, window, cx),
+            }
+            Outcome::done()
+        });
         self.commands.register("repl.action.filter", |workbench, _, window, cx| {
             window.focus(&workbench.debug_console.filter_focus, cx);
             Outcome::done()

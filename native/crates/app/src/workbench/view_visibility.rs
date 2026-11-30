@@ -134,6 +134,12 @@ impl Workbench {
         let shown: Vec<bool> = entries.iter().map(|entry| !entry.can_toggle || !self.view_hidden(container, entry.id)).collect();
         let visible_count = shown.iter().filter(|shown| **shown).count();
         let mut actions = Vec::new();
+        // debugViewlet.ts: Debug Console in group `3_toggleRepl`, before the view toggles, which have no group and sort last.
+        if self.container_id(container) == super::debug_view::DEBUG_CONTAINER {
+            let checked = self.panel_view_visible(super::debug_console::DEBUG_PANEL_ID);
+            actions.push(MenuAction::Command { id: "debug.toggleReplIgnoreFocus".into(), title: "Debug Console".into(), enabled: true, checked, alt: None });
+            actions.push(MenuAction::Separator);
+        }
         for (entry, &checked) in entries.iter().zip(&shown) {
             let enabled = entry.can_toggle && (!checked || visible_count > 1);
             actions.push(MenuAction::Command { id: format!("{}.toggleVisibility", entry.id), title: entry.name.clone(), enabled, checked, alt: None });
@@ -149,11 +155,13 @@ impl Workbench {
     /// The container title's "..." (`MenuId.ViewContainerTitle`): the Views submenu.
     pub(super) fn view_container_more_actions(&self, container: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         let tracked = self.container_more_bounds.clone();
+        let open = self.context_menu.as_ref().is_some_and(|menu| self.container_more_menu == Some((container, menu.shown)));
         self.icon("ellipsis", 22., 16., self.foreground_or("icon.foreground"))
             .id(gpui::SharedString::from(format!("{container}-more")))
             .debug_selector(move || format!("{container}-more"))
             .relative()
             .rounded(px(4.))
+            .when(open, |action| action.bg(self.color("toolbar.activeBackground")))
             .cursor_pointer()
             .hover(|action| action.bg(self.color("toolbar.hoverBackground")))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _: &MouseDownEvent, window: &mut Window, cx| {
@@ -215,6 +223,7 @@ impl Workbench {
             true => self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx),
             false => self.show_dropdown_menu_actions(actions, &context, anchor, Vec::new(), window, cx),
         }
+        self.container_more_menu = Some((container, self.context_menus_shown));
     }
 }
 

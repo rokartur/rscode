@@ -529,6 +529,8 @@ pub struct Workbench {
     manage_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
     /// Each view container title's `...`, the anchor of its menu.
     container_more_bounds: Rc<std::cell::RefCell<HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
+    /// The container whose `...` opened the menu, with that menu's `context_menus_shown`.
+    container_more_menu: Option<(&'static str, usize)>,
     context_menus_shown: usize,
     pub(crate) notifications: notifications_view::NotificationsUi,
     /// Extension status bar entries, in statusbarModel.ts order.
@@ -905,6 +907,7 @@ impl Workbench {
             context_menu: None,
             manage_bounds: Rc::default(),
             container_more_bounds: Rc::default(),
+            container_more_menu: None,
             context_menus_shown: 0,
             notifications: notifications_view::NotificationsUi::new(cx),
             status_entries: Vec::new(),
