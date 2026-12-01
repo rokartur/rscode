@@ -12,6 +12,9 @@ runs:
       # ports.ubuntu.com. Fix from awalsh128/cache-apt-pkgs-action docs/caveats.md "Stalled mirrors".
       run: |
         sudo sed -i 's#mirror+file:/etc/apt/apt-mirrors.txt#http://archive.ubuntu.com/ubuntu/#' /etc/apt/sources.list.d/ubuntu.sources
+        if [[ $RUNNER_ARCH == X64 ]] && ! grep -q archive.ubuntu.com /etc/apt/sources.list.d/ubuntu.sources; then
+          echo "::warning::apt sources changed layout, still on the image's mirror"
+        fi
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends pkg-config clang \
           libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-x11-dev \
