@@ -77,6 +77,19 @@ pie showData
 
 Left out on purpose: AI features, Microsoft services, telemetry, remote and tunnels, by decision ([port/notes.md](port/notes.md)), and upstream's test infrastructure and the Electron process, IPC and DOM layers the native app replaces.
 
+## Cost
+
+The port was written by AI agents in 441 sessions, coordinators and their subagents, from 2026-11-23 to 2026-12-01: 120,498 model calls, 15.9 billion tokens.
+
+| Model | Calls | Input | Cache read | Cache write | Output | Cost |
+|---|---:|---:|---:|---:|---:|---:|
+| Claude Opus 5.5 | 115,979 | 0.24 M | 14,673 M | 957 M | 58.3 M | $8,887 |
+| Claude Haiku 5.5 | 2,988 | 80.5 M | 0 | 0 | 7.7 M | $19 |
+| GPT-6 Luna | 1,531 | 4.2 M | 123.7 M | 0 | 0.6 M | $2 |
+| **All** | **120,498** | **85 M** | **14,797 M** | **957 M** | **66.5 M** | **$8,908** |
+
+Counted from the agent session logs, each call once; cost at OpenRouter list prices per token type, long-prompt tiers included. Prompt caching does most of the saving: the 14.8 billion cache-read tokens cost $2,936, at full input price they would cost $58,700.
+
 ## Download
 
 [Releases](https://github.com/rokartur/vsrustium/releases):
