@@ -8,7 +8,10 @@ runs:
       if: runner.os == 'Linux'
       # port/tools/linux/Dockerfile's list, with libkrb5-dev and libxkbfile-dev for VS Code's native modules.
       shell: bash
+      # The x64 image's azure.archive.ubuntu.com mirror stalled at ~100 kB/s for 12-15 min in 2 of 3 runs; arm64 uses
+      # ports.ubuntu.com. Fix from awalsh128/cache-apt-pkgs-action docs/caveats.md "Stalled mirrors".
       run: |
+        sudo sed -i 's#mirror+file:/etc/apt/apt-mirrors.txt#http://archive.ubuntu.com/ubuntu/#' /etc/apt/sources.list.d/ubuntu.sources
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends pkg-config clang \
           libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-x11-dev \
