@@ -17,7 +17,7 @@ function check(architecture: string, inventory = '| `app/src/main.rs` | libc | a
 }
 
 test('live paths, symbols and links pass, from the repo root or from a crate', () => {
-	const { code, out } = check('`app/src/main.rs::open_window`, `native/crates/app/src/main.rs` and [the rules](docs/memory-safety.md#rules). Upstream `src/vs/base/common/uri.ts` and `port/patches/*.patch` are not checked.');
+	const { code, out } = check('`app/src/main.rs::open_window`, `native/crates/app/src/main.rs` and [the rules](docs/memory-safety.md#rules). Upstream `src/vs/base/common/uri.ts`, `port/patches/*.patch` and the build output `native/target` are not checked.');
 	expect(out).toContain('every cited path and symbol exists');
 	expect(code).toBe(0);
 });

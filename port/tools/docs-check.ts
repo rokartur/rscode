@@ -19,7 +19,7 @@ const resolve = (path: string) => [join(root, path), join(crates, path)].find(ex
 
 function checkWord(word: string, where: string) {
 	const [path, ...symbols] = word.split('::');
-	if (!path.includes('/') || /[*<>${}]|:\/\//.test(word) || path.startsWith('native/target/')) {
+	if (!path.includes('/') || /[*<>${}]|:\/\//.test(word) || /^native\/target(\/|$)/.test(path)) {
 		return;
 	}
 	if (!roots.includes(path.split('/')[0])) {
