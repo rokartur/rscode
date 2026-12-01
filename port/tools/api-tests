@@ -17,7 +17,7 @@ cp -cR "$REF/extensions/vscode-api-tests" "$OUT/tree/extensions/"
 cp "$REF/test/integration/electron/testrunner.js" "$OUT/tree/test/integration/electron/"
 ln -s "$REF/node_modules" "$OUT/tree/node_modules"
 tests=$OUT/tree/extensions/vscode-api-tests
-(cd native && cargo build --release -q -p app) || exit 1
+(cd native && cargo gc build --release -q -p app) || exit 1
 source port/tools/gui-lock.sh
 
 rows=()

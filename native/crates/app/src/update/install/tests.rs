@@ -128,7 +128,7 @@ fn a_failed_move_in_puts_the_installed_app_back() {
 }
 
 /// The failure cases of port/tools/update-check on its signed packages, without a window:
-/// `UPDATE_CHECK_PACKAGES=/tmp/update-check/packages cargo test -p app update::install -- --ignored`.
+/// `UPDATE_CHECK_PACKAGES=/tmp/update-check/packages cargo gc test -p app update::install -- --ignored`.
 #[test]
 #[ignore = "needs the packages of port/tools/update-check"]
 fn the_packaged_builds_verify_as_the_update_check_expects() {

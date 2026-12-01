@@ -2,7 +2,7 @@
 //! installed and running: each frame is one 30px pixel wheel event, then the draw. Text is laid out by gpui's
 //! NoopTextSystem (CoreText needs the main thread, which libtest never gives) and nothing reaches the GPU. The gate
 //! is 8 ms at the median and p95, a 120 Hz frame. Run in release:
-//! `cargo test --release -p app -- --ignored scroll_frame_time --nocapture`.
+//! `cargo gc test --release -p app -- --ignored scroll_frame_time --nocapture`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

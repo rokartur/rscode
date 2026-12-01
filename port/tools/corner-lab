@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 // Renders port/fixtures/corners/lab.json with the reference's Chromium (Electron, 2x display, sRGB) to
-// port/fixtures/corners/chromium.png, the golden image `cargo test -p app rounded_quads_match_chromium` compares
+// port/fixtures/corners/chromium.png, the golden image `cargo gc test -p app rounded_quads_match_chromium` compares
 // GPUI's quads against. Run on the Studio: port/tools/corner-lab [out.png]
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

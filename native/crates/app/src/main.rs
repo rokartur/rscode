@@ -872,7 +872,7 @@ fn save_screenshot(window: &Window, path: &std::path::Path) -> anyhow::Result<()
 
 #[cfg(not(feature = "screenshot"))]
 fn save_screenshot(_window: &Window, _path: &std::path::Path) -> anyhow::Result<()> {
-    anyhow::bail!("built without the screenshot feature: cargo build --features screenshot")
+    anyhow::bail!("built without the screenshot feature: cargo gc build --features screenshot")
 }
 
 /// The color theme setting for the host scheme (`getColorThemeSettingId`); a theme no extension contributes falls back to the default, as ThemeService does.

@@ -6,7 +6,7 @@
 // VSRustium-<version>-linux-<arch>.tar.gz and the folder as VSRustium-<version>-linux-<arch>.AppImage
 // (port/tools/linux/appimage) next to the folder, and the feed entries of port/notes.md "Update feed":
 // linux-<arch>-prerelease.json and, unless PRERELEASE=1, linux-<arch>.json.
-// Run on Linux after `cargo build --release -p app` and port/tools/build-exthost, for the host's arch:
+// Run on Linux after `cargo gc build --release -p app` and port/tools/build-exthost, for the host's arch:
 //   port/tools/linux-build 'port/tools/package-linux'    env VSCODE_GPUI_EXTENSIONS (default the VS Code tree's
 //   extensions), OUT (default <target dir>/VSRustium-linux-<arch>), VERSION, PRERELEASE=1, TAG, PRODUCT as package-app.
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs port/fixtures/extensions/user-data-fs-tests in the release build: workspace.fs on `vscode-userdata` resources.
-# On the Studio after `cargo build --release -p app`: port/tools/studio --lane port/tools/user-data-fs-check
+# On the Studio after `cargo gc build --release -p app`: port/tools/studio --lane port/tools/user-data-fs-check
 # TESTS=<copy in /tmp> when a GUI VM's share still lists an older fixture folder (gui-lane copies /tmp paths in).
 set -uo pipefail
 source port/tools/gui-lock.sh

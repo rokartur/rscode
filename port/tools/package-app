@@ -7,7 +7,7 @@
 //   a Developer ID signs in the GUI session), NOTARIZE=1 (notarize and staple), VSCODE_GPUI_EXTENSIONS (default the reference's extensions), OUT (default native/target/VSRustium.app),
 //   VERSION (default the VS Code tree's), PRERELEASE=1 (a pre-release: quality insider, version <VERSION>-insider; else quality stable), TAG (the GitHub release tag, default v<version>),
 //   PRODUCT (a JSON object merged into product.json, for tests: '{"updateUrl": "http://127.0.0.1:8080"}'),
-//   ARCH (arm64 or x64, default the host's; for another arch first `cargo build --release -p app --target <triple>`)
+//   ARCH (arm64 or x64, default the host's; for another arch first `cargo gc build --release -p app --target <triple>`)
 // Next to the app it writes the update zip and the feed entries of port/notes.md "Update feed", per platform and arch:
 //   VSRustium-<version>-darwin-<arch>.zip and darwin-<arch>-prerelease.json, and darwin-<arch>.json unless PRERELEASE=1.
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';

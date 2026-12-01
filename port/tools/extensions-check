@@ -9,7 +9,7 @@ for fixture in port/fixtures/extensions/vsix-*; do
   mkdir -p "$out/pack/extension" && rm -rf "$out/pack/extension"/* && cp -R "$fixture"/. "$out/pack/extension/"
   (cd "$out/pack" && zip -qr "$out/$(basename "$fixture").vsix" extension)
 done
-(cd native && cargo build --release -q -p app)
+(cd native && cargo gc build --release -q -p app)
 source port/tools/gui-lock.sh
 source port/tools/vscode-src.sh
 tests=$PWD/port/fixtures/extensions/install-tests

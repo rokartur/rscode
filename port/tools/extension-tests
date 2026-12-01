@@ -26,7 +26,7 @@ if [[ ${APP:-port} == reference ]]; then
   SHELL=/bin/bash VSCODE_DEV=1 NODE_ENV=development timeout 600 "$REF/.build/electron/Code - OSS.app/Contents/MacOS/Code - OSS" "$REF" "${args[@]}" \
     --disable-extension GitHub.copilot-chat >"$OUT/log" 2>&1
 else
-  (cd native && cargo build --release -q -p app) || exit 1
+  (cd native && cargo gc build --release -q -p app) || exit 1
   # configuration-editing's extensions.json cases expect js-debug, a product.json built-in a new mirror lacks.
   port/tools/fetch-builtin-extensions >/dev/null || exit 1
   source port/tools/gui-lock.sh

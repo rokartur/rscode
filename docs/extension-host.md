@@ -68,7 +68,7 @@ The workbench does not need a running host to know what extensions contribute. `
 
 ## Check a change
 
-- `cargo test -p exthost` runs the protocol and session tests without a host.
+- `port/tools/cargo-test -p exthost` runs the protocol and session tests without a host.
 - `exthost/src/bin/exthost-probe.rs` starts a real host without a window, activates every built-in extension and prints a report.
 - `port/tools/api-tests` runs upstream's `vscode-api-tests` against the port. This is the check for any change to a main thread class.
 - `port/tools/extension-tests` runs the integration tests of one built-in extension.

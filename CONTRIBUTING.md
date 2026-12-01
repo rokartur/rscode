@@ -4,13 +4,13 @@ VSRustium is a 1:1 port of VS Code 1.148.0 to Rust and [GPUI](https://www.gpui.r
 
 ## Setup
 
-You need Rust (stable), [Bun](https://bun.sh) 1.4.5 and Node.js 24 (for VS Code's own install and compile).
+You need Rust (stable) with [cargo-gc](https://cargo-gc.leostera.dev) 0.2.0 (`cargo install cargo-gc --version 0.2.0 --locked`), [Bun](https://bun.sh) 1.4.5 and Node.js 24 (for VS Code's own install and compile). Every cargo command runs as `cargo gc <cmd>`: it removes the build artifacts no recent build used, so `native/target` stays bounded.
 
 ```sh
 git clone --branch 1.148.0 --depth 1 https://github.com/microsoft/vscode upstream
 (cd upstream && npx -y pnpm@12.16.0 install && npx -y pnpm@12.16.0 run compile)
 bun port/tools/build-exthost
-(cd native && cargo build --release -p app)
+(cd native && cargo gc build --release -p app)
 native/target/release/vsrustium
 ```
 
@@ -32,9 +32,9 @@ native/target/release/vsrustium
 ## The bar for a change
 
 - Match upstream 1.148.0: its behavior, look and tests. Cite the upstream file the change follows. A deliberate difference is a decision in `port/notes.md`.
-- A fix comes with a test that fails without it (`cargo test -p app <name>`).
+- A fix comes with a test that fails without it (`port/tools/cargo-test <name>`).
 - A UI change comes with a side-by-side check against VS Code: `port/tools/pixel-check` for still windows, `port/tools/ui-pair` for states reached by clicks and keys.
-- An `unsafe` block has a `// SAFETY:` comment and its file a row in the inventory of [docs/memory-safety.md](docs/memory-safety.md). `cargo clippy -p app -p exthost --all-targets -- -A clippy::all` fails without the comment, `bun port/tools/docs-check.ts` without the row.
+- An `unsafe` block has a `// SAFETY:` comment and its file a row in the inventory of [docs/memory-safety.md](docs/memory-safety.md). `cargo gc clippy -p app -p exthost --all-targets -- -A clippy::all` fails without the comment, `bun port/tools/docs-check.ts` without the row.
 - A change to a hot path comes with the numbers of its gate from before and after ([docs/performance.md](docs/performance.md)).
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org): `fix(titlebar): draw disabled Go Back in disabledForeground`.
 - Markdown: one paragraph per source line, no hard wrapping. UI labels use title-style capitalization, as upstream's.

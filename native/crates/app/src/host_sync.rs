@@ -992,7 +992,7 @@ mod tests {
     /// The real host on Bun takes every message of an open, an edit and a save without an error reply,
     /// and TypeScript reports diagnostics for the text the edit made.
     #[test]
-    #[ignore = "starts the extension host: VSCODE_GPUI_EXTENSIONS=<built extensions> cargo test -p app -- --ignored live_host"]
+    #[ignore = "starts the extension host: VSCODE_GPUI_EXTENSIONS=<built extensions> cargo gc test -p app -- --ignored live_host"]
     fn live_host_takes_edits_and_typescript_sees_the_new_text() {
         use exthost::rpc::Arg;
         use exthost::scan::scan_builtin_extensions;

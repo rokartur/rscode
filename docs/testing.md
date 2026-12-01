@@ -4,7 +4,9 @@ The port's bar is "the same as VS Code", so most checks compare with upstream: i
 
 ## Where tests run
 
-Builds and tests run on the build machine (the Studio), not on a laptop: `port/tools/studio 'cd native && cargo test -p app <name>'`. The tool mirrors the checkout, uncommitted changes included, and runs the command there. A tool that opens a window runs in a GUI lane: `port/tools/studio --lane '<command>'`. `port/tools/linux-build` and `port/tools/windows-build` run a command for the other two systems.
+Builds and tests run on the build machine (the Studio), not on a laptop: `port/tools/studio 'port/tools/cargo-test <name>'`. The tool mirrors the checkout, uncommitted changes included, and runs the command there. A tool that opens a window runs in a GUI lane: `port/tools/studio --lane '<command>'`. `port/tools/linux-build` and `port/tools/windows-build` run a command for the other two systems.
+
+`port/tools/cargo-test [-p <crate>] [<filter>...]` (default crate `app`) runs `cargo gc test` in `native/` and prints only compile errors, failed tests and the summary lines. It exits non-zero when cargo fails or when the filter matches no test, where `cargo test ... | rg` passes on both. Use it on any machine, through `port/tools/studio` too.
 
 `.github/workflows/ci.yml` runs on each push to `main` and each pull request: the repository checks (`ledger-check`, the tests of `port/tools`, `docs-check`, licenses, advisories) and `cargo test --workspace` on macOS, Linux and Windows. The Linux and Windows jobs are `expected-red` until milestones M23 and M24 close their test gaps. The checks that need the reference app and a window do not run there.
 
@@ -16,7 +18,7 @@ The workspace has about 4000 tests. The `app` suite takes about a minute after t
 |---|---|---|
 | Unit tests of a model | The logic matches upstream's test cases. | `#[test]` beside the module, in a `tests.rs` file or a `tests` module |
 | Workbench tests | A feature works through keys, clicks and commands in a window. | `#[gpui::test]` in `app/src/workbench` |
-| Extension host tests | The protocol and the session without a host. | `cargo test -p exthost` |
+| Extension host tests | The protocol and the session without a host. | `port/tools/cargo-test -p exthost` |
 | API tests | The extension API behaves as in VS Code. | `port/tools/api-tests`, `port/tools/extension-tests` |
 | Pixel checks | A still window looks the same. | `port/tools/pixel-check` |
 | Paired UI runs | A state reached by input looks the same. | `port/tools/ui-pair` with step files in `port/fixtures/ui-steps` |
@@ -67,7 +69,7 @@ A test with `#[ignore = "test.skip upstream"]` mirrors a test that upstream skip
 ## Before a report or a commit
 
 1. The narrowest check of the unit you changed.
-2. `cargo test` for each crate you touched.
+2. `port/tools/cargo-test -p <crate>` for each crate you touched.
 3. `bun port/tools/ledger-check.ts` and `bun port/tools/docs-check.ts`.
 4. For `unsafe` code: the checks of [memory-safety.md](memory-safety.md).
 5. For a hot path: the gate of [performance.md](performance.md), before and after.

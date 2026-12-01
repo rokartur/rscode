@@ -89,9 +89,9 @@ Each check fails on a violation. "Shown red" names the planted violation that pr
 Notes on the checks:
 
 - Clippy sees only the code of the OS it builds for, so the gate is one run per OS. `-A clippy::all` turns the other clippy lints off: the run is only the memory safety gate. All three run from a laptop through the Studio:
-  - macOS: `port/tools/studio 'cd native && cargo clippy --workspace --all-targets --locked -- -A clippy::all'`
+  - macOS: `port/tools/studio 'cd native && cargo gc clippy --workspace --all-targets --locked -- -A clippy::all'`
   - Windows: `port/tools/windows-build 'cargo xwin clippy -p app -p exthost --all-targets --target x86_64-pc-windows-msvc --locked -- -A clippy::all'`
-  - Linux: `port/tools/linux-build 'cd native && rustup component add clippy && cargo clippy --workspace --all-targets --locked -- -A clippy::all'`. The image of `port/tools/linux/Dockerfile` has no clippy, so each run adds it.
+  - Linux: `port/tools/linux-build 'cd native && rustup component add clippy && cargo gc clippy --workspace --all-targets --locked -- -A clippy::all'`. The image of `port/tools/linux/Dockerfile` has no clippy, so each run adds it.
 - An ignored advisory in `native/deny.toml` has a reason. If the reason no longer holds, remove the entry.
 - `.github/workflows/ci.yml` runs clippy in each `test` job, so once per OS. The Linux and Windows jobs are `expected-red` until their tests pass: a clippy failure there shows in the job but does not fail the workflow. Until then the `port/tools/windows-build` and `port/tools/linux-build` commands of this list are the gate for those two.
 
