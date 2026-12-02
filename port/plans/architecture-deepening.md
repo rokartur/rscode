@@ -134,6 +134,8 @@ Inside, two flat private lists, one line per feature: reactions to any model (ho
 
 **Tests that survive.** `extension_host_restart` tests at the `Workbench`. New: restart sends the host the same opening sequence as the first start.
 
+**Status.** Done on branch `refactor/m27-host-start`: `app/src/extension_host_start.rs`; variants, pick and findings in port/notes.md, "Architecture deepening".
+
 **Done when.** `rg -c 'run_extension_host\(' app/src` is one call; `rg 'cfg!\(test\)' app/src/workbench/extension_host_restart.rs` finds nothing in the start path; the new test passes; `window_s` and `ready_s` of `port/tools/bench` stay within budget.
 
 ## 5. Editor options as a module
