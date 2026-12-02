@@ -571,8 +571,8 @@ impl Workbench {
         scroll.restore_relative_cursor(editor, viewport);
         let changes: Vec<ContentChanged> = [eol_change, change].into_iter().flatten().collect();
         if !shown {
-            for change in &changes {
-                self.send_model_edit(&key.scheme, &key.path, change, cx);
+            for change in changes {
+                self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
             }
             self.host.send_visible_ranges(&self.editors);
             cx.notify();

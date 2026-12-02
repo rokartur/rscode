@@ -712,10 +712,7 @@ impl Workbench {
             model.mark_saved();
         }
         let Some(change) = change.or(eol_change) else { return false };
-        if self.editors.active().is_some_and(|editor| editor.document().is(scheme, path)) {
-            self.find_editor_edited(Some(&change));
-        }
-        self.send_model_edit(scheme, path, &change, cx);
+        self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
         true
     }
 

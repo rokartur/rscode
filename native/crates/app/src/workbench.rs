@@ -142,6 +142,7 @@ pub mod menubar;
 mod middle_scroll;
 mod drag_scrolling;
 mod minimap_view;
+mod model_events;
 pub mod logs_actions;
 pub mod interactive;
 mod kernel_picker;
@@ -1064,7 +1065,7 @@ impl Workbench {
         workbench.register_color_detector();
         workbench.register_standalone_color_picker();
         workbench.register_inline_completions();
-        workbench.register_language_detection(cx);
+        workbench.register_language_detection();
         workbench.register_rename();
         workbench.register_links();
         workbench.register_linked_editing();

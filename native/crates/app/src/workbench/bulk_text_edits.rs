@@ -11,7 +11,7 @@ use super::Workbench;
 use super::format::more_minimal_edits;
 use super::host_requests::{range, snippet_edits, uri_parts};
 use crate::editor::edit_stack::{MultiModelEditStackElement, SingleModelEditStackElement, UndoElement};
-use crate::editor::{ContentChanged, EditReason, Position, SharedModel, TextDocument, expand_snippet, uri_string};
+use crate::editor::{EditReason, Position, SharedModel, TextDocument, expand_snippet, uri_string};
 use crate::local_history;
 
 impl Workbench {
@@ -119,12 +119,12 @@ impl Workbench {
                 model.execute_edits(edits, None, EditReason::ApplyEdits)
             };
             if let Some(change) = change {
-                self.send_model_edit(scheme, path, &change, cx);
+                self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
             }
             if let Some(sequence) = eol
                 && let Some(change) = self.editors.model_mut(scheme, path).expect("resolved above").push_eol(sequence)
             {
-                self.send_model_edit(scheme, path, &change, cx);
+                self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
             }
         }
         if let Some(element) = undo_redo.borrow_mut().last_element_mut(&first_key) {
@@ -307,20 +307,9 @@ impl Workbench {
         model.push_undo_stop();
         model.mark_saved();
         if let Some(change) = change {
-            self.send_model_edit(scheme, path, &change, cx);
+            self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
         }
         true
-    }
-
-    /// The change of a model edited without the keyboard: with the cursor when the active editor shows it.
-    pub(super) fn send_model_edit(&mut self, scheme: &str, path: &Path, change: &ContentChanged, cx: &mut Context<Self>) {
-        match self.editors.active_index().filter(|&index| self.editors.editors[index].document().is(scheme, path)) {
-            Some(index) => self.host.send_content_change(&self.editors, self.editors.tab_model(index), change),
-            None => self.host.send_model_change(&self.editors, self.editors.model(scheme, path).expect("just edited"), change),
-        }
-        self.search_model_changed(scheme, path);
-        self.language_detection.content_changed(scheme, path);
-        self.semantic_tokens_content_changed(&uri_string(scheme, path), cx);
     }
 }
 

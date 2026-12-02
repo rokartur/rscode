@@ -90,7 +90,7 @@ impl Workbench {
             }
             let model = self.editors.model_mut(&element.scheme, &element.path).expect("checked above");
             if let Some(change) = model.apply_stack_element(element, direction) {
-                self.send_model_edit(&element.scheme, &element.path, &change, cx);
+                self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
             }
         }
         drop(elements);

@@ -2815,24 +2815,8 @@ impl Workbench {
 
     /// After a command that moves cursors only: scrolls to what it reveals and tells the host.
     pub(super) fn cursors_changed(&mut self, before: Vec<Selection>, reveal: Reveal, source: &str, cx: &mut Context<Self>) {
-        let scrolled = self.scroll_smoothly(cx, |editor, viewport| match reveal {
-            Reveal::Nothing => {}
-            Reveal::All => editor.reveal_cursors(source, viewport),
-            Reveal::Position(position) => editor.reveal_position(position, source, viewport),
-            Reveal::CenterIfOutside(position) => editor.reveal_range(position, position, VerticalReveal::CenterIfOutsideViewport, viewport),
-        });
         let moved = self.editors.active().expect("cursors change in the active editor").selections != before;
-        if moved {
-            self.record_navigation(Some(crate::navigation::Reason::of_source(source)));
-            self.output_cursor_moved();
-            self.find_editor_edited(None);
-            self.host.send_selection(self.editors.active().expect("still open"), source);
-            self.suggest_editor_changed(false, source, cx);
-        }
-        if scrolled {
-            self.editor_scrolled(cx);
-        }
-        cx.notify();
+        self.cursor_position_changed(super::model_events::Cursor { moved, source, reveal }, cx);
     }
 
     /// decorationsOverviewRuler.ts `_render`, in device pixels: word highlights, matched brackets and find matches in the center lane, the cursor

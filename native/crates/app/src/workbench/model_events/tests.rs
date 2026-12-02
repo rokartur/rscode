@@ -1,0 +1,144 @@
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use config::registry::Registry;
+use config::service::Settings;
+use exthost::scan::{file_uri, scan_extension};
+use gpui::{TestAppContext, VisualTestContext};
+use serde_json::{Value, json};
+
+use crate::host_sync::{HostMessage, HostSync};
+use crate::languages::Languages;
+use crate::theme::load_theme;
+use crate::workbench::Workbench;
+
+/// The test's folder holding `a.ts` with `text` and `.vscode/settings.json` with `settings`, opened with the
+/// language feature providers of `registrations` (method, arguments).
+fn open<'a>(text: &str, settings: Value, registrations: &[(&str, Value)], cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>, PathBuf) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-model-events-{}-{}", std::process::id(), crate::test_name()));
+    std::fs::create_dir_all(dir.join(".vscode")).unwrap();
+    std::fs::write(dir.join("a.ts"), text).unwrap();
+    std::fs::write(dir.join(".vscode/settings.json"), settings.to_string()).unwrap();
+    let workspace = config::workspace::Workspace::folder(dir.clone());
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let registrations: Vec<(String, Vec<Value>)> = registrations.iter().map(|(method, args)| (method.to_string(), args.as_array().unwrap().clone())).collect();
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(sender), cx);
+        workbench.watch_editor_focus(window, cx);
+        for (method, args) in registrations {
+            workbench.language_features.register(&method, args);
+        }
+        workbench.open_file(dir.join("a.ts"), true, window, cx);
+        window.focus(&workbench.editor_focus, cx);
+        workbench.inlay_hints_registrations_changed(cx);
+        workbench.color_providers_changed(cx);
+        workbench.linked_editing_reinitialize(false, cx);
+        workbench
+    });
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    (workbench, cx, receiver, dir)
+}
+
+/// Waits out every debounce, then answers each provider request sent so far; returns how many came per method.
+fn answer(receiver: &Receiver<HostMessage>, cx: &mut VisualTestContext) -> Vec<String> {
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    let mut asked = Vec::new();
+    for message in receiver.try_iter() {
+        let answer = match message.method {
+            "$provideCodeLenses" => json!({ "cacheId": 1, "lenses": [{ "cacheId": [1, 0], "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 }, "command": { "id": "lens.run", "title": "run" } }] }),
+            "$provideCodeActions" => json!({ "cacheId": 1, "actions": [] }),
+            "$provideSignatureHelp" => json!({ "id": 1, "signatures": [{ "label": "foo(a)", "parameters": [{ "label": "a" }] }], "activeSignature": 0, "activeParameter": 0 }),
+            "$provideInlayHints" | "$provideDocumentColors" | "$provideLinkedEditingRanges" => Value::Null,
+            _ => continue,
+        };
+        asked.push(message.method.to_owned());
+        let _ = message.reply.expect("a call").send(Ok(answer));
+    }
+    cx.run_until_parked();
+    asked
+}
+
+fn run(workbench: &gpui::Entity<Workbench>, command: &str, args: Vec<Value>, cx: &mut VisualTestContext) {
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, args, window, cx)));
+    cx.run_until_parked();
+}
+
+/// codelensController.ts, inlayHintsController.ts, colorDetector.ts and links.ts listen to the code editor's
+/// `onDidChangeModelContent`, which fires for a workspace edit of its model as for typing.
+#[gpui::test]
+fn a_workspace_edit_of_the_shown_model_asks_its_providers_again(cx: &mut TestAppContext) {
+    let registrations = [
+        ("$registerCodeLensSupport", json!([1, "*", 9])),
+        ("$registerInlayHintsProvider", json!([2, "*", null, 2])),
+        ("$registerDocumentColorProvider", json!([3, "*"])),
+    ];
+    let (workbench, cx, receiver, dir) = open("a\nb\n", json!({}), &registrations, cx);
+    let mut first = answer(&receiver, cx);
+    first.sort();
+    assert_eq!(first, ["$provideCodeLenses", "$provideDocumentColors", "$provideInlayHints"]);
+    let edit = json!([{ "resource": file_uri(&dir.join("a.ts")), "textEdit": { "range": { "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 1 }, "text": "https://example.com " } }]);
+    workbench.update(cx, |workbench, cx| workbench.apply_workspace_text_edits(&edit, &json!([]), files::operations::new_undo_group(), None, cx)).unwrap();
+    let mut again = answer(&receiver, cx);
+    again.sort();
+    again.dedup();
+    assert_eq!(again, ["$provideCodeLenses", "$provideDocumentColors", "$provideInlayHints"]);
+    // The editor worker's link provider found the new URL.
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.links.list.len(), 1));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// codeActionModel.ts `CodeActionOracle`, parameterHintsModel.ts `onCursorChange`, linkedEditing.ts and
+/// snippetController2.ts `_updateState` listen to `onDidChangeCursorPosition`, which a jump to the next snippet
+/// placeholder and an Alt+click adding a cursor fire.
+#[gpui::test]
+fn a_cursor_move_wakes_the_cursor_listeners(cx: &mut TestAppContext) {
+    let registrations = [
+        ("$registerCodeActionSupport", json!([1, "*", {}, "test", "test.ext", false])),
+        ("$registerSignatureHelpProvider", json!([2, "*", { "triggerCharacters": [], "retriggerCharacters": [] }])),
+        ("$registerLinkedEditingRangeProvider", json!([3, "*"])),
+    ];
+    let (workbench, cx, receiver, dir) = open("foo\nbar\n", json!({ "editor.linkedEditing": true }), &registrations, cx);
+    run(&workbench, "editor.action.insertSnippet", vec![json!({ "snippet": "x${1:y}z${2:w}$0" })], cx);
+    run(&workbench, "editor.action.triggerParameterHints", vec![], cx);
+    answer(&receiver, cx);
+    workbench.update_in(cx, |workbench, window, _| assert_eq!(workbench.key_context(window)["parameterHintsVisible"], json!(true)));
+    run(&workbench, "jumpToNextSnippetPlaceholder", vec![], cx);
+    let mut asked = answer(&receiver, cx);
+    asked.sort();
+    asked.dedup();
+    assert_eq!(asked, ["$provideCodeActions", "$provideLinkedEditingRanges", "$provideSignatureHelp"]);
+
+    workbench.read_with(cx, |workbench, _| assert!(workbench.editors.active().unwrap().snippet_session.is_some()));
+    workbench.update(cx, |workbench, cx| workbench.click_text(1, 0., alt(), false, 1, cx));
+    workbench.read_with(cx, |workbench, _| assert!(workbench.editors.active().unwrap().snippet_session.is_none(), "a cursor left the placeholders"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn alt() -> gpui::Modifiers {
+    gpui::Modifiers { alt: true, ..Default::default() }
+}
+
+/// outputView.ts `onDidChangeCursorPosition`: a click (`CursorChangeReason.Explicit`) off the last line turns
+/// auto scrolling off.
+#[gpui::test]
+fn a_click_in_the_output_view_locks_its_scroll(cx: &mut TestAppContext) {
+    let (workbench, cx, _, dir) = open("", json!({}), &[], cx);
+    let file = dir.join("exthost.log");
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadLogger", method: "$registerLogger".into(), args: vec![json!({ "id": "exthost", "name": "Extension Host", "resource": file_uri(&file) })] };
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_host_request(request, window, cx)));
+    run(&workbench, "workbench.action.output.toggleOutput", vec![], cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.focus_group(crate::editor::PANEL_GROUP, window, cx));
+    run(&workbench, "cursorBottom", vec![], cx);
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.output_view.scroll_lock));
+    workbench.update(cx, |workbench, cx| workbench.click_text(0, 0., gpui::Modifiers::default(), false, 1, cx));
+    workbench.read_with(cx, |workbench, _| assert!(workbench.output_view.scroll_lock));
+    std::fs::remove_dir_all(dir).unwrap();
+}
