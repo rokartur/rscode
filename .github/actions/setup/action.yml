@@ -88,7 +88,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: upstream
-        key: upstream-1.148.0-pnpm12.16.0-node24-${{ runner.os }}-${{ runner.arch }}
+        key: upstream-1.148.0-pnpm12.16.0-node24-trimmed-${{ runner.os }}-${{ runner.arch }}
     - name: VS Code 1.148.0
       if: steps.upstream.outputs.cache-hit != 'true'
       shell: bash
@@ -101,6 +101,8 @@ runs:
         cd upstream
         VSCODE_SKIP_NODE_VERSION_CHECK=1 npx -y pnpm@12.16.0 install
         npx -y pnpm@12.16.0 run compile
+        # Nothing the tests, build-exthost or the smoke run read (port/notes.md "CI"): about half of the cache.
+        rm -rf .git out build/node_modules node_modules/.pnpm/{electron@,@openai+codex,@github+copilot,@anthropic-ai+claude-agent-sdk,@microsoft+copilot-sdk,foundry-local-sdk}*
     # Saved here, not in a post step, so a failing test run later in the job still keeps it.
     - if: steps.upstream.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
