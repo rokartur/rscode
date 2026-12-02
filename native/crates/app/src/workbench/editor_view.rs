@@ -39,6 +39,7 @@ use super::minimap_view::minimap_info;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
 use super::terminal_editor::TERMINAL_EDITOR_SCHEME;
 use super::webview_panels::WEBVIEW_PANEL_SCHEME;
+use super::model_events::Cursor;
 use crate::brackets::BracketRange;
 use crate::editor::minimap::MinimapLayoutInfo;
 use crate::editor::{
@@ -2550,7 +2551,8 @@ impl Workbench {
         let editor = self.editors.active_mut().expect("folding controls show only with an editor open");
         let before = (editor.selections.clone(), editor.folding.hidden().to_vec());
         if editor.click_fold_control(line, icon, modifiers.alt, middle || modifiers.shift) {
-            self.cursors_changed(before.0, Reveal::CenterIfOutside(Position::new(line, 0)), "mouse", cx);
+            let moved = editor.selections != before.0;
+            self.cursor_position_changed(Cursor { moved, source: "mouse", reveal: Reveal::CenterIfOutside(Position::new(line, 0)) }, cx);
             self.folds_changed(&before.1);
         }
     }
@@ -2762,7 +2764,8 @@ impl Workbench {
                     Reveal::Nothing
                 }
             };
-            self.cursors_changed(before, if reveal { shown } else { Reveal::Nothing }, "mouse", cx);
+            let moved = editor.selections != before;
+            self.cursor_position_changed(Cursor { moved, source: "mouse", reveal: if reveal { shown } else { Reveal::Nothing } }, cx);
             return;
         }
         match click_count {
@@ -2775,14 +2778,17 @@ impl Workbench {
             },
             _ if select && (column_selection || modifiers.alt) => {
                 let shown = editor.column_select_to_pointer(line, mouse_column(visible), true);
-                self.cursors_changed(before, if reveal { shown } else { Reveal::Nothing }, "mouse", cx);
+                let moved = editor.selections != before;
+                self.cursor_position_changed(Cursor { moved, source: "mouse", reveal: if reveal { shown } else { Reveal::Nothing } }, cx);
                 return;
             }
             _ if select => editor.move_to_select(position),
             _ => editor.move_to(position, false),
         }
         let moved = editor.selections != before;
-        self.editor_edited_revealing(None, moved, "mouse", reveal, cx);
+        // `NavigationCommandRevealType.None` leaves the scroll.
+        let reveal = if reveal { Reveal::All } else { Reveal::Nothing };
+        self.cursor_position_changed(Cursor { moved, source: "mouse", reveal }, cx);
     }
 
     /// `editor.multiCursorModifier`: any value but `ctrlCmd` is Alt (editorOptions.ts `_multiCursorModifierFromString`).
@@ -2796,7 +2802,8 @@ impl Workbench {
         let editor = self.editors.active_mut().expect("text is clickable only with an editor open");
         let before = editor.selections.clone();
         let reveal = editor.column_select_to_pointer(line, mouse_column(visible), extend);
-        self.cursors_changed(before, reveal, "mouse", cx);
+        let moved = editor.selections != before;
+        self.cursor_position_changed(Cursor { moved, source: "mouse", reveal }, cx);
     }
 
     /// Runs an editor command; false when its precondition does not hold.
@@ -2808,15 +2815,10 @@ impl Workbench {
         let Some(reveal) = commands::run(editor, command, viewport) else {
             return false;
         };
-        self.cursors_changed(before, reveal, source, cx);
+        let moved = editor.selections != before;
+        self.cursor_position_changed(Cursor { moved, source, reveal }, cx);
         self.folds_changed(&hidden_before);
         true
-    }
-
-    /// After a command that moves cursors only: scrolls to what it reveals and tells the host.
-    pub(super) fn cursors_changed(&mut self, before: Vec<Selection>, reveal: Reveal, source: &str, cx: &mut Context<Self>) {
-        let moved = self.editors.active().expect("cursors change in the active editor").selections != before;
-        self.cursor_position_changed(super::model_events::Cursor { moved, source, reveal }, cx);
     }
 
     /// decorationsOverviewRuler.ts `_render`, in device pixels: word highlights, matched brackets and find matches in the center lane, the cursor

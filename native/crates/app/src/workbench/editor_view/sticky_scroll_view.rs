@@ -7,6 +7,7 @@ use gpui::{BoxShadow, ClickEvent, Context, Div, FocusHandle, HighlightStyle, Mod
 use serde_json::json;
 
 use super::{DECORATIONS_WIDTH, EditorMetrics, FoldControls, Workbench};
+use crate::workbench::model_events::Cursor;
 use crate::commands::Outcome;
 use super::super::goto_symbol::DEFINITION;
 use crate::editor::{OpenEditor, Position, Reveal, Selection, VERTICAL_SCROLLBAR_WIDTH, expand_tabs, utf16_column, column_x};
@@ -368,7 +369,8 @@ impl Workbench {
         let editor = self.editors.active_mut().expect("sticky lines show only with an editor open");
         let before = (editor.selections.clone(), editor.folding.hidden().to_vec());
         if editor.toggle_sticky_fold(line, index, viewport) {
-            self.cursors_changed(before.0, Reveal::Nothing, "api", cx);
+            let moved = editor.selections != before.0;
+            self.cursor_position_changed(Cursor { moved, source: "api", reveal: Reveal::Nothing }, cx);
             self.folds_changed(&before.1);
             self.editor_scrolled(cx);
         }
@@ -379,7 +381,8 @@ impl Workbench {
         let editor = self.editors.active_mut().expect("sticky lines show only with an editor open");
         let before = editor.selections.clone();
         editor.set_selections(vec![Selection::caret(position)]);
-        self.cursors_changed(before, reveal, "api", cx);
+        let moved = editor.selections != before;
+        self.cursor_position_changed(Cursor { moved, source: "api", reveal }, cx);
         window.focus(&self.editor_focus, cx);
     }
 

@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::editor_view::EDITOR_FONT;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
 use crate::editor::{OpenEditor, Position, TextDocument, char_column, utf16_column};
@@ -613,7 +615,7 @@ impl Workbench {
             })
             .collect();
         let change = editor.execute_edits(replaces, None, crate::editor::EditReason::Unknown("inlayHint.default"));
-        self.editor_edited(change, true, "api", cx);
+        self.model_content_changed(change, Cursor { moved: true, source: "api", reveal: Reveal::All }, cx);
         self.schedule_inlay_hints(Duration::ZERO, cx);
     }
 

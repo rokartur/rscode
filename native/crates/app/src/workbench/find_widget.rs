@@ -65,6 +65,8 @@ pub struct FindWidget {
     /// The model's version the matches were last found or updated in; an edit in another code editor of the model
     /// finds them again (`FindModelBoundToEditorModel` listens to the model's content changes).
     version_id: u32,
+    /// findModel.ts `_ignoreModelContentChanged`: the find's own edits and selections are no outside change.
+    ignore_own_change: bool,
     /// The width the sash set (`_resized`).
     resized_width: Option<f32>,
     /// The widget width and pointer x when a sash drag started.
@@ -116,6 +118,7 @@ impl FindWidget {
             button_focus,
             model_id: None,
             version_id: 0,
+            ignore_own_change: false,
             resized_width: None,
             sash_drag: None,
             sash_hover: None,
@@ -319,16 +322,10 @@ impl Workbench {
         let moved = self.editors.active().expect("checked above").selections != selections;
         // findModel.ts reveals matches with `ScrollType.Smooth`.
         let scrolled = self.animate_scroll_from(scroll, cx) || self.editors.viewport.top_whitespace != top_whitespace;
-        let editor = self.editors.active().expect("checked above");
-        self.find.version_id = editor.text_model().version_id;
-        match &change {
-            Some(change) => {
-                self.host.send_content_change(&self.editors, editor, change);
-                self.host.send_visible_ranges(&self.editors);
-            }
-            None if moved => self.host.send_selection(editor, "api"),
-            None => {}
-        }
+        self.find.version_id = self.editors.active().expect("checked above").text_model().version_id;
+        self.find.ignore_own_change = true;
+        self.model_content_changed(change, crate::workbench::model_events::Cursor { moved, source: "api", reveal: crate::editor::Reveal::Nothing }, cx);
+        self.find.ignore_own_change = false;
         if scrolled {
             self.editor_scrolled(cx);
         }
@@ -620,6 +617,9 @@ impl Workbench {
     /// An edit the find did not make: its matches follow the text, and the next search starts at the cursor.
     /// The multi-cursor session ends unless it made the cursor change.
     pub(super) fn find_editor_edited(&mut self, change: Option<&ContentChanged>) {
+        if self.find.ignore_own_change {
+            return;
+        }
         let viewport = self.editors.viewport;
         let match_mode = self.selected_text_match_mode();
         let Some(editor) = self.editors.active_mut() else { return };

@@ -568,7 +568,7 @@ impl Workbench {
         let text = self.notebook_find_replace_pattern().build(found.matches.as_deref(), find.state.preserve_case);
         let edits = vec![(found.range.clone(), text)];
         let uri = find.matches[cell].uri.clone();
-        self.notebook_find_edit_cell(&uri, edits);
+        self.notebook_find_edit_cell(&uri, edits, cx);
         self.notebook_find_research(cx);
         cx.notify();
     }
@@ -585,20 +585,19 @@ impl Workbench {
             .map(|cell| (cell.uri.clone(), cell.content.iter().map(|found| (found.range.clone(), pattern.build(found.matches.as_deref(), preserve_case))).collect()))
             .collect();
         for (uri, edits) in cells {
-            self.notebook_find_edit_cell(&uri, edits);
+            self.notebook_find_edit_cell(&uri, edits, cx);
         }
         self.notebook_find_research(cx);
         cx.notify();
     }
 
     /// One edit of a cell's text model, sent to the extension host as any model change.
-    fn notebook_find_edit_cell(&mut self, uri: &Value, edits: Vec<(Range<Position>, String)>) {
+    fn notebook_find_edit_cell(&mut self, uri: &Value, edits: Vec<(Range<Position>, String)>, cx: &mut Context<Self>) {
         let Ok((scheme, path)) = super::uri_parts(uri) else { return };
         let Some(editor) = self.editors.model_mut(scheme, &path) else { return };
         let edits = edits.into_iter().map(|(range, text)| (range.start, range.end, text, false)).collect();
         let Some(change) = editor.execute_edits(edits, None, crate::editor::EditReason::Unknown("bulkEdit")) else { return };
-        let editor = self.editors.model(scheme, &path).expect("edited above");
-        self.host.send_model_change(&self.editors, editor, &change);
+        self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
     }
 
     /// The find matches of a cell editor: the source matches and which of them is the current one

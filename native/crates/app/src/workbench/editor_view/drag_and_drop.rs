@@ -4,6 +4,8 @@
 use gpui::{Context, CursorStyle, Div, Modifiers, Rgba, div, prelude::*, px, rgb};
 
 use super::Workbench;
+use crate::workbench::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::editor::{Position, Selection, column_at_visible, drag_and_drop, column_x};
 use crate::theme::ThemeKind;
 
@@ -68,7 +70,7 @@ impl Workbench {
             }
         };
         let moved = editor.selections != before;
-        self.editor_edited(change, moved, "mouse", cx);
+        self.model_content_changed(change, Cursor { moved: moved, source: "mouse", reveal: Reveal::All }, cx);
     }
 
     /// `_onEditorMouseDropCanceled`: a key press or the release away from the text ends the drag without a drop.

@@ -18,6 +18,8 @@ use super::content_hover_view::RADIUS;
 use super::editor_message::layout_in_page;
 use super::peek_view::UI_FONT;
 use super::hover::{HoverContent, HoverOptions};
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::menus::{ALWAYS_SHOW_INLINE_TOOLBAR, MenuAction, MenuId, menu_actions, menu_group_actions};
 use super::editor_view::EDITOR_FONT;
 use crate::commands::Outcome;
@@ -767,7 +769,7 @@ impl Workbench {
                 let mut edits = vec![(item.edit.start, item.edit.end, String::new(), false)];
                 edits.extend(item.additional_edits.iter().map(|(start, end, text)| (*start, *end, text.clone(), false)));
                 let change = editor.execute_edits(edits, Some(vec![crate::editor::Selection::caret(item.edit.start)]), EditReason::Unknown("inlineSuggestion.accept"));
-                self.editor_edited(change, true, "inlineSuggestion.accept", cx);
+                self.model_content_changed(change, Cursor { moved: true, source: "inlineSuggestion.accept", reveal: Reveal::All }, cx);
                 let snippets = [(item.edit.start, item.edit.start, template.as_str(), false)];
                 self.insert_snippets(super::snippet_controller::SnippetInsert { snippets: &snippets, clipboard: None, undo_stop_before: false, undo_stop_after: true, reason: "inlineSuggestion.accept" }, cx);
             }
@@ -781,7 +783,7 @@ impl Workbench {
                 edits.extend(item.additional_edits.iter().map(|(start, end, text)| (*start, *end, text.clone(), false)));
                 let change = editor.execute_edits(edits, Some(selections), EditReason::Unknown("inlineSuggestion.accept"));
                 editor.push_undo_stop();
-                self.editor_edited(change, true, "inlineSuggestion.accept", cx);
+                self.model_content_changed(change, Cursor { moved: true, source: "inlineSuggestion.accept", reveal: Reveal::All }, cx);
             }
         }
         if let Some(id) = item.command["id"].as_str().filter(|id| !id.is_empty()) {
@@ -822,7 +824,7 @@ impl Workbench {
         let edits = replacements.into_iter().map(|edit| (edit.start, edit.end, edit.text, false)).collect();
         let change = editor.execute_edits(edits, Some(selections), EditReason::Unknown("inlineSuggestion.accept"));
         self.host.send("ExtHostLanguageFeatures", "$handleInlineCompletionPartialAccept", vec![json!(item.handle), json!(item.pid), json!(item.idx), json!(text.encode_utf16().count()), json!({ "kind": if kind == PartialKind::Word { 0 } else { 1 }, "acceptedLength": text.encode_utf16().count() })]);
-        self.editor_edited(change, true, "inlineSuggestion.accept", cx);
+        self.model_content_changed(change, Cursor { moved: true, source: "inlineSuggestion.accept", reveal: Reveal::All }, cx);
     }
 
     /// ghostTextView.ts: a ghost text part drawn in the gap of its injected text in `editorGhostText.foreground`, italic

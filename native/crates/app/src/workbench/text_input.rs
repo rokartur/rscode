@@ -15,9 +15,11 @@ use super::auto_save::SaveReason;
 use super::text_files::SaveOptions;
 use serde_json::json;
 
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::editor::save_participants::SaveParticipants;
 use crate::editor::edit_stack::{TYPING_LABEL, UndoElement};
-use crate::editor::{ContentChanged, Position, Selection, uri_string, utf16_column};
+use crate::editor::{Position, Selection, uri_string, utf16_column};
 use crate::local_history;
 
 /// The text participants to run: all, or the ones `SaveParticipantsContribution` registers before or after
@@ -40,17 +42,6 @@ impl Workbench {
         cx.stop_propagation();
         let typing = self.commands.get("type").expect("editor_commands registers type");
         drop(typing(self, vec![json!({ "text": "\n" })], window, cx));
-    }
-
-    /// Tells the host about a content change or a cursor move, and reveals the cursor (cursor.ts `revealAll`).
-    pub(super) fn editor_edited(&mut self, change: Option<ContentChanged>, moved: bool, source: &str, cx: &mut Context<Self>) {
-        self.editor_edited_revealing(change, moved, source, true, cx);
-    }
-
-    /// `editor_edited`, revealing the cursor only with `reveal` (`NavigationCommandRevealType.None` leaves the scroll).
-    pub(super) fn editor_edited_revealing(&mut self, change: Option<ContentChanged>, moved: bool, source: &str, reveal: bool, cx: &mut Context<Self>) {
-        let reveal = if reveal { crate::editor::Reveal::All } else { crate::editor::Reveal::Nothing };
-        self.model_content_changed(change, super::model_events::Cursor { moved, source, reveal }, cx);
     }
 
     /// fileCommands.ts `save`: the editor's model, also when clean (`force`).
@@ -226,11 +217,11 @@ impl EntityInputHandler for Workbench {
         };
         let editor = self.editors.active_mut().expect("input goes to the active editor");
         let change = editor.type_replacing(text, previous, next, "type");
-        self.editor_edited(change, false, "keyboard", cx);
+        self.model_content_changed(change, Cursor { moved: false, source: "keyboard", reveal: Reveal::All }, cx);
         if self.overtype {
             let editor = self.editors.active_mut().expect("input goes to the active editor");
             let change = editor.overtype_composed(text);
-            self.editor_edited(change, false, "keyboard", cx);
+            self.model_content_changed(change, Cursor { moved: false, source: "keyboard", reveal: Reveal::All }, cx);
         }
     }
 
@@ -256,7 +247,7 @@ impl EntityInputHandler for Workbench {
         }
         let marked_start = utf16_column(&editor.document().lines[start.line], start.column);
         self.marked_text = (!new_text.is_empty()).then(|| marked_start..marked_start + new_text.encode_utf16().count());
-        self.editor_edited(change, false, "keyboard", cx);
+        self.model_content_changed(change, Cursor { moved: false, source: "keyboard", reveal: Reveal::All }, cx);
     }
 
     /// `_updateCharacterBounds`: where the chars of `range` draw, so the IME's candidate window opens below them.

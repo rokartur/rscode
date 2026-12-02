@@ -14,6 +14,8 @@ use super::host_requests::{range, uri_parts};
 use super::snippet_completions::SNIPPET_PROVIDER;
 use super::tab_completion::TAB_COMPLETION_PROVIDER;
 use super::snippet_controller::{SNIPPET_CHOICE_PROVIDER, SnippetInsert};
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::{EditReason, OpenEditor, Position, Selection, pattern_words, utf16_column, word_definition};
 use crate::filters::FuzzyScoreOptions;
@@ -805,7 +807,7 @@ impl Workbench {
             .collect();
         let model_id = editor.model_id;
         if change.is_some() {
-            self.editor_edited(change, true, "suggest", cx);
+            self.model_content_changed(change, Cursor { moved: true, source: "suggest", reveal: Reveal::All }, cx);
         }
         self.cancel_suggest(false, cx);
         let snippets: Vec<(Position, Position, &str, bool)> = ranges.into_iter().map(|(start, end)| (start, end, template.as_str(), keep_whitespace)).collect();
@@ -863,7 +865,7 @@ impl Workbench {
                 if did_type || undo_stop_after {
                     editor.push_undo_stop();
                 }
-                workbench.editor_edited(change, true, "suggest", cx);
+                workbench.model_content_changed(change, Cursor { moved: true, source: "suggest", reveal: Reveal::All }, cx);
             });
         })
         .detach();

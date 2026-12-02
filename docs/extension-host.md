@@ -50,7 +50,7 @@ A method of a proxy `route` claims whole and that has no arm answers `Unknown me
 
 `app/src/host_sync.rs::HostSync` is the workbench's only door to the host.
 
-- State: `send_changes`, `send_tabs`, `send_content_change` and their siblings tell the host about documents, editors and tabs, as `mainThreadDocumentsAndEditors.ts` does.
+- State: `send_changes`, `send_tabs`, `send_model_change` and their siblings tell the host about documents, editors and tabs, as `mainThreadDocumentsAndEditors.ts` does.
 - Requests: `app/src/host_sync.rs::call` returns a receiver for the answer. `app/src/host_sync.rs::call_cancellable` cancels the request in the host when the receiver is dropped.
 - Activation: `app/src/host_sync.rs::activate_by_event` sends one `$activateByEvent` per event and shares its answer.
 

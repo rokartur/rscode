@@ -598,12 +598,7 @@ impl Workbench {
         editor.push_undo_stop();
         let change = editor.execute_edits(edits, Some(endings).filter(|endings| !endings.is_empty()), EditReason::Unknown("deleteResultBlock"));
         editor.push_undo_stop();
-        if let Some(change) = change {
-            let index = self.editors.active_index().expect("checked above");
-            self.host.send_content_change(&self.editors, self.editors.tab_model(index), &change);
-            let path = self.editors.editors[index].document().path.clone();
-            self.search_editor_edited(&path, &change);
-        }
+        self.model_content_changed(change, crate::workbench::model_events::Cursor { moved: true, source: "api", reveal: crate::editor::Reveal::Nothing }, cx);
         cx.notify();
     }
 

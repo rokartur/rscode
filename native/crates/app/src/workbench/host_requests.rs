@@ -17,6 +17,8 @@ use super::Workbench;
 use super::auto_save::SaveReason;
 use super::bulk_text_edits::document_end;
 use super::snippet_controller::SnippetInsert;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::editor::{
     CursorEdit, EditReason, OpenEditor, Position, Replace, Selection, SnippetText, TextDocument, VerticalReveal, char_column, end_of, expand_snippet,
     on_disk, selections_after, text_between, uri_string,
@@ -607,7 +609,7 @@ impl Workbench {
             return Ok(json!(false));
         }
         if let Some(eol_change) = options["setEndOfLine"].as_u64().and_then(|sequence| editor.push_eol(sequence)) {
-            self.host.send_model_change(&self.editors, self.editors.active().expect("with_host_editor made it active"), &eol_change);
+            self.model_content_changed(Some(eol_change), Cursor::model_change(), cx);
         }
         let editor = self.editors.active_mut().expect("with_host_editor made it active");
         let edits = edits
@@ -627,7 +629,7 @@ impl Workbench {
             editor.push_undo_stop();
         }
         if change.is_some() {
-            self.editor_edited(change, true, "MainThreadTextEditor", cx);
+            self.model_content_changed(change, Cursor { moved: true, source: "MainThreadTextEditor", reveal: Reveal::All }, cx);
         }
         Ok(json!(true))
     }

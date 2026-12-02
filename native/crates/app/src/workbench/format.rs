@@ -13,6 +13,8 @@ use super::auto_save::SaveReason;
 use super::host_requests::range as model_range;
 use super::text_files::SaveOptions;
 use super::text_input::SavePhase;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::dialog;
 use crate::editor::{ContentChanged, EditReason, OpenEditor, Position, utf16_column};
@@ -584,7 +586,7 @@ impl Workbench {
             editor.reveal_range(head, head, crate::editor::VerticalReveal::CenterIfOutsideViewport, viewport);
         }
         for change in changes {
-            self.editor_edited(Some(change), true, "formatEditsCommand", cx);
+            self.model_content_changed(Some(change), Cursor { moved: true, source: "formatEditsCommand", reveal: Reveal::All }, cx);
         }
         true
     }

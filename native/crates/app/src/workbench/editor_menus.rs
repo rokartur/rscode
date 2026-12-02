@@ -8,6 +8,8 @@ use gpui::{Bounds, Context, Div, Pixels, Point, Rgba, Size, Stateful, Window, ca
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::minimap::{MinimapSide, MinimapSize};
 use crate::editor::{Position, column_at_visible};
@@ -152,7 +154,7 @@ impl Workbench {
         let position = Position::new(line, column_at_visible(&editor.document().lines[line], visible, editor.document().indentation.tab_size));
         if !editor.selections.iter().any(|selection| selection.start() <= position && position <= selection.end()) {
             editor.move_to(position, false);
-            self.editor_edited(None, true, "mouse", cx);
+            self.model_content_changed(None, Cursor { moved: true, source: "mouse", reveal: Reveal::All }, cx);
         }
         let uri = document_uri(self.editors.active().expect("checked above"));
         let context = self.key_context(window);
@@ -181,7 +183,8 @@ impl Workbench {
         if on_line_numbers && !touched {
             let before = editor.selections.clone();
             editor.set_selections(vec![crate::editor::Selection { anchor: Position::new(line, 0), head: line_end }]);
-            self.cursors_changed(before, crate::editor::Reveal::Nothing, "api", cx);
+            let moved = editor.selections != before;
+            self.cursor_position_changed(Cursor { moved, source: "api", reveal: Reveal::Nothing }, cx);
         }
         let editor = self.editors.active().expect("checked above");
         let mut context = self.key_context(window);
