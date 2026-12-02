@@ -146,6 +146,8 @@ Inside, two flat private lists, one line per feature: reactions to any model (ho
 
 **Tests that survive.** The settings tests of each feature. New: tests per option at the module (default, invalid value, `[lang]`), against editorOptions.ts.
 
+**Status.** Done on branch `refactor/m27-editor-options`: `app/src/workbench/editor_options.rs`; variants, pick and findings in port/notes.md, "Architecture deepening". Still open, in the M27 ledger row: the read once per settings change, and the global reads without `[lang]` (a gap of the editor/common row).
+
 **Done when.** `rg 'self\.setting\("editor\.' app/src -g '!**/tests.rs'` finds matches only in the module; `app/src/workbench/scroll_frame_time.rs` and the typing gate report before and after.
 
 ## 6. Language feature registrations decoded once
