@@ -156,6 +156,8 @@ Inside, two flat private lists, one line per feature: reactions to any model (ho
 
 **Goal.** One module knows the shape of each `$register*` and `$provide*`: named fields in, a call out.
 
+**Status.** Done on branch `refactor/m27-language-registrations`: `app/src/language_features.rs::Registration::decode`; variants, pick and findings in port/notes.md, "Architecture deepening". Still open, in the M27 ledger row: the `$provide*` calls stay built by each feature.
+
 **Done when.** `rg 'registration\.args(\[|\.get\()|\.args\.get\(\d\)' app/src/workbench -g '!**/tests.rs'` finds nothing; `port/tools/api-tests` gives the counts of the commit before.
 
 ## 2. One pass over the editors of every group
