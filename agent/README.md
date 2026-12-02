@@ -22,3 +22,4 @@ ORRRCSVS keeps upstream VSRustium (`native/`, `port/`, and the VS Code checkout 
 - Human remotes and product note: [`ORRRCSVS.md`](../ORRRCSVS.md)
 - Pull upstream: [`SYNC.md`](SYNC.md)
 - Future harness shape: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- Feature roadmap (what to build): [`docs/FEATURES.md`](docs/FEATURES.md)

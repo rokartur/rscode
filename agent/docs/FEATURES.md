@@ -1,0 +1,166 @@
+# ORRRCSVS agentic features roadmap
+
+This file is the checklist of agent harness and agentic product work for ORRRCSVS. Agents and humans should read it before planning or implementing AI features. Keep status current when a row ships or is deferred.
+
+**Product context:** ORRRCSVS is a soft fork of [VSRustium](https://github.com/rokartur/vsrustium) (VS Code rebuilt in Rust on GPUI). Upstream ships **no AI** by decision: no Copilot Chat, inline chat, language-model providers, MCP UI, agent sessions, or AI sign-in. Extension APIs such as `vscode.lm` and `vscode.chat` stay **inert** so third-party extensions still load. ORRRCSVS fills that gap as an **overlay harness** under [`agent/`](../), not by cloning Microsoft Copilot.
+
+**Related docs:** [`ARCHITECTURE.md`](ARCHITECTURE.md) (boundaries), [`../README.md`](../README.md) (overlay home), [`../SYNC.md`](../SYNC.md) (upstream sync), [`../../AGENTS.overlay.md`](../../AGENTS.overlay.md) (agent rules).
+
+**Status legend:** `todo` · `doing` · `done` · `deferred` · `wont`
+
+---
+
+## A. Core harness (must-have)
+
+Build these first. Without them there is no real agent.
+
+| ID | Feature | Description | Status |
+|---|---|---|---|
+| A1 | Agent loop | Model → tool_calls → execute → results → repeat; cancel, timeout, max steps | todo |
+| A2 | Provider layer | Pluggable LLM backends (OpenAI-compatible, Anthropic, local/Ollama, etc.); secrets outside the repo (OS keychain / env) | todo |
+| A3 | Tool runtime | Typed tools with permissions, streaming progress, structured errors | todo |
+| A4 | Context assembly | Rules (`AGENTS*`, project rules), open files, selection, git diff, search hits, graphify hints; stay inside token budget | todo |
+| A5 | Chat panel UI | Side bar / secondary side bar; threads; streaming tokens and tool cards | todo |
+| A6 | Modes | Ask (read-only) / Agent (edit) / Plan (propose then wait for confirm) | todo |
+| A7 | Edit application | Propose multi-file diffs; apply / reject; undo | todo |
+| A8 | Terminal tool | Run commands with cwd, timeout, output capture; approval policy | todo |
+| A9 | Session persistence | Save / resume threads; export transcript | todo |
+| A10 | Settings | Model, API base URL, keys, tool allowlists, step/token budgets | todo |
+
+**Likely homes (see ARCHITECTURE.md):** loop/tools/providers in `agent/` then `native/crates/agent_*`; chat as a thin Workbench view; never block the GPUI main thread on LLM or network I/O.
+
+---
+
+## B. Editor-native agent features (parity)
+
+Features users expect from Cursor / Copilot-class products.
+
+| ID | Feature | Description | Status |
+|---|---|---|---|
+| B1 | Inline edit (Cmd-K style) | Selection → instruction → in-editor diff | todo |
+| B2 | Inline completion | Ghost-text completions; separable from the agent loop | todo |
+| B3 | @-mentions | Attach files, folders, symbols, docs, git, terminals, URLs into context | todo |
+| B4 | Apply / accept hunks | Per-hunk accept in multi-file patches | todo |
+| B5 | Checkpoints / restore | Snapshot before an agent wave; one-click rewind | todo |
+| B6 | Rules system | User + project + glob-scoped rules (align with `.cursor/rules` and `AGENTS*.md`) | todo |
+| B7 | MCP client | Connect MCP servers; expose tools to the agent (VSRustium left MCP out) | todo |
+| B8 | Subagents | Parallel explore / test / review workers with scoped tools | todo |
+| B9 | Hooks | Pre/post tool, stop, commit hooks (graphify auto-update already uses this pattern) | todo |
+| B10 | Image / screenshot in chat | Vision for UI bugs; native screenshots are a strength | todo |
+| B11 | Voice / dictation | Optional; upstream left speech out | deferred |
+| B12 | Extension LM / Chat API | Real `vscode.lm` / `vscode.chat` providers so marketplace AI extensions work | todo |
+
+---
+
+## C. Unique ORRRCSVS / VSRustium-native features
+
+Differentiate on Rust/GPUI, soft-fork hygiene, and local-first defaults—not on cloning Electron AI UIs.
+
+| ID | Feature | Gap we fill | Status |
+|---|---|---|---|
+| C1 | Native-perf agent | Agent + UI without Electron AI tax; keep main thread free | todo |
+| C2 | Graphify-first context | Codebase Q&A and blast-radius via `graphify-out/` (not only embedding RAG) | todo |
+| C3 | Soft-fork sync hygiene | Prefer `agent/` overlay; warn before editing upstream-owned `native/` / `port/` | todo |
+| C4 | Port-aware agent | Understand ledger / `ARCHITECTURE.md` / 1:1 port rules when touching VSRustium code | todo |
+| C5 | Privacy-local by default | No Microsoft telemetry/sign-in; local models first-class (matches VSRustium ethos) | todo |
+| C6 | Deterministic tool replay | Record tool traces for CI and evals | todo |
+| C7 | GPUI retained-mode awareness | Know UI hot paths / `cx.notify()` when editing workbench views | todo |
+| C8 | Built-in bench / test gates | Can run `port/tools/cargo-test` / pixel checks; refuse “done” until green when asked | todo |
+| C9 | Import from Cursor / VS Code | Extend settings import to rules, MCP configs, ignore patterns | todo |
+| C10 | Agent-as-crate | Open harness others can embed; optional cloud later | todo |
+
+---
+
+## D. Market gaps we can own
+
+Strategic opportunities beyond checklist parity.
+
+| ID | Gap | Opportunity | Status |
+|---|---|---|---|
+| D1 | Opaque commercial harnesses | Open, auditable tool loop + permission model | todo |
+| D2 | Cloud-only agents | Strong offline / air-gapped path | todo |
+| D3 | Context pollution | Graph + rules + protected paths beats dump-all-files | todo |
+| D4 | AI that fights the editor | Harness designed for GPUI / Workbench invariants from day one | todo |
+| D5 | Dead extension AI APIs in VSRustium | Re-enable `vscode.lm` / `vscode.chat` with ORRRCSVS providers | todo |
+| D6 | No “port maintainer” agent | Mode specialized for VS Code→Rust port work (ledger, notes, tests) | todo |
+| D7 | Weak eval culture in editor AI | Fixture transcripts + golden tool traces as first-class | todo |
+
+---
+
+## E. Explicit non-goals (near term)
+
+Do not spend harness MVP effort on these unless product priority changes.
+
+| ID | Non-goal | Reason |
+|---|---|---|
+| E1 | Microsoft Copilot account / telemetry stack | Conflicts with VSRustium privacy decisions |
+| E2 | Rewriting large 1:1-ported workbench modules for AI | Breaks soft-fork sync; prefer thin hooks |
+| E3 | Secrets or vendor API keys in the public tree | Security; repo is public |
+| E4 | Full Windows polish before harness MVP | Upstream Windows still in progress |
+| E5 | Remote / tunnels AI | VSRustium left remotes out by decision |
+| E6 | Replacing VSRustium extension host with a custom one | Extensions must keep running unchanged |
+
+---
+
+## F. Build phases
+
+| Phase | Scope | Exit criteria | Status |
+|---|---|---|---|
+| 0 | Docs | This file + ARCHITECTURE boundaries agreed | doing |
+| 1 | Skeleton | `agent-core` (or `agent/`) loop, tool trait, mock provider; no UI | todo |
+| 2 | Tools MVP | `read_file`, search, `apply_patch`, `run_terminal`; Ask vs Agent permissions | todo |
+| 3 | Chat UI | Streaming panel + thread store; work off UI thread | todo |
+| 4 | Editor integration | Inline edit, @files, checkpoints | todo |
+| 5 | Differentiators | Graphify tool, protected-path policy, MCP, `vscode.lm` bridge, Cursor rules import | todo |
+| 6 | Subagents + hooks + evals | Parallel workers, richer hooks, CI harness tests | todo |
+
+---
+
+## G. MVP cut (smallest useful product)
+
+Ship this slice before expanding:
+
+1. **A1–A4, A6–A8, A10** — loop, providers, tools, context, modes, edits, terminal, settings  
+2. **A5** — streaming chat panel  
+3. **A7** — multi-file apply  
+4. **C2** — graphify query as a tool  
+5. **C3** — protected-path warnings  
+
+Done when: a user can Ask or Agent over a workspace, apply a multi-file patch, run a terminal command with approval, and query the code graph—without editing upstream port files by accident.
+
+---
+
+## H. Upstream voids ORRRCSVS is filling
+
+Taken from VSRustium `port/notes.md` decisions (AI removed). Each row is a product opportunity for this overlay.
+
+| Upstream void | ORRRCSVS response (feature IDs) |
+|---|---|
+| Copilot Chat / chat views removed | A5, B12 |
+| Inline chat / language models removed | A2, B1, B2 |
+| MCP and agent parts removed | A1, B7, B8 |
+| Accounts / AI sign-in removed | A2, A10, C5 (local keys; no MS account required) |
+| Embeddings / code mapper / canvases / sessions removed | A4, A9, B5; embeddings optional later |
+| `vscode.lm` / `vscode.chat` inert | B12, D5 |
+| Agents window profile left out | A5, A9 |
+| AI search results left out | Tool-backed search via A3 + existing `search` crate |
+| Secondary side bar empty with AI off | Chat / agent view can occupy it (A5) |
+
+---
+
+## I. Implementation notes for agents
+
+- Prefer new code under `agent/` until an intentional Cargo workspace integration.  
+- Thin hooks only into `native/crates/app` workbench; do not rewrite 1:1-ported modules for AI.  
+- GPUI main thread must never wait on LLM or network I/O.  
+- No credentials in commits, fixtures, or docs.  
+- After shipping a row, set its **Status** in this file in the same PR/commit when practical.  
+- After code changes, graphify auto-updates via git/Cursor hooks; after doc-only changes to this roadmap, a full graph rebuild is optional.
+
+---
+
+## J. Change log
+
+| Date | Change |
+|---|---|
+| 2026-12-02 | Initial roadmap (sections A–J) from soft-fork scaffold planning |

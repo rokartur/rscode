@@ -27,6 +27,7 @@ Prefer keeping custom work under `agent/` so merges into `native/` and `port/` s
 | Path | Purpose |
 |---|---|
 | [`agent/`](agent/) | Agent harness scaffold and sync docs |
+| [`agent/docs/FEATURES.md`](agent/docs/FEATURES.md) | Agentic feature roadmap, gaps, phases, MVP |
 | [`AGENTS.overlay.md`](AGENTS.overlay.md) | Soft-fork rules for agents |
 | [`.cursor/rules/`](.cursor/rules/) | Cursor rules for overlay vs port work |
 | [`AGENTS.md`](AGENTS.md) | Upstream VSRustium agent instructions (with ORRRCSVS pointer at top) |

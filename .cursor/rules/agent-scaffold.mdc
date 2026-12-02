@@ -13,4 +13,5 @@ This phase is scaffold only: docs and structure under `agent/`, no LLM runtime, 
 - Keep harness design, sync docs, and future stubs under `agent/`.
 - Do not add `native/crates/agent_*` or edit `native/Cargo.toml` until an intentional integration phase.
 - Update `agent/docs/ARCHITECTURE.md` when boundaries change; update `agent/SYNC.md` when remotes or merge policy change.
+- Feature roadmap lives in `agent/docs/FEATURES.md` — consult it before building harness work; mark row statuses when features ship.
 - Public tree: no secrets in examples or config samples.

@@ -4,6 +4,8 @@ Status: scaffold only. No runtime crates, LLM providers, or chat UI in this phas
 
 ORRRCSVS will add an agent harness beside VSRustium without absorbing the port. Upstream left AI features out of VSRustium on purpose; this overlay is where that work lives until a later phase adds thin integration points.
 
+**Feature checklist:** [`FEATURES.md`](FEATURES.md) — every agentic feature, unique gap, phase, and MVP cut. Update statuses there when work lands.
+
 ## Intended boundaries (future)
 
 | Area | Likely home | Notes |

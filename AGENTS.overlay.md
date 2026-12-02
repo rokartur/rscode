@@ -26,6 +26,10 @@ Put new harness design and code under `agent/` first. Only add thin hooks into `
 - Conflicts in upstream trees: favor upstream unless preserving a documented ORRRCSVS hook.
 - Conflicts in overlay files (`agent/`, `.cursor/rules/`, this file, `ORRRCSVS.md`): favor the overlay.
 
+## Agentic product roadmap
+
+- Feature checklist, gaps, phases, and MVP cut: [`agent/docs/FEATURES.md`](agent/docs/FEATURES.md). Read it before planning or implementing harness work; update row statuses when something ships.
+
 ## Knowledge graph (graphify)
 
 - Outputs live in `graphify-out/` (gitignored). Query with `/graphify query "…"` when `graphify-out/graph.json` exists.
