@@ -142,3 +142,99 @@ fn a_click_in_the_output_view_locks_its_scroll(cx: &mut TestAppContext) {
     workbench.read_with(cx, |workbench, _| assert!(workbench.output_view.scroll_lock));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The one-character edit of each path, as the table test makes it.
+#[derive(Clone, Copy, Debug)]
+enum EditPath {
+    Type,
+    Command,
+    Undo,
+    BulkEditOfTheActiveEditor,
+    BulkEditOfAnotherGroup,
+    BulkEditOfAModelWithoutEditor,
+    ReplaceAll,
+    HostEdit,
+    SaveParticipant,
+    Revert,
+}
+
+fn insert_at_start(file: &Path, text: &str) -> Value {
+    json!([{ "resource": file_uri(file), "textEdit": { "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": text } }])
+}
+
+/// Every path tells the host first, then wakes the content listeners of the active code editor when it shows the
+/// model (codelensController.ts, inlayHintsController.ts, colorDetector.ts) and none when it does not.
+#[gpui::test]
+fn every_path_of_an_edit_tells_the_host_first_and_wakes_the_shown_editor(cx: &mut TestAppContext) {
+    let table = [
+        (EditPath::Type, true),
+        (EditPath::Command, true),
+        (EditPath::Undo, true),
+        (EditPath::BulkEditOfTheActiveEditor, true),
+        (EditPath::BulkEditOfAnotherGroup, false),
+        (EditPath::BulkEditOfAModelWithoutEditor, false),
+        (EditPath::ReplaceAll, true),
+        (EditPath::HostEdit, true),
+        (EditPath::SaveParticipant, true),
+        (EditPath::Revert, true),
+    ];
+    let registrations = [
+        ("$registerCodeLensSupport", json!([1, "*", 9])),
+        ("$registerInlayHintsProvider", json!([2, "*", null, 2])),
+        ("$registerDocumentColorProvider", json!([3, "*"])),
+    ];
+    let providers = ["$provideCodeLenses", "$provideDocumentColors", "$provideInlayHints"];
+    for (path, shown) in table {
+        let (workbench, cx, receiver, dir) = open("a", json!({ "files.insertFinalNewline": true }), &registrations, cx);
+        std::fs::write(dir.join("b.ts"), "b").unwrap();
+        let a = dir.join("a.ts");
+        match path {
+            EditPath::Undo => run(&workbench, "type", vec![json!({ "text": "x" })], cx),
+            EditPath::Revert => std::fs::write(&a, "ab").unwrap(),
+            EditPath::BulkEditOfAnotherGroup => {
+                run(&workbench, "workbench.action.splitEditor", vec![], cx);
+                workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("b.ts"), true, window, cx));
+            }
+            _ => {}
+        }
+        answer(&receiver, cx);
+        let edit_a = |workbench: &mut Workbench, cx: &mut gpui::Context<Workbench>| workbench.apply_workspace_text_edits(&insert_at_start(&a, "x"), &json!([]), files::operations::new_undo_group(), None, cx).unwrap();
+        match path {
+            EditPath::Type => run(&workbench, "type", vec![json!({ "text": "x" })], cx),
+            EditPath::Command => run(&workbench, "deleteRight", vec![], cx),
+            EditPath::Undo => run(&workbench, "undo", vec![], cx),
+            EditPath::BulkEditOfTheActiveEditor | EditPath::BulkEditOfAnotherGroup => drop(workbench.update(cx, edit_a)),
+            EditPath::BulkEditOfAModelWithoutEditor => drop(workbench.update(cx, |workbench, cx| workbench.apply_workspace_text_edits(&insert_at_start(&dir.join("b.ts"), "x"), &json!([]), files::operations::new_undo_group(), None, cx).unwrap())),
+            EditPath::ReplaceAll => {
+                run(&workbench, "actions.find", vec![], cx);
+                workbench.update(cx, |workbench, _| {
+                    let viewport = workbench.editors.viewport;
+                    let editor = workbench.editors.active_mut().unwrap();
+                    let new = crate::editor::find::state::NewFindState { search_string: Some("a".into()), replace_string: Some("x".into()), ..Default::default() };
+                    workbench.find.controller.change(editor, viewport, new, false);
+                });
+                run(&workbench, "editor.action.replaceAll", vec![], cx);
+            }
+            EditPath::HostEdit => {
+                let edits = json!([{ "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": "x" }]);
+                let version = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().text_model().version_id);
+                workbench.update(cx, |workbench, cx| workbench.apply_host_edits(&json!(version), &edits, &json!({}), cx)).unwrap();
+            }
+            EditPath::SaveParticipant => run(&workbench, "workbench.action.files.save", vec![], cx),
+            EditPath::Revert => run(&workbench, "workbench.action.files.revert", vec![], cx),
+        }
+        cx.executor().advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        let methods: Vec<&str> = receiver.try_iter().map(|message| message.method).collect();
+        let changed = methods.iter().position(|method| *method == "$acceptModelChanged");
+        let first_request = methods.iter().position(|method| providers.contains(method));
+        assert!(changed.is_some(), "{path:?}: no $acceptModelChanged in {methods:?}");
+        assert!(first_request.is_none_or(|request| changed < Some(request)), "{path:?}: a provider was asked before the host heard the edit: {methods:?}");
+        let mut asked: Vec<&str> = methods.iter().copied().filter(|method| providers.contains(method)).collect();
+        asked.sort();
+        asked.dedup();
+        let expected: &[&str] = if shown { &providers } else { &[] };
+        assert_eq!(asked, expected, "{path:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
