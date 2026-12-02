@@ -70,7 +70,7 @@ impl Workbench {
             }
         };
         let moved = editor.selections != before;
-        self.model_content_changed(change, Cursor { moved: moved, source: "mouse", reveal: Reveal::All }, cx);
+        self.model_content_changed(change, Cursor { moved, source: "mouse", reveal: Reveal::All }, cx);
     }
 
     /// `_onEditorMouseDropCanceled`: a key press or the release away from the text ends the drag without a drop.

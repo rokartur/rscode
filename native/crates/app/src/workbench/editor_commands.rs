@@ -622,7 +622,7 @@ impl Workbench {
     fn editor_command_ran(&mut self, change: Option<ContentChanged>, selections_before: Vec<Selection>, cx: &mut Context<Self>) -> Outcome {
         let moved = self.editors.active().is_some_and(|editor| editor.selections != selections_before);
         self.marked_text = None;
-        self.model_content_changed(change, Cursor { moved: moved, source: "keyboard", reveal: Reveal::All }, cx);
+        self.model_content_changed(change, Cursor { moved, source: "keyboard", reveal: Reveal::All }, cx);
         Outcome::Ready(Ok(Value::Null))
     }
 
