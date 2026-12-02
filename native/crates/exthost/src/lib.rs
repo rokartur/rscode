@@ -42,6 +42,10 @@ use frame::{Frame, FrameReader, FrameType, encode_frame};
 #[cfg(windows)]
 use pipe::{Listener, Stream};
 
+/// The test's end of an `ExtensionHost::silent` socket.
+#[cfg(any(test, feature = "test-support"))]
+pub type SilentPeer = Stream;
+
 /// port/product.json's `nameLong`, the name every message shows (the app's product.rs reads the same overlay).
 pub fn product_name() -> &'static str {
     static NAME: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {

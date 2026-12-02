@@ -27,7 +27,7 @@ The handshake is in `exthost/src/lib.rs::start`: the host sends Ready, the paren
 
 Two threads share the work for one window:
 
-- The `exthost-session` thread runs `app/src/main.rs::run_extension_host`. It owns the `exthost/src/session.rs::Session` and blocks in `exthost/src/session.rs::pump` on the host's next message.
+- The `exthost-session` thread runs `app/src/extension_host_start.rs::run_extension_host`. It owns the `exthost/src/session.rs::Session` and blocks in `exthost/src/session.rs::pump` on the host's next message.
 - The GPUI main thread owns the `Workbench`.
 
 Anything else that has work for the session (the workbench, a file watcher, a search) queues it and wakes the session with an `exthost/src/lib.rs::Waker`.
