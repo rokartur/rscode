@@ -59,7 +59,7 @@ Differentiate on Rust/GPUI, soft-fork hygiene, and local-first defaults—not on
 | ID | Feature | Gap we fill | Status |
 |---|---|---|---|
 | C1 | Native-perf agent | Agent + UI without Electron AI tax; keep main thread free | todo |
-| C2 | Graphify-first context | Codebase Q&A and blast-radius via `graphify-out/` (not only embedding RAG) | todo |
+| C2 | Graphify-first context | Codebase Q&A and blast-radius via `graphify-out/` (not only embedding RAG). UI: Explorer **Build Codebase Graph** button, Command Palette, one-time folder-open offer (`orr.workbench.action.runGraphify` → `graphify update`). Agent-tool wiring still todo. | doing |
 | C3 | Soft-fork sync hygiene | Prefer `agent/` overlay; warn before editing upstream-owned `native/` / `port/` | todo |
 | C4 | Port-aware agent | Understand ledger / `ARCHITECTURE.md` / 1:1 port rules when touching VSRustium code | todo |
 | C5 | Privacy-local by default | No Microsoft telemetry/sign-in; local models first-class (matches VSRustium ethos) | todo |
@@ -106,7 +106,7 @@ Do not spend harness MVP effort on these unless product priority changes.
 
 | Phase | Scope | Exit criteria | Status |
 |---|---|---|---|
-| 0 | Docs | This file + ARCHITECTURE boundaries agreed | doing |
+| 0 | Docs | This file + ARCHITECTURE boundaries agreed | done |
 | 1 | Skeleton | `agent-core` (or `agent/`) loop, tool trait, mock provider; no UI | todo |
 | 2 | Tools MVP | `read_file`, search, `apply_patch`, `run_terminal`; Ask vs Agent permissions | todo |
 | 3 | Chat UI | Streaming panel + thread store; work off UI thread | todo |
@@ -164,3 +164,4 @@ Taken from VSRustium `port/notes.md` decisions (AI removed). Each row is a produ
 | Date | Change |
 |---|---|
 | 2026-12-02 | Initial roadmap (sections A–J) from soft-fork scaffold planning |
+| 2026-12-02 | C2 UI: Explorer / palette / offer for `graphify update` (`feat/graphify-explorer-button`) |

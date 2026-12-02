@@ -6,6 +6,8 @@ ORRRCSVS will add an agent harness beside VSRustium without absorbing the port. 
 
 **Feature checklist:** [`FEATURES.md`](FEATURES.md) — every agentic feature, unique gap, phase, and MVP cut. Update statuses there when work lands.
 
+**In-editor Graphify (C2 UI):** `native/crates/app/src/workbench/graphify.rs` — Explorer button + palette + folder-open offer call `graphify update` off the UI thread. Keep further agent-tool integration under `agent/`.
+
 ## Intended boundaries (future)
 
 | Area | Likely home | Notes |

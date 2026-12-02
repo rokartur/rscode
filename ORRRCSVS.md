@@ -49,3 +49,7 @@ Follow the VSRustium [`README.md`](README.md) and [`CONTRIBUTING.md`](CONTRIBUTI
 
 First build (already done once): `/graphify`. Hook status: `graphify hook status`.
 
+### In-editor Graphify
+
+With a folder open, use the Explorer title action **Build Codebase Graph** (type-hierarchy icon), or Command Palette → **Developer: Build Codebase Graph**, or accept the one-time offer after opening a folder. The app confirms that large repos can take several minutes, then runs `graphify update` on the workspace root in the background (requires the `graphify` CLI on PATH).
+
