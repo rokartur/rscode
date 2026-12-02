@@ -31,7 +31,7 @@ impl Workbench {
     pub(super) fn model_content_changed(&mut self, change: Option<ContentChanged>, cursor: Cursor, cx: &mut Context<Self>) {
         let Some(change) = change else { return self.cursor_position_changed(cursor, cx) };
         let shown = self.editors.active().is_some_and(|editor| Rc::ptr_eq(&editor.model, &change.model));
-        self.send_model_change(&change, shown);
+        self.send_model_change(&change, shown, cursor.source);
         self.model_listeners(&change, cx);
         if shown {
             self.editor_listeners(Some(&change), cursor, cx);
@@ -49,11 +49,11 @@ impl Workbench {
     }
 
     /// mainThreadDocuments.ts and mainThreadEditor.ts: `$acceptModelChanged`, then the selection of the shown model.
-    fn send_model_change(&mut self, change: &ContentChanged, shown: bool) {
+    fn send_model_change(&mut self, change: &ContentChanged, shown: bool, source: &str) {
         let editor = self.editors.all_editors().find(|editor| Rc::ptr_eq(&editor.model, &change.model)).expect("an edited model is open");
         self.host.send_model_change(&self.editors, editor, change);
         if shown {
-            self.host.send_selection(self.editors.active().expect("shown"), "keyboard");
+            self.host.send_selection(self.editors.active().expect("shown"), source);
         }
     }
 

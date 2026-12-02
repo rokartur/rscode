@@ -163,20 +163,21 @@ fn insert_at_start(file: &Path, text: &str) -> Value {
 }
 
 /// Every path tells the host first, then wakes the content listeners of the active code editor when it shows the
-/// model (codelensController.ts, inlayHintsController.ts, colorDetector.ts) and none when it does not.
+/// model (codelensController.ts, inlayHintsController.ts, colorDetector.ts) and none when it does not. The shown
+/// editor's selection follows with the source cursor.ts gives it; None: a gap of the M27 ledger row.
 #[gpui::test]
 fn every_path_of_an_edit_tells_the_host_first_and_wakes_the_shown_editor(cx: &mut TestAppContext) {
     let table = [
-        (EditPath::Type, true),
-        (EditPath::Command, true),
-        (EditPath::Undo, true),
-        (EditPath::BulkEditOfTheActiveEditor, true),
-        (EditPath::BulkEditOfAnotherGroup, false),
-        (EditPath::BulkEditOfAModelWithoutEditor, false),
-        (EditPath::ReplaceAll, true),
-        (EditPath::HostEdit, true),
-        (EditPath::SaveParticipant, true),
-        (EditPath::Revert, true),
+        (EditPath::Type, true, Some("keyboard")),
+        (EditPath::Command, true, None),
+        (EditPath::Undo, true, None),
+        (EditPath::BulkEditOfTheActiveEditor, true, Some("modelChange")),
+        (EditPath::BulkEditOfAnotherGroup, false, None),
+        (EditPath::BulkEditOfAModelWithoutEditor, false, None),
+        (EditPath::ReplaceAll, true, None),
+        (EditPath::HostEdit, true, Some("MainThreadTextEditor")),
+        (EditPath::SaveParticipant, true, None),
+        (EditPath::Revert, true, Some("modelChange")),
     ];
     let registrations = [
         ("$registerCodeLensSupport", json!([1, "*", 9])),
@@ -184,7 +185,7 @@ fn every_path_of_an_edit_tells_the_host_first_and_wakes_the_shown_editor(cx: &mu
         ("$registerDocumentColorProvider", json!([3, "*"])),
     ];
     let providers = ["$provideCodeLenses", "$provideDocumentColors", "$provideInlayHints"];
-    for (path, shown) in table {
+    for (path, shown, source) in table {
         let (workbench, cx, receiver, dir) = open("a", json!({ "files.insertFinalNewline": true }), &registrations, cx);
         std::fs::write(dir.join("b.ts"), "b").unwrap();
         let a = dir.join("a.ts");
@@ -225,7 +226,12 @@ fn every_path_of_an_edit_tells_the_host_first_and_wakes_the_shown_editor(cx: &mu
         }
         cx.executor().advance_clock(Duration::from_secs(5));
         cx.run_until_parked();
-        let methods: Vec<&str> = receiver.try_iter().map(|message| message.method).collect();
+        let messages: Vec<HostMessage> = receiver.try_iter().collect();
+        let methods: Vec<&str> = messages.iter().map(|message| message.method).collect();
+        if let Some(source) = source {
+            let selection = messages.iter().find(|message| message.method == "$acceptEditorPropertiesChanged").expect("the shown editor's selection");
+            assert_eq!(selection.args[1]["selections"]["source"], source, "{path:?}");
+        }
         let changed = methods.iter().position(|method| *method == "$acceptModelChanged");
         let first_request = methods.iter().position(|method| providers.contains(method));
         assert!(changed.is_some(), "{path:?}: no $acceptModelChanged in {methods:?}");
