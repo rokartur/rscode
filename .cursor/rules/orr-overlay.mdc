@@ -23,3 +23,10 @@ ORRRCSVS is a soft fork of VSRustium plus an agent-harness overlay. Read `ORRRCS
 ## Commits
 
 - Use Conventional Commits (`docs(agent): …`, `chore(overlay): …`, `fix(…): …`).
+
+## Graphify
+
+- Code changes: git hooks + Cursor `stop` hook refresh `graphify-out/` automatically.
+- Doc/image changes: run `/graphify --update` after the edit wave.
+- Prefer `/graphify query` over full-repo scans when the graph exists.
+

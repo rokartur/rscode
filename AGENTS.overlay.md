@@ -26,8 +26,16 @@ Put new harness design and code under `agent/` first. Only add thin hooks into `
 - Conflicts in upstream trees: favor upstream unless preserving a documented ORRRCSVS hook.
 - Conflicts in overlay files (`agent/`, `.cursor/rules/`, this file, `ORRRCSVS.md`): favor the overlay.
 
+## Knowledge graph (graphify)
+
+- Outputs live in `graphify-out/` (gitignored). Query with `/graphify query "…"` when `graphify-out/graph.json` exists.
+- **Auto:** git post-commit/merge/checkout hooks and the Cursor `stop` hook (`.cursor/hooks.json`) run `graphify update` for code changes.
+- **Manual:** after doc/image edits, run `/graphify --update`. Optional live mode: `graphify watch .`.
+- Skip hooks for one command with `GRAPHIFY_SKIP_HOOK=1`.
+
 ## Public repository rules
 
 - No credentials, API keys, personal data, or internal-only links in code, commits, or docs.
 - Commits for overlay work use Conventional Commits (for example `docs(agent): …`, `chore(overlay): …`).
 - Do not remove or hollow out upstream `AGENTS.md` or `.agents/skills/`; layer on top.
+

@@ -34,3 +34,17 @@ Prefer keeping custom work under `agent/` so merges into `native/` and `port/` s
 ## Build
 
 Follow the VSRustium [`README.md`](README.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md) for toolchain and build steps. The agent overlay does not change the build in this scaffold phase.
+
+## Knowledge graph (graphify)
+
+`graphify-out/` is a local knowledge graph of this repo (gitignored). It auto-refreshes:
+
+| Trigger | What updates |
+|---|---|
+| `git commit` / merge / checkout | Changed **code** files (AST rebuild via installed git hooks) |
+| Cursor agent turn end | `graphify update` via [`.cursor/hooks.json`](.cursor/hooks.json) |
+| Doc / image edits | Run `/graphify --update` (or `graphify update .` for code-only) |
+| Live while editing | Optional: `graphify watch .` in a terminal |
+
+First build (already done once): `/graphify`. Hook status: `graphify hook status`.
+

@@ -1,0 +1,23 @@
+---
+description: Keep the graphify knowledge graph fresh after code and doc changes
+alwaysApply: true
+---
+
+# Graphify
+
+This repo has a knowledge graph in `graphify-out/` (query with `/graphify query "…"` when `graphify-out/graph.json` exists).
+
+## Auto-update (already wired)
+
+- **Git:** post-commit / post-merge / post-checkout hooks rebuild the graph for changed **code** files (AST only).
+- **Cursor:** `.cursor/hooks.json` runs `graphify update` after agent turns (`stop`).
+
+## When you must update manually
+
+- After substantive **doc / image / paper** edits: run `/graphify --update` (semantic re-extract).
+- After deleting many files or a bad shrink: full `/graphify .` (or `graphify update . --force` when appropriate).
+- Optional live watcher: `graphify watch .` in a terminal.
+
+## While answering codebase questions
+
+Prefer the existing graph (`graphify query`, callers/paths) over re-scanning the whole tree when `graphify-out/graph.json` is present.
