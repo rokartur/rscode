@@ -40,4 +40,4 @@ Default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-huma
 
 ### Domain docs
 
-Single-context: `GLOSSARY.md` at the root, decisions in `port/notes.md`. See `docs/agents/domain.md`.
+Single-context: `GLOSSARY.md` at the root, created by `/domain-modeling` when the first term is resolved; decisions in `port/notes.md`. See `docs/agents/domain.md`.
