@@ -1,0 +1,27 @@
+---
+description: Upstream merge workflow and conflict handling. Use when syncing, merging, or touching upstream files.
+alwaysApply: false
+---
+
+# Sync rules
+
+- Remotes: `origin` is ours, `upstream` is source project.
+- Merge, never rebase `main`. `git rerere` is on.
+- Sync branch: `sync/upstream-YYYY-MM-DD`, PR into `main`.
+
+## Conflict policy
+
+1. Conflict in upstream-owned file: keep upstream version, then re-apply our minimal seam on top.
+2. Conflict in our crate: ours wins, then fix against new upstream API in `harness_bridge`.
+3. Build breaks after merge: fix in `harness_bridge` first. Touch upstream files last.
+4. Never resolve by deleting upstream feature.
+
+## After each sync
+
+- `cargo check --workspace`, clippy, harness tests pass.
+- Run eval suite. Compare pass rate to last run. Drop means regression, investigate before merge.
+- Update `docs/PATCHES.md` if a seam moved.
+
+## Security fixes
+
+Cherry-pick same day: `git cherry-pick -x <sha>` from `upstream-mirror`.

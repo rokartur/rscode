@@ -1,0 +1,25 @@
+---
+description: Crate boundaries and dependency direction for harness crates
+globs: crates/harness_*/**
+alwaysApply: false
+---
+
+# Dependency direction
+
+```
+harness_ui ──► harness_core ◄── harness_tools
+     │              ▲
+     └──► harness_bridge ──► editor crates (upstream)
+```
+
+- `harness_core`: agent loop, planner, context builder, tool registry, provider trait. No UI. No editor crates. Pure logic, async, testable.
+- `harness_tools`: tool implementations against traits defined in `harness_core`.
+- `harness_bridge`: ONLY crate allowed to depend on editor internals (buffers, project, LSP, terminal, search). Implements traits from `harness_core`. When upstream API changes, fix here only.
+- `harness_ui`: panel, diff review, approval prompts. Depends on `harness_core` and `harness_bridge`.
+
+Violations to reject:
+- Editor crate import in `harness_core` or `harness_tools`.
+- Business logic in `harness_ui`.
+- Upstream crate importing `harness_*` without feature `harness`.
+
+New capability flow: define trait in `harness_core`, implement in `harness_bridge`, call from tool in `harness_tools`, expose in `harness_ui`.

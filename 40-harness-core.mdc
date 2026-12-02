@@ -1,0 +1,16 @@
+---
+description: Agent loop design rules for harness_core
+globs: crates/harness_core/**
+alwaysApply: false
+---
+
+- Agent loop: build context, call model (stream), parse tool calls, check approval, run tool, append result, repeat until done or limit.
+- Hard limits: max steps, max tokens, wall-clock timeout. All configurable.
+- Cancellation: every await point must respect cancel token.
+- Tools: each tool has name, JSON schema for input, risk level (read, write, execute), async `run`.
+- Risky tools (write, execute) require approval policy check before run. Policy is a trait. Default: ask.
+- Tool errors go back to model as result text. Do not abort loop on tool error.
+- Provider trait: one impl per vendor. No vendor-specific types leak outside impl.
+- Context builder: budget tokens, rank sources (selection, open files, diagnostics, search hits). Deterministic for same input, so tests can snapshot it.
+- State is serializable (sessions resume, checkpoints).
+- No global state. No network calls in unit tests; use mock provider.

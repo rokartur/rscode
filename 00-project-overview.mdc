@@ -1,0 +1,18 @@
+---
+description: Project overview, always loaded
+alwaysApply: true
+---
+
+# Project
+
+Native Rust editor fork with our own agent harness (Cursor-like). Must stay mergeable with upstream.
+
+Read first: `AGENTS.md`, `docs/PATCHES.md`.
+
+Core rules:
+- New code in `crates/harness_*`. Upstream files: smallest possible edit.
+- Upstream edits go behind Cargo feature `harness` and get a line in `docs/PATCHES.md`.
+- Prefer adding a trait or hook seam over changing upstream logic.
+- Before editing a file, check if it is upstream-owned: `git log --oneline upstream-mirror -- <path>`. If yes, apply minimal-edit rule.
+- Keep diffs small. One concern per change.
+- Finish with: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo check --workspace`.

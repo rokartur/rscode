@@ -1,0 +1,59 @@
+name: upstream-sync
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Configure git
+        run: |
+          git config user.name "sync-bot"
+          git config user.email "sync-bot@users.noreply.github.com"
+          git config rerere.enabled true
+      - name: Fetch upstream
+        run: |
+          git remote add upstream https://github.com/rokartur/vsrustium.git
+          git fetch upstream
+      - name: Merge upstream into sync branch
+        id: merge
+        run: |
+          BRANCH="sync/upstream-$(date +%F)"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          git checkout -B "$BRANCH" main
+          if git merge upstream/main --no-edit; then
+            echo "conflict=false" >> "$GITHUB_OUTPUT"
+          else
+            git merge --abort
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build and test
+        if: steps.merge.outputs.conflict == 'false'
+        run: |
+          cargo check --workspace
+          cargo test -p harness_core -p harness_tools -p harness_bridge
+      - name: Push and open PR
+        if: steps.merge.outputs.conflict == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git push -f origin "${{ steps.merge.outputs.branch }}"
+          gh pr create --base main --head "${{ steps.merge.outputs.branch }}" \
+            --title "Upstream sync $(date +%F)" --body "Automated merge from upstream." || true
+      - name: Open issue on conflict
+        if: steps.merge.outputs.conflict == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue create --title "Upstream sync conflict $(date +%F)" \
+            --body "Merge of upstream/main conflicts. Resolve locally per .cursor/rules/30-upstream-sync.mdc."

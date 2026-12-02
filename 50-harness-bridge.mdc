@@ -1,0 +1,13 @@
+---
+description: Rules for harness_bridge, the only crate touching editor internals
+globs: crates/harness_bridge/**
+alwaysApply: false
+---
+
+- One file per editor surface: `buffers.rs`, `project.rs`, `lsp.rs`, `terminal.rs`, `search.rs`, `git.rs`.
+- Each implements a trait from `harness_core`. Keep impls thin, no agent logic here.
+- File edits go through editor buffers (undo stack, diff, multi-buffer review). Never write files directly to disk for edits.
+- Before each agent run, create checkpoint so user can revert all edits in one action.
+- Wrap each upstream API call used here in a small private function. When upstream changes, one place breaks.
+- Add integration test per surface with headless editor test harness if upstream provides one.
+- Comment every spot that depends on unstable upstream API: `// UPSTREAM-DEP: <what>`. Grep this on each sync.
