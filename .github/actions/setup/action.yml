@@ -4,6 +4,9 @@ inputs:
   save-rust-cache:
     description: Save the Rust cache on main. The 10 GB repository cache limit fits the test jobs and the macOS safety job, not every job.
     default: 'true'
+  rust-cache-job:
+    description: Restore the Rust cache of this job instead of the caller's own.
+    default: ''
 
 runs:
   using: composite
@@ -61,6 +64,7 @@ runs:
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         workspaces: native
+        shared-key: ${{ inputs.rust-cache-job }}
         cache-on-failure: true
         save-if: ${{ github.ref == 'refs/heads/main' && inputs.save-rust-cache == 'true' }}
     # port/patches apply in build-exthost, after this cache, so the key has only what the install and compile read.

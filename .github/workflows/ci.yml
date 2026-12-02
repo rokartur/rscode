@@ -1,6 +1,6 @@
 name: CI
 
-# The repository checks and every crate's tests on macOS, Linux and Windows. Dispatch runs it on any branch.
+# The repository checks, every crate's tests and a smoke run of the app on macOS and Linux. Dispatch runs it on any branch.
 # Outside CI: ui-pair, pixel-check and api-tests need the reference app and a GUI session (port/tools/studio --lane).
 on:
   push:
@@ -74,6 +74,33 @@ jobs:
           save-rust-cache: ${{ matrix.os == 'macos' }}
       - working-directory: native
         run: cargo clippy -p app -p exthost --all-targets --locked -- -A clippy::all
+
+  # The app itself, which no test starts: a window, the extension host, git and emmet active, an edit saved to disk.
+  # The dev build, from the test job's Rust cache: a release cache does not fit the 10 GB limit. Not expected red.
+  smoke:
+    name: smoke (${{ matrix.os }} ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos
+            arch: arm64
+            runner: macos-26
+          # Linux arm64 is out: its build sometimes dies at quit with SIGSEGV (port/ledger.md M23).
+          - os: linux
+            arch: x64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+        with:
+          rust-cache-job: test
+          save-rust-cache: false
+      - working-directory: native
+        run: cargo build -p app --locked
+      - run: APP=native/target/debug/vsrustium VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions port/tools/linux/smoke
 
   test:
     name: test (${{ matrix.os }} ${{ matrix.arch }})
