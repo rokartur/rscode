@@ -152,7 +152,7 @@ impl Workbench {
         let uri = editor.document().uri();
         let lines = editor.document().lines.clone();
         let word = editor.document().word_at(&self.languages, position.line, position.column);
-        let supports_resolve: Vec<bool> = handles.iter().map(|handle| self.language_features.registration(*handle).is_some_and(|registration| registration.args.get(2) == Some(&json!(true)))).collect();
+        let supports_resolve: Vec<bool> = handles.iter().map(|handle| self.language_features.registration(*handle).is_some_and(|registration| registration.supports_resolve)).collect();
         let call = self.host.caller();
         let handles = handles.to_vec();
         async move {

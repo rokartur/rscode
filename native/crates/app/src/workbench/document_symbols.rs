@@ -65,7 +65,7 @@ impl Workbench {
         }
         let mut calls = Vec::new();
         for registration in registrations {
-            let label = registration.args.get(2).and_then(Value::as_str).unwrap_or("Unknown Outline Provider").to_string();
+            let label = registration.display_name.clone().unwrap_or_else(|| "Unknown Outline Provider".to_owned());
             calls.push((label, self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentSymbols", vec![json!(registration.handle), uri.clone()])));
         }
         cx.spawn(async move |workbench, cx| {

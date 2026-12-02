@@ -228,7 +228,7 @@ impl Workbench {
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let candidate = Candidate { uri: &uri, language: &language };
-        if self.language_features.ordered(REGISTER, &candidate).iter().any(|registration| registration.args.get(2) == Some(&json!(event_handle))) {
+        if self.language_features.ordered(REGISTER, &candidate).iter().any(|registration| registration.event_handle == Some(event_handle)) {
             self.schedule_code_lenses(cx);
         }
     }

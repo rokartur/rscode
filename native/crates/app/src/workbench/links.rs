@@ -248,7 +248,7 @@ impl Workbench {
     /// model's file.
     fn open_link_occurrence(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let link = self.links.list[index].clone();
-        let supports_resolve = self.language_features.registration(link.handle).is_some_and(|registration| registration.args.get(2) == Some(&json!(true)));
+        let supports_resolve = self.language_features.registration(link.handle).is_some_and(|registration| registration.supports_resolve);
         let resolve = match (link.dto.get("url").filter(|url| !url.is_null()), supports_resolve) {
             (Some(_), _) | (None, false) => None,
             (None, true) => Some(self.host.call_cancellable("ExtHostLanguageFeatures", "$resolveDocumentLink", vec![json!(link.handle), link.dto["cacheId"].clone()])),
@@ -341,7 +341,7 @@ impl Workbench {
         let candidate = Candidate { uri: &uri, language: &editor.document().language_id };
         let lines = editor.document().lines.clone();
         let folders = self.workspace_folders();
-        let registrations: Vec<(u64, bool)> = self.language_features.ordered(REGISTER, &candidate).iter().rev().map(|registration| (registration.handle, registration.args.get(2) == Some(&json!(true)))).collect();
+        let registrations: Vec<(u64, bool)> = self.language_features.ordered(REGISTER, &candidate).iter().rev().map(|registration| (registration.handle, registration.supports_resolve)).collect();
         let call = self.host.caller();
         let (sender, receiver) = futures::channel::oneshot::channel();
         cx.spawn(async move |_, _| {

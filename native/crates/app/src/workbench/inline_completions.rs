@@ -134,8 +134,8 @@ impl Workbench {
     pub(super) fn inline_completion_providers_changed(&mut self) {
         let mut matchers = Vec::new();
         for registration in self.language_features.all(REGISTER) {
-            let extension = registration.args[3].as_str().unwrap_or_default();
-            let exact = match registration.args[5].as_str() {
+            let extension = &registration.extension_id;
+            let exact = match &registration.group_id {
                 Some(group) => format!("{extension}:{group}"),
                 None => extension.to_owned(),
             };
@@ -218,11 +218,11 @@ impl Workbench {
         context.insert("inlineSuggestionHasIndentationLessThanTabSize".into(), json!(less_than_tab_size));
     }
 
-    pub(super) fn inline_completion_handles(&self, editor: &OpenEditor) -> Vec<(u64, Vec<Value>)> {
+    pub(super) fn inline_completion_handles(&self, editor: &OpenEditor) -> Vec<(u64, Option<u64>)> {
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let candidate = Candidate { uri: &uri, language: &language };
-        self.language_features.ordered(REGISTER, &candidate).iter().map(|registration| (registration.handle, registration.args.clone())).collect()
+        self.language_features.ordered(REGISTER, &candidate).iter().map(|registration| (registration.handle, registration.debounce_delay_ms)).collect()
     }
 
     /// `createStateWithAppliedEdit`, then the refetch of a text change: typing (and the keyboard's deletes and Tab,
@@ -332,7 +332,7 @@ impl Workbench {
         // `debounceDelayMs` of the providers, the feature's otherwise.
         let delay = match explicit {
             true => Duration::ZERO,
-            false => providers.iter().filter_map(|(_, args)| args.get(8).and_then(Value::as_u64)).max().map_or(DEBOUNCE, Duration::from_millis),
+            false => providers.iter().filter_map(|(_, debounce)| *debounce).max().map_or(DEBOUNCE, Duration::from_millis),
         };
         self.inline_completions.request = Some(cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(delay).await;
@@ -362,7 +362,7 @@ impl Workbench {
         }));
     }
 
-    fn request_inline_completions(&self, model_id: u32, explicit: bool, change_hint: &Value, providers: &[(u64, Vec<Value>)]) -> Vec<(u64, futures::channel::oneshot::Receiver<Result<Value, Value>>)> {
+    fn request_inline_completions(&self, model_id: u32, explicit: bool, change_hint: &Value, providers: &[(u64, Option<u64>)]) -> Vec<(u64, futures::channel::oneshot::Receiver<Result<Value, Value>>)> {
         let Some(editor) = self.editors.active().filter(|editor| editor.model_id == model_id) else { return Vec::new() };
         let uri = editor.document().uri();
         let head = editor.selection().head;

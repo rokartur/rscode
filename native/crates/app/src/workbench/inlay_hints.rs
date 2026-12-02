@@ -261,7 +261,7 @@ impl Workbench {
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let candidate = Candidate { uri: &uri, language: &language };
-        self.language_features.ordered(REGISTER, &candidate).iter().filter_map(|registration| registration.args.get(3).and_then(Value::as_u64)).collect()
+        self.language_features.ordered(REGISTER, &candidate).iter().filter_map(|registration| registration.event_handle).collect()
     }
 
     fn release_inlay_hint_lists(&self, lists: Vec<(u64, u64)>) {
@@ -539,7 +539,7 @@ impl Workbench {
             return None;
         }
         item.resolved = true;
-        let supports_resolve = self.language_features.all(REGISTER).any(|registration| registration.handle == item.handle && registration.args.get(2) == Some(&json!(true)));
+        let supports_resolve = self.language_features.all(REGISTER).any(|registration| registration.handle == item.handle && registration.supports_resolve);
         if !supports_resolve {
             return None;
         }

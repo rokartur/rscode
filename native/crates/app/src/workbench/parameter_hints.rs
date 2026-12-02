@@ -267,7 +267,7 @@ impl Workbench {
         let candidate = Candidate { uri: &uri, language: &language };
         let (mut trigger, mut retrigger) = (false, false);
         for registration in self.language_features.ordered(REGISTER, &candidate) {
-            let metadata = registration.args.get(2).unwrap_or(&Value::Null);
+            let metadata = &registration.metadata;
             let has = |key: &str| metadata[key].as_array().into_iter().flatten().filter_map(Value::as_str).any(|character| character.chars().next() == Some(last));
             trigger |= has("triggerCharacters");
             retrigger |= has("triggerCharacters") || has("retriggerCharacters");

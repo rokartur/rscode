@@ -338,7 +338,7 @@ impl Workbench {
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let candidate = Candidate { uri: &uri, language: &language };
-        let supports: Vec<u64> = self.language_features.ordered("$registerCompletionsProvider", &candidate).into_iter().filter(|registration| registration.args.get(2).and_then(Value::as_array).is_some_and(|chars| chars.contains(&json!(last)))).map(|registration| registration.handle).collect();
+        let supports: Vec<u64> = self.language_features.ordered("$registerCompletionsProvider", &candidate).into_iter().filter(|registration| registration.trigger_characters.contains(&last)).map(|registration| registration.handle).collect();
         if supports.is_empty() {
             return;
         }
@@ -441,7 +441,7 @@ impl Workbench {
                 if !options.provider_filter.is_empty() && !options.provider_filter.contains(&handle) {
                     continue;
                 }
-                let supports_resolve = registration.args.get(3) == Some(&Value::Bool(true));
+                let supports_resolve = registration.supports_resolve;
                 if handle == WORD_BASED_PROVIDER {
                     let result = self.word_based_completions(editor, editor.selection().head);
                     calls.push(Call::Ready(ProviderAnswer { provider: handle, supports_resolve, result }));
@@ -896,7 +896,7 @@ impl Workbench {
         for group in self.language_features.ordered_groups("$registerCompletionsProvider", &candidate) {
             let mut calls = Vec::new();
             for registration in group {
-                let supports_resolve = registration.args.get(3) == Some(&Value::Bool(true));
+                let supports_resolve = registration.supports_resolve;
                 if registration.handle == WORD_BASED_PROVIDER {
                     let (sender, receiver) = oneshot::channel();
                     let _ = sender.send(Ok(self.word_based_completions(editor, model_position)));
