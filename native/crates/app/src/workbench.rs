@@ -80,6 +80,7 @@ mod profiles_editor_view;
 mod icon_label;
 mod icon_select_box;
 mod settings_import;
+mod graphify;
 pub use profiles_editor_view::NEW_WINDOW_PROFILE_SETTING;
 mod explorer_find;
 mod explorer_keyboard;
@@ -1108,6 +1109,7 @@ impl Workbench {
         workbench.register_user_data_profile_commands();
         workbench.register_profiles_editor_commands();
         workbench.register_settings_import_commands();
+        workbench.register_graphify_commands();
         workbench.register_workspace_trust_commands();
         workbench.register_workspace_trust_editor_commands();
         workbench.register_host_commands();

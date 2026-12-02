@@ -164,8 +164,12 @@ impl Workbench {
         self.text_files.watched_files.clear();
         self.start_file_watcher(cx);
         self.sync_settings_watches();
-        if let Some(window) = window.filter(|_| first_changed && !std::env::args().any(|arg| arg.starts_with("--extensionTestsPath"))) {
-            self.restart_extension_host("Changing workspace folders", window, cx);
+        let restart_host = first_changed && !std::env::args().any(|arg| arg.starts_with("--extensionTestsPath"));
+        if let Some(window) = window {
+            if restart_host {
+                self.restart_extension_host("Changing workspace folders", window, cx);
+            }
+            self.offer_graphify_build(window, cx);
         }
         cx.notify();
     }

@@ -210,6 +210,7 @@ impl Workbench {
             ("new-folder", "New Folder...", "workbench.files.action.createFolderFromExplorer", true),
             ("refresh", "Refresh Explorer", "workbench.files.action.refreshFilesExplorer", refresh_enabled),
             ("collapse-all", "Collapse Folders in Explorer", "workbench.files.action.collapseExplorerFolders", true),
+            ("type-hierarchy", "Build Codebase Graph", super::graphify::RUN_GRAPHIFY_COMMAND, true),
         ];
         let hover = self.color("toolbar.hoverBackground");
         // 4px from the header's end, measured against the reference with ui-pair (m12/workspace-folders.json).

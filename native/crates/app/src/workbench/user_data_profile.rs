@@ -191,9 +191,13 @@ impl Workbench {
         self.menus.extend(profile_menus(&profiles, &current));
         let palette = std::mem::take(&mut self.quick_access.menu)
             .into_iter()
-            .filter(|item| !item.id.starts_with("workbench.action.openProfile.") && item.id != IMPORT_SETTINGS_COMMAND)
+            .filter(|item| {
+                !item.id.starts_with("workbench.action.openProfile.")
+                    && item.id != IMPORT_SETTINGS_COMMAND
+                    && item.id != super::graphify::RUN_GRAPHIFY_COMMAND
+            })
             .chain(open_profile_palette_items(&profiles))
-            .chain([import_settings_palette_item()])
+            .chain([import_settings_palette_item(), super::graphify::graphify_palette_item()])
             .collect();
         self.set_command_palette_menu(palette);
         cx.notify();
