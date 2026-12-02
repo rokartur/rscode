@@ -72,6 +72,8 @@ impl Workbench {
 
 ## 1. One announcement of a model content change
 
+**Status.** Done on branch `refactor/m27-model-content-changed`: `app/src/workbench/model_events.rs`; findings in port/notes.md, "Architecture deepening"; the selection sources still off upstream are a gap of the `mainthread/MainThreadTextEditors` ledger row.
+
 **Evidence.** A model is edited at 42 `.execute_edits(` sites in 26 files. What happens next depends on which of four functions the site calls: `.editor_edited(` or `.editor_edited_revealing(` (20 sites in 13 files), `.send_model_edit(` (11 in 9), `.cursors_changed(` (11 in 6), `.editor_command_ran(` (10 in 1). Four more sites tell the host by hand (`host.send_content_change(` or `host.send_model_change(`: 7 sites in 6 files), and `host.send_selection(` has 23 sites in 18 files. Each function runs a different list of reactions.
 
 Skips three independent readings agreed on (read, not run):
