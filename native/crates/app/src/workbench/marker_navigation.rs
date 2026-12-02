@@ -8,6 +8,8 @@ use serde_json::Value;
 
 use super::Workbench;
 use super::hover::HoverOptions;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::marker_decorations::validate;
 use crate::editor::{LINE_HEIGHT, OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, TextDocument, VerticalReveal, utf16_column, column_x};
@@ -226,7 +228,7 @@ impl Workbench {
         drop(document);
         editor.set_selections(vec![Selection { anchor: start, head: end }]);
         editor.reveal_range(start, end, VerticalReveal::NearTop, viewport);
-        self.host.send_selection(editor, "code.jump");
+        self.cursor_position_changed(Cursor { moved: true, source: "code.jump", reveal: Reveal::Nothing }, cx);
         window.focus(&self.editor_focus, cx);
         self.navigate_markers(forward, multi_file, window, cx);
     }
@@ -281,7 +283,7 @@ impl Workbench {
             false => editor.reveal_range(Position::new(position.line, 0), below, VerticalReveal::Simple, viewport),
         }
         editor.reveal_range(position, position, VerticalReveal::CenterIfOutsideViewport, viewport);
-        self.host.send_selection(editor, "api");
+        self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
         self.aria_status(&aria_label);
         self.editor_scrolled(cx);
         window.focus(&self.editor_focus, cx);
@@ -557,7 +559,7 @@ impl Workbench {
         let position = validate(&editor.document().lines, line, column);
         editor.set_selections(vec![Selection::caret(position)]);
         editor.reveal_range(position, position, VerticalReveal::CenterIfOutsideViewport, viewport);
-        self.host.send_selection(editor, "code.jump");
+        self.cursor_position_changed(Cursor { moved: true, source: "code.jump", reveal: Reveal::Nothing }, cx);
         self.editor_scrolled(cx);
     }
 

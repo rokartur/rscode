@@ -223,7 +223,7 @@ impl Workbench {
             self.commands.register(id, move |workbench, _, _, cx| {
                 let Some(editor) = workbench.editors.active_mut().filter(|editor| editor.selection_anchor.is_some()) else { return Outcome::done() };
                 command(editor);
-                workbench.host.send_selection(editor, "api");
+                workbench.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
                 cx.notify();
                 Outcome::done()
             });

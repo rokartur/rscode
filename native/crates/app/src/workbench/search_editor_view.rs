@@ -15,6 +15,8 @@ use serde_json::Value;
 
 use super::Workbench;
 use super::search_view::SearchField;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::host_sync::SearchTab;
 use crate::editor::{uri_string, ContentChanged, EditReason, OpenEditor, OpenError, Position, Selection, TextDocument, VerticalReveal, char_column, utf16_column, column_x};
@@ -548,7 +550,7 @@ impl Workbench {
         drop(document);
         editor.set_selections(vec![selection]);
         editor.reveal_range(selection.start(), selection.end(), VerticalReveal::CenterIfOutsideViewport, viewport);
-        self.host.send_selection(editor, "keyboard");
+        self.cursor_position_changed(Cursor { moved: true, source: "keyboard", reveal: Reveal::Nothing }, cx);
         self.editor_scrolled(cx);
         window.focus(&self.editor_focus, cx);
     }
@@ -562,7 +564,7 @@ impl Workbench {
             return;
         }
         editor.set_selections(selections);
-        self.host.send_selection(editor, "keyboard");
+        self.cursor_position_changed(Cursor { moved: true, source: "keyboard", reveal: Reveal::Nothing }, cx);
         window.focus(&self.editor_focus, cx);
         cx.notify();
     }

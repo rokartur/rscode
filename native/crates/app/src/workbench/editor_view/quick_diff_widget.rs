@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 
 use super::quick_diff::{ChangeKind, QuickDiffChange};
 use super::{EditorMetrics, LineNumbers, Workbench};
+use crate::editor::Reveal;
+use crate::workbench::model_events::Cursor;
 use crate::commands::Outcome;
 use crate::editor::{OpenEditor, PeekOwner, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_x};
 use crate::menus::{MenuAction, MenuId};
@@ -201,7 +203,7 @@ impl Workbench {
         let position = Position::new(changes[index].start.max(1) - 1, 0);
         editor.set_selections(vec![Selection::caret(position)]);
         editor.reveal_range(position, position, VerticalReveal::Center, viewport);
-        self.host.send_selection(editor, "api");
+        self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
         self.editor_scrolled(cx);
         window.focus(&self.editor_focus, cx);
         cx.notify();
@@ -250,7 +252,7 @@ impl Workbench {
             editor.set_selections(vec![Selection::caret(position)]);
             let below = Position::new((position.line + 1).min(editor.document().lines.len() - 1), 0);
             editor.reveal_range(below, below, VerticalReveal::CenterIfOutsideViewport, viewport);
-            self.host.send_selection(editor, "api");
+            self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
             self.editor_scrolled(cx);
         }
         cx.notify();

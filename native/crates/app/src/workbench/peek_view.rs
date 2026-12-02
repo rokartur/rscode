@@ -5,6 +5,8 @@ use gpui::{AnyElement, Context, Div, MouseButton, MouseDownEvent, PathBuilder, S
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::editor::{OpenEditor, PeekOwner, Position, Selection, TextDocument, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, column_x};
 
 /// zoneWidget.ts: the arrow is a third of a line high; peekView.ts: the head is 1.2 lines.
@@ -94,7 +96,7 @@ impl Workbench {
     }
 
     /// `_showImpl`: the range selected and its lines and the zone revealed.
-    pub(super) fn reveal_peek_range(&mut self, start: Position, end: Position) {
+    pub(super) fn reveal_peek_range(&mut self, start: Position, end: Position, cx: &mut Context<Self>) {
         let viewport = self.editors.viewport;
         let editor = self.editors.active_mut().expect("a peek opens in the active editor");
         editor.set_selections(vec![Selection { anchor: start, head: end }]);
@@ -103,7 +105,7 @@ impl Workbench {
             true => editor.reveal_range(Position::new(last, 0), Position::new(last, 0), VerticalReveal::NearTop, viewport),
             false => editor.reveal_range(Position::new(start.line, 0), Position::new(end.line + 1, 0), VerticalReveal::Simple, viewport),
         }
-        self.host.send_selection(editor, "api");
+        self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
     }
 
     /// The zone's position (`ZoneWidget.position`).

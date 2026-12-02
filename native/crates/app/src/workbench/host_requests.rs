@@ -528,7 +528,7 @@ impl Workbench {
             return Ok(Value::Null);
         }
         editor.set_selections(selections);
-        self.host.send_selection(self.editors.active().expect("with_host_editor made it active"), "api");
+        self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
         cx.notify();
         Ok(Value::Null)
     }

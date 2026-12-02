@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
 use super::terminal_view::grid;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::editor::marker_decorations::validate;
 use crate::editor::{Selection, VerticalReveal};
 use crate::link_computer::compute_links;
@@ -235,7 +237,7 @@ impl Workbench {
         let position = validate(&editor.document().lines, line as usize, column.unwrap_or(1) as usize);
         editor.set_selections(vec![Selection::caret(position)]);
         editor.reveal_range(position, position, VerticalReveal::CenterIfOutsideViewport, viewport);
-        self.host.send_selection(editor, "code.jump");
+        self.cursor_position_changed(Cursor { moved: true, source: "code.jump", reveal: Reveal::Nothing }, cx);
         self.editor_scrolled(cx);
     }
 }

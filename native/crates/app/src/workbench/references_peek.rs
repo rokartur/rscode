@@ -160,7 +160,7 @@ impl Workbench {
             return;
         }
         let layout = self.open_peek_zone(&LAYOUT, range.start);
-        self.reveal_peek_range(range.start, range.end);
+        self.reveal_peek_range(range.start, range.end, cx);
         let editor = self.editors.active().expect("the peek opens in the active editor");
         let uri = editor.document().uri_string();
         let start = (range.start.line + 1, utf16_column(&editor.document().lines[range.start.line], range.start.column) + 1);

@@ -13,6 +13,8 @@ use storage::Storage;
 
 use super::Workbench;
 use super::quick_access::Accept;
+use super::model_events::Cursor;
+use crate::editor::Reveal;
 use crate::anything_quick_access::{self, FileEntry, FilePick, TextRange};
 use crate::editor::{Position, Selection, VerticalReveal};
 use crate::editor_history::{EditorHistory, HISTORY_STORAGE_KEY};
@@ -355,7 +357,7 @@ impl Workbench {
         if !before_layout {
             editor.reveal_range(selection.start(), selection.end(), reveal, viewport);
         }
-        self.host.send_selection(editor, "code.navigation");
+        self.cursor_position_changed(Cursor { moved: true, source: "code.navigation", reveal: Reveal::Nothing }, cx);
         if before_layout {
             self.editors.reveal_after_layout = Some(selection.start());
         }

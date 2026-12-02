@@ -13,6 +13,8 @@ use super::super::list_scroll::ListId;
 use super::super::input_box_view::{InputId, InputLook, InputView};
 use super::overview_ruler::RulerDecoration;
 use super::{CellReveal, parse_cell_id};
+use crate::editor::Reveal;
+use crate::workbench::model_events::Cursor;
 use crate::editor::find::controller::{Seed, selection_search_string};
 use crate::editor::find::model::search_params;
 use crate::editor::find::replace_pattern::{ReplacePattern, parse_replace_string};
@@ -490,8 +492,7 @@ impl Workbench {
         };
         if let Some(editor) = self.editors.active_mut() {
             editor.set_selections(vec![Selection { anchor: range.start, head: range.end }]);
-            let editor = self.editors.active().expect("set above");
-            self.host.send_selection(editor, "api");
+            self.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
         }
         self.reveal_notebook_line(tab, index, range.start.line, cx);
         cx.notify();
