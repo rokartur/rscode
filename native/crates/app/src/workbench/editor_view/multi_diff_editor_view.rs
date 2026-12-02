@@ -925,7 +925,6 @@ impl Workbench {
     fn multi_diff_file_list_sash(&self, boundary: f32, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let size = self.sash_size();
         let active = self.multi_diff_sash.hovered || self.multi_diff_sash.drag.is_some();
-        let hover_border = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
         let hover = self.sash_hover_size();
         div()
             .id("multi-diff-file-list-sash")
@@ -936,7 +935,7 @@ impl Workbench {
             .left(px(boundary - size / 2.))
             .w(px(size))
             .cursor(gpui::CursorStyle::ResizeColumn)
-            .when(active, |sash| sash.child(div().absolute().top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)).rounded(px(hover / 2.)).bg(hover_border)))
+            .children(self.sash_highlight("multi-diff-file-list-sash", active, div().absolute().top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)).rounded(px(hover / 2.))))
             .on_hover(cx.listener(|workbench, over: &bool, window, cx| {
                 workbench.multi_diff_sash.hovered = false;
                 workbench.multi_diff_sash.hover = None;

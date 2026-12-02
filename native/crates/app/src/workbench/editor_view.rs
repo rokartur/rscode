@@ -3525,15 +3525,9 @@ impl FoldControls {
     }
 }
 
-/// CSS `ease`, cubic-bezier(0.25, 0.1, 0.25, 1): the curve's x solved by bisection, then its y.
+/// CSS `ease`, cubic-bezier(0.25, 0.1, 0.25, 1).
 pub(super) fn ease(x: f32) -> f32 {
-    let bezier = |p1: f32, p2: f32, t: f32| 3. * p1 * t * (1. - t).powi(2) + 3. * p2 * t * t * (1. - t) + t.powi(3);
-    let (mut low, mut high) = (0., 1.);
-    for _ in 0..24 {
-        let mid = (low + high) / 2.;
-        if bezier(0.25, 0.25, mid) < x { low = mid } else { high = mid }
-    }
-    bezier(0.1, 1., (low + high) / 2.)
+    super::transition::cubic_bezier(0.25, 0.1, 0.25, 1., x)
 }
 
 #[derive(Clone, Copy)]

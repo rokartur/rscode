@@ -200,6 +200,7 @@ mod search_view;
 mod scroll_locking;
 mod settings_editor_view;
 mod status_entries;
+mod transition;
 mod parameter_hints;
 mod action_widget;
 mod commenting_ranges;
@@ -549,6 +550,8 @@ pub struct Workbench {
     pub(crate) status_entries: Vec<crate::main_thread_status_bar::StatusEntry>,
     /// The status bar's entries as last drawn, hidden ones included, for its context menu (statusbarModel.ts `entries`).
     drawn_status_entries: std::cell::RefCell<Vec<status_entries::DrawnStatusEntry>>,
+    /// statusbarpart.css `transition: background-color 0.15s ease-out`, as debugging starts and stops.
+    status_bar_background: std::cell::Cell<Option<transition::Transition<4>>>,
     /// Each window's drawn entries, ids and bounds in the bar's order, for statusbarModel.ts `focusNextEntry`.
     status_entry_bounds: Rc<std::cell::RefCell<Vec<(gpui::WindowId, String, gpui::Bounds<gpui::Pixels>)>>>,
     /// statusbarModel.ts `getFocusedEntry`: per window, as each window has its own status bar part.
@@ -929,6 +932,7 @@ impl Workbench {
             notifications: notifications_view::NotificationsUi::new(cx),
             status_entries: Vec::new(),
             drawn_status_entries: Default::default(),
+            status_bar_background: Default::default(),
             status_entry_bounds: Default::default(),
             status_entry_focus: HashMap::new(),
             action_bars: Default::default(),
@@ -2148,6 +2152,9 @@ impl Workbench {
             Some(_) => (self.color("statusBar.foreground"), self.color("statusBar.background")),
             None => (self.color("statusBar.noFolderForeground"), self.color("statusBar.noFolderBackground")),
         };
+        let duration = std::time::Duration::from_millis(150);
+        let (background, moving) = transition::follow(&self.status_bar_background, transition::rgba_values(background), duration, transition::ease_out, !self.is_motion_reduced());
+        let background = transition::values_rgba(background);
         self.drawn_status_entries.borrow_mut().clear();
         let window_id = window.window_handle().window_id();
         self.status_entry_bounds.borrow_mut().retain(|(drawn_in, ..)| *drawn_in != window_id);
@@ -2192,6 +2199,7 @@ impl Workbench {
             })
             .child(self.status_bar_side(left).h(px(height - 4.)))
             .child(self.status_bar_side(right).h(px(height - 4.)))
+            .when(moving, |bar| bar.child(transition::next_frame()))
     }
 
     /// The `status.message` entry: multi-chord mode, else the latest status message (notificationsStatus.ts).

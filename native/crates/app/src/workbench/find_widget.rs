@@ -1187,8 +1187,7 @@ impl Workbench {
         let dragging = self.find.sash_drag.is_some();
         // sash.css `::before`: 4px of `sash.hoverBorder` centered on the 2px sash, its left pixel and the ends in
         // the 8px corners clipped by the widget (GPUI clips to the rectangle).
-        let hover_border = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
-        let highlight = div().absolute().left_0().top(px(3.)).w(px(3.)).h(px(height - 8.)).bg(hover_border);
+        let highlight = div().absolute().left_0().top(px(3.)).w(px(3.)).h(px(height - 8.));
         div()
             .id("find-sash")
             .absolute()
@@ -1198,7 +1197,7 @@ impl Workbench {
             .h(px(height - 2.))
             .bg(color)
             .cursor_col_resize()
-            .when(dragging || self.find.sash_hovered, |sash| sash.child(highlight))
+            .children(self.sash_highlight("find-sash", dragging || self.find.sash_hovered, highlight))
             .on_hover(cx.listener(|workbench, hovered: &bool, window, cx| {
                 workbench.find.sash_hovered = false;
                 let delay = workbench.sash_hover_delay();

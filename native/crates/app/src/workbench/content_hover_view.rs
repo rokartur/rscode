@@ -266,7 +266,6 @@ impl Workbench {
             ([vertical.0, true, !vertical.0], [right - half, vertical.1, SASH_SIZE, SASH_SIZE], corner),
         ];
         let dragging = self.content_hover.resize.as_ref().map(|resize| [resize.north, resize.east, resize.south]);
-        let highlight = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
         let workbench = cx.entity();
         let mut elements = Vec::new();
         for (index, (edges, [left, top, width, height], cursor)) in sashes.into_iter().enumerate() {
@@ -281,7 +280,7 @@ impl Workbench {
                 .h(px(height))
                 .cursor(cursor)
                 .occlude()
-                .when((dragging == Some(edges) || self.content_hover.hovered_sash == Some(index)) && index < 2, |sash| sash.bg(highlight))
+                .children(self.sash_highlight(("content-hover-sash", index), (dragging == Some(edges) || self.content_hover.hovered_sash == Some(index)) && index < 2, div().absolute().inset_0()))
                 .on_hover(self.content_hover_sash_hover_listener(index, cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();

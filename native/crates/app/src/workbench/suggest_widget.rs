@@ -455,7 +455,6 @@ impl Workbench {
         let corner = if above { gpui::CursorStyle::ResizeUpRightDownLeft } else { gpui::CursorStyle::ResizeUpLeftDownRight };
         sashes.push(([vertical.0, true, !vertical.0], [origin.x + size.width - half, vertical.1, SASH_SIZE, SASH_SIZE], corner));
         let dragging = self.suggest.widget.resize.is_some();
-        let highlight = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
         let workbench = cx.entity();
         let mut elements = Vec::new();
         for (index, ([north, east, south], [left, top, width, height], cursor)) in sashes.into_iter().enumerate() {
@@ -470,7 +469,7 @@ impl Workbench {
                 .h(px(height))
                 .cursor(cursor)
                 .occlude()
-                .when((resize.is_some() || self.suggest.widget.hovered_sash == Some(("list", index))) && index < 2, |sash| sash.bg(highlight))
+                .children(self.sash_highlight(("suggest-sash", index), (resize.is_some() || self.suggest.widget.hovered_sash == Some(("list", index))) && index < 2, div().absolute().inset_0()))
                 .on_hover(self.sash_hover_listener(("list", index), cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
@@ -645,7 +644,6 @@ impl Workbench {
             ("w", [origin.x - half, origin.y, SASH_SIZE, size.height], gpui::CursorStyle::ResizeLeftRight),
         ];
         let dragging = self.suggest.widget.details_resize.as_ref().map(|resize| resize.edge);
-        let highlight = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
         let workbench = cx.entity();
         let mut elements = Vec::new();
         for (edge, (name, [left, top, width, height], cursor)) in edges.into_iter().enumerate() {
@@ -662,7 +660,7 @@ impl Workbench {
                 .h(px(height))
                 .cursor(cursor)
                 .occlude()
-                .when(dragging == Some(edge) || self.suggest.widget.hovered_sash == Some(("details", edge)), |sash| sash.bg(highlight))
+                .children(self.sash_highlight(("suggest-details-sash", edge), dragging == Some(edge) || self.suggest.widget.hovered_sash == Some(("details", edge)), div().absolute().inset_0()))
                 .on_hover(self.sash_hover_listener(("details", edge), cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();

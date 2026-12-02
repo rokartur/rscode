@@ -230,23 +230,23 @@ impl Workbench {
     /// A `.monaco-sash` (sash.css): 4px, the mac resize cursor, `sash.hoverBorder` after the hover delay and while dragged.
     fn peek_sash(&self, kind: PeekKind, layout: &PeekLayout, sash: PeekSash, [x, y, w, h]: [f32; 4], (size, width): (f32, f32), cx: &mut Context<Self>) -> AnyElement {
         let active = layout.hovered_sash == Some(sash) || layout.sash_drag.is_some_and(|(dragged, ..)| dragged == sash);
-        let hover_border = self.theme.color("sash.hoverBorder").unwrap_or(self.color("focusBorder"));
         let cursor = match sash {
             PeekSash::Zone => gpui::CursorStyle::ResizeRow,
             PeekSash::Split => gpui::CursorStyle::ResizeColumn,
         };
+        let id = match sash {
+            PeekSash::Zone => "peek-zone-sash",
+            PeekSash::Split => "peek-split-sash",
+        };
         div()
-            .id(match sash {
-                PeekSash::Zone => "peek-zone-sash",
-                PeekSash::Split => "peek-split-sash",
-            })
+            .id(id)
             .absolute()
             .left(px(x))
             .top(px(y))
             .w(px(w))
             .h(px(h))
             .cursor(cursor)
-            .when(active, |element| element.bg(hover_border))
+            .children(self.sash_highlight(id, active, div().absolute().inset_0()))
             .on_hover(cx.listener(move |workbench, hovered: &bool, window, cx| {
                 let Some(layout) = workbench.peek_layout_mut(kind) else { return };
                 layout.hovered_sash = None;
