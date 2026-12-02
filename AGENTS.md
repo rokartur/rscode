@@ -1,5 +1,7 @@
 # VSRustium agent instructions
 
+> **ORRRCSVS soft fork:** this repository is `vikasdeshmukh63/ORRRCSVS`, a fork of VSRustium with an agent-harness overlay. Port / VSRustium work still follows this file. Overlay work (harness, sync, Cursor rules) follows [`AGENTS.overlay.md`](AGENTS.overlay.md), [`agent/`](agent/), and [`.cursor/rules/`](.cursor/rules/). Remotes and pull steps: [`ORRRCSVS.md`](ORRRCSVS.md) and [`agent/SYNC.md`](agent/SYNC.md).
+
 VSRustium is a Rust/GPUI port of VS Code 1.148.0 (README.md). Upstream VS Code is a checkout in `upstream/` (`VSCODE_SRC`), never edited: the upstream changes the port needs are `port/patches/*.patch` and `port/product.json`.
 
 The port's state, about 1 MB: search it with `rg`, never read it whole.

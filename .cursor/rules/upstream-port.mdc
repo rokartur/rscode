@@ -1,0 +1,16 @@
+---
+description: Follow VSRustium port rules when editing native/ or port/
+globs: native/**,port/**
+alwaysApply: false
+---
+
+# Upstream port work
+
+When editing `native/` or `port/`, follow VSRustium's own agent instructions in root `AGENTS.md`, plus `ARCHITECTURE.md`, `port/ledger.md`, and `port/notes.md`.
+
+## Rules
+
+- Port 1:1 against the VS Code tag the README names; cite upstream paths. Deliberate differences go in `port/notes.md` / ledger rows.
+- Prefer `cargo gc …` and `port/tools/cargo-test`; GUI/build via `port/tools/studio` when applicable.
+- Do not use ORRRCSVS agent-harness work as a reason to rewrite large 1:1-ported modules—add thin hooks and keep harness logic in `agent/` when possible.
+- After symbol moves that docs cite: `bun port/tools/docs-check.ts`. Markdown: one paragraph per source line, no hard wrapping (upstream style).

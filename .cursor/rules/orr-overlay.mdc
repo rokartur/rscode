@@ -1,0 +1,25 @@
+---
+description: ORRRCSVS soft-fork overlay boundaries and sync hygiene
+alwaysApply: true
+---
+
+# ORRRCSVS overlay
+
+ORRRCSVS is a soft fork of VSRustium plus an agent-harness overlay. Read `ORRRCSVS.md` and `AGENTS.overlay.md` for product context.
+
+## Boundaries
+
+- Prefer new work under `agent/` (docs and future harness code).
+- Treat `native/`, `port/`, and `upstream/` as upstream-owned; avoid edits there unless integrating a documented thin hook.
+- Keep upstream `AGENTS.md` and `.agents/skills/`; do not replace them—layer with `AGENTS.overlay.md` and these rules.
+- Never commit credentials, API keys, or personal data.
+
+## Sync
+
+- `origin` = this fork; `upstream` = `rokartur/vsrustium`.
+- Merge with `git fetch upstream && git merge upstream/main` on `main` (see `agent/SYNC.md`).
+- On conflicts: favor upstream in `native/` and `port/`; favor overlay in `agent/`, `.cursor/rules/`, `AGENTS.overlay.md`, `ORRRCSVS.md`.
+
+## Commits
+
+- Use Conventional Commits (`docs(agent): …`, `chore(overlay): …`, `fix(…): …`).
