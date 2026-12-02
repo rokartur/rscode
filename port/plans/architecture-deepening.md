@@ -16,6 +16,8 @@ Every count below is `rg` over `native/crates/app/src` without `tests.rs` files,
 
 ## 4. One answer to "who serves this MainThread call"
 
+**Status.** Done on branch `refactor/m27-host-call-paths`: `app/src/main_thread_commands.rs::route`; findings in port/notes.md, "Architecture deepening".
+
 **Evidence.** Five places decide the path of a call, and they must agree by hand:
 
 - `app/src/main.rs::run_extension_host`: a list of 42 strings (`"MainThreadFoo"` or `"MainThreadFoo.$bar"`) handed to `exthost/src/session.rs::Session::forward`.

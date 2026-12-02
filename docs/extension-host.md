@@ -34,13 +34,15 @@ Anything else that has work for the session (the workbench, a file watcher, a se
 
 ## Host calls the port answers
 
-A request from the host for `MainThreadX.$method` takes one of three paths:
+A request from the host for `MainThreadX.$method` takes one of three paths. `app/src/main_thread_commands.rs::route` names the path and the handler of every call the workbench serves; `exthost/src/session.rs::Session::forward` reads the path through `app/src/main_thread_commands.rs::path`, and a call without one stays with the session:
 
 1. The session answers it on its own thread. This is for state that needs no window: the disk and file watchers (`exthost/src/main_thread_files.rs`), settings (`exthost/src/main_thread_configuration.rs`), extension storage (`exthost/src/main_thread_storage.rs`), secrets (`exthost/src/main_thread_secret_state.rs`), workspace search (`exthost/src/main_thread_workspace.rs`).
-2. The workbench answers it while the session thread waits. This is for calls whose answer depends on the document state at that moment: `app/src/workbench/host_requests.rs::HOST_REQUESTS` lists them (open a document, apply an edit, set selections, the clipboard). They cross through `app/src/main_thread.rs::WorkbenchMainThread`.
-3. The session forwards it and goes on. The proxies named in the `forward` call of `run_extension_host` go to the main thread as `exthost/src/session.rs::ForwardedRequest`, and `app/src/main_thread_commands.rs::handle_host_request` answers them later with `exthost/src/session.rs::reply`. Most of the API is here: commands, languages, webviews, debug, SCM, terminals, tree views.
+2. The workbench answers it while the session thread waits. This is for calls whose answer depends on the document state at that moment: `Path::Blocking` in `route` (open a document, apply an edit, set selections, the clipboard). They cross through `app/src/main_thread.rs::WorkbenchMainThread`.
+3. The session forwards it and goes on. The calls `route` gives `Path::Forwarded` go to the main thread as `exthost/src/session.rs::ForwardedRequest`, and `app/src/main_thread_commands.rs::handle_host_request` answers them later with `exthost/src/session.rs::reply`. Most of the API is here: commands, languages, webviews, debug, SCM, terminals, tree views.
 
-A method that no path implements answers `undefined`, as a missing optional feature does upstream. The ledger row of the main thread class lists each such method that an extension can observe.
+A `Path::Observed` call takes path 1 and the workbench gets a copy (the Window log of console lines and errors).
+
+A method of a proxy `route` claims whole and that has no arm answers `Unknown method $bar on actor MainThreadFoo`, as rpcProtocol.ts `_doInvokeHandler` does. An upstream method the port does not implement yet answers `undefined` through `route`'s `not_ported`, and the ledger row of its main thread class lists it. A call the session serves and does not know answers `undefined` too.
 
 **Trap:** on path 2 the session thread blocks until the main thread answers (`app/src/main_thread.rs::ask`). A handler there must be short and must not wait for an answer from the host: the thread that reads the host is the one that waits. A save is the one exception. It runs format on save and dialogs, so it uses `app/src/main_thread.rs::ask_while_pumping`, which keeps the session sending and reading.
 
