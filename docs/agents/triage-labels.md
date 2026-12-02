@@ -12,4 +12,6 @@ The skills speak in terms of five canonical triage roles. This file maps those r
 
 When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the corresponding label string from this table.
 
+An issue that shows on some platforms only gets one label per affected platform: `macos`, `windows`, `linux`. An issue on every platform gets none.
+
 Edit the "Label in our tracker" column to match whatever vocabulary you actually use.
