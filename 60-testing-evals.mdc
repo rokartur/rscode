@@ -1,0 +1,12 @@
+---
+description: Testing and eval requirements
+globs: crates/harness_*/**
+alwaysApply: false
+---
+
+- New logic needs unit test. Bug fix needs regression test.
+- `harness_core` tests use mock provider and mock tools. No network.
+- `harness_bridge` tests drive headless editor, assert on buffer contents.
+- Eval suite lives in `crates/harness_evals/`. Each task: starting repo fixture, prompt, pass check (tests pass or file matches). Target 20 to 50 tasks.
+- Change touching prompts, context builder, or tool schemas: run evals, report pass rate before and after.
+- Do not weaken or delete a failing test to make CI green. Fix cause or ask.

@@ -1,0 +1,18 @@
+---
+description: Rust style for all Rust files
+globs: **/*.rs
+alwaysApply: false
+---
+
+- Edition and toolchain: follow `rust-toolchain.toml`. Do not bump.
+- No `unwrap()`/`expect()`/`panic!` outside tests. Return errors.
+- Errors: `thiserror` for library crates, `anyhow` only at app edges. Match style of existing crates first.
+- No `mod.rs`; use `foo.rs` plus `foo/` directory, if upstream does.
+- No blocking calls on UI thread. Use background executor for IO and model calls.
+- No `println!`. Use `log`/`tracing` macros as upstream does.
+- Public items in harness crates need doc comments.
+- Prefer small functions, early returns, explicit types at API boundaries.
+- Do not add new dependency without need. Check workspace `Cargo.toml` for existing one. Add via `workspace = true`.
+- Do not reformat or reorder code you did not change.
+- In upstream-owned files: no style cleanups, no renames, no import reordering.
+- Match local GPUI patterns (entities, contexts, actions) by reading a nearby working example. Do not guess signatures.
