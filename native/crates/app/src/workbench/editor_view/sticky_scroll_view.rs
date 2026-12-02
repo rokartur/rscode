@@ -7,6 +7,7 @@ use gpui::{BoxShadow, ClickEvent, Context, Div, FocusHandle, HighlightStyle, Mod
 use serde_json::json;
 
 use super::{DECORATIONS_WIDTH, EditorMetrics, FoldControls, Workbench};
+use crate::workbench::editor_options::{STICKY_SCROLL_ENABLED, STICKY_SCROLL_MAX_LINE_COUNT, STICKY_SCROLL_SCROLL_WITH_EDITOR};
 use crate::workbench::model_events::Cursor;
 use crate::commands::Outcome;
 use super::super::goto_symbol::DEFINITION;
@@ -56,10 +57,10 @@ struct StickyLine {
 impl Workbench {
     /// `editor.stickyScroll.maxLineCount` (1 to 20) with sticky scroll on, else 0.
     pub(super) fn sticky_scroll_lines(&self) -> usize {
-        if self.setting(ENABLED) != json!(true) {
+        if !self.global_editor_option(&STICKY_SCROLL_ENABLED) {
             return 0;
         }
-        self.setting("editor.stickyScroll.maxLineCount").as_u64().map_or(5, |count| count.clamp(1, 20) as usize)
+        self.global_editor_option(&STICKY_SCROLL_MAX_LINE_COUNT)
     }
 
     /// `_findRenderingData`: the lines the widget shows, with the one under Shift showing its scope's end, and
@@ -99,7 +100,7 @@ impl Workbench {
         }
         let fold_icon_opacity = self.sticky_scroll.fold_icons.opacity(now);
         let focused_index = self.sticky_scroll.is_focused(window).then_some(self.sticky_scroll.focused_index);
-        let scroll_left = if self.setting("editor.stickyScroll.scrollWithEditor") == json!(false) { 0. } else { editor.scroll.left };
+        let scroll_left = if !self.editor_option(editor, &STICKY_SCROLL_SCROLL_WITH_EDITOR) { 0. } else { editor.scroll.left };
         let gutter = self.color("editorStickyScrollGutter.background");
         let background = self.color("editorStickyScroll.background");
         let hover = self.color("editorStickyScrollHover.background");

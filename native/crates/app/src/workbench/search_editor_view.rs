@@ -24,6 +24,7 @@ use crate::search_editor::{
     SearchConfiguration, TextRange, adjacent_match, parse_serialized_search_editor, result_block_lines, search_editor_name, serialize_search_configuration,
     serialize_search_result_for_editor, suggest_file_name,
 };
+use crate::workbench::editor_options::FIND_SEED_SEARCH_STRING_FROM_SELECTION;
 use crate::search_model::{SearchResult, utf16_len};
 
 /// `SearchEditorConstants.SearchEditorScheme`.
@@ -158,7 +159,7 @@ impl Workbench {
     fn open_new_search_editor(&mut self, args: &Value, window: &mut Window, cx: &mut Context<Self>) {
         let reuse = args["location"] == "reuse";
         // Upstream tests the setting for truthiness, so "never" seeds too.
-        let seed_setting = self.setting("editor.find.seedSearchStringFromSelection");
+        let seed_setting = self.setting(FIND_SEED_SEARCH_STRING_FROM_SELECTION.key);
         let seed = args["location"] == "new" || !(seed_setting == false || seed_setting == "" || seed_setting.is_null());
         let selected = self.selected_search_text().filter(|_| seed);
         let mut config = SearchConfiguration { query: selected.clone().unwrap_or_default(), ..SearchConfiguration::default() }.with_args(args);

@@ -13,6 +13,7 @@ use super::host_requests::uri_parts;
 use crate::editor::marker_decorations::{MAX_MARKER_DECORATIONS, MarkerDecoration};
 use crate::editor::{LINE_HEIGHT, OpenEditor, expand_tabs};
 use crate::markers::{DEPRECATED, ERROR, HINT, INFO, MarkerService, MarkerStatistics, ReadOptions, UNNECESSARY, WARNING};
+use crate::workbench::editor_options::{SHOW_DEPRECATED, SHOW_UNUSED};
 
 /// `MainThreadDiagnostics.extHostId`: the window's one extension host is the first.
 pub(super) const EXT_HOST_ID: &str = "extHost1";
@@ -148,7 +149,7 @@ impl Workbench {
             let element = match marker.severity {
                 HINT if marker.has_tag(DEPRECATED) => continue,
                 HINT if marker.has_tag(UNNECESSARY) => {
-                    let border = self.theme.color("editorUnnecessaryCode.border").filter(|_| self.setting("editor.showUnused") != false);
+                    let border = self.theme.color("editorUnnecessaryCode.border").filter(|_| self.editor_option(editor, &SHOW_UNUSED));
                     // Accepted platform difference: .squiggly-unnecessary's 2px dashed bottom border is solid: GPUI's quad shader
                     // leaves a single dashed border wrong at its ends (TODO in gpui_apple shaders.metal).
                     border.map(|border| div().absolute().top(px(LINE_HEIGHT)).h(px(2.)).left(px(left)).w(px(width)).bg(border).into_any_element())
@@ -170,11 +171,11 @@ impl Workbench {
     pub(super) fn marker_text_styles(&self, editor: &OpenEditor, line: usize, tab_size: usize) -> Vec<(Range<usize>, HighlightStyle)> {
         let text = &editor.document().lines[line];
         let byte = |column: usize| expand_tabs(&text.chars().take(column).collect::<String>(), tab_size).len();
-        let fade = match self.setting("editor.showUnused") != false {
+        let fade = match self.editor_option(editor, &SHOW_UNUSED) {
             true => self.theme.color("editorUnnecessaryCode.opacity").map(|opacity| 1. - opacity.a),
             false => None,
         };
-        let strikethrough = (self.setting("editor.showDeprecated") != false).then(|| StrikethroughStyle { thickness: px(1.), color: self.theme.color("editor.foreground").map(Into::into) });
+        let strikethrough = self.editor_option(editor, &SHOW_DEPRECATED).then(|| StrikethroughStyle { thickness: px(1.), color: self.theme.color("editor.foreground").map(Into::into) });
         let mut styles = Vec::new();
         for decoration in editor.text_model().markers.iter().filter(|decoration| decoration.start.line <= line && line <= decoration.end.line) {
             let style = match (decoration.marker.has_tag(DEPRECATED), decoration.marker.has_tag(UNNECESSARY)) {

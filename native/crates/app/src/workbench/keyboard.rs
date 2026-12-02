@@ -19,6 +19,7 @@ use crate::commands::Outcome;
 use crate::editor::TextDocument;
 use crate::keybindings::{self, Chord, Item, Resolution, Resolver};
 use crate::system_wide_keybindings::{HotKeys, SystemWide};
+use crate::workbench::editor_options::{COLUMN_SELECTION, FOLDING};
 
 /// The keybindings and the dispatch state of `AbstractKeybindingService`.
 pub struct Keybindings {
@@ -559,8 +560,8 @@ impl Workbench {
             context.insert("selectionAnchorSet".into(), json!(editor.selection_anchor.is_some()));
             context.insert("emptyEditorHintActionsVisible".into(), json!(self.empty_editor_hint_actions_visible()));
             context.insert("editorTabMovesFocus".into(), json!(self.tab_focus_mode()));
-            context.insert("editorColumnSelection".into(), self.setting("editor.columnSelection"));
-            context.insert("foldingEnabled".into(), self.setting("editor.folding"));
+            context.insert("editorColumnSelection".into(), json!(self.editor_option(editor, &COLUMN_SELECTION)));
+            context.insert("foldingEnabled".into(), json!(self.editor_option(editor, &FOLDING)));
             // A custom editor diff has no code editor.
             if self.editors.active_diff().is_none_or(|diff| diff.custom.is_none()) {
                 context.insert("editorLangId".into(), json!(editor.document().language_id));

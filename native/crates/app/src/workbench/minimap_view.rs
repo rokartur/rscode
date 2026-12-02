@@ -13,7 +13,6 @@ use gpui::{
     Task, TextRun, Window, canvas, div, fill, font, point, prelude::*, px, size,
 };
 use image::{Frame, RgbaImage};
-use serde_json::json;
 
 use super::Workbench;
 use crate::editor::minimap::{
@@ -21,9 +20,10 @@ use crate::editor::minimap::{
     SliderOptions, compute_minimap_layout, contained_minimap_line_count, decoration_fills, render_lines,
 };
 use crate::editor::folding::{FoldDecoration, hidden_range};
-use crate::editor::section_headers::{FindOptions, MARK_SECTION_HEADER_REGEX, SectionHeader, find_section_headers, fit_section_header};
+use crate::editor::section_headers::{FindOptions, SectionHeader, find_section_headers, fit_section_header};
 use crate::editor::{OpenEditor, Position, TextModel, VERTICAL_SCROLLBAR_WIDTH, Viewport};
 use crate::theme::relative_luminance;
+use crate::workbench::editor_options::{MINIMAP_ENABLED, MINIMAP_MARK_SECTION_HEADER_REGEX, MINIMAP_RENDER_CHARACTERS, MINIMAP_SHOW_MARK_SECTION_HEADERS, MINIMAP_SHOW_REGION_SECTION_HEADERS};
 
 /// minimap.css `.minimap-slider` opacity transition, and `_hideSliderAfterScrollScheduler`.
 const SLIDER_FADE: Duration = Duration::from_millis(100);
@@ -726,12 +726,12 @@ impl Workbench {
                 _ => MinimapSize::Proportional,
             },
             side: if string("side").as_deref() == Some("left") { MinimapSide::Left } else { MinimapSide::Right },
-            render_characters: self.setting("editor.minimap.renderCharacters").as_bool().unwrap_or(defaults.render_characters),
+            render_characters: self.global_editor_option(&MINIMAP_RENDER_CHARACTERS),
             max_column: number("maxColumn", defaults.max_column, 1., 10000.),
             scale: number("scale", defaults.scale, 1., 3.),
         };
         MinimapSettings {
-            enabled: self.setting("editor.minimap.enabled").as_bool().unwrap_or(true),
+            enabled: self.global_editor_option(&MINIMAP_ENABLED),
             layout,
             slider_always: string("showSlider").as_deref() == Some("always"),
             autohide: match string("autohide").as_deref() {
@@ -744,11 +744,9 @@ impl Workbench {
 
     pub(super) fn section_header_options(&self) -> SectionHeaderOptions {
         let float = |key: &str, default: f64, min: f64, max: f64| self.setting(key).as_f64().unwrap_or(default).clamp(min, max);
-        let mark_regex = self.setting("editor.minimap.markSectionHeaderRegex");
-        let mark_regex = mark_regex.as_str().filter(|pattern| onig::Regex::new(pattern).is_ok()).unwrap_or(MARK_SECTION_HEADER_REGEX);
-        SectionHeaderOptions {
-            show_region: self.setting("editor.minimap.showRegionSectionHeaders") != json!(false),
-            mark_regex: (self.setting("editor.minimap.showMarkSectionHeaders") != json!(false)).then(|| mark_regex.to_string()),
+                SectionHeaderOptions {
+            show_region: self.global_editor_option(&MINIMAP_SHOW_REGION_SECTION_HEADERS),
+            mark_regex: self.global_editor_option(&MINIMAP_SHOW_MARK_SECTION_HEADERS).then(|| self.global_editor_option(&MINIMAP_MARK_SECTION_HEADER_REGEX)),
             font_size: float("editor.minimap.sectionHeaderFontSize", 9., 4., 32.),
             letter_spacing: float("editor.minimap.sectionHeaderLetterSpacing", 1., 0., 5.),
         }

@@ -14,6 +14,7 @@ use super::super::input_box_view::{InputId, InputLook, InputView};
 use super::overview_ruler::RulerDecoration;
 use super::{CellReveal, parse_cell_id};
 use crate::editor::Reveal;
+use crate::workbench::editor_options::WORD_SEPARATORS;
 use crate::workbench::model_events::Cursor;
 use crate::editor::find::controller::{Seed, selection_search_string};
 use crate::editor::find::model::search_params;
@@ -301,7 +302,7 @@ impl Workbench {
         }
         let Some(model) = self.host.notebooks.model(&notebook) else { return };
         let filters = find.filters;
-        let word_separators = self.setting("editor.wordSeparators");
+        let word_separators = self.setting(WORD_SEPARATORS.key);
         let params = search_params(&find.state, word_separators.as_str().unwrap_or(word_operations::DEFAULT_WORD_SEPARATORS));
         let editing = self.notebook_views.views.get(&tab).map(|view| view.editing.clone()).unwrap_or_default();
         let mut matches = Vec::new();

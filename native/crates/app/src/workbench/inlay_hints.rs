@@ -20,6 +20,7 @@ use crate::languages::Languages;
 use crate::theme::Theme;
 use crate::language_feature_debounce::FeatureDebounce;
 use crate::language_features::Candidate;
+use crate::workbench::editor_options::MULTI_CURSOR_MODIFIER;
 
 const REGISTER: &str = "$registerInlayHintsProvider";
 /// `_updateHintsDecorators`: after an edit the hints before the cursor keep their lengths this long at least.
@@ -621,7 +622,7 @@ impl Workbench {
 
     /// clickLinkGesture.ts `hasTriggerModifier`: Cmd, or Alt when `editor.multiCursorModifier` is `ctrlCmd`.
     fn link_modifier(&self, modifiers: Modifiers) -> bool {
-        match self.setting("editor.multiCursorModifier") == json!("ctrlCmd") {
+        match self.global_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd" {
             true => modifiers.alt,
             false => modifiers.platform,
         }

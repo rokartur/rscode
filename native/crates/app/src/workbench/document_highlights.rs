@@ -12,6 +12,7 @@ use super::Workbench;
 use crate::commands::Outcome;
 use crate::editor::{OpenEditor, Position, char_column, utf16_column};
 use crate::language_features::Candidate;
+use crate::workbench::editor_options::OCCURRENCES_HIGHLIGHT_FROM_ALL_PROVIDERS;
 
 const REGISTER: &str = "$registerDocumentHighlightProvider";
 const TEXT: u64 = 0;
@@ -66,7 +67,7 @@ impl Workbench {
         if handles.is_empty() {
             return None;
         }
-        let merge = self.setting("editor.occurrencesHighlightFromAllProviders") == json!(true);
+        let merge = self.editor_option(editor, &OCCURRENCES_HIGHLIGHT_FROM_ALL_PROVIDERS);
         let calls: Vec<_> = handles.iter().map(|handle| self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentHighlights", vec![json!(handle), uri.clone(), position.clone()])).collect();
         Some(async move {
             match merge {

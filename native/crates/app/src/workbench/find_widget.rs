@@ -25,6 +25,7 @@ use crate::input_box::InputBox;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Event, Kind, QuickInput};
 use crate::theme::ThemeKind;
+use crate::workbench::editor_options::{FIND_ADD_EXTRA_SPACE_ON_TOP, FIND_AUTO_FIND_IN_SELECTION, FIND_CURSOR_MOVE_ON_TYPE, FIND_FIND_ON_TYPE, FIND_GLOBAL_FIND_CLIPBOARD, FIND_LOOP, FIND_SEED_SEARCH_STRING_FROM_SELECTION, SELECTED_TEXT_MATCH_MODE, SELECTION_HIGHLIGHT, SELECTION_HIGHLIGHT_MAX_LENGTH, SELECTION_HIGHLIGHT_MULTILINE};
 
 const FIND_WIDGET_INITIAL_WIDTH: f32 = 419.;
 /// `new HistoryNavigator<string>(options.history, 100)` of `HistoryInputBox`.
@@ -500,19 +501,19 @@ impl Workbench {
 
     /// `editor.find` settings the controller reads.
     fn find_options(&self) -> FindOptions {
-        let seed = match self.setting("editor.find.seedSearchStringFromSelection") {
-            Value::String(seed) if seed == "never" => SeedFromSelection::Never,
-            Value::String(seed) if seed == "selection" => SeedFromSelection::Selection,
+        let seed = match self.global_editor_option(&FIND_SEED_SEARCH_STRING_FROM_SELECTION) {
+            "never" => SeedFromSelection::Never,
+            "selection" => SeedFromSelection::Selection,
             _ => SeedFromSelection::Always,
         };
-        let auto_find_in_selection = match self.setting("editor.find.autoFindInSelection") {
-            Value::String(auto) if auto == "always" => AutoFindInSelection::Always,
-            Value::String(auto) if auto == "multiline" => AutoFindInSelection::Multiline,
+        let auto_find_in_selection = match self.global_editor_option(&FIND_AUTO_FIND_IN_SELECTION) {
+            "always" => AutoFindInSelection::Always,
+            "multiline" => AutoFindInSelection::Multiline,
             _ => AutoFindInSelection::Never,
         };
-        let is_loop = self.setting("editor.find.loop").as_bool().unwrap_or(true);
-        let cursor_move_on_type = self.setting("editor.find.cursorMoveOnType").as_bool().unwrap_or(true);
-        let global_find_clipboard = self.setting("editor.find.globalFindClipboard").as_bool().unwrap_or(false);
+        let is_loop = self.global_editor_option(&FIND_LOOP);
+        let cursor_move_on_type = self.global_editor_option(&FIND_CURSOR_MOVE_ON_TYPE);
+        let global_find_clipboard = self.global_editor_option(&FIND_GLOBAL_FIND_CLIPBOARD);
         let (word_separators, word_segmenter_locales) = self.word_separators(false).unwrap_or((word_operations::DEFAULT_WORD_SEPARATORS.to_string(), Vec::new()));
         FindOptions { seed_search_string_from_selection: seed, auto_find_in_selection, is_loop, global_find_clipboard, cursor_move_on_type, word_separators, word_segmenter_locales, ..FindOptions::default() }
     }
@@ -529,7 +530,7 @@ impl Workbench {
         }
         // `editor.find.findOnType` off: the search string waits for Enter (`find_input_key_down`); a line more or
         // less still resizes the widget and its zone (`onDidHeightChange`, `_showViewZone`).
-        if id == InputId::Find && self.setting("editor.find.findOnType") == Value::Bool(false) {
+        if id == InputId::Find && !self.global_editor_option(&FIND_FIND_ON_TYPE) {
             let top_whitespace = self.editors.viewport.top_whitespace;
             self.layout_find_zone(true);
             if self.editors.viewport.top_whitespace != top_whitespace {
@@ -550,7 +551,7 @@ impl Workbench {
     /// The find input's keydown, before the keybindings: with `editor.find.findOnType` off Enter searches.
     pub(super) fn find_input_key_down(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = keystroke.modifiers;
-        if keystroke.key != "enter" || modifiers.modified() || !self.find.find_focus.is_focused(window) || self.setting("editor.find.findOnType") != Value::Bool(false) {
+        if keystroke.key != "enter" || modifiers.modified() || !self.find.find_focus.is_focused(window) || self.global_editor_option(&FIND_FIND_ON_TYPE) {
             return;
         }
         let new = NewFindState { search_string: Some(self.find.find_input.value.clone()), ..Default::default() };
@@ -632,7 +633,7 @@ impl Workbench {
     }
 
     fn selected_text_match_mode(&self) -> String {
-        self.setting("editor.selectedTextMatchMode").as_str().unwrap_or("findOptions").to_string()
+        self.global_editor_option(&SELECTED_TEXT_MATCH_MODE).to_string()
     }
 
     /// `SelectionHighlighter._update`, run on every render; the matches are searched again only when the query, the
@@ -643,9 +644,9 @@ impl Workbench {
             return;
         };
         let options = SelectionHighlightOptions {
-            enabled: self.setting("editor.selectionHighlight").as_bool().unwrap_or(true),
-            multiline: self.setting("editor.selectionHighlightMultiline").as_bool().unwrap_or(false),
-            max_length: self.setting("editor.selectionHighlightMaxLength").as_u64().unwrap_or(200) as usize,
+            enabled: self.editor_option(editor, &SELECTION_HIGHLIGHT),
+            multiline: self.editor_option(editor, &SELECTION_HIGHLIGHT_MULTILINE),
+            max_length: self.editor_option(editor, &SELECTION_HIGHLIGHT_MAX_LENGTH),
         };
         let query = multicursor::selection_highlight_query(&self.find.controller, editor, &self.multicursor_context(window), options);
         let key = query.map(|query| (editor.model_id, editor.text_model().version_id, editor.selections.clone(), query));
@@ -678,7 +679,7 @@ impl Workbench {
     /// widget sits above line 1; the scroll moves with it, so the text stays put, unless `adjust` is false on show.
     fn layout_find_zone(&mut self, adjust: bool) {
         let state = &self.find.controller.state;
-        let extra_space = self.setting("editor.find.addExtraSpaceOnTop").as_bool().unwrap_or(true);
+        let extra_space = self.global_editor_option(&FIND_ADD_EXTRA_SPACE_ON_TOP);
         let height = if state.is_revealed && extra_space { self.find_widget_height() } else { 0. };
         let delta = height - self.editors.viewport.top_whitespace;
         if delta == 0. {

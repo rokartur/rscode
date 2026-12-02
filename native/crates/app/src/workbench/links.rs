@@ -15,6 +15,7 @@ use crate::editor::{ContentChanged, OpenEditor, Position, char_column, expand_ta
 use crate::language_features::Candidate;
 use crate::link_computer::compute_links;
 use crate::notifications::{Notification, Severity};
+use crate::workbench::editor_options::MOUSE_MIDDLE_CLICK_ACTION;
 
 const REGISTER: &str = "$registerDocumentLinkProvider";
 /// The editor worker's link provider (`editorWorkerService.ts` registers `computeLinks` for every model).
@@ -218,7 +219,7 @@ impl Workbench {
     /// `openLink`, on a link opens it. Answers whether it took the click.
     pub(super) fn links_mouse_up(&mut self, line: usize, visible: f32, modifiers: Modifiers, middle: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let triggered = match middle {
-            true => self.setting("editor.mouseMiddleClickAction") == json!("openLink"),
+            true => self.global_editor_option(&MOUSE_MIDDLE_CLICK_ACTION) == "openLink",
             false => self.link_trigger_modifier(modifiers),
         };
         let Some(editor) = self.editors.active().filter(|_| triggered) else { return false };

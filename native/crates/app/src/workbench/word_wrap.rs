@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::commands::Outcome;
+use crate::workbench::editor_options::WORD_WRAP_INDICATOR;
 use gpui::{Div, ParentElement, Styled, div, px};
 
 use crate::editor::word_wrap::{BREAK_AFTER, BREAK_BEFORE, Segment, WrapOptions, WrappingIndent};
@@ -65,7 +66,7 @@ impl Workbench {
     /// that continues on the next one.
     pub(super) fn word_wrap_indicator(&self, editor: &OpenEditor, segment: Segment, scroll_left: f32, char_width: f32) -> Option<Div> {
         let options = editor.word_wrap.options()?;
-        if segment.last || self.setting("editor.wordWrapIndicator") != json!(true) {
+        if segment.last || !self.editor_option(editor, &WORD_WRAP_INDICATOR) {
             return None;
         }
         let left = options.column as f32 * char_width - scroll_left;

@@ -14,6 +14,7 @@ use crate::commands::Outcome;
 use crate::editor::minimap::{MinimapSide, MinimapSize};
 use crate::editor::{Position, column_at_visible};
 use crate::menus::{MenuAction, MenuId};
+use crate::workbench::editor_options::CONTEXTMENU;
 
 impl Workbench {
     pub(super) fn register_editor_menu_commands(&mut self) {
@@ -164,7 +165,7 @@ impl Workbench {
     /// `ShowContextMenu` (Shift+F10): `MenuId.EditorContext` below the cursor, which stays where it is; not with
     /// `editor.contextmenu` off.
     pub(super) fn show_editor_context_menu_at_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.setting("editor.contextmenu") == json!(false) {
+        if !self.global_editor_option(&CONTEXTMENU) {
             return;
         }
         let Some(anchor) = self.cursor_anchor(window) else { return };
