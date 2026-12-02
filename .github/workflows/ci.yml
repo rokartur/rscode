@@ -129,8 +129,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
+      # rustc's incremental state of the workspace crates, which rust-cache drops: app is one 316k-line crate and its
+      # rebuild is most of the job (port/notes.md "CI"). macOS only: the critical path, and the 10 GB cache limit.
+      - id: incremental
+        if: matrix.os == 'macos'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/target/debug/incremental
+          key: incremental-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/rust-toolchain.toml') }}-${{ github.sha }}
+          restore-keys: incremental-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/rust-toolchain.toml') }}-
       - name: cargo test
         working-directory: native
+        # Overrides rust-cache's CARGO_INCREMENTAL=0.
+        env:
+          CARGO_INCREMENTAL: ${{ matrix.os == 'macos' && '1' || '0' }}
         # The dialog, keyboard and system-wide keybinding tests open X11 windows; GPUI's headless renderer uses Mesa's Vulkan.
         run: |
           test=(cargo test --workspace --locked --no-fail-fast)
@@ -139,3 +151,9 @@ jobs:
           else
             "${test[@]}"
           fi
+      # Before rust-cache's post step, which deletes the directory. A red test run still built it.
+      - if: matrix.os == 'macos' && !cancelled() && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/target/debug/incremental
+          key: ${{ steps.incremental.outputs.cache-primary-key }}
