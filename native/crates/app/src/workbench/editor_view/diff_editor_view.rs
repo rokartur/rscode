@@ -382,7 +382,7 @@ impl Workbench {
 
     /// mainThreadDocumentDiff.ts `$computeDocumentDiff`: the advanced diff of two open models, null when either is
     /// not open (editorWorker.ts `computeDiff` finds no model).
-    pub(in crate::workbench) fn compute_document_diff(&self, original: &Value, modified: &Value, ignore_trim_whitespace: bool, max_computation_time_ms: u64, compute_moves: bool) -> Value {
+    pub(crate) fn compute_document_diff(&self, original: &Value, modified: &Value, ignore_trim_whitespace: bool, max_computation_time_ms: u64, compute_moves: bool) -> Value {
         let model = |uri: &Value| uri_parts(uri).ok().and_then(|(scheme, path)| self.editors.model(scheme, &path));
         let (Some(original), Some(modified)) = (model(original), model(modified)) else { return Value::Null };
         let (original, modified) = (&original.document().lines, &modified.document().lines);

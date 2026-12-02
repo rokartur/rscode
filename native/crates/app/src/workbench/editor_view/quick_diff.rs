@@ -374,7 +374,7 @@ impl Workbench {
 
     /// mainThreadEditors.ts `$getDiffInformation`: a diff editor side's `getLineChanges`, else the primary quick diff's
     /// changes of the editor's file, as `IChange`s.
-    pub(in crate::workbench) fn editor_line_changes(&self, id: &str) -> Result<Value, Value> {
+    pub(crate) fn editor_line_changes(&self, id: &str) -> Result<Value, Value> {
         let Some(editor) = self.visible_code_editors().find(|editor| crate::host_sync::snapshot_id(editor) == id) else {
             // A cell or the Output view: a code editor without a text file's quick diff.
             return match self.host.editor_ids().iter().any(|known| known == id) {

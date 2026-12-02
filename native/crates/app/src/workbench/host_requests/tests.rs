@@ -75,7 +75,7 @@ fn decoration_types_set_and_remove_editor_decorations(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("decorations", cx);
     open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
     let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
-    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadTextEditors", method, &args, window, cx));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx));
     let options = json!({ "isWholeLine": true, "backgroundColor": { "id": "merge.currentHeaderBackground" }, "after": { "contentText": " (Current Change)" } });
     request("$registerTextEditorDecorationType", vec![json!("vscode.merge-conflict"), json!("TextEditorDecorationType1"), options], cx).unwrap();
     request("$trySetDecorationsFast", vec![json!(id), json!("TextEditorDecorationType1"), json!([2, 1, 2, 4])], cx).unwrap();
@@ -102,7 +102,7 @@ fn a_decoration_outline_is_drawn_outside_its_range(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("decoration-outline", cx);
     open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
     let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
-    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadTextEditors", method, &args, window, cx));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx));
     let options = json!({ "outlineColor": "#ff0000", "outlineStyle": "solid", "outlineWidth": "2px" });
     request("$registerTextEditorDecorationType", vec![json!("test"), json!("TextEditorDecorationType1"), options], cx).unwrap();
     request("$trySetDecorationsFast", vec![json!(id), json!("TextEditorDecorationType1"), json!([3, 2, 3, 5])], cx).unwrap();
@@ -136,7 +136,7 @@ fn set_options_apply_the_cursor_style_and_line_numbers(cx: &mut TestAppContext) 
     let added: Vec<Value> = messages.try_iter().filter(|message| message.method == "$acceptDocumentsAndEditorsDelta").map(|message| message.args[0]["addedEditors"][0]["options"].clone()).collect();
     assert_eq!((&added[0]["cursorStyle"], &added[0]["lineNumbers"]), (&json!(1), &json!(1)));
 
-    let set = |options: Value, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadTextEditors", "$trySetOptions", &[json!(id), options], window, cx));
+    let set = |options: Value, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", "$trySetOptions", &[json!(id), options], window, cx));
     assert_eq!(set(json!({ "cursorStyle": 2, "lineNumbers": 2 }), cx), Ok(Value::Null));
     let line_numbers = workbench.read_with(cx, |workbench, _| workbench.line_numbers(workbench.editors.active().unwrap()));
     assert_eq!(line_numbers, crate::workbench::editor_view::LineNumbers::Relative);
@@ -163,7 +163,7 @@ fn text_editor_show_and_hide_open_and_close_the_editor(cx: &mut TestAppContext) 
     std::fs::write(dir.join("near.js"), "four").unwrap();
     open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
     let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
-    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadTextEditors", method, &args, window, cx));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx));
     // extHostTextEditor.ts `show(column)`: the editor's document opens in that column.
     assert_eq!(request("$tryShowEditor", vec![json!(id), json!(1)], cx), Ok(Value::Null));
     let (groups, active) = workbench.read_with(cx, |workbench, _| (workbench.groups_in_grid_order().len(), workbench.editors.active().unwrap().document().name()));
@@ -215,7 +215,7 @@ fn workbench_open_reads_a_provider_resource_through_the_host(cx: &mut TestAppCon
 
     // mainThreadDocumentContentProviders.ts `$onVirtualDocumentChange`: computeMoreMinimalEdits keeps "from the " untouched.
     _ = messages.try_iter().count();
-    workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadDocumentContentProviders", "$onVirtualDocumentChange", &[uri.clone(), json!("from the server")], window, cx)).unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocumentContentProviders", "$onVirtualDocumentChange", &[uri.clone(), json!("from the server")], window, cx)).unwrap();
     let changed = messages.try_iter().find(|message| message.method == "$acceptModelChanged").expect("the host hears the change");
     let offsets: Vec<u64> = changed.args[1]["changes"].as_array().unwrap().iter().map(|change| change["rangeOffset"].as_u64().unwrap()).collect();
     assert!(!offsets.is_empty() && offsets.iter().all(|&offset| offset >= 9), "changes at {offsets:?}");
@@ -241,7 +241,7 @@ fn tokens_at_position_answers_the_token_of_an_open_model(cx: &mut TestAppContext
     let (dir, workbench, cx) = workbench_in("tokens-at-position", cx);
     let uri = file_uri(&dir.join("far.js"));
     let position = json!({ "lineNumber": 2, "column": 2 });
-    let ask = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadLanguages", "$tokensAtPosition", &[uri.clone(), position.clone()], window, cx));
+    let ask = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadLanguages", "$tokensAtPosition", &[uri.clone(), position.clone()], window, cx));
     assert_eq!(ask(cx), Ok(Value::Null));
     assert_eq!(open(&workbench, vec![uri.clone()], cx), Ok(Value::Null));
     assert_eq!(ask(cx), Ok(json!({ "type": 0, "range": { "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 } })));
@@ -258,7 +258,7 @@ fn full_syntax_highlighting_tokenizes_with_the_theme(cx: &mut TestAppContext) {
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, languages, crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
     let ask = |source: &str, language: &str, cx: &mut VisualTestContext| {
         let args = [json!(source), json!(language)];
-        workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadLanguages", "$computeFullSyntaxHighlighting", &args, window, cx)).unwrap()
+        workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadLanguages", "$computeFullSyntaxHighlighting", &args, window, cx)).unwrap()
     };
     let result = ask("let x\nx", "TypeScript", cx);
     let tokens: Vec<(u64, u64)> = result["tokens"].as_array().unwrap().iter().map(|token| (token["length"].as_u64().unwrap(), token["foreground"].as_u64().unwrap())).collect();
@@ -322,10 +322,10 @@ fn save_document_answers_after_the_save_dialog(cx: &mut TestAppContext) {
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     let (requests, received) = futures::channel::mpsc::unbounded();
     workbench.update_in(cx, |_, window, cx| crate::workbench::extension_host_restart::serve_main_thread_requests(received, window, cx));
-    let uri = workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadDocuments", "$tryCreateDocument", &[json!({ "content": "hello" })], window, cx)).unwrap();
+    let uri = workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryCreateDocument", &[json!({ "content": "hello" })], window, cx)).unwrap();
 
     let (reply, answer) = std::sync::mpsc::channel();
-    requests.unbounded_send(crate::main_thread::HostRequest { proxy: "MainThreadDocuments".into(), method: "$trySaveDocument".into(), args: vec![uri], reply }).unwrap();
+    requests.unbounded_send(crate::main_thread::HostRequest { proxy: "MainThreadDocuments", method: "$trySaveDocument".into(), args: vec![uri], reply }).unwrap();
     cx.run_until_parked();
     assert!(answer.try_recv().is_err(), "no answer while the save dialog is open");
     let target = dir.join("saved.txt");

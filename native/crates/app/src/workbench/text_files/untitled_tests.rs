@@ -53,8 +53,8 @@ impl Untitled<'_> {
         self.run("workbench.action.files.newUntitledFile", args);
     }
 
-    fn host_request(&mut self, proxy: &str, method: &str, args: &[Value]) -> Value {
-        self.workbench.update_in(self.cx, |workbench, window, cx| workbench.host_request(proxy, method, args, window, cx)).unwrap()
+    fn host_request(&mut self, proxy: &'static str, method: &str, args: &[Value]) -> Value {
+        self.workbench.update_in(self.cx, |workbench, window, cx| workbench.answer_host_request(proxy, method, args, window, cx)).unwrap()
     }
 
     /// `untitledTextEditorService.create({ initialValue })` as `$tryCreateDocument` asks for it.

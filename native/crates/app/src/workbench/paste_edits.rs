@@ -442,7 +442,7 @@ impl Workbench {
     }
 
     /// `DataTransferFileCache.resolveFileData`: the path of item `data_id` of the transfer of request `request_id`.
-    pub(super) fn transfer_file_path(&self, request_id: u64, data_id: &str) -> Result<Value, Value> {
+    pub(crate) fn transfer_file_path(&self, request_id: u64, data_id: &str) -> Result<Value, Value> {
         let Some((_, files)) = self.paste_edits.transfer_files.as_ref().filter(|(requests, _)| (request_id as usize) < *requests) else {
             return Err(serialized_error("No data transfer found"));
         };

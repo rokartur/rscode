@@ -16,7 +16,7 @@ use exthost::{Inbox, Runtime, WakingSender};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{App, Context, PromptLevel, Task, Window};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::Workbench;
 use super::host_requests::uri_parts;
@@ -296,19 +296,16 @@ pub fn serve_host_requests(mut requests: UnboundedReceiver<ForwardedRequest>, re
 pub fn serve_main_thread_requests(mut requests: UnboundedReceiver<HostRequest>, window: &mut Window, cx: &mut Context<Workbench>) {
     cx.spawn_in(window, async move |workbench, cx| {
         while let Some(request) = requests.next().await {
-            // The host awaits a save through its dialogs; the session pumps meanwhile (main_thread.rs `ask_while_pumping`).
-            if (request.proxy.as_str(), request.method.as_str()) == ("MainThreadDocuments", "$trySaveDocument") {
-                let saved = workbench.update(cx, |workbench, cx| workbench.try_save_document(&request.args[0], cx));
-                let result = match saved {
-                    Ok(Ok(saved)) => Ok(json!(saved.await == Ok(true))),
-                    Ok(Err(error)) => Err(error),
-                    Err(_) => Err(exthost::main_thread::serialized_error("Canceled")),
-                };
-                let _ = request.reply.send(result);
-                continue;
-            }
-            let result = workbench.update_in(cx, |workbench, window, cx| workbench.host_request(&request.proxy, &request.method, &request.args, window, cx));
-            let _ = request.reply.send(result.unwrap_or_else(|_| Err(exthost::main_thread::serialized_error("Canceled"))));
+            let HostRequest { proxy, method, args, reply } = request;
+            // A blocking call's answer goes back through `reply`, never by its `req`.
+            let request = ForwardedRequest { req: 0, proxy, method, args };
+            let result = match workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx)) {
+                Ok(Outcome::Ready(result)) => result,
+                // A save waits on its dialogs; the session pumps meanwhile (main_thread.rs `ask_while_pumping`).
+                Ok(Outcome::Pending(pending)) => pending.await.unwrap_or_else(|_| Err(exthost::main_thread::serialized_error("Canceled"))),
+                Err(_) => Err(exthost::main_thread::serialized_error("Canceled")),
+            };
+            let _ = reply.send(result);
         }
     })
     .detach();

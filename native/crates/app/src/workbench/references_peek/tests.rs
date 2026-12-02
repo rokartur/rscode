@@ -112,7 +112,7 @@ fn the_preview_is_a_text_editor_of_the_host(cx: &mut TestAppContext) {
     run(&workbench, cx, "togglePeekWidgetFocus");
     assert!(deltas(&receiver).iter().any(|delta| delta["newActiveEditor"] == json!(preview)));
     let selection = json!([{ "selectionStartLineNumber": 1, "selectionStartColumn": 2, "positionLineNumber": 1, "positionColumn": 2 }]);
-    workbench.update_in(cx, |workbench, window, cx| workbench.host_request("MainThreadTextEditors", "$trySetSelections", &[json!(preview), selection], window, cx)).unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", "$trySetSelections", &[json!(preview), selection], window, cx)).unwrap();
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.peek_editor(crate::editor::PeekOwner::References).unwrap().selection().head, Position::new(0, 1)));
 
     run(&workbench, cx, "closeReferenceSearch");

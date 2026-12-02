@@ -258,8 +258,8 @@ impl ExtensionHost {
     }
 
     /// A host that never sends anything, over a socket pair whose other end is `peer`.
-    #[cfg(test)]
-    pub(crate) fn silent(inbox: Inbox) -> (Self, Stream) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn silent(inbox: Inbox) -> (Self, Stream) {
         let (stream, peer) = Stream::pair().unwrap();
         let writer = Arc::new(Mutex::new(WriterState { stream: stream.try_clone().unwrap(), outgoing_id: 0, incoming_id: 0 }));
         let Inbox { sender, receiver: incoming } = inbox;
