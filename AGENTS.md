@@ -36,7 +36,7 @@ GitHub Issues in `rokartur/vsrustium` via `gh`. See `docs/agents/issue-tracker.m
 
 ### Pull requests
 
-Open every pull request through `.agents/skills/pr/SKILL.md`, the repo's own `pr` skill. It replaces the global one here, because it adds the `vsrustium` remote, the labels the review bot leaves to a person, and the `rokartur-review` review request.
+Open every pull request through `.agents/skills/pr/SKILL.md`, the repo's own `pr` skill. It replaces the global one here, because it adds the `vsrustium` remote and the labels the review bot leaves to a person. It asks `rokartur-review` for review only when the user asks.
 
 ### Triage labels
 
