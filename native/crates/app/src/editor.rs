@@ -1381,18 +1381,29 @@ impl EditorGroup {
 
     /// The model of `scheme`/`path`, in an editor of any group or not; the active group's editor first.
     pub fn model(&self, scheme: &str, path: &Path) -> Option<&OpenEditor> {
-        let others = self.other_groups.iter().flat_map(|group| &group.editors);
-        self.editors.iter().chain(&self.models).chain(others).find(|editor| editor.document().is(scheme, path))
+        self.all_editors().find(|editor| editor.document().is(scheme, path))
     }
 
     pub fn model_mut(&mut self, scheme: &str, path: &Path) -> Option<&mut OpenEditor> {
-        let others = self.other_groups.iter_mut().flat_map(|group| &mut group.editors);
-        self.editors.iter_mut().chain(&mut self.models).chain(others).find(|editor| editor.document().is(scheme, path))
+        self.all_editors_mut().find(|editor| editor.document().is(scheme, path))
     }
 
-    /// Every editor of every group and every model without an editor.
+    /// The tabs of every group, the active group's first; `editors` holds the active group's alone.
+    pub fn all_tabs(&self) -> impl Iterator<Item = &OpenEditor> {
+        self.editors.iter().chain(self.other_groups.iter().flat_map(|group| &group.editors))
+    }
+
+    pub fn all_tabs_mut(&mut self) -> impl Iterator<Item = &mut OpenEditor> {
+        self.editors.iter_mut().chain(self.other_groups.iter_mut().flat_map(|group| &mut group.editors))
+    }
+
+    /// The tabs of every group and the models without a tab, in the same order as `all_editors_mut`.
     pub fn all_editors(&self) -> impl Iterator<Item = &OpenEditor> {
         self.editors.iter().chain(&self.models).chain(self.other_groups.iter().flat_map(|group| &group.editors))
+    }
+
+    pub fn all_editors_mut(&mut self) -> impl Iterator<Item = &mut OpenEditor> {
+        self.editors.iter_mut().chain(&mut self.models).chain(self.other_groups.iter_mut().flat_map(|group| &mut group.editors))
     }
 
     /// The editor groups, most recently active first; the panel's group is not one.
@@ -1780,8 +1791,7 @@ impl EditorGroup {
     pub fn set_previews_disabled(&mut self, disabled: bool) {
         self.previews_disabled = disabled;
         if disabled {
-            let groups = self.other_groups.iter_mut().map(|group| &mut group.editors);
-            for editor in std::iter::once(&mut self.editors).chain(groups).flatten() {
+            for editor in self.all_tabs_mut() {
                 editor.preview = false;
             }
         }

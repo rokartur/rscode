@@ -88,7 +88,7 @@ impl Untitled<'_> {
     }
 
     fn dirty_count(&mut self) -> usize {
-        self.read(|workbench| workbench.editors.editors.iter().chain(&workbench.editors.models).filter(|model| model.is_dirty()).count())
+        self.read(|workbench| workbench.editors.all_editors().filter(|model| model.is_dirty()).count())
     }
 
     fn language(&mut self, path: &str) -> String {
