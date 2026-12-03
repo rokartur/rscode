@@ -23,7 +23,7 @@ impl Workbench {
             cx.notify();
             return false;
         }
-        if !middle || !self.global_editor_option(&SCROLL_ON_MIDDLE_CLICK) {
+        if !middle || !self.active_editor_option(&SCROLL_ON_MIDDLE_CLICK) {
             return false;
         }
         self.middle_scroll = Some(MiddleScroll { origin: position, mouse: position, last_frame: Instant::now(), did_scroll: false });
@@ -55,7 +55,7 @@ impl Workbench {
     /// session runs, so the caller asks for the next frame.
     pub(super) fn middle_scroll_frame(&mut self, cx: &mut Context<Self>) -> bool {
         // The autorun drops the session when the setting turns off.
-        if !self.global_editor_option(&SCROLL_ON_MIDDLE_CLICK) {
+        if !self.active_editor_option(&SCROLL_ON_MIDDLE_CLICK) {
             self.middle_scroll = None;
         }
         let viewport = self.editors.viewport;

@@ -284,7 +284,7 @@ impl Workbench {
             "on" => true,
             "off" => false,
             // isTriggerModifierPressed: the modifier `editor.multiCursorModifier` leaves free.
-            _ => match self.global_editor_option(&MULTI_CURSOR_MODIFIER) == "alt" {
+            _ => match self.editor_option(editor, &MULTI_CURSOR_MODIFIER) == "alt" {
                 true => mouse.modifiers.platform,
                 false => mouse.modifiers.alt,
             },

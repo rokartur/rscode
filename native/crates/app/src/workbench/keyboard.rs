@@ -19,7 +19,7 @@ use crate::commands::Outcome;
 use crate::editor::TextDocument;
 use crate::keybindings::{self, Chord, Item, Resolution, Resolver};
 use crate::system_wide_keybindings::{HotKeys, SystemWide};
-use crate::workbench::editor_options::{COLUMN_SELECTION, FOLDING};
+use crate::workbench::editor_options::{COLUMN_SELECTION, FOLDING, MULTI_CURSOR_MODIFIER};
 
 /// The keybindings and the dispatch state of `AbstractKeybindingService`.
 pub struct Keybindings {
@@ -465,7 +465,7 @@ impl Workbench {
         context.insert("scm.providerCount".into(), json!(self.scm.model.providers.len()));
         context.insert("dirtyWorkingCopies".into(), json!(self.editors.all_editors().any(|editor| editor.is_dirty())));
         // toggleMultiCursorModifier.ts `MultiCursorModifierContextKeyController`.
-        context.insert("multiCursorModifier".into(), json!(if self.multi_cursor_modifier_is_cmd() { "ctrlCmd" } else { "altKey" }));
+        context.insert("multiCursorModifier".into(), json!(if self.global_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd" { "ctrlCmd" } else { "altKey" }));
         self.word_wrap_context(&mut context);
         self.action_widget_context(&mut context);
         self.problems_context(window, &mut context);

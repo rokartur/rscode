@@ -376,7 +376,7 @@ impl Workbench {
             "Accept suggestion<keybinding:acceptSelectedSuggestion> to accept the currently selected suggestion.",
             "Toggle focus between the suggest widget and the editor<keybinding:focusSuggestion> and toggle details focus with<keybinding:toggleSuggestionFocus> to learn more about the suggestion.",
         ]);
-        if self.global_editor_option(&STICKY_SCROLL_ENABLED) {
+        if self.active_editor_option(&STICKY_SCROLL_ENABLED) {
             content.push("Focus Sticky Scroll<keybinding:editor.action.focusStickyDebugConsole> to focus the currently nested scopes.");
         }
         content.push(match self.tab_focus_mode() {

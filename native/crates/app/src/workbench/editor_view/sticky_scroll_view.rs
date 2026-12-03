@@ -56,11 +56,11 @@ struct StickyLine {
 
 impl Workbench {
     /// `editor.stickyScroll.maxLineCount` (1 to 20) with sticky scroll on, else 0.
-    pub(super) fn sticky_scroll_lines(&self) -> usize {
-        if !self.global_editor_option(&STICKY_SCROLL_ENABLED) {
+    pub(in crate::workbench) fn sticky_scroll_lines(&self, editor: &OpenEditor) -> usize {
+        if !self.editor_option(editor, &STICKY_SCROLL_ENABLED) {
             return 0;
         }
-        self.global_editor_option(&STICKY_SCROLL_MAX_LINE_COUNT)
+        self.editor_option(editor, &STICKY_SCROLL_MAX_LINE_COUNT)
     }
 
     /// `_findRenderingData`: the lines the widget shows, with the one under Shift showing its scope's end, and

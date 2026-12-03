@@ -10,6 +10,7 @@ use gpui::{ClipboardItem, Context, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::editor_options::MULTI_CURSOR_MODIFIER;
 use super::model_events::{Cursor, edit_source};
 use crate::editor::Reveal;
 use crate::commands::Outcome;
@@ -291,7 +292,8 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("workbench.action.toggleMultiCursorModifier", |workbench, _, _, cx| {
-            let next = if workbench.multi_cursor_modifier_is_cmd() { "alt" } else { "ctrlCmd" };
+            // toggleMultiCursorModifier.ts reads `configurationService.getValue('editor')`, no `[lang]` block.
+            let next = if workbench.global_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd" { "alt" } else { "ctrlCmd" };
             workbench.update_setting("editor.multiCursorModifier", json!(next));
             cx.notify();
             Outcome::done()

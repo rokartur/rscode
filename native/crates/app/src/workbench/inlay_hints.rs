@@ -622,7 +622,7 @@ impl Workbench {
 
     /// clickLinkGesture.ts `hasTriggerModifier`: Cmd, or Alt when `editor.multiCursorModifier` is `ctrlCmd`.
     fn link_modifier(&self, modifiers: Modifiers) -> bool {
-        match self.global_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd" {
+        match self.active_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd" {
             true => modifiers.alt,
             false => modifiers.platform,
         }

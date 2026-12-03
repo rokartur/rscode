@@ -28,7 +28,7 @@ impl Workbench {
     /// Runs `scroll` on the active editor from the future scroll position and, with `editor.smoothScrolling`,
     /// animates from the current one to where it lands. Returns whether the editor scrolled.
     pub(super) fn scroll_smoothly(&mut self, cx: &mut Context<Self>, scroll: impl FnOnce(&mut OpenEditor, Viewport)) -> bool {
-        let smooth = self.global_editor_option(&SMOOTH_SCROLLING);
+        let smooth = self.active_editor_option(&SMOOTH_SCROLLING);
         let viewport = self.editors.viewport;
         let running = self.smooth_scrolling.take();
         let editor = self.editors.active_mut().expect("an editor scrolls only while open");

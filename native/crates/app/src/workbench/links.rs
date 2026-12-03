@@ -219,7 +219,7 @@ impl Workbench {
     /// `openLink`, on a link opens it. Answers whether it took the click.
     pub(super) fn links_mouse_up(&mut self, line: usize, visible: f32, modifiers: Modifiers, middle: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let triggered = match middle {
-            true => self.global_editor_option(&MOUSE_MIDDLE_CLICK_ACTION) == "openLink",
+            true => self.active_editor_option(&MOUSE_MIDDLE_CLICK_ACTION) == "openLink",
             false => self.link_trigger_modifier(modifiers),
         };
         let Some(editor) = self.editors.active().filter(|_| triggered) else { return false };

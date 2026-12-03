@@ -103,17 +103,14 @@ fn the_allowed_characters_keep_the_true_entries() {
     assert_eq!(validate(&UNICODE_HIGHLIGHT_ALLOWED_CHARACTERS, json!("a")), json!({}));
 }
 
-/// textResourceConfigurationService.ts `getValue(resource, position, section)`: a code editor reads its options with
-/// its language's `[lang]` block; outside one the block does not apply.
-#[gpui::test]
-fn a_code_editor_reads_its_language_block(cx: &mut TestAppContext) {
+/// A workbench showing `a.txt` (plaintext) with the user `settings`, in a temporary folder named after `test`.
+fn open_plaintext<'a>(cx: &'a mut TestAppContext, test: &str, settings: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-editor-options-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("code-gpui-editor-options-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
-    let settings = r#"{ "editor.renderWhitespace": "none", "editor.guides.indentation": false, "[plaintext]": { "editor.renderWhitespace": "all", "editor.guides.indentation": true } }"#;
     std::fs::write(dir.join("User/settings.json"), settings).unwrap();
     let file = dir.join("a.txt");
     std::fs::write(&file, "a\n").unwrap();
@@ -124,12 +121,67 @@ fn a_code_editor_reads_its_language_block(cx: &mut TestAppContext) {
         workbench
     });
     cx.run_until_parked();
+    (workbench, cx, dir)
+}
+
+/// textResourceConfigurationService.ts `getValue(resource, position, section)`: a code editor reads its options with
+/// its language's `[lang]` block; outside one the block does not apply.
+#[gpui::test]
+fn a_code_editor_reads_its_language_block(cx: &mut TestAppContext) {
+    let settings = r#"{ "editor.renderWhitespace": "none", "editor.guides.indentation": false, "[plaintext]": { "editor.renderWhitespace": "all", "editor.guides.indentation": true } }"#;
+    let (workbench, cx, dir) = open_plaintext(cx, "block", settings);
     workbench.read_with(cx, |workbench, _| {
         let editor = workbench.editors.active().unwrap();
         assert_eq!(editor.document().language_id, "plaintext");
         assert_eq!(workbench.editor_option(editor, &RENDER_WHITESPACE), "all");
         assert!(workbench.editor_option(editor, &GUIDES_INDENTATION));
         assert_eq!(workbench.global_editor_option(&RENDER_WHITESPACE), "none");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// editorConfigurationSchema.ts registers every editor option under the `LANGUAGE_OVERRIDABLE` `editor` node, and
+/// the readers ask the code editor (`editor.getOption`): minimap.ts, viewController.ts, middleScrollController.ts,
+/// stickyScrollController.ts, findController.ts, findWidget.ts, multicursor.ts, contextmenu.ts, mouseHandler.ts,
+/// viewLayout.ts, goToDefinitionAtPosition.ts, clickLinkGesture.ts. toggleMultiCursorModifier.ts's context key
+/// reads `configurationService.getValue('editor')`, without the block.
+#[gpui::test]
+fn the_mouse_find_scroll_and_minimap_options_take_the_language_block(cx: &mut TestAppContext) {
+    let settings = r#"{ "[plaintext]": {
+        "editor.minimap.enabled": false, "editor.minimap.side": "left", "editor.minimap.autohide": "scroll", "editor.minimap.renderCharacters": false, "editor.minimap.scale": 2,
+        "editor.multiCursorModifier": "ctrlCmd", "editor.scrollOnMiddleClick": true, "editor.stickyScroll.maxLineCount": 2,
+        "editor.find.loop": false, "editor.find.findOnType": false, "editor.find.addExtraSpaceOnTop": false, "editor.selectedTextMatchMode": "caseSensitive",
+        "editor.mouseWheelZoom": true, "editor.columnSelection": true, "editor.doubleClickSelectsBlock": false, "editor.smoothScrolling": true,
+        "editor.contextmenu": false, "editor.definitionLinkOpensInPeek": true, "editor.mouseMiddleClickAction": "openLink"
+    } }"#;
+    let (workbench, cx, dir) = open_plaintext(cx, "sites", settings);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let editor = workbench.editors.active().unwrap();
+        let minimap = workbench.minimap_settings(editor);
+        let checks = [
+            ("minimap.enabled", !minimap.enabled),
+            ("minimap.renderCharacters", !minimap.layout.render_characters),
+            ("minimap.side", minimap.layout.side == crate::editor::minimap::MinimapSide::Left),
+            ("minimap.scale", minimap.layout.scale == 2.),
+            ("minimap.autohide", minimap.autohide == crate::workbench::minimap_view::Autohide::Scroll),
+            ("stickyScroll.maxLineCount", workbench.sticky_scroll_lines(editor) == 2),
+            ("multiCursorModifier", workbench.multi_cursor_modifier_is_cmd()),
+            ("multiCursorModifier context key", workbench.key_context(window)["multiCursorModifier"] == json!("altKey")),
+            ("contextmenu", !workbench.editor_option(editor, &CONTEXTMENU)),
+            ("find.loop", !workbench.active_editor_option(&FIND_LOOP)),
+            ("find.findOnType", !workbench.active_editor_option(&FIND_FIND_ON_TYPE)),
+            ("find.addExtraSpaceOnTop", !workbench.active_editor_option(&FIND_ADD_EXTRA_SPACE_ON_TOP)),
+            ("selectedTextMatchMode", workbench.active_editor_option(&SELECTED_TEXT_MATCH_MODE) == "caseSensitive"),
+            ("mouseWheelZoom", workbench.active_editor_option(&MOUSE_WHEEL_ZOOM)),
+            ("columnSelection", workbench.active_editor_option(&COLUMN_SELECTION)),
+            ("doubleClickSelectsBlock", !workbench.active_editor_option(&DOUBLE_CLICK_SELECTS_BLOCK)),
+            ("smoothScrolling", workbench.active_editor_option(&SMOOTH_SCROLLING)),
+            ("definitionLinkOpensInPeek", workbench.active_editor_option(&DEFINITION_LINK_OPENS_IN_PEEK)),
+            ("mouseMiddleClickAction", workbench.active_editor_option(&MOUSE_MIDDLE_CLICK_ACTION) == "openLink"),
+            ("scrollOnMiddleClick", workbench.middle_scroll_mouse_down(true, gpui::point(gpui::px(10.), gpui::px(10.)), cx)),
+        ];
+        let wrong: Vec<_> = checks.iter().filter(|(_, ok)| !ok).map(|(option, _)| *option).collect();
+        assert_eq!(wrong, Vec::<&str>::new());
     });
     std::fs::remove_dir_all(dir).unwrap();
 }

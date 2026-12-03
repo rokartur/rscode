@@ -1282,10 +1282,10 @@ impl Workbench {
         let laid_out = cx.entity();
         let view_line_count = editor.view_line_count();
         // quickDiffWidget.ts `_fillBody`: `stickyScroll: { enabled: false }`.
-        let sticky_scroll_lines = if self.quick_diff_editor_diff(editor).is_some() { 0 } else { self.sticky_scroll_lines() };
+        let sticky_scroll_lines = if self.quick_diff_editor_diff(editor).is_some() { 0 } else { self.sticky_scroll_lines(editor) };
         let top_whitespace = self.editors.viewport.top_whitespace;
         let stop_rendering_line_after = self.stop_rendering_line_after;
-        let minimap_settings = self.minimap_settings();
+        let minimap_settings = self.minimap_settings(editor);
         let in_cell = self.in_cell_editor(editor);
         let minimap_enabled = self.minimap_enabled(editor);
         let viewport = self.editors.viewport;
@@ -1713,7 +1713,7 @@ impl Workbench {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
             ScrollDelta::Lines(delta) => (delta.x, delta.y),
         };
-        if self.global_editor_option(&MOUSE_WHEEL_ZOOM) {
+        if self.active_editor_option(&MOUSE_WHEEL_ZOOM) {
             let modifiers = event.modifiers;
             let has_zoom_modifiers = (modifiers.platform || modifiers.control) && !modifiers.shift && !modifiers.alt;
             // ScrollDelta::Lines is AppKit's imprecise delta of a mouse wheel, `isPhysicalMouseWheel` upstream.
@@ -2729,8 +2729,8 @@ impl Workbench {
     /// too it selects a column. `visible` is the pointer's visible column (`mouseColumn`).
     #[allow(clippy::too_many_arguments)]
     fn dispatch_mouse(&mut self, position: Position, visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, reveal: bool, cx: &mut Context<Self>) {
-        let column_selection = self.global_editor_option(&COLUMN_SELECTION);
-        let selects_block = self.global_editor_option(&DOUBLE_CLICK_SELECTS_BLOCK);
+        let column_selection = self.active_editor_option(&COLUMN_SELECTION);
+        let selects_block = self.active_editor_option(&DOUBLE_CLICK_SELECTS_BLOCK);
         let classifier = self.word_classifier(false).expect("text is clickable only with an editor open");
         // viewController.ts `_hasMulticursorModifier` and `_hasNonMulticursorModifier`; `ctrlCmd` is Cmd on macOS.
         let (multi_cursor, non_multi_cursor) = match self.multi_cursor_modifier_is_cmd() {
@@ -2793,7 +2793,7 @@ impl Workbench {
 
     /// `editor.multiCursorModifier`: any value but `ctrlCmd` is Alt (editorOptions.ts `_multiCursorModifierFromString`).
     pub(super) fn multi_cursor_modifier_is_cmd(&self) -> bool {
-        self.global_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd"
+        self.active_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd"
     }
 
     /// The middle button selects a column (`editor.scrollOnMiddleClick` off): from the pointer, or with
@@ -2833,14 +2833,14 @@ impl Workbench {
     /// simpleCommentEditor.ts in a comment's, referencesWidget.ts in the peek's, testResultsOutput.ts in a result message's.
     fn minimap_enabled(&self, editor: &OpenEditor) -> bool {
         let minimap_off_scheme = matches!(editor.document().scheme.as_str(), super::walkthrough_part::SNIPPET_SCHEME | crate::testing::TEST_DATA_SCHEME);
-        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && self.editors.active_merge().is_none() && !self.in_cell_editor(editor) && !minimap_off_scheme && !is_comment_input(editor) && editor.peek_preview.is_none() && self.minimap_settings().enabled
+        self.editors.active_diff().is_none() && self.editors.active_multi_diff().is_none() && self.editors.active_merge().is_none() && !self.in_cell_editor(editor) && !minimap_off_scheme && !is_comment_input(editor) && editor.peek_preview.is_none() && self.minimap_settings(editor).enabled
     }
 
     /// `editorOverviewRuler.background`, else the tokens' default background while the minimap is on the right, so
     /// the ruler hides the minimap's line highlights under it.
     pub(super) fn overview_ruler_background(&self, editor: &OpenEditor) -> Option<Rgba> {
         self.theme.color("editorOverviewRuler.background").or_else(|| {
-            (self.minimap_enabled(editor) && self.minimap_settings().layout.side == crate::editor::minimap::MinimapSide::Right)
+            (self.minimap_enabled(editor) && self.minimap_settings(editor).layout.side == crate::editor::minimap::MinimapSide::Right)
                 .then(|| Rgba::try_from(self.theme.tokens.color_map()[2].as_str()).expect("the token color map holds hex colors"))
         })
     }
@@ -3008,7 +3008,7 @@ impl Workbench {
     pub(super) fn editor_status_items(&self, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Vec<(bool, gpui::AnyElement)> {
         // editorStatus.ts `updateColumnSelectionModeElement`, `updateTabFocusModeElement` and `updateInputModeElement`: prominent entries.
         let mut items = Vec::new();
-        if self.editors.active().is_some() && self.global_editor_option(&COLUMN_SELECTION) {
+        if self.editors.active().is_some() && self.active_editor_option(&COLUMN_SELECTION) {
             items.push(("Column Selection".to_string(), "Disable Column Selection Mode", "editor.action.toggleColumnSelection", "status.editor.columnSelectionMode"));
         }
         if self.tab_focus_mode() {

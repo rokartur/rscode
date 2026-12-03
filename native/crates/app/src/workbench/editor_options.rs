@@ -23,6 +23,15 @@ impl Workbench {
         (option.validate)(value.as_ref().unwrap_or(&Value::Null))
     }
 
+    /// `editor_option` of the active code editor, the one `with_group` and `with_code_editor` put under the mouse,
+    /// the find widget and the scroll; without an editor, the configuration's value.
+    pub(super) fn active_editor_option<T>(&self, option: &EditorOption<T>) -> T {
+        match self.editors.active() {
+            Some(editor) => self.editor_option(editor, option),
+            None => self.global_editor_option(option),
+        }
+    }
+
     /// `configurationService.getValue` of an editor option outside a code editor: no language override.
     pub(super) fn global_editor_option<T>(&self, option: &EditorOption<T>) -> T {
         (option.validate)(&self.setting(option.key))
@@ -76,15 +85,23 @@ pub(super) const GUIDES_HIGHLIGHT_ACTIVE_INDENTATION: EditorOption<Value> = Edit
 pub(super) const GUIDES_INDENTATION: EditorOption<bool> = EditorOption { key: "editor.guides.indentation", validate: |value| boolean(value, true) };
 /// editorConfigurationSchema.ts, a model option: the schema's default.
 pub(super) const INSERT_SPACES: EditorOption<bool> = EditorOption { key: "editor.insertSpaces", validate: |value| boolean(value, true) };
+pub(super) const MINIMAP_AUTOHIDE: EditorOption<&str> = EditorOption { key: "editor.minimap.autohide", validate: |value| string_set(value, "none", &["none", "mouseover", "scroll"]) };
 pub(super) const MINIMAP_ENABLED: EditorOption<bool> = EditorOption { key: "editor.minimap.enabled", validate: |value| boolean(value, true) };
 /// `EditorMinimap.validate`: a pattern that does not compile is the default.
 pub(super) const MINIMAP_MARK_SECTION_HEADER_REGEX: EditorOption<String> = EditorOption {
     key: "editor.minimap.markSectionHeaderRegex",
     validate: |value| value.as_str().filter(|pattern| onig::Regex::new(pattern).is_ok()).unwrap_or(crate::editor::section_headers::MARK_SECTION_HEADER_REGEX).to_string(),
 };
+pub(super) const MINIMAP_MAX_COLUMN: EditorOption<usize> = EditorOption { key: "editor.minimap.maxColumn", validate: |value| clamped_int(value, 120, 1, 10000) };
 pub(super) const MINIMAP_RENDER_CHARACTERS: EditorOption<bool> = EditorOption { key: "editor.minimap.renderCharacters", validate: |value| boolean(value, true) };
+pub(super) const MINIMAP_SCALE: EditorOption<usize> = EditorOption { key: "editor.minimap.scale", validate: |value| clamped_int(value, 1, 1, 3) };
+pub(super) const MINIMAP_SECTION_HEADER_FONT_SIZE: EditorOption<f64> = EditorOption { key: "editor.minimap.sectionHeaderFontSize", validate: |value| float(value, 9.).clamp(4., 32.) };
+pub(super) const MINIMAP_SECTION_HEADER_LETTER_SPACING: EditorOption<f64> = EditorOption { key: "editor.minimap.sectionHeaderLetterSpacing", validate: |value| float(value, 1.).clamp(0., 5.) };
 pub(super) const MINIMAP_SHOW_MARK_SECTION_HEADERS: EditorOption<bool> = EditorOption { key: "editor.minimap.showMarkSectionHeaders", validate: |value| boolean(value, true) };
 pub(super) const MINIMAP_SHOW_REGION_SECTION_HEADERS: EditorOption<bool> = EditorOption { key: "editor.minimap.showRegionSectionHeaders", validate: |value| boolean(value, true) };
+pub(super) const MINIMAP_SHOW_SLIDER: EditorOption<&str> = EditorOption { key: "editor.minimap.showSlider", validate: |value| string_set(value, "mouseover", &["always", "mouseover"]) };
+pub(super) const MINIMAP_SIDE: EditorOption<&str> = EditorOption { key: "editor.minimap.side", validate: |value| string_set(value, "right", &["right", "left"]) };
+pub(super) const MINIMAP_SIZE: EditorOption<&str> = EditorOption { key: "editor.minimap.size", validate: |value| string_set(value, "proportional", &["proportional", "fill", "fit"]) };
 pub(super) const MOUSE_MIDDLE_CLICK_ACTION: EditorOption<&str> = EditorOption { key: "editor.mouseMiddleClickAction", validate: |value| string_set(value, "default", &["default", "openLink", "ctrlLeftClick"]) };
 pub(super) const MOUSE_WHEEL_ZOOM: EditorOption<bool> = EditorOption { key: "editor.mouseWheelZoom", validate: |value| boolean(value, false) };
 pub(super) const MULTI_CURSOR_MODIFIER: EditorOption<&str> = EditorOption { key: "editor.multiCursorModifier", validate: |value| string_set(value, "alt", &["ctrlCmd", "alt"]) };
