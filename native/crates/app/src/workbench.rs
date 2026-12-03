@@ -2264,7 +2264,7 @@ fn is_tahoe_or_newer() -> bool {
     false
 }
 
-/// gpui draws svgs from paths: the letterpress (port/AppIcon.icon's two layers in one fill, cropped to the logo) is
+/// gpui draws svgs from paths: the letterpress (port/AppIcon.icon's cursor in one fill, its eyes cut out, cropped to the logo) is
 /// written once to the temporary folder.
 fn letterpress_path() -> String {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
