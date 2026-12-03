@@ -181,6 +181,8 @@ The check of "Done when" below finds 38 sites in 24 files (5 of them fixed by th
 
 **Goal.** Two named traversals, each with its reach in the name: the tabs of the active group, and every open editor and model. `&mut` included, which `all_editors` lacks today.
 
+**Status.** Done on branch `refactor/m27-group-editors`: `app/src/editor.rs::EditorGroup::all_tabs` and `all_editors`, each with a `_mut`; every row of the table above and the other suspects closed test first (27 tests with the file in another group); variants, pick, the sites kept on the active group and findings in port/notes.md, "Architecture deepening". Still open, in the M27 ledger row: the quick diff widget's close.
+
 **Done when.** `rg -U 'editors\s*\.editors\s*\.iter(_mut)?\(\)\s*\.chain\(' app/src -g '!**/tests.rs' -g '!editor.rs'` finds nothing; each row of the table has a test with the file in another group, or a line here on why upstream skips it too.
 
 ## Not in this plan
