@@ -32,6 +32,8 @@ pub mod pipe;
 use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -41,6 +43,15 @@ use std::time::{Duration, Instant};
 use frame::{Frame, FrameReader, FrameType, encode_frame};
 #[cfg(windows)]
 use pipe::{Listener, Stream};
+
+/// Stops a console child (Bun, ripgrep) of the GUI-subsystem app from opening a console window on Windows.
+pub fn hide_console(command: &mut Command) {
+    // CREATE_NO_WINDOW
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
+    #[cfg(not(windows))]
+    let _ = command;
+}
 
 /// The test's end of an `ExtensionHost::silent` socket.
 #[cfg(any(test, feature = "test-support"))]
@@ -212,6 +223,7 @@ impl ExtensionHost {
             // Bun uploads crash reports to bun.report unless DO_NOT_TRACK is set; the port sends nothing.
             .env("DO_NOT_TRACK", "1")
             .envs(options.extra_env);
+        hide_console(&mut command);
         let child = command.spawn()?;
 
         let stream = accept_with_timeout(&mut listener, Duration::from_secs(30))?;
