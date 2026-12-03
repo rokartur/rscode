@@ -198,7 +198,7 @@ impl Workbench {
         if composing {
             return;
         }
-        if !selection.is_empty() || source != "keyboard" {
+        if !selection.is_empty() || !matches!(source, "keyboard" | "deleteLeft") {
             self.cancel_suggest(false, cx);
             return;
         }

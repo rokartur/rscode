@@ -225,13 +225,14 @@ impl Workbench {
         self.language_features.ordered(REGISTER, &candidate).iter().map(|registration| (registration.handle, registration.debounce_delay_ms)).collect()
     }
 
-    /// `createStateWithAppliedEdit`, then the refetch of a text change: typing (and the keyboard's deletes and Tab,
-    /// `onDidType`) starts a session or asks again, any other edit asks again while a session runs.
+    /// `createStateWithAppliedEdit`, then the refetch of a text change: typing (`onDidType`) and the edits of the
+    /// controller's `triggerCommands` start a session or ask again, any other edit asks again while a session runs.
     pub(super) fn inline_completions_edited(&mut self, change: &ContentChanged, source: &str, cx: &mut Context<Self>) {
         self.rebase_inline_completions();
         self.update_ghost_text(cx);
         let Some(editor) = self.editors.active() else { return };
-        let starts = match source == "keyboard" {
+        let triggers = matches!(source, "keyboard" | "tab" | "deleteLeft" | "deleteRight" | "editor.action.insertLineAfter" | "editor.action.insertLineBefore");
+        let starts = match triggers {
             true => self.suggest_setting(editor, "editor.inlineSuggest.enabled") != json!(false),
             false => self.inline_completions.active,
         };
