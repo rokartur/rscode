@@ -34,6 +34,10 @@ Rules:
 
 GitHub Issues in `rokartur/vsrustium` via `gh`. See `docs/agents/issue-tracker.md`.
 
+### Pull requests
+
+Open every pull request through `.agents/skills/pr/SKILL.md`, the repo's own `pr` skill. It replaces the global one here, because it adds the `vsrustium` remote, the size, type and platform labels, and the `rokartur-review` review request.
+
 ### Triage labels
 
 `needs-triage`, `needs more info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
