@@ -1,6 +1,7 @@
 name: CI
 
 # The repository checks, every crate's tests and a smoke run of the app on macOS and Linux. Dispatch runs it on any branch.
+# A pull request that changes only documents runs `checks` alone (port/tools/ci-changes).
 # Outside CI: ui-pair, pixel-check and api-tests need the reference app and a GUI session (port/tools/studio --lane).
 on:
   push:
@@ -24,6 +25,24 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.paths.outputs.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A pull request's checkout is its merge commit: the first parent is the base.
+          fetch-depth: 2
+      - id: paths
+        run: |
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            git diff --name-only HEAD^1 HEAD | port/tools/ci-changes
+          else
+            echo rust=true
+          fi | tee -a "$GITHUB_OUTPUT"
+
   checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -51,6 +70,8 @@ jobs:
   # with the test build, and inside the macOS test job it added 261 s to the run. Not expected red on any OS.
   safety:
     name: SAFETY comments (${{ matrix.os }} ${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -79,6 +100,8 @@ jobs:
   # The dev build, from the test job's Rust cache: a release cache does not fit the 10 GB limit. Not expected red.
   smoke:
     name: smoke (${{ matrix.os }} ${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -104,6 +127,8 @@ jobs:
 
   test:
     name: test (${{ matrix.os }} ${{ matrix.arch }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
