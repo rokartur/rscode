@@ -1,8 +1,8 @@
 # Benchmark
 
-VSRustium against VS Code 1.148.0, both packaged release builds, opening the VS Code 1.148.0 checkout (21627 files, a git repository with its `node_modules`), measured from outside with `port/tools/bench`. Median of 5 runs after one warm-up run per app, runs alternating between the apps.
+Vscrs against VS Code 1.148.0, both packaged release builds, opening the VS Code 1.148.0 checkout (21627 files, a git repository with its `node_modules`), measured from outside with `port/tools/bench`. Median of 5 runs after one warm-up run per app, runs alternating between the apps.
 
-| | VSRustium | VS Code 1.148.0 |
+| | Vscrs | VS Code 1.148.0 |
 |---|---|---|
 | Window with the folder | 0.66 s | 0.67 s |
 | Ready (CPU settled) | 2.89 s | 5.13 s |
@@ -20,7 +20,7 @@ VSRustium against VS Code 1.148.0, both packaged release builds, opening the VS 
 Setup:
 
 - Machine: Mac Studio, Apple M1 Max (10 cores), 32 GB, macOS 27.2.1. The Studio is shared with other build and test jobs: its load did not fall under 10 in the 20 minutes before the runs, and the highest 1-minute load average of each run was 22 to 62. Memory pressure stayed normal (level 1) in every run, the compressor held 3.8 to 7.6 GiB of other processes' memory and swap was 562 to 578 MiB, so neither app was squeezed; single runs vary with the load, the medians are steadier.
-- VSRustium: `port/tools/package-app` of `vsrustium/main` at 7f83fce8753 (a release build, ad-hoc signed, the reference's built-in extensions).
+- Vscrs: `port/tools/package-app` of `vscrs/main` at 7f83fce8753 (a release build, ad-hoc signed, the reference's built-in extensions).
 - VS Code: the official 1.148.0 darwin-arm64 build from `update.code.visualstudio.com`, started with `--disable-extension GitHub.copilot-chat`: the port leaves Copilot Chat out by decision (`port/notes.md`), so both run the same built-in extensions.
 - Both: default settings except `"chat.disableAIFeatures": true` (without it VS Code opens its Copilot sign-in dialog on every start of a fresh profile and keeps a core busy drawing it), `--disable-workspace-trust` (otherwise both open the folder in Restricted Mode, without git and most extensions), an empty extensions folder, and one user data folder per app for all its runs, so caches are warm after the warm-up.
 
@@ -36,12 +36,12 @@ Memory, plainly:
 
 Read with care:
 
-- VSRustium's tree peaks at about twice its settled footprint (488 against 223 MiB), VS Code's at about 1.8 times (1042 against 584 MiB). When in the 90 s the peaks happen was not traced.
-- VS Code's ready is bimodal (a 2 s pause at about 5 s passes as settled: 4.58 to 5.13 s in 3 runs, 11.79 and 16.02 s in 2); VSRustium's run 5 (window 2.00 s, ready 8.96 s) ran at a load of 62. All stay in the samples.
+- Vscrs's tree peaks at about twice its settled footprint (488 against 223 MiB), VS Code's at about 1.8 times (1042 against 584 MiB). When in the 90 s the peaks happen was not traced.
+- VS Code's ready is bimodal (a 2 s pause at about 5 s passes as settled: 4.58 to 5.13 s in 3 runs, 11.79 and 16.02 s in 2); Vscrs's run 5 (window 2.00 s, ready 8.96 s) ran at a load of 62. All stay in the samples.
 
 Samples (s, %, MiB), in run order:
 
-| metric | VSRustium | VS Code 1.148.0 |
+| metric | Vscrs | VS Code 1.148.0 |
 |---|---|---|
 | window | 0.62 0.57 0.66 1.41 2.00 | 0.67 0.51 0.44 0.78 1.12 |
 | ready | 2.89 2.26 2.31 4.52 8.96 | 4.58 16.02 11.79 4.71 5.13 |
@@ -64,7 +64,7 @@ To rerun, on the Studio after a release build and `port/tools/package-app`, with
 
 ```
 FOLDER=$HOME/Developer/vscode-ref-1.148.0 SETTINGS='{"chat.disableAIFeatures": true}' \
-APPS='vsrustium=native/target/VSRustium.app/Contents/MacOS/vsrustium;vscode="/tmp/vscode/Visual Studio Code.app/Contents/MacOS/Code" --disable-extension GitHub.copilot-chat' \
+APPS='vscrs=native/target/Vscrs.app/Contents/MacOS/vscrs;vscode="/tmp/vscode/Visual Studio Code.app/Contents/MacOS/Code" --disable-extension GitHub.copilot-chat' \
 port/tools/bench
 ```
 

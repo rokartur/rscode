@@ -391,7 +391,7 @@ mod tests {
 
     #[test]
     fn piped_input_is_written_as_text_of_the_terminal_encoding() {
-        let path = std::env::temp_dir().join(format!("vsrustium-cli-stdin-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("vscrs-cli-stdin-{}", std::process::id()));
         let file = std::fs::File::create(&path).unwrap();
         super::copy_stdin(&[b'G', 0xFC, b'n'][..], file, "iso88591");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "Gün");
@@ -400,7 +400,7 @@ mod tests {
 
     #[test]
     fn uninstall_extension_runs_in_the_cli_without_the_app() {
-        let root = std::env::temp_dir().join(format!("vsrustium-cli-uninstall-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("vscrs-cli-uninstall-{}", std::process::id()));
         let extensions = root.join("extensions");
         std::fs::create_dir_all(extensions.join("port.sample-1.0.0")).unwrap();
         let manifest = serde_json::json!({ "name": "sample", "publisher": "port", "version": "1.0.0", "engines": { "vscode": "^1.80.0" } });
@@ -408,7 +408,7 @@ mod tests {
         let entries = serde_json::json!([{ "identifier": { "id": "port.sample" }, "version": "1.0.0", "relativeLocation": "port.sample-1.0.0" }]);
         std::fs::write(extensions.join("extensions.json"), entries.to_string()).unwrap();
 
-        let args = ["vsrustium", "cli.js", "--uninstall-extension", "port.sample"].map(String::from).to_vec();
+        let args = ["vscrs", "cli.js", "--uninstall-extension", "port.sample"].map(String::from).to_vec();
         assert_eq!(super::main(args, &root, &root, Path::new(env!("VSCODE_SRC"))), 0);
 
         let profile = std::fs::read_to_string(extensions.join("extensions.json")).unwrap();

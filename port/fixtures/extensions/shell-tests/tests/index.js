@@ -31,8 +31,8 @@ const checks = {
 		const blocker = await vscode.env.power.startPowerSaveBlocker('prevent-display-sleep');
 		assert.strictEqual(typeof blocker.id, 'number');
 		assert.strictEqual(blocker.isStarted, true);
-		const assertions = () => run('pmset', '-g', 'assertions').split('\n').filter(line => line.includes('(vsrustium)') && line.includes('NoDisplaySleepAssertion') && line.includes('named: "Electron"'));
-		assert.strictEqual(assertions().length, 1, run('pmset', '-g', 'assertions').split('\n').filter(line => line.includes('vsrustium') || line.includes('Electron')).join(' / ') || 'no vsrustium assertion');
+		const assertions = () => run('pmset', '-g', 'assertions').split('\n').filter(line => line.includes('(vscrs)') && line.includes('NoDisplaySleepAssertion') && line.includes('named: "Electron"'));
+		assert.strictEqual(assertions().length, 1, run('pmset', '-g', 'assertions').split('\n').filter(line => line.includes('vscrs') || line.includes('Electron')).join(' / ') || 'no vscrs assertion');
 		blocker.dispose();
 		await new Promise(resolve => setTimeout(resolve, 500));
 		assert.strictEqual(assertions().length, 0);

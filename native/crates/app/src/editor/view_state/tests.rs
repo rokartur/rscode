@@ -57,7 +57,7 @@ fn view_states_round_trip_through_the_memento_oldest_first() {
 
 #[test]
 fn restore_view_state_off_does_not_restore_a_new_editor() {
-    let user = std::env::temp_dir().join(format!("vsrustium-restore-view-state-{}", std::process::id()));
+    let user = std::env::temp_dir().join(format!("vscrs-restore-view-state-{}", std::process::id()));
     std::fs::create_dir_all(&user).unwrap();
     std::fs::write(user.join("settings.json"), r#"{ "workbench.editor.restoreViewState": false }"#).unwrap();
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None);

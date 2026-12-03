@@ -2,7 +2,7 @@
 
 ## 1. Summary
 
-VSRustium follows 1.147.0 (`package.json`, `VERSION` in `native/crates/app/src/main.rs`); the newest upstream release is 1.148.0 (tag 661626d0e72, 2026-11-24). Upstream changes 2,753 files (+160,130/-49,131), 2,583 of them in `src/vs`, `src/vscode-dts`, `extensions` and `product.json`. Stable `vscode.d.ts` is unchanged.
+Vscrs follows 1.147.0 (`package.json`, `VERSION` in `native/crates/app/src/main.rs`); the newest upstream release is 1.148.0 (tag 661626d0e72, 2026-11-24). Upstream changes 2,753 files (+160,130/-49,131), 2,583 of them in `src/vs`, `src/vscode-dts`, `extensions` and `product.json`. Stable `vscode.d.ts` is unchanged.
 
 Refreshed on branch `port-m21-plan` (f30c69689bf) against this branch's ledger: 594 rows, 422 `verified`, 126 `removed`, 28 `n/a`, and 17 not closed yet (12 `ported`, 1 `partial`, 4 `todo`; notebooks, auxiliary windows, modernUI, welcome walkthrough), which other sessions are closing on 1.147.0. Three rows the diff touches are among them: `workbench/contrib/modernUI` (todo), `workbench/contrib/files` (ported) and `workbench/contrib/notebook` (ported).
 

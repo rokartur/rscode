@@ -123,7 +123,7 @@ jobs:
           save-rust-cache: false
       - working-directory: native
         run: cargo build -p app --locked
-      - run: APP=native/target/debug/vsrustium VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions port/tools/linux/smoke
+      - run: APP=native/target/debug/vscrs VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions port/tools/linux/smoke
 
   test:
     name: test (${{ matrix.os }} ${{ matrix.arch }})

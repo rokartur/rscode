@@ -8,7 +8,7 @@ const checks = {
 	'the host sees an Insiders build'() {
 		assert.strictEqual(vscode.version, '1.147.0-insider');
 		assert.strictEqual(vscode.env.appQuality, 'insider');
-		assert.strictEqual(vscode.env.appName, 'VSRustium');
+		assert.strictEqual(vscode.env.appName, 'Vscrs');
 	},
 	async 'ms-vscode.hexeditor 1.11.1 from Open VSX (engines ^1.89.0-insider) installs and activates'() {
 		const changed = new Promise(resolve => { const listener = vscode.extensions.onDidChange(() => { listener.dispose(); resolve(); }); });

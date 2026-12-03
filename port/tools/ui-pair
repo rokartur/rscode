@@ -55,7 +55,7 @@ const [referenceTheme, portTheme] = themes[themeName];
 const extraArgs = process.env.ARGS?.split(' ') ?? [];
 const settings: Record<string, unknown> = JSON.parse(process.env.SETTINGS ?? '{}');
 mkdirSync(outDir, { recursive: true });
-// The reference never changes: its outputs come from ~/Library/Caches/vsrustium-ui-pair-ref unless REF_FRESH=1 or a
+// The reference never changes: its outputs come from ~/Library/Caches/vscrs-ui-pair-ref unless REF_FRESH=1 or a
 // {"refCache": false} step (time-dependent fixtures) says otherwise.
 const referenceKey = steps.some(step => step.refCache === false) ? undefined : referenceCacheKey('.', stepsFile, themeName, process.env, ref);
 const referenceCached = referenceKey !== undefined && !process.env.REF_FRESH && restoreReference(referenceKey, outDir);
@@ -150,7 +150,7 @@ function copyUserTasks(userData: string) {
 }
 
 function startPort(paths: string[], userData: string) {
-	return Bun.spawn(['native/target/release/vsrustium', ...paths, ...extraArgs, '--user-data-dir', userData, '--shared-data-dir', join(userData, 'shared'), '--theme', portTheme], {
+	return Bun.spawn(['native/target/release/vscrs', ...paths, ...extraArgs, '--user-data-dir', userData, '--shared-data-dir', join(userData, 'shared'), '--theme', portTheme], {
 		env: { ...process.env, VSCODE_GPUI_EXTENSIONS: join(ref, 'extensions') },
 		stdout: 'ignore',
 		stderr: Bun.file(join(outDir, 'port.log')),

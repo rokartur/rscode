@@ -1,4 +1,4 @@
-# Linux build and test image for VSRustium (port/tools/linux-build runs it on the Mac Studio, linux/arm64).
+# Linux build and test image for Vscrs (port/tools/linux-build runs it on the Mac Studio, linux/arm64).
 # Packages: GPUI's Linux platform (wu script/linux: xkbcommon, wayland, x11/xcb, fontconfig, freetype, vulkan, alsa),
 # WebKitGTK 4.1 and libsecret for the webview and secrets, Xvfb and Mesa's Vulkan driver to run the app headless,
 # squashfs-tools for port/tools/package-linux's AppImage, ripgrep for the output filters of commands run here.

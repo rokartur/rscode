@@ -1,6 +1,6 @@
 ---
 name: pr
-description: Open a pull request in VSRustium, or write its title and body. Wins over the global `pr` skill in this repo.
+description: Open a pull request in Vscrs, or write its title and body. Wins over the global `pr` skill in this repo.
 ---
 
 # PR
@@ -14,7 +14,7 @@ The repo's own version of `~/.agents/skills/pr`: the same title and body rules, 
 3. Title: Conventional Commits, `type(scope): subject`. Copy the scopes of `gh pr list --state merged --limit 10` and `git log --oneline -10`. The subject names what the change does for the reader, not the mechanism, in at most 72 characters. The type also picks the PR's type label (see [Labels](#labels)).
 4. Body from the [Body](#body) template. If asked only for the title or body: show them and stop.
 5. Before pushing, read the body as a stranger would: the repo is public, so the body holds no credentials, personal data, local paths outside the repo, or internal links.
-6. `git push -u vsrustium HEAD` (the remote is `vsrustium`, not `origin`). Write the body into `f=$(mktemp)`, then run `gh pr create --base <base> --title '...' --body-file "$f"`, then `rm "$f"`. Open a real PR, not a draft: review bots skip drafts.
+6. `git push -u vscrs HEAD` (the remote is `vscrs`, not `origin`). Write the body into `f=$(mktemp)`, then run `gh pr create --base <base> --title '...' --body-file "$f"`, then `rm "$f"`. Open a real PR, not a draft: review bots skip drafts.
 7. Judgement labels from [Labels](#labels), if any apply: `gh pr edit <n> --add-label 'a,b'`.
 8. Reviewer: none by default. Only when the user asks for the bot's review: `gh pr edit <n> --add-reviewer rokartur-review`, then check it took: `gh pr view <n> --json reviewRequests --jq '[.reviewRequests[].login]'` must list `rokartur-review`. `gh pr edit` prints `ok` even when GitHub drops the request, for example when the account is not a collaborator. The bot reviews the owner's PRs only on this request, and takes itself off the list when its review is posted.
 9. Report: the URL, the labels you set, and whether a requested review held.

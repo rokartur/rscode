@@ -173,8 +173,8 @@ impl Workbench {
 
     /// `showRestartDialog`.
     fn restart_dialog(&self, language: &str, window: &mut Window, cx: &mut Context<Self>) -> futures::channel::oneshot::Receiver<(usize, bool)> {
-        let message = format!("Restart VSRustium to switch to {language}?");
-        let detail = format!("To change the display language to {language}, VSRustium needs to restart.");
+        let message = format!("Restart Vscrs to switch to {language}?");
+        let detail = format!("To change the display language to {language}, Vscrs needs to restart.");
         dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Info, &message, Some(&detail), &["Restart", "Cancel"], None, cx)
     }
 

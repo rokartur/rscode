@@ -126,7 +126,7 @@ fn each_group_keeps_its_own_find_widget_and_shares_the_history(cx: &mut TestAppC
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-find-per-group-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-find-per-group-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     let file = dir.join("a.txt");

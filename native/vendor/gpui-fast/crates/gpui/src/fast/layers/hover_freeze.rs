@@ -322,7 +322,7 @@ fn within_slop(anchor: Point<Pixels>, position: Point<Pixels>) -> bool {
 /// Whether hover reads as nothing for a hitbox the pointer has not captured,
 /// for [`crate::HitboxId::is_hovered`] and what a retained subtree records of
 /// it: while a frame is drawn with hover held still. Keyboard input does not
-/// hide it (VSRustium: CSS `:hover` follows only the pointer).
+/// hide it (Vscrs: CSS `:hover` follows only the pointer).
 ///
 /// Event dispatch is not drawing. A mouse listener asks `is_hovered` before it
 /// runs, so holding hover there too would drop a click made under a still

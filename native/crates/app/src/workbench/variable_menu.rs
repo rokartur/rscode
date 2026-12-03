@@ -621,7 +621,7 @@ pub(super) mod tests {
             workbench.debug.scopes = vec![Variable { name: "Local".into(), variables_reference: 4, ..Variable::default() }];
             workbench.debug.children.insert(("s".into(), 4), vec![variable("x", "1", Some("obj.x"))]);
             workbench.debug_view.expand_first_scope = true;
-            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), std::env::temp_dir().join("vsrustium-variable-keys/keybindings.json"));
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), std::env::temp_dir().join("vscrs-variable-keys/keybindings.json"));
             workbench.debug.model.add_watch_expression("a + b");
             workbench.show_debug_view(cx);
             workbench.debug.model.watch_expressions[0].id.clone()

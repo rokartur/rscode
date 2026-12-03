@@ -20,7 +20,7 @@ fn a_webview_view_shows_in_its_own_container_while_its_when_holds(cx: &mut TestA
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-webview-view-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-webview-view-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());

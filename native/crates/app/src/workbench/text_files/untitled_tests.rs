@@ -28,7 +28,7 @@ fn untitled<'a>(name: &str, user_settings: &str, cx: &'a mut TestAppContext) -> 
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let languages = ["typescript-basics", "javascript"].map(|name| scan_extension(&app_root.join("extensions").join(name), true).unwrap());
-    let dir = std::env::temp_dir().join(format!("vsrustium-untitled-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-untitled-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     std::fs::write(dir.join("User/settings.json"), user_settings).unwrap();

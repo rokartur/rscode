@@ -733,7 +733,7 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("vsrustium-{}", crate::test_name()));
+        let dir = std::env::temp_dir().join(format!("vscrs-{}", crate::test_name()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.js");
         std::fs::write(&file, "x\n".repeat(10)).unwrap();
@@ -763,7 +763,7 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("vsrustium-{}", crate::test_name()));
+        let dir = std::env::temp_dir().join(format!("vscrs-{}", crate::test_name()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.js");
         std::fs::write(&file, "let a = f();\n  g();\n").unwrap();

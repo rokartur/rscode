@@ -7,7 +7,7 @@ index 1b1326f4f4c..aac26eeaba1 100644
          "url": "vscode://schemas/settings/folder"
        },
 +      {
-+        "fileMatch": "/.vsrustium/settings.json",
++        "fileMatch": "/.vscrs/settings.json",
 +        "url": "vscode://schemas/settings/folder"
 +      },
        {
@@ -15,7 +15,7 @@ index 1b1326f4f4c..aac26eeaba1 100644
          "url": "vscode://schemas/launch"
        },
 +      {
-+        "fileMatch": "/.vsrustium/launch.json",
++        "fileMatch": "/.vscrs/launch.json",
 +        "url": "vscode://schemas/launch"
 +      },
        {
@@ -23,7 +23,7 @@ index 1b1326f4f4c..aac26eeaba1 100644
          "url": "vscode://schemas/tasks"
        },
 +      {
-+        "fileMatch": "/.vsrustium/tasks.json",
++        "fileMatch": "/.vscrs/tasks.json",
 +        "url": "vscode://schemas/tasks"
 +      },
        {
@@ -31,7 +31,7 @@ index 1b1326f4f4c..aac26eeaba1 100644
          "url": "vscode://schemas/mcp"
        },
 +      {
-+        "fileMatch": "/.vsrustium/mcp.json",
++        "fileMatch": "/.vscrs/mcp.json",
 +        "url": "vscode://schemas/mcp"
 +      },
        {
@@ -42,7 +42,7 @@ index 1b1326f4f4c..aac26eeaba1 100644
          "url": "vscode://schemas/extensions"
        },
 +      {
-+        "fileMatch": "/.vsrustium/extensions.json",
++        "fileMatch": "/.vscrs/extensions.json",
 +        "url": "vscode://schemas/extensions"
 +      },
        {

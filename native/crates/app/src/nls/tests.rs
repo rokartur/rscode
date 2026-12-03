@@ -63,7 +63,7 @@ fn chinese_locales() {
 
 #[test]
 fn argv_locale_is_written_and_cleared() {
-    let file = std::env::temp_dir().join(format!("vsrustium-argv-locale-{}/argv.json", std::process::id()));
+    let file = std::env::temp_dir().join(format!("vscrs-argv-locale-{}/argv.json", std::process::id()));
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
     let options = |_: &str| FormattingOptions { tab_size: 4, insert_spaces: false, eol: "\n".into() };
     write_argv_locale(&file, Some("fr"), options).unwrap();

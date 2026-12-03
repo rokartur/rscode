@@ -1,12 +1,12 @@
 # Architecture
 
-This file is the map of VSRustium: what is where, why, and which rules hold everywhere. Read it before the first change. It does not explain how each module works: the module's own `//!` header does that, and [docs/](docs/README.md) has one file per large area.
+This file is the map of Vscrs: what is where, why, and which rules hold everywhere. Read it before the first change. It does not explain how each module works: the module's own `//!` header does that, and [docs/](docs/README.md) has one file per large area.
 
 The file names code as a path plus a symbol, never a line number: `app/src/main.rs::open_window` is the word `open_window` in `native/crates/app/src/main.rs`. A path starts at the repo root or at a crate of `native/crates`. If a cited path or symbol is gone, `bun port/tools/docs-check.ts` fails.
 
 ## What the app is
 
-VSRustium is VS Code 1.148.0 with the Electron, DOM and TypeScript workbench replaced by one native Rust process that draws with GPUI. Extensions do not change: they run in VS Code's own extension host, a JavaScript process on Bun, and talk to the Rust side over upstream's RPC protocol.
+Vscrs is VS Code 1.148.0 with the Electron, DOM and TypeScript workbench replaced by one native Rust process that draws with GPUI. Extensions do not change: they run in VS Code's own extension host, a JavaScript process on Bun, and talk to the Rust side over upstream's RPC protocol.
 
 The port is 1:1. Each Rust module follows a named upstream file and ports its behavior and its tests. The module header names that file, so the upstream source is the specification. A deliberate difference is a decision in `port/notes.md`.
 
@@ -14,7 +14,7 @@ Upstream VS Code is a checkout of the `1.148.0` tag in `upstream/`. The build re
 
 ## Process model
 
-One app process owns every window. `app/src/main.rs::main` is the entry point of the binary `vsrustium`. The same binary also runs in three short-lived modes, chosen at the top of `main`:
+One app process owns every window. `app/src/main.rs::main` is the entry point of the binary `vscrs`. The same binary also runs in three short-lived modes, chosen at the top of `main`:
 
 - The CLI. `bin/<applicationName>` starts the binary with `ELECTRON_RUN_AS_NODE=1`, and `app/src/cli.rs::main` handles the command line as upstream's `cli.ts` does. Extension commands (`--install-extension`) run in that process (`app/src/cli_process.rs`). Other command lines start the app.
 - The second instance. `app/src/launch.rs::send_to_running_instance` sends the arguments to the first instance over `<user data>/<version>-main.sock` and exits. The first instance listens with `app/src/launch.rs::listen` and opens the windows in `app/src/launch.rs::handle_launches`.
@@ -92,7 +92,7 @@ Code that calls an OS API sits in a file named after the OS, beside the portable
 
 The sequence is in `app/src/main.rs`. `app/src/perf.rs::mark` records the same `code/...` marks as upstream. `Developer: Startup Performance` shows them.
 
-1. `main` finds the user data folder (`~/.vsrustium`) and the app root. The app root is `Resources/app` in a packaged app, else the upstream checkout. `app/src/product.rs::load` reads `product.json` with the overlay `port/product.json`.
+1. `main` finds the user data folder (`~/.vscrs`) and the app root. The app root is `Resources/app` in a packaged app, else the upstream checkout. `app/src/product.rs::load` reads `product.json` with the overlay `port/product.json`.
 2. `main` handles the short-lived modes of "Process model". Then it resolves the shell environment (`app/src/shell_env.rs`), the display language (`exthost/src/language_packs.rs::resolve_nls`) and scans the built-in extensions (`app/src/main.rs::scan_system_extensions`).
 3. GPUI starts. The callback of `run` opens the windows of the last session (`app/src/windows_state.rs`) or the window of the command line, each with `app/src/main.rs::open_window`.
 4. `open_window` builds what one window owns: the profile, the user extensions, the storage (`exthost/src/main_thread_storage.rs::MainThreadStorage`), the settings (`config/src/service.rs::Settings`), the workspace trust and the theme. Then it opens the GPUI window and makes the `Workbench`.
@@ -131,7 +131,7 @@ The host is upstream's extension host code, bundled by `port/tools/build-exthost
 
 ## State and persistence
 
-All user data is under `~/.vsrustium` (`--user-data-dir` changes it), in upstream's layout, so a VS Code user data folder has the same shape.
+All user data is under `~/.vscrs` (`--user-data-dir` changes it), in upstream's layout, so a VS Code user data folder has the same shape.
 
 - Settings. `config/src/registry.rs::Registry` holds every registered setting. `config/src/service.rs::Settings` holds the layers of one window (defaults, policy, user, workspace, folder) and merges them as upstream does (`config/src/configuration.rs::Configuration`). One `Arc<Mutex<Settings>>` per window is shared with the session thread. The workbench watches the settings files and reloads (`app/src/workbench/configuration.rs::watch_settings_files`).
 - Storage. `storage/src/lib.rs::Storage` is upstream's SQLite `state.vscdb` with a cache in front. A window has three: application (shared by all windows), profile and workspace. UI state uses upstream's storage keys, so the keys in a state database match VS Code's.

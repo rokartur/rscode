@@ -2,14 +2,14 @@
   <img src="port/assets/icon.png" alt="" width="128" height="128">
 </p>
 
-<h1 align="center">VSRustium</h1>
+<h1 align="center">Vscrs</h1>
 
 <p align="center">
   VS Code, rebuilt in Rust.
 </p>
 
 <p align="center">
-  <a href="https://github.com/rokartur/vsrustium/releases/latest"><b>Download</b></a>
+  <a href="https://github.com/rokartur/vscrs/releases/latest"><b>Download</b></a>
   &nbsp;·&nbsp;
   <a href="#benchmark">Benchmark</a>
   &nbsp;·&nbsp;
@@ -18,7 +18,7 @@
   <a href="#build">Build</a>
 </p>
 
-![VSRustium with the VS Code source open, dark theme](port/assets/screenshot.png)
+![Vscrs with the VS Code source open, dark theme](port/assets/screenshot.png)
 
 VS Code 1.148.0 rebuilt as a native app in Rust on [GPUI](https://www.gpui.rs). The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. Same look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. Not a fork: this repository holds the port only, and VS Code is a plain checkout of its release tag that the build reads and never edits.
 
@@ -28,7 +28,7 @@ Builds for macOS and Linux; Windows is in progress.
 
 Opening the VS Code 1.148.0 source (21,627 files) with warm caches, median of 5 runs:
 
-| | VSRustium | VS Code 1.148.0 | Zed 1.30.2 |
+| | Vscrs | VS Code 1.148.0 | Zed 1.30.2 |
 |---|---|---|---|
 | Window with the folder | **0.66 s** | 0.67 s | - |
 | Ready (CPU settled) | **2.9 s** | 5.1 s | - |
@@ -39,7 +39,7 @@ Opening the VS Code 1.148.0 source (21,627 files) with warm caches, median of 5 
 | Idle CPU, 60 to 90 s after launch | 0.5 % of a core | **0.2 %** of a core | - |
 | Quit | **0.13 s** | 0.23 s | - |
 
-Release builds of both with default settings and the same built-in extensions, AI features off in VS Code (VSRustium leaves them out), on a Mac Studio (M1 Max, 32 GB, macOS 27). Both are measured from outside the same way: [`port/tools/bench`](port/tools/bench) runs it, and [port/results/benchmark.md](port/results/benchmark.md) has the method, the raw samples and the command. Zed's column comes from a later run of the same tool with all three apps, AI features, updates and telemetry off in Zed, where VSRustium measured 489, 752 and 222 MiB; its times wait for a run on a quiet machine (`port/notes.md`, "Benchmarks").
+Release builds of both with default settings and the same built-in extensions, AI features off in VS Code (Vscrs leaves them out), on a Mac Studio (M1 Max, 32 GB, macOS 27). Both are measured from outside the same way: [`port/tools/bench`](port/tools/bench) runs it, and [port/results/benchmark.md](port/results/benchmark.md) has the method, the raw samples and the command. Zed's column comes from a later run of the same tool with all three apps, AI features, updates and telemetry off in Zed, where Vscrs measured 489, 752 and 222 MiB; its times wait for a run on a quiet machine (`port/notes.md`, "Benchmarks").
 
 ## Coverage
 
@@ -105,11 +105,11 @@ Counted from the agent session logs, each call once; cost at OpenRouter list pri
 
 ## Download
 
-[Releases](https://github.com/rokartur/vsrustium/releases):
+[Releases](https://github.com/rokartur/vscrs/releases):
 
 - macOS: `darwin-arm64` for Apple silicon, `darwin-x64` for Intel. Signed, notarized, updates itself.
 - Linux: `linux-x64` and `linux-arm64` archives (`.tar.gz`) and AppImages (`.AppImage`), glibc 2.39 or newer: Ubuntu 24.04, Debian 13. A preview: webviews in X11 sessions only (WebKitGTK 4.1), no self-update, the rest in the "M23 Linux" rows of [port/ledger.md](port/ledger.md).
-- Nix: [flake.nix](flake.nix) packages the Linux archives and moves to each release once that release builds ([update-flake.yml](.github/workflows/update-flake.yml)). Run it with `nix run github:rokartur/vsrustium`, or install `packages.<system>.default` from a NixOS or Home Manager configuration.
+- Nix: [flake.nix](flake.nix) packages the Linux archives and moves to each release once that release builds ([update-flake.yml](.github/workflows/update-flake.yml)). Run it with `nix run github:rokartur/vscrs`, or install `packages.<system>.default` from a NixOS or Home Manager configuration.
 
 ## Build
 
@@ -121,7 +121,7 @@ git clone --branch 1.148.0 --depth 1 https://github.com/microsoft/vscode upstrea
 cargo install cargo-gc --version 0.2.0 --locked
 bun port/tools/build-exthost
 (cd native && cargo gc build --release -p app)
-native/target/release/vsrustium
+native/target/release/vscrs
 ```
 
 [CI](.github/workflows/ci.yml) runs the ledger, README coverage and license checks, and `cargo test --workspace` on macOS arm64 and Linux x64 and arm64, on every push to main and pull request. Windows runs by hand in [windows.yml](.github/workflows/windows.yml) while it is paused.

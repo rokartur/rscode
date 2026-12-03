@@ -85,7 +85,7 @@ fn shown(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Vec
 /// variables it names, in the order it names them; a continue takes them away 100ms later.
 #[gpui::test]
 fn the_focused_frame_shows_its_variables_after_the_lines_naming_them(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("vsrustium-inline-values-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-inline-values-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.js");
     std::fs::write(&file, "function f(a) {\n  let b = a + 1;\n  return b;\n}\n").unwrap();
@@ -119,7 +119,7 @@ fn the_focused_frame_shows_its_variables_after_the_lines_naming_them(cx: &mut Te
 /// instead of staying stale in the other group's editor.
 #[gpui::test]
 fn the_values_of_a_file_moved_to_another_group_are_removed(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("vsrustium-inline-values-other-group-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-inline-values-other-group-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.js");
     std::fs::write(&file, "function f(a) {\n  let b = a + 1;\n  return b;\n}\n").unwrap();
@@ -147,7 +147,7 @@ fn the_values_of_a_file_moved_to_another_group_are_removed(cx: &mut TestAppConte
 /// `debug.inlineValues: auto` asks the providers only; a variable lookup takes the value from the scopes.
 #[gpui::test]
 fn auto_shows_the_providers_values_in_column_order(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("vsrustium-inline-providers-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-inline-providers-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.js");
     std::fs::write(&file, "function f(a) {\n  let b = a + 1;\n  return b;\n}\n").unwrap();
@@ -188,7 +188,7 @@ fn auto_shows_the_providers_values_in_column_order(cx: &mut TestAppContext) {
 /// input it finds; once the view exists, a focus change expands the first cheap scope.
 #[gpui::test]
 fn the_first_scope_expands_only_once_the_variables_view_exists(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("vsrustium-first-scope-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-first-scope-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.js");
     std::fs::write(&file, "function f(a) {\n  return a;\n}\n").unwrap();

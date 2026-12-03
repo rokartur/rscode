@@ -587,7 +587,7 @@ impl Workbench {
 
     /// `_openTaskFile`: an existing tasks.json opens; without one, a template is picked and written.
     pub(super) fn open_task_config(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let existing = [".vscode", ".vsrustium"].iter().map(|dir| folder.join(dir).join("tasks.json")).find(|path| path.exists());
+        let existing = config::service::FOLDER_CONFIG_DIRS.iter().map(|dir| folder.join(dir).join("tasks.json")).find(|path| path.exists());
         if let Some(path) = existing {
             return self.open_tasks_file(path, true, window, cx);
         }

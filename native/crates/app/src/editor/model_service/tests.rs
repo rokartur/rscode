@@ -38,7 +38,7 @@ fn insert_one_and_save(group: &mut EditorGroup) {
 
 #[test]
 fn the_eol_setting_of_a_models_folder_applies_to_it() {
-    let dir = std::env::temp_dir().join(format!("vsrustium-eol-root-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-eol-root-{}", std::process::id()));
     let root = dir.join("myroot");
     std::fs::create_dir_all(dir.join("User")).unwrap();
     std::fs::create_dir_all(root.join(".vscode")).unwrap();
@@ -184,7 +184,7 @@ fn a_reopened_file_with_other_text_starts_a_new_undo_stack() {
 #[test]
 fn restore_undo_stack_off_keeps_nothing() {
     let mut group = EditorGroup::default();
-    let user = std::env::temp_dir().join(format!("vsrustium-restore-undo-{}", std::process::id()));
+    let user = std::env::temp_dir().join(format!("vscrs-restore-undo-{}", std::process::id()));
     std::fs::create_dir_all(&user).unwrap();
     std::fs::write(user.join("settings.json"), r#"{ "files.restoreUndoStack": false }"#).unwrap();
     let settings = Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None);

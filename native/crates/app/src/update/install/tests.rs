@@ -3,7 +3,7 @@ use std::process::Command;
 use super::*;
 
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("vsrustium-update-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-update-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -13,11 +13,11 @@ fn scratch(name: &str) -> PathBuf {
 /// the Linux install is the M23 Linux row of update/install.rs.
 #[cfg(target_os = "macos")]
 fn bundle(dir: &Path, id: &str) -> PathBuf {
-    let app = dir.join("VSRustium.app");
+    let app = dir.join("Vscrs.app");
     std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-    std::fs::copy("/usr/bin/true", app.join("Contents/MacOS/vsrustium")).unwrap();
+    std::fs::copy("/usr/bin/true", app.join("Contents/MacOS/vscrs")).unwrap();
     let plist = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{id}</string><key>CFBundleExecutable</key><string>vsrustium</string></dict></plist>"#
+        r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{id}</string><key>CFBundleExecutable</key><string>vscrs</string></dict></plist>"#
     );
     std::fs::write(app.join("Contents/Info.plist"), plist).unwrap();
     assert!(Command::new("codesign").args(["--force", "-s", "-"]).arg(&app).status().unwrap().success());
@@ -33,7 +33,7 @@ fn zip(source: &Path, zip: &Path) {
 #[test]
 fn a_zip_with_another_hash_is_refused_before_it_is_extracted() {
     let dir = scratch("hash");
-    let app = bundle(&dir.join("new"), "com.rokartur.vsrustium");
+    let app = bundle(&dir.join("new"), "com.rokartur.vscrs");
     zip(&app, &dir.join("update.zip"));
     let error = verify_download(&dir.join("update.zip"), &"0".repeat(64), &dir, &app).unwrap_err();
     assert!(error.to_string().contains("is not the feed's"), "{error:#}");
@@ -60,8 +60,8 @@ fn a_zip_without_exactly_one_app_is_refused() {
 #[test]
 fn an_ad_hoc_signed_app_verifies_no_update() {
     let dir = scratch("adhoc");
-    let installed = bundle(&dir.join("installed"), "com.rokartur.vsrustium");
-    let candidate = bundle(&dir.join("candidate"), "com.rokartur.vsrustium");
+    let installed = bundle(&dir.join("installed"), "com.rokartur.vscrs");
+    let candidate = bundle(&dir.join("candidate"), "com.rokartur.vscrs");
     let error = verify_signature(&candidate, &installed).unwrap_err();
     assert!(error.to_string().contains("not signed with a Developer ID"), "{error:#}");
 }
@@ -77,11 +77,11 @@ fn the_sha256_matches_shasum() {
 #[test]
 fn a_read_only_or_translocated_bundle_cannot_update() {
     let dir = scratch("writable");
-    std::fs::create_dir_all(dir.join("VSRustium.app")).unwrap();
-    check_writable(&dir.join("VSRustium.app")).unwrap();
+    std::fs::create_dir_all(dir.join("Vscrs.app")).unwrap();
+    check_writable(&dir.join("Vscrs.app")).unwrap();
     let error = check_writable(Path::new("/System/Applications/Calculator.app")).unwrap_err();
     assert!(error.to_string().starts_with("Cannot update while running on a read-only volume."));
-    let translocated = dir.join("AppTranslocation/ABCD/d/VSRustium.app");
+    let translocated = dir.join("AppTranslocation/ABCD/d/Vscrs.app");
     std::fs::create_dir_all(&translocated).unwrap();
     assert!(check_writable(&translocated).is_err());
 }
@@ -100,11 +100,11 @@ fn marker(app: &Path) -> String {
 #[test]
 fn replace_moves_the_update_in_and_the_old_app_aside() {
     let dir = scratch("replace");
-    let installed = app_with(&dir, "VSRustium.app", "N");
-    let new = app_with(&dir.join("staging"), "VSRustium.app", "N+1");
-    replace(&new, &installed, &dir.join(".VSRustium.app.old")).unwrap();
+    let installed = app_with(&dir, "Vscrs.app", "N");
+    let new = app_with(&dir.join("staging"), "Vscrs.app", "N+1");
+    replace(&new, &installed, &dir.join(".Vscrs.app.old")).unwrap();
     assert_eq!(marker(&installed), "N+1");
-    assert_eq!(marker(&dir.join(".VSRustium.app.old")), "N");
+    assert_eq!(marker(&dir.join(".Vscrs.app.old")), "N");
     assert!(!new.exists());
 }
 
@@ -112,14 +112,14 @@ fn replace_moves_the_update_in_and_the_old_app_aside() {
 #[test]
 fn a_failed_move_in_puts_the_installed_app_back() {
     let dir = scratch("rollback");
-    let installed = app_with(&dir, "VSRustium.app", "N");
-    let aside = dir.join(".VSRustium.app.old");
+    let installed = app_with(&dir, "Vscrs.app", "N");
+    let aside = dir.join(".Vscrs.app.old");
     let error = replace(&dir.join("missing.app"), &installed, &aside).unwrap_err();
     assert!(format!("{error:#}").contains("the installed app was put back"), "{error:#}");
     assert_eq!(marker(&installed), "N");
     assert!(!aside.exists());
     // An immutable update cannot be renamed, the failure port/tools/update-check uses for the end-to-end rollback.
-    let new = app_with(&dir.join("staging"), "VSRustium.app", "N+1");
+    let new = app_with(&dir.join("staging"), "Vscrs.app", "N+1");
     assert!(Command::new("chflags").arg("uchg").arg(&new).status().unwrap().success());
     let result = replace(&new, &installed, &aside);
     assert!(Command::new("chflags").arg("nouchg").arg(&new).status().unwrap().success());
@@ -133,7 +133,7 @@ fn a_failed_move_in_puts_the_installed_app_back() {
 #[ignore = "needs the packages of port/tools/update-check"]
 fn the_packaged_builds_verify_as_the_update_check_expects() {
     let packages = PathBuf::from(std::env::var("UPDATE_CHECK_PACKAGES").expect("UPDATE_CHECK_PACKAGES"));
-    let installed_n = packages.join("N/VSRustium.app");
+    let installed_n = packages.join("N/Vscrs.app");
     let dir = scratch("packages");
     // package-app names the zip by version and platform: the one zip in the package's folder.
     let zip = |name: &str| std::fs::read_dir(packages.join(name)).unwrap().map(|entry| entry.unwrap().path()).find(|path| path.extension().is_some_and(|ext| ext == "zip")).unwrap();
@@ -152,7 +152,7 @@ fn the_packaged_builds_verify_as_the_update_check_expects() {
 
     // The helper on an installed N whose update cannot move in: N is put back, still valid.
     std::fs::create_dir_all(dir.join("Applications")).unwrap();
-    let installed = dir.join("Applications/VSRustium.app");
+    let installed = dir.join("Applications/Vscrs.app");
     assert!(Command::new("ditto").arg(&installed_n).arg(&installed).status().unwrap().success());
     let mut exited = Command::new("true").spawn().unwrap();
     exited.wait().unwrap();
@@ -169,7 +169,7 @@ fn the_packaged_builds_verify_as_the_update_check_expects() {
     verify_signature(&installed, &installed_n).unwrap();
     let version = Command::new("plutil").args(["-extract", "CFBundleShortVersionString", "raw"]).arg(installed.join("Contents/Info.plist")).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&version.stdout).trim(), "1.148.0");
-    assert!(!dir.join("Applications/.VSRustium.app.old").exists());
+    assert!(!dir.join("Applications/.Vscrs.app.old").exists());
 }
 
 #[test]

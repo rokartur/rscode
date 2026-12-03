@@ -11,7 +11,7 @@ fn untitled(name: &str) -> Uri {
 }
 
 fn home(name: &str) -> PathBuf {
-    let home = std::env::temp_dir().join(format!("vsrustium-backups-{name}-{}", std::process::id()));
+    let home = std::env::temp_dir().join(format!("vscrs-backups-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     home
 }

@@ -161,7 +161,7 @@ mod tests {
 
     #[test]
     fn the_tree_keeps_the_descendants_of_the_root_sorted_by_pid() {
-        let stdout = "  1     0   0.0  0.1 /sbin/launchd\n 100     1  12.5  1.0 /Applications/VSRustium.app/Contents/MacOS/vsrustium\n 300   100   3.0  0.5 bun out-exthost/bootstrap-exthost.js --type=extensionHost\n 200   100   0.0  0.2 /bin/zsh -l\n 400   300   0.0  0.1 node /x/server.js\n 500     1   0.0  0.1 /usr/bin/other\n";
+        let stdout = "  1     0   0.0  0.1 /sbin/launchd\n 100     1  12.5  1.0 /Applications/Vscrs.app/Contents/MacOS/vscrs\n 300   100   3.0  0.5 bun out-exthost/bootstrap-exthost.js --type=extensionHost\n 200   100   0.0  0.2 /bin/zsh -l\n 400   300   0.0  0.1 node /x/server.js\n 500     1   0.0  0.1 /usr/bin/other\n";
         let root = process_tree(stdout, 100, 1000.).unwrap();
         assert_eq!((root.pid, root.load, root.mem), (100, 12.5, 10.));
         let children: Vec<(u32, &str)> = root.children.iter().map(|child| (child.pid, child.name.as_str())).collect();
@@ -173,7 +173,7 @@ mod tests {
     #[test]
     fn ps_finds_this_process() {
         let root = list_processes(std::process::id(), 1000.).unwrap();
-        assert!(root.cmd.contains("vsrustium"), "{}", root.cmd);
+        assert!(root.cmd.contains("vscrs"), "{}", root.cmd);
     }
 
     #[test]

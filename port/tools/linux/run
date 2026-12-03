@@ -6,9 +6,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 tag=$(shasum -a 256 port/tools/linux/Dockerfile | cut -c1-12)
-if ! docker image inspect "vsrustium-linux:$tag" >/dev/null 2>&1; then
-  docker build -q -t "vsrustium-linux:$tag" port/tools/linux
-  docker images vsrustium-linux --format '{{.Tag}}' | { grep -vx "$tag" || true; } | xargs -I{} docker rmi -f vsrustium-linux:{}
+if ! docker image inspect "vscrs-linux:$tag" >/dev/null 2>&1; then
+  docker build -q -t "vscrs-linux:$tag" port/tools/linux
+  docker images vscrs-linux --format '{{.Tag}}' | { grep -vx "$tag" || true; } | xargs -I{} docker rmi -f vscrs-linux:{}
 fi
 # The mirror and its upstream/ link's target (the Studio's reference checkout) sit at their Studio paths, so absolute
 # links such as out-exthost/node_modules resolve.
@@ -17,6 +17,6 @@ ref=
 docker run --rm --init \
   -v "$PWD:$PWD" -w "$PWD" \
   ${ref:+-v "$ref:$ref:ro"} \
-  -v vsrustium-linux-cargo:/cargo -e CARGO_HOME=/cargo \
-  -v vsrustium-linux-target:/target -e CARGO_TARGET_DIR=/target \
-  "vsrustium-linux:$tag" bash -c "$1"
+  -v vscrs-linux-cargo:/cargo -e CARGO_HOME=/cargo \
+  -v vscrs-linux-target:/target -e CARGO_TARGET_DIR=/target \
+  "vscrs-linux:$tag" bash -c "$1"

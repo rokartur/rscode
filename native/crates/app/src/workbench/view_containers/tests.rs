@@ -18,7 +18,7 @@ fn focus_view_commands_open_the_explorer_pane_and_focus_it(cx: &mut TestAppConte
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-focus-view-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-focus-view-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
@@ -64,7 +64,7 @@ fn the_top_activity_bar_shows_contributed_containers(cx: &mut TestAppContext) {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/activity-bar-containers");
     let containers = scan_extension(&fixtures.join("vscode-containers"), false).unwrap();
     let todo_tree = scan_extension(&fixtures.join("todo-tree"), false).unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-top-activity-bar-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-top-activity-bar-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
@@ -114,7 +114,7 @@ fn a_contributed_container_draws_its_views_as_panes(cx: &mut TestAppContext) {
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/activity-bar-containers");
     let containers = scan_extension(&fixtures.join("vscode-containers"), false).unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-contributed-panes-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-contributed-panes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
@@ -226,7 +226,7 @@ fn testing_draws_contributed_views_as_panes_after_the_test_explorer(cx: &mut Tes
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-testing-panes-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-testing-panes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let extension_dir = dir.join("extension");
     std::fs::create_dir_all(&extension_dir).unwrap();

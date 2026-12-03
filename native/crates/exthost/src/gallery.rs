@@ -13,7 +13,7 @@ use crate::scan::ScannedExtension;
 use crate::sign::{VerificationCode, verify};
 use crate::zip::Archive;
 
-/// product.json `extensionsGallery`: Code - OSS ships none, VSRustium uses Open VSX as VSCodium does.
+/// product.json `extensionsGallery`: Code - OSS ships none, Vscrs uses Open VSX as VSCodium does.
 pub const SERVICE_URL: &str = "https://open-vsx.org/vscode/gallery";
 pub const ITEM_URL: &str = "https://open-vsx.org/vscode/item";
 

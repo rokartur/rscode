@@ -18,7 +18,7 @@ fn workbench_in<'a>(name: &str, user_settings: &str, cx: &'a mut TestAppContext)
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-text-files-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-text-files-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     std::fs::write(dir.join("User/settings.json"), user_settings).unwrap();
@@ -143,7 +143,7 @@ fn compare_opens_the_save_conflict_editor(cx: &mut TestAppContext) {
     assert_eq!(messages(cx), [help.clone()], "the help replaces the save error of the same model");
     workbench.update_in(cx, |workbench, window, cx| {
         let diff = workbench.editors.active_diff().expect("the conflict editor");
-        assert_eq!(diff.label.as_deref(), Some("a.txt (in file) \u{2194} a.txt (in VSRustium) - Resolve save conflict"));
+        assert_eq!(diff.label.as_deref(), Some("a.txt (in file) \u{2194} a.txt (in Vscrs) - Resolve save conflict"));
         assert_eq!((diff.original.scheme.as_str(), diff.modified.scheme.as_str()), ("conflictResolution", "file"));
         let original = workbench.editors.model("conflictResolution", &file).unwrap();
         assert_eq!(original.document().lines.join("\n"), "changed elsewhere");

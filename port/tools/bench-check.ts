@@ -2,13 +2,13 @@
 // The performance gate (docs/performance.md): compares one run of port/tools/bench with the budgets of
 // port/budgets.json and exits 1 when a median is over its budget by more than the metric's noise margin.
 //   port/tools/bench > run.tsv && bun port/tools/bench-check.ts run.tsv [app] [reference app]
-// `app` is the bench name of the port (default vsrustium). With a reference app of the same run (zed), each
+// `app` is the bench name of the port (default vscrs). With a reference app of the same run (zed), each
 // median must also stay within the reference's median times the ratio budgets.json allows for it (1 when it names
 // none: as good as the reference). Both apps ran in turns on one machine, so its load cancels out.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const [runFile, app = 'vsrustium', reference] = process.argv.slice(2);
+const [runFile, app = 'vscrs', reference] = process.argv.slice(2);
 if (!runFile) {
 	console.error('usage: bun port/tools/bench-check.ts <run.tsv> [app] [reference app]');
 	process.exit(2);

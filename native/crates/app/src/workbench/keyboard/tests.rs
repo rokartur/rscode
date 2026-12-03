@@ -156,7 +156,7 @@ fn a_focused_text_editor_is_an_input(cx: &mut TestAppContext) {
 fn an_outside_edit_of_keybindings_json_applies(cx: &mut TestAppContext) {
     let items = || vec![kb_item("cmd+k", "first", None), kb_item("cmd+j", "second", None)];
     let (workbench, cx, calls) = workbench_with(items(), cx);
-    let dir = std::env::temp_dir().join(format!("vsrustium-keybindings-watch-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-keybindings-watch-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let user_file = dir.join("keybindings.json");
     std::fs::write(&user_file, "[]").unwrap();

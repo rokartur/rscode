@@ -1,4 +1,4 @@
-//! `window.appIcon`, a VSRustium setting: the Dock icon look, its light or dark rendering following the system
+//! `window.appIcon`, a Vscrs setting: the Dock icon look, its light or dark rendering following the system
 //! appearance. Finder and Launchpad keep the bundle's icon; only `NSApplication.applicationIconImage` changes.
 
 #[cfg(target_os = "macos")]
@@ -15,7 +15,7 @@ pub const BARS_CREAM_LIGHT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/Ap
 pub const BARS_CREAM_DARK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/AppIconBarsCream-Dark.png"));
 
 /// The PNG the Dock shows for the setting's `look`; `None` is the bundle's own icon (its Assets.car follows the
-/// appearance itself), which a run outside VSRustium.app does not have.
+/// appearance itself), which a run outside Vscrs.app does not have.
 #[cfg(target_os = "macos")]
 pub fn image(look: &str, dark: bool, bundled: bool) -> Option<&'static [u8]> {
     match (look, dark) {

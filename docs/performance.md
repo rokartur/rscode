@@ -45,7 +45,7 @@ Terminal throughput, terminal typing latency, time to open a large file, search 
 
 Zed 1.30.2 is installed on the Studio (`/Applications/Zed.app`), and `port/tools/bench` runs it with its own arguments through `port/tools/bench-zed`. The first run, with the numbers, the definitions for Zed and the command, is in `port/notes.md` ("Benchmarks", Zed comparison). In that run the port is level with Zed on footprint at 90 s and idle CPU, ahead on CPU until ready and quit, and behind on peak footprint (489 against 378 MiB) and RSS (752 against 560 MiB peak, 363 against 270 MiB at 90 s).
 
-`bun port/tools/bench-check.ts <run.tsv> vsrustium zed` fails where the port is behind Zed in one run. The `against` object of `port/budgets.json` holds a ratio per reference and metric for a difference that is a decision. Frame times need a second method, because the headless tests of the port do not run Zed: the same scroll input in both windows and a sample of the main thread of each.
+`bun port/tools/bench-check.ts <run.tsv> vscrs zed` fails where the port is behind Zed in one run. The `against` object of `port/budgets.json` holds a ratio per reference and metric for a difference that is a decision. Frame times need a second method, because the headless tests of the port do not run Zed: the same scroll input in both windows and a sample of the main thread of each.
 
 ## Rules for hot paths
 

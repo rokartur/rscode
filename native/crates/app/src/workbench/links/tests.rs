@@ -41,7 +41,7 @@ fn the_hover_message_names_the_gesture() {
 fn an_editor_link_opens_without_the_domain_prompt_in_a_trusted_workspace(cx: &mut gpui::TestAppContext) {
     let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-links-open-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-links-open-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.txt");
     std::fs::write(&file, "see https://example.com/a now\n").unwrap();

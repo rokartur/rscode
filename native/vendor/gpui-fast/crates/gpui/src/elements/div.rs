@@ -4814,7 +4814,7 @@ mod tests {
         key_down(cx, any_window, "a");
         cx.update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
             .unwrap();
-        // VSRustium: keyboard input no longer hides hover (hover_freeze.rs `hides_hover`).
+        // Vscrs: keyboard input no longer hides hover (hover_freeze.rs `hides_hover`).
         assert_eq!(*hover_transitions.borrow(), [true]);
     }
 

@@ -191,7 +191,7 @@ fn load_with_http_rules(view: &webkit2gtk::WebView, content: &UserContentManager
         }
         view.load_uri(&url);
     }
-    let path = glib::user_cache_dir().join("vsrustium").join("webview-content-filters");
+    let path = glib::user_cache_dir().join("vscrs").join("webview-content-filters");
     let rules = glib::Bytes::from_static(HTTP_LOOPBACK_ONLY_RULES.as_bytes());
     let data = Box::into_raw(Box::new((view.clone(), content.clone(), url)));
     // SAFETY: webkit_user_content_filter_store_save (WebKitGTK 2.24+) holds the store until `saved` runs.

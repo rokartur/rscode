@@ -756,8 +756,8 @@ mod tests {
     #[test]
     fn built_in_walkthroughs_name_the_product() {
         let built_in = built_in(Path::new("/app"));
-        assert_eq!(built_in[0].title, "Get started with VSRustium");
-        assert_eq!(built_in[0].page_title, "Setup VSRustium");
+        assert_eq!(built_in[0].title, "Get started with Vscrs");
+        assert_eq!(built_in[0].page_title, "Setup Vscrs");
         let all = format!("{built_in:?}");
         assert!(!all.contains("VS Code"), "{all}");
     }

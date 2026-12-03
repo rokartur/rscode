@@ -1,6 +1,6 @@
 //! The NLS index: every `localize`/`localize2` call of src/vs with literal key and message, as
 //! `module\tkey\tmessage` lines (the message's escapes kept), for the display language (src/nls.rs).
-//! The binary's own Info.plist, for a run outside VSRustium.app (`cargo run`), and the Dock icons.
+//! The binary's own Info.plist, for a run outside Vscrs.app (`cargo run`), and the Dock icons.
 
 use std::path::Path;
 

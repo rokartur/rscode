@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Packs port/fixtures/extensions/vsix-* as VSIX files and runs port/fixtures/extensions/install-tests in vsrustium:
+# Packs port/fixtures/extensions/vsix-* as VSIX files and runs port/fixtures/extensions/install-tests in vscrs:
 # installs and uninstalls them through the workbench commands while the host runs. Prints one line per check.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -19,7 +19,7 @@ overrides=$VSCODE_SRC/product.overrides.json
 trap 'rm -f "$overrides"; rm -rf "$port_gui_lock"' EXIT
 echo '{"trustedExtensionPublishers":["redhat"]}' >"$overrides"
 code=0
-PORT_VSIX_DIR=$out PORT_CLI=$PWD/native/target/release/vsrustium PORT_USER_DATA=$out/user-data VSCODE_DEV=1 VSCODE_GPUI_EXTENSIONS=$REF/extensions timeout 120 native/target/release/vsrustium --user-data-dir "$out/user-data" \
+PORT_VSIX_DIR=$out PORT_CLI=$PWD/native/target/release/vscrs PORT_USER_DATA=$out/user-data VSCODE_DEV=1 VSCODE_GPUI_EXTENSIONS=$REF/extensions timeout 120 native/target/release/vscrs --user-data-dir "$out/user-data" \
   --extensionDevelopmentPath="$tests" --extensionTestsPath="$tests/tests" >"$out/log" 2>&1 || code=$?
 grep -E '^(ok|FAILED) ' "$out/log" || cat "$out/log"
 echo "exit $code"

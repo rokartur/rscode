@@ -65,7 +65,7 @@ jobs:
         with:
           name: linux-x64
           path: |
-            native/target/VSRustium-*-linux-x64.tar.gz
-            native/target/VSRustium-*-linux-x64.AppImage
+            native/target/Vscrs-*-linux-x64.tar.gz
+            native/target/Vscrs-*-linux-x64.AppImage
             native/target/linux-x64*.json
           if-no-files-found: error

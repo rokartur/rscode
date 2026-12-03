@@ -24,7 +24,7 @@ fn etag_is_mtime_base_29_and_size_base_31() {
 
 fn scratch() -> PathBuf {
     static MADE: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!("vsrustium-backup-tracker-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
+    let dir = std::env::temp_dir().join(format!("vscrs-backup-tracker-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
     std::fs::write(dir.join("folder/a.txt"), "a").unwrap();
     dir

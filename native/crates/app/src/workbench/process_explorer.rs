@@ -787,7 +787,7 @@ mod tests {
 
     fn tree() -> ProcessItem {
         let host = process(300, "/x/bun /app/out-exthost/bootstrap-exthost.js --skipWorkspaceStorageLock", 3., 10. * BYTES_PER_MB, vec![process(400, "node /x/server.js", 0., 0., vec![])]);
-        process(100, "/Applications/VSRustium.app/Contents/MacOS/vsrustium", 12.5, 150.4 * BYTES_PER_MB, vec![process(200, "/bin/zsh -l", 0., 0., vec![]), host])
+        process(100, "/Applications/Vscrs.app/Contents/MacOS/vscrs", 12.5, 150.4 * BYTES_PER_MB, vec![process(200, "/bin/zsh -l", 0., 0., vec![]), host])
     }
 
     fn ids(rows: &[Row]) -> Vec<RowId> {
@@ -808,29 +808,29 @@ mod tests {
     #[test]
     fn rows_follow_the_tree_and_hide_collapsed_children() {
         let root = tree();
-        let rows = visible_rows(Some(&root), "vsrustium", &HashSet::new());
+        let rows = visible_rows(Some(&root), "vscrs", &HashSet::new());
         assert_eq!(ids(&rows), [RowId::Header, RowId::Process(100), RowId::Process(200), RowId::Process(300), RowId::Process(400)]);
         let names: Vec<&str> = rows.iter().map(|row| row.cells[0].as_str()).collect();
-        assert_eq!(names, ["Process Name", "vsrustium", "/bin/zsh -l", "extension-host [1]", "node /x/server.js"]);
+        assert_eq!(names, ["Process Name", "vscrs", "/bin/zsh -l", "extension-host [1]", "node /x/server.js"]);
         assert_eq!(rows[3].aria_label.as_deref(), Some("electron-nodejs (bootstrap-exthost.js)"));
         assert_eq!(rows.iter().map(|row| row.depth).collect::<Vec<_>>(), [1, 2, 3, 3, 4]);
         assert_eq!(rows[4].ancestors, [RowId::Header, RowId::Process(100), RowId::Process(300)]);
         assert!(rows[3].has_children && !rows[2].has_children);
 
         let collapsed = HashSet::from([RowId::Process(300)]);
-        let rows = visible_rows(Some(&root), "vsrustium", &collapsed);
+        let rows = visible_rows(Some(&root), "vscrs", &collapsed);
         assert_eq!(ids(&rows), [RowId::Header, RowId::Process(100), RowId::Process(200), RowId::Process(300)]);
         assert!(!rows[3].expanded);
-        assert_eq!(ids(&visible_rows(Some(&root), "vsrustium", &HashSet::from([RowId::Header]))), [RowId::Header]);
-        assert_eq!(ids(&visible_rows(None, "vsrustium", &HashSet::new())), [RowId::Header]);
+        assert_eq!(ids(&visible_rows(Some(&root), "vscrs", &HashSet::from([RowId::Header]))), [RowId::Header]);
+        assert_eq!(ids(&visible_rows(None, "vscrs", &HashSet::new())), [RowId::Header]);
     }
 
     #[test]
     fn copy_writes_each_cell_on_its_own_line() {
-        let rows = visible_rows(Some(&tree()), "vsrustium", &HashSet::new());
+        let rows = visible_rows(Some(&tree()), "vscrs", &HashSet::new());
         assert_eq!(copy_text(&rows, &[300, 999, 200]), "extension-host [1]\n3\n10\n300\n/bin/zsh -l\n0\n0\n200");
         let all = copy_all_text(&rows);
-        assert!(all.starts_with("Process Name\nCPU (%)\nMemory (MB)\nPID\nvsrustium\n13\n150\n100\n"), "{all}");
+        assert!(all.starts_with("Process Name\nCPU (%)\nMemory (MB)\nPID\nvscrs\n13\n150\n100\n"), "{all}");
         assert!(all.ends_with("node /x/server.js\n0\n0\n400"), "{all}");
     }
 
@@ -844,7 +844,7 @@ mod tests {
 
     #[test]
     fn active_guides_light_the_parent_or_the_expanded_node() {
-        let rows = visible_rows(Some(&tree()), "vsrustium", &HashSet::new());
+        let rows = visible_rows(Some(&tree()), "vscrs", &HashSet::new());
         assert_eq!(active_guide_nodes(&rows, &[RowId::Process(400)]), HashSet::from([RowId::Process(300)]));
         assert_eq!(active_guide_nodes(&rows, &[RowId::Process(300)]), HashSet::from([RowId::Process(300)]));
         assert_eq!(active_guide_nodes(&rows, &[RowId::Process(200)]), HashSet::from([RowId::Process(100)]));

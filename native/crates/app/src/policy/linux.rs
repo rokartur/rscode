@@ -58,7 +58,7 @@ mod tests {
 
     #[test]
     fn the_policy_file_is_read_as_an_object_and_missing_or_malformed_reads_empty() {
-        let file = std::env::temp_dir().join(format!("vsrustium-policy-{}.json", std::process::id()));
+        let file = std::env::temp_dir().join(format!("vscrs-policy-{}.json", std::process::id()));
         assert!(read_policy_file(&file).is_empty());
         std::fs::write(&file, "[1]").unwrap();
         assert!(read_policy_file(&file).is_empty());

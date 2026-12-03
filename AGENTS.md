@@ -1,6 +1,6 @@
-# VSRustium agent instructions
+# Vscrs agent instructions
 
-VSRustium is a Rust/GPUI port of VS Code 1.148.0 (README.md). Upstream VS Code is a checkout in `upstream/` (`VSCODE_SRC`), never edited: the upstream changes the port needs are `port/patches/*.patch` and `port/product.json`.
+Vscrs is a Rust/GPUI port of VS Code 1.148.0 (README.md). Upstream VS Code is a checkout in `upstream/` (`VSCODE_SRC`), never edited: the upstream changes the port needs are `port/patches/*.patch` and `port/product.json`.
 
 The port's state, about 1 MB: search it with `rg`, never read it whole.
 
@@ -33,11 +33,11 @@ Rules:
 
 ### Issue tracker
 
-GitHub Issues in `rokartur/vsrustium` via `gh`. See `docs/agents/issue-tracker.md`.
+GitHub Issues in `rokartur/vscrs` via `gh`. See `docs/agents/issue-tracker.md`.
 
 ### Pull requests
 
-Open every pull request through `.agents/skills/pr/SKILL.md`, the repo's own `pr` skill. It replaces the global one here, because it adds the `vsrustium` remote and the labels the review bot leaves to a person. It asks `rokartur-review` for review only when the user asks.
+Open every pull request through `.agents/skills/pr/SKILL.md`, the repo's own `pr` skill. It replaces the global one here, because it adds the `vscrs` remote and the labels the review bot leaves to a person. It asks `rokartur-review` for review only when the user asks.
 
 ### Triage labels
 

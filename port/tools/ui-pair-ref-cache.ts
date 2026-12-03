@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 // Bump when ui-pair drives, shoots or sets up the reference differently: cached reference outputs are then retaken.
 const referenceDrivingVersion = 2;
-const cacheRoot = join(process.env.HOME!, 'Library/Caches/vsrustium-ui-pair-ref');
+const cacheRoot = join(process.env.HOME!, 'Library/Caches/vscrs-ui-pair-ref');
 
 /** A hash of what the reference's outputs depend on: steps, theme, run env, opened folder, reference build. Not the port. */
 export function referenceCacheKey(root: string, stepsFile: string, theme: string, env: Record<string, string | undefined>, ref: string) {

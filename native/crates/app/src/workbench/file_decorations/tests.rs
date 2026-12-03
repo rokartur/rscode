@@ -19,7 +19,7 @@ use crate::workbench::part_view::CachedPart;
 fn explorer_rows_ask_each_provider_once_and_show_the_answer(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-decorations-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-decorations-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(dir.join("src/a.ts"), "").unwrap();
@@ -65,7 +65,7 @@ fn explorer_rows_ask_each_provider_once_and_show_the_answer(cx: &mut TestAppCont
 fn an_answer_redraws_the_side_bar_alone(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-decorations-redraw-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-decorations-redraw-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.ts"), "").unwrap();
@@ -133,7 +133,7 @@ fn problems_decorate_the_file_before_other_providers_and_bubble_to_its_folder(cx
 #[gpui::test]
 fn a_workspace_root_that_fails_to_resolve_is_decorated_with_its_error(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let dir = std::env::temp_dir().join(format!("vsrustium-root-error-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-root-error-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("present")).unwrap();
     let file = dir.join("two.code-workspace");

@@ -75,7 +75,7 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
 fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-enter-workspace-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-enter-workspace-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for folder in ["user-data/User", "a", "b", "extensions"] {
         std::fs::create_dir_all(dir.join(folder)).unwrap();

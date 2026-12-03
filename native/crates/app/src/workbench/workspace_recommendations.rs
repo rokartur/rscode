@@ -274,7 +274,7 @@ impl Workbench {
     }
 }
 
-/// The folder's extensions.json whose `recommendations` count (`.vsrustium/` wins per key), else where a new one goes.
+/// The folder's extensions.json whose `recommendations` count (`.vscrs/` wins per key), else where a new one goes.
 fn folder_extensions_file(folder: &Path) -> PathBuf {
     let has_recommendations = |file: &PathBuf| recommendations::read_json(file).is_some_and(|value| value.get("recommendations").is_some());
     let mut files = config::service::FOLDER_CONFIG_DIRS.iter().rev().map(|dir| folder.join(dir).join("extensions.json"));

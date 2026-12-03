@@ -20,7 +20,7 @@ fn empty_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, gpui::AnyW
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), std::env::temp_dir().join("vsrustium-switch-window-user"), None)));
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), std::env::temp_dir().join("vscrs-switch-window-user"), None)));
     let (workbench, vcx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     vcx.run_until_parked();
     (workbench, vcx.update(|window, _| window.window_handle()))
@@ -168,7 +168,7 @@ fn switch_window_lists_the_windows_and_closes_one_from_its_row(cx: &mut TestAppC
 /// in the window whose folder holds it (`findWindowOnFile`), the nearest folder first, not in the last active window.
 #[gpui::test]
 fn a_file_opens_in_the_window_whose_folder_holds_it(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("vsrustium-window-on-file-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-window-on-file-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("project/sub")).unwrap();
     std::fs::write(dir.join("project/top.txt"), "").unwrap();

@@ -1,6 +1,6 @@
 {
 	"name": "contributed-panes",
-	"publisher": "vsrustium",
+	"publisher": "vscrs",
 	"displayName": "Contributed Panes",
 	"version": "0.0.1",
 	"engines": { "vscode": "^1.90.0" },

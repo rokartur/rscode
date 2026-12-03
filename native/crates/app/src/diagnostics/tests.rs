@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use super::*;
 
 fn temp_folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("vsrustium-diagnostics-{}-{name}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-diagnostics-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -78,7 +78,7 @@ fn the_report_names_the_app_the_windows_and_the_hosts() {
     crate::product::load(Path::new(env!("VSCODE_SRC")), false);
     let host = ProcessItem { name: "bun".into(), cmd: "bun bootstrap-exthost.js".into(), pid: 20, ppid: 10, load: 1.4, mem: 50. * 1024. * 1024., children: Vec::new() };
     let shell = ProcessItem { name: "/bin/zsh -l".into(), cmd: "/bin/zsh -l".into(), pid: 21, ppid: 10, load: 0., mem: 0., children: Vec::new() };
-    let root = ProcessItem { name: "vsrustium".into(), cmd: "vsrustium".into(), pid: 10, ppid: 1, load: 2.5, mem: 300. * 1024. * 1024., children: vec![host, shell] };
+    let root = ProcessItem { name: "vscrs".into(), cmd: "vscrs".into(), pid: 10, ppid: 1, load: 2.5, mem: 300. * 1024. * 1024., children: vec![host, shell] };
     let info = MainDiagnostics {
         main_pid: 10,
         main_arguments: vec!["/tmp/w".into()],
@@ -90,7 +90,7 @@ fn the_report_names_the_app_the_windows_and_the_hosts() {
     let stats = |_: &Path| WorkspaceStats { file_types: vec![("ts".into(), 2)], file_count: 2, ..WorkspaceStats::default() };
     let report = format_diagnostics(&info, &machine, Some(&root), &stats);
     let lines: Vec<&str> = report.lines().collect();
-    assert!(lines[1].starts_with("Version:          VSRustium 1.148"), "{}", lines[1]);
+    assert!(lines[1].starts_with("Version:          Vscrs 1.148"), "{}", lines[1]);
     assert_eq!(&lines[2..10], [
         "OS Version:       Darwin arm64 25.0.0",
         "CPUs:             Apple M2 (8 x 0)",
@@ -101,6 +101,6 @@ fn the_report_names_the_app_the_windows_and_the_hosts() {
         "Process Argv:     /tmp/w",
         "GPU Status:       ",
     ]);
-    assert_eq!(&lines[11..15], ["CPU %\tMem MB\t   PID\tProcess", "    3\t   300\t    10\tvsrustium", "    1\t    50\t    20\textension-host [1]", "    0\t     0\t    21\t   /bin/zsh -l"]);
+    assert_eq!(&lines[11..15], ["CPU %\tMem MB\t   PID\tProcess", "    3\t   300\t    10\tvscrs", "    1\t    50\t    20\textension-host [1]", "    0\t     0\t    21\t   /bin/zsh -l"]);
     assert_eq!(&lines[16..21], ["Workspace Stats: ", "|  Window (a.ts \u{2014} w)", "|    Folder (w): 2 files", "|      File types: ts(2)", "|      Conf files:"]);
 }

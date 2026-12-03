@@ -2,7 +2,7 @@
 
 ## Milestone 10 item 3
 
-Reference: 1.147.0 dev build on the Studio; port: release `vsrustium`. Both driven by `ui-pair` (cua-driver) with fixture `port/fixtures/workspace`, Dark Modern, 1024x768 at 2x, steps `open profiles ui` from the Command Palette. Reference frames in `/tmp/m10-profiles-ref`, port frames in `/tmp/m10-profiles-port` on the Studio.
+Reference: 1.147.0 dev build on the Studio; port: release `vscrs`. Both driven by `ui-pair` (cua-driver) with fixture `port/fixtures/workspace`, Dark Modern, 1024x768 at 2x, steps `open profiles ui` from the Command Palette. Reference frames in `/tmp/m10-profiles-ref`, port frames in `/tmp/m10-profiles-port` on the Studio.
 
 - The modal part (Profiles title, no JSON action), the New Profile button with its dropdown, the Default row with "Active", the Built-in title, Use for New Windows, the Contents tree (Settings, Keyboard Shortcuts, Tasks, MCP Servers, Snippets, Extensions) and the Folders & Workspaces table with Add Folder match the reference in place and text.
 - First port frame differences, fixed in `fix(profiles): match the Profiles editor's row actions and table`: Add Folder stretched to the full width, the Path column started 35pt early, the active row lacked the Open in New Window action.

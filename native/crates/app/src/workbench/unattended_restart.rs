@@ -496,7 +496,7 @@ mod tests {
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
         // One folder per test: parallel tests writing one settings.json race on its atomic temp file.
         static WORKBENCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!("vsrustium-unattended-restart-{}-{}", std::process::id(), WORKBENCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let dir = std::env::temp_dir().join(format!("vscrs-unattended-restart-{}-{}", std::process::id(), WORKBENCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::create_dir_all(dir.join("User")).unwrap();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let host = crate::host_sync::HostSync::new(std::sync::mpsc::channel().0);
@@ -531,13 +531,13 @@ mod tests {
         let (workbench, cx) = workbench(cx);
         let update = crate::update::Update { version: "bbbb".into(), product_version: "1.148.0".into(), timestamp: 2, url: "https://example.com/a.zip".into(), sha256hash: "ab".repeat(32) };
         workbench.update_in(cx, |workbench, window, cx| {
-            let dir = std::env::temp_dir().join(format!("vsrustium-unattended-restart-host-{}", std::process::id()));
+            let dir = std::env::temp_dir().join(format!("vscrs-unattended-restart-host-{}", std::process::id()));
             let shared_storage = std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory()));
-            cx.set_global(crate::AppState { args: vec!["vsrustium".into()], runtime: exthost::Runtime::Bun, user_data: dir.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
+            cx.set_global(crate::AppState { args: vec!["vscrs".into()], runtime: exthost::Runtime::Bun, user_data: dir.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
             workbench.restored_at = Some(Instant::now() - 2 * EVENTUALLY);
             workbench.settings.lock().unwrap().update_value("update.restartWhenIdle", Some(&serde_json::json!(true)), config::service::Target::User, None, &[]).unwrap();
             workbench.register_update_actions(window, cx);
-            crate::update::service(cx).update(cx, |service, cx| service.set_state_for_tests(State::Ready { update, app: "/tmp/VSRustium.app".into() }, cx));
+            crate::update::service(cx).update(cx, |service, cx| service.set_state_for_tests(State::Ready { update, app: "/tmp/Vscrs.app".into() }, cx));
         });
         let host = cx.update(|_, cx| cx.global::<GlobalUnattendedRestart>().0.clone());
         let keeps_awake = |cx: &mut gpui::VisualTestContext| host.read_with(cx, |host, _| host.keep_awake.is_some());
@@ -579,7 +579,7 @@ mod tests {
 
     #[test]
     fn a_restart_that_came_back_on_the_same_commit_failed_to_install() {
-        let user_data = std::env::temp_dir().join(format!("vsrustium-failed-update-{}", std::process::id()));
+        let user_data = std::env::temp_dir().join(format!("vscrs-failed-update-{}", std::process::id()));
         std::fs::create_dir_all(user_data.join("User/globalStorage")).unwrap();
         let pending = |from: &str| FileStorage::open(&windows_state::storage_file(&user_data)).set_item(PENDING_RESTART_KEY, Some(serde_json::json!({ "fromCommit": from, "toVersion": "1.148.0" })));
         pending("aaaa");

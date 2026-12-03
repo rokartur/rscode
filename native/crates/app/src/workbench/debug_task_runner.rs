@@ -294,7 +294,7 @@ mod tests {
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
         // A writable User folder: `debug.onTaskErrors` must reach the settings, or the start prompts.
-        let user = std::env::temp_dir().join(format!("vsrustium-{}-{}/User", crate::test_name(), std::process::id()));
+        let user = std::env::temp_dir().join(format!("vscrs-{}-{}/User", crate::test_name(), std::process::id()));
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx));
         workbench.update_in(cx, |workbench, window, cx| {

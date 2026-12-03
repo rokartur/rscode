@@ -157,7 +157,7 @@ fn run_pac(execute: impl FnOnce(PacCallback, *mut StreamClientContext) -> *mut c
     if source.is_null() {
         return None;
     }
-    let mode = NSString::from_str("com.vsrustium.ProxyResolver");
+    let mode = NSString::from_str("com.vscrs.ProxyResolver");
     let deadline = Instant::now() + Duration::from_secs(30);
     // SAFETY: the source is a retained CFRunLoopSource, released once its run loop no longer runs it.
     unsafe {

@@ -1,6 +1,6 @@
 {
 	"name": "debug-extension",
-	"publisher": "vsrustium",
+	"publisher": "vscrs",
 	"version": "0.0.1",
 	"engines": {
 		"vscode": "^1.100.0"

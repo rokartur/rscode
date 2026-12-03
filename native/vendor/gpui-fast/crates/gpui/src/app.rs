@@ -2354,13 +2354,13 @@ impl App {
                         })
                         .unwrap();
                     }
-                    // VSRustium: a frame that notified views while drawing asks for the next one (`Window::draw`).
+                    // Vscrs: a frame that notified views while drawing asks for the next one (`Window::draw`).
                     if drawn_dirty_again {
                         continue;
                     }
                 }
 
-                // VSRustium: checked here, before the test runs on, since a change the test makes without a notify
+                // Vscrs: checked here, before the test runs on, since a change the test makes without a notify
                 // after the frame would show in the full render alone, a stale frame in either mode.
                 #[cfg(any(test, feature = "test-support"))]
                 if self.pending_effects.is_empty() && matches!(self.mode, GpuiMode::Test { .. }) {

@@ -106,7 +106,7 @@ const CORE_SETTINGS: &str = include_str!("../core-settings.json");
 /// The core settings a `stable` build registers differently (`product.quality` gates their default or `included`),
 /// dumped with port/tools/dump-settings; null for one it does not register.
 const STABLE_SETTINGS: &str = include_str!("../core-settings-stable.json");
-/// VSRustium's own settings, in the same shape.
+/// Vscrs's own settings, in the same shape.
 const PORT_SETTINGS: &str = include_str!("../port-settings.json");
 
 static STABLE_QUALITY: AtomicBool = AtomicBool::new(false);
@@ -158,7 +158,7 @@ impl Registry {
             "enum": ["latest", "pre-release"],
             "default": channel,
             "scope": 1,
-            "description": "Configure which releases you receive updates from. The updates are fetched from the GitHub releases of VSRustium.",
+            "description": "Configure which releases you receive updates from. The updates are fetched from the GitHub releases of Vscrs.",
             "enumDescriptions": ["Receive only releases that are not marked as pre-release.", "Receive pre-releases too, and any newer release."],
             "tags": ["usesOnlineServices"],
             "section": { "id": "update", "title": "Update", "order": 15 },

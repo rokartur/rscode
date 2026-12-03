@@ -2109,14 +2109,14 @@ fn frame_contents(window: &Window) -> Vec<String> {
 static RETENTION_CHECK: std::sync::LazyLock<bool> =
     std::sync::LazyLock::new(|| std::env::var("GPUI_RETENTION_CHECK").is_ok_and(|value| value == "1"));
 
-/// VSRustium: with `GPUI_RETENTION_CHECK=1`, a frame a test draws with
+/// Vscrs: with `GPUI_RETENTION_CHECK=1`, a frame a test draws with
 /// Retained Mode on waits for [`check_settled_frames`].
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn note_test_frame(window: &mut Window) {
     window.retained_state.retention_check_pending = *RETENTION_CHECK && window.retained_state.view_retention;
 }
 
-/// VSRustium: compares each window's last test frame with a full render by
+/// Vscrs: compares each window's last test frame with a full render by
 /// [`Window::retained_frame_difference`] once it is settled: no effect, dirty
 /// window or next-frame callback is left, so a value measured as it painted
 /// has already drawn the frame after it.
@@ -2143,7 +2143,7 @@ pub(crate) fn check_settled_frames(cx: &mut App) {
 }
 
 impl Window {
-    /// VSRustium: draws the last frame again from scratch, as the retained
+    /// Vscrs: draws the last frame again from scratch, as the retained
     /// tests in `fast/tests/retained.rs` do, and returns what it painted or
     /// hit differently, `None` when nothing. A difference is a view whose
     /// state changed without telling GPUI.

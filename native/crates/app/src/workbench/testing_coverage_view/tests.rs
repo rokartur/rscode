@@ -183,7 +183,7 @@ fn the_gutter_marks_covered_and_missed_lines(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_minimap_marks_covered_and_missed_lines_until_the_setting_turns_off(cx: &mut TestAppContext) {
     let (workbench, cx, _host) = workbench_with_tests("coverage-minimap", TESTS, cx);
-    let user = std::env::temp_dir().join(format!("vsrustium-coverage-minimap-user-{}", std::process::id()));
+    let user = std::env::temp_dir().join(format!("vscrs-coverage-minimap-user-{}", std::process::id()));
     let (lines, off, colors) = workbench.update_in(cx, |workbench, window, cx| {
         workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
         add_result(workbench);
@@ -268,7 +268,7 @@ fn open_inline_details(workbench: &mut Workbench, window: &mut gpui::Window, cx:
 #[gpui::test]
 fn the_coverage_toolbar_shows_the_files_coverage_and_toggles_inline(cx: &mut TestAppContext) {
     let (workbench, cx, _host) = workbench_with_tests("coverage-toolbar", TESTS, cx);
-    let user = std::env::temp_dir().join(format!("vsrustium-coverage-toolbar-user-{}", std::process::id()));
+    let user = std::env::temp_dir().join(format!("vscrs-coverage-toolbar-user-{}", std::process::id()));
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
         open_inline_details(workbench, window, cx);
@@ -444,7 +444,7 @@ fn an_expanded_file_lists_its_declarations(cx: &mut TestAppContext) {
 fn explorer_rows_show_their_coverage(cx: &mut TestAppContext) {
     let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-explorer-coverage-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-explorer-coverage-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(dir.join("src/a.js"), "").unwrap();
@@ -452,7 +452,7 @@ fn explorer_rows_show_their_coverage(cx: &mut TestAppContext) {
     let dir = dir.canonicalize().unwrap();
     let (sender, _host) = std::sync::mpsc::channel();
     let folder = config::workspace::Workspace::folder(dir.clone());
-    let user = std::env::temp_dir().join(format!("vsrustium-explorer-coverage-user-{}", std::process::id()));
+    let user = std::env::temp_dir().join(format!("vscrs-explorer-coverage-user-{}", std::process::id()));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, Some(folder), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx));
     let draw = |cx: &mut gpui::VisualTestContext| {
@@ -494,7 +494,7 @@ fn explorer_rows_show_their_coverage(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_file_with_coverage_in_another_group_gets_its_inline_ranges_and_toolbar(cx: &mut TestAppContext) {
     let (workbench, cx, _host) = workbench_with_tests("coverage-other-group", TESTS, cx);
-    let user = std::env::temp_dir().join(format!("vsrustium-coverage-other-group-user-{}", std::process::id()));
+    let user = std::env::temp_dir().join(format!("vscrs-coverage-other-group-user-{}", std::process::id()));
     let path = workbench.update_in(cx, |workbench, window, cx| {
         workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
         open_inline_details(workbench, window, cx);

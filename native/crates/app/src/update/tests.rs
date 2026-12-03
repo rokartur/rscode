@@ -14,18 +14,18 @@ fn entry(version: &str, timestamp: i64) -> Vec<u8> {
 }
 
 fn release(version: &str, product_version: &str, timestamp: i64) -> Vec<u8> {
-    json!({ "version": version, "productVersion": product_version, "timestamp": timestamp, "url": "VSRustium-darwin-arm64.zip", "sha256hash": "AB".repeat(32) }).to_string().into_bytes()
+    json!({ "version": version, "productVersion": product_version, "timestamp": timestamp, "url": "Vscrs-darwin-arm64.zip", "sha256hash": "AB".repeat(32) }).to_string().into_bytes()
 }
 
-const FEED: &str = "https://github.com/rokartur/vsrustium/releases/latest/download/darwin-arm64.json";
+const FEED: &str = "https://github.com/rokartur/vscrs/releases/latest/download/darwin-arm64.json";
 
 #[test]
 fn each_channel_has_its_feed_under_the_releases_url() {
-    let releases = "https://github.com/rokartur/vsrustium/releases";
+    let releases = "https://github.com/rokartur/vscrs/releases";
     assert_eq!(feed_url(releases, "darwin-arm64", "latest"), FEED);
-    assert_eq!(feed_url(&format!("{releases}/"), "darwin-arm64", "pre-release"), "https://github.com/rokartur/vsrustium/releases/download/pre-release/darwin-arm64-prerelease.json");
-    assert_eq!(feed_url(releases, "darwin-x64", "latest"), "https://github.com/rokartur/vsrustium/releases/latest/download/darwin-x64.json");
-    assert_eq!(feed_url(releases, "darwin-x64", "pre-release"), "https://github.com/rokartur/vsrustium/releases/download/pre-release/darwin-x64-prerelease.json");
+    assert_eq!(feed_url(&format!("{releases}/"), "darwin-arm64", "pre-release"), "https://github.com/rokartur/vscrs/releases/download/pre-release/darwin-arm64-prerelease.json");
+    assert_eq!(feed_url(releases, "darwin-x64", "latest"), "https://github.com/rokartur/vscrs/releases/latest/download/darwin-x64.json");
+    assert_eq!(feed_url(releases, "darwin-x64", "pre-release"), "https://github.com/rokartur/vscrs/releases/download/pre-release/darwin-x64-prerelease.json");
 }
 
 #[test]
@@ -50,7 +50,7 @@ fn a_higher_version_is_an_update_and_a_lower_one_never() {
 fn the_vscode_version_then_the_release_then_the_timestamp_decide() {
     let on = |version: &str, release: u64, timestamp: i64| Build { version: semver::Version::parse(version).unwrap(), release, commit: "aaaa".into(), timestamp };
     let offered = |release: Option<u64>, product_version: &str, timestamp: i64, build: &Build| {
-        let mut feed = json!({ "version": "bbbb", "productVersion": product_version, "timestamp": timestamp, "url": "VSRustium-darwin-arm64.zip", "sha256hash": "ab".repeat(32) });
+        let mut feed = json!({ "version": "bbbb", "productVersion": product_version, "timestamp": timestamp, "url": "Vscrs-darwin-arm64.zip", "sha256hash": "ab".repeat(32) });
         if let Some(release) = release {
             feed["release"] = json!(release);
         }
@@ -84,7 +84,7 @@ fn a_release_that_is_not_a_non_negative_integer_is_refused() {
 #[test]
 fn a_later_build_is_an_update_with_its_zip_beside_the_feed() {
     let update = parse_feed(FEED, 200, &entry("bbbb", 2_000), &build()).unwrap().unwrap();
-    assert_eq!(update.url, "https://github.com/rokartur/vsrustium/releases/latest/download/VSRustium-darwin-arm64.zip");
+    assert_eq!(update.url, "https://github.com/rokartur/vscrs/releases/latest/download/Vscrs-darwin-arm64.zip");
     assert_eq!(update.sha256hash, "ab".repeat(32));
     assert_eq!((update.version.as_str(), update.product_version.as_str(), update.timestamp), ("bbbb", "1.148.0", 2_000));
 }
@@ -119,12 +119,12 @@ fn a_feed_without_a_sha256_or_with_a_plain_http_zip_is_refused() {
     feed["sha256hash"] = json!("abc");
     assert!(parse_feed(FEED, 200, feed.to_string().as_bytes(), &build()).is_err());
     feed["sha256hash"] = json!("ab".repeat(32));
-    feed["url"] = json!("http://example.com/VSRustium.zip");
+    feed["url"] = json!("http://example.com/Vscrs.zip");
     assert!(parse_feed(FEED, 200, feed.to_string().as_bytes(), &build()).is_err());
-    feed["url"] = json!("file:///tmp/VSRustium.zip");
+    feed["url"] = json!("file:///tmp/Vscrs.zip");
     assert!(parse_feed(FEED, 200, feed.to_string().as_bytes(), &build()).is_err());
     let local = parse_feed("http://127.0.0.1:8080/darwin-arm64.json", 200, &entry("bbbb", 2_000), &build()).unwrap().unwrap();
-    assert_eq!(local.url, "http://127.0.0.1:8080/VSRustium-darwin-arm64.zip");
+    assert_eq!(local.url, "http://127.0.0.1:8080/Vscrs-darwin-arm64.zip");
 }
 
 /// Answers each request with the next reply, on 127.0.0.1: the releases URL and the requested paths.
@@ -157,7 +157,7 @@ fn config(update_url: String, bundle: &std::path::Path) -> Config {
 }
 
 fn writable_bundle(name: &str) -> PathBuf {
-    let bundle = std::env::temp_dir().join(format!("vsrustium-service-{name}-{}/VSRustium.app", std::process::id()));
+    let bundle = std::env::temp_dir().join(format!("vscrs-service-{name}-{}/Vscrs.app", std::process::id()));
     std::fs::create_dir_all(&bundle).unwrap();
     bundle
 }
@@ -208,7 +208,7 @@ fn an_explicit_check_without_an_update_says_so_once(cx: &mut gpui::TestAppContex
 #[cfg(target_os = "macos")]
 fn a_read_only_bundle_fails_the_check_with_squirrels_message_when_explicit(cx: &mut gpui::TestAppContext) {
     let bundle = PathBuf::from("/System/Applications/Calculator.app");
-    let (service, events) = service_with(Ok(Config { update_url: "http://127.0.0.1:9".into(), build: build(), bundle, staging: std::env::temp_dir().join("vsrustium-service-unused") }), cx);
+    let (service, events) = service_with(Ok(Config { update_url: "http://127.0.0.1:9".into(), build: build(), bundle, staging: std::env::temp_dir().join("vscrs-service-unused") }), cx);
     service.update(cx, |service, cx| {
         service.reconfigure("manual", "latest", cx);
         service.check_for_updates(false, cx);

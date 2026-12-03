@@ -481,7 +481,7 @@ impl Workbench {
         (start < end).then(|| line[start..end].iter().collect())
     }
 
-    /// debugCommands.ts CONFIGURE: the launch.json of the selected folder (`.vsrustium/` when the folder has one),
+    /// debugCommands.ts CONFIGURE: the launch.json of the selected folder (`.vscrs/` when the folder has one),
     /// created with the empty configuration list upstream writes without initial configurations.
     fn open_launch_json(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let (folder, _) = self.selected_launch();

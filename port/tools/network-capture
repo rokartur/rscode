@@ -1,8 +1,8 @@
 #!/bin/bash
-# Network capture (milestone 19): runs vsrustium on a copy of port/fixtures/workspace with a fresh user data
+# Network capture (milestone 19): runs vscrs on a copy of port/fixtures/workspace with a fresh user data
 # dir and no user action for DURATION seconds (default 600) and lists every process of its tree that sent or got
 # bytes over a non-loopback interface (nettop, 1 s samples; the tree sampled 5 times a second). Run on the Studio after a release build:
-#   port/tools/studio 'port/tools/network-capture'      env DURATION=<s>, ARGS="<more vsrustium arguments>",
+#   port/tools/studio 'port/tools/network-capture'      env DURATION=<s>, ARGS="<more vscrs arguments>",
 #   WINDOW=folder|empty (default folder), SETTINGS='<user settings.json>', REF_APP=1 to capture the reference instead
 # First a 12 s control run (curl as a child of the watched tree) shows the capture sees a request; the check fails
 # if the control is not seen. Exits 1 when the app's tree had traffic. Logs land in $OUT.
@@ -53,7 +53,7 @@ if [[ -n ${REF_APP:-} ]]; then
   app=("$REF/.build/electron/Code - OSS.app/Contents/MacOS/Code - OSS" "$REF")
   export VSCODE_DEV=1 NODE_ENV=development
 else
-  app=(native/target/release/vsrustium)
+  app=(native/target/release/vscrs)
 fi
 # shellcheck disable=SC2086
 traffic=$(VSCODE_GPUI_EXTENSIONS=$REF/extensions capture app "$DURATION" "${app[@]}" ${folder[@]+"${folder[@]}"} --user-data-dir "$OUT/user-data" ${ARGS:-})

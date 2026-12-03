@@ -1,6 +1,6 @@
 # Webviews, markdown, media preview, Images Preview, Simple Browser, editor insets (milestone 17)
 
-Reference: 1.147.0 dev build on the Studio; port: release `vsrustium`. Pairs by `port/tools/ui-pair` (Dark Modern, `FOLDER=port/fixtures/webviews`), run by the session's `/tmp/m17c-pairs.sh`; shots in `/tmp/m17c-pairs/<pair>/` on the Studio.
+Reference: 1.147.0 dev build on the Studio; port: release `vscrs`. Pairs by `port/tools/ui-pair` (Dark Modern, `FOLDER=port/fixtures/webviews`), run by the session's `/tmp/m17c-pairs.sh`; shots in `/tmp/m17c-pairs/<pair>/` on the Studio.
 
 ## Extension and fixture checks
 

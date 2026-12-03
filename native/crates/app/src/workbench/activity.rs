@@ -26,7 +26,7 @@ pub(super) fn progress_badge_icon(color: gpui::Rgba) -> AnyElement {
 fn progress_icon_path() -> &'static str {
     static PATH: OnceLock<String> = OnceLock::new();
     PATH.get_or_init(|| {
-        let path = std::env::temp_dir().join(format!("vsrustium-progress-badge-{}.svg", std::process::id()));
+        let path = std::env::temp_dir().join(format!("vscrs-progress-badge-{}.svg", std::process::id()));
         std::fs::write(&path, PROGRESS_ICON).expect("the temporary folder is writable");
         path.to_string_lossy().into_owned()
     })

@@ -287,7 +287,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     fn secrets_in_credential_manager() {
-        let service = format!("VSRustium Test Secret Storage {}", std::process::id());
+        let service = format!("Vscrs Test Secret Storage {}", std::process::id());
         let mut state = MainThreadSecretState { secrets: Secrets::CredentialManager { service } };
         check_flow(&mut state);
         call(&mut state, "$deletePassword", &["pub.ext", "other"]);

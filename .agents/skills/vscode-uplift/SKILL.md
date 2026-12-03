@@ -1,18 +1,18 @@
 ---
 name: vscode-uplift
-description: Plans the port's move to a newer VS Code release. Use when a new VS Code version is out, or when asked what an update of VSRustium to it takes.
+description: Plans the port's move to a newer VS Code release. Use when a new VS Code version is out, or when asked what an update of Vscrs to it takes.
 ---
 
 # VS Code uplift plan
 
-VSRustium ports one VS Code release 1:1. This skill compares that release with a newer one and writes the plan for the uplift. It plans only: it changes no code, and the reference on the Studio stays on the current release until the plan's work starts.
+Vscrs ports one VS Code release 1:1. This skill compares that release with a newer one and writes the plan for the uplift. It plans only: it changes no code, and the reference on the Studio stays on the current release until the plan's work starts.
 
 ## 1. Versions
 
 - Port release: `version` in `upstream/package.json`, the tag `upstream/` is checked out at (the same value is `VERSION` in `native/crates/app/src/main.rs`).
 - Newest upstream release: `git -C upstream ls-remote --tags origin 'refs/tags/1.*' | grep -v '\^{}' | sed 's|.*refs/tags/||' | sort -V | tail -1`.
 
-Equal versions: report "VSRustium follows the newest release" and stop. Otherwise `git -C upstream fetch origin tag <to> --no-tags`.
+Equal versions: report "Vscrs follows the newest release" and stop. Otherwise `git -C upstream fetch origin tag <to> --no-tags`.
 
 ## 2. Map the diff
 

@@ -1,4 +1,4 @@
-// The app folder of a packaged VSRustium, the same on every OS (port/tools/package-linux, port/tools/package-app):
+// The app folder of a packaged Vscrs, the same on every OS (port/tools/package-linux, port/tools/package-app):
 // package.json, the extension host bundle, the upstream media the workbench reads,
 // the shipped built-in extensions (port/tools/shipped-files.ts, with port/patches/extensions-*.patch applied) with the
 // packages they and the host resolve, the licenses; and the update feed entries of port/notes.md "Update feed".
@@ -137,7 +137,7 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 // for is deleted.
 export async function rebuildNativeModule(file: string, app: string, copiedEntries: Map<string, string>, nodeGypArgs: string[]) {
 	const [entryId, , ...rest] = relative(join(app, 'node_modules/.pnpm'), file).split('/');
-	const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'vsrustium-native-')));
+	const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'vscrs-native-')));
 	const nodeModules = join(scratch, 'node_modules');
 	cpSync(join(copiedEntries.get(entryId)!, 'node_modules'), nodeModules, { recursive: true, dereference: true });
 	let packageDir = dirname(join(nodeModules, ...rest));

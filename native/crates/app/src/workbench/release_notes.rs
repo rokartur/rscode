@@ -220,17 +220,17 @@ mod tests {
 
     #[test]
     fn a_github_releases_url_reads_the_releases_api() {
-        assert_eq!(release_api_url("https://github.com/rokartur/vsrustium/releases", "1.148.0"), "https://api.github.com/repos/rokartur/vsrustium/releases/tags/v1.148.0");
+        assert_eq!(release_api_url("https://github.com/rokartur/vscrs/releases", "1.148.0"), "https://api.github.com/repos/rokartur/vscrs/releases/tags/v1.148.0");
         assert_eq!(release_api_url("http://127.0.0.1:8080/o/r/releases/", "1.148.0-insider"), "http://127.0.0.1:8080/o/r/releases/tags/v1.148.0-insider");
     }
 
     #[test]
     fn the_page_has_upstreams_styles_the_notes_and_the_checkbox() {
-        let page = release_notes_page("# VSRustium 1.148.0\n\n## Fixes\n\n![shot](images/a.png)", "https://github.com/rokartur/vsrustium/releases/", true, |code, _| code.to_owned(), "");
-        assert!(page.contains("<base href=\"https://github.com/rokartur/vsrustium/releases/\" >"));
+        let page = release_notes_page("# Vscrs 1.148.0\n\n## Fixes\n\n![shot](images/a.png)", "https://github.com/rokartur/vscrs/releases/", true, |code, _| code.to_owned(), "");
+        assert!(page.contains("<base href=\"https://github.com/rokartur/vscrs/releases/\" >"));
         assert!(page.contains("max-width: 980px;") && page.contains("padding: 10px 20px;"), "renderBody's and DEFAULT_MARKDOWN_STYLES' rules");
         assert!(!page.contains("${"), "no template placeholder left");
-        assert!(page.contains(">VSRustium 1.148.0</h1>"));
+        assert!(page.contains(">Vscrs 1.148.0</h1>"));
         assert!(page.contains("src=\"images/a.png\""), "relative media resolves against the base");
         assert!(page.contains("input.checked = true;") && page.contains("\"Show release notes after an update\""));
     }

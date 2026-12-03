@@ -125,6 +125,6 @@ fn add_arg_goes_before_the_end_of_arguments_marker() {
 #[test]
 fn help_matches_upstream_text() {
     // Upstream `buildHelpMessage` output for the same product, saved from bun.
-    assert_eq!(build_help_message("VSRustium", "vsrustium", "1.147.0", OPTIONS, false, 80), include_str!("help-80.txt"));
-    assert_eq!(build_help_message("VSRustium", "vsrustium", "1.147.0", CHAT_OPTIONS, true, 60), include_str!("help-chat-60.txt"));
+    assert_eq!(build_help_message("Vscrs", "vscrs", "1.147.0", OPTIONS, false, 80), include_str!("help-80.txt"));
+    assert_eq!(build_help_message("Vscrs", "vscrs", "1.147.0", CHAT_OPTIONS, true, 60), include_str!("help-chat-60.txt"));
 }

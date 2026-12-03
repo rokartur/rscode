@@ -25,7 +25,7 @@ fn the_tooltip_follows_the_state_and_update_mode() {
     assert_eq!(tooltip_content(&up_to_date, "none").message, Some(("Automatic updates are disabled.".into(), Some("warning"))));
     let error = tooltip_content(&State::Idle { error: Some("boom".into()), not_available: false }, "default");
     assert_eq!((error.title.as_str(), error.message), ("Update Error", Some(("boom".into(), Some("error")))));
-    let ready = State::Ready { update: update(), app: "/tmp/VSRustium.app".into() };
+    let ready = State::Ready { update: update(), app: "/tmp/Vscrs.app".into() };
     assert_eq!(tooltip_content(&ready, "manual").title, "Update Installed");
     assert_eq!(tooltip_content(&ready, "default").title, "Restart to Update");
 }

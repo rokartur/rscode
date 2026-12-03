@@ -26,7 +26,7 @@ impl DefaultLogLevels {
 
 /// environmentService.argvResource: `<home>/<product dataFolderName>/argv.json`.
 pub fn argv_file(home: &Path) -> PathBuf {
-    home.join(".vsrustium/argv.json")
+    home.join(".vscrs/argv.json")
 }
 
 /// log.ts `parseLogLevel`.

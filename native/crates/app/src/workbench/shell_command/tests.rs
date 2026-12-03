@@ -11,7 +11,7 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 fn app_with_script(dir: &Path) -> PathBuf {
-    let app_root = dir.join("VSRustium.app/Contents/Resources/app");
+    let app_root = dir.join("Vscrs.app/Contents/Resources/app");
     std::fs::create_dir_all(shell_script(&app_root).parent().unwrap()).unwrap();
     std::fs::write(shell_script(&app_root), "#!/usr/bin/env bash\n").unwrap();
     app_root

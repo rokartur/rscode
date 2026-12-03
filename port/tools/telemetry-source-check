@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Telemetry source search (milestone 19): no telemetry or experimentation endpoint string in what a VSRustium
+// Telemetry source search (milestone 19): no telemetry or experimentation endpoint string in what a Vscrs
 // build loads: the release binary, the extension host bundle, and the built-in extensions with the packages they
 // resolve (port/tools/shipped-files.ts). Run on the Studio after a release build and port/tools/build-exthost:
 //   port/tools/studio 'port/tools/telemetry-source-check'   (env VSCODE_GPUI_EXTENSIONS, default the reference's extensions)
@@ -17,7 +17,7 @@ const endpoints = /[a-z0-9.-]*events\.data\.microsoft\.com|vortex\.data\.microso
 const extensionsDir = process.env.VSCODE_GPUI_EXTENSIONS ?? join(process.env.HOME!, 'Developer/vscode-ref-1.148.0/extensions');
 const builtins = shippedBuiltins(extensionsDir);
 const packages = shippedPackages(builtins);
-const files = ['native/target/release/vsrustium', 'out-exthost/bootstrap-exthost.js', ...[...builtins, ...packages].flatMap(runtimeFiles)];
+const files = ['native/target/release/vscrs', 'out-exthost/bootstrap-exthost.js', ...[...builtins, ...packages].flatMap(runtimeFiles)];
 if (process.env.SELF_TEST) {
 	const { realpathSync, existsSync } = await import('node:fs');
 	for (const dir of builtins) {

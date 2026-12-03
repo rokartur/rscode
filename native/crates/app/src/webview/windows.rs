@@ -435,7 +435,7 @@ fn physical(window: &Window, bounds: Bounds<Pixels>) -> RECT {
 /// A hidden child window of `parent`.
 fn child_window(parent: HWND) -> HWND {
     static REGISTER: Once = Once::new();
-    let class = w!("VSRustiumWebviewHost");
+    let class = w!("VscrsWebviewHost");
     // SAFETY: this module's window class with DefWindowProcW; GPUI's window is alive.
     unsafe {
         let instance = GetModuleHandleW(None).expect("the executable's module").into();

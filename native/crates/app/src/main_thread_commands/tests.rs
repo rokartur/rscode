@@ -32,7 +32,7 @@ fn jsdoc_configuration() -> Value {
 fn an_extension_language_configuration_applies_until_unregistered(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-language-configuration-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-language-configuration-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.txt");
     std::fs::write(&file, "/**").unwrap();

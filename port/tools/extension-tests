@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs a built-in extension's integration tests (its out/test, as .vscode-test.js and scripts/test-integration.sh run
-# them on the reference) against vsrustium and prints mocha's summary.
+# them on the reference) against vscrs and prints mocha's summary.
 # Usage, from the repo root on the Studio: port/tools/extension-tests <extension> [workspace folder]
 # The extension and its compiled tests come from the untouched 1.148.0 reference checkout, copied next to the
 # reference's test runner as the tests' `../../../../test/integration/electron/testrunner` import expects; the
@@ -30,7 +30,7 @@ else
   # configuration-editing's extensions.json cases expect js-debug, a product.json built-in a new mirror lacks.
   port/tools/fetch-builtin-extensions >/dev/null || exit 1
   source port/tools/gui-lock.sh
-  SHELL=/bin/bash VSCODE_GPUI_EXTENSIONS=$REF/extensions timeout 600 native/target/release/vsrustium "${args[@]}" >"$OUT/log" 2>&1
+  SHELL=/bin/bash VSCODE_GPUI_EXTENSIONS=$REF/extensions timeout 600 native/target/release/vscrs "${args[@]}" >"$OUT/log" 2>&1
 fi
 code=$?
 sed $'s/\x1b\\[[0-9;]*m//g' "$OUT/log" | grep -E '^ *([0-9]+ (passing|pending|failing)|✔|[0-9]+\) )' | sed 's/^ *//' | sort -u

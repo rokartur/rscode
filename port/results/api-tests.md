@@ -63,11 +63,11 @@ On the Studio at 3f4cfaea1d0 (branch port-m20-check), `cargo build --release -p 
 | the target's suites | 318 | 28 | 0 | 0 |
 | api-workspace (exit 0 after 1 s) | 4 | 0 | 0 | 0 |
 
-The target is met exactly: #49125 is pending again, as in the reference run, because the Studio window had no focus. The first run gave 321/45/36: `custom root certificate` failed ("self signed certificate") in three runs of `MOCHA_GREP='network proxy'`. The binary ran the extension host bundle of another mirror: this mirror was seeded as a copy of port-src-integrate, and the copied build scripts of app, diff and files kept that mirror's `VSCODE_SRC` (their dep info watches its `native/vscode_src.rs`), so `exthost_entry` loaded port-src-integrate's stale `out-exthost/`. `port/tools/studio` now drops those build script dirs when it seeds a mirror; after that `strings vsrustium` names only this mirror, and the test passes (2 passing, 1 pending, 0 failing).
+The target is met exactly: #49125 is pending again, as in the reference run, because the Studio window had no focus. The first run gave 321/45/36: `custom root certificate` failed ("self signed certificate") in three runs of `MOCHA_GREP='network proxy'`. The binary ran the extension host bundle of another mirror: this mirror was seeded as a copy of port-src-integrate, and the copied build scripts of app, diff and files kept that mirror's `VSCODE_SRC` (their dep info watches its `native/vscode_src.rs`), so `exthost_entry` loaded port-src-integrate's stale `out-exthost/`. `port/tools/studio` now drops those build script dirs when it seeds a mirror; after that `strings vscrs` names only this mirror, and the test passes (2 passing, 1 pending, 0 failing).
 
 ### Second completion check, milestone 20
 
-On the Studio at d9dfa874f63 (vsrustium/main after the Linux platform, debug memory, custom editor diff, testing results and breadcrumbs merges) with the Go Back color fix (port/results/pixels.md), `cargo build --release -p app && port/tools/build-exthost && port/tools/api-tests`, no MOCHA_GREP, host lane.
+On the Studio at d9dfa874f63 (vscrs/main after the Linux platform, debug memory, custom editor diff, testing results and breadcrumbs merges) with the Go Back color fix (port/results/pixels.md), `cargo build --release -p app && port/tools/build-exthost && port/tools/api-tests`, no MOCHA_GREP, host lane.
 
 | suites | passing | pending | failing | not reached |
 |--------|---------|---------|---------|-------------|
@@ -81,7 +81,7 @@ The target is met: every test of the target's suites ran and none fails. The one
 
 ### Third completion check, milestone 20
 
-On the Studio at 99caa36b7ed (vsrustium/main after testing results, inline and view coverage, the Windows seams and the README and benchmark), `port/tools/build-exthost && cargo gc build --release -p app` in a build slot, then `port/tools/api-tests` in the host lane, no MOCHA_GREP.
+On the Studio at 99caa36b7ed (vscrs/main after testing results, inline and view coverage, the Windows seams and the README and benchmark), `port/tools/build-exthost && cargo gc build --release -p app` in a build slot, then `port/tools/api-tests` in the host lane, no MOCHA_GREP.
 
 | suites | passing | pending | failing | not reached |
 |--------|---------|---------|---------|-------------|
@@ -93,11 +93,11 @@ On the Studio at 99caa36b7ed (vsrustium/main after testing results, inline and v
 
 The target is met exactly, as in the first completion check: #49125 is pending, the Studio window had no focus.
 
-Rerun at 2cb63eb702e (vsrustium/main after pill tabs, the settings import layout and the top bar's extension icons, which touch the extension host pipe), same build steps, `port/tools/api-tests` under `port/tools/gui-lock.sh` on the host desktop (the VM lane has no cargo): api-folder 322/45/35 (exit 1 after 66 s), the removed features and `env.remoteName` as above, the target's suites 319/27/0 with #49125 passing (the window had focus, as in the second completion check); api-workspace 4/0/0 (exit 0 after 1 s).
+Rerun at 2cb63eb702e (vscrs/main after pill tabs, the settings import layout and the top bar's extension icons, which touch the extension host pipe), same build steps, `port/tools/api-tests` under `port/tools/gui-lock.sh` on the host desktop (the VM lane has no cargo): api-folder 322/45/35 (exit 1 after 66 s), the removed features and `env.remoteName` as above, the target's suites 319/27/0 with #49125 passing (the window had focus, as in the second completion check); api-workspace 4/0/0 (exit 0 after 1 s).
 
 ### Against the 1.148.0 reference, milestone 21
 
-On the Studio at 6b7abc0a66c (the uplift rebased onto vsrustium/main f488ba6ac98), `port/tools/build-exthost && cargo gc build --release -p app` in a build slot with the mirror's `upstream` on `~/Developer/vscode-ref-1.148.0`, then `REF=~/Developer/vscode-ref-1.148.0 port/tools/api-tests` under `port/tools/gui-lock.sh` on the host desktop, no MOCHA_GREP.
+On the Studio at 6b7abc0a66c (the uplift rebased onto vscrs/main f488ba6ac98), `port/tools/build-exthost && cargo gc build --release -p app` in a build slot with the mirror's `upstream` on `~/Developer/vscode-ref-1.148.0`, then `REF=~/Developer/vscode-ref-1.148.0 port/tools/api-tests` under `port/tools/gui-lock.sh` on the host desktop, no MOCHA_GREP.
 
 | suites | passing | pending | failing | not reached |
 |--------|---------|---------|---------|-------------|
@@ -310,7 +310,7 @@ webview.test.ts ("loads many local resources concurrently without crashing") pas
 
 ## M10 settings and storage
 
-On the Studio at 1ed0e932 (settings.json reload in the workbench, `.vsrustium` folders). `MOCHA_GREP="vscode API - configuration|vscode API - globalState" SUITE_TIMEOUT=300 port/tools/api-tests`: api-folder 5/0/0/397 (exit 0 after 1s), api-workspace 0/0/0/4. All three `configuration` tests and both `globalState / workspaceState` tests pass.
+On the Studio at 1ed0e932 (settings.json reload in the workbench, `.vscrs` folders). `MOCHA_GREP="vscode API - configuration|vscode API - globalState" SUITE_TIMEOUT=300 port/tools/api-tests`: api-folder 5/0/0/397 (exit 0 after 1s), api-workspace 0/0/0/4. All three `configuration` tests and both `globalState / workspaceState` tests pass.
 
 ## M12 workspace trust
 

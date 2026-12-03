@@ -90,7 +90,7 @@ fn shown(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Opt
 }
 
 fn temp_file(name: &str, text: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("vsrustium-debug-hover-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-debug-hover-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.js");
     std::fs::write(&file, text).unwrap();

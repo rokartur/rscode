@@ -1,6 +1,6 @@
 # Inlay hints, color decorators, inline completions
 
-Reference: 1.147.0 dev build on the Studio; port: release `vsrustium`. Both driven by `port/tools/ui-pair`, Dark Modern, fixtures in `port/fixtures/language-features`. Pairs in `raw/inlay-hints/` (ignored), reference above, port below.
+Reference: 1.147.0 dev build on the Studio; port: release `vscrs`. Both driven by `port/tools/ui-pair`, Dark Modern, fixtures in `port/fixtures/language-features`. Pairs in `raw/inlay-hints/` (ignored), reference above, port below.
 
 ## Inlay hints and color picker
 

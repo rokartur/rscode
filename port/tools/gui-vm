@@ -15,14 +15,14 @@ if ! tart get "$vm" > /dev/null 2>&1; then
 fi
 if ! tart list --format json | jq -e --arg vm "$vm" '.[] | select(.Name == $vm and .Running)' > /dev/null; then
   # A launchd job: tart run started from an ssh session stops with the session, nohup or not.
-  agent=$HOME/Library/LaunchAgents/org.vsrustium.$vm.plist
+  agent=$HOME/Library/LaunchAgents/org.vscrs.$vm.plist
   plutil -create xml1 "$agent"
-  plutil -insert Label -string "org.vsrustium.$vm" "$agent"
+  plutil -insert Label -string "org.vscrs.$vm" "$agent"
   plutil -insert ProgramArguments -json "[\"$(command -v tart)\",\"run\",\"$vm\",\"--no-graphics\",\"--dir=work:$HOME/Developer/vscode-gpui-work:ro\",\"--dir=ref:$HOME/Developer/vscode-ref:ro\",\"--dir=ref148:$HOME/Developer/vscode-ref-1.148.0:ro\"]" "$agent"
   plutil -insert RunAtLoad -bool true "$agent"
   plutil -insert StandardOutPath -string "/tmp/$vm.log" "$agent"
   plutil -insert StandardErrorPath -string "/tmp/$vm.log" "$agent"
-  launchctl bootout "gui/$(id -u)/org.vsrustium.$vm" 2> /dev/null || true
+  launchctl bootout "gui/$(id -u)/org.vscrs.$vm" 2> /dev/null || true
   launchctl bootstrap "gui/$(id -u)" "$agent"
   tart ip "$vm" --wait 300 > /dev/null
 fi

@@ -114,7 +114,7 @@ fn designated_requirement(bundle: &Path) -> anyhow::Result<String> {
     output.lines().find_map(|line| line.trim_start_matches("# ").strip_prefix("designated => ")).map(str::to_owned).context("codesign printed no designated requirement")
 }
 
-/// The helper's first argument: `vsrustium --apply-update <pid> <staged .app> <installed .app> [--relaunch <args>...]`.
+/// The helper's first argument: `vscrs --apply-update <pid> <staged .app> <installed .app> [--relaunch <args>...]`.
 pub const APPLY_UPDATE: &str = "--apply-update";
 
 /// Starts the helper (ShipIt) from this executable, in its own process group so it outlives the app, logging to

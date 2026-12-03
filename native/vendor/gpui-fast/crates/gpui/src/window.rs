@@ -788,7 +788,7 @@ impl HitboxId {
 
 impl HitboxId {
     /// Checks if the hitbox with this ID is currently hovered, also during keyboard input modality
-    /// (VSRustium: CSS `:hover` follows only the pointer). Except when handling
+    /// (Vscrs: CSS `:hover` follows only the pointer). Except when handling
     /// `ScrollEvent`, this is typically what you want when determining whether to handle mouse
     /// events or paint hover styles.
     ///
@@ -859,7 +859,7 @@ pub struct Hitbox {
 
 impl Hitbox {
     /// Checks if the hitbox is currently hovered. Like CSS `:hover`, keyboard input does not
-    /// suppress it (VSRustium: VS Code keeps hover styles while typing). Except when handling
+    /// suppress it (Vscrs: VS Code keeps hover styles while typing). Except when handling
     /// `ScrollEvent`, this is typically what you want when determining whether to handle mouse
     /// events or paint hover styles.
     ///
@@ -4026,7 +4026,7 @@ impl Window {
         self.reset_cursor_style(cx);
         self.refreshing = false;
         self.invalidator.set_phase(DrawPhase::None);
-        // VSRustium: a view notified while this frame drew (a size measured in prepaint) waits in `dirty_views`, which
+        // Vscrs: a view notified while this frame drew (a size measured in prepaint) waits in `dirty_views`, which
         // only the next frame reads; without one it stays stale until an unrelated event draws. A requested animation
         // frame draws them already, and tests, which deliver none, would otherwise draw an animation forever.
         if !self.invalidator.inner.borrow().dirty_views.is_empty() && self.next_frame_callbacks.borrow().is_empty() {

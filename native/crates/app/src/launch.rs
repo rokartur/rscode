@@ -150,14 +150,14 @@ mod tests {
 
     #[test]
     fn the_windows_pipe_is_named_from_the_user_data_hash_as_create_static_ipc_handle() {
-        // Node: createHash('sha256').update('C:\\Users\\Ann\\AppData\\Roaming\\VSRustium').digest('hex').substr(0, 8)
-        let name = windows_pipe_name(Path::new(r"C:\Users\Ann\AppData\Roaming\VSRustium"), "1.147.0");
-        assert_eq!(name, PathBuf::from(r"\\.\pipe\8c531f1c-1.147.0-main-sock"));
+        // Node: createHash('sha256').update('C:\\Users\\Ann\\AppData\\Roaming\\Vscrs').digest('hex').substr(0, 8)
+        let name = windows_pipe_name(Path::new(r"C:\Users\Ann\AppData\Roaming\Vscrs"), "1.147.0");
+        assert_eq!(name, PathBuf::from(r"\\.\pipe\d225f69f-1.147.0-main-sock"));
     }
 
     #[test]
     fn a_second_instance_hands_its_arguments_to_the_first() {
-        let dir = std::env::temp_dir().join(format!("vsrustium-launch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vscrs-launch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = socket_path(&dir);
         assert!(!send_to_running_instance(&socket, &[], &dir), "nothing listens yet");
@@ -168,7 +168,7 @@ mod tests {
             assert!(!socket.exists(), "a stale socket file is removed");
         }
         let mut launches = listen(&socket).unwrap();
-        let args = vec!["vsrustium".to_owned(), "folder".to_owned()];
+        let args = vec!["vscrs".to_owned(), "folder".to_owned()];
         assert!(send_to_running_instance(&socket, &args, Path::new("/tmp")));
         let Some(Launch::Open { args: sent, cwd, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
         assert_eq!((sent, cwd), (args, PathBuf::from("/tmp")));

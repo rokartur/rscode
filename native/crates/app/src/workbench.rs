@@ -2142,7 +2142,7 @@ impl Workbench {
         header_case(text, self.setting("workbench.experimental.modernUIUppercaseViewHeaders") == true, preserve_case)
     }
 
-    /// The letterpress of an empty group, `size` wide (256px, 200px in a part of several groups): the VSRustium logo
+    /// The letterpress of an empty group, `size` wide (256px, 200px in a part of several groups): the Vscrs logo
     /// in place of upstream's, in the fill and opacity of upstream's letterpress-*.svg for the theme kind.
     fn watermark(&self, size: f32) -> Div {
         let color = match self.theme.kind {
@@ -2271,7 +2271,7 @@ fn is_tahoe_or_newer() -> bool {
 /// written once to the temporary folder.
 fn letterpress_path() -> String {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        let path = std::env::temp_dir().join(format!("vsrustium-letterpress-{}.svg", std::process::id()));
+        let path = std::env::temp_dir().join(format!("vscrs-letterpress-{}.svg", std::process::id()));
         std::fs::write(&path, include_str!("workbench/letterpress.svg")).expect("the temporary folder is writable");
         path.to_string_lossy().into_owned()
     });

@@ -492,7 +492,7 @@ fn an_activity_item_drags_as_its_icon(cx: &mut TestAppContext) {
 fn the_compact_activity_bar_tabs_have_the_item_menu_and_drag(cx: &mut TestAppContext) {
     let profile = Arc::new(Mutex::new(Storage::in_memory()));
     let (workbench, cx) = open(profile, cx);
-    let dir = std::env::temp_dir().join(format!("vsrustium-{}-{}", crate::test_name(), std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-{}-{}", crate::test_name(), std::process::id()));
     let user = dir.join("User");
     workbench.update(cx, |workbench, cx| {
         workbench.settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
@@ -675,7 +675,7 @@ fn the_active_side_bar_container_is_restored_while_it_stays_in_the_side_bar(cx: 
 #[gpui::test]
 fn the_secondary_side_bar_shows_icons_over_a_title_with_the_activity_bar_on_top(cx: &mut TestAppContext) {
     let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
-    let dir = std::env::temp_dir().join(format!("vsrustium-{}-{}", crate::test_name(), std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-{}-{}", crate::test_name(), std::process::id()));
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         workbench.update_setting("workbench.activityBar.location", json!("top"));

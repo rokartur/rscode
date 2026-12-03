@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.148.0');
-const binary = resolve('native/target/release/vsrustium');
+const binary = resolve('native/target/release/vscrs');
 const scratch = mkdtempSync(join(tmpdir(), 'shell-gui-'));
 const env = { ...process.env, VSCODE_GPUI_EXTENSIONS: join(ref, 'extensions') };
 const failures: string[] = [];
@@ -74,7 +74,7 @@ async function checkProcessExplorer() {
 		const titles = windows.map((window: { title: string }) => window.title);
 		const tree = await windowTree(child.pid);
 		// processExplorerControl.ts labels a row with the process's own name (the host's is its findName).
-		const rows = ['AXOutline "Process Explorer"', 'AXRow "vsrustium"', 'AXRow "electron-nodejs (bootstrap-exthost.js)"'].filter(text => tree.includes(text));
+		const rows = ['AXOutline "Process Explorer"', 'AXRow "vscrs"', 'AXRow "electron-nodejs (bootstrap-exthost.js)"'].filter(text => tree.includes(text));
 		console.log(`process explorer: windows ${JSON.stringify(titles)}, found ${rows.join(', ')}`);
 		if (!titles.includes('Process Explorer') || rows.length !== 3) {
 			failures.push(`process explorer: windows ${titles}, rows ${rows}`);

@@ -16,14 +16,14 @@ function check(runs: Record<string, Record<string, number>>, ...args: string[]) 
 }
 
 test('the run the budgets were taken from passes', () => {
-	const { code, out } = check({ vsrustium: held });
+	const { code, out } = check({ vscrs: held });
 	expect(out).toContain('every metric is within its budget');
 	expect(code).toBe(0);
 });
 
 test('noise inside the margin passes, a regression past it fails', () => {
-	expect(check({ vsrustium: { ...held, window_s: 0.8 } }).code).toBe(0);
-	const slow = check({ vsrustium: { ...held, window_s: 1.2, footprint_mib: 260 } });
+	expect(check({ vscrs: { ...held, window_s: 0.8 } }).code).toBe(0);
+	const slow = check({ vscrs: { ...held, window_s: 1.2, footprint_mib: 260 } });
 	expect(slow.out).toContain('FAIL window_s: 1.2 is over the budget 0.66 by more than 30%');
 	expect(slow.out).toContain('FAIL footprint_mib: 260 is over the budget 223 by more than 10%');
 	expect(slow.code).toBe(1);
@@ -34,9 +34,9 @@ test('a run without the app fails instead of passing empty', () => {
 });
 
 test('with a reference app of the same run, a metric behind it fails', () => {
-	const level = check({ vsrustium: held, zed: held }, 'vsrustium', 'zed');
+	const level = check({ vscrs: held, zed: held }, 'vscrs', 'zed');
 	expect(level.code).toBe(0);
-	const behind = check({ vsrustium: held, zed: { ...held, footprint_mib: 150 } }, 'vsrustium', 'zed');
+	const behind = check({ vscrs: held, zed: { ...held, footprint_mib: 150 } }, 'vscrs', 'zed');
 	expect(behind.out).toContain('FAIL footprint_mib: 223 is behind zed (150) by more than the allowed x1 +10%');
 	expect(behind.code).toBe(1);
 });

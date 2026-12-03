@@ -505,7 +505,7 @@ mod tests {
 
     fn set_toolbar_location(workbench: &gpui::Entity<Workbench>, location: &str, cx: &mut gpui::VisualTestContext) {
         workbench.update_in(cx, |workbench, _, cx| {
-            let user = std::env::temp_dir().join(format!("vsrustium-{}", crate::test_name()));
+            let user = std::env::temp_dir().join(format!("vscrs-{}", crate::test_name()));
             let mut settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None);
             settings.update_value("debug.toolBarLocation", Some(&json!(location)), config::service::Target::User, None, &[]).unwrap();
             std::fs::remove_dir_all(&user).unwrap();

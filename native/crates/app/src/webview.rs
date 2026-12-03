@@ -816,7 +816,7 @@ mod tests {
 
     #[test]
     fn serves_only_files_inside_pre_dir_and_the_roots() {
-        let dir = std::env::temp_dir().join(format!("vsrustium-webview-serve-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("vscrs-webview-serve-{}", std::process::id()));
         let (pre_dir, root, outside) = (dir.join("pre"), dir.join("root"), dir.join("outside"));
         for folder in [&pre_dir, &root, &outside] {
             std::fs::create_dir_all(folder).unwrap();

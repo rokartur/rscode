@@ -192,7 +192,7 @@ fn an_activated_extensions_row_shows_its_activation_time(cx: &mut TestAppContext
 fn the_manage_menu_auto_updates_a_publisher_and_toggles_a_workspace_recommendation(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-workspace-recommendation-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("vscrs-workspace-recommendation-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let folder = config::workspace::Workspace::folder(dir.clone());

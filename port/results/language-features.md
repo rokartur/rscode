@@ -1,6 +1,6 @@
 # Language features: outline, signature help, code actions, comments, type hierarchy, TypeScript
 
-Reference: 1.147.0 dev build on the Studio; port: release `vsrustium`. Both driven by `port/tools/ui-pair`, Dark Modern, fixtures in `port/fixtures/language-features` (`FOLDER` a folder with `a.ts`, `FILE=a.ts`). Pairs in `raw/language-features/` (ignored), reference left, port right.
+Reference: 1.147.0 dev build on the Studio; port: release `vscrs`. Both driven by `port/tools/ui-pair`, Dark Modern, fixtures in `port/fixtures/language-features` (`FOLDER` a folder with `a.ts`, `FILE=a.ts`). Pairs in `raw/language-features/` (ignored), reference left, port right.
 
 ## Outline title actions
 

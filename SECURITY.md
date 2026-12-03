@@ -2,15 +2,15 @@
 
 ## Supported versions
 
-Only the latest release and the current pre-release get security fixes. Update before you report: the app updates itself on macOS, and the newest builds are on the [releases page](https://github.com/rokartur/vsrustium/releases).
+Only the latest release and the current pre-release get security fixes. Update before you report: the app updates itself on macOS, and the newest builds are on the [releases page](https://github.com/rokartur/vscrs/releases).
 
 ## Report a vulnerability
 
-Report it privately through GitHub: [Report a vulnerability](https://github.com/rokartur/vsrustium/security/advisories/new). Do not open a public issue, pull request or discussion about it.
+Report it privately through GitHub: [Report a vulnerability](https://github.com/rokartur/vscrs/security/advisories/new). Do not open a public issue, pull request or discussion about it.
 
 Include:
 
-- the VSRustium version (Help > About) and the operating system;
+- the Vscrs version (Help > About) and the operating system;
 - what an attacker can do, and what they need first (a file or folder the user opens, an extension, a network position);
 - the steps to reproduce it, with a minimal file, folder or extension if one is needed;
 - the logs or crash report, if there is one.
