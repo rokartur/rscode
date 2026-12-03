@@ -90,7 +90,7 @@ impl Workbench {
             let stored = json!({ "ratio": layout.ratio, storage.height_key: layout.height_in_lines });
             self.profile_storage.lock().unwrap().set(storage.key, stored.to_string());
         }
-        if let Some(editor) = self.editors.editors.iter_mut().chain(&mut self.editors.models).find(|editor| editor.model_id == layout.model_id) {
+        if let Some(editor) = self.editors.all_editors_mut().find(|editor| editor.model_id == layout.model_id) {
             editor.remove_view_zone(layout.zone_id);
         }
     }
@@ -336,7 +336,7 @@ impl Workbench {
 
     /// The file a peek previews: an open model's, else one the peek read.
     pub(super) fn peek_document<'a>(&'a self, uri: &str, read: &'a [TextDocument]) -> Option<PeekDocument<'a>> {
-        if let Some(editor) = self.editors.editors.iter().chain(&self.editors.models).find(|editor| editor.document().uri_string() == uri) {
+        if let Some(editor) = self.editors.all_editors().find(|editor| editor.document().uri_string() == uri) {
             return Some(PeekDocument::Open(editor.document()));
         }
         read.iter().find(|document| document.uri_string() == uri).map(PeekDocument::Read)

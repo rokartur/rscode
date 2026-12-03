@@ -353,3 +353,15 @@ fn open_document_with_an_encoding_decodes_a_provider_model_again(cx: &mut TestAp
     assert_eq!(document, Some(("café".to_string(), "iso88591".to_string())));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// uriIdentityService.ts `asCanonicalUri` keeps the casing opened first in any group: `openTextDocument` of another
+/// casing resolves to the model whose only editor is in another group.
+#[gpui::test]
+fn open_document_in_another_casing_finds_the_model_in_another_group(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("casing-other-group", cx);
+    assert_eq!(open(&workbench, vec![file_uri(&dir.join("far.js"))], cx), Ok(Value::Null));
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    let opened = workbench.update(cx, |workbench, cx| workbench.try_open_document(&file_uri(&dir.join("FAR.js")), &json!({}), &Value::Null, true, cx));
+    assert_eq!(opened.unwrap()["path"], json!(dir.join("far.js").to_string_lossy()));
+    std::fs::remove_dir_all(dir).unwrap();
+}

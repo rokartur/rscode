@@ -37,13 +37,11 @@ type HostResult = Result<Value, Value>;
 impl Workbench {
     pub(crate) fn remove_decoration_type(&mut self, key: &str, cx: &mut Context<Self>) {
         self.editors.decoration_types.remove(key);
-        let others = self.editors.other_groups.iter_mut().flat_map(|group| &mut group.editors);
-        for editor in self.editors.editors.iter_mut().chain(self.editors.models.iter_mut()).chain(others) {
+        for editor in self.editors.all_editors_mut() {
             editor.text_decorations.retain(|decoration| decoration.key != key);
         }
         let content: Vec<_> = self.editors.all_editors().map(|editor| self.decoration_content_text(editor)).collect();
-        let others = self.editors.other_groups.iter_mut().flat_map(|group| &mut group.editors);
-        for (editor, injections) in self.editors.editors.iter_mut().chain(self.editors.models.iter_mut()).chain(others).zip(content) {
+        for (editor, injections) in self.editors.all_editors_mut().zip(content) {
             editor.set_injected_text(InjectionOwner::DecorationContent, injections);
         }
         cx.notify();
@@ -119,8 +117,7 @@ impl Workbench {
         // uriIdentityService.ts `asCanonicalUri`: where the provider ignores path case, the casing opened first wins.
         if ignore_path_case {
             let lowercase = path.to_string_lossy().to_lowercase();
-            let models = self.editors.editors.iter().chain(&self.editors.models);
-            let first_casing = models.map(|model| model.document()).find(|document| document.scheme == scheme && document.path != *path && document.path.to_string_lossy().to_lowercase() == lowercase).map(|document| document.uri());
+            let first_casing = self.editors.all_editors().map(|model| model.document()).find(|document| document.scheme == scheme && document.path != *path && document.path.to_string_lossy().to_lowercase() == lowercase).map(|document| document.uri());
             if let Some(uri) = first_casing {
                 return self.try_open_document(&uri, options, provider_content, false, cx);
             }

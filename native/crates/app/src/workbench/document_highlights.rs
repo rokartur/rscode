@@ -38,7 +38,7 @@ impl Workbench {
         self.commands.register("_executeDocumentHighlights", |workbench, args, _, cx| {
             let (Some(uri), Some(position)) = (args.first(), args.get(1)) else { return Outcome::error("Illegal argument") };
             let Ok((scheme, path)) = super::host_requests::uri_parts(uri) else { return Outcome::error("Illegal argument") };
-            let Some(editor) = workbench.editors.editors.iter().chain(&workbench.editors.models).find(|editor| editor.document().is(scheme, &path)) else {
+            let Some(editor) = workbench.editors.model(scheme, &path) else {
                 return Outcome::error("Illegal argument");
             };
             let request = workbench.occurrences_at_position(editor, position.clone());

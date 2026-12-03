@@ -110,7 +110,7 @@ impl Workbench {
     /// `_updateDecorations` of every model, or of the models of `resources`.
     pub(super) fn update_marker_decorations(&mut self, resources: Option<&[String]>) {
         let service = &self.diagnostics.service;
-        for editor in self.editors.editors.iter_mut().chain(&mut self.editors.models) {
+        for editor in self.editors.all_editors_mut() {
             let resource = editor.document().uri_string();
             if resources.is_some_and(|resources| !resources.contains(&resource)) {
                 continue;

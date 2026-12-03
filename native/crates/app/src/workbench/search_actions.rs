@@ -913,7 +913,7 @@ impl Workbench {
         let setting = move |folder: &Path, key: &str| settings.lock().unwrap().get_value(Some(key), &Overrides { resource: Some(folder), ..Overrides::default() }).unwrap_or(Value::Null);
         let mut query = search_paths::expanded_text_query(&pattern, &workspace, include, exclude, &options, &setting)?;
         if config.only_open_editors {
-            let open_editors: Vec<PathBuf> = self.editors.editors.iter().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone()).collect();
+            let open_editors: Vec<PathBuf> = self.editors.all_tabs().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone()).collect();
             search_paths::restrict_to_open_editors(&mut query, &open_editors, &workspace);
         }
         let searched = query.folder_queries.len();

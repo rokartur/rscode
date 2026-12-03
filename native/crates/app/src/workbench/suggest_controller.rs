@@ -714,7 +714,7 @@ impl Workbench {
         let current: Option<String> = word.clone().map(|word| text.chars().skip(word.start).take(word.len()).collect());
         let mut models = vec![editor];
         if mode != "currentDocument" {
-            for other in self.editors.editors.iter().chain(&self.editors.models) {
+            for other in self.editors.all_editors() {
                 if other.model_id != editor.model_id && !models.iter().any(|model| model.model_id == other.model_id) && (mode == "allDocuments" || other.document().language_id == editor.document().language_id) {
                     models.push(other);
                 }

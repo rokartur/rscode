@@ -1338,4 +1338,4 @@ mod locked_groups;
 mod part_state;
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

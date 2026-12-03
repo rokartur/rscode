@@ -21,14 +21,14 @@ impl Workbench {
     pub(super) fn sync_inline_coverage(&mut self, cx: &mut Context<Self>) {
         let mut inline = std::collections::HashMap::new();
         let mut wanted = Vec::new();
-        for editor in self.editors.editors.iter().chain(&self.editors.models) {
+        for editor in self.editors.all_editors() {
             let document = editor.document();
             let ranges = self.file_coverage(&document.uri()).and_then(|file| Some(inline_coverage(self.coverage_details(&file, cx)?, &document.lines))).unwrap_or_default();
             wanted.push(if self.shows_inline_coverage(editor.model_id) { self.coverage_injections(&ranges) } else { Vec::new() });
             inline.insert(editor.model_id, ranges);
         }
         self.testing.coverage.inline = inline;
-        for (editor, injections) in self.editors.editors.iter_mut().chain(&mut self.editors.models).zip(wanted) {
+        for (editor, injections) in self.editors.all_editors_mut().zip(wanted) {
             let current = editor.injected_text.iter().filter(|injection| injection.owner == InjectionOwner::Coverage);
             if !current.eq(injections.iter()) {
                 editor.set_injected_text(InjectionOwner::Coverage, injections);
@@ -41,9 +41,9 @@ impl Workbench {
     /// line of each editor whose file has coverage makes room for the toolbar.
     fn sync_coverage_toolbar_zones(&mut self) {
         let enabled = self.setting("testing.coverageToolbarEnabled") != false;
-        let shown: Vec<bool> = self.editors.editors.iter().map(|editor| enabled && self.file_coverage(&editor.document().uri()).is_some()).collect();
+        let shown: Vec<bool> = self.editors.all_tabs().map(|editor| enabled && self.file_coverage(&editor.document().uri()).is_some()).collect();
         let zones = &mut self.testing.coverage.toolbar_zones;
-        for (editor, shown) in self.editors.editors.iter_mut().zip(shown) {
+        for (editor, shown) in self.editors.all_tabs_mut().zip(shown) {
             match (zones.get(&editor.model_id).copied(), shown) {
                 (None, true) => drop(zones.insert(editor.model_id, editor.add_view_zone(None, 30.))),
                 (Some(zone), false) => {

@@ -666,11 +666,11 @@ struct HintLayout {
 }
 
 fn hint_editor(editors: &crate::editor::EditorGroup, model_id: u32) -> Option<&OpenEditor> {
-    editors.editors.iter().chain(&editors.models).find(|editor| editor.model_id == model_id)
+    editors.all_editors().find(|editor| editor.model_id == model_id)
 }
 
 fn hint_editor_mut(editors: &mut crate::editor::EditorGroup, model_id: u32) -> Option<&mut OpenEditor> {
-    editors.editors.iter_mut().chain(&mut editors.models).find(|editor| editor.model_id == model_id)
+    editors.all_editors_mut().find(|editor| editor.model_id == model_id)
 }
 
 fn pressed(modifiers: Modifiers) -> bool {

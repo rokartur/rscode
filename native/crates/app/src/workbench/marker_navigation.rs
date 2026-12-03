@@ -303,7 +303,7 @@ impl Workbench {
     fn end_marker_session(&mut self) {
         let Some(session) = self.marker_navigation.session.take() else { return };
         let Some(widget) = session.widget else { return };
-        if let Some(editor) = self.editors.editors.iter_mut().chain(&mut self.editors.models).find(|editor| editor.model_id == session.model_id) {
+        if let Some(editor) = self.editors.all_editors_mut().find(|editor| editor.model_id == session.model_id) {
             editor.remove_view_zone(widget.zone_id);
         }
     }

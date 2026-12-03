@@ -26,7 +26,7 @@ impl Workbench {
     pub(super) fn register_document_symbol_commands(&mut self) {
         self.commands.register("_executeDocumentSymbolProvider", |workbench, args, _, cx| {
             let Some((scheme, path)) = args.first().and_then(|uri| super::host_requests::uri_parts(uri).ok()) else { return Outcome::error("Illegal argument") };
-            let Some(model_id) = workbench.editors.editors.iter().chain(&workbench.editors.models).find(|editor| editor.document().is(scheme, &path)).map(|editor| editor.model_id) else {
+            let Some(model_id) = workbench.editors.model(scheme, &path).map(|editor| editor.model_id) else {
                 return Outcome::error("Illegal argument");
             };
             let outline = workbench.outline_model(model_id, cx);
@@ -50,7 +50,7 @@ impl Workbench {
     /// `OutlineModelService.getOrCreate`: the cached model of this version, else every provider asked in score order
     /// (a failing one gives no symbols), grouped by provider under its display name. `None` for a closed model.
     pub(super) fn outline_model(&mut self, model_id: u32, cx: &mut Context<Self>) -> Task<Option<OutlineModel>> {
-        let Some(editor) = self.editors.editor_by_id(model_id) else { return Task::ready(None) };
+        let Some(editor) = self.editors.editor_by_id(model_id).or_else(|| self.editors.all_tabs().find(|editor| editor.model_id == model_id)) else { return Task::ready(None) };
         let version = editor.text_model().version_id;
         let uri = editor.document().uri();
         let candidate = Candidate { uri: &uri, language: &editor.document().language_id };

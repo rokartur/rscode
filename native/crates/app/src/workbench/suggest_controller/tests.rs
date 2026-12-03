@@ -118,6 +118,20 @@ fn typing_shows_the_document_words_and_filters_them(cx: &mut TestAppContext) {
     assert!(shown(&workbench, cx).is_empty());
 }
 
+/// editorWorkerService.ts `WordBasedCompletionItemProvider` reads the words of `modelService.getModels()`: a file of
+/// the same language shown only in another group gives its words.
+#[gpui::test]
+fn word_suggestions_take_the_words_of_a_file_in_another_group(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(cx, "fable\n");
+    crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
+    type_text(&workbench, cx, "f");
+    run(&workbench, cx, "editor.action.triggerSuggest");
+    cx.executor().advance_clock(Duration::from_millis(20));
+    cx.run_until_parked();
+    assert_eq!(shown(&workbench, cx), ["fable"]);
+}
+
 /// selectNextSuggestion moves the focus; acceptSelectedSuggestion replaces the typed word with the item.
 #[gpui::test]
 fn accepting_replaces_the_typed_prefix(cx: &mut TestAppContext) {

@@ -323,7 +323,7 @@ impl Workbench {
     fn execute_linked_editing_provider(&mut self, args: &[Value], cx: &mut Context<Self>) -> Outcome {
         let uri = args.first().cloned().unwrap_or(Value::Null);
         let position = args.get(1).cloned().unwrap_or(Value::Null);
-        let language = self.editors.editors.iter().find(|editor| editor.document().uri() == uri).map(|editor| editor.document().language_id.clone()).unwrap_or_default();
+        let language = self.editors.all_editors().find(|editor| editor.document().uri() == uri).map(|editor| editor.document().language_id.clone()).unwrap_or_default();
         let candidate = Candidate { uri: &uri, language: &language };
         let handles: Vec<u64> = self.language_features.ordered(REGISTER, &candidate).iter().map(|registration| registration.handle).collect();
         let caller = self.host.caller();
