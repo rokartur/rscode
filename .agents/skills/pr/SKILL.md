@@ -1,6 +1,6 @@
 ---
 name: pr
-description: Open a pull request in VSRustium, or write its title and body. Also labels it and asks rokartur-review for review. Wins over the global `pr` skill in this repo.
+description: Open a pull request in VSRustium, or write its title and body. Also asks rokartur-review for review. Wins over the global `pr` skill in this repo.
 ---
 
 # PR
@@ -11,45 +11,22 @@ The repo's own version of `~/.agents/skills/pr`: the same title and body rules, 
 
 1. `git status --porcelain`, `git branch --show-current`, `gh pr view --json url,state`. Stop and say so if there are uncommitted changes, if `main` is checked out, or if this branch already has an open PR.
 2. Base: `main`, unless the branch stacks on an unmerged branch. In that case the base is that branch, and the body says `Stacked on #<n>`.
-3. Title: Conventional Commits, `type(scope): subject`. Copy the scopes of `gh pr list --state merged --limit 10` and `git log --oneline -10`. The subject names what the change does for the reader, not the mechanism, in at most 72 characters.
+3. Title: Conventional Commits, `type(scope): subject`. Copy the scopes of `gh pr list --state merged --limit 10` and `git log --oneline -10`. The subject names what the change does for the reader, not the mechanism, in at most 72 characters. The type also picks the PR's type label (see [Labels](#labels)).
 4. Body from the [Body](#body) template. If asked only for the title or body: show them and stop.
 5. Before pushing, read the body as a stranger would: the repo is public, so the body holds no credentials, personal data, local paths outside the repo, or internal links.
 6. `git push -u vsrustium HEAD` (the remote is `vsrustium`, not `origin`). Write the body into `f=$(mktemp)`, then run `gh pr create --base <base> --title '...' --body-file "$f"`, then `rm "$f"`. Open a real PR, not a draft: review bots skip drafts.
-7. Labels: compute them as [Labels](#labels) says, then `gh pr edit <n> --add-label 'a,b'`.
-8. Reviewer: `gh pr edit <n> --add-reviewer rokartur-review`, then check it took: `gh pr view <n> --json reviewRequests --jq '[.reviewRequests[].login]'` must list `rokartur-review`. `gh pr edit` prints `ok` even when GitHub drops the request. An empty list means the account is not a collaborator: GitHub requests reviews only from collaborators, and a repo owned by a personal account offers no read-only collaborator role, so adding it gives write access. Granting that is the owner's call: report it, do not grant it.
-9. Report: the URL, the labels set, and whether the review request held.
+7. Judgement labels from [Labels](#labels), if any apply: `gh pr edit <n> --add-label 'a,b'`.
+8. Reviewer: `gh pr edit <n> --add-reviewer rokartur-review`, then check it took: `gh pr view <n> --json reviewRequests --jq '[.reviewRequests[].login]'` must list `rokartur-review`. `gh pr edit` prints `ok` even when GitHub drops the request, for example when the account is not a collaborator. The bot reviews the owner's PRs only on this request, and takes itself off the list when its review is posted.
+9. Report: the URL, the labels you set, and whether the review request held.
 
-Done when the PR exists, its labels match [Labels](#labels), and `reviewRequests` lists `rokartur-review`, or the report says why it does not.
+Done when the PR exists and `reviewRequests` lists `rokartur-review`, or the report says why it does not.
 
 ## Labels
 
-Every PR gets one size label and at most one type label. Area labels are added only when their rule matches.
+The review bot (the `rokartur-review` GitHub App) labels every new PR within a minute: `size:*` from additions plus deletions, the type from the title (`feat`, `fix` gives `bug`, `perf` gives `performance`, `docs` gives `documentation`, `build(deps)` or `chore(deps)` gives `dependencies`), and `macos`, `windows` or `linux` when every changed file names that platform. It also reviews a PR someone else opens without being asked. Leave those labels to it.
 
-**Size**, from `gh pr view <n> --json additions,deletions`, counting additions plus deletions:
+Set by hand, only when the rule matches:
 
-| Changed lines | Label |
-|---|---|
-| 0-9 | `size:XS` |
-| 10-29 | `size:S` |
-| 30-99 | `size:M` |
-| 100-499 | `size:L` |
-| 500-999 | `size:XL` |
-| 1000+ | `size:XXL` |
-
-**Type**, from the title's Conventional Commits type:
-
-| Type | Label |
-|---|---|
-| `feat` | `feat` |
-| `fix` | `bug` |
-| `perf` | `performance` |
-| `docs` | `documentation` |
-| `build(deps)` or `chore(deps)` | `dependencies` |
-| any other (`refactor`, `test`, `ci`, `build`, `chore`, `style`) | none |
-
-**Area**, added on top of the type label:
-
-- `macos`, `windows`, `linux`: one label per platform, only when every changed source file is specific to that platform. A file is platform-specific when its path names the platform, for example `dialog/linux.rs`, `keyboard_layout/macos.rs`, `.github/workflows/windows.yml` or `port/tools/package-linux`. If any changed file is shared code, add no platform label, the same rule as for issues in `docs/agents/triage-labels.md`.
 - `security`: the PR closes a hole an attacker could use.
 - `accessibility`: the PR changes what a screen reader, the keyboard-only path or contrast gives the user.
 - `WIP` or `DO NOT MERGE`: only when the user asks for one.
