@@ -325,7 +325,12 @@ impl Workbench {
         let scrolled = self.animate_scroll_from(scroll, cx) || self.editors.viewport.top_whitespace != top_whitespace;
         self.find.version_id = self.editors.active().expect("checked above").text_model().version_id;
         self.find.ignore_own_change = true;
-        self.model_content_changed(change, crate::workbench::model_events::Cursor { moved, source: "api", reveal: crate::editor::Reveal::Nothing }, cx);
+        // findModel.ts: replace all leaves its command's selection; a replace moves on to the next match by `setSelection`.
+        let source = match change.as_ref().map(|change| super::model_events::edit_source(&change.reason)) {
+            Some("replaceAll") => "replaceAll",
+            _ => "api",
+        };
+        self.model_content_changed(change, crate::workbench::model_events::Cursor { moved, source, reveal: crate::editor::Reveal::Nothing }, cx);
         self.find.ignore_own_change = false;
         if scrolled {
             self.editor_scrolled(cx);

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui::Context;
 
 use super::Workbench;
-use crate::editor::{ContentChanged, Reveal, VerticalReveal, uri_string};
+use crate::editor::{ContentChanged, EditReason, Reveal, VerticalReveal, uri_string};
 use crate::navigation::Reason;
 
 /// How the active editor's cursors moved with an announcement.
@@ -22,6 +22,16 @@ impl Cursor<'_> {
     /// An edit made without the editor (bulk edit, host edit, save participant, revert): the cursors only follow it.
     pub(super) fn model_change() -> Cursor<'static> {
         Cursor { moved: false, source: "modelChange", reveal: Reveal::Nothing }
+    }
+}
+
+/// cursor.ts `source` of an edit made through the code editor: `executeEdits` and `executeCommands` pass theirs,
+/// which the reason carries; undo, redo and an EOL change reach the cursors by `onModelContentChanged`.
+pub(super) fn edit_source(reason: &EditReason) -> &'static str {
+    match reason {
+        EditReason::Cursor { detailed_source, .. } => detailed_source,
+        EditReason::Unknown(name) => name,
+        EditReason::ApplyEdits | EditReason::EolChange => "modelChange",
     }
 }
 

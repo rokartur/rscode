@@ -84,7 +84,12 @@ impl Workbench {
         let changes = model.run_save_participants(&participants);
         let changed = !changes.is_empty();
         for change in changes {
-            self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
+            // Only FinalNewLineParticipant edits through the shown editor (`executeEdits`); the others through the model.
+            let source = match super::model_events::edit_source(&change.reason) {
+                "insertFinalNewLine" => "insertFinalNewLine",
+                _ => "modelChange",
+            };
+            self.model_content_changed(Some(change), Cursor { moved: false, source, reveal: Reveal::Nothing }, cx);
         }
         if changed {
             self.host.send_visible_ranges(&self.editors);

@@ -164,19 +164,20 @@ fn insert_at_start(file: &Path, text: &str) -> Value {
 
 /// Every path tells the host first, then wakes the content listeners of the active code editor when it shows the
 /// model (codelensController.ts, inlayHintsController.ts, colorDetector.ts) and none when it does not. The shown
-/// editor's selection follows with the source cursor.ts gives it; None: a gap of the M27 ledger row.
+/// editor's selection follows with the source cursor.ts gives it: coreCommands.ts `deleteRight`'s id, cursor.ts
+/// `onModelContentChanged`'s for undo, findModel.ts `replaceAll`, saveParticipants.ts `insertFinalNewLine`.
 #[gpui::test]
 fn every_path_of_an_edit_tells_the_host_first_and_wakes_the_shown_editor(cx: &mut TestAppContext) {
     let table = [
         (EditPath::Type, true, Some("keyboard")),
-        (EditPath::Command, true, None),
-        (EditPath::Undo, true, None),
+        (EditPath::Command, true, Some("deleteRight")),
+        (EditPath::Undo, true, Some("modelChange")),
         (EditPath::BulkEditOfTheActiveEditor, true, Some("modelChange")),
         (EditPath::BulkEditOfAnotherGroup, false, None),
         (EditPath::BulkEditOfAModelWithoutEditor, false, None),
-        (EditPath::ReplaceAll, true, None),
+        (EditPath::ReplaceAll, true, Some("replaceAll")),
         (EditPath::HostEdit, true, Some("MainThreadTextEditor")),
-        (EditPath::SaveParticipant, true, None),
+        (EditPath::SaveParticipant, true, Some("insertFinalNewLine")),
         (EditPath::Revert, true, Some("modelChange")),
     ];
     let registrations = [
@@ -229,7 +230,8 @@ fn every_path_of_an_edit_tells_the_host_first_and_wakes_the_shown_editor(cx: &mu
         let messages: Vec<HostMessage> = receiver.try_iter().collect();
         let methods: Vec<&str> = messages.iter().map(|message| message.method).collect();
         if let Some(source) = source {
-            let selection = messages.iter().find(|message| message.method == "$acceptEditorPropertiesChanged").expect("the shown editor's selection");
+            let mut after_change = messages.iter().skip_while(|message| message.method != "$acceptModelChanged");
+            let selection = after_change.find(|message| message.method == "$acceptEditorPropertiesChanged").expect("the shown editor's selection");
             assert_eq!(selection.args[1]["selections"]["source"], source, "{path:?}");
         }
         let changed = methods.iter().position(|method| *method == "$acceptModelChanged");
