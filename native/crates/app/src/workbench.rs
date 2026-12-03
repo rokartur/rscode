@@ -355,6 +355,8 @@ pub struct Workbench {
     pub host_colors: themes::HostColorScheme,
     /// The Dock icon last set for `window.appIcon`; `None` is the bundle's, what the app starts with.
     pub app_icon: Option<&'static [u8]>,
+    /// The update tooltip's logo, decoded once per `window.appIcon` look and appearance.
+    pub app_logo: Arc<gpui::Image>,
     /// `--wait` of command lines that opened files here, until their editors close.
     wait_files: Vec<command_line::WaitFiles>,
     /// When the window finished restoring (`LifecyclePhase.Restored`).
@@ -785,6 +787,7 @@ impl Workbench {
             gallery_url: exthost::gallery::SERVICE_URL.into(),
             host_colors: themes::host_color_scheme(cx),
             app_icon: None,
+            app_logo: themes::logo_image("default", false),
             wait_files: Vec::new(),
             restored_at: None,
             unattended_restart_logged: String::new(),

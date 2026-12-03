@@ -35,6 +35,19 @@ pub fn image(_look: &str, _dark: bool, _bundled: bool) -> Option<&'static [u8]> 
     None
 }
 
+/// The product logo of the update tooltip, VS Code's branded code-icon.svg (updateTooltip.css `.product-logo`): the
+/// Dock's icon for `look`.
+#[cfg(target_os = "macos")]
+pub fn logo(look: &str, dark: bool) -> &'static [u8] {
+    image(look, dark, false).expect("a run outside the bundle has a PNG for every look")
+}
+
+/// The desktop file's icon, as package-linux installs it.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub fn logo(_look: &str, _dark: bool) -> &'static [u8] {
+    include_bytes!("../../../../port/AppIcon.png")
+}
+
 /// Sets the Dock icon; `None` restores the bundle's.
 #[cfg(all(not(test), target_os = "macos"))]
 pub fn set(image: Option<&[u8]>) {

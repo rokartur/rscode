@@ -102,6 +102,7 @@ fn the_app_icon_setting_swaps_the_dock_icon_and_follows_the_appearance(cx: &mut 
     let (sender, _messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
     let icon = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.app_icon);
+    let logo = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.app_logo.bytes().to_vec());
     workbench.update(cx, |workbench, _| {
         workbench.host_colors.dark = false;
         workbench.sync_app_icon();
@@ -119,11 +120,13 @@ fn the_app_icon_setting_swaps_the_dock_icon_and_follows_the_appearance(cx: &mut 
         workbench.sync_app_icon();
     });
     assert_eq!(icon(cx), Some(crate::app_icon::BARS_DARK));
+    assert_eq!(logo(cx), crate::app_icon::BARS_DARK, "the update tooltip shows the Dock's icon");
 
     std::fs::write(&user_settings, r#"{ "window.appIcon": "default" }"#).unwrap();
     workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
     assert!(icon(cx).is_some_and(|image| image != default_light && image != crate::app_icon::BARS_DARK), "the dark default");
     assert_eq!(crate::app_icon::image("default", true, true), None, "the bundle's own icon in VSRustium.app");
+    assert_eq!(Some(logo(cx).as_slice()), icon(cx), "the update tooltip shows the default icon, not VS Code's code-icon.svg");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
