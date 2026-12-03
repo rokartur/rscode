@@ -153,9 +153,20 @@ enum EditPath {
     BulkEditOfAnotherGroup,
     BulkEditOfAModelWithoutEditor,
     ReplaceAll,
+    ReplaceTheLastMatch,
     HostEdit,
     SaveParticipant,
     Revert,
+}
+
+fn find_a_to_replace_with_x(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) {
+    run(workbench, "actions.find", vec![], cx);
+    workbench.update(cx, |workbench, _| {
+        let viewport = workbench.editors.viewport;
+        let editor = workbench.editors.active_mut().unwrap();
+        let new = crate::editor::find::state::NewFindState { search_string: Some("a".into()), replace_string: Some("x".into()), ..Default::default() };
+        workbench.find.controller.change(editor, viewport, new, false);
+    });
 }
 
 fn insert_at_start(file: &Path, text: &str) -> Value {
@@ -176,6 +187,7 @@ fn every_path_of_an_edit_tells_the_host_first_and_wakes_the_shown_editor(cx: &mu
         (EditPath::BulkEditOfAnotherGroup, false, None),
         (EditPath::BulkEditOfAModelWithoutEditor, false, None),
         (EditPath::ReplaceAll, true, Some("replaceAll")),
+        (EditPath::ReplaceTheLastMatch, true, Some("replace")),
         (EditPath::HostEdit, true, Some("MainThreadTextEditor")),
         (EditPath::SaveParticipant, true, Some("insertFinalNewLine")),
         (EditPath::Revert, true, Some("modelChange")),
@@ -193,6 +205,13 @@ fn every_path_of_an_edit_tells_the_host_first_and_wakes_the_shown_editor(cx: &mu
         match path {
             EditPath::Undo => run(&workbench, "type", vec![json!({ "text": "x" })], cx),
             EditPath::Revert => std::fs::write(&a, "ab").unwrap(),
+            // findModel.ts `replace`: the first run selects the only match, the second replaces it. The code lens
+            // answer comes first: asked after a find selection, the edit asks no lenses again (port/notes.md).
+            EditPath::ReplaceTheLastMatch => {
+                answer(&receiver, cx);
+                find_a_to_replace_with_x(&workbench, cx);
+                run(&workbench, "editor.action.replaceOne", vec![], cx);
+            }
             EditPath::BulkEditOfAnotherGroup => {
                 run(&workbench, "workbench.action.splitEditor", vec![], cx);
                 workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("b.ts"), true, window, cx));
@@ -208,15 +227,10 @@ fn every_path_of_an_edit_tells_the_host_first_and_wakes_the_shown_editor(cx: &mu
             EditPath::BulkEditOfTheActiveEditor | EditPath::BulkEditOfAnotherGroup => drop(workbench.update(cx, edit_a)),
             EditPath::BulkEditOfAModelWithoutEditor => drop(workbench.update(cx, |workbench, cx| workbench.apply_workspace_text_edits(&insert_at_start(&dir.join("b.ts"), "x"), &json!([]), files::operations::new_undo_group(), None, cx).unwrap())),
             EditPath::ReplaceAll => {
-                run(&workbench, "actions.find", vec![], cx);
-                workbench.update(cx, |workbench, _| {
-                    let viewport = workbench.editors.viewport;
-                    let editor = workbench.editors.active_mut().unwrap();
-                    let new = crate::editor::find::state::NewFindState { search_string: Some("a".into()), replace_string: Some("x".into()), ..Default::default() };
-                    workbench.find.controller.change(editor, viewport, new, false);
-                });
+                find_a_to_replace_with_x(&workbench, cx);
                 run(&workbench, "editor.action.replaceAll", vec![], cx);
             }
+            EditPath::ReplaceTheLastMatch => run(&workbench, "editor.action.replaceOne", vec![], cx),
             EditPath::HostEdit => {
                 let edits = json!([{ "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "text": "x" }]);
                 let version = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().text_model().version_id);
