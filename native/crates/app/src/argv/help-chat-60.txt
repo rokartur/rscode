@@ -1,8 +1,8 @@
-Vscrs 1.147.0
+BetterCode 1.147.0
 
-Usage: vscrs chat [options] [prompt]
+Usage: bettercode chat [options] [prompt]
 
-To read from stdin, append '-' (e.g. 'ps aux | grep code | vscrs chat <prompt> -')
+To read from stdin, append '-' (e.g. 'ps aux | grep code | bettercode chat <prompt> -')
 
 Options
   -m --mode <mode>        The mode to use for the chat

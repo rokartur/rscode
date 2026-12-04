@@ -7,7 +7,7 @@ index 1b1326f4f4c..aac26eeaba1 100644
          "url": "vscode://schemas/settings/folder"
        },
 +      {
-+        "fileMatch": "/.vscrs/settings.json",
++        "fileMatch": "/.bettercode/settings.json",
 +        "url": "vscode://schemas/settings/folder"
 +      },
        {
@@ -15,7 +15,7 @@ index 1b1326f4f4c..aac26eeaba1 100644
          "url": "vscode://schemas/launch"
        },
 +      {
-+        "fileMatch": "/.vscrs/launch.json",
++        "fileMatch": "/.bettercode/launch.json",
 +        "url": "vscode://schemas/launch"
 +      },
        {
@@ -23,7 +23,7 @@ index 1b1326f4f4c..aac26eeaba1 100644
          "url": "vscode://schemas/tasks"
        },
 +      {
-+        "fileMatch": "/.vscrs/tasks.json",
++        "fileMatch": "/.bettercode/tasks.json",
 +        "url": "vscode://schemas/tasks"
 +      },
        {
@@ -31,7 +31,7 @@ index 1b1326f4f4c..aac26eeaba1 100644
          "url": "vscode://schemas/mcp"
        },
 +      {
-+        "fileMatch": "/.vscrs/mcp.json",
++        "fileMatch": "/.bettercode/mcp.json",
 +        "url": "vscode://schemas/mcp"
 +      },
        {
@@ -42,7 +42,7 @@ index 1b1326f4f4c..aac26eeaba1 100644
          "url": "vscode://schemas/extensions"
        },
 +      {
-+        "fileMatch": "/.vscrs/extensions.json",
++        "fileMatch": "/.bettercode/extensions.json",
 +        "url": "vscode://schemas/extensions"
 +      },
        {

@@ -54,8 +54,8 @@ enum Editable {
 }
 
 /// Port decision, not upstream: a folder's configuration is read from each, the later winning per key.
-/// `.vsrustium` is the port's folder from before its rename to Vscrs.
-pub const FOLDER_CONFIG_DIRS: [&str; 3] = [".vscode", ".vsrustium", ".vscrs"];
+/// `.vsrustium` and `.vscrs` are the port's folders from before its renames to Vscrs and to BetterCode.
+pub const FOLDER_CONFIG_DIRS: [&str; 4] = [".vscode", ".vsrustium", ".vscrs", ".bettercode"];
 
 /// Where UI writes a folder's configuration: the last of FOLDER_CONFIG_DIRS that exists, else `.vscode`.
 pub fn folder_config_dir(folder: &Path) -> PathBuf {
@@ -979,27 +979,27 @@ mod tests {
     }
 
     #[test]
-    fn vscrs_wins_over_vscode_and_takes_writes_when_present() {
-        let mut fixture = Fixture::new("vscrs", true);
+    fn bettercode_wins_over_vscode_and_takes_writes_when_present() {
+        let mut fixture = Fixture::new("bettercode", true);
         let (test, two) = (Some("configurationEditing.service.testSetting"), Some("configurationEditing.service.testSettingTwo"));
         write_file(&fixture.folder("settings.json"), r#"{ "configurationEditing.service.testSetting": "vscode", "configurationEditing.service.testSettingTwo": "vscode" }"#);
         fixture.settings.reload_changed_files().unwrap();
         fixture.write("configurationEditing.service.testSetting", Some(json!("written")), Target::Workspace).unwrap();
-        assert_eq!(parsed(&fixture.folder("settings.json"))["configurationEditing.service.testSetting"], "written", "without .vscrs writes go to .vscode");
+        assert_eq!(parsed(&fixture.folder("settings.json"))["configurationEditing.service.testSetting"], "written", "without .bettercode writes go to .vscode");
 
-        let vscrs = fixture.root.join("folder/.vscrs/settings.json");
-        write_file(&vscrs, r#"{ "configurationEditing.service.testSetting": "vscrs" }"#);
-        fixture.settings.reload_changed_files().expect("the .vscrs file is watched");
-        assert_eq!(fixture.settings.get_value(test, &Overrides::default()), Some(json!("vscrs")));
+        let bettercode = fixture.root.join("folder/.bettercode/settings.json");
+        write_file(&bettercode, r#"{ "configurationEditing.service.testSetting": "bettercode" }"#);
+        fixture.settings.reload_changed_files().expect("the .bettercode file is watched");
+        assert_eq!(fixture.settings.get_value(test, &Overrides::default()), Some(json!("bettercode")));
         assert_eq!(fixture.settings.get_value(two, &Overrides::default()), Some(json!("vscode")));
 
         fixture.write("configurationEditing.service.testSettingTwo", Some(json!("written")), Target::Workspace).unwrap();
-        assert_eq!(parsed(&vscrs)["configurationEditing.service.testSettingTwo"], "written");
+        assert_eq!(parsed(&bettercode)["configurationEditing.service.testSettingTwo"], "written");
         assert_eq!(fixture.settings.get_value(two, &Overrides::default()), Some(json!("written")));
     }
 
     #[test]
-    fn vsrustium_is_read_and_written_until_vscrs_exists() {
+    fn vsrustium_is_read_and_written_until_bettercode_exists() {
         let mut fixture = Fixture::new("vsrustium", true);
         let test = Some("configurationEditing.service.testSetting");
         let vsrustium = fixture.root.join("folder/.vsrustium/settings.json");
@@ -1009,9 +1009,9 @@ mod tests {
         fixture.write("configurationEditing.service.testSettingTwo", Some(json!("written")), Target::Workspace).unwrap();
         assert_eq!(parsed(&vsrustium)["configurationEditing.service.testSettingTwo"], "written");
 
-        write_file(&fixture.root.join("folder/.vscrs/settings.json"), r#"{ "configurationEditing.service.testSetting": "vscrs" }"#);
+        write_file(&fixture.root.join("folder/.bettercode/settings.json"), r#"{ "configurationEditing.service.testSetting": "bettercode" }"#);
         fixture.settings.reload_changed_files().unwrap();
-        assert_eq!(fixture.settings.get_value(test, &Overrides::default()), Some(json!("vscrs")));
+        assert_eq!(fixture.settings.get_value(test, &Overrides::default()), Some(json!("bettercode")));
     }
 
     #[test]

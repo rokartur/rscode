@@ -21,11 +21,11 @@
       packages = forAllSystems (
         pkgs: arch: hash: {
           default = pkgs.stdenv.mkDerivation {
-            pname = "vscrs";
+            pname = "bettercode";
             inherit (release) version;
 
             src = pkgs.fetchurl {
-              url = "https://github.com/rokartur/vscrs/releases/download/v${release.version}/Vscrs-${release.version}-linux-${arch}.tar.gz";
+              url = "https://github.com/rokartur/bettercode/releases/download/v${release.version}/BetterCode-${release.version}-linux-${arch}.tar.gz";
               inherit hash;
             };
 
@@ -65,22 +65,22 @@
             installPhase = ''
               runHook preInstall
               mkdir --parents $out/bin $out/lib
-              cp --recursive . $out/lib/vscrs
-              ln --symbolic $out/lib/vscrs/bin/vscrs $out/bin/vscrs
-              install -D --mode=644 com.rokartur.vscrs.desktop --target-directory=$out/share/applications
-              install -D --mode=644 vscrs.png --target-directory=$out/share/icons/hicolor/512x512/apps
+              cp --recursive . $out/lib/bettercode
+              ln --symbolic $out/lib/bettercode/bin/bettercode $out/bin/bettercode
+              install -D --mode=644 com.rokartur.bettercode.desktop --target-directory=$out/share/applications
+              install -D --mode=644 bettercode.png --target-directory=$out/share/icons/hicolor/512x512/apps
               runHook postInstall
             '';
 
             postFixup = ''
-              wrapGApp $out/lib/vscrs/vscrs --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.curl ]}
+              wrapGApp $out/lib/bettercode/bettercode --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.curl ]}
             '';
 
             meta = {
               description = "VS Code, rebuilt in Rust";
-              homepage = "https://github.com/rokartur/vscrs";
+              homepage = "https://github.com/rokartur/bettercode";
               license = pkgs.lib.licenses.mit;
-              mainProgram = "vscrs";
+              mainProgram = "bettercode";
               platforms = builtins.attrNames archs;
               sourceProvenance = [ pkgs.lib.sourceTypes.binaryNativeCode ];
             };

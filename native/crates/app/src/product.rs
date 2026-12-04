@@ -7,7 +7,7 @@ use std::sync::{LazyLock, OnceLock};
 
 use serde_json::Value;
 
-/// Where a packaged app keeps its files: Vscrs.app/Contents/Resources/app (package-app), or
+/// Where a packaged app keeps its files: BetterCode.app/Contents/Resources/app (package-app), or
 /// resources/app beside the binary in the Linux and Windows folders (package-linux, package-windows), as VS Code's builds.
 #[cfg(target_os = "macos")]
 pub const BUNDLED_APP: &str = "Contents/Resources/app";
@@ -119,10 +119,10 @@ mod tests {
     #[test]
     fn reads_the_checkout_product() {
         super::load(std::path::Path::new(env!("VSCODE_SRC")), false);
-        assert_eq!(super::name_long(), "Vscrs");
-        assert_eq!(super::name_short(), "Vscrs");
-        assert_eq!(super::get("urlProtocol"), "vscrs");
-        assert_eq!(super::get("darwinBundleIdentifier"), "com.rokartur.vscrs");
+        assert_eq!(super::name_long(), "BetterCode");
+        assert_eq!(super::name_short(), "BetterCode");
+        assert_eq!(super::get("urlProtocol"), "bettercode");
+        assert_eq!(super::get("darwinBundleIdentifier"), "com.rokartur.bettercode");
         assert!(super::get("version").as_str().is_some_and(|version| version.starts_with("1.148")));
     }
 

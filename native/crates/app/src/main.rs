@@ -1,5 +1,5 @@
 //! The native app: the workbench, themed from the built-in theme files, over the running extension host.
-//! Usage: vscrs [folder or .code-workspace file [file]] [--theme <settings id>] [--user-data-dir <dir>] [--screenshot <png>]
+//! Usage: bettercode [folder or .code-workspace file [file]] [--theme <settings id>] [--user-data-dir <dir>] [--screenshot <png>]
 //! [--screenshot-keys "<keystroke> ..."] [--screenshot-input <steps>] [--node] [--export-default-keybindings [<folder>]]
 //!   [--extensionDevelopmentPath=<dir> [--extensionTestsPath=<path>]]: the app exits with the test runner's code.
 // A GUI binary as Electron's, so a start from Explorer opens no console; cli::route_stdio_to_console finds the terminal's.
@@ -253,7 +253,7 @@ fn main() -> anyhow::Result<()> {
     perf::mark("code/willLoadExtensions");
     let builtins = scan_system_extensions(&app_root)?;
     perf::mark("code/didScanExtensions");
-    // Artur: user extensions live in ~/.vscrs/extensions, the default user data dir's extensions folder.
+    // Artur: user extensions live in ~/.bettercode/extensions, the default user data dir's extensions folder.
     let extensions_folder = flag_value("--extensions-dir").map_or_else(|| user_data.join("extensions"), PathBuf::from);
     configure_unc_access(&user_data, &extensions_folder);
     // code/electron-main/main.ts `initServices` makes the extensions folder; the extensions watcher watches it.
@@ -806,7 +806,7 @@ fn last_session_windows(user_data: &Path, cli_paths: bool, opens_documents: bool
 
 #[test]
 fn a_finder_launch_restores_the_last_session_only_with_preserve() {
-    let user_data = std::env::temp_dir().join(format!("vscrs-finder-launch-{}", std::process::id()));
+    let user_data = std::env::temp_dir().join(format!("bettercode-finder-launch-{}", std::process::id()));
     // The `fsPath` the stored folder URI reads back as: a lower-case drive letter on Windows.
     let user_data = PathBuf::from(uri::Uri::file(&user_data.to_string_lossy()).fs_path());
     let _ = std::fs::remove_dir_all(&user_data);
@@ -913,12 +913,12 @@ fn default_user_data() -> anyhow::Result<PathBuf> {
     user_data_in(&home)
 }
 
-/// Artur: all user data lives in ~/.vscrs, product.json `dataFolderName`. A ~/.vsrustium from before the rename
-/// to Vscrs moves there once, while ~/.vscrs does not exist.
+/// Artur: all user data lives in ~/.bettercode, product.json `dataFolderName`. A ~/.vscrs, else a ~/.vsrustium,
+/// from before the renames moves there once, while ~/.bettercode does not exist.
 fn user_data_in(home: &Path) -> anyhow::Result<PathBuf> {
-    let dir = home.join(".vscrs");
-    let old = home.join(".vsrustium");
-    if !dir.exists() && old.is_dir() {
+    let dir = home.join(".bettercode");
+    let old = [".vscrs", ".vsrustium"].map(|name| home.join(name)).into_iter().find(|old| old.is_dir());
+    if let Some(old) = old.filter(|_| !dir.exists()) {
         std::fs::rename(&old, &dir).with_context(|| format!("Moving {} to {}", old.display(), dir.display()))?;
     }
     std::fs::create_dir_all(&dir)?;
@@ -926,15 +926,21 @@ fn user_data_in(home: &Path) -> anyhow::Result<PathBuf> {
 }
 
 #[test]
-fn user_data_moves_from_vsrustium_once() {
-    let home = std::env::temp_dir().join(format!("vscrs-{}-{}", test_name(), std::process::id()));
+fn user_data_moves_from_vscrs_or_vsrustium_once() {
+    let home = std::env::temp_dir().join(format!("bettercode-{}-{}", test_name(), std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(home.join(".vsrustium/extensions")).unwrap();
-    assert_eq!(user_data_in(&home).unwrap(), home.join(".vscrs"));
-    assert!(home.join(".vscrs/extensions").is_dir() && !home.join(".vsrustium").exists());
+    assert_eq!(user_data_in(&home).unwrap(), home.join(".bettercode"));
+    assert!(home.join(".bettercode/extensions").is_dir() && !home.join(".vsrustium").exists());
 
-    std::fs::create_dir_all(home.join(".vsrustium/User")).unwrap();
+    std::fs::create_dir_all(home.join(".vscrs/User")).unwrap();
     user_data_in(&home).unwrap();
-    assert!(home.join(".vsrustium/User").is_dir() && !home.join(".vscrs/User").exists(), "an existing ~/.vscrs wins");
+    assert!(home.join(".vscrs/User").is_dir() && !home.join(".bettercode/User").exists(), "an existing ~/.bettercode wins");
+    std::fs::remove_dir_all(&home).unwrap();
+
+    std::fs::create_dir_all(home.join(".vscrs/User")).unwrap();
+    std::fs::create_dir_all(home.join(".vsrustium/extensions")).unwrap();
+    user_data_in(&home).unwrap();
+    assert!(home.join(".bettercode/User").is_dir() && home.join(".vsrustium").is_dir(), "~/.vscrs wins over ~/.vsrustium");
     std::fs::remove_dir_all(&home).unwrap();
 }
