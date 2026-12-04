@@ -4,11 +4,13 @@
 //! the host hears them in the document's EOL.
 
 use std::cmp::Reverse;
+use std::path::PathBuf;
+use std::rc::Rc;
 
 use super::auto_indent::{AutoIndent, Model};
 use super::cursor::{self, Position, Selection};
 use super::word_operations::{self, AutoClosing, DeleteWordContext, WordClassifier, WordDelete, WordDeleteKind, WordNavigation};
-use super::edit_stack::{AppliedEdit, SingleModelEditStackElement, UndoElement};
+use super::edit_stack::{AppliedEdit, ModelResource, SingleModelEditStackElement, UndoElement};
 use super::{OpenEditor, SharedModel, anchor_select, clipboard, folding, indent_guides};
 use crate::undo_redo::{Direction, Next};
 
@@ -1128,9 +1130,17 @@ impl OpenEditor {
             element.append(edits, eol, version_id, self.selections.clone());
             return;
         }
-        let mut element = SingleModelEditStackElement::new(key, &scheme, path, alternative_before, eol_before, selections_before);
+        let mut element = SingleModelEditStackElement::new(Self::undo_resource(&service, key, &uri, &scheme, path), alternative_before, eol_before, selections_before);
         element.append(edits, eol, version_id, self.selections.clone());
         service.push(super::edit_stack::TYPING_LABEL.into(), vec![element.resource()], 0, 0, false, UndoElement::Model(element));
+    }
+
+    /// The resource of the stack's last element when it is this model's, so the elements of a typing session share one.
+    fn undo_resource(service: &crate::undo_redo::UndoRedoService<UndoElement>, key: String, uri: &str, scheme: &str, path: PathBuf) -> Rc<ModelResource> {
+        match service.last_element(&key) {
+            Some(UndoElement::Model(last)) if last.resource.uri == uri => last.resource.clone(),
+            _ => ModelResource::new(key, scheme, path),
+        }
     }
 
     /// Another editor of the shared model changed it: the cursors move with its edits as tracked ranges do

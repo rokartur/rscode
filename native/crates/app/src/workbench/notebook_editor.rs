@@ -1590,8 +1590,8 @@ impl Workbench {
                 Direction::Redo => future.first().copied(),
             };
             match element {
-                Some(UndoElement::Model(element)) => vec![element.uri.clone()],
-                Some(UndoElement::MultiModel(multi)) => multi.elements.iter().map(|element| element.uri.clone()).collect(),
+                Some(UndoElement::Model(element)) => vec![element.resource.uri.clone()],
+                Some(UndoElement::MultiModel(multi)) => multi.elements.iter().map(|element| element.resource.uri.clone()).collect(),
                 _ => Vec::new(),
             }
         };

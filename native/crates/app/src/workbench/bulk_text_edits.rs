@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::format::more_minimal_edits;
 use super::host_requests::{range, snippet_edits, uri_parts};
-use crate::editor::edit_stack::{MultiModelEditStackElement, SingleModelEditStackElement, UndoElement};
+use crate::editor::edit_stack::{ModelResource, MultiModelEditStackElement, SingleModelEditStackElement, UndoElement};
 use crate::editor::{EditReason, Position, SharedModel, TextDocument, expand_snippet, uri_string};
 use crate::local_history;
 
@@ -72,10 +72,10 @@ impl Workbench {
             if tasks.len() == 1 && is_no_op {
                 return Ok(Value::Null);
             }
-            elements.push(SingleModelEditStackElement::new(model.undo_key(), scheme, path.clone(), model.alternative_version_id(), model.document().eol, model.selections.clone()));
+            elements.push(SingleModelEditStackElement::new(ModelResource::new(model.undo_key(), scheme, path.clone()), model.alternative_version_id(), model.document().eol, model.selections.clone()));
         }
         let Some(first) = elements.first() else { return Ok(Value::Null) };
-        let first_key = first.key.clone();
+        let first_key = first.resource.key.clone();
         let element = match elements.len() {
             1 => UndoElement::Model(elements.pop().expect("one element")),
             _ => UndoElement::MultiModel(MultiModelEditStackElement::new(elements)),
