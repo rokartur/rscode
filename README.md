@@ -88,18 +88,18 @@ Left out on purpose: AI features, Microsoft services, telemetry, remote and tunn
 
 ## Cost
 
-The port was written by AI agents in 514 sessions, coordinators and their subagents, from 2026-11-23 to 2026-12-03: 127,488 model calls, 16.6 billion tokens.
+The port was written by AI agents in 573 sessions, coordinators and their subagents, from 2026-11-23 to 2026-12-04: 130,005 model calls, 16.9 billion tokens.
 
 | Model | Calls | Input | Cache read | Cache write | Output | Cost |
 |---|---:|---:|---:|---:|---:|---:|
-| Claude Opus 5.5 | 121,961 | 0.25 M | 15,209 M | 989 M | 61.1 M | $9,212 |
-| Claude Mythos 5.2 | 719 | 0.0016 M | 56.9 M | 4.8 M | 0.8 M | $92 |
+| Claude Opus 5.5 | 123,610 | 0.25 M | 15,381 M | 993 M | 61.8 M | $9,282 |
+| Claude Mythos 5.2 | 1,538 | 0.0033 M | 130.6 M | 9.0 M | 1.5 M | $176 |
 | Claude Fable 5.2 | 227 | 0.0005 M | 49.7 M | 2.4 M | 0.2 M | $42 |
-| Claude Haiku 5.5 | 3,050 | 84.7 M | 0 | 0 | 8.1 M | $20 |
-| GPT-6 Luna | 1,531 | 4.2 M | 123.7 M | 0 | 0.6 M | $2 |
-| **All** | **127,488** | **89 M** | **15,440 M** | **996 M** | **70.6 M** | **$9,368** |
+| Claude Haiku 5.5 | 3,063 | 85.2 M | 0 | 0 | 8.1 M | $20 |
+| GPT-6 Luna | 1,567 | 5.4 M | 126.1 M | 0 | 0.7 M | $2 |
+| **All** | **130,005** | **91 M** | **15,688 M** | **1,005 M** | **72.1 M** | **$9,522** |
 
-Counted from the agent session logs, each call once; cost at OpenRouter list prices per token type, long-prompt tiers included; Claude Mythos 5.2 has no OpenRouter price and is priced as Claude Fable 5.2. Prompt caching does most of the saving: the 15.4 billion cache-read tokens cost $3,065, at full input price they would cost $61,700.
+Counted from the agent session logs, each call once; cost at OpenRouter list prices per token type, long-prompt tiers included; Claude Mythos 5.2 has no OpenRouter price and is priced as Claude Fable 5.2. Prompt caching does most of the saving: the 15.7 billion cache-read tokens cost $3,114, at full input price they would cost $63,000.
 
 ## Download
 
