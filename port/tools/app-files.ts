@@ -3,6 +3,7 @@
 // the shipped built-in extensions (port/tools/shipped-files.ts, with port/patches/extensions-*.patch applied) with the
 // packages they and the host resolve, the licenses; and the update feed entries of port/notes.md "Update feed".
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
 import { inertPackages, shippedBuiltins } from './shipped-files.ts';
@@ -87,10 +88,12 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 		cpSync(extension, target, { recursive: true, filter: source => !skipped.test(relative(extension, source)) });
 		const manifest = JSON.parse(readFileSync(join(extension, 'package.json'), 'utf8'));
 		// Upstream bundles every built-in and ships no node_modules; the port runs the unbundled `out`, so it ships the
-		// dependencies that code loads (mermaid-markdown-features' are inputs of its prebuilt webviews, 300 MB).
+		// dependencies that code loads (mermaid-markdown-features' are inputs of its prebuilt webviews, 300 MB), dev ones
+		// included: the bundle inlines them (markdown-language-features' `@vscode/hubrpc`). A package named as a Node module
+		// (emmet's `util`) never loads.
 		const code = [...new Bun.Glob('**/*.{js,cjs,mjs}').scanSync(target)].map(file => readFileSync(join(target, file), 'utf8')).join('\n');
 		const loaded = (name: string) => new RegExp(`(require(\\.resolve)?\\(|import\\(|from )\\s*['"]${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"/]`).test(code);
-		for (const [name, path] of copyDependencies(extension, Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies }).filter(loaded))) {
+		for (const [name, path] of copyDependencies(extension, Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies, ...manifest.devDependencies }).filter(name => loaded(name) && !isBuiltin(name)))) {
 			link(path, join(target, 'node_modules', name));
 		}
 	}
