@@ -68,8 +68,9 @@ jobs:
   # clippy::undocumented_unsafe_blocks (native/Cargo.toml); every other clippy lint is off. The crates without unsafe
   # code forbid it, which the build itself checks (docs/memory-safety.md). Its own job: clippy's build shares nothing
   # with the test build, and inside the macOS test job it added 261 s to the run. Not expected red on any OS.
+  # macOS runs the smoke run here too: one macOS job fewer per run, as the account runs 5 at a time (port/notes.md "CI").
   safety:
-    name: SAFETY comments (${{ matrix.os }} ${{ matrix.arch }})
+    name: SAFETY comments${{ matrix.os == 'macos' && ' and smoke' || '' }} (${{ matrix.os }} ${{ matrix.arch }})
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     strategy:
@@ -90,14 +91,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Cold, clippy took 626 s on macOS, as long as the warm test job; on Linux it stays off the critical path.
+      # macOS's cache holds the smoke build's dependencies too, under its own key.
       - uses: ./.github/actions/setup
         with:
+          rust-cache-job: ${{ matrix.os == 'macos' && 'safety-smoke' || '' }}
           save-rust-cache: ${{ matrix.os == 'macos' }}
       - working-directory: native
         run: cargo clippy -p app -p exthost --all-targets --locked -- -A clippy::all
+      - id: build
+        if: matrix.os == 'macos' && !cancelled()
+        working-directory: native
+        run: cargo build -p app --locked
+      - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: APP=native/target/debug/vscrs VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions port/tools/linux/smoke
 
   # The app itself, which no test starts: a window, the extension host, git and emmet active, an edit saved to disk.
   # The dev build, from the test job's Rust cache: a release cache does not fit the 10 GB limit. Not expected red.
+  # macOS's smoke run is in the safety job.
   smoke:
     name: smoke (${{ matrix.os }} ${{ matrix.arch }})
     needs: changes
@@ -106,9 +116,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos
-            arch: arm64
-            runner: macos-26
           # Linux arm64 is out: its build sometimes dies at quit with SIGSEGV (port/ledger.md M23).
           - os: linux
             arch: x64
@@ -174,7 +181,7 @@ jobs:
           if [[ $RUNNER_OS == Linux ]]; then
             xvfb-run -a -s '-screen 0 1600x1000x24' "${test[@]}"
           else
-            "${test[@]}"
+            "${test[@]}" -- --test-threads=6
           fi
       # Before rust-cache's post step, which deletes the directory. A red test run still built it.
       - if: matrix.os == 'macos' && !cancelled() && github.ref == 'refs/heads/main'
