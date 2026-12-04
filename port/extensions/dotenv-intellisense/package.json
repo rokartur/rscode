@@ -13,17 +13,9 @@
 	],
 	"main": "./extension.js",
 	"activationEvents": [
-		"onLanguage:javascript",
-		"onLanguage:typescript",
-		"onLanguage:javascriptreact",
-		"onLanguage:typescriptreact",
-		"onLanguage:vue",
-		"onLanguage:svelte",
-		"onLanguage:python",
-		"onLanguage:ruby",
-		"onLanguage:go",
-		"onLanguage:rust",
-		"onLanguage:php",
+		"workspaceContains:.env",
+		"workspaceContains:.env.local",
+		"workspaceContains:.env.example",
 		"onLanguage:dotenv"
 	]
 }
