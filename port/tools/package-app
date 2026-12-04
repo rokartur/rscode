@@ -106,7 +106,7 @@ const plist = {
 	NSHighResolutionCapable: true,
 	NSSupportsAutomaticGraphicsSwitching: true,
 	NSPrincipalClass: 'NSApplication',
-	NSHumanReadableCopyright: 'Copyright (C) Microsoft Corporation and Vscrs contributors. MIT License.',
+	NSHumanReadableCopyright: 'Copyright (C) Vscrs contributors and Microsoft Corporation. Apache License 2.0, portions MIT License.',
 };
 writeFileSync(join(contents, 'Info.plist.json'), JSON.stringify(plist));
 await Bun.$`plutil -convert xml1 -o ${join(contents, 'Info.plist')} ${join(contents, 'Info.plist.json')}`;

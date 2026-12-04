@@ -79,7 +79,7 @@
             meta = {
               description = "VS Code, rebuilt in Rust";
               homepage = "https://github.com/rokartur/vscrs";
-              license = pkgs.lib.licenses.mit;
+              license = pkgs.lib.licenses.asl20;
               mainProgram = "vscrs";
               platforms = builtins.attrNames archs;
               sourceProvenance = [ pkgs.lib.sourceTypes.binaryNativeCode ];

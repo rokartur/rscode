@@ -28,7 +28,7 @@ A package is two layers. The inner one is the app folder, which `port/tools/app-
 | `extensions/` | The built extensions folder that `VSCODE_GPUI_EXTENSIONS` names, filtered by `port/tools/shipped-files.ts::shippedBuiltins`, with `port/patches/extensions-*.patch` applied to the copy. |
 | `node_modules/` | The pnpm entries the host bundle and the shipped extension code load, copied whole with their relative links. |
 | Media under `src/vs/` | The upstream files the workbench reads at run time, listed in `copyAppFiles`. |
-| `ThirdPartyNotices.txt`, `LICENSE.txt` | Upstream's notices plus the licenses of what the port adds. |
+| `ThirdPartyNotices.txt`, `LICENSE.txt`, `NOTICE.txt` | Upstream's notices plus the licenses of what the port adds. |
 | `bin/code` (macOS), `bin/<applicationName>` (Linux) | Upstream's `code.sh` with the port's names. |
 | Info.plist, icons | The reference build's Info.plist for the document types, upstream's `resources/darwin` for their icons, `port/AppIcon.icon` compiled by `actool` for the app's. |
 

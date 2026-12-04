@@ -8,7 +8,7 @@ while IFS= read -r path; do
   count=$((count + 1))
   case "$path" in
     native/* | port/patches/*) rust=true ;;
-    *.md | docs/* | .agents/* | port/assets/* | port/plans/* | LICENSE.txt | .github/FUNDING.yml) ;;
+    *.md | docs/* | .agents/* | port/assets/* | port/plans/* | LICENSE.txt | NOTICE.txt | .github/FUNDING.yml) ;;
     *) rust=true ;;
   esac
 done

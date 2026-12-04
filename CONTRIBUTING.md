@@ -41,4 +41,4 @@ native/target/release/vscrs
 
 ## License
 
-Contributions are licensed under the [MIT License](LICENSE.txt) of the project.
+Contributions are licensed under the [Apache License 2.0](LICENSE.txt) of the project.
