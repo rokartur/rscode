@@ -181,7 +181,7 @@ jobs:
           if [[ $RUNNER_OS == Linux ]]; then
             xvfb-run -a -s '-screen 0 1600x1000x24' "${test[@]}"
           else
-            "${test[@]}" -- --test-threads=6
+            "${test[@]}"
           fi
       # Before rust-cache's post step, which deletes the directory. A red test run still built it.
       - if: matrix.os == 'macos' && !cancelled() && github.ref == 'refs/heads/main'

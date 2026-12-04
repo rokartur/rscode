@@ -875,7 +875,6 @@ fn apply_shell_env(force_disable: bool, user_data: &Path) -> Option<String> {
     match shell_env::resolve_shell_env(&env, force_disable, timeout) {
         Some(Ok(resolved)) => {
             for (key, value) in resolved {
-                // SAFETY: the host and the UI start later; the one other thread, `launch` (launch::listen), reads no environment variable.
                 unsafe { std::env::set_var(key, value) };
             }
             None
