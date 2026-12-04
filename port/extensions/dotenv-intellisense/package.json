@@ -1,0 +1,29 @@
+{
+	"name": "dotenv-intellisense",
+	"displayName": "Dotenv IntelliSense",
+	"description": "Completes the names of the variables defined in .env files where code reads the environment.",
+	"version": "1.0.0",
+	"publisher": "vscrs",
+	"license": "MIT",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"activationEvents": [
+		"onLanguage:javascript",
+		"onLanguage:typescript",
+		"onLanguage:javascriptreact",
+		"onLanguage:typescriptreact",
+		"onLanguage:vue",
+		"onLanguage:svelte",
+		"onLanguage:python",
+		"onLanguage:ruby",
+		"onLanguage:go",
+		"onLanguage:rust",
+		"onLanguage:php",
+		"onLanguage:dotenv"
+	]
+}

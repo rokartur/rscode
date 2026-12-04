@@ -55,7 +55,7 @@ jobs:
         with:
           toolchain: stable
       - run: bun port/tools/ledger-check.ts
-      - run: bun test port/tools
+      - run: bun test port/tools port/extensions
       - run: bun port/tools/docs-check.ts
       - run: port/tools/check-licenses
       # native/deny.toml has the ignored advisories, each with its reason.

@@ -895,12 +895,23 @@ fn apply_shell_env(_force_disable: bool, _user_data: &Path) -> Option<String> {
 }
 
 /// The built-in extensions: `VSCODE_GPUI_EXTENSIONS` (a checkout's set) or `<app root>/extensions`, then the dev
-/// system extensions.
+/// system extensions and, run from a checkout, the port's own (port/extensions, which a package copies into `extensions`).
 pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<ScannedExtension>> {
     let extensions_dir = std::env::var_os("VSCODE_GPUI_EXTENSIONS").map(PathBuf::from).unwrap_or_else(|| app_root.join("extensions"));
     let mut extensions = scan_builtin_extensions(&extensions_dir)?;
-    extensions.extend(exthost::scan::scan_dev_system_extensions(app_root)?);
+    let lists = ["builtInExtensions", "portBuiltInExtensions"].map(|key| product::get(key).as_array().into_iter().flatten());
+    let names = lists.into_iter().flatten().filter_map(|extension| extension["name"].as_str());
+    extensions.extend(exthost::scan::scan_dev_system_extensions(app_root, names)?);
+    if !product::is_bundled(app_root) {
+        extensions.extend(scan_builtin_extensions(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../port/extensions")))?);
+    }
     Ok(extensions)
+}
+
+#[test]
+fn a_checkout_run_scans_the_port_extensions() {
+    let ids: Vec<String> = scan_system_extensions(Path::new(env!("VSCODE_SRC"))).unwrap().into_iter().map(|extension| extension.id).collect();
+    assert!(ids.iter().any(|id| id == "vscrs.apache") && ids.iter().any(|id| id == "vscrs.dotenv-intellisense"), "{ids:?}");
 }
 
 /// `os.homedir()`: a Windows session started from Explorer has `USERPROFILE` but no `HOME`.
