@@ -167,6 +167,8 @@ pub struct Session {
     pub host: ExtensionHost,
     next_req: u32,
     results: HashMap<u32, CallResult>,
+    /// Requests whose reply nobody takes: it is dropped when it arrives, where `results` kept one per edit (issue 116).
+    unawaited: HashSet<u32>,
     pub log: SessionLog,
     /// `IExtensionDescription`s by lowercase id, for `$getExtension`.
     extensions: HashMap<String, Value>,
@@ -221,6 +223,7 @@ impl Session {
             host,
             next_req: 0,
             results: HashMap::new(),
+            unawaited: HashSet::new(),
             log: SessionLog::default(),
             extensions: HashMap::new(),
             extensions_version: 1,
@@ -408,7 +411,7 @@ impl Session {
         self.host.send(rpc::encode(&message));
     }
 
-    /// The host's answer to a `notify`, once it arrived.
+    /// The host's answer to a request, once it arrived.
     pub fn take_result(&mut self, req: u32) -> Option<Result<Value, Value>> {
         Some(match self.results.remove(&req)? {
             CallResult::Ok(Reply::Json(value)) => Ok(value),
@@ -422,9 +425,17 @@ impl Session {
         })
     }
 
-    /// Sends a request without waiting for its reply.
-    pub fn notify(&mut self, proxy: &str, method: &str, args: Vec<Value>) -> u32 {
-        self.send_request(proxy, method, args.into_iter().map(Arg::from_value).collect())
+    /// Sends a request and drops its reply.
+    pub fn notify(&mut self, proxy: &str, method: &str, args: Vec<Value>) {
+        let req = self.send_request(proxy, method, args.into_iter().map(Arg::from_value).collect());
+        self.forget_result(req);
+    }
+
+    /// Nobody takes the reply to `req`.
+    pub fn forget_result(&mut self, req: u32) {
+        if self.results.remove(&req).is_none() {
+            self.unawaited.insert(req);
+        }
     }
 
     /// `notify` of a host method that takes a `CancellationToken`; `cancel` cancels it.
@@ -518,7 +529,7 @@ impl Session {
         }
         for outgoing in self.workspace.as_mut().map(MainThreadWorkspace::take_outgoing).unwrap_or_default() {
             match outgoing {
-                Outgoing::TextSearchResult(args) => _ = self.notify("ExtHostWorkspace", "$handleTextSearchResult", args),
+                Outgoing::TextSearchResult(args) => self.notify("ExtHostWorkspace", "$handleTextSearchResult", args),
                 Outgoing::Reply(reply) => self.host.send(rpc::encode(&reply)),
             }
         }
@@ -625,10 +636,14 @@ impl Session {
                 self.serve(req, rpc_id, method, args);
             }
             Message::ReplyOk { req, value } => {
-                self.results.insert(req, CallResult::Ok(value));
+                if !self.unawaited.remove(&req) {
+                    self.results.insert(req, CallResult::Ok(value));
+                }
             }
             Message::ReplyErr { req, error } => {
-                self.results.insert(req, CallResult::Err(error));
+                if !self.unawaited.remove(&req) {
+                    self.results.insert(req, CallResult::Err(error));
+                }
             }
             // A cancelled search or forwarded request; each side ignores a req it does not own.
             Message::Cancel { req } => {
@@ -937,5 +952,26 @@ mod tests {
         assert!(session.pump(Duration::from_secs(5)).unwrap());
         let waited = started.elapsed();
         assert!(waited >= Duration::from_millis(300) && waited < Duration::from_secs(5), "{waited:?}");
+    }
+
+    // Issue 116: the reply to every model change the workbench sent stayed in `results`.
+    #[test]
+    fn replies_nobody_takes_are_dropped() {
+        let (host, mut peer) = ExtensionHost::silent(crate::Inbox::default());
+        let mut session = Session::new(host);
+        session.notify("ExtHostDocuments", "$acceptModelChanged", Vec::new());
+        let forgotten = session.send_request("ExtHostDocuments", "$acceptModelSaved", Vec::new());
+        session.forget_result(forgotten);
+        let taken = session.send_request("ExtHostCommands", "$executeContributedCommand", Vec::new());
+        for (id, req) in [1, 2, 3].into_iter().zip([forgotten - 1, forgotten, taken]) {
+            let mut bytes = Vec::new();
+            crate::frame::encode_frame(&crate::frame::Frame { kind: crate::frame::FrameType::Regular, id, ack: 0, data: rpc::encode(&Message::ReplyOk { req, value: Reply::Empty }) }, &mut bytes);
+            std::io::Write::write_all(&mut peer, &bytes).unwrap();
+        }
+        while !session.results.contains_key(&taken) {
+            assert!(session.pump(Duration::from_secs(5)).unwrap());
+        }
+        assert_eq!(session.results.len(), 1);
+        assert!(session.unawaited.is_empty());
     }
 }

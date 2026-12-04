@@ -172,8 +172,9 @@ impl MainThread for WorkbenchMainThread {
                     false => session.send_request(message.proxy, message.method, args),
                 }
             };
-            if let Some(reply) = message.reply {
-                self.waiting.push((req, message.cancellable, reply));
+            match message.reply {
+                Some(reply) => self.waiting.push((req, message.cancellable, reply)),
+                None => session.forget_result(req),
             }
         }
         let mut still_waiting = Vec::new();
