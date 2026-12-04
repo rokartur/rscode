@@ -1,8 +1,8 @@
-Vscrs 1.147.0
+VSRustium 1.147.0
 
-Usage: vscrs [options] [paths...]
+Usage: vsrustium [options] [paths...]
 
-To read from stdin, append '-' (e.g. 'ps aux | grep code | vscrs -')
+To read from stdin, append '-' (e.g. 'ps aux | grep code | vsrustium -')
 
 Options
   -d --diff <file> <file>                    Compare two files with each

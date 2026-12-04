@@ -29,7 +29,7 @@ Settings are the `config` crate, storage and profiles are the `storage` crate, a
 
 A key outside the accepted scopes is dropped at parse time, not at read time. An untrusted window also drops restricted and unregistered keys from the workspace and folder layers (`config/src/service.rs::update_workspace_trust`).
 
-Port decision, not upstream: a folder's configuration is read from `.vscode`, `.vsrustium` and `.vscrs`, the later winning per key (`config/src/service.rs::FOLDER_CONFIG_DIRS`), and written to the last one that exists (`config/src/service.rs::folder_config_dir`). Code that builds a `.vscode/...` path by hand misses the other two.
+Port decision, not upstream: a folder's configuration is read from `.vscode`, `.vsrustium` and `.vsrustium`, the later winning per key (`config/src/service.rs::FOLDER_CONFIG_DIRS`), and written to the last one that exists (`config/src/service.rs::folder_config_dir`). Code that builds a `.vscode/...` path by hand misses the other two.
 
 **Invariant:** the merged models are cached per folder and language, and the `config.*` context keys as one map (`config/src/configuration.rs::context_keys`, read on every key through `app/src/workbench/keyboard.rs::key_context`). Code that assigns a layer field of `Configuration` calls `config/src/configuration.rs::layers_changed` after it. Without the call, reads return the old value.
 

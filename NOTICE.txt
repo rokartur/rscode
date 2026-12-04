@@ -1,9 +1,9 @@
-Vscrs
+VSRustium
 Copyright (c) 2026 - present Artur Rok
 
 Licensed under the Apache License, Version 2.0 (LICENSE.txt).
 
-Vscrs is derived from Visual Studio Code, whose code it keeps under the MIT License below.
+VSRustium is derived from Visual Studio Code, whose code it keeps under the MIT License below.
 
 Visual Studio Code
 Copyright (c) 2015 - present Microsoft Corporation

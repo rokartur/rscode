@@ -1,11 +1,11 @@
 #!/usr/bin/env bun
-// Prints every place the ledger and the GitHub issues of rokartur/vscrs disagree, and exits 1 if any. A row names an issue
-// as `vscrs#N` in any cell. Open issues still labeled needs-triage are only counted. Needs gh: bun port/tools/ledger-issues.ts
+// Prints every place the ledger and the GitHub issues of rokartur/vsrustium disagree, and exits 1 if any. A row names an issue
+// as `vsrustium#N` in any cell. Open issues still labeled needs-triage are only counted. Needs gh: bun port/tools/ledger-issues.ts
 import { readLedger } from './ledger.ts';
 
 const closedStatuses = ['done', 'decided', 'verified', 'removed', 'n/a'];
 
-const gh = Bun.spawnSync(['gh', 'issue', 'list', '-R', 'rokartur/vscrs', '--state', 'all', '--limit', '10000', '--json', 'number,title,state,labels']);
+const gh = Bun.spawnSync(['gh', 'issue', 'list', '-R', 'rokartur/vsrustium', '--state', 'all', '--limit', '10000', '--json', 'number,title,state,labels']);
 if (gh.exitCode !== 0) {
 	throw new Error(`gh issue list failed: ${gh.stderr.toString()}`);
 }
@@ -20,16 +20,16 @@ const named = new Set<number>();
 const errors: string[] = [];
 for (const { line, status } of rows) {
 	const row = line.split(' | ').slice(0, 2).join(' | ');
-	for (const match of line.matchAll(/vscrs#(\d+)/g)) {
+	for (const match of line.matchAll(/vsrustium#(\d+)/g)) {
 		const number = Number(match[1]);
 		const issue = issues.get(number);
 		named.add(number);
 		if (!issue) {
-			errors.push(`${row} |: vscrs#${number} is not an issue`);
+			errors.push(`${row} |: vsrustium#${number} is not an issue`);
 		} else if (issue.state === 'OPEN' && closedStatuses.includes(status)) {
-			errors.push(`${row} |: ${status}, but vscrs#${number} "${issue.title}" is open`);
+			errors.push(`${row} |: ${status}, but vsrustium#${number} "${issue.title}" is open`);
 		} else if (issue.state === 'CLOSED' && !closedStatuses.includes(status)) {
-			errors.push(`${row} |: ${status}, but vscrs#${number} "${issue.title}" is closed`);
+			errors.push(`${row} |: ${status}, but vsrustium#${number} "${issue.title}" is closed`);
 		}
 	}
 }
@@ -42,7 +42,7 @@ for (const [number, issue] of issues) {
 	if (issue.labels.some(label => label.name === 'needs-triage')) {
 		untriaged++;
 	} else {
-		errors.push(`vscrs#${number} "${issue.title}" is open, but no ledger row names it`);
+		errors.push(`vsrustium#${number} "${issue.title}" is open, but no ledger row names it`);
 	}
 }
 

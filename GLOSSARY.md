@@ -1,4 +1,4 @@
-# Vscrs
+# VSRustium
 
 The words the port gave its own parts and its own way of working. A VS Code word (part, view, contribution, extension host, context key) means what it means upstream and is not repeated here.
 

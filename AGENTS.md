@@ -1,6 +1,6 @@
-# Vscrs agent instructions
+# VSRustium agent instructions
 
-Vscrs is a Rust/GPUI port of VS Code 1.148.0 (README.md). Upstream VS Code is a checkout in `upstream/` (`VSCODE_SRC`), never edited: the upstream changes the port needs are `port/patches/*.patch` and `port/product.json`.
+VSRustium is a Rust/GPUI port of VS Code 1.148.0 (README.md). Upstream VS Code is a checkout in `upstream/` (`VSCODE_SRC`), never edited: the upstream changes the port needs are `port/patches/*.patch` and `port/product.json`.
 
 The owner's message wins over this file. This file wins over a skill, a document and a comment in the code: where two of them disagree, follow the higher one and name the disagreement in the report.
 
@@ -12,7 +12,7 @@ Three ways to lose work or leak it:
 
 The port's state, about 1 MB: search it with `rg`, never read it whole.
 
-- The ledger, the one source of truth. `port/ledger.md`, the open work: decisions, milestones with their "done when" checks and status; `port/ledger/done.md` the closed work. `port/ledger/units/<area>.md`, the Units table: one row per upstream unit with its milestone, status, open gaps and the narrowest check that proves it (`rg -n '^\| workbench/contrib/scm ' port/ledger/units`). A gap leaves its cell and an item turns `done` and moves to `done.md` in the commit that closes it; `bun port/tools/ledger-check.ts` checks the tables agree. A row that tracks a GitHub issue names it as `vscrs#N`; `bun port/tools/ledger-issues.ts` lists where the rows and the issues disagree.
+- The ledger, the one source of truth. `port/ledger.md`, the open work: decisions, milestones with their "done when" checks and status; `port/ledger/done.md` the closed work. `port/ledger/units/<area>.md`, the Units table: one row per upstream unit with its milestone, status, open gaps and the narrowest check that proves it (`rg -n '^\| workbench/contrib/scm ' port/ledger/units`). A gap leaves its cell and an item turns `done` and moves to `done.md` in the commit that closes it; `bun port/tools/ledger-check.ts` checks the tables agree. A row that tracks a GitHub issue names it as `vsrustium#N`; `bun port/tools/ledger-issues.ts` lists where the rows and the issues disagree.
 - `port/notes.md`: decisions, traps and findings per milestone, reached from the ledger rows (`rg -n '^## ' port/notes.md` lists its sections).
 
 How the code is built, read before the first edit in an area:
@@ -42,11 +42,11 @@ Rules:
 
 ### Issue tracker
 
-GitHub Issues in `rokartur/vscrs` via `gh`. See `docs/agents/issue-tracker.md`.
+GitHub Issues in `rokartur/vsrustium` via `gh`. See `docs/agents/issue-tracker.md`.
 
 ### Pull requests
 
-Open every pull request through `.agents/skills/pr/SKILL.md`, the repo's own `pr` skill. It replaces the global one here, because it adds the `vscrs` remote and the labels the review bot leaves to a person. It asks `rokartur-review` for review only when the user asks.
+Open every pull request through `.agents/skills/pr/SKILL.md`, the repo's own `pr` skill. It replaces the global one here, because it adds the `vsrustium` remote and the labels the review bot leaves to a person. It asks `rokartur-review` for review only when the user asks.
 
 ### Triage labels
 

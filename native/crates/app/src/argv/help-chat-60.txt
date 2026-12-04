@@ -1,8 +1,8 @@
-Vscrs 1.147.0
+VSRustium 1.147.0
 
-Usage: vscrs chat [options] [prompt]
+Usage: vsrustium chat [options] [prompt]
 
-To read from stdin, append '-' (e.g. 'ps aux | grep code | vscrs chat <prompt> -')
+To read from stdin, append '-' (e.g. 'ps aux | grep code | vsrustium chat <prompt> -')
 
 Options
   -m --mode <mode>        The mode to use for the chat

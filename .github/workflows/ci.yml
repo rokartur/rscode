@@ -103,7 +103,7 @@ jobs:
         working-directory: native
         run: cargo build -p app --locked
       - if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: APP=native/target/debug/vscrs VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions port/tools/linux/smoke
+        run: APP=native/target/debug/vsrustium VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions port/tools/linux/smoke
 
   # The app itself, which no test starts: a window, the extension host, git and emmet active, an edit saved to disk.
   # The dev build, from the test job's Rust cache: a release cache does not fit the 10 GB limit. Not expected red.
@@ -130,7 +130,7 @@ jobs:
           save-rust-cache: false
       - working-directory: native
         run: cargo build -p app --locked
-      - run: APP=native/target/debug/vscrs VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions port/tools/linux/smoke
+      - run: APP=native/target/debug/vsrustium VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions port/tools/linux/smoke
 
   test:
     name: test (${{ matrix.os }} ${{ matrix.arch }})
