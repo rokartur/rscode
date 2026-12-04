@@ -39,7 +39,7 @@ The margins come from the spread of the samples in `port/results/benchmark.md`. 
 
 ### No budget yet
 
-Terminal throughput, time to open a large file, search time and memory with many editors open have no number and no gate. A budget for one of them starts with a measurement in `port/notes.md`.
+Terminal throughput, time to open a large file and search time have no number and no gate. A budget for one of them starts with a measurement in `port/notes.md`.
 
 ### Zed
 
@@ -81,6 +81,8 @@ The machine is shared, and its load changes a time by about 30%. Check the load 
 | Typing | `cargo gc test --release -p app -- --ignored typing_latency_on_a_large_file --nocapture` | p95 per edit is 16 ms or more |
 | Scroll frames | `cargo gc test --release -p app -- --ignored scroll_frame_time --nocapture --test-threads=1` | A median or p95 is 8 ms or more. The same filter runs `app/src/workbench/scroll_frame_time.rs::terminal_typing_frame_time`: p95 per frame is 16 ms or more |
 | Render counts | `port/tools/cargo-test part_view` | A part draws that did not change |
+| Quick Open | `cargo gc test --release -p app -- --ignored quick_open_keystroke_time --nocapture` | Scoring 100,000 files takes 150 ms or more per keystroke |
+| Memory over a session | `port/tools/studio --lane 'port/tools/memory-soak'` with `MODE` browse, typing or all, after `port/tools/package-app` | The window process's footprint over the last 5 rounds is over 1.3 times that of rounds 3 to 7 (`port/notes.md`, issue 116) |
 
 `port/tools/bench-check.ts` reads the output of `port/tools/bench` and `port/budgets.json`. It prints each metric with its limit and exits 1 on a failure. `port/tools/bench-check.test.ts` shows it red on a planted regression.
 
