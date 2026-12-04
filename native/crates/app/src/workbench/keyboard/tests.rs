@@ -150,6 +150,18 @@ fn a_focused_text_editor_is_an_input(cx: &mut TestAppContext) {
     assert_eq!(input, Some(Value::Bool(true)));
 }
 
+/// editor.contribution.ts: an untitled editor shows in `TextResourceEditor`, so `activeEditor` holds its id and
+/// markdown-language-features' Open as Preview, which asks for the text file editor, stays hidden.
+#[gpui::test]
+fn an_untitled_editor_is_a_text_resource_editor(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = workbench_with(Vec::new(), cx);
+    let active_editor = workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.action.files.newUntitledFile", Vec::new(), window, cx));
+        workbench.key_context(window)["activeEditor"].clone()
+    });
+    assert_eq!(active_editor, "workbench.editors.textResourceEditor");
+}
+
 /// keybindingService.ts `UserKeybindings`: an edit of keybindings.json made outside the app reaches the file watcher
 /// and applies 50 ms later.
 #[gpui::test]
