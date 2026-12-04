@@ -98,7 +98,7 @@ impl Workbench {
         let scm_inputs = self.scm_input_models();
         // A notebook cell's text model lives as long as its notebook, a playground snippet's as long as the playground.
         let playground_open = self.playground_open();
-        self.editors.release_models_except(Instant::now(), |model| {
+        let next_expiry = self.editors.release_models_except(Instant::now(), |model| {
             let scheme = model.document().scheme.clone();
             matches!(scheme.as_str(), crate::notebook::CELL_SCHEME | super::interactive::INPUT_SCHEME | super::comments::INPUT_SCHEME)
                 || (playground_open && scheme == super::walkthrough_part::SNIPPET_SCHEME)
@@ -107,6 +107,27 @@ impl Workbench {
         if self.editors.models.len() != count {
             self.editors_changed(cx);
         }
+        self.schedule_host_model_release(next_expiry, cx);
+    }
+
+    /// The `setTimeout` of `BoundModelReferenceCollection.add`: the models go when their reference expires, without
+    /// waiting for the next host call.
+    fn schedule_host_model_release(&mut self, next_expiry: Option<Instant>, cx: &mut Context<Self>) {
+        let Some(next_expiry) = next_expiry else {
+            self.host_model_release = None;
+            return;
+        };
+        if self.host_model_release.as_ref().is_some_and(|(scheduled, _)| *scheduled == next_expiry) {
+            return;
+        }
+        let task = cx.spawn(async move |workbench, cx| {
+            cx.background_executor().timer(next_expiry.saturating_duration_since(Instant::now())).await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                workbench.host_model_release = None;
+                workbench.release_host_models(cx);
+            });
+        });
+        self.host_model_release = Some((next_expiry, task));
     }
 
     /// `$tryOpenDocument`: the model of a file, of the bytes an extension's file system provider read
@@ -124,7 +145,7 @@ impl Workbench {
         }
         let requested = options["encoding"].as_str();
         if let Some(model) = self.editors.model_mut(scheme, path) {
-            model.text_model_mut().host_reference = Some(Instant::now());
+            model.text_model_mut().add_host_reference(Instant::now());
             if let Some(requested) = requested {
                 let provider_bytes = provider_content.is_array().then(|| serde_json::from_value(provider_content.clone()).expect("bytes from main_thread.rs"));
                 self.set_model_encoding(uri, scheme, path, requested, provider_bytes, cx)
@@ -166,7 +187,7 @@ impl Workbench {
         };
         let index = self.editors.open_model(document);
         let model = &mut self.editors.models[index];
-        model.text_model_mut().host_reference = Some(Instant::now());
+        model.text_model_mut().add_host_reference(Instant::now());
         model.text_model_mut().associated_file = scheme == "untitled";
         self.editors_changed(cx);
         // `_handleUntitledScheme` ends in `_doCreateUntitled`, which marks the host's document dirty.
@@ -324,7 +345,7 @@ impl Workbench {
         document.encoding = options["encoding"].as_str().map_or(document.encoding, str::to_string);
         let uri = document.uri();
         let index = self.editors.open_model(document);
-        self.editors.models[index].text_model_mut().host_reference = Some(Instant::now());
+        self.editors.models[index].text_model_mut().add_host_reference(Instant::now());
         self.editors_changed(cx);
         // mainThreadDocuments.ts `_doCreateUntitled` tells the host the new document is dirty, whatever the model says.
         self.host.send("ExtHostDocuments", "$acceptDirtyStateChanged", vec![uri.clone(), json!(true)]);

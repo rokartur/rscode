@@ -569,6 +569,8 @@ pub struct Workbench {
     installed_menubar: Option<menubar::Menubar>,
     /// menubarControl.ts `menuUpdater`, pending.
     menubar_update: Option<Task<()>>,
+    /// `BoundModelReferenceCollection`'s timeout: the next host reference to expire, and the task that releases it.
+    host_model_release: Option<(std::time::Instant, Task<()>)>,
     /// StorageScope.PROFILE of the current profile, shared with the extension host's MainThreadStorage.
     pub(crate) profile_storage: Arc<Mutex<Storage>>,
     /// StorageScope.APPLICATION: the default profile's storage, the same as `profile_storage` in that profile.
@@ -948,6 +950,7 @@ impl Workbench {
             hovers: hover::Hovers::default(),
             installed_menubar: None,
             menubar_update: None,
+            host_model_release: None,
             profile_storage: Arc::new(Mutex::new(Storage::in_memory())),
             application_storage: Arc::new(Mutex::new(Storage::in_memory())),
             workspace_storage: Arc::new(Mutex::new(Storage::in_memory())),
