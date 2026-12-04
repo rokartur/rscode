@@ -25,7 +25,7 @@ The workspace has about 4000 tests. The `app` suite takes about a minute after t
 | Performance gates | Frame times and startup stay in budget. | ignored tests and `port/tools/bench` ([performance.md](performance.md)) |
 | Repository checks | The ledger, the licenses and the documents agree with the code. | `port/tools/ledger-check.ts`, `port/tools/check-licenses`, `port/tools/docs-check.ts` |
 
-Each unit row of `port/ledger.md` names the narrowest check that proves the unit. Run that one first.
+Each unit row of `port/ledger/units` names the narrowest check that proves the unit. Run that one first.
 
 ## Ported unit tests
 

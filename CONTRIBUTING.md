@@ -25,9 +25,9 @@ native/target/release/vscrs
 
 ## How work is tracked
 
-- `port/ledger.md` is the one source of truth. The Work table holds decisions and milestones with their "done when" checks. The Units table has one row per upstream folder, with its status, open gaps and the narrowest check that proves it. Search it, it is large: `rg -n '^\| workbench/contrib/scm ' port/ledger.md`.
+- `port/ledger.md` and `port/ledger/` are the one source of truth. The Work table holds decisions and milestones with their "done when" checks: the open rows in `port/ledger.md`, the closed ones in `port/ledger/done.md`. The Units table, one file per area in `port/ledger/units`, has one row per upstream folder, with its status, open gaps and the narrowest check that proves it. Search it, it is large: `rg -n '^\| workbench/contrib/scm ' port/ledger/units`.
 - `port/notes.md` holds decisions, traps and findings per milestone, reached from the ledger rows.
-- A gap leaves its cell, and a row turns `verified`, in the commit that closes it. `bun port/tools/ledger-check.ts` checks that the two tables agree.
+- A gap leaves its cell, and a row turns `verified`, in the commit that closes it. `bun port/tools/ledger-check.ts` checks that the tables agree.
 
 ## The bar for a change
 

@@ -7,12 +7,16 @@ function coverageBlock(units: string[], work: string[] = []) {
 	const root = mkdtempSync(join(tmpdir(), 'readme-coverage-test-'));
 	mkdirSync(join(root, 'port/tools'), { recursive: true });
 	mkdirSync(join(root, 'upstream'));
-	for (const file of ['readme-coverage.ts', 'vscode-src.ts']) {
+	mkdirSync(join(root, 'port/ledger/units'), { recursive: true });
+	for (const file of ['readme-coverage.ts', 'ledger.ts', 'vscode-src.ts']) {
 		cpSync(join(import.meta.dir, file), join(root, 'port/tools', file));
 	}
 	writeFileSync(join(root, 'upstream/package.json'), '{"version": "1.148.0"}');
 	writeFileSync(join(root, 'README.md'), '<!-- coverage:start -->\n<!-- coverage:end -->\n');
-	writeFileSync(join(root, 'port/ledger.md'), ['# Port ledger', '', '## Work', '', ...work, '', '## Units', '', '| unit | area | milestone | status | gaps | check |', '|---|---|---|---|---|---|', ...units].join('\n'));
+	const workHeader = ['| area | item | status | detail | check |', '|---|---|---|---|---|'];
+	writeFileSync(join(root, 'port/ledger.md'), ['# Port ledger', '', ...workHeader, ...work.filter(row => !row.includes(' | done | '))].join('\n'));
+	writeFileSync(join(root, 'port/ledger/done.md'), [...workHeader, ...work.filter(row => row.includes(' | done | '))].join('\n'));
+	writeFileSync(join(root, 'port/ledger/units/a.md'), ['| unit | area | milestone | status | gaps | check |', '|---|---|---|---|---|---|', ...units].join('\n'));
 	const run = Bun.spawnSync(['bun', join(root, 'port/tools/readme-coverage.ts')], { env: { ...process.env, VSCODE_SRC: 'upstream' } });
 	expect(run.exitCode).toBe(0);
 	const readme = readFileSync(join(root, 'README.md'), 'utf8');

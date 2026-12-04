@@ -44,13 +44,13 @@ Release builds of both with default settings and the same built-in extensions, A
 ## Coverage
 
 <!-- coverage:start -->
-**463 of 550 items done (84%).** 433 of the 435 parts of VS Code 1.148.0 the port covers match upstream 1:1. The other 2 work, with open gaps listed below. 85 work items are still open: 7 for Linux, 35 for Windows, 43 for the VS Code 1.148.0 uplift. 155 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from [port/ledger.md](port/ledger.md).
+**469 of 554 items done (84%).** 439 of the 439 parts of VS Code 1.148.0 the port covers match upstream 1:1. 85 work items are still open: 7 for Linux, 35 for Windows, 43 for the VS Code 1.148.0 uplift. 155 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
 pie showData
-    "Matches VS Code 1:1" : 433
-    "Works, with open gaps" : 2
+    "Matches VS Code 1:1" : 439
+    "Works, with open gaps" : 0
     "Work items still open" : 85
     "Left out on purpose" : 155
 ```
@@ -60,22 +60,20 @@ pie showData
 | What | Matches 1:1 | With gaps | Left out | Done |
 |---|---:|---:|---:|---|
 | Platform services: files, configuration, keybindings, windows, updates | 69 | 0 | 43 | `████████████████████` 100% |
-| Workbench features: debug, Git, terminal, search, settings, extensions view | 71 | 0 | 33 | `████████████████████` 100% |
-| Workbench services: editors, views, layout, themes, storage | 65 | 0 | 30 | `████████████████████` 100% |
+| Workbench features: debug, Git, terminal, search, settings, extensions view | 72 | 0 | 33 | `████████████████████` 100% |
+| Workbench services: editors, views, layout, themes, storage | 66 | 0 | 30 | `████████████████████` 100% |
 | Built-in extensions: languages, themes, Git, Markdown, npm | 89 | 0 | 6 | `████████████████████` 100% |
-| Extension API: the calls extensions make into the editor | 58 | 1 | 31 | `███████████████████░` 98% |
-| Editor features: find, folding, suggest, hover, multi-cursor | 55 | 0 | 3 | `████████████████████` 100% |
+| Extension API: the calls extensions make into the editor | 59 | 0 | 31 | `████████████████████` 100% |
+| Editor features: find, folding, suggest, hover, multi-cursor | 57 | 0 | 3 | `████████████████████` 100% |
 | Window parts: title bar, activity bar, side bar, panel, status bar | 12 | 0 | 2 | `████████████████████` 100% |
 | Extension host: runs unmodified VS Code extensions | 7 | 0 | 0 | `████████████████████` 100% |
 | Base library | 0 | 0 | 5 | all left out |
 | Whole-app checks: look, memory, no telemetry, Open VSX gallery | 5 | 0 | 0 | `████████████████████` 100% |
-| Text editor core: model, view, cursor | 1 | 1 | 2 | `██████████░░░░░░░░░░` 50% |
+| Text editor core: model, view, cursor | 2 | 0 | 2 | `████████████████████` 100% |
 | Port-only features: settings import from VS Code | 1 | 0 | 0 | `████████████████████` 100% |
-| **All** | **433** | **2** | **155** | `███████████████████░` 99% |
+| **All** | **439** | **0** | **155** | `████████████████████` 100% |
 
-"Matches 1:1" means upstream's tests or a named check against VS Code pass. Parts that work with open gaps, by gap count:
-
-`editor/common` 1, `mainthread/MainThreadTextEditors` 1.
+"Matches 1:1" means upstream's tests or a named check against VS Code pass. No part works with open gaps.
 
 | Milestone work | Done | Open | Progress |
 |---|---:|---:|---|
