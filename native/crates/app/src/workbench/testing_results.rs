@@ -671,7 +671,7 @@ impl Workbench {
     /// testResultsViewContent.ts `reveal`: the subject's content and its call stack.
     pub(super) fn show_results_subject(&mut self, subject: InspectSubject) {
         self.testing_view.results_subject = Some(subject);
-        self.markdown_selection = Default::default();
+        self.text_selection.collapse_in(super::markdown_view::MARKDOWN_TEXTS);
         self.show_message_editor();
         self.show_call_stack();
     }

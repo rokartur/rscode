@@ -524,6 +524,11 @@ impl Workbench {
 
     /// `name: value` of a variable, watch or REPL result row; a lazy row's button sits between them.
     pub(super) fn expression_label(&self, variable: &Variable, highlights: &[std::ops::Range<usize>], lazy_button: Option<gpui::AnyElement>) -> Div {
+        self.expression_label_in(variable, highlights, lazy_button, None)
+    }
+
+    /// `expression_label` whose name and value take part in `selectable`'s text selection.
+    pub(super) fn expression_label_in(&self, variable: &Variable, highlights: &[std::ops::Range<usize>], lazy_button: Option<gpui::AnyElement>, selectable: Option<super::text_selection::TextSurface>) -> Div {
         let mut label = div().flex().min_w_0().overflow_hidden().whitespace_nowrap();
         if !variable.name.is_empty() {
             // debugExpressionRenderer.ts `renderVariable`: the name label is `name =`; debug.contribution.css puts the value 6px after it.
@@ -537,9 +542,16 @@ impl Workbench {
             let color = self.color("list.highlightForeground");
             let byte = |chars: usize| name.char_indices().nth(chars).map_or(name.len(), |(byte, _)| byte);
             let styles: Vec<_> = highlights.iter().map(|range| (byte(range.start)..byte(range.end), gpui::HighlightStyle { color: Some(color.into()), ..Default::default() })).collect();
-            label = label.child(div().text_color(self.color("debugTokenExpression.name")).when(dimmed, |name| name.opacity(0.5)).child(gpui::StyledText::new(name).with_highlights(styles)));
+            let name = gpui::SharedString::from(name);
+            let text = gpui::StyledText::new(name.clone()).with_highlights(styles);
+            let selection = selectable.map(|surface| self.selectable_text(surface, text.layout(), name, "\n"));
+            label = label.child(div().relative().text_color(self.color("debugTokenExpression.name")).when(dimmed, |name| name.opacity(0.5)).children(selection).child(text));
         }
-        label.children(lazy_button).child(div().when(!variable.name.is_empty(), |value| value.ml(px(6.))).text_color(self.value_color(variable)).overflow_hidden().text_ellipsis().child(variable.value.clone()))
+        let value = gpui::SharedString::from(variable.value.clone());
+        let text = gpui::StyledText::new(value.clone());
+        let separator = if variable.name.is_empty() { "\n" } else { "" };
+        let selection = selectable.map(|surface| self.selectable_text(surface, text.layout(), value, separator));
+        label.children(lazy_button).child(div().relative().when(!variable.name.is_empty(), |value| value.ml(px(6.))).text_color(self.value_color(variable)).overflow_hidden().text_ellipsis().children(selection).child(text))
     }
 
     /// baseDebugView.ts `lazyButton`: `$(eye)` 3px after the name, debug.contribution.css's 5px corners and

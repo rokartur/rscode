@@ -123,6 +123,7 @@ mod keybindings_editor_view;
 mod keyboard;
 mod markdown_document;
 mod markdown_view;
+mod text_selection;
 mod empty_view;
 mod layout;
 mod list_scroll;
@@ -432,7 +433,7 @@ pub struct Workbench {
     marker_navigation: marker_navigation::MarkerNavigation,
     goto_symbol: goto_symbol::GotoSymbol,
     definition_link: goto_definition_link::DefinitionLink,
-    markdown_selection: markdown_view::MarkdownSelection,
+    text_selection: text_selection::TextSelection,
     document_highlights: document_highlights::DocumentHighlights,
     document_symbols: document_symbols::DocumentSymbols,
     references_peek: references_peek::ReferencesPeek,
@@ -844,7 +845,7 @@ impl Workbench {
             marker_navigation: Default::default(),
             goto_symbol: Default::default(),
             definition_link: Default::default(),
-            markdown_selection: Default::default(),
+            text_selection: Default::default(),
             document_highlights: Default::default(),
             document_symbols: Default::default(),
             references_peek: references_peek::ReferencesPeek::new(cx),

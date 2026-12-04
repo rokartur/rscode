@@ -439,8 +439,8 @@ impl Workbench {
             if let Some(outcome) = self.input_text_command(command, window, cx) {
                 return outcome;
             }
-            // The browser's copy of the selected markdown text; a cut of it, which cannot be edited, does nothing.
-            let selected = self.markdown_selected_text();
+            // The browser's copy of the selected text; a cut of it, which cannot be edited, does nothing.
+            let selected = self.text_selection.to_text();
             if !cut && !selected.is_empty() {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
             }
