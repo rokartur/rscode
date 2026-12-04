@@ -512,6 +512,8 @@ impl Workbench {
                 super::welcome_page::WALKTHROUGH_SCHEME => "gettingStartedPage",
                 super::disassembly_view::DISASSEMBLY_SCHEME => "workbench.debug.disassemblyView",
                 _ if self.active_notebook_editor().is_some() => "workbench.editor.notebook",
+                // editor.contribution.ts: `TextResourceEditor` shows `UntitledTextEditorInput`.
+                "untitled" => "workbench.editors.textResourceEditor",
                 // textfiles.ts `TEXT_FILE_EDITOR_ID`.
                 _ => "workbench.editors.files.textFileEditor",
             };

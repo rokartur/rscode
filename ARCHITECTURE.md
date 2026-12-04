@@ -76,7 +76,7 @@ Upstream's `src/vs` layout maps onto this as follows:
 | `src/vs/code` (Electron main) | `app/src/main.rs`, `app/src/launch.rs`, `app/src/windows_state.rs`, `app/src/cli.rs`. |
 | `extensions` | Not ported. The built-in extensions run as they are. |
 
-To find the code of an upstream folder, search the Units table of the ledger: `rg -n '^\| workbench/contrib/scm ' port/ledger.md`. The last column names the files and the tests.
+To find the code of an upstream folder, search the Units table of the ledger: `rg -n '^\| workbench/contrib/scm ' port/ledger/units`. The last column names the files and the tests.
 
 **Invariant:** `Workbench` is the only owner of window state. A part view, a task or a callback reaches state through the `Workbench` entity. There is no second copy to keep in sync.
 
@@ -162,7 +162,7 @@ All user data is under `~/.vscrs` (`--user-data-dir` changes it), in upstream's 
 
 `port/` is how the work is tracked and checked. It is not part of the app.
 
-- `port/ledger.md`: the one source of truth. The Work table has decisions and milestones. The Units table has one row per upstream folder with its status, open gaps and the narrowest check that proves it. `bun port/tools/ledger-check.ts` checks that the two tables agree. Search the file, do not read it whole.
+- `port/ledger.md` and `port/ledger/`: the one source of truth. The Work table has decisions and milestones, open in `port/ledger.md`, closed in `port/ledger/done.md`. The Units table, one file per area in `port/ledger/units`, has one row per upstream folder with its status, open gaps and the narrowest check that proves it. `bun port/tools/ledger-check.ts` checks that the tables agree. Search the files, do not read them whole.
 - `port/notes.md`: decisions, traps and measurements per milestone. A ledger row points to its section.
 - `port/patches`: the changes the extension host needs in upstream files, applied to a build copy.
 - `port/product.json`: the port's product overlay (name, data folder, URLs).
@@ -177,7 +177,7 @@ The tools in `port/tools` each start with a header that states their use. The ma
 - Extension API. `port/tools/api-tests` runs upstream's `vscode-api-tests` against the port. `port/tools/extension-tests` runs the tests of a built-in extension.
 - Performance. `port/tools/bench` measures startup, memory, idle CPU and quit of whole apps from outside.
 - Generators. `port/tools/gen-ledger.ts`, `port/tools/gen-proxy-ids.ts`, `port/tools/default-keybindings`, `port/tools/dump-settings`.
-- Repository checks. `port/tools/ledger-check.ts`, `port/tools/check-licenses`, `port/tools/docs-check.ts`.
+- Repository checks. `port/tools/ledger-check.ts`, `port/tools/ledger-issues.ts` (by hand, needs `gh`), `port/tools/check-licenses`, `port/tools/docs-check.ts`.
 
 ## Build, packaging, release
 

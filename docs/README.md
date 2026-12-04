@@ -2,7 +2,7 @@
 
 [ARCHITECTURE.md](../ARCHITECTURE.md) is the map of the whole project. Read it first. Each file here goes one level deeper into one area, in the same style: what is where, why, the invariants, and what not to do. A file cites code as a path plus a symbol. If a cited path or symbol is gone, `bun port/tools/docs-check.ts` fails.
 
-The state of the work, per upstream folder, is not here. It is in `port/ledger.md`, with the decisions and measurements in `port/notes.md`.
+The state of the work, per upstream folder, is not here. It is in `port/ledger.md` and `port/ledger/`, with the decisions and measurements in `port/notes.md`.
 
 ## What exists
 

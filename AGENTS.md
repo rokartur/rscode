@@ -4,7 +4,7 @@ Vscrs is a Rust/GPUI port of VS Code 1.148.0 (README.md). Upstream VS Code is a 
 
 The port's state, about 1 MB: search it with `rg`, never read it whole.
 
-- `port/ledger.md`, the one source of truth. Work table: decisions, milestones with their "done when" checks and status. Units table: one row per upstream unit with its milestone, status, open gaps and the narrowest check that proves it (`rg -n '^\| workbench/contrib/scm ' port/ledger.md`). A gap leaves its cell and an item turns `done` in the commit that closes it; `bun port/tools/ledger-check.ts` checks the two tables agree.
+- The ledger, the one source of truth. `port/ledger.md`, the open work: decisions, milestones with their "done when" checks and status; `port/ledger/done.md` the closed work. `port/ledger/units/<area>.md`, the Units table: one row per upstream unit with its milestone, status, open gaps and the narrowest check that proves it (`rg -n '^\| workbench/contrib/scm ' port/ledger/units`). A gap leaves its cell and an item turns `done` and moves to `done.md` in the commit that closes it; `bun port/tools/ledger-check.ts` checks the tables agree. A row that tracks a GitHub issue names it as `vscrs#N`; `bun port/tools/ledger-issues.ts` lists where the rows and the issues disagree.
 - `port/notes.md`: decisions, traps and findings per milestone, reached from the ledger rows (`rg -n '^## ' port/notes.md` lists its sections).
 
 How the code is built, read before the first edit in an area:

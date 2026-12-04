@@ -83,7 +83,7 @@ A list draws only the rows in view, as upstream's `listView.ts`. `app/src/workbe
 
 ## Add a workbench feature
 
-1. Find the unit in the ledger (`rg -n '^\| workbench/contrib/<name> ' port/ledger.md`) and read the upstream files it names.
+1. Find the unit in the ledger (`rg -n '^\| workbench/contrib/<name> ' port/ledger/units`) and read the upstream files it names.
 2. Put the logic that needs no window in a model in `app/src`, with upstream's tests.
 3. Add a file in `app/src/workbench` with the `impl Workbench` block: drawing, input, commands under upstream's ids, storage under upstream's keys.
 4. If the extension host must know, send through `app/src/host_sync.rs::HostSync` ([extension-host.md](extension-host.md)).
