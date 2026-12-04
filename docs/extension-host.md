@@ -66,7 +66,7 @@ The workbench does not need a running host to know what extensions contribute. `
 
 - Install, uninstall and update: `exthost/src/extension_management.rs`, against Open VSX (`exthost/src/gallery.rs`) with signature checks (`exthost/src/sign.rs`).
 - Which extensions run: enablement (`app/src/extension_enablement.rs`), workspace trust (`app/src/workspace_trust.rs`), proposed API (`exthost/src/proposed_api.rs`).
-- Restart: `app/src/workbench/extension_host_restart.rs` ends the host, disposes what it registered in the workbench, and starts a new session.
+- Restart: `app/src/workbench/extension_host_restart.rs` ends the host, disposes what it registered, and starts a new session. `app/src/workbench/extension_host_restart.rs::stop_extension_host` names each thing it clears (commands, language features, SCM, webview views, URL handlers, diagnostics). State of the host that it does not name survives the restart, so a feature that keeps host registrations adds its line there.
 
 ## Check a change
 
