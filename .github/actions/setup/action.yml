@@ -82,7 +82,7 @@ runs:
         workspaces: native
         shared-key: ${{ inputs.rust-cache-job }}
         cache-on-failure: true
-        save-if: ${{ github.ref == 'refs/heads/main' && inputs.save-rust-cache == 'true' }}
+        save-if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/fast-ci-3') && inputs.save-rust-cache == 'true' }}
     # port/patches apply in build-exthost, after this cache, so the key has only what the install and compile read.
     - id: upstream
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
