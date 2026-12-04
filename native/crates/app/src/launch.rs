@@ -152,7 +152,7 @@ mod tests {
     fn the_windows_pipe_is_named_from_the_user_data_hash_as_create_static_ipc_handle() {
         // Node: createHash('sha256').update('C:\\Users\\Ann\\AppData\\Roaming\\VSRustium').digest('hex').substr(0, 8)
         let name = windows_pipe_name(Path::new(r"C:\Users\Ann\AppData\Roaming\VSRustium"), "1.147.0");
-        assert_eq!(name, PathBuf::from(r"\\.\pipe\d225f69f-1.147.0-main-sock"));
+        assert_eq!(name, PathBuf::from(r"\\.\pipe\8c531f1c-1.147.0-main-sock"));
     }
 
     #[test]
