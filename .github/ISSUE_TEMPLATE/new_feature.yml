@@ -25,6 +25,18 @@ body:
     attributes:
       label: Proposed solution / behaviour
       placeholder: Describe how it should work (interaction, defaults, edge cases)
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      description: Pick every platform this affects.
+      multiple: true
+      options:
+        - macOS
+        - Windows
+        - Linux
+    validations:
+      required: false
   - type: input
     id: related_issues
     attributes:

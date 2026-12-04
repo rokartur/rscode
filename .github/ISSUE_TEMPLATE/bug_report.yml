@@ -52,6 +52,18 @@ body:
       label: Other application version (optional)
       description: Complete this only when you selected "Other / not listed".
       placeholder: 1.148.0-insider
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      description: Pick every platform this affects.
+      multiple: true
+      options:
+        - macOS
+        - Windows
+        - Linux
+    validations:
+      required: true
   - type: input
     id: os_version
     attributes:
