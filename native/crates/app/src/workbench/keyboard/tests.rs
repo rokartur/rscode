@@ -191,3 +191,68 @@ fn an_outside_edit_of_keybindings_json_applies(cx: &mut TestAppContext) {
     assert_eq!(ran, vec!["second".to_string()]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Presses and releases the modifier keys of `modifiers` with no other key, which GPUI reports as one keystroke on
+/// the release, and returns the commands it ran. Upstream has no tests of `_singleModifierDispatch`; the cases below
+/// follow its branches.
+fn tap(modifiers: gpui::Modifiers, cx: &mut VisualTestContext, calls: &Calls) -> Vec<String> {
+    cx.simulate_modifiers_change(modifiers);
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    cx.run_until_parked();
+    calls.borrow_mut().drain(..).map(|(id, _)| id).collect()
+}
+
+fn meta() -> gpui::Modifiers {
+    gpui::Modifiers { platform: true, ..Default::default() }
+}
+
+#[gpui::test]
+fn a_single_modifier_chord_is_dispatched_on_the_second_press(cx: &mut TestAppContext) {
+    let items = vec![kb_item("shift shift", "shiftCommand", None), kb_item("ctrl ctrl", "ctrlCommand", None), kb_item("alt alt", "altCommand", None), kb_item("meta meta", "metaCommand", None)];
+    let (_workbench, cx, calls) = workbench_with(items, cx);
+    for (modifiers, command) in [(gpui::Modifiers::shift(), "shiftCommand"), (gpui::Modifiers::control(), "ctrlCommand"), (gpui::Modifiers::alt(), "altCommand"), (meta(), "metaCommand")] {
+        assert_eq!(tap(modifiers, cx, &calls), Vec::<String>::new(), "{command} waits for the second press");
+        assert_eq!(tap(modifiers, cx, &calls), [command]);
+    }
+}
+
+#[gpui::test]
+fn a_single_modifier_is_cleared_after_300ms(cx: &mut TestAppContext) {
+    let (_workbench, cx, calls) = workbench_with(vec![kb_item("shift shift", "shiftCommand", None)], cx);
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
+    cx.executor().advance_clock(std::time::Duration::from_millis(299));
+    cx.run_until_parked();
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), ["shiftCommand"]);
+}
+
+#[gpui::test]
+fn a_single_modifier_is_cleared_by_another_modifier_or_key_up(cx: &mut TestAppContext) {
+    let (workbench, cx, calls) = workbench_with(vec![kb_item("shift shift", "shiftCommand", None), kb_item("ctrl ctrl", "ctrlCommand", None)], cx);
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
+    assert_eq!(tap(gpui::Modifiers::control(), cx, &calls), Vec::<String>::new());
+    assert_eq!(tap(gpui::Modifiers::control(), cx, &calls), Vec::<String>::new(), "the mismatch stored nothing");
+    workbench.update(cx, |workbench, cx| workbench.key_up(&gpui::KeyUpEvent { keystroke: crate::parse_keystroke("a").unwrap() }, cx));
+    assert_eq!(tap(gpui::Modifiers::control(), cx, &calls), Vec::<String>::new());
+    assert_eq!(tap(gpui::Modifiers::control(), cx, &calls), ["ctrlCommand"]);
+}
+
+#[gpui::test]
+fn a_modifier_pressed_together_with_another_key_is_ignored(cx: &mut TestAppContext) {
+    let (workbench, cx, calls) = workbench_with(vec![kb_item("shift shift", "shiftCommand", None)], cx);
+    cx.simulate_modifiers_change(gpui::Modifiers::shift());
+    workbench.update(cx, |workbench, cx| workbench.key_up(&gpui::KeyUpEvent { keystroke: crate::parse_keystroke("shift-a").unwrap() }, cx));
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new(), "the release of the held Shift is ignored");
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), ["shiftCommand"]);
+}
+
+#[gpui::test]
+fn a_single_modifier_chord_is_not_dispatched_while_an_ime_composition_is_in_progress(cx: &mut TestAppContext) {
+    let (workbench, cx, calls) = workbench_with(vec![kb_item("shift shift", "shiftCommand", None)], cx);
+    workbench.update(cx, |workbench, _| workbench.marked_text = Some(0..1));
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
+}
