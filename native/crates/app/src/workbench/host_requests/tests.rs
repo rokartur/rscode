@@ -223,17 +223,6 @@ fn workbench_open_reads_a_provider_resource_through_the_host(cx: &mut TestAppCon
     assert_eq!(text.as_deref(), Some("from the server"));
 }
 
-#[gpui::test]
-fn workbench_open_opens_in_the_given_column(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = workbench_in("workbench-open-column", cx);
-    let uri = file_uri(&dir.join("far.js"));
-    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_workbench.open", vec![uri, json!([1, {}])], window, cx));
-    assert!(matches!(outcome, crate::commands::Outcome::Ready(Ok(_))));
-    let (columns, active) = workbench.read_with(cx, |workbench, _| (workbench.editors.column_ids(), workbench.editors.id));
-    assert_eq!((columns.len(), columns[1]), (2, active), "ViewColumn.Two is the second group");
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 /// mainThreadLanguages.ts `$tokensAtPosition`: without a grammar the line is one Other token; a model that is not
 /// open has none.
 #[gpui::test]

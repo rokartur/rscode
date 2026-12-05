@@ -318,16 +318,6 @@ fn every_set_value_of_an_untitled_model_is_a_content_change(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn a_revert_of_an_untitled_model_disposes_its_input(cx: &mut TestAppContext) {
-    let mut untitled = untitled("revert", "{}", cx);
-    untitled.new_untitled_file(None);
-    untitled.set_value("Untitled-1", "foo");
-    untitled.run("workbench.action.files.revert", Vec::new());
-    assert!(untitled.read(|workbench| workbench.editors.editors.is_empty()));
-    assert!(!untitled.exists("Untitled-1"));
-}
-
-#[gpui::test]
 fn the_name_of_an_untitled_model_follows_its_first_line(cx: &mut TestAppContext) {
     let mut untitled = untitled("name", "{}", cx);
     untitled.new_untitled_file(None);

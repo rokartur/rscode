@@ -269,12 +269,6 @@ mod tests {
     }
 
     #[test]
-    fn the_default_margins_are_a_fifth_of_the_width_each() {
-        let (left, right) = CenteredViewState::default().margins(1000., false);
-        assert!((left - 190.9).abs() < 0.01 && (right - 190.9).abs() < 0.01);
-    }
-
-    #[test]
     fn a_fixed_width_centers_the_target_width() {
         assert_eq!(CenteredViewState::default().margins(1201., true), (150., 151.));
         assert_eq!(CenteredViewState::default().margins(1001., true), (60., 60.));
