@@ -128,6 +128,10 @@ pub(super) const STABLE_PEEK: EditorOption<bool> = EditorOption { key: "editor.s
 pub(super) const STICKY_SCROLL_ENABLED: EditorOption<bool> = EditorOption { key: "editor.stickyScroll.enabled", validate: |value| boolean(value, true) };
 pub(super) const STICKY_SCROLL_MAX_LINE_COUNT: EditorOption<usize> = EditorOption { key: "editor.stickyScroll.maxLineCount", validate: |value| clamped_int(value, 5, 1, 20) };
 pub(super) const STICKY_SCROLL_SCROLL_WITH_EDITOR: EditorOption<bool> = EditorOption { key: "editor.stickyScroll.scrollWithEditor", validate: |value| boolean(value, true) };
+/// 0 is `editor.fontSize`'s.
+pub(super) const SUGGEST_FONT_SIZE: EditorOption<usize> = EditorOption { key: "editor.suggestFontSize", validate: |value| clamped_int(value, 0, 0, 1000) };
+/// 0 is `editor.lineHeight`'s.
+pub(super) const SUGGEST_LINE_HEIGHT: EditorOption<usize> = EditorOption { key: "editor.suggestLineHeight", validate: |value| clamped_int(value, 0, 0, 1000) };
 pub(super) const TAB_FOCUS_MODE: EditorOption<bool> = EditorOption { key: "editor.tabFocusMode", validate: |value| boolean(value, false) };
 /// editorConfigurationSchema.ts, a model option: the schema's default and minimum.
 pub(super) const TAB_SIZE: EditorOption<usize> = EditorOption { key: "editor.tabSize", validate: |value| clamped_int(value, 4, 1, MAX_SAFE_SMALL_INTEGER) };

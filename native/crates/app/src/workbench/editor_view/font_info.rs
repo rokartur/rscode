@@ -52,6 +52,19 @@ impl Workbench {
         RESOLVED.lock().unwrap().get(&self.editor_option(editor, &FONT_FAMILY)).copied().unwrap_or(EDITOR_FONT)
     }
 
+    /// `editor_font` as the editor's text resolved it: the font info of the widgets drawn over a code editor.
+    pub(in crate::workbench) fn editor_font_info(&self, editor: &OpenEditor) -> EditorFont {
+        bare_font_info(self.editor_font_family(editor), self.editor_option(editor, &FONT_SIZE), self.editor_option(editor, &LINE_HEIGHT), self.editor_zoom.multiplier())
+    }
+
+    /// `editor_font_info` of the active code editor, else the configuration's in the port's editor font.
+    pub(in crate::workbench) fn active_editor_font_info(&self) -> EditorFont {
+        match self.editors.active() {
+            Some(editor) => self.editor_font_info(editor),
+            None => bare_font_info(EDITOR_FONT, self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier()),
+        }
+    }
+
     /// The line height of `global_editor_font`, which needs no font.
     pub(in crate::workbench) fn global_editor_line_height(&self) -> f32 {
         bare_font_info(EDITOR_FONT, self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier()).line_height

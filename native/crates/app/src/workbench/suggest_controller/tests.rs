@@ -505,3 +505,24 @@ fn the_list_and_the_details_scroll_with_scrollbars(cx: &mut TestAppContext) {
     assert_eq!(wheel(ListId::Scrollable("suggest-details-body"), cx), 50.);
     assert_eq!(wheel(ListId::Suggest, cx), (50. / crate::editor::LINE_HEIGHT).round() * crate::editor::LINE_HEIGHT);
 }
+
+/// suggestWidget.ts `getLayoutInfo`: an item is the editor's line height, or `editor.suggestLineHeight` when not 0.
+#[gpui::test]
+fn the_items_take_the_editor_line_height_or_the_suggest_line_height(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(cx, "foo fob\n");
+    let height = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
+        type_text(workbench, cx, "f");
+        assert_eq!(shown(workbench, cx), ["fob", "foo"]);
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let height = f32::from(cx.debug_bounds("suggest-widget").expect("the widget draws").size.height);
+        run(workbench, cx, "hideSuggestWidget");
+        run(workbench, cx, "deleteLeft");
+        height
+    };
+    workbench.update(cx, |workbench, _| workbench.update_setting("editor.fontSize", json!(14)));
+    // Two items of 21px (1.5 times 14) and the borders.
+    assert_eq!(height(&workbench, cx), 2. * 21. + 2.);
+    workbench.update(cx, |workbench, _| workbench.update_setting("editor.suggestLineHeight", json!(30)));
+    assert_eq!(height(&workbench, cx), 2. * 30. + 2.);
+}
