@@ -155,7 +155,7 @@ pub fn event_chord(keystroke: &gpui::Keystroke) -> Chord {
 pub struct KeyboardMapper {
     /// The mapper's `_OS` is Linux, for Electron's OEM key accelerators.
     linux: bool,
-    /// The `_OS` its labels are in: this build's `OS`, so Linux keeps the macOS labels of its macOS table until M23.
+    /// The `_OS` its labels are in: this build's `OS`.
     os: Os,
     is_us_standard: bool,
     map_alt_gr_to_ctrl_alt: bool,

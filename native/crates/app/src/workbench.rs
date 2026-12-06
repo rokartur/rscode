@@ -2572,7 +2572,9 @@ mod tests {
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-]"));
         assert!(hidden(cx).is_empty(), "editor.unfoldRecursively");
 
-        cx.simulate_keystrokes(&crate::keybindings::primary_keys("alt-secondary-down"));
+        // multicursor.ts `InsertCursorBelow`: CtrlCmd+Alt+Down, Shift+Alt+Down on Linux.
+        let below = if matches!(crate::keybindings::OS, crate::keybindings::Os::Linux) { "shift-alt-down".to_owned() } else { crate::keybindings::primary_keys("alt-secondary-down") };
+        cx.simulate_keystrokes(&below);
         assert_eq!(cursors(cx), 2, "editor.action.insertCursorBelow");
         cx.simulate_keystrokes("escape");
         assert_eq!(cursors(cx), 1, "removeSecondaryCursors wins over cancelSelection with several cursors");
@@ -2734,7 +2736,10 @@ mod tests {
         assert_eq!(lines(cx), ["// let a = 1;", "//     let b = 2;"], "editor.action.addCommentLine");
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-u"));
         assert_eq!(lines(cx), ["let a = 1;", "    let b = 2;"], "editor.action.removeCommentLine");
-        cx.simulate_keystrokes("shift-alt-a");
+        // comment.ts `BlockCommentAction`: Shift+Alt+A, Ctrl+Shift+A on Linux.
+        let linux = matches!(crate::keybindings::OS, crate::keybindings::Os::Linux);
+        let block = if linux { "ctrl-shift-a" } else { "shift-alt-a" };
+        cx.simulate_keystrokes(block);
         assert_eq!(lines(cx), ["/* let a = 1;", "    let b = 2; */"], "editor.action.blockComment");
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-z"));
         assert_eq!(lines(cx), ["let a = 1;", "    let b = 2;"], "undo");
@@ -2743,7 +2748,7 @@ mod tests {
         std::fs::write(&second, "export function main() {\n\treturn 42;\n}\n").unwrap();
         cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_file(second.clone(), true, window, cx)));
         cx.run_until_parked();
-        cx.simulate_keystrokes(&crate::keybindings::primary_keys("down end secondary-/ shift-alt-a secondary-a secondary-k secondary-c"));
+        cx.simulate_keystrokes(&crate::keybindings::primary_keys(&format!("down end secondary-/ {block} secondary-a secondary-k secondary-c")));
         assert_eq!(lines(cx), ["// export function main() {", "// \t// return 42;/*  */", "// }", ""], "the reference's steps");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -2769,7 +2774,8 @@ mod tests {
 
         cx.simulate_keystrokes("alt-down");
         assert_eq!(lines(cx), ["two", "one", "three"], "editor.action.moveLinesDownAction");
-        cx.simulate_keystrokes("shift-alt-down");
+        // linesOperations.ts `CopyLinesDownAction`: Shift+Alt+Down, Ctrl+Shift+Alt+Down on Linux.
+        cx.simulate_keystrokes(if matches!(crate::keybindings::OS, crate::keybindings::Os::Linux) { "ctrl-shift-alt-down" } else { "shift-alt-down" });
         assert_eq!(lines(cx), ["two", "one", "one", "three"], "editor.action.copyLinesDownAction");
         // linesOperations.ts binds joinLines on macOS only.
         match matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) {

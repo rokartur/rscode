@@ -643,13 +643,15 @@ pub(super) mod tests {
         assert_eq!(request["arguments"], json!({ "expression": "obj.x", "frameId": 9, "context": "variables" }));
         respond(&workbench, cx, &request, true, json!({ "result": "1", "variablesReference": 0 }));
         assert_eq!(clipboard(cx).as_deref(), Some("1"));
-        cx.simulate_keystrokes("enter");
+        // debugCommands.ts `debug.setVariable` and `debug.renameWatchExpression`: Enter on macOS, F2 elsewhere.
+        let rename = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "enter" } else { "f2" };
+        cx.simulate_keystrokes(rename);
         assert_eq!(stop_editing(cx), Some(Editing::Variable { session: "s".into(), parent_reference: 4, name: "x".into(), watch: false }));
 
         click(format!("watch/{id}").leak(), cx);
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-alt-c"));
         assert_eq!(clipboard(cx).as_deref(), Some("a + b"));
-        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes(rename);
         assert_eq!(stop_editing(cx), Some(Editing::Watch(id)));
         workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.debug_view.list_focus[WATCH_VIEW], cx));
         cx.simulate_keystrokes(if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "cmd-backspace" } else { "delete" });

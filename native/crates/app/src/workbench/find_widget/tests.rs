@@ -103,7 +103,7 @@ fn keys_typed_right_after_cmd_f_go_to_the_find_input(cx: &mut TestAppContext) {
     cx.run_until_parked();
     // The same dispatch as `--screenshot-keys` in main.rs: every key in one update, no frame in between.
     cx.update(|window, cx| {
-        for key in ["cmd-f", "t", "h", "e"] {
+        for key in [&*crate::keybindings::primary_keys("secondary-f").leak(), "t", "h", "e"] {
             window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
         }
     });

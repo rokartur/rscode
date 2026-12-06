@@ -502,7 +502,8 @@ fn the_cell_list_takes_the_keyboard_and_enter_and_escape_move_into_and_out_of_a_
     assert_eq!(state(cx), (0, false, true), "Enter edits the markdown cell");
     cx.simulate_keystrokes("escape");
     assert_eq!(state(cx), (0, true, false), "Escape leaves the cell editor for the list");
-    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-down"));
+    // arrow.ts `notebook.focusBottom`: CtrlCmd+End, and Cmd+Down on macOS.
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-end"));
     assert_eq!(state(cx), (1, true, false));
     let crumbs = workbench.read_with(cx, |workbench, _| workbench.notebook_breadcrumbs(gpui::rgba(0xffffffff), 22.).unwrap().1.into_iter().map(|(_, label)| label).collect::<Vec<_>>());
     // notebookOutline.ts renders `' ' + label` right after a margin-less codicon.

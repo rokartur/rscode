@@ -144,8 +144,9 @@ fn rename_copy_paste_cut_delete_and_undo(cx: &mut TestAppContext) {
 
     // Enter renames with the name before the extension selected; Cmd+A in the name editor selects all of it.
     // The window losing focus (Cmd+Tab away and back) keeps the name editor.
+    // fileActions.contribution.ts `renameFile`: Enter on macOS, F2 elsewhere.
     cx.update(|window, _| window.activate_window());
-    cx.simulate_keystrokes("enter");
+    cx.simulate_keystrokes(if crate::keybindings::OS == crate::keybindings::Os::Macintosh { "enter" } else { "f2" });
     cx.deactivate_window();
     cx.run_until_parked();
     cx.update(|window, _| window.activate_window());
@@ -305,8 +306,12 @@ fn copy_path_copies_the_selected_items_paths(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = explorer("explorer-copy-path", cx);
     let clipboard = |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
     select(&workbench, &dir.join("sub"), cx);
-    // fileCommands.ts: Shift+Alt+C and Ctrl+K Ctrl+Shift+C on Windows.
-    let (copy_path, copy_relative_path) = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { ("alt-cmd-c", "shift-alt-cmd-c") } else { ("shift-alt-c", "ctrl-k ctrl-shift-c") };
+    // fileCommands.ts: Shift+Alt+C and Ctrl+K Ctrl+Shift+C on Windows, the CtrlCmd keys elsewhere.
+    let (copy_path, copy_relative_path) = match crate::keybindings::OS {
+        crate::keybindings::Os::Macintosh => ("alt-cmd-c", "shift-alt-cmd-c"),
+        crate::keybindings::Os::Windows => ("shift-alt-c", "ctrl-k ctrl-shift-c"),
+        crate::keybindings::Os::Linux => ("ctrl-alt-c", "ctrl-shift-alt-c"),
+    };
     cx.simulate_keystrokes(copy_path);
     assert_eq!(clipboard(cx), dir.join("sub").to_string_lossy());
     cx.simulate_keystrokes(copy_relative_path);

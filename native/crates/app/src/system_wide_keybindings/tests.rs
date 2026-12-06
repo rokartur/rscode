@@ -23,9 +23,14 @@ fn rejection(command: &str, label: &str) -> Rejection {
     Rejection { command: command.into(), user_settings_label: meta(label) }
 }
 
-/// The Meta key as this OS names it: Electron's `Cmd` and the label's `cmd` on macOS, `Super` and `win` on Windows.
+/// The Meta key as this OS names it: Electron's `Cmd` and the label's `cmd` on macOS, `Super` and `win` on Windows,
+/// `Super` and `meta` on Linux.
 fn meta(text: &str) -> String {
-    if cfg!(windows) { text.replace("Cmd", "Super").replace("cmd", "win") } else { text.to_owned() }
+    match crate::keybindings::OS {
+        crate::keybindings::Os::Macintosh => text.to_owned(),
+        crate::keybindings::Os::Windows => text.replace("Cmd", "Super").replace("cmd", "win"),
+        crate::keybindings::Os::Linux => text.replace("Cmd", "Super").replace("cmd", "meta"),
+    }
 }
 
 #[test]

@@ -1137,7 +1137,9 @@ mod tests {
             let item = workbench.notifications.model.item(key).unwrap().clone();
             workbench.notification_aria_label(&item, window)
         });
-        assert_eq!(label, format!("Warning: Disk is full, notification, Inspect the response in the accessible view with {alt}+F2"));
+        // accessibleViewActions.ts: Linux's primary key is Shift+Alt+F2, Alt+F2 its secondary.
+        let accessible_view = if crate::keybindings::OS == crate::keybindings::Os::Linux { "Shift+Alt+F2".to_owned() } else { format!("{alt}+F2") };
+        assert_eq!(label, format!("Warning: Disk is full, notification, Inspect the response in the accessible view with {accessible_view}"));
         cx.run_until_parked();
         let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("notifications.focusToasts", Vec::new(), window, cx));
         drop(outcome);
