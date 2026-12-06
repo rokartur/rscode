@@ -240,13 +240,18 @@ fn a_single_modifier_is_cleared_by_another_modifier_or_key_up(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn a_modifier_pressed_together_with_another_key_is_ignored(cx: &mut TestAppContext) {
+fn a_modifier_pressed_together_with_another_key_is_not_a_press(cx: &mut TestAppContext) {
     let (workbench, cx, calls) = workbench_with(vec![kb_item("shift shift", "shiftCommand", None)], cx);
-    cx.simulate_modifiers_change(gpui::Modifiers::shift());
-    workbench.update(cx, |workbench, cx| workbench.key_up(&gpui::KeyUpEvent { keystroke: crate::parse_keystroke("shift-a").unwrap() }, cx));
-    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new(), "the release of the held Shift is ignored");
+    for _ in 0..2 {
+        cx.simulate_modifiers_change(gpui::Modifiers::shift());
+        cx.simulate_keystrokes("shift-a");
+        workbench.update(cx, |workbench, cx| workbench.key_up(&gpui::KeyUpEvent { keystroke: crate::parse_keystroke("shift-a").unwrap() }, cx));
+        cx.simulate_modifiers_change(gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+    assert_eq!(calls.borrow_mut().drain(..).map(|(id, _)| id).collect::<Vec<_>>(), Vec::<String>::new(), "typing `A` twice is no `shift shift`");
     assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
-    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), ["shiftCommand"]);
+    assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), ["shiftCommand"], "the next two taps dispatch on the second");
 }
 
 #[gpui::test]

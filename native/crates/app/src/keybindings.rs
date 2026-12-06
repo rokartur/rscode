@@ -670,8 +670,8 @@ fn dispatch_chords(chords: &[Chord]) -> Vec<String> {
 
 /// The chords dispatch matches on: none when one is a lone modifier or unknown, unless each is a lone modifier.
 fn dispatchable(keybinding: &[Chord]) -> Vec<Chord> {
-    let lone_modifiers = keybinding.iter().all(|chord| chord.single_modifier_dispatch().is_some());
-    if keybinding.iter().any(Chord::is_modifier_key) && !lone_modifiers { Vec::new() } else { keybinding.to_vec() }
+    let lone_modifiers = || keybinding.iter().all(|chord| chord.single_modifier_dispatch().is_some());
+    if keybinding.iter().any(Chord::is_modifier_key) && !lone_modifiers() { Vec::new() } else { keybinding.to_vec() }
 }
 
 /// One rule per scan code keybinding of `rule`'s keys on the mapper's layout; the chords keep their key code for

@@ -45,8 +45,6 @@ pub struct Keybindings {
     /// `_currentSingleModifier`: the modifier pressed alone once, waiting 300 ms for its second press.
     single_modifier: Option<&'static str>,
     single_modifier_clear: Option<Task<()>>,
-    /// `_ignoreSingleModifiers`: the Ctrl, Shift, Alt and Meta of the last other key up.
-    ignore_single_modifiers: [bool; 4],
 }
 
 /// keybindingService.ts `_keybindingHoldMode`: what to run when the held key goes up or the window loses focus.
@@ -57,7 +55,7 @@ struct HoldMode {
 
 impl Default for Keybindings {
     fn default() -> Self {
-        Keybindings { defaults: Vec::new(), overrides: Vec::new(), user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, system_wide: SystemWide::default(), logging: false, dispatching: None, hold_mode: None, single_modifier: None, single_modifier_clear: None, ignore_single_modifiers: [false; 4] }
+        Keybindings { defaults: Vec::new(), overrides: Vec::new(), user_file: None, watcher: None, reload: None, resolver: Resolver::new(Vec::new(), Vec::new()), generation: 0, chords: Vec::new(), chord_checker: None, system_wide: SystemWide::default(), logging: false, dispatching: None, hold_mode: None, single_modifier: None, single_modifier_clear: None }
     }
 }
 
@@ -324,19 +322,8 @@ impl Workbench {
     /// dispatches its single modifier chord (`shift shift`).
     fn single_modifier_dispatch(&mut self, chord: Chord, window: &mut Window, cx: &mut Context<Self>) {
         let Some(modifier) = chord.single_modifier_dispatch() else { return };
-        let ignored = match modifier {
-            "ctrl" => self.keybindings.ignore_single_modifiers[0],
-            "shift" => self.keybindings.ignore_single_modifiers[1],
-            "alt" => self.keybindings.ignore_single_modifiers[2],
-            _ => self.keybindings.ignore_single_modifiers[3],
-        };
-        self.keybindings.ignore_single_modifiers = [false; 4];
         let current = self.keybindings.single_modifier.take();
         self.keybindings.single_modifier_clear = None;
-        if ignored {
-            self.log_keybinding(&format!("+ Ignoring single modifier {modifier} due to it being pressed together with other keys."));
-            return;
-        }
         let Some(current) = current else {
             self.log_keybinding(&format!("+ Storing single modifier for possible chord {modifier}."));
             self.keybindings.single_modifier = Some(modifier);
@@ -363,15 +350,14 @@ impl Workbench {
         self.finish_dispatch(resolution, chord, in_chord_mode, window, cx);
     }
 
-    /// `_singleModifierDispatch` of any other key going up: its modifiers no longer count as pressed alone, and a
-    /// modifier waiting for its second press is dropped.
+    /// `_singleModifierDispatch` of any other key going up: a modifier waiting for its second press is dropped.
+    /// `_ignoreSingleModifiers` has no port: GPUI sends no lone modifier keystroke for a modifier held while another
+    /// key went down, so there is no release to ignore.
     fn single_modifier_key_up(&mut self, keystroke: &Keystroke) {
         // The modifier keys themselves come as the keystrokes of `single_modifier_dispatch`.
         if matches!(keystroke.key.as_str(), "shift" | "control" | "alt" | "platform" | "function") {
             return;
         }
-        let m = &keystroke.modifiers;
-        self.keybindings.ignore_single_modifiers = [m.control, m.shift, m.alt, m.platform];
         if self.keybindings.single_modifier.take().is_some() {
             self.log_keybinding("+ Clearing single modifier due to other key up.");
         }
