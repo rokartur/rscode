@@ -47,7 +47,7 @@ fn the_code_editor_draws_with_the_configured_font(cx: &mut gpui::TestAppContext)
         let metrics = workbench.editor_metrics(workbench.editors.active().unwrap(), window);
         assert_eq!((metrics.font_family, metrics.font_size, metrics.line_height), (EDITOR_FONT, 13.5, 24.));
         assert_eq!(workbench.global_editor_font(window), EditorFont { family: EDITOR_FONT, size: 13.5, line_height: 20. });
-        assert_eq!(workbench.global_editor_line_height(), 20.);
+        assert_eq!(workbench.global_editor_font_info().line_height, 20.);
     });
     std::fs::remove_dir_all(dir).unwrap();
 }

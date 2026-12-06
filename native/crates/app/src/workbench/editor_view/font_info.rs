@@ -37,7 +37,8 @@ impl Workbench {
         bare_font_info(family, self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier())
     }
 
-    /// `editor_font`'s size, which needs no font: the size of the text the editor's decorations measure in em.
+    /// `editor_font_info`'s size without its family lookup (a lock and the option's `String`): the em of the
+    /// decorations, read once per inlay hint, color box or code lens.
     pub(in crate::workbench) fn editor_font_size(&self, editor: &OpenEditor) -> f32 {
         self.editor_option(editor, &FONT_SIZE) * self.editor_zoom.multiplier()
     }
@@ -70,11 +71,6 @@ impl Workbench {
     pub(in crate::workbench) fn global_editor_font_info(&self) -> EditorFont {
         let family = RESOLVED.lock().unwrap().get(&self.global_editor_option(&FONT_FAMILY)).copied().unwrap_or(EDITOR_FONT);
         bare_font_info(family, self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier())
-    }
-
-    /// The line height of `global_editor_font`, which needs no font.
-    pub(in crate::workbench) fn global_editor_line_height(&self) -> f32 {
-        self.global_editor_font_info().line_height
     }
 }
 

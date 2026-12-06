@@ -739,7 +739,7 @@ impl Workbench {
     }
 
     fn multi_diff_line_height(&self) -> f32 {
-        self.global_editor_line_height()
+        self.global_editor_font_info().line_height
     }
 
     /// A side's lines: an empty model without a resource, none while its model is not open.

@@ -212,7 +212,7 @@ impl Workbench {
     }
 
     fn disassembly_line_height(&self) -> f32 {
-        self.global_editor_line_height()
+        self.global_editor_font_info().line_height
     }
 
     /// The instruction breakpoint at an address, its reference's base address known (`_instructionBpList`).
