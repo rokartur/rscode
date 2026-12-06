@@ -584,7 +584,7 @@ impl Workbench {
         let docs = match &item.documentation {
             Value::String(text) => Some(div().px(px(5.)).py(px(4.)).when(detail.is_none(), |docs| docs.mr(px(24.))).whitespace_normal().child(text.clone())),
             Value::Object(_) => {
-                let style = super::markdown_view::MarkdownStyle { font_size: font.size, line_height: font.line_height, foreground: self.foreground_or("editorSuggestWidget.foreground"), action_handler: None, code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false };
+                let style = super::markdown_view::MarkdownStyle { font_size: font.size, line_height: font.line_height, foreground: self.foreground_or("editorSuggestWidget.foreground"), action_handler: None, code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: Some(self.editor_font_info(editor)) };
                 let blocks = crate::markdown::parse(&crate::markdown::MarkdownString::from_value(&item.documentation));
                 Some(div().px(px(5.)).py(px(4.)).child(self.markdown_blocks("suggest-details", &blocks, style, &editor.document().language_id, cx)))
             }

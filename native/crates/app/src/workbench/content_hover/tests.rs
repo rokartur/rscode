@@ -653,3 +653,18 @@ fn show_hover_focuses_the_accessible_view_toolbar_actions_hover(cx: &mut TestApp
     assert!(accessible_view(&workbench, cx).is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// contentHoverWidget.ts `_updateFont`: the hover's text takes the editor's line height, a code block in it the
+/// editor's font (editorMarkdownCodeBlockRenderer.ts `getFontInfo`).
+#[gpui::test]
+fn the_hover_takes_the_editor_font(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _messages) = open(cx, "font");
+    let height = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.content_hover.content_height.get());
+    show_markdown(&workbench, cx, "word\n\n```\ncode\n```");
+    let default = height(&workbench, cx);
+    workbench.update(cx, |workbench, _| workbench.update_setting("editor.fontSize", json!(20)));
+    show_markdown(&workbench, cx, "word\n\n```\ncode\n```");
+    // A paragraph and a code line, each 30px high at 20px for 18px at 12px.
+    assert_eq!(height(&workbench, cx) - default, 2. * 12.);
+    std::fs::remove_dir_all(dir).unwrap();
+}

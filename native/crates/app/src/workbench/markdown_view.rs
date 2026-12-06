@@ -5,6 +5,7 @@ use gpui::{AnyElement, BorderStyle, Context, Div, FontStyle, FontWeight, Interac
 use serde_json::Value;
 
 use super::Workbench;
+use super::editor_view::font_info::EditorFont;
 use super::text_selection::{TextSurface, text_rows};
 use crate::markdown::{Block, Inline};
 
@@ -27,6 +28,9 @@ pub(super) struct MarkdownStyle {
     pub code_background: Option<Rgba>,
     /// `userSelect: text`: the text takes part in the window's one `TextSelection`.
     pub selectable: bool,
+    /// editorMarkdownCodeBlockRenderer.ts `getFontInfo`: the font of a code block, the code editor's under an editor
+    /// widget; none draws it in the port's editor font at 12px.
+    pub code_font: Option<EditorFont>,
 }
 
 /// The selectable markdown's texts in the window's `TextSelection`.
@@ -51,7 +55,7 @@ impl Workbench {
                 let size = style.font_size * scale;
                 div().text_size(px(size)).line_height(px(size * 1.1)).font_weight(FontWeight::BOLD).child(self.markdown_inline(id, inline, MarkdownStyle { font_size: size, line_height: size * 1.1, ..style }, cx))
             }
-            Block::Code { language, text } => self.markdown_code(language, text, model_language, style.selectable),
+            Block::Code { language, text } => self.markdown_code(language, text, model_language, style),
             Block::List { start, items } => {
                 let mut list = div().flex().flex_col().pl(px(20.));
                 for (index, item) in items.iter().enumerate() {
@@ -77,21 +81,22 @@ impl Workbench {
 
     /// `tokenizeToString` of the code in the language its alias names, else the model's, in the editor's font
     /// (`applyFontInfo`).
-    fn markdown_code(&self, language: &str, text: &str, model_language: &str, selectable: bool) -> Div {
+    fn markdown_code(&self, language: &str, text: &str, model_language: &str, style: MarkdownStyle) -> Div {
         let language = match language {
             "" => model_language.to_owned(),
             alias => self.language_by_name(alias).unwrap_or_else(|| "plaintext".to_owned()),
         };
         let tokens = crate::syntax::Tokenization::new(self.languages.grammars.grammar(&language));
         let lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
-        let line_height = crate::editor::LINE_HEIGHT;
-        let mut code = div().flex().flex_col().font_family(EDITOR_FONT).text_size(px(EDITOR_FONT_SIZE)).line_height(px(line_height));
+        let font = style.code_font.unwrap_or(EditorFont { family: EDITOR_FONT, size: EDITOR_FONT_SIZE, line_height: crate::editor::LINE_HEIGHT });
+        let line_height = font.line_height;
+        let mut code = div().flex().flex_col().font_family(font.family).text_size(px(font.size)).line_height(px(line_height));
         for index in 0..lines.len() {
             let separator = if index == 0 { "\n\n" } else { "\n" };
             let runs = tokens.token_styles(&self.theme, &lines, index, 4);
             let content = crate::editor::expand_tabs(&lines[index], 4);
             let line = StyledText::new(content.clone()).with_highlights(runs);
-            let selection = selectable.then(|| self.selectable_text(MARKDOWN_TEXTS, line.layout(), content.clone().into(), separator));
+            let selection = style.selectable.then(|| self.selectable_text(MARKDOWN_TEXTS, line.layout(), content.clone().into(), separator));
             code = code.child(div().relative().min_h(px(line_height)).children(selection).child(line));
         }
         div().child(code)
