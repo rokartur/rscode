@@ -206,6 +206,31 @@ fn the_initial_hint_stays_when_the_terminal_loses_focus(cx: &mut TestAppContext)
 }
 
 /// The content-width ui-pair: a terminal tab's icon is a `predefined-file-icon`, a 13px glyph 3px into its box.
+/// terminal.clipboard.contribution.ts `pasteSelection`: Shift+Insert pastes the selection clipboard on Linux.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn shift_insert_pastes_the_selection_clipboard(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.auxiliary_windows.main_window = Some(window.window_handle());
+        workbench.execute_command("workbench.action.createTerminalEditorSameGroup", Vec::new(), window, cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("keybindings-unused.json"));
+        let id = workbench.active_terminal_editor().unwrap();
+        workbench.terminal_view.instance_mut(id).unwrap().recording = Some(crate::terminal::Recording { events: Vec::new(), last_event: std::time::Instant::now() });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| cx.write_to_primary(gpui::ClipboardItem::new_string("selected".into())));
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("copied".into()));
+    cx.simulate_keystrokes("shift-insert");
+    let events = workbench.update(cx, |workbench, _| {
+        let id = workbench.active_terminal_editor().unwrap();
+        workbench.terminal_view.instance_mut(id).unwrap().recording.take().unwrap().events
+    });
+    assert_eq!(events[events.len() - 2..], [serde_json::json!({ "type": "command", "id": "workbench.action.terminal.pasteSelection" }), serde_json::json!({ "type": "input", "data": "selected" })]);
+}
+
 #[gpui::test]
 fn a_terminal_editor_tab_draws_its_icon_as_a_predefined_file_icon(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();

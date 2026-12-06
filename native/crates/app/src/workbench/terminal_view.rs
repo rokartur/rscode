@@ -469,6 +469,16 @@ impl Workbench {
             cx.notify();
             Outcome::done()
         });
+        // terminal.clipboard.contribution.ts `pasteSelection`: Linux pastes the selection clipboard (Shift+Insert).
+        #[cfg(target_os = "linux")]
+        self.commands.register("workbench.action.terminal.pasteSelection", |workbench, _, _, cx| {
+            let text = cx.read_from_primary().and_then(|item| item.text());
+            if let (Some(text), Some(instance)) = (text, workbench.terminal_view.active_instance_mut()) {
+                instance.paste(&text);
+            }
+            cx.notify();
+            Outcome::done()
+        });
         self.commands.register("workbench.action.terminal.selectAll", |workbench, _, _, cx| {
             if let Some(instance) = workbench.terminal_view.active_instance_mut() {
                 instance.select_all();
