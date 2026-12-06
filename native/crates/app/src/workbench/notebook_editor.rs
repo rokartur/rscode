@@ -16,7 +16,7 @@ use super::hover::{HoverContent, HoverOptions};
 use super::host_requests::uri_parts;
 use super::list_scroll::{ListId, ListScroller};
 use crate::editor::edit_stack::UndoElement;
-use crate::editor::{LINE_HEIGHT, OpenEditor};
+use crate::editor::OpenEditor;
 use crate::notebook::kernels::ExecutionState;
 use crate::notebook::layout::{self, CellInput, CellLayout};
 use crate::notebook::outline;
@@ -379,7 +379,7 @@ impl Workbench {
         let font_size = self.setting(FONT_SIZE.key).as_f64().unwrap_or(12.);
         let setting_number = |key: &str| self.setting(key).as_f64().filter(|value| *value > 0.);
         let output_font_size = setting_number("notebook.output.fontSize").unwrap_or(font_size);
-        let output_line_height = setting_number("notebook.output.lineHeight").map_or(LINE_HEIGHT as f64, |height| if height < 8. { height * output_font_size } else { height }).round();
+        let output_line_height = setting_number("notebook.output.lineHeight").map_or(self.global_editor_font_info().line_height as f64, |height| if height < 8. { height * output_font_size } else { height }).round();
         let line_limit = self.setting("notebook.output.textLineLimit").as_f64().unwrap_or(30.);
         let editor_font = self.setting(FONT_FAMILY.key);
         let output_font = self.setting("notebook.output.fontFamily").as_str().filter(|font| !font.is_empty()).map(str::to_owned).or(editor_font.as_str().map(str::to_owned)).unwrap_or_default();
@@ -1104,8 +1104,9 @@ impl Workbench {
         Some(self.icon(entry.icon, 16., 16., foreground).flex_none())
     }
 
+    /// notebookOptions.ts lays the cells out with the `editor` configuration's font info, the one a cell draws with.
     fn notebook_line_height(&self) -> f32 {
-        LINE_HEIGHT * self.editor_zoom.multiplier()
+        self.global_editor_font_info().line_height
     }
 
     fn cell_line_count(&self, cell_uri: &Value) -> usize {
