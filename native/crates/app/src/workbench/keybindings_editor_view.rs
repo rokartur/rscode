@@ -479,7 +479,7 @@ impl Workbench {
     fn refresh_keybindings_model(&mut self) {
         let registered: Vec<&str> = self.commands.ids().collect();
         let keybindings = &self.keybindings;
-        self.keybindings_editor.model = Model::new(keybindings.resolver.keybindings(), &keybindings.defaults, &self.quick_access.menu, &registered);
+        self.keybindings_editor.model = Model::new(crate::keybindings::OS, keybindings.resolver.keybindings(), &keybindings.defaults, &self.quick_access.menu, &registered);
         self.keybindings_editor.model_generation = keybindings.generation;
     }
 
