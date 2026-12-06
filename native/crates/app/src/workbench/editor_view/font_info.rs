@@ -93,12 +93,12 @@ pub(in crate::workbench) fn font_family_candidates(list: &str) -> impl Iterator<
     list.split(',').map(|name| name.trim().trim_matches(|quote| quote == '"' || quote == '\'').trim()).filter(|name| !name.is_empty()).map(|name| if name.eq_ignore_ascii_case("monospace") { EDITOR_FONT } else { name })
 }
 
-/// Each `editor.fontFamily` list resolved, to its family.
+/// Each `font-family` list resolved (`editor.fontFamily`, `terminal.integrated.fontFamily`), to its family.
 static RESOLVED: LazyLock<Mutex<HashMap<String, &'static str>>> = LazyLock::new(Default::default);
 
 /// The first family of `list` the platform has, as the browser picks it, else the port's editor font. Each list
 /// is resolved once; a family lives as long as the process, one per installed family at most.
-fn resolve_family(list: &str, window: &Window) -> &'static str {
+pub(in crate::workbench) fn resolve_family(list: &str, window: &Window) -> &'static str {
     if let Some(family) = RESOLVED.lock().unwrap().get(list) {
         return family;
     }
