@@ -16,8 +16,6 @@ use crate::workbench::hover::HoverOptions;
 /// zoneWidget.ts: the arrow is `round(lineHeight / 3)` high, the frame `frameWidth` 1.
 const ARROW_HEIGHT: f32 = 6.;
 const FRAME_WIDTH: f32 = 1.;
-/// peekView.ts `_doLayout`: `ceil(lineHeight * 1.2)`.
-const HEAD_HEIGHT: f32 = 22.;
 
 /// The shown widget: its zone in the editor of `model_id`, the change it shows, and the inline diff its embedded
 /// editor (`EditorGroup::peek_editor`, `PeekOwner::QuickDiff`) draws.
@@ -277,7 +275,7 @@ impl Workbench {
     /// `revealChange`: the embedded editor centers the lines around the change, in a peek `height` high.
     fn reveal_quick_diff_change(&mut self, change: &QuickDiffChange, height: f32) {
         let Some(embedded) = self.editors.peek_editor(PeekOwner::QuickDiff).map(|editor| editor.model_id) else { return };
-        let body_height = height - 2. * ARROW_HEIGHT - 2. * FRAME_WIDTH - HEAD_HEIGHT - 1.;
+        let body_height = height - 2. * ARROW_HEIGHT - 2. * FRAME_WIDTH - self.peek_head_height() - 1.;
         let viewport = Viewport { height: body_height, sticky_scroll_lines: 0, ..self.code_editor_viewport(embedded) };
         let peek = self.editors.peek_editors.iter_mut().find(|peek| peek.owner == PeekOwner::QuickDiff).expect("just shown");
         peek.viewport = viewport;
@@ -467,9 +465,10 @@ impl Workbench {
             .children(picker)
             .child(div().whitespace_nowrap().text_color(self.color("peekViewTitleLabel.foreground")).child(editor.document().name()))
             .child(div().whitespace_nowrap().ml(px(0.5 * 0.9 * 13.)).text_size(px(0.9 * 13.)).text_color(self.color("peekViewTitleDescription.foreground")).child(detail));
+        let head_height = self.peek_head_height();
         let head = div()
-            .h(px(HEAD_HEIGHT))
-            .line_height(px(HEAD_HEIGHT))
+            .h(px(head_height))
+            .line_height(px(head_height))
             .flex()
             .justify_between()
             .flex_nowrap()
@@ -477,7 +476,7 @@ impl Workbench {
             .when_some(self.theme.color("peekViewTitle.background"), |head, color| head.bg(color))
             .child(title)
             .child(self.quick_diff_actions(editor, entry, widget, window, cx));
-        let body = self.quick_diff_body(container_height - HEAD_HEIGHT, window, cx);
+        let body = self.quick_diff_body(container_height - head_height, window, cx);
         let container = div()
             .absolute()
             .top(px(ARROW_HEIGHT))

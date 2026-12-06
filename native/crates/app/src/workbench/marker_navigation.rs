@@ -20,8 +20,6 @@ use crate::markers::{ERROR, INFO, Marker, MarkerService, ReadOptions, WARNING};
 /// zoneWidget.ts: the arrow is a third of a line high, the frame `frameWidth` 1.
 const ARROW_HEIGHT: f32 = 6.;
 const FRAME_WIDTH: f32 = 1.;
-/// peekView.ts `_doLayout`: `ceil(lineHeight * 1.2)`.
-const HEAD_HEIGHT: f32 = 22.;
 const UI_FONT: &str = ".SystemUIFont";
 
 /// A 1-based line and UTF-16 column, as markers count.
@@ -412,9 +410,10 @@ impl Workbench {
             .child(self.peek_action("arrow-down", "Go to Next Problem (Error, Warning, Info)", "editor.action.marker.next", cx))
             .child(self.peek_action("arrow-up", "Go to Previous Problem (Error, Warning, Info)", "editor.action.marker.prev", cx))
             .child(self.peek_action("close", "Close", "closeMarkersNavigation", cx));
+        let head_height = self.peek_head_height();
         let head = div()
-            .h(px(HEAD_HEIGHT))
-            .line_height(px(HEAD_HEIGHT))
+            .h(px(head_height))
+            .line_height(px(head_height))
             .flex()
             .justify_between()
             .flex_nowrap()
@@ -423,7 +422,7 @@ impl Workbench {
             .child(title)
             .child(actions);
         let body = div()
-            .h(px(container_height - HEAD_HEIGHT))
+            .h(px(container_height - head_height))
             .border_t(px(1.))
             .border_color(frame)
             .bg(self.color("editorMarkerNavigation.background"))

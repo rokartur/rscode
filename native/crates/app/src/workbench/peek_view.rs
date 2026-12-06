@@ -9,9 +9,8 @@ use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::editor::{OpenEditor, PeekOwner, Position, Selection, TextDocument, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, column_x};
 
-/// zoneWidget.ts: the arrow is a third of a line high; peekView.ts: the head is 1.2 lines.
+/// zoneWidget.ts: the arrow is a third of a line high.
 pub(super) const ARROW_HEIGHT: f32 = 6.;
-pub(super) const HEAD_HEIGHT: f32 = 22.;
 pub(super) const UI_FONT: &str = ".SystemUIFont";
 
 /// The peeks that can be open: the references peek, the call or type hierarchy peek and the test results peek.
@@ -117,7 +116,7 @@ impl Workbench {
     /// peekView.ts `_doLayout`: the container less the head and the body's 1px top border.
     pub(super) fn peek_body_height(&self, kind: PeekKind) -> f32 {
         let Some(layout) = self.peek_layout(kind) else { return 0. };
-        layout.height_in_lines * self.editors.viewport.line_height - 2. * ARROW_HEIGHT - (HEAD_HEIGHT + 1.)
+        layout.height_in_lines * self.editors.viewport.line_height - 2. * ARROW_HEIGHT - (self.peek_head_height() + 1.)
     }
 
     /// The peek over its zone: the arrow, then the frame with `head` and the body `body` draws at the preview's width
@@ -158,7 +157,7 @@ impl Workbench {
         .w(px(2. * ARROW_HEIGHT))
         .h(px(ARROW_HEIGHT));
         let container_height = zone.height - 2. * ARROW_HEIGHT;
-        let body_height = container_height - HEAD_HEIGHT - 1.;
+        let body_height = container_height - self.peek_head_height() - 1.;
         let preview_width = ((width * layout.ratio).max(200.)).min(width - 100.);
         let (body, split) = body(preview_width, body_height, cx);
         let split_sash = split.then(|| self.peek_sash(kind, layout, PeekSash::Split, [preview_width - 2., 0., 4., body_height], (preview_width, width), cx));
@@ -206,11 +205,17 @@ impl Workbench {
         div().size_full().pt(px(39.)).flex().justify_center().text_size(px(13.)).font_family(UI_FONT).child(message).into_any_element()
     }
 
+    /// peekView.ts `_doLayout`: the head is `ceil(lineHeight * 1.2)` of the editor the peek is in.
+    pub(super) fn peek_head_height(&self) -> f32 {
+        (self.editors.viewport.line_height * 1.2).ceil()
+    }
+
     /// The head: the title, its description and meta, and the actions on the right.
     pub(super) fn peek_head(&self, title: Stateful<Div>, actions: Vec<AnyElement>) -> Div {
+        let head_height = self.peek_head_height();
         div()
-            .h(px(HEAD_HEIGHT))
-            .line_height(px(HEAD_HEIGHT))
+            .h(px(head_height))
+            .line_height(px(head_height))
             .flex()
             .justify_between()
             .flex_nowrap()
