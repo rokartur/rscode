@@ -446,9 +446,9 @@ impl Workbench {
             let text = if state == State::Loading { "Loading..." } else { "No suggestions." };
             widget = widget.flex_row().items_center().child(div().pl(px(22.)).child(text));
         } else {
-            widget = widget.child(self.suggest_rows(height - 2. - status_bar_height, status_bar_height > 0., cx));
+            widget = widget.child(self.suggest_rows(font, height - 2. - status_bar_height, status_bar_height > 0., cx));
             if status_bar_height > 0. {
-                widget = widget.child(self.suggest_status_bar(item_height, window, cx));
+                widget = widget.child(self.suggest_status_bar(font, item_height, window, cx));
             }
         }
         let mut layer = div().absolute().top_0().left_0().child(widget);
@@ -755,9 +755,9 @@ impl Workbench {
 
     /// suggestWidgetStatus.ts: the `suggestWidgetStatusbarMenu` actions, group `left` on the left and the rest on the
     /// right, as `TextOnlyMenuEntryActionViewItem`s: `title (keybinding)` with Enter as ⏎, joined by commas.
-    fn suggest_status_bar(&self, height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn suggest_status_bar(&self, font: EditorFont, height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let context = self.key_context(window);
-        let font_size = self.suggest_font().size;
+        let font_size = font.size;
         let bar = |left: bool, cx: &mut Context<Self>| {
             let actions = menu_group_actions(&self.menus, MenuId::SuggestWidgetStatusBar, &context, |group| (group == "left") == left);
             let mut commands = Vec::new();
@@ -801,8 +801,8 @@ impl Workbench {
             .child(right)
     }
 
-    fn suggest_rows(&self, height: f32, with_status_bar: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let visible = ((height / self.suggest_font().line_height).floor() as usize).max(1);
+    fn suggest_rows(&self, font: EditorFont, height: f32, with_status_bar: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let visible = ((height / font.line_height).floor() as usize).max(1);
         let (top, focused) = (self.suggest.widget.top, self.suggest.widget.focused);
         let frozen = self.suggest_widget_frozen();
         let items: Vec<CompletionItem> = self.suggest_items().iter().skip(top).take(visible).cloned().collect();
@@ -828,7 +828,7 @@ impl Workbench {
         let shown = items.len();
         for (offset, item) in items.into_iter().enumerate() {
             let index = top + offset;
-            let row = self.suggest_row(&item, index, focused == Some(index), frozen, cx);
+            let row = self.suggest_row(font, &item, index, focused == Some(index), frozen, cx);
             // roundedCorners.css: rows are 4px; suggestWidget.css clips the list to the widget's 8px inner corners, which
             // GPUI cannot, so the first and last rows take them; the last row keeps 4px above the status bar.
             list = list.child(row.rounded(px(4.)).when(offset == 0, |row| row.rounded_t(px(RADIUS))).when(offset + 1 == shown && !with_status_bar, |row| row.rounded_b(px(RADIUS))));
@@ -849,8 +849,7 @@ impl Workbench {
     }
 
     /// suggestWidgetRenderer.ts `renderElement`.
-    fn suggest_row(&self, item: &CompletionItem, index: usize, focused: bool, frozen: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let font = self.suggest_font();
+    fn suggest_row(&self, font: EditorFont, item: &CompletionItem, index: usize, focused: bool, frozen: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = if focused { self.foreground_or("editorSuggestWidget.selectedForeground") } else { self.foreground_or("editorSuggestWidget.foreground") };
         let (codicon, icon_color) = completion_kind_icon(item.kind);
         let icon_color = match (focused, icon_color) {
