@@ -211,8 +211,7 @@ fn filter_by_modifier_words() {
 #[test]
 fn filter_by_linux_modifier_words() {
     let items = [user("a1", "ctrl+meta+k"), user("b1", "ctrl+k")];
-    let registered: Vec<&str> = Vec::new();
-    let linux = Model::new(Os::Linux, &items, &items, &[], &registered);
+    let linux = Model::new(Os::Linux, &items, &items, &[], &[]);
     assert_eq!(keybinding_matches_of(&linux.fetch("super", false), "a1"), [chord("meta"), chord("")]);
     assert_eq!(keybinding_matches_of(&linux.fetch("ctrl super", false), "a1"), [chord("ctrl meta"), chord("")]);
     assert!(of(&linux.fetch("super", false), "b1").is_empty());
