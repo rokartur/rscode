@@ -197,7 +197,11 @@ impl Workbench {
     /// `_doDispatch`: runs the command bound to the key and keeps the key from the focused element.
     pub(super) fn dispatch_key(&mut self, keystroke: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
         if self.keybindings.hold_mode.is_some() {
-            return;
+            // A lone modifier keystroke is that modifier's key up (see below), and every key up ends hold mode.
+            if !is_lone_modifier_up(keystroke) {
+                return;
+            }
+            self.reset_keybinding_hold_mode(cx);
         }
         let native_event = crate::keyboard_layout::current_key_event();
         if native_event.is_some() {
@@ -228,8 +232,7 @@ impl Workbench {
         }
         if chord.is_modifier_key() {
             self.log_keybinding("\\ Keyboard event cannot be dispatched in keydown phase.");
-            // GPUI reports a modifier key once, as it goes up with no other key pressed while it was down.
-            if keystroke.modifiers == gpui::Modifiers::default() {
+            if is_lone_modifier_up(keystroke) {
                 self.single_modifier_dispatch(chord, window, cx);
             }
             return;
@@ -348,6 +351,9 @@ impl Workbench {
             self.log_keybinding(line);
         }
         self.finish_dispatch(resolution, chord, in_chord_mode, window, cx);
+        // The keystroke is also the modifier's release, which the elements' `on_modifiers_changed` must still see:
+        // upstream's key up listener only prevents the default.
+        cx.propagate();
     }
 
     /// `_singleModifierDispatch` of any other key going up: a modifier waiting for its second press is dropped.
@@ -355,7 +361,7 @@ impl Workbench {
     /// key went down, so there is no release to ignore.
     fn single_modifier_key_up(&mut self, keystroke: &Keystroke) {
         // The modifier keys themselves come as the keystrokes of `single_modifier_dispatch`.
-        if matches!(keystroke.key.as_str(), "shift" | "control" | "alt" | "platform" | "function") {
+        if is_lone_modifier_up(keystroke) {
             return;
         }
         if self.keybindings.single_modifier.take().is_some() {
@@ -777,6 +783,12 @@ impl Workbench {
         });
         self.commands.register("_extensionTests.getLogLevel", |workbench, _, _, _| Outcome::Ready(Ok(Value::from(crate::output::log_level_name(workbench.output.log_level)))));
     }
+}
+
+/// GPUI reports a modifier key once, as a keystroke with no modifiers when it goes up with no other key pressed while
+/// it was down.
+fn is_lone_modifier_up(keystroke: &Keystroke) -> bool {
+    matches!(keystroke.key.as_str(), "shift" | "control" | "alt" | "platform" | "function") && keystroke.modifiers == gpui::Modifiers::default()
 }
 
 /// contextKeyService.ts `stringifyURIs`: a context value's URIs become their `toString()`, which `in` compares.
