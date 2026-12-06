@@ -66,8 +66,8 @@ impl MainThreadFiles {
         let mut watcher = Watcher::new(move |changes| {
             let _ = workspace_sender.send((None, "file", changes));
         })?;
-        // workspaceWatcher.ts: a folder that cannot be watched (a missing folder, the inotify watch limit) is an
-        // `onDidWatchError` for the workbench to show, not an end of the session (issue 105).
+        // workspaceWatcher.ts `onDidWatchError`: a folder that cannot be watched (missing, inotify watch limit) does not end
+        // the session (issue 105); the ENOSPC prompt is not ported yet.
         for (index, (folder, excludes)) in folders.iter().enumerate() {
             if let Err(error) = watcher.watch(WORKSPACE_WATCH - index as u64, folder, true, excludes) {
                 eprintln!("[File Watcher] {}: {error}", folder.display());
