@@ -57,22 +57,27 @@ impl Workbench {
         bare_font_info(self.editor_font_family(editor), self.editor_option(editor, &FONT_SIZE), self.editor_option(editor, &LINE_HEIGHT), self.editor_zoom.multiplier())
     }
 
-    /// `editor_font_info` of the active code editor, else the configuration's in the port's editor font.
+    /// `editor_font_info` of the active code editor, else `global_editor_font_info`.
     pub(in crate::workbench) fn active_editor_font_info(&self) -> EditorFont {
         match self.editors.active() {
             Some(editor) => self.editor_font_info(editor),
-            None => bare_font_info(EDITOR_FONT, self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier()),
+            None => self.global_editor_font_info(),
         }
+    }
+
+    /// `global_editor_font` as an editor resolved it, else in the port's editor font: the font info of the views
+    /// that read the `editor` configuration (`createBareFontInfoFromRawSettings`).
+    pub(in crate::workbench) fn global_editor_font_info(&self) -> EditorFont {
+        let family = RESOLVED.lock().unwrap().get(&self.global_editor_option(&FONT_FAMILY)).copied().unwrap_or(EDITOR_FONT);
+        bare_font_info(family, self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier())
     }
 
     /// The line height of `global_editor_font`, which needs no font.
     pub(in crate::workbench) fn global_editor_line_height(&self) -> f32 {
-        bare_font_info(EDITOR_FONT, self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier()).line_height
+        self.global_editor_font_info().line_height
     }
 }
 
-/// `BareFontInfo._create`: a line height of 0 is the golden ratio of the font size, one under 8 a multiple of
-/// it; rounded, at least 8, then the zoom scales both and `FontInfo` truncates the line height.
 pub(in crate::workbench) fn bare_font_info(family: &'static str, font_size: f32, line_height: f32, zoom: f32) -> EditorFont {
     let line_height = match line_height {
         0. => GOLDEN_LINE_HEIGHT_RATIO * font_size,

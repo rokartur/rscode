@@ -57,8 +57,6 @@ use crate::workbench::editor_options::{COLUMN_SELECTION, CURSOR_STYLE, DOUBLE_CL
 
 /// The editor font when `editor.fontFamily` names no installed family, and of the widgets that do not read it yet.
 pub(super) const EDITOR_FONT: &str = "Menlo";
-/// `editor.fontSize` at zoom level 0, for the widgets that do not read it yet.
-pub(super) const EDITOR_FONT_SIZE: f32 = 12.;
 /// lineDecorationsWidth 10 plus 16 for the folding controls (editorOptions.ts layout).
 const DECORATIONS_WIDTH: f32 = 26.;
 /// The workbench text editor sets lineNumbersMinChars to 3 (textEditor.ts).

@@ -10,7 +10,7 @@ use super::Workbench;
 use super::editor_message::{MessagePart, horizontal_in_page};
 use super::input_box_view::{InputId, InputLook, InputView};
 use crate::commands::{Outcome, error_value};
-use crate::editor::{LINE_HEIGHT, OpenEditor, Position, VerticalReveal, char_column, utf16_column};
+use crate::editor::{OpenEditor, Position, VerticalReveal, char_column, utf16_column};
 use crate::host_sync::FileJob;
 use crate::input_box::InputBox;
 use crate::language_features::Candidate;
@@ -18,8 +18,6 @@ use crate::notifications::{Notification, Severity};
 use crate::workbench::editor_options::RENAME_ENABLE_PREVIEW;
 
 pub(super) const REGISTER: &str = "$registerRenameSupport";
-const EDITOR_FONT: &str = "Menlo";
-const EDITOR_FONT_SIZE: f32 = 12.;
 /// `RenameCandidateView.getLayoutInfo`: a candidate row's height is the line height and 2px above and below.
 const CANDIDATE_PADDING: f32 = 2.;
 
@@ -412,7 +410,8 @@ impl Workbench {
         let line_top = editor.line_top(view_line, viewport) - editor.scroll.top;
         let editor_bounds = self.text_area_bounds.get();
         let window_size = window.viewport_size().map(f32::from);
-        let zoom = viewport.line_height / LINE_HEIGHT;
+        // `_updateFont`: the input takes the editor's font info, the label 0.8 of its size.
+        let font = self.editor_font_info(editor);
         // .rename-box: a 1px border around the 26px input row, at least 200px wide; `.preview` adds 4px padding
         // (none below) and the 18.2px label.
         let preview_label = self.rename_supports_preview().then(|| {
@@ -446,11 +445,11 @@ impl Workbench {
             .child(
                 div()
                     .w(px(184.))
-                    .h(px(18. * zoom))
+                    .h(px(font.line_height))
                     .flex()
-                    .font_family(EDITOR_FONT)
-                    .text_size(px(EDITOR_FONT_SIZE * zoom))
-                    .line_height(px(LINE_HEIGHT * zoom))
+                    .font_family(font.family)
+                    .text_size(px(font.size))
+                    .line_height(px(font.line_height))
                     .child(self.input_text(InputId::Rename, InputLook { password: false, placeholder: None, focused }, cx)),
             );
         let shadow = self.theme.color("widget.shadow");
@@ -472,7 +471,7 @@ impl Workbench {
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .when(preview_label.is_some(), |element| element.pt(px(4.)).px(px(4.)))
             .child(row)
-            .children(preview_label.map(|label| div().w(px(200.)).h(px(18.2)).font_family(".SystemUIFont").line_height(px(18.2)).text_size(px(EDITOR_FONT_SIZE * zoom * 0.8)).opacity(0.8).child(label)));
+            .children(preview_label.map(|label| div().w(px(200.)).h(px(18.2)).font_family(".SystemUIFont").line_height(px(18.2)).text_size(px(font.size * 0.8)).opacity(0.8).child(label)));
         Some(deferred(element).with_priority(1).into_any_element())
     }
 }
