@@ -242,7 +242,8 @@ pub(super) fn xdg_trigger(accelerator: &str) -> Option<String> {
         _ => return None,
     };
     let mut trigger = Vec::new();
-    for (modifier, xdg) in [("Ctrl", "CTRL"), ("Alt", "ALT"), ("Shift", "SHIFT"), ("Cmd", "LOGO")] {
+    // `getElectronAccelerator` names the Meta key `Super` on Linux.
+    for (modifier, xdg) in [("Ctrl", "CTRL"), ("Alt", "ALT"), ("Shift", "SHIFT"), ("Super", "LOGO")] {
         if parts.contains(&modifier) {
             trigger.push(xdg.to_string());
         }
