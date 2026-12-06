@@ -443,7 +443,7 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .whitespace_nowrap()
-                .font_family(super::editor_view::EDITOR_FONT)
+                .font_family(metrics.font_family)
                 .text_size(px(metrics.font_size))
                 .text_color(placeholder)
                 .child(italic("Press "))
