@@ -66,8 +66,12 @@ impl MainThreadFiles {
         let mut watcher = Watcher::new(move |changes| {
             let _ = workspace_sender.send((None, "file", changes));
         })?;
+        // workspaceWatcher.ts: a folder that cannot be watched (a missing folder, the inotify watch limit) is an
+        // `onDidWatchError` for the workbench to show, not an end of the session (issue 105).
         for (index, (folder, excludes)) in folders.iter().enumerate() {
-            watcher.watch(WORKSPACE_WATCH - index as u64, folder, true, excludes)?;
+            if let Err(error) = watcher.watch(WORKSPACE_WATCH - index as u64, folder, true, excludes) {
+                eprintln!("[File Watcher] {}: {error}", folder.display());
+            }
         }
         let mut activation_schemes = HashSet::new();
         for extension in extensions {
@@ -588,5 +592,28 @@ mod tests {
         assert_eq!(events[0]["created"][0]["path"], "/nonexistent/User/settings.json");
         assert_eq!(events[0]["session"], 7);
         assert_eq!(events[1]["changed"][0], file_uri(&path));
+    }
+
+    /// workspaceWatcher.ts `onDidWatchError`: a workspace folder the watcher refuses leaves the session running.
+    #[test]
+    fn a_folder_that_cannot_be_watched_does_not_end_the_session() {
+        let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None)));
+        let watched = std::env::temp_dir().join(format!("watch-error-{}", std::process::id()));
+        std::fs::create_dir_all(&watched).unwrap();
+        let folders = [(PathBuf::from("/nonexistent/folder"), Vec::new()), (watched.clone(), Vec::new())];
+        let mut main_thread = MainThreadFiles::new(&folders, &[], settings, crate::Inbox::default().waker()).unwrap();
+        // The folder after the refused one is still watched.
+        let file = watched.join("a.txt");
+        let mut seen = false;
+        for _ in 0..100 {
+            std::fs::write(&file, "x").unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            if main_thread.take_events().iter().any(|event| event.to_string().contains("a.txt")) {
+                seen = true;
+                break;
+            }
+        }
+        std::fs::remove_dir_all(&watched).unwrap();
+        assert!(seen);
     }
 }
