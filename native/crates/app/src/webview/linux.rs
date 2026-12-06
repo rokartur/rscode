@@ -44,7 +44,28 @@ thread_local! {
 /// GTK lives on the thread that initialized it: GPUI's main thread on X11, which unit tests do not run on. GPUI on
 /// Wayland has no X window to hold the view.
 pub fn supported() -> bool {
-    SUPPORTED.with(|supported| *supported.get_or_init(|| std::thread::current().name() == Some("main") && gpui::guess_compositor() == "X11" && gtk::init().is_ok()))
+    SUPPORTED.with(|supported| *supported.get_or_init(|| std::thread::current().name() == Some("main") && gpui::guess_compositor() == "X11" && init_gtk()))
+}
+
+/// The GDK backends GTK may open once GPUI runs on `compositor` (gpui::guess_compositor): GPUI's X window is what the
+/// view embeds in, so GTK must open X11 too. Left to itself GTK tries Wayland first, and `wl_display_connect` takes
+/// `wayland-0` when `WAYLAND_DISPLAY` is unset, which GPUI reads as no Wayland session and falls back to X11 over;
+/// `embedded_window` then finds a Wayland display. `None` leaves GTK's own choice.
+fn gdk_backends(compositor: &str) -> Option<&'static str> {
+    (compositor == "X11").then_some("x11")
+}
+
+/// `gtk::init` with GDK held to the backend GPUI took. `gdk::set_allowed_backends` beats `GDK_BACKEND` and only counts
+/// before GDK opens its first display, so it comes first (gtk-rs asserts GTK initialized to read the default display, so
+/// `is_initialized` guards that); a display already open by then (another GTK user) is kept and checked, as
+/// `embedded_window` needs it X11.
+fn init_gtk() -> bool {
+    if !gtk::is_initialized()
+        && let Some(backends) = gdk_backends(gpui::guess_compositor())
+    {
+        gdk::set_allowed_backends(backends);
+    }
+    gtk::init().is_ok() && gdk::Display::default().is_some_and(|display| display.is::<gdkx11::X11Display>())
 }
 
 /// Runs GTK's pending events from GPUI's loop, which has no glib main context to share.
@@ -511,7 +532,15 @@ fn is_own_connection(table: &str, client: SocketAddrV4, proxy_port: u16, uid: u3
 mod tests {
     use std::net::{Ipv4Addr, SocketAddrV4};
 
-    use super::is_own_connection;
+    use super::{gdk_backends, is_own_connection};
+
+    /// GPUI on X11 (`WAYLAND_DISPLAY` unset in a Wayland desktop) holds GTK to X11; GPUI elsewhere leaves GTK alone.
+    #[test]
+    fn gtk_takes_the_backend_gpui_took() {
+        assert_eq!(gdk_backends("X11"), Some("x11"));
+        assert_eq!(gdk_backends("Wayland"), None);
+        assert_eq!(gdk_backends("headless"), None);
+    }
 
     fn loopback(last: u8, port: u16) -> SocketAddrV4 {
         SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, last), port)
