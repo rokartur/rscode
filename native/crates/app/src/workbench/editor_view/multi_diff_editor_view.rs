@@ -16,11 +16,11 @@ use super::diff_editor_view::{char_ranges, diagonal_fill};
 use super::diff_gutter::{GutterItem, HunkAction, hunk_context};
 use super::unchanged_regions_view::{BAR_BOX, PLACEHOLDER_HEIGHT, bar_cursor};
 use crate::diff_editor::unchanged_regions::{RevealPreference, UnchangedDrag};
-use super::{EDITOR_FONT, EditorMetrics, Workbench};
+use super::{EditorMetrics, Workbench};
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
 use crate::diff_editor::{Side, ZoneSide, diff_options};
-use crate::editor::{EditReason, LINE_HEIGHT, OpenEditor, Position, Scroll, TextDocument, Viewport, expand_tabs, split_query, uri_value};
+use crate::editor::{EditReason, OpenEditor, Position, Scroll, TextDocument, Viewport, expand_tabs, split_query, uri_value};
 use crate::workbench::comment_thread_floating::FloatingHost;
 use crate::workbench::comment_thread_floating_layout::Span;
 use crate::menus::{Entry, MenuId};
@@ -739,7 +739,7 @@ impl Workbench {
     }
 
     fn multi_diff_line_height(&self) -> f32 {
-        LINE_HEIGHT * self.editor_zoom.multiplier()
+        self.global_editor_line_height()
     }
 
     /// A side's lines: an empty model without a resource, none while its model is not open.
@@ -1230,7 +1230,7 @@ impl Workbench {
             .relative()
             .overflow_hidden()
             .bg(self.color("multiDiffEditor.background"))
-            .font_family(EDITOR_FONT)
+            .font_family(self.global_editor_font(window).family)
             .child(measure)
             .children(editors)
             .children(rows)
@@ -1246,7 +1246,7 @@ impl Workbench {
     /// A file's editor metrics: line numbers as wide as the longer side's last number.
     fn multi_diff_metrics(&self, file: &FileDiff, window: &Window) -> EditorMetrics {
         let line_count = [&file.original, &file.modified].into_iter().filter_map(|side| self.multi_diff_lines(side)).map(|lines| lines.len()).max().unwrap_or(1);
-        let mut metrics = EditorMetrics::measure_with_min_chars(window, line_count, super::LineNumbers::On, self.editor_zoom.multiplier(), LINE_NUMBERS_MIN_CHARS);
+        let mut metrics = EditorMetrics::measure_with_min_chars(window, self.global_editor_font(window), line_count, super::LineNumbers::On, LINE_NUMBERS_MIN_CHARS);
         metrics.decorations_width = LINE_DECORATIONS_WIDTH;
         metrics
     }

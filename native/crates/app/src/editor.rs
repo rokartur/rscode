@@ -635,7 +635,8 @@ pub fn char_advance(c: char, visible: usize, tab_size: usize) -> f32 {
 
 thread_local! {
     /// `typicalFullwidthCharacterWidth / typicalHalfwidthCharacterWidth` of the editor font, as the UI thread measured
-    /// it; two cells before. The editor font is fixed (`EDITOR_FONT`), so one value serves every editor.
+    /// it; two cells before. One value serves every editor: the font of the editor measured last (`EditorMetrics::measure`),
+    /// which differs only where a `[lang]` block sets another `editor.fontFamily`.
     static FULL_WIDTH_COLUMNS: Cell<f32> = const { Cell::new(2.) };
 }
 

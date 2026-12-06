@@ -10,7 +10,6 @@ use gpui::{AnyElement, Context, Modifiers, MouseButton, MouseDownEvent, Task, Wi
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::editor_view::EDITOR_FONT;
 use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::commands::Outcome;
@@ -31,7 +30,6 @@ const MAX_DECORATORS: usize = 1500;
 const CACHE_SIZE: usize = 50;
 /// Menlo's advance is 1233/2048 em: the editor font's char width per px of font size, for the padding's px.
 pub(super) const EDITOR_CHAR_EM: f32 = 1233. / 2048.;
-const EDITOR_FONT_SIZE: f32 = 12.;
 
 #[derive(Default)]
 pub(super) struct InlayHints {
@@ -433,12 +431,12 @@ impl Workbench {
     }
 
     fn inlay_hint_layout(&self, editor: &OpenEditor) -> HintLayout {
-        let editor_font_size = EDITOR_FONT_SIZE * self.editor_zoom.multiplier();
+        let editor_font_size = self.editor_font_size(editor);
         // `_getLayoutInfo`: the editor's font size when the setting is under 5 or over the editor's.
         let size = self.suggest_setting(editor, "editor.inlayHints.fontSize").as_f64().unwrap_or(0.) as f32;
         let font_size = if size < 5. || size > editor_font_size { editor_font_size } else { size };
         let family = self.suggest_setting(editor, "editor.inlayHints.fontFamily");
-        let family = family.as_str().filter(|family| !family.is_empty()).unwrap_or(EDITOR_FONT).to_owned();
+        let family = family.as_str().filter(|family| !family.is_empty()).unwrap_or(self.editor_font_family(editor)).to_owned();
         let padding = self.suggest_setting(editor, "editor.inlayHints.padding") == json!(true);
         let maximum_length = self.suggest_setting(editor, "editor.inlayHints.maximumLength").as_u64().unwrap_or(43) as usize;
         HintLayout { font_size, editor_font_size, family, padding, maximum_length }

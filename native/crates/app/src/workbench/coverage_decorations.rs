@@ -142,7 +142,7 @@ impl Workbench {
 
     /// The `countBadge` before each primary range (`id` its index) and the indicator after each missed branch.
     fn coverage_injections(&self, ranges: &[InlineCoverage]) -> Vec<InjectedText> {
-        let font_size = super::editor_view::EDITOR_FONT_SIZE * self.editor_zoom.multiplier();
+        let font_size = self.active_editor_font_size();
         let char_width = self.editors.viewport.char_width;
         let mut injections = Vec::new();
         for (id, range) in ranges.iter().enumerate() {
@@ -199,7 +199,7 @@ impl Workbench {
 
     /// A `coverage-deco-inline-count` badge, or the `coverage-deco-branch-miss-indicator` with its `question` icon.
     pub(super) fn coverage_injection_element(&self, content: &str, left: f32, line_height: f32) -> AnyElement {
-        let font_size = super::editor_view::EDITOR_FONT_SIZE * self.editor_zoom.multiplier();
+        let font_size = self.active_editor_font_size();
         let char_width = self.editors.viewport.char_width;
         if content == BRANCH_MISS_INDICATOR {
             let icon = self.icon("question", line_height / 2., line_height / 2., self.color("editor.foreground"));

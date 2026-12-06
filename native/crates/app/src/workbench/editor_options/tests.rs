@@ -58,6 +58,15 @@ fn the_font_size_is_clamped_with_the_platform_default() {
     assert!(validate(&FONT_FAMILY, Value::Null).ends_with("monospace"));
 }
 
+/// editorOptions.ts `EditorLineHeight`: 0 by default, clamped to 0 to 150.
+#[test]
+fn the_line_height_is_clamped() {
+    assert_eq!(validate(&LINE_HEIGHT, Value::Null), 0.);
+    assert_eq!(validate(&LINE_HEIGHT, json!(-3)), 0.);
+    assert_eq!(validate(&LINE_HEIGHT, json!(1.6)), 1.6);
+    assert_eq!(validate(&LINE_HEIGHT, json!(500)), 150.);
+}
+
 /// editorOptions.ts `stringSet`: a value outside the set is the default.
 #[test]
 fn a_string_set_option_falls_back_to_its_default() {

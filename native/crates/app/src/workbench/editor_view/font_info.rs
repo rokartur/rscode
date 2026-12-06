@@ -1,0 +1,110 @@
+//! fontInfo.ts `BareFontInfo._create` and fontInfoFromSettings.ts: the code editor's font family, size and line
+//! height from `editor.fontFamily`, `editor.fontSize` and `editor.lineHeight`, scaled by the editor zoom.
+
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
+use gpui::{Window, font};
+
+use super::EDITOR_FONT;
+use crate::editor::OpenEditor;
+use crate::workbench::Workbench;
+use crate::workbench::editor_options::{FONT_FAMILY, FONT_SIZE, LINE_HEIGHT};
+
+/// fontInfo.ts `GOLDEN_LINE_HEIGHT_RATIO`.
+const GOLDEN_LINE_HEIGHT_RATIO: f32 = if cfg!(target_os = "macos") { 1.5 } else { 1.35 };
+/// fontInfo.ts `MINIMUM_LINE_HEIGHT`.
+const MINIMUM_LINE_HEIGHT: f32 = 8.;
+
+/// The font a code editor draws its text with, the zoom applied.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(in crate::workbench) struct EditorFont {
+    pub(in crate::workbench) family: &'static str,
+    pub(in crate::workbench) size: f32,
+    pub(in crate::workbench) line_height: f32,
+}
+
+impl Workbench {
+    /// fontInfoFromSettings.ts `createBareFontInfoFromValidatedSettings` of `editor`'s options, with the editor zoom.
+    pub(in crate::workbench) fn editor_font(&self, editor: &OpenEditor, window: &Window) -> EditorFont {
+        let family = resolve_family(&self.editor_option(editor, &FONT_FAMILY), window);
+        bare_font_info(family, self.editor_option(editor, &FONT_SIZE), self.editor_option(editor, &LINE_HEIGHT), self.editor_zoom.multiplier())
+    }
+
+    /// `editor_font` outside a code editor: no language override.
+    pub(in crate::workbench) fn global_editor_font(&self, window: &Window) -> EditorFont {
+        let family = resolve_family(&self.global_editor_option(&FONT_FAMILY), window);
+        bare_font_info(family, self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier())
+    }
+
+    /// `editor_font`'s size, which needs no font: the size of the text the editor's decorations measure in em.
+    pub(in crate::workbench) fn editor_font_size(&self, editor: &OpenEditor) -> f32 {
+        self.editor_option(editor, &FONT_SIZE) * self.editor_zoom.multiplier()
+    }
+
+    /// `editor_font_size` of the active code editor, else the configuration's.
+    pub(in crate::workbench) fn active_editor_font_size(&self) -> f32 {
+        self.active_editor_option(&FONT_SIZE) * self.editor_zoom.multiplier()
+    }
+
+    /// `editor_font`'s family where the editor's text resolved it, for the parts drawn inside it.
+    pub(in crate::workbench) fn editor_font_family(&self, editor: &OpenEditor) -> &'static str {
+        RESOLVED.lock().unwrap().get(&self.editor_option(editor, &FONT_FAMILY)).copied().unwrap_or(EDITOR_FONT)
+    }
+
+    /// The line height of `global_editor_font`, which needs no font.
+    pub(in crate::workbench) fn global_editor_line_height(&self) -> f32 {
+        bare_font_info(EDITOR_FONT, self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier()).line_height
+    }
+}
+
+/// `BareFontInfo._create`: a line height of 0 is the golden ratio of the font size, one under 8 a multiple of
+/// it; rounded, at least 8, then the zoom scales both and `FontInfo` truncates the line height.
+pub(in crate::workbench) fn bare_font_info(family: &'static str, font_size: f32, line_height: f32, zoom: f32) -> EditorFont {
+    let line_height = match line_height {
+        0. => GOLDEN_LINE_HEIGHT_RATIO * font_size,
+        height if height < MINIMUM_LINE_HEIGHT => height * font_size,
+        height => height,
+    };
+    let line_height = line_height.round().max(MINIMUM_LINE_HEIGHT);
+    EditorFont { family, size: font_size * zoom, line_height: (line_height * zoom).trunc() }
+}
+
+/// The CSS `font-family` list's families in order, unquoted; a generic `monospace` is the port's editor font.
+pub(in crate::workbench) fn font_family_candidates(list: &str) -> impl Iterator<Item = &str> {
+    list.split(',').map(|name| name.trim().trim_matches(|quote| quote == '"' || quote == '\'').trim()).filter(|name| !name.is_empty()).map(|name| if name.eq_ignore_ascii_case("monospace") { EDITOR_FONT } else { name })
+}
+
+/// Each `editor.fontFamily` list resolved, to its family.
+static RESOLVED: LazyLock<Mutex<HashMap<String, &'static str>>> = LazyLock::new(Default::default);
+
+/// The first family of `list` the platform has, as the browser picks it, else the port's editor font. Each list
+/// is resolved once; a family lives as long as the process, one per installed family at most.
+fn resolve_family(list: &str, window: &Window) -> &'static str {
+    if let Some(family) = RESOLVED.lock().unwrap().get(list) {
+        return family;
+    }
+    let text_system = window.text_system();
+    let installed = |name: &str| {
+        let font_id = text_system.resolve_font(&font(name.to_string()));
+        text_system.get_font_for_id(font_id).is_some_and(|font| font.family == name)
+    };
+    let family = font_family_candidates(list).find(|name| *name == EDITOR_FONT || installed(name)).unwrap_or(EDITOR_FONT);
+    let family = intern(family);
+    RESOLVED.lock().unwrap().insert(list.to_string(), family);
+    family
+}
+
+fn intern(family: &str) -> &'static str {
+    static FAMILIES: LazyLock<Mutex<Vec<&'static str>>> = LazyLock::new(Default::default);
+    let mut families = FAMILIES.lock().unwrap();
+    if let Some(interned) = families.iter().find(|interned| **interned == family) {
+        return interned;
+    }
+    let interned: &'static str = Box::leak(family.to_owned().into_boxed_str());
+    families.push(interned);
+    interned
+}
+
+#[cfg(test)]
+mod tests;

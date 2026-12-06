@@ -19,6 +19,7 @@ use gpui::{
 pub(super) mod diff_editor_view;
 pub(super) mod diff_gutter;
 pub(super) mod drag_and_drop;
+pub(super) mod font_info;
 pub(super) mod injected_text_view;
 pub(super) mod merge_editor_view;
 pub(super) mod multi_diff_editor_view;
@@ -34,6 +35,8 @@ pub(super) mod unchanged_regions_view;
 use files::encoding::SUPPORTED_ENCODINGS;
 use serde_json::{Value, json};
 
+use font_info::EditorFont;
+
 use super::Workbench;
 use super::minimap_view::minimap_info;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
@@ -43,7 +46,7 @@ use super::model_events::Cursor;
 use crate::brackets::BracketRange;
 use crate::editor::minimap::MinimapLayoutInfo;
 use crate::editor::{
-    HORIZONTAL_SCROLLBAR_HEIGHT, Indentation, LINE_HEIGHT, OpenEditor, Position, Reveal, Scrollbar, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_at_visible, commands,
+    HORIZONTAL_SCROLLBAR_HEIGHT, Indentation, OpenEditor, Position, Reveal, Scrollbar, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_at_visible, commands,
     expand_tabs, line_overflow, show_more_width, column_x,
 };
 use crate::editor::folding::FoldDecoration;
@@ -52,8 +55,9 @@ use crate::multi_diff_editor::MULTI_DIFF_EDITOR_SCHEME;
 use crate::theme::ThemeKind;
 use crate::workbench::editor_options::{COLUMN_SELECTION, CURSOR_STYLE, DOUBLE_CLICK_SELECTS_BLOCK, GUIDES_BRACKET_PAIRS, GUIDES_BRACKET_PAIRS_HORIZONTAL, GUIDES_HIGHLIGHT_ACTIVE_BRACKET_PAIR, GUIDES_HIGHLIGHT_ACTIVE_INDENTATION, GUIDES_INDENTATION, MOUSE_WHEEL_ZOOM, MULTI_CURSOR_MODIFIER, OVERTYPE_CURSOR_STYLE, RENDER_CONTROL_CHARACTERS, RENDER_WHITESPACE, ROUNDED_SELECTION};
 
+/// The editor font when `editor.fontFamily` names no installed family, and of the widgets that do not read it yet.
 pub(super) const EDITOR_FONT: &str = "Menlo";
-/// `editor.fontSize` at zoom level 0.
+/// `editor.fontSize` at zoom level 0, for the widgets that do not read it yet.
 pub(super) const EDITOR_FONT_SIZE: f32 = 12.;
 /// lineDecorationsWidth 10 plus 16 for the folding controls (editorOptions.ts layout).
 const DECORATIONS_WIDTH: f32 = 26.;
@@ -1167,7 +1171,8 @@ impl Workbench {
         let test_data = editor.document().scheme == crate::testing::TEST_DATA_SCHEME;
         // testResultsOutput.ts and callStackWidget.ts build their editors outside a text editor part: the default lineNumbersMinChars 5.
         let min_chars = if test_data || self.call_stack_frame(editor).is_some() { 5 } else { LINE_NUMBERS_MIN_CHARS };
-        let mut metrics = EditorMetrics::measure_with_min_chars(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier(), min_chars);
+        let editor_font = self.editor_font(editor, window);
+        let mut metrics = EditorMetrics::measure_with_min_chars(window, editor_font, editor.document().lines.len(), self.line_numbers(editor), min_chars);
         // diffEditorEditors.ts `_adjustOptionsForSubEditor`: no folding and no minimap in either side.
         if self.quick_diff_editor_diff(editor).is_some() {
             // The quick diff peek's embedded diff editor keeps the default `lineDecorationsWidth` (10), not '2ch'.
@@ -1181,7 +1186,7 @@ impl Workbench {
             }
         } else if self.editors.active_merge().is_some() {
             // mergeEditor.ts `applyOptions`: glyphMargin false and lineNumbersMinChars 2 in the inputs and the result.
-            metrics = EditorMetrics::measure_with_min_chars(window, editor.document().lines.len(), self.line_numbers(editor), self.editor_zoom.multiplier(), 2);
+            metrics = EditorMetrics::measure_with_min_chars(window, editor_font, editor.document().lines.len(), self.line_numbers(editor), 2);
             metrics.glyph_margin = false;
         } else if self.is_interactive_input(editor) || is_comment_input(editor) {
             // simpleEditorOptions.ts, simpleCommentEditor.ts: lineDecorationsWidth 0 and no folding; the comment
@@ -1270,7 +1275,7 @@ impl Workbench {
         }
         let metrics = self.editor_metrics(editor, window);
         let rows = self.editor_lines(editor, 0..editor.view_line_count(), metrics, window, cx);
-        div().flex_1().flex().flex_col().font_family(EDITOR_FONT).text_size(px(metrics.font_size)).line_height(px(metrics.line_height)).children(rows)
+        div().flex_1().flex().flex_col().font_family(metrics.font_family).text_size(px(metrics.font_size)).line_height(px(metrics.line_height)).children(rows)
     }
 
     pub(super) fn text_area(&self, editor: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1339,7 +1344,7 @@ impl Workbench {
             .flex_1()
             .relative()
             .overflow_hidden()
-            .font_family(EDITOR_FONT)
+            .font_family(metrics.font_family)
             .text_size(px(metrics.font_size))
             .line_height(px(metrics.line_height))
             .when(!inactive, |area| area.track_focus(&self.editor_focus))
@@ -3193,6 +3198,7 @@ impl Workbench {
 
 #[derive(Clone, Copy)]
 pub(super) struct EditorMetrics {
+    pub(super) font_family: &'static str,
     pub(super) font_size: f32,
     pub(super) line_height: f32,
     pub(super) char_width: f32,
@@ -3242,23 +3248,23 @@ impl EditorMetrics {
     /// fontInfo.ts `BareFontInfo._create`: the editor zoom scales the font size and line height; then
     /// `typicalHalfwidthCharacterWidth` and `maxDigitWidth` of that font. The line numbers are as wide as the
     /// longest number, at least lineNumbersMinChars digits, rounded, and 0 wide when off (editorOptions.ts).
-    pub(super) fn measure(window: &Window, line_count: usize, line_numbers: LineNumbers, zoom: f32) -> Self {
-        Self::measure_with_min_chars(window, line_count, line_numbers, zoom, LINE_NUMBERS_MIN_CHARS)
+    pub(super) fn measure(window: &Window, editor_font: EditorFont, line_count: usize, line_numbers: LineNumbers) -> Self {
+        Self::measure_with_min_chars(window, editor_font, line_count, line_numbers, LINE_NUMBERS_MIN_CHARS)
     }
 
-    pub(super) fn measure_with_min_chars(window: &Window, line_count: usize, line_numbers: LineNumbers, zoom: f32, min_chars: usize) -> Self {
-        let (font_size, line_height) = (EDITOR_FONT_SIZE * zoom, LINE_HEIGHT * zoom);
+    pub(super) fn measure_with_min_chars(window: &Window, editor_font: EditorFont, line_count: usize, line_numbers: LineNumbers, min_chars: usize) -> Self {
+        let EditorFont { family, size: font_size, line_height } = editor_font;
         let text_system = window.text_system();
-        let font_id = text_system.resolve_font(&font(EDITOR_FONT));
-        let advance = |c: char| f32::from(text_system.advance(font_id, px(font_size), c).expect("Menlo has ASCII glyphs").width);
+        let font_id = text_system.resolve_font(&font(family));
+        let advance = |c: char| text_system.advance(font_id, px(font_size), c).expect("a monospace font has ASCII glyphs").width.into();
         let max_digit_width = ('0'..='9').map(advance).fold(0., f32::max);
         // fontMeasurements.ts measures U+FF4D, which the editor font lacks: shaping picks the fallback font.
         let full_width = "\u{ff4d}";
-        let run = gpui::TextRun { len: full_width.len(), font: font(EDITOR_FONT), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let run = gpui::TextRun { len: full_width.len(), font: font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
         let full_width_advance = f32::from(text_system.shape_line(full_width.into(), px(font_size), &[run], None).width);
         crate::editor::set_full_width_columns(full_width_advance / advance('x'));
         let digits = if line_numbers == LineNumbers::Off { 0 } else { line_count.to_string().len().max(min_chars) };
-        EditorMetrics { font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH, glyph_margin: true }
+        EditorMetrics { font_family: family, font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH, glyph_margin: true }
     }
 }
 
