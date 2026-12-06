@@ -10,6 +10,9 @@
 	"updateUrl": "https://github.com/rokartur/vsrustium/releases",
 	"releaseNotesUrl": "https://github.com/rokartur/vsrustium/releases",
 	"release": 4,
+	"serverApplicationName": "vsrustium-server",
+	"serverDataFolderName": ".vsrustium-server",
+	"serverDownloadUrlTemplate": "https://github.com/rokartur/vsrustium/releases/download/v${version}.${release}/vsrustium-reh-${os}-${arch}-${version}.${release}.tar.gz",
 	"extensionEnabledApiProposals": {
 		"mrleemurray.theme-2026": [
 			"css"
@@ -130,6 +133,10 @@
 			"contribRemoteHelp",
 			"contribViewsRemote",
 			"telemetry"
+		],
+		"jeanp413.open-remote-ssh": [
+			"resolvers",
+			"contribViewsRemote"
 		],
 		"ms-vscode-remote.remote-ssh": [
 			"resolvers",
