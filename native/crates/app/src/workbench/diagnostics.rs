@@ -11,7 +11,7 @@ use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
 use super::host_requests::uri_parts;
 use crate::editor::marker_decorations::{MAX_MARKER_DECORATIONS, MarkerDecoration};
-use crate::editor::{LINE_HEIGHT, OpenEditor, expand_tabs};
+use crate::editor::{OpenEditor, expand_tabs};
 use crate::markers::{DEPRECATED, ERROR, HINT, INFO, MarkerService, MarkerStatistics, ReadOptions, UNNECESSARY, WARNING};
 use crate::workbench::editor_options::{SHOW_DEPRECATED, SHOW_UNUSED};
 
@@ -152,7 +152,7 @@ impl Workbench {
                     let border = self.theme.color("editorUnnecessaryCode.border").filter(|_| self.editor_option(editor, &SHOW_UNUSED));
                     // Accepted platform difference: .squiggly-unnecessary's 2px dashed bottom border is solid: GPUI's quad shader
                     // leaves a single dashed border wrong at its ends (TODO in gpui_apple shaders.metal).
-                    border.map(|border| div().absolute().top(px(LINE_HEIGHT)).h(px(2.)).left(px(left)).w(px(width)).bg(border).into_any_element())
+                    border.map(|border| div().absolute().bottom(px(-2.)).h(px(2.)).left(px(left)).w(px(width)).bg(border).into_any_element())
                 }
                 HINT => Some(hint_decoration(left, width, self.theme.color("editorHint.foreground"), self.theme.color("editorHint.border"))),
                 _ if filtered => continue,
@@ -274,8 +274,8 @@ fn squiggly_decoration(left: f32, width: f32, (foreground, background, border): 
     }
     decoration = decoration.child(div().absolute().inset_0().overflow_hidden().child(squiggle));
     if let Some(border) = border {
-        // A 4px double border: two 1px lines with a 2px gap, below the 18px box as CSS content-box draws it.
-        decoration = decoration.child(div().absolute().top(px(LINE_HEIGHT)).h(px(1.)).w_full().bg(border)).child(div().absolute().top(px(LINE_HEIGHT + 3.)).h(px(1.)).w_full().bg(border));
+        // A 4px double border: two 1px lines with a 2px gap, below the line's box as CSS content-box draws it.
+        decoration = decoration.child(div().absolute().bottom(px(-1.)).h(px(1.)).w_full().bg(border)).child(div().absolute().bottom(px(-4.)).h(px(1.)).w_full().bg(border));
     }
     decoration.into_any_element()
 }
@@ -319,7 +319,7 @@ fn hint_decoration(left: f32, width: f32, foreground: Option<Rgba>, border: Opti
     let mut decoration = div().absolute().top_0().h_full().left(px(left)).w(px(width)).child(div().absolute().inset_0().overflow_hidden().child(dots));
     if let Some(border) = border {
         // Accepted platform difference: GPUI has no dotted border, so the 2px dotted border is solid.
-        decoration = decoration.child(div().absolute().top(px(LINE_HEIGHT)).h(px(2.)).w_full().bg(border));
+        decoration = decoration.child(div().absolute().bottom(px(-2.)).h(px(2.)).w_full().bg(border));
     }
     decoration.into_any_element()
 }
