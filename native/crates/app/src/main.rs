@@ -531,7 +531,9 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let (display_id, window_bounds) = ui.and_then(|ui| windows_state::window_bounds(ui, cx)).map_or((None, default_bounds), |(display, bounds)| (Some(display), bounds));
     // window.ts `WindowMinimumSize`.
     let window_min_size = Some(size(px(400.), px(270.)));
-    let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::product::linux_desktop_name(), focus: !minimized, ..Default::default() };
+    // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs).
+    let window_decorations = workbench::title_bar_style::window_options_decorations(&settings.lock().unwrap().get_value(Some("window.titleBarStyle"), &Overrides::default()).unwrap_or_default());
+    let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::product::linux_desktop_name(), focus: !minimized, window_decorations, ..Default::default() };
     perf::mark("code/willOpenNewWindow");
     perf::mark("code/willCreateCodeWindow");
     let window = {
@@ -546,6 +548,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 perf::mark("code/didCreateWorkbench");
                 perf::mark("code/didCreateWorkbenchContributions/2");
                 cx.observe_window_appearance(window, |workbench, _, cx| workbench.host_color_scheme_changed(cx)).detach();
+                workbench::title_bar_style::refresh_on_decorations_change(window);
                 workbench.sync_app_icon();
                 workbench.apply_proxy_settings();
                 let window_logs = exthost::session::window_logs_path(&user_data);

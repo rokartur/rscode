@@ -58,17 +58,19 @@ fn the_title_bar_menus_toggle_the_command_center_and_the_layout_controls(cx: &mu
         workbench.open_file(file.clone(), true, window, cx);
         workbench
     });
+    // Linux: the custom title bar's frameless window, whose window controls take the last 138px.
+    let controls = frameless_on_linux(cx);
     cx.run_until_parked();
-    let width = workbench.update_in(cx, |_, window, _| f32::from(window.viewport_size().width));
+    let full_width = workbench.update_in(cx, |_, window, _| f32::from(window.viewport_size().width));
+    let width = full_width - controls;
     // Between the title and the layout controls, which take the last 112px.
     let bar = point(px(width - 150.), px(15.));
-    let title = point(px(width / 2.), px(17.));
+    let title = point(px(full_width / 2.), px(17.));
     let user_settings = || serde_json::from_str::<Value>(&std::fs::read_to_string(dir.join("User/settings.json")).unwrap()).unwrap();
 
     right_click(bar, cx);
     assert_eq!(menu_titles(&workbench, cx), ["Command Center [x]", "Navigation Controls [x]", "Layout Controls [x]"]);
     cx.simulate_keystrokes("escape");
-    // No-drag parts (layout controls, command center, quick input): the test window panics on a window move.
     cx.simulate_click(point(px(width - 20.), px(17.)), Modifiers::default());
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window)), "focus goes back to the editor");
 
@@ -85,7 +87,7 @@ fn the_title_bar_menus_toggle_the_command_center_and_the_layout_controls(cx: &mu
         (r#"[["Ctrl", "P"]]"#, r#"[["Ctrl", "Shift", "P"]]"#, r#"[["Ctrl", "Shift", "O"]]"#)
     };
     assert_eq!(picker, (String::new(), vec![format!("Go to File||{go_to_file}"), format!("Show and Run Commands|>|{commands}"), format!("Go to Symbol in Editor|@|{symbols}"), "Start Debugging|debug |[]".into(), "More|?|[]".into(), format!("notes.txt|{}|[]", dir.display())]));
-    cx.simulate_click(point(px(width / 2.), px(20.)), Modifiers::default());
+    cx.simulate_click(point(px(full_width / 2.), px(20.)), Modifiers::default());
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()), "a press in the quick input over the bar keeps it");
     cx.simulate_keystrokes("down enter");
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().input_box.value.clone()), ">");
@@ -134,18 +136,135 @@ fn the_title_bar_menus_toggle_the_command_center_and_the_layout_controls(cx: &mu
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-// The test window's `start_window_move` is `unimplemented!()`, so reaching the drag region panics.
-#[gpui::test]
-#[should_panic(expected = "not implemented")]
-fn a_press_on_the_empty_title_bar_moves_the_window(cx: &mut TestAppContext) {
+/// Linux: the platform gives the window client decorations, as it does for the default custom title bar; the width
+/// the window controls take at the right of the bar. Elsewhere nothing.
+fn frameless_on_linux(cx: &mut VisualTestContext) -> f32 {
+    if !cfg!(target_os = "linux") {
+        return 0.;
+    }
+    let window = cx.update(|window, _| window.window_handle());
+    cx.simulate_window_decorations_change(window, gpui::Decorations::Client { tiling: gpui::Tiling::default() });
+    cx.update(|window, _| window.refresh());
+    138.
+}
+
+/// A workbench window with the custom title bar and a point on the bar's empty drag region.
+fn title_bar_drag_region<'a>(dir: &str, cx: &'a mut TestAppContext) -> (Point<Pixels>, &'a mut VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), std::env::temp_dir().join("code-gpui-title-bar-drag/User"), None)));
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), std::env::temp_dir().join(dir).join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx)
+    });
+    let controls = frameless_on_linux(cx);
+    cx.run_until_parked();
+    let width = workbench.update_in(cx, |_, window, _| f32::from(window.viewport_size().width));
+    (point(px(width - controls - 150.), px(15.)), cx)
+}
+
+fn press(position: Point<Pixels>, click_count: usize, cx: &mut VisualTestContext) {
+    cx.simulate_event(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count, first_mouse: false });
+}
+
+fn drag_to(position: Point<Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_event(gpui::MouseMoveEvent { position, pressed_button: Some(MouseButton::Left), modifiers: Modifiers::default() });
+}
+
+/// What the window asked the platform for (the test window records moves and zooms).
+fn requests(cx: &mut VisualTestContext) -> Vec<gpui::TestWindowRequest> {
+    let window = cx.update(|window, _| window.window_handle());
+    cx.window_requests(window)
+}
+
+/// A press on the bar moves the window, once. On Linux the move starts once the press moved past the drag threshold,
+/// and a further drag does not start another.
+#[gpui::test]
+fn a_press_on_the_empty_title_bar_moves_the_window(cx: &mut TestAppContext) {
+    let (bar, cx) = title_bar_drag_region("code-gpui-title-bar-drag", cx);
+    press(bar, 1, cx);
+    if cfg!(target_os = "linux") {
+        drag_to(point(bar.x - px(20.), bar.y), cx);
+        drag_to(point(bar.x - px(40.), bar.y), cx);
+    }
+    assert_eq!(requests(cx), [gpui::TestWindowRequest::Move]);
+}
+
+/// Linux: a click on the bar that moves less than the drag threshold leaves the window where it is, so a double
+/// click reaches the bar; a later drag past it moves the window.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_click_on_the_title_bar_of_a_frameless_linux_window_within_the_drag_threshold_does_not_move_it(cx: &mut TestAppContext) {
+    let (bar, cx) = title_bar_drag_region("code-gpui-title-bar-click", cx);
+    press(bar, 1, cx);
+    drag_to(point(bar.x + px(3.), bar.y + px(2.)), cx);
+    cx.simulate_event(MouseUpEvent { button: MouseButton::Left, position: bar, modifiers: Modifiers::default(), click_count: 1 });
+    assert_eq!(requests(cx), []);
+    press(bar, 1, cx);
+    drag_to(point(bar.x - px(20.), bar.y), cx);
+    assert_eq!(requests(cx), [gpui::TestWindowRequest::Move]);
+}
+
+/// Linux: a drag that leaves the bar before it passes the threshold still moves the window.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_fast_drag_off_the_title_bar_of_a_frameless_linux_window_moves_it(cx: &mut TestAppContext) {
+    let (bar, cx) = title_bar_drag_region("code-gpui-title-bar-fast-drag", cx);
+    press(bar, 1, cx);
+    drag_to(point(bar.x, bar.y + px(300.)), cx);
+    assert_eq!(requests(cx), [gpui::TestWindowRequest::Move]);
+}
+
+/// Linux: a press released off the bar does not move the window on a later drag elsewhere.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_press_released_off_the_title_bar_ends_the_drag(cx: &mut TestAppContext) {
+    let (bar, cx) = title_bar_drag_region("code-gpui-title-bar-release", cx);
+    press(bar, 1, cx);
+    let elsewhere = point(bar.x, bar.y + px(300.));
+    cx.simulate_event(MouseUpEvent { button: MouseButton::Left, position: elsewhere, modifiers: Modifiers::default(), click_count: 1 });
+    drag_to(point(elsewhere.x - px(50.), elsewhere.y), cx);
+    assert_eq!(requests(cx), []);
+}
+
+/// Linux: a move without the left button down (released where the window did not see it) ends the drag.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_press_whose_button_was_released_unseen_ends_the_drag(cx: &mut TestAppContext) {
+    let (bar, cx) = title_bar_drag_region("code-gpui-title-bar-lost-release", cx);
+    press(bar, 1, cx);
+    cx.simulate_event(gpui::MouseMoveEvent { position: point(bar.x - px(20.), bar.y), pressed_button: None, modifiers: Modifiers::default() });
+    drag_to(point(bar.x - px(40.), bar.y), cx);
+    assert_eq!(requests(cx), []);
+}
+
+/// Linux: a double click on the bar of a frameless window maximizes it, and the drag after it does not move it.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_double_click_on_the_title_bar_of_a_frameless_linux_window_maximizes_it(cx: &mut TestAppContext) {
+    let (bar, cx) = title_bar_drag_region("code-gpui-title-bar-zoom", cx);
+    press(bar, 1, cx);
+    press(bar, 2, cx);
+    drag_to(point(bar.x - px(20.), bar.y), cx);
+    assert_eq!(requests(cx), [gpui::TestWindowRequest::Zoom]);
+}
+
+/// Linux: the desktop's title bar moves a server-decorated window; a drag on the workbench's bar does nothing.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn the_title_bar_of_a_server_decorated_linux_window_does_not_drag(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), std::env::temp_dir().join("code-gpui-title-bar-native/User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     cx.run_until_parked();
     let width = workbench.update_in(cx, |_, window, _| f32::from(window.viewport_size().width));
-    cx.simulate_event(MouseDownEvent { button: MouseButton::Left, position: point(px(width - 150.), px(15.)), modifiers: Modifiers::default(), click_count: 1, first_mouse: false });
+    let bar = point(px(width - 150.), px(15.));
+    press(bar, 1, cx);
+    drag_to(point(bar.x - px(20.), bar.y), cx);
+    press(bar, 2, cx);
+    assert_eq!(requests(cx), []);
 }
 
 /// A new window has no history: Go Back draws its glyph in `disabledForeground` (actionbar.css `::before`), as the

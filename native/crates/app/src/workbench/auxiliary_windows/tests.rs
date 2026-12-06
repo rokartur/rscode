@@ -11,6 +11,11 @@ use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
 fn workbench_with<'a>(name: &str, files: &[&str], cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+    workbench_with_settings(name, files, None, cx)
+}
+
+/// `workbench_with`, its user settings `settings_json` when given.
+fn workbench_with_settings<'a>(name: &str, files: &[&str], settings_json: Option<&str>, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
@@ -22,8 +27,16 @@ fn workbench_with<'a>(name: &str, files: &[&str], cx: &'a mut TestAppContext) ->
         std::fs::write(path, "hello world").unwrap();
     }
     let keybindings = dir.join("keybindings.json");
+    let settings = match settings_json {
+        Some(settings_json) => {
+            std::fs::create_dir_all(dir.join("User")).unwrap();
+            std::fs::write(dir.join("User/settings.json"), settings_json).unwrap();
+            std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)))
+        }
+        None => crate::default_settings(),
+    };
     let (workbench, cx) = cx.add_window_view(|window, cx| {
-        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.skip_dialogs = true;
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings);
         for path in &paths {
@@ -278,4 +291,48 @@ fn an_editor_windows_title_bar_shows_the_global_actions_until_compact(cx: &mut T
     handle.update(&mut window_cx, |_, window, cx| workbench.update(cx, |workbench, cx| drop(workbench.execute_command("workbench.action.enableCompactAuxiliaryWindow", vec![], window, cx)))).unwrap();
     window_cx.run_until_parked();
     assert_eq!(drawn(&mut window_cx), [false; 2]);
+}
+
+/// An editor window asks for the decorations of `window.titleBarStyle` (the test platform gives what it asked for):
+/// whether it draws its controls, and whether it draws again when the platform changes them.
+#[cfg(target_os = "linux")]
+fn editor_window_controls(title_bar_style: &str, cx: &mut TestAppContext) -> (bool, bool) {
+    let settings = format!(r#"{{ "window.titleBarStyle": "{title_bar_style}" }}"#);
+    let (dir, workbench, cx) = workbench_with_settings(&format!("decorations-{title_bar_style}"), &["a.txt", "b.txt"], Some(&settings), cx);
+    run(&workbench, "workbench.action.moveEditorToNewWindow", cx);
+    let handle = editor_window(&workbench, cx);
+    let mut window_cx = VisualTestContext::from_window(handle, cx);
+    window_cx.run_until_parked();
+    let opened = window_cx.debug_bounds("window-close").is_some();
+    // Its own edges resize it.
+    if let Some(top) = window_cx.debug_bounds("window-resize-top") {
+        window_cx.simulate_click(top.center(), gpui::Modifiers::default());
+        assert_eq!(window_cx.window_requests(handle), [gpui::TestWindowRequest::Resize(gpui::ResizeEdge::Top)]);
+    }
+    assert_eq!(window_cx.debug_bounds("window-resize-top").is_some(), opened);
+    let changed = if opened { gpui::Decorations::Server } else { gpui::Decorations::Client { tiling: gpui::Tiling::default() } };
+    window_cx.simulate_window_decorations_change(handle, changed);
+    window_cx.run_until_parked();
+    let redrawn = window_cx.debug_bounds("window-close").is_some();
+    let _ = std::fs::remove_dir_all(dir);
+    (opened, redrawn)
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_custom_title_bar_editor_window_draws_its_controls_until_the_desktop_decorates_it(cx: &mut TestAppContext) {
+    assert_eq!(editor_window_controls("custom", cx), (true, false));
+}
+
+/// window.ts `getTitleBarStyle`: anything but `native` is `custom`.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn an_unknown_title_bar_style_is_the_custom_one(cx: &mut TestAppContext) {
+    assert_eq!(editor_window_controls("other", cx), (true, false));
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_native_title_bar_editor_window_draws_its_controls_once_the_platform_leaves_it_undecorated(cx: &mut TestAppContext) {
+    assert_eq!(editor_window_controls("native", cx), (false, true));
 }

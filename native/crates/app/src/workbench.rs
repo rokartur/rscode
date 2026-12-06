@@ -105,6 +105,7 @@ pub(crate) mod command_line;
 #[cfg(unix)]
 mod shell_command;
 mod relauncher;
+pub(crate) mod title_bar_style;
 mod update;
 mod update_title_bar;
 pub(crate) mod customize_layout;
@@ -325,6 +326,9 @@ const COMMAND_CENTER: &str = "title-command-center";
 /// titlebarPart.ts `actionToolBar`: the editor, layout and global actions.
 const TITLE_ACTIONS: &str = "title-actions";
 const ACTIVITY_ITEM_GROUP: &str = "activity-item";
+/// The distance a press on a frameless Linux window's title bar moves before it moves the window: GTK's
+/// `gtk-dnd-drag-threshold` default, which Chromium's views take on Linux.
+const TITLE_BAR_DRAG_THRESHOLD: f32 = 8.;
 const TITLE_BAR_TOOLBARS: [&str; 3] = [COMMAND_CENTER, update_title_bar::TOOLBAR, TITLE_ACTIONS];
 
 pub struct Workbench {
@@ -395,6 +399,11 @@ pub struct Workbench {
     accessibility: accessibility::AccessibilityState,
     metered: power::MeteredConnection,
     relauncher: relauncher::Relauncher,
+    /// Linux: where a press on the title bar of a frameless window was, until it moves the window or is released.
+    title_bar_drag: Rc<Cell<Option<gpui::Point<gpui::Pixels>>>>,
+    /// `window.titleBarStyle` when the app started: a change applies after a restart (relauncher.rs), so the
+    /// windows keep this one until then.
+    title_bar_style: Value,
     /// The update service's last state (update.ts `UpdateContribution.state`).
     update_state: crate::update::State,
     update_title_bar: update_title_bar::UpdateTitleBar,
@@ -732,6 +741,8 @@ impl Render for Workbench {
             .capture_key_up(cx.listener(|workbench, event: &gpui::KeyUpEvent, _, cx| workbench.key_up(event, cx)))
             .on_key_down(cx.listener(Self::tab_key_down))
             .child(grid)
+            // Linux, a frameless window: its edges resize it, under the overlays.
+            .children(title_bar_style::resize_edges(window))
             .children(self.debug_toolbar(window, cx))
             .children(self.breadcrumbs_picker_widget(window, cx))
             .when(self.debug_view.toolbar_drag.is_some(), |root| {
@@ -815,6 +826,8 @@ impl Workbench {
             accessibility,
             metered: Default::default(),
             relauncher: Default::default(),
+            title_bar_drag: Default::default(),
+            title_bar_style: Value::Null,
             update_state: crate::update::State::Uninitialized,
             update_title_bar: Default::default(),
             user_activity: Default::default(),
@@ -1188,6 +1201,7 @@ impl Workbench {
             workbench.store_active_side_bar_container();
         })
         .detach();
+        workbench.title_bar_style = workbench.setting("window.titleBarStyle");
         workbench.customize_theme();
         workbench.editors.set_previews_disabled(workbench.setting("workbench.editor.enablePreview") == false);
         workbench
@@ -1369,10 +1383,16 @@ impl Workbench {
         match (command_center_visible, is_tahoe_or_newer()) {
             (true, _) => 35.,
             // titlebarPart.ts `minimumHeight`.
-            (false, _) if OS == Os::Windows => 30.,
+            (false, _) if OS == Os::Windows || cfg!(target_os = "linux") => 30.,
             (false, true) => 32.,
             (false, false) => 28.,
         }
+    }
+
+    /// titlebarPart.ts `updateStyles` `titleBackground`: the active or inactive title bar background, opaque on the
+    /// workbench background.
+    fn title_bar_background(&self, active: bool) -> Option<Rgba> {
+        self.theme.opaque_on_workbench(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.opaque_on_workbench("titleBar.activeBackground"))
     }
 
     fn title_bar(&self, viewport_width: f32, window: &Window, editor_window: Option<auxiliary_windows::EditorWindowTitle>, cx: &mut Context<Self>) -> Div {
@@ -1384,9 +1404,20 @@ impl Workbench {
             true => self.color("titleBar.activeForeground"),
             false => self.theme.color("titleBar.inactiveForeground").unwrap_or_else(|| self.color("foreground")),
         };
-        let background = self.theme.opaque_on_workbench(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.opaque_on_workbench("titleBar.activeBackground"));
+        let background = self.title_bar_background(active);
         let opacity = if active { 1. } else { 0.6 };
         let command_center_visible = !compact && self.setting("window.commandCenter") != Value::Bool(false);
+        // Linux (title_bar_style.rs): a window without the desktop's title bar draws the window controls and moves
+        // itself; one with it shows the window title there (titlebarPart.ts `createTitle`).
+        let draws_frame = title_bar_style::draws_window_frame(window);
+        let native_title = cfg!(target_os = "linux") && !draws_frame;
+        // titlebarPart.ts `window-controls-container`, none when window.ts `getWindowControlsStyle` is `hidden` (only
+        // under the custom title bar) or in full screen (titlebarpart.css `.fullscreen`). Electron's window controls
+        // overlay (`native`) and the custom controls (`custom`) both draw minimize, maximize and close; the port draws
+        // its own for both.
+        let linux_controls = draws_frame
+            && !window.is_fullscreen()
+            && !(self.title_bar_style != "native" && self.setting("window.controlsStyle") == "hidden");
         let layout_control_enabled = self.setting("workbench.layoutControl.enabled") != Value::Bool(false);
         let disabled = self.color("disabledForeground");
         let command_center = div()
@@ -1447,7 +1478,8 @@ impl Workbench {
                 items.push(title_item(command_center_bar, "center", command_center, cx));
                 title.child(title_bar_toolbar(command_center_bar, div().flex().items_center().children(items), cx)).child(div().w(px(6.)))
             }
-            false => title.text_size(px(12.)).text_color(foreground).child(self.window_title()),
+            false if native_title => title,
+            false => title.text_size(px(12.)).text_color(foreground).child(div().debug_selector(|| "window-title".into()).child(self.window_title())),
         });
         // On macOS a right-click or a Cmd+click on the title shows the title's own menu (titlebarPart.ts).
         let title = title
@@ -1561,7 +1593,7 @@ impl Workbench {
             .absolute()
             .top(px(7.5 - lift))
             // On Windows the toolbar ends at the window controls.
-            .right(px(if OS == Os::Windows { 138. + 12. } else { 12. }))
+            .right(px(if OS == Os::Windows || linux_controls { 138. + 12. } else { 12. }))
             .opacity(opacity)
             .flex()
             .gap(px(4.))
@@ -1584,13 +1616,51 @@ impl Workbench {
             .when(OS == Os::Windows, |bar| {
                 bar.window_control_area(gpui::WindowControlArea::Drag)
                     .children((!auxiliary).then(|| self.custom_menubar(foreground, window, cx)).flatten().map(|menubar| div().absolute().left_0().top_0().h_full().opacity(opacity).child(menubar)))
-                    .child(div().absolute().right_0().top_0().h_full().child(self.window_controls(foreground, window)))
+                    .child(div().absolute().right_0().top_0().h_full().child(self.window_controls(foreground, active, window, cx)))
             })
+            .when(linux_controls, |bar| bar.child(div().absolute().right_0().top_0().h_full().opacity(opacity).child(self.window_controls(foreground, active, window, cx))))
             // titlebarpart.css `.titlebar-drag-region`: the bar drags the window and a double click runs the system's
             // title bar action; the no-drag parts stop the press before it gets here.
-            .on_mouse_down(MouseButton::Left, |event, window, _| match event.click_count {
-                2 => window.titlebar_double_click(),
-                _ => window.start_window_move(),
+            .when(!cfg!(target_os = "linux"), |bar| {
+                bar.on_mouse_down(MouseButton::Left, |event, window, _| match event.click_count {
+                    2 => window.titlebar_double_click(),
+                    _ => window.start_window_move(),
+                })
+            })
+            // Linux: only a frameless window drags (Electron's app region does nothing under the desktop's title
+            // bar), and the drag starts once the pointer moved past a drag threshold: the window manager's move takes
+            // the pointer, which would eat the double click that maximizes (Chromium's `ToggleMaximize` on the caption).
+            .when(draws_frame, |bar| {
+                let pressed = self.title_bar_drag.clone();
+                let (moved, released) = (pressed.clone(), pressed.clone());
+                // The press is followed across the window: a fast drag leaves the bar before the threshold, and a
+                // release elsewhere must end it.
+                let tracker = gpui::canvas(|_, _, _| (), move |_, _, window, _| {
+                    let (moved, released) = (moved.clone(), released.clone());
+                    window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, _| {
+                        let Some(origin) = moved.get().filter(|_| phase == gpui::DispatchPhase::Bubble) else { return };
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            return moved.set(None);
+                        }
+                        let delta = event.position - origin;
+                        if f32::from(delta.x).abs() > TITLE_BAR_DRAG_THRESHOLD || f32::from(delta.y).abs() > TITLE_BAR_DRAG_THRESHOLD {
+                            moved.set(None);
+                            window.start_window_move();
+                        }
+                    });
+                    window.on_mouse_event(move |event: &gpui::MouseUpEvent, _, _, _| {
+                        if event.button == MouseButton::Left {
+                            released.set(None);
+                        }
+                    });
+                });
+                bar.child(tracker.absolute().size_0()).on_mouse_down(MouseButton::Left, move |event, window, _| match event.click_count {
+                    2 => {
+                        pressed.set(None);
+                        window.zoom_window();
+                    }
+                    _ => pressed.set(Some(event.position)),
+                })
             })
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_title_bar_context_menu(MenuId::TitleBarContext, event.position, window, cx)))
     }
