@@ -43,11 +43,13 @@ fn the_code_editor_draws_with_the_configured_font(cx: &mut gpui::TestAppContext)
         workbench
     });
     cx.run_until_parked();
+    // `GOLDEN_LINE_HEIGHT_RATIO` of 13.5: 20.25 on macOS, 18.225 elsewhere.
+    let golden = if cfg!(target_os = "macos") { 20. } else { 18. };
     workbench.update_in(cx, |workbench, window, _| {
         let metrics = workbench.editor_metrics(workbench.editors.active().unwrap(), window);
         assert_eq!((metrics.font_family, metrics.font_size, metrics.line_height), (EDITOR_FONT, 13.5, 24.));
-        assert_eq!(workbench.global_editor_font(window), EditorFont { family: EDITOR_FONT, size: 13.5, line_height: 20. });
-        assert_eq!(workbench.global_editor_font_info().line_height, 20.);
+        assert_eq!(workbench.global_editor_font(window), EditorFont { family: EDITOR_FONT, size: 13.5, line_height: golden });
+        assert_eq!(workbench.global_editor_font_info().line_height, golden);
     });
     std::fs::remove_dir_all(dir).unwrap();
 }

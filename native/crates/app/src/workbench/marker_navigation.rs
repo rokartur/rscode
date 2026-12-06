@@ -703,6 +703,7 @@ mod tests {
     #[gpui::test]
     fn the_message_takes_the_editor_line_height(cx: &mut gpui::TestAppContext) {
         let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "marker-font", "let value = 1;\n");
+        workbench.update(cx, |workbench, _| workbench.pin_editor_font());
         let message = (1..=40).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n");
         let message_height = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, _| window.refresh());

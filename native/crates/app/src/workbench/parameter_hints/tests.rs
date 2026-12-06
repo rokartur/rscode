@@ -181,6 +181,7 @@ fn the_docs_scroll_with_the_8px_scrollbar(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_hints_take_the_editor_font_size_and_line_height(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open(cx);
+    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
     let signature = json!({ "signatures": [{ "label": "foo(a)", "parameters": [{ "label": "a" }] }], "activeSignature": 0, "activeParameter": 0 });
     let height = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.parameter_hints.widget_bounds.get().map(|bounds| bounds.size.height));
     workbench.update(cx, |workbench, _| workbench.update_setting("editor.fontSize", json!(20)));

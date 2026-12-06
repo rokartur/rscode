@@ -321,6 +321,11 @@ fn the_mouse_over_a_longer_unfocused_cell_reaches_that_cell(cx: &mut TestAppCont
 fn a_cell_is_laid_out_and_drawn_in_the_editor_line_height(cx: &mut TestAppContext) {
     let cells = json!([{ "cellKind": 2, "language": "python", "source": "a = 1\nb = 2\nc = 3", "outputs": [], "metadata": {} }]);
     let (workbench, cx, _) = workbench_with_cells(cells, cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.pin_editor_font();
+        cx.notify();
+    });
+    cx.run_until_parked();
     let handle = workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].cells[0].handle);
     let selector: &'static str = Box::leak(format!("notebook-cell-editor-{handle}").into_boxed_str());
     let before = cx.debug_bounds(selector).unwrap().size.height;

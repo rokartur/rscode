@@ -482,6 +482,7 @@ fn the_verbosity_actions_use_the_focused_part(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_keys_scroll_a_focused_hover(cx: &mut TestAppContext) {
     let (workbench, cx, dir, messages) = open_with_provider(cx, "focus-scroll");
+    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
     workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.showHover", vec![json!({ "focus": true })], window, cx));
     cx.run_until_parked();
     let long = (0..80).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n\n");
@@ -659,6 +660,7 @@ fn show_hover_focuses_the_accessible_view_toolbar_actions_hover(cx: &mut TestApp
 #[gpui::test]
 fn the_hover_takes_the_editor_font(cx: &mut TestAppContext) {
     let (workbench, cx, dir, _messages) = open(cx, "font");
+    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
     let height = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.content_hover.content_height.get());
     show_markdown(&workbench, cx, "word\n\n```\ncode\n```");
     let default = height(&workbench, cx);
