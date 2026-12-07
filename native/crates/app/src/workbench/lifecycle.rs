@@ -3,7 +3,7 @@
 //! then the "Do you want to save" confirm), the Quit menu's `confirmBeforeQuit` (menubar.ts), then the shutdown.
 
 use futures::channel::oneshot;
-use gpui::{App, AsyncWindowContext, Context, PromptLevel, WeakEntity, Window, WindowHandle};
+use gpui::{App, AsyncApp, AsyncWindowContext, Context, PromptLevel, WeakEntity, Window, WindowHandle};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -201,14 +201,15 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
             return false;
         }
     }
-    cx.update(|_, cx| {
+    // An app update, not `cx.update`: a window update checks this window out, and `handle.update` of it fails.
+    AsyncApp::update(cx, |cx| {
         save_windows_state(cx);
         for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
             let _ = handle.update(cx, |workbench, _, _| workbench.delete_wait_markers());
         }
         cx.quit();
-    })
-    .is_ok()
+    });
+    true
 }
 
 /// windowsStateHandler.ts `saveWindowsState`: the last window closed, else the active window, else the first; all
