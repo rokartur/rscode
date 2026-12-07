@@ -326,7 +326,7 @@ impl Workbench {
             };
             editor.folding.set_hidden_areas(hidden);
             editor.text_decorations.retain(|decoration| decoration.key != FILTER_MATCH_DECORATION);
-            let decorations = matches.into_iter().map(|range| TextDecoration { key: FILTER_MATCH_DECORATION.into(), start: range.start, end: range.end, render_options: None });
+            let decorations = matches.into_iter().map(|range| TextDecoration::new(FILTER_MATCH_DECORATION, range.start, range.end));
             editor.text_decorations.extend(decorations);
         });
     }

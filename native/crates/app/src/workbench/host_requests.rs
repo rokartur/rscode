@@ -82,7 +82,11 @@ impl Workbench {
         }
     }
 
-    pub(crate) fn set_host_decorations(&mut self, key: &str, decorations: Vec<TextDecoration>, cx: &mut Context<Self>) -> HostResult {
+    pub(crate) fn set_host_decorations(&mut self, key: &str, mut decorations: Vec<TextDecoration>, cx: &mut Context<Self>) -> HostResult {
+        let stickiness = self.editors.decoration_types.get(key).map(|decoration_type| decoration_type.stickiness).unwrap_or_default();
+        for decoration in &mut decorations {
+            decoration.stickiness = stickiness;
+        }
         let editor = self.editors.active_mut().expect("with_host_editor made it active");
         editor.text_decorations.retain(|decoration| decoration.key != key);
         editor.text_decorations.extend(decorations);

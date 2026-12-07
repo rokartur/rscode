@@ -1011,8 +1011,8 @@ pub struct EditorGroup {
     /// A code editor of the active tab without the focus, set while it draws or lays out (workbench/code_editors.rs):
     /// `active` answers with it.
     pub drawn: Option<u32>,
-    /// `$registerTextEditorDecorationType` render options by decoration type key.
-    pub decoration_types: HashMap<String, serde_json::Value>,
+    /// `$registerTextEditorDecorationType` render options by decoration type key, read once.
+    pub decoration_types: HashMap<String, decoration_types::DecorationType>,
     pub disposed: model_service::DisposedModels,
     /// The workbench's `IUndoRedoService`, shared by its text models and its file edits.
     pub undo_redo: edit_stack::UndoService,

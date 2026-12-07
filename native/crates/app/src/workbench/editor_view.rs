@@ -24,6 +24,7 @@ pub(super) mod injected_text_view;
 pub(super) mod merge_editor_view;
 pub(super) mod multi_diff_editor_view;
 mod comment_glyph;
+mod css_color;
 pub(super) mod cursor_blink;
 pub(super) mod quick_diff;
 pub(super) mod quick_diff_widget;

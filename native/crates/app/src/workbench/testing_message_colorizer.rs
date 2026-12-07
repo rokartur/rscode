@@ -77,7 +77,7 @@ pub(super) fn colorize_test_message(message: &str) -> Vec<TextDecoration> {
             }
         }
         if !classes.is_empty() {
-            decorations.push(TextDecoration { key: classes.join(" "), start, end, render_options: None });
+            decorations.push(TextDecoration::new(classes.join(" "), start, end));
         }
         start = end;
     }

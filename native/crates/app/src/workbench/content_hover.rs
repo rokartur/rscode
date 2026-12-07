@@ -903,6 +903,7 @@ impl Workbench {
                 parts.extend(self.link_hover_parts(editor, anchor));
                 parts.extend(self.definition_link_hover_parts(editor, anchor));
                 parts.extend(self.keybinding_mark_hover_parts(editor, anchor));
+                parts.extend(self.text_decoration_hover_parts(editor, anchor));
                 parts.extend(self.debug_inline_value_hover_parts(editor, anchor));
                 parts.extend(self.coverage_hover_parts(editor, anchor));
                 parts.extend(self.inline_completions_hover_parts(editor, anchor));

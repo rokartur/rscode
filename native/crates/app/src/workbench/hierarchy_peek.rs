@@ -300,7 +300,7 @@ impl Workbench {
         peek.viewport = viewport;
         let preview = &mut peek.editor;
         let position = |(line, column): (usize, usize)| Position::new(line - 1, char_column(&preview.document().lines[line - 1], column - 1));
-        let decorations = ranges.iter().map(|range| TextDecoration { key: HIERARCHY_DECORATION.into(), start: position(range.start), end: position(range.end), render_options: None }).collect();
+        let decorations = ranges.iter().map(|range| TextDecoration::new(HIERARCHY_DECORATION, position(range.start), position(range.end))).collect();
         let full_range = ranges.iter().map(|range| range.start).min().zip(ranges.iter().map(|range| range.end).max()).map(|(start, end)| (position(start), position(end)));
         preview.text_decorations = decorations;
         if let Some((start, end)) = full_range {

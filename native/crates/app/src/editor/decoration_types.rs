@@ -2,11 +2,15 @@
 //! (the `IDecorationRenderOptions` an extension registers, with its `light` and `dark` overrides) and the ranges
 //! `$trySetDecorations` / `$trySetDecorationsFast` set per text editor and type.
 
+use std::borrow::Cow;
+
 use serde_json::Value;
 
 use super::Position;
+use super::folding::tracked;
+use super::injected_text::{InjectedText, InjectionOwner};
 
-/// A color an extension gives: a CSS color string or a `ThemeColor` id.
+/// A CSS value an extension gives: a string, or a `ThemeColor` id where a color goes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DecorationColor {
     Css(String),
@@ -21,16 +25,205 @@ impl DecorationColor {
             _ => None,
         }
     }
+
+    fn css(&self) -> Option<&str> {
+        match self {
+            DecorationColor::Css(css) => Some(css),
+            DecorationColor::Theme(_) => None,
+        }
+    }
 }
 
-/// `IContentDecorationRenderOptions` of `before` and `after`.
+/// A registered decoration type: its render options for each theme kind, read once, and the `rangeBehavior` its
+/// decorations track edits with (`DecorationTypeOptionsProvider.stickiness`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecorationType {
+    light: DecorationStyle,
+    dark: DecorationStyle,
+    pub stickiness: Stickiness,
+}
+
+impl DecorationType {
+    pub fn new(options: &Value) -> Self {
+        let stickiness = Stickiness::from_range_behavior(&options["rangeBehavior"]);
+        DecorationType { light: DecorationStyle::from_options(options, false), dark: DecorationStyle::from_options(options, true), stickiness }
+    }
+
+    /// The `.vs-dark` and `.hc-black` rules when `dark`, else the `.vs` and `.hc-light` ones.
+    pub fn style(&self, dark: bool) -> &DecorationStyle {
+        if dark { &self.dark } else { &self.light }
+    }
+}
+
+/// `TrackedRangeStickiness`, which `DecorationRangeBehavior` maps to one to one (extHostTypeConverters.ts).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stickiness {
+    #[default]
+    AlwaysGrowsWhenTypingAtEdges,
+    NeverGrowsWhenTypingAtEdges,
+    GrowsOnlyWhenTypingBefore,
+    GrowsOnlyWhenTypingAfter,
+}
+
+impl Stickiness {
+    fn from_range_behavior(value: &Value) -> Self {
+        match value.as_u64() {
+            Some(1) => Stickiness::NeverGrowsWhenTypingAtEdges,
+            Some(2) => Stickiness::GrowsOnlyWhenTypingBefore,
+            Some(3) => Stickiness::GrowsOnlyWhenTypingAfter,
+            _ => Stickiness::AlwaysGrowsWhenTypingAtEdges,
+        }
+    }
+
+    /// intervalTree.ts `nodeAcceptEdit`: whether the start and the end stick to the character before them.
+    fn sticks_to_previous(self) -> (bool, bool) {
+        match self {
+            Stickiness::AlwaysGrowsWhenTypingAtEdges => (true, false),
+            Stickiness::NeverGrowsWhenTypingAtEdges => (false, true),
+            Stickiness::GrowsOnlyWhenTypingBefore => (true, true),
+            Stickiness::GrowsOnlyWhenTypingAfter => (false, false),
+        }
+    }
+}
+
+/// One declaration of the CSS rule abstractCodeEditorService.ts writes for a `before` or `after`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Declaration {
+    pub property: String,
+    pub value: DecorationColor,
+    pub important: bool,
+}
+
+/// `IContentDecorationRenderOptions` of `before` and `after`, as the declarations
+/// `getCSSTextForModelDecorationContentClassName` writes, in its order: a later one wins, as in the CSS rule. The
+/// `textDecoration` value is written into the rule as it is, so the declarations an extension appends to it after a
+/// `;` take part.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Attachment {
-    pub content_text: String,
-    pub color: Option<DecorationColor>,
-    pub background_color: Option<DecorationColor>,
-    pub font_style: Option<String>,
-    pub font_weight: Option<String>,
+    pub declarations: Vec<Declaration>,
+}
+
+impl Attachment {
+    fn from_options(options: &Value) -> Option<Self> {
+        if !options.is_object() {
+            return None;
+        }
+        let mut attachment = Attachment::default();
+        if attachment.collect(options, &["border", "borderColor", "borderRadius", "borderSpacing", "borderStyle", "borderWidth"]) {
+            attachment.declare("box-sizing", DecorationColor::Css("border-box".into()));
+        }
+        if let Some(text) = options["contentText"].as_str() {
+            // Only the first line.
+            attachment.declare("content", DecorationColor::Css(text.split(['\n', '\r']).next().unwrap_or_default().to_string()));
+        }
+        attachment.collect(options, &["verticalAlign", "fontStyle", "fontWeight", "fontSize", "fontFamily", "textDecoration", "color", "opacity", "backgroundColor", "margin", "padding"]);
+        if attachment.collect(options, &["width", "height"]) {
+            attachment.declare("display", DecorationColor::Css("inline-block".into()));
+        }
+        Some(attachment)
+    }
+
+    /// `collectCSSText`: whether any of `properties` is set.
+    fn collect(&mut self, options: &Value, properties: &[&str]) -> bool {
+        let before = self.declarations.len();
+        for property in properties {
+            let Some(value) = DecorationColor::from_value(&options[*property]) else { continue };
+            let property = kebab_case(property);
+            match (&value, property.as_str()) {
+                // `color:{0} !important;`
+                (_, "color") => self.declarations.push(Declaration { property, value, important: true }),
+                (DecorationColor::Css(css), "text-decoration") => self.declare_css(&format!("text-decoration:{css}")),
+                _ => self.declare(&property, value),
+            }
+        }
+        self.declarations.len() != before
+    }
+
+    fn declare(&mut self, property: &str, value: DecorationColor) {
+        self.declarations.push(Declaration { property: property.to_string(), value, important: false });
+    }
+
+    /// The `property: value` declarations of a CSS text.
+    fn declare_css(&mut self, css: &str) {
+        for declaration in css.split(';') {
+            let Some((property, value)) = declaration.split_once(':') else { continue };
+            let value = value.trim();
+            let (value, important) = match value.strip_suffix("!important") {
+                Some(value) => (value.trim_end(), true),
+                None => (value, false),
+            };
+            self.declarations.push(Declaration { property: property.trim().to_ascii_lowercase(), value: DecorationColor::Css(value.to_string()), important });
+        }
+    }
+}
+
+/// `fontWeight` -> `font-weight`.
+fn kebab_case(name: &str) -> String {
+    let mut kebab = String::with_capacity(name.len() + 2);
+    for c in name.chars() {
+        if c.is_ascii_uppercase() {
+            kebab.push('-');
+        }
+        kebab.push(c.to_ascii_lowercase());
+    }
+    kebab
+}
+
+/// A CSS length: `em` is the font size, `ch` the width of the font's `0`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CssLength {
+    Px(f32),
+    Em(f32),
+    Ch(f32),
+    Percent(f32),
+}
+
+impl Default for CssLength {
+    fn default() -> Self {
+        CssLength::Px(0.)
+    }
+}
+
+impl CssLength {
+    pub fn parse(value: &str) -> Option<Self> {
+        let value = value.trim();
+        let unit = value.find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+')).unwrap_or(value.len());
+        let number: f32 = value[..unit].parse().ok()?;
+        match &value[unit..] {
+            "px" => Some(CssLength::Px(number)),
+            "pt" => Some(CssLength::Px(number * 4. / 3.)),
+            "em" | "rem" => Some(CssLength::Em(number)),
+            "ch" => Some(CssLength::Ch(number)),
+            "%" => Some(CssLength::Percent(number)),
+            "" if number == 0. => Some(CssLength::Px(0.)),
+            _ => None,
+        }
+    }
+
+    /// In px for a font of `font_size` whose chars are `char_width` wide, a percentage being of `whole`.
+    pub fn px(self, font_size: f32, char_width: f32, whole: f32) -> f32 {
+        match self {
+            CssLength::Px(px) => px,
+            CssLength::Em(em) => em * font_size,
+            CssLength::Ch(ch) => ch * char_width,
+            CssLength::Percent(percent) => percent / 100. * whole,
+        }
+    }
+}
+
+/// A CSS box shorthand's values for the top, right, bottom and left sides.
+fn sides<T: Clone>(values: &[T]) -> Option<[T; 4]> {
+    match values {
+        [all] => Some([all.clone(), all.clone(), all.clone(), all.clone()]),
+        [vertical, horizontal] => Some([vertical.clone(), horizontal.clone(), vertical.clone(), horizontal.clone()]),
+        [top, horizontal, bottom] => Some([top.clone(), horizontal.clone(), bottom.clone(), horizontal.clone()]),
+        [top, right, bottom, left] => Some([top.clone(), right.clone(), bottom.clone(), left.clone()]),
+        _ => None,
+    }
+}
+
+fn side_index(side: &str) -> Option<usize> {
+    ["top", "right", "bottom", "left"].iter().position(|name| *name == side)
 }
 
 /// The render options one theme kind sees: the base options with its `light` or `dark` object over them.
@@ -41,6 +234,7 @@ pub struct DecorationStyle {
     pub color: Option<DecorationColor>,
     pub outline: Stroke,
     pub border: Stroke,
+    pub border_radius: Option<CssLength>,
     pub font_style: Option<String>,
     pub font_weight: Option<String>,
     pub text_decoration: Option<String>,
@@ -68,100 +262,150 @@ impl DecorationStyle {
         set(&mut self.color, color("color"));
         self.outline.apply(options, "outline");
         self.border.apply(options, "border");
+        // `border-radius` with one radius per corner rounds every corner by the first.
+        set(&mut self.border_radius, options["borderRadius"].as_str().and_then(|radius| radius.split_whitespace().next()).and_then(CssLength::parse));
         set(&mut self.font_style, text("fontStyle"));
         set(&mut self.font_weight, text("fontWeight"));
-        set(&mut self.text_decoration, text("textDecoration"));
-        set(&mut self.opacity, options["opacity"].as_str().and_then(|opacity| opacity.parse().ok()));
+        // The declarations an extension appends after a `;` style the range's text, not the box: only the value counts.
+        set(&mut self.text_decoration, options["textDecoration"].as_str().map(|value| value.split(';').next().unwrap_or_default().trim().to_string()));
+        set(&mut self.opacity, options["opacity"].as_str().and_then(|opacity| opacity.trim().parse().ok()));
         set(&mut self.overview_ruler_color, color("overviewRulerColor"));
+        // The theme kind's rule follows the base one, so its declarations win.
         for (key, slot) in [("before", &mut self.before), ("after", &mut self.after)] {
-            let attachment = &options[key];
-            if !attachment.is_object() {
-                continue;
+            if let Some(attachment) = Attachment::from_options(&options[key]) {
+                slot.get_or_insert_default().declarations.extend(attachment.declarations);
             }
-            let mut merged = slot.take().unwrap_or_default();
-            if let Some(text) = attachment["contentText"].as_str() {
-                merged.content_text = text.to_string();
-            }
-            set(&mut merged.color, DecorationColor::from_value(&attachment["color"]));
-            set(&mut merged.background_color, DecorationColor::from_value(&attachment["backgroundColor"]));
-            set(&mut merged.font_style, attachment["fontStyle"].as_str().map(str::to_string));
-            set(&mut merged.font_weight, attachment["fontWeight"].as_str().map(str::to_string));
-            *slot = Some(merged);
         }
     }
 }
 
 /// A CSS `outline` or `border` (abstractCodeEditorService.ts `_collectOutlineSettingsCSSText`,
-/// `_collectBorderSettingsCSSText`): width in px, style, and color, `None` being `currentColor`.
+/// `_collectBorderSettingsCSSText`): the width in px and style of the top, right, bottom and left sides, and the
+/// color, `None` being `currentColor`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stroke {
-    pub width: f32,
-    pub style: String,
+    pub widths: [f32; 4],
+    pub styles: [&'static str; 4],
     pub color: Option<DecorationColor>,
 }
 
 /// CSS initial values: `medium none currentColor`.
 impl Default for Stroke {
     fn default() -> Self {
-        Stroke { width: 3., style: "none".into(), color: None }
+        Stroke { widths: [3.; 4], styles: ["none"; 4], color: None }
     }
 }
 
 impl Stroke {
-    pub fn is_drawn(&self) -> bool {
-        self.style != "none" && self.style != "hidden" && self.width > 0.
+    /// The widths of the drawn sides, `None` when none is drawn.
+    pub fn drawn_widths(&self) -> Option<[f32; 4]> {
+        let widths = std::array::from_fn(|side| if matches!(self.styles[side], "none" | "hidden") { 0. } else { self.widths[side] });
+        widths.iter().any(|width| *width > 0.).then_some(widths)
     }
 
-    /// The shorthand (`outline`, `border`) resets every part, then the longhands set theirs, the order of the CSS text.
+    /// Whether a drawn side is `dotted` or `dashed`, which GPUI draws as dashes.
+    pub fn is_dashed(&self) -> bool {
+        (0..4).any(|side| self.widths[side] > 0. && matches!(self.styles[side], "dotted" | "dashed"))
+    }
+
+    /// The options' properties in the order of the CSS text: the shorthand (`outline`, `border`) resets every part,
+    /// then the longhands set theirs.
     fn apply(&mut self, options: &Value, property: &str) {
-        if let Some(shorthand) = options[property].as_str() {
-            *self = Stroke::default();
-            for token in css_tokens(shorthand) {
-                if token.starts_with(|c: char| c.is_ascii_digit() || c == '.') || ["thin", "medium", "thick"].contains(&token.as_str()) {
-                    self.width = css_width(&token).unwrap_or(self.width);
-                } else if LINE_STYLES.contains(&token.as_str()) {
-                    self.style = token;
-                } else {
-                    self.color = Some(DecorationColor::Css(token));
-                }
+        for part in ["", "Color", "Style", "Width"] {
+            if let Some(value) = DecorationColor::from_value(&options[format!("{property}{part}")]) {
+                self.declare(&part.to_ascii_lowercase(), &value);
             }
         }
-        if let Some(color) = DecorationColor::from_value(&options[format!("{property}Color")]) {
-            self.color = Some(color);
-        }
-        // The first value of a per-side list (`1px 2px`) stands for every side.
-        let first = |key: &str| options[format!("{property}{key}")].as_str().and_then(|value| value.split_whitespace().next().map(str::to_string));
-        if let Some(style) = first("Style") {
-            self.style = style;
-        }
-        if let Some(width) = first("Width").as_deref().and_then(css_width) {
-            self.width = width;
+    }
+
+    /// One CSS declaration: `part` is empty for the shorthand, else `color`, `style`, `width`, or a side's name
+    /// (`left`) or longhand (`left-width`).
+    fn declare(&mut self, part: &str, value: &DecorationColor) {
+        let css = match value {
+            DecorationColor::Theme(_) => {
+                if matches!(part, "" | "color") || part.ends_with("-color") || side_index(part).is_some() {
+                    self.color = Some(value.clone());
+                }
+                return;
+            }
+            DecorationColor::Css(css) => css.as_str(),
+        };
+        let tokens = css_tokens(css);
+        let (side, part) = match part.split_once('-') {
+            Some((side, part)) => (side_index(side), part),
+            None => match side_index(part) {
+                Some(side) => (Some(side), ""),
+                None => (None, part),
+            },
+        };
+        let set_sides = |stroke: &mut Stroke, width: f32, style: &'static str| match side {
+            Some(side) => (stroke.widths[side], stroke.styles[side]) = (width, style),
+            None => (stroke.widths, stroke.styles) = ([width; 4], [style; 4]),
+        };
+        match part {
+            "" => {
+                if tokens.is_empty() {
+                    return;
+                }
+                // Every part the shorthand leaves out takes its initial value.
+                let (mut width, mut style, mut color) = (3., "none", None);
+                for token in tokens {
+                    if let Some(px) = css_width(&token) {
+                        width = px;
+                    } else if let Some(line) = line_style(&token) {
+                        style = line;
+                    } else {
+                        color = Some(DecorationColor::Css(token));
+                    }
+                }
+                self.color = color;
+                set_sides(self, width, style);
+            }
+            "color" => self.color = tokens.into_iter().next().map(DecorationColor::Css),
+            "style" => match side {
+                Some(side) => self.styles[side] = tokens.first().and_then(|token| line_style(token)).unwrap_or(self.styles[side]),
+                None => {
+                    let styles: Vec<&'static str> = tokens.iter().filter_map(|token| line_style(token)).collect();
+                    if let Some(styles) = sides(&styles) {
+                        self.styles = styles;
+                    }
+                }
+            },
+            "width" => match side {
+                Some(side) => self.widths[side] = tokens.first().and_then(|token| css_width(token)).unwrap_or(self.widths[side]),
+                None => {
+                    let widths: Option<Vec<f32>> = tokens.iter().map(|token| css_width(token)).collect();
+                    if let Some(widths) = widths.as_deref().and_then(sides) {
+                        self.widths = widths;
+                    }
+                }
+            },
+            _ => {}
         }
     }
 }
 
 const LINE_STYLES: [&str; 10] = ["none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset"];
 
+fn line_style(token: &str) -> Option<&'static str> {
+    LINE_STYLES.iter().find(|style| **style == token).copied()
+}
+
 /// A CSS line width in px: a keyword, px, pt, or a unitless 0.
 fn css_width(value: &str) -> Option<f32> {
     match value {
-        "thin" => return Some(1.),
-        "medium" => return Some(3.),
-        "thick" => return Some(5.),
-        _ => {}
-    }
-    let unit = value.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(value.len());
-    let number: f32 = value[..unit].parse().ok()?;
-    match &value[unit..] {
-        "px" => Some(number),
-        "pt" => Some(number * 4. / 3.),
-        "" if number == 0. => Some(0.),
-        _ => None,
+        "thin" => Some(1.),
+        "medium" => Some(3.),
+        "thick" => Some(5.),
+        _ => match CssLength::parse(value)? {
+            CssLength::Px(px) => Some(px),
+            _ => None,
+        },
     }
 }
 
 /// The space-separated values of a shorthand, keeping `rgb(1, 2, 3)` whole.
-fn css_tokens(value: &str) -> Vec<String> {
+pub fn css_tokens(value: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let (mut token, mut depth) = (String::new(), 0);
     for c in value.chars() {
@@ -190,13 +434,187 @@ fn set<T>(slot: &mut Option<T>, value: Option<T>) {
     }
 }
 
-/// One decoration of a type in an editor: 0-based model positions, and the `renderOptions` of `IDecorationOptions`.
+/// A `before` or `after` as its CSS rules style it: the type's declarations with the decoration's own after them
+/// (`DecorationSubTypeOptionsProvider`'s rule names both classes and comes later, so its declarations win), the
+/// `!important` ones over the rest.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContentStyle {
+    pub content_text: String,
+    pub color: Option<DecorationColor>,
+    pub background_color: Option<DecorationColor>,
+    pub border: Stroke,
+    pub border_radius: Option<CssLength>,
+    /// `box-sizing: border-box`: `width` includes the padding and the border.
+    pub border_box: bool,
+    pub font_style: Option<String>,
+    pub font_weight: Option<String>,
+    pub font_size: Option<CssLength>,
+    pub font_family: Option<String>,
+    pub text_decoration: Option<String>,
+    pub opacity: Option<f32>,
+    pub margin: [CssLength; 4],
+    pub padding: [CssLength; 4],
+    pub width: Option<CssLength>,
+    pub height: Option<CssLength>,
+    /// `box-shadow: inset <x> <y> <color>`.
+    pub inset_shadow: Option<(CssLength, CssLength, DecorationColor)>,
+    /// `white-space: pre`; else the view line's `nowrap` collapses the spaces of the content text.
+    pub white_space_pre: bool,
+}
+
+/// Where a content's box goes, in px: the margins around it, its border box, and the inside of its border.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContentBox {
+    pub margin_left: f32,
+    pub margin_right: f32,
+    pub width: f32,
+    pub height: Option<f32>,
+    pub font_size: f32,
+    pub border: [f32; 4],
+    pub padding: [f32; 4],
+}
+
+impl ContentBox {
+    /// The room it takes on its line.
+    pub fn advance(&self) -> f32 {
+        self.margin_left + self.width + self.margin_right
+    }
+}
+
+impl ContentStyle {
+    pub fn resolve<'a>(declarations: impl Iterator<Item = &'a Declaration> + Clone) -> Self {
+        let mut style = ContentStyle::default();
+        for important in [false, true] {
+            for declaration in declarations.clone().filter(|declaration| declaration.important == important) {
+                style.declare(&declaration.property, &declaration.value);
+            }
+        }
+        style
+    }
+
+    fn declare(&mut self, property: &str, value: &DecorationColor) {
+        let css = value.css();
+        let text = || css.map(|css| css.trim().to_string());
+        let length = || css.and_then(CssLength::parse);
+        let box_sides = || css.and_then(|css| sides(&css_tokens(css).iter().map(|token| CssLength::parse(token)).collect::<Option<Vec<_>>>()?));
+        match property {
+            "content" => self.content_text = css.unwrap_or_default().to_string(),
+            "color" => self.color = Some(value.clone()),
+            "background-color" => self.background_color = Some(value.clone()),
+            // The shorthand's color is its first value that is no image: `var(--vscode-editorGutter-background)`, `#fff center`.
+            "background" => self.background_color = Some(value.clone()).filter(|_| css.is_none()).or_else(|| css_tokens(css?).into_iter().find(|token| !token.starts_with("url(")).map(DecorationColor::Css)),
+            "border-radius" => self.border_radius = css.and_then(|css| css.split_whitespace().next()).and_then(CssLength::parse),
+            "box-sizing" => self.border_box = css == Some("border-box"),
+            "font-style" => self.font_style = text(),
+            "font-weight" => self.font_weight = text(),
+            "font-size" => self.font_size = length(),
+            "font-family" => self.font_family = text(),
+            "text-decoration" => self.text_decoration = text(),
+            "opacity" => self.opacity = css.and_then(|css| css.trim().parse().ok()),
+            "margin" => self.margin = box_sides().unwrap_or(self.margin),
+            "padding" => self.padding = box_sides().unwrap_or(self.padding),
+            "width" => self.width = length(),
+            "height" => self.height = length(),
+            "white-space" => self.white_space_pre = css.is_some_and(|css| css.trim().starts_with("pre")),
+            "box-shadow" => self.inset_shadow = css.and_then(inset_shadow),
+            property => {
+                if let Some(part) = property.strip_prefix("border") {
+                    self.border.declare(part.trim_start_matches('-'), value);
+                } else if let Some((side, length)) = ["margin-", "padding-"].iter().find_map(|prefix| property.strip_prefix(prefix)).and_then(side_index).zip(length()) {
+                    let target = if property.starts_with("margin") { &mut self.margin } else { &mut self.padding };
+                    target[side] = length;
+                }
+            }
+        }
+    }
+
+    /// The text it shows: CSS collapses each run of white space to one space unless `white-space: pre`.
+    pub fn text(&self) -> Cow<'_, str> {
+        if self.white_space_pre || !self.content_text.contains(|c: char| c.is_whitespace()) {
+            return Cow::Borrowed(&self.content_text);
+        }
+        let mut text = String::with_capacity(self.content_text.len());
+        for c in self.content_text.chars() {
+            if c.is_whitespace() {
+                if !text.ends_with(' ') {
+                    text.push(' ');
+                }
+            } else {
+                text.push(c);
+            }
+        }
+        Cow::Owned(text)
+    }
+
+    /// The box of its text in an editor font of `font_size` with chars `char_width` wide.
+    pub fn layout(&self, font_size: f32, char_width: f32) -> ContentBox {
+        let own_font_size = self.font_size.map_or(font_size, |size| size.px(font_size, char_width, font_size));
+        let own_char_width = char_width * own_font_size / font_size.max(1.);
+        let px = |length: CssLength| length.px(own_font_size, own_char_width, 0.).max(0.);
+        let border = self.border.drawn_widths().unwrap_or_default();
+        let padding = self.padding.map(px);
+        let margin = self.margin.map(|length| length.px(own_font_size, own_char_width, 0.));
+        let frame = padding[1] + padding[3] + border[1] + border[3];
+        let width = match self.width.map(px) {
+            Some(width) if self.border_box => width.max(frame),
+            Some(width) => width + frame,
+            None => self.text().chars().count() as f32 * own_char_width + frame,
+        };
+        ContentBox { margin_left: margin[3], margin_right: margin[1], width, height: self.height.map(px), font_size: own_font_size, border, padding }
+    }
+}
+
+/// `box-shadow: inset 2px 0 #f00`: the offsets and the color of the first inset shadow.
+fn inset_shadow(css: &str) -> Option<(CssLength, CssLength, DecorationColor)> {
+    let tokens = css_tokens(css.split(',').next()?);
+    if !tokens.iter().any(|token| token == "inset") {
+        return None;
+    }
+    let lengths: Vec<CssLength> = tokens.iter().filter_map(|token| CssLength::parse(token)).collect();
+    let color = tokens.into_iter().find(|token| token != "inset" && CssLength::parse(token).is_none())?;
+    Some((*lengths.first()?, *lengths.get(1)?, DecorationColor::Css(color)))
+}
+
+/// `renderOptions` of `IDecorationOptions`: the decoration's own `before` and `after`, per theme kind.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InstanceRenderOptions {
+    light: [Option<Attachment>; 2],
+    dark: [Option<Attachment>; 2],
+}
+
+impl InstanceRenderOptions {
+    fn from_options(options: &Value) -> Option<Self> {
+        options.is_object().then(|| {
+            let kind = |dark: bool| {
+                let style = DecorationStyle::from_options(options, dark);
+                [style.before, style.after]
+            };
+            InstanceRenderOptions { light: kind(false), dark: kind(true) }
+        })
+    }
+
+    pub fn attachment(&self, dark: bool, side: usize) -> Option<&Attachment> {
+        (if dark { &self.dark } else { &self.light })[side].as_ref()
+    }
+}
+
+/// One decoration of a type in an editor: 0-based model positions, the `renderOptions` and `hoverMessage` of
+/// `IDecorationOptions`, and the stickiness of its type.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextDecoration {
     pub key: String,
     pub start: Position,
     pub end: Position,
-    pub render_options: Option<Value>,
+    pub render_options: Option<Box<InstanceRenderOptions>>,
+    /// The `IMarkdownString`s of `hoverMessage`.
+    pub hover_message: Vec<Value>,
+    pub stickiness: Stickiness,
+}
+
+impl TextDecoration {
+    pub fn new(key: impl Into<String>, start: Position, end: Position) -> Self {
+        TextDecoration { key: key.into(), start, end, render_options: None, hover_message: Vec::new(), stickiness: Stickiness::default() }
+    }
 }
 
 /// `$trySetDecorations(id, key, ranges)`: `IDecorationOptions` with 1-based `range`s.
@@ -208,12 +626,15 @@ pub fn decorations_from_options(key: &str, options: &Value) -> Vec<TextDecoratio
         .filter_map(|option| {
             let range = &option["range"];
             let position = |line: &str, column: &str| Some(Position::new((range[line].as_u64()? as usize).saturating_sub(1), (range[column].as_u64()? as usize).saturating_sub(1)));
-            Some(TextDecoration {
-                key: key.to_string(),
-                start: position("startLineNumber", "startColumn")?,
-                end: position("endLineNumber", "endColumn")?,
-                render_options: option.get("renderOptions").filter(|options| options.is_object()).cloned(),
-            })
+            let mut decoration = TextDecoration::new(key, position("startLineNumber", "startColumn")?, position("endLineNumber", "endColumn")?);
+            decoration.render_options = InstanceRenderOptions::from_options(&option["renderOptions"]).map(Box::new);
+            decoration.hover_message = match &option["hoverMessage"] {
+                Value::Array(messages) => messages.iter().filter(|message| message.is_object()).cloned().collect(),
+                Value::String(message) => vec![serde_json::json!({ "value": message })],
+                message if message.is_object() => vec![message.clone()],
+                _ => Vec::new(),
+            };
+            Some(decoration)
         })
         .collect()
 }
@@ -221,15 +642,44 @@ pub fn decorations_from_options(key: &str, options: &Value) -> Vec<TextDecoratio
 /// `$trySetDecorationsFast(id, key, ranges)`: four 1-based numbers per range.
 pub fn decorations_from_numbers(key: &str, numbers: &Value) -> Vec<TextDecoration> {
     let numbers: Vec<usize> = numbers.as_array().into_iter().flatten().filter_map(Value::as_u64).map(|number| number as usize).collect();
-    numbers
-        .chunks_exact(4)
-        .map(|range| TextDecoration {
-            key: key.to_string(),
-            start: Position::new(range[0].saturating_sub(1), range[1].saturating_sub(1)),
-            end: Position::new(range[2].saturating_sub(1), range[3].saturating_sub(1)),
-            render_options: None,
-        })
-        .collect()
+    numbers.chunks_exact(4).map(|range| TextDecoration::new(key, Position::new(range[0].saturating_sub(1), range[1].saturating_sub(1)), Position::new(range[2].saturating_sub(1), range[3].saturating_sub(1)))).collect()
+}
+
+impl TextDecoration {
+    /// The decoration is a tracked range of the model: it moves through the replace of `start..end` by text ending
+    /// at `new_end` as its stickiness says.
+    pub(super) fn track(&mut self, start: Position, end: Position, new_end: Position) {
+        let (start_sticks, end_sticks) = self.stickiness.sticks_to_previous();
+        self.start = tracked(self.start, start, end, new_end, start_sticks);
+        self.end = tracked(self.end, start, end, new_end, end_sticks).max(self.start);
+    }
+}
+
+/// Puts each `before` and `after` injected text at its decoration's start and end, which their own stickiness
+/// would not keep.
+pub(super) fn place_decoration_content(decorations: &[TextDecoration], injected_text: &mut [InjectedText]) {
+    if decorations.is_empty() {
+        return;
+    }
+    let mut moved = false;
+    for injection in injected_text.iter_mut().filter(|injection| injection.owner == InjectionOwner::DecorationContent) {
+        let Some(decoration) = decorations.get(injection.id / 2) else { continue };
+        let position = if injection.id % 2 == 0 { decoration.start } else { decoration.end };
+        moved |= injection.position != position;
+        injection.position = position;
+    }
+    if moved {
+        injected_text.sort_by_key(|injection| injection.position);
+    }
+}
+
+impl super::OpenEditor {
+    pub(super) fn track_text_decorations(&mut self, start: Position, end: Position, new_end: Position) {
+        for decoration in &mut self.text_decorations {
+            decoration.track(start, end, new_end);
+        }
+        place_decoration_content(&self.text_decorations, &mut self.injected_text);
+    }
 }
 
 #[cfg(test)]
@@ -250,7 +700,7 @@ mod tests {
         let dark = DecorationStyle::from_options(&options, true);
         assert!(dark.is_whole_line);
         assert_eq!(dark.background_color, Some(DecorationColor::Theme("merge.currentHeaderBackground".into())));
-        assert_eq!(dark.after.as_ref().unwrap().content_text, " (Current Change)");
+        assert_eq!(ContentStyle::resolve(dark.after.as_ref().unwrap().declarations.iter()).content_text, " (Current Change)");
         assert_eq!(DecorationStyle::from_options(&options, false).background_color, Some(DecorationColor::Css("#ff000033".into())));
     }
 
@@ -265,12 +715,64 @@ mod tests {
             "dark": { "border": "solid" },
         });
         let light = DecorationStyle::from_options(&options, false);
-        assert_eq!(light.outline, Stroke { width: 4. / 3., style: "solid".into(), color: Some(DecorationColor::Theme("merge.border".into())) });
-        assert_eq!(light.border, Stroke { width: 2., style: "dotted".into(), color: Some(DecorationColor::Css("rgb(1, 2, 3)".into())) });
+        assert_eq!(light.outline, Stroke { widths: [4. / 3.; 4], styles: ["solid"; 4], color: Some(DecorationColor::Theme("merge.border".into())) });
+        assert_eq!(light.border, Stroke { widths: [2.; 4], styles: ["dotted"; 4], color: Some(DecorationColor::Css("rgb(1, 2, 3)".into())) });
         // The theme's shorthand resets the base's width and color.
-        assert_eq!(DecorationStyle::from_options(&options, true).border, Stroke { width: 3., style: "solid".into(), color: None });
+        assert_eq!(DecorationStyle::from_options(&options, true).border, Stroke { widths: [3.; 4], styles: ["solid"; 4], color: None });
         // A color without a style draws nothing, as `border-style: none`.
-        assert!(!DecorationStyle::from_options(&json!({ "borderColor": "red" }), false).border.is_drawn());
+        assert!(DecorationStyle::from_options(&json!({ "borderColor": "red" }), false).border.drawn_widths().is_none());
+    }
+
+    /// The issue's `borderWidth: "0 0 2px 0"`: one width per side, top, right, bottom, left.
+    #[test]
+    fn border_widths_and_styles_are_per_side() {
+        let style = DecorationStyle::from_options(&json!({ "borderWidth": "0 0 2px 0", "borderStyle": "solid", "borderColor": "#e5534b", "borderRadius": "6px" }), true);
+        assert_eq!(style.border.drawn_widths(), Some([0., 0., 2., 0.]));
+        assert_eq!(style.border_radius, Some(CssLength::Px(6.)));
+        let style = DecorationStyle::from_options(&json!({ "borderWidth": "1px 2px", "borderStyle": "solid none" }), true);
+        assert_eq!(style.border.drawn_widths(), Some([1., 0., 1., 0.]));
+        assert!(DecorationStyle::from_options(&json!({ "border": "1px dotted #58a6ff" }), true).border.is_dashed());
+    }
+
+    /// IntelliJ-style gutter blame: the type's `before` gives the color and margin, the decoration's own the text and
+    /// a `textDecoration` that carries a CSS box.
+    #[test]
+    fn the_decorations_own_before_merges_with_its_types_field_by_field() {
+        let kind = DecorationType::new(&json!({ "before": { "color": { "id": "editorLineNumber.foreground" }, "margin": "0 1.5em 0 0", "fontStyle": "normal" } }));
+        let own = decorations_from_options("k", &json!([{
+            "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 },
+            "renderOptions": { "before": { "contentText": "  Ada  2 days ago", "textDecoration": "none; display: inline-block; box-sizing: content-box; width: 20ch; padding: 0 1ch; font-size: 90%; background: var(--vscode-editorGutter-background); box-shadow: inset 2px 0 #3fb950; white-space: pre" } },
+            "hoverMessage": { "value": "blame" },
+        }]));
+        let own_before = own[0].render_options.as_ref().unwrap().attachment(true, 0).unwrap();
+        let style = ContentStyle::resolve(kind.style(true).before.as_ref().unwrap().declarations.iter().chain(&own_before.declarations));
+        assert_eq!(style.color, Some(DecorationColor::Theme("editorLineNumber.foreground".into())));
+        assert_eq!(style.margin, [CssLength::Px(0.), CssLength::Em(1.5), CssLength::Px(0.), CssLength::Px(0.)]);
+        assert_eq!((style.width, style.padding[1], style.font_size), (Some(CssLength::Ch(20.)), CssLength::Ch(1.), Some(CssLength::Percent(90.))));
+        assert_eq!(style.background_color, Some(DecorationColor::Css("var(--vscode-editorGutter-background)".into())));
+        assert_eq!(style.inset_shadow, Some((CssLength::Px(2.), CssLength::Px(0.), DecorationColor::Css("#3fb950".into()))));
+        assert_eq!(style.text(), "  Ada  2 days ago");
+        // 20ch plus 1ch of padding each side at 90% of a 10px font with 6px chars, and the 1.5em right margin.
+        let content = style.layout(10., 6.);
+        assert!((content.advance() - (22. * 5.4 + 13.5)).abs() < 0.01, "{content:?}");
+        assert_eq!(own[0].hover_message, [json!({ "value": "blame" })]);
+    }
+
+    /// The view line's `white-space: nowrap` collapses the content text's runs of spaces.
+    #[test]
+    fn content_text_collapses_white_space_and_takes_its_padding() {
+        let kind = DecorationType::new(&json!({ "after": { "contentText": "    \u{2190} label", "margin": "0 0 0 3em", "padding": "0 2px", "border": "1px solid red" } }));
+        let style = ContentStyle::resolve(kind.style(false).after.as_ref().unwrap().declarations.iter());
+        assert_eq!(style.text(), " \u{2190} label");
+        assert!(style.border_box);
+        let content = style.layout(10., 6.);
+        assert_eq!((content.margin_left, content.width), (30., 8. * 6. + 4. + 2.));
+    }
+
+    #[test]
+    fn important_colors_win_over_the_text_decorations_own() {
+        let kind = DecorationType::new(&json!({ "after": { "color": "red", "textDecoration": "none; color: blue" } }));
+        assert_eq!(ContentStyle::resolve(kind.style(false).after.as_ref().unwrap().declarations.iter()).color, Some(DecorationColor::Css("red".into())));
     }
 
     #[test]
@@ -280,5 +782,6 @@ mod tests {
         let options = decorations_from_options("k", &json!([{ "range": { "startLineNumber": 4, "startColumn": 1, "endLineNumber": 4, "endColumn": 7 }, "renderOptions": { "after": { "contentText": "x" } } }]));
         assert_eq!(options[0].start, Position::new(3, 0));
         assert!(options[0].render_options.is_some());
+        assert_eq!(DecorationType::new(&json!({ "rangeBehavior": 1 })).stickiness, Stickiness::NeverGrowsWhenTypingAtEdges);
     }
 }

@@ -1164,6 +1164,9 @@ impl OpenEditor {
             for injection in &mut self.injected_text {
                 injection.position = folding::tracked(injection.position, start, end, new_end, injection.at_range_start);
             }
+            for decoration in &mut self.text_decorations {
+                decoration.track(start, end, new_end);
+            }
             for action in &mut self.auto_closed {
                 action.track(start, end, new_end);
             }
@@ -1177,10 +1180,13 @@ impl OpenEditor {
             *selection = Selection { anchor: clamp(selection.anchor), head: clamp(selection.head) };
         }
         for injection in &mut self.injected_text {
-            let line = injection.position.line.min(lines.len() - 1);
-            injection.position = Position::new(line, injection.position.column.min(cursor::line_len(lines, line)));
+            injection.position = clamp(injection.position);
+        }
+        for decoration in &mut self.text_decorations {
+            (decoration.start, decoration.end) = (clamp(decoration.start), clamp(decoration.end));
         }
         self.injected_text.sort_by_key(|injection| injection.position);
+        super::decoration_types::place_decoration_content(&self.text_decorations, &mut self.injected_text);
         self.word_wrap.lines_changed_elsewhere(lines, &self.injected_text);
         drop(model);
         self.seen_version = version;
@@ -1246,6 +1252,7 @@ impl OpenEditor {
         self.track_markers(start, end, text);
         self.track_view_zones(start, end, text);
         self.track_injected_text(start, end, text);
+        self.track_text_decorations(start, end, end_of(start, text));
         for action in &mut self.auto_closed {
             action.track(start, end, end_of(start, text));
         }

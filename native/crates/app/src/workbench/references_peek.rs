@@ -267,7 +267,7 @@ impl Workbench {
             let line = line - 1;
             Position::new(line, char_column(&preview.document().lines[line], column - 1))
         };
-        let decorations = decorated.into_iter().map(|range| TextDecoration { key: REFERENCE_DECORATION.into(), start: position(range.start), end: position(range.end), render_options: None }).collect();
+        let decorations = decorated.into_iter().map(|range| TextDecoration::new(REFERENCE_DECORATION, position(range.start), position(range.end))).collect();
         let start = position(location.selection().start);
         preview.text_decorations = decorations;
         preview.set_selections(vec![Selection::caret(start)]);
