@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use notify::event::{EventKind, ModifyKind};
@@ -77,6 +77,8 @@ struct Watch {
     excludes: Vec<Glob>,
     /// Whether the FSEvents stream has the path; a path below a recursive watch's gets its events from that one.
     registered: bool,
+    /// The path did not exist when asked for (baseWatcher.ts `suspendWatchRequest`): `poll_suspended` watches it once it does.
+    suspended: bool,
 }
 
 impl Watch {
@@ -94,11 +96,15 @@ impl Watch {
     }
 }
 
-type OnChanges = Arc<Mutex<Option<Box<dyn Fn(Vec<Change>) + Send>>>>;
+type Callback = Mutex<Option<Box<dyn Fn(Vec<Change>) + Send>>>;
+type OnChanges = Arc<Callback>;
+
+/// `fs.watchFile`'s default interval, which baseWatcher.ts `suspendedWatchRequestPollingInterval` uses.
+const SUSPENDED_POLL: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_millis(5007) };
 
 /// Watches folders and files by id; every batch of changes any watch covers goes to the callback, on the watcher's thread.
 pub struct Watcher {
-    fs_events: notify::RecommendedWatcher,
+    fs_events: Arc<Mutex<notify::RecommendedWatcher>>,
     watches: Arc<Mutex<HashMap<u64, Watch>>>,
     on_changes: OnChanges,
 }
@@ -115,12 +121,14 @@ impl Watcher {
     pub fn new(on_changes: impl Fn(Vec<Change>) + Send + 'static) -> notify::Result<Watcher> {
         let (sender, receiver) = channel::<Change>();
         let watches: Arc<Mutex<HashMap<u64, Watch>>> = Arc::default();
-        let fs_events = notify::recommended_watcher(move |event: notify::Result<notify::Event>| forward(event, &sender))?;
+        let fs_events = Arc::new(Mutex::new(notify::recommended_watcher(move |event: notify::Result<notify::Event>| forward(event, &sender))?));
         let batch_watches = watches.clone();
         let on_changes: OnChanges = Arc::new(Mutex::new(Some(Box::new(on_changes))));
         let batch_on_changes = on_changes.clone();
-        std::thread::Builder::new().name("file-watcher".into()).spawn(move || deliver_batches(&receiver, &batch_watches, &batch_on_changes))?;
-        Ok(Watcher { fs_events, watches, on_changes })
+        let watcher = Watcher { fs_events, watches, on_changes };
+        let polled = watcher.polled();
+        std::thread::Builder::new().name("file-watcher".into()).spawn(move || deliver_batches(&receiver, &batch_watches, &batch_on_changes, &polled))?;
+        Ok(watcher)
     }
 
     /// `excludes` are glob patterns relative to `path` (`files.watcherExclude`, `IWatchOptions.excludes`).
@@ -130,12 +138,20 @@ impl Watcher {
         let real_root = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         // nodejsWatcherLib.ts `doWatchWithExistingWatcher`: notify restarts its one FSEvents stream, resolving every
         // path again, on each watch, so a language server watching thousands of files kept a core busy (issue 116).
-        let registered = !covered_by_recursive(&self.watches.lock().unwrap(), &real_root);
+        let mut watches = self.watches.lock().unwrap();
+        let uncovered = !covered_by_recursive(&watches, &real_root);
+        let suspended = uncovered && matches!(path.try_exists(), Ok(false));
+        let registered = uncovered && !suspended;
         if registered {
             let mode = if recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
-            self.fs_events.watch(path, mode)?;
+            self.fs_events.lock().unwrap().watch(path, mode)?;
         }
-        self.watches.lock().unwrap().insert(id, Watch { root: path.to_path_buf(), real_root, recursive, excludes, registered });
+        watches.insert(id, Watch { root: path.to_path_buf(), real_root, recursive, excludes, registered, suspended });
+        // POLLER is locked before a watcher's watches, never after.
+        drop(watches);
+        if suspended {
+            poll_suspended(self.polled())?;
+        }
         Ok(())
     }
 
@@ -145,9 +161,10 @@ impl Watcher {
         if !watch.registered || watches.values().any(|other| other.registered && other.root == watch.root) {
             return;
         }
-        let _ = self.fs_events.unwatch(&watch.root);
+        let mut fs_events = self.fs_events.lock().unwrap();
+        let _ = fs_events.unwatch(&watch.root);
         // The watches below this one's path get their own place in the stream.
-        let mut uncovered: Vec<u64> = watches.iter().filter(|(_, other)| !other.registered).map(|(id, _)| *id).collect();
+        let mut uncovered: Vec<u64> = watches.iter().filter(|(_, other)| !other.registered && !other.suspended).map(|(id, _)| *id).collect();
         uncovered.sort_by_key(|id| watches[id].real_root.as_os_str().len());
         for id in uncovered {
             if covered_by_recursive(&watches, &watches[&id].real_root) {
@@ -155,9 +172,101 @@ impl Watcher {
             }
             let other = watches.get_mut(&id).expect("listed above");
             let mode = if other.recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
-            other.registered = self.fs_events.watch(&other.root, mode).is_ok();
+            other.registered = fs_events.watch(&other.root, mode).is_ok();
         }
     }
+
+    fn polled(&self) -> Polled {
+        Polled { watches: Arc::downgrade(&self.watches), fs_events: Arc::downgrade(&self.fs_events), on_changes: Arc::downgrade(&self.on_changes) }
+    }
+}
+
+/// A watcher with suspended watches, held weakly so a dropped watcher leaves the poller.
+#[derive(Clone)]
+struct Polled {
+    watches: Weak<Mutex<HashMap<u64, Watch>>>,
+    fs_events: Weak<Mutex<notify::RecommendedWatcher>>,
+    on_changes: Weak<Callback>,
+}
+
+/// One thread polls the suspended watches of every watcher, as long as one has any.
+struct Poller {
+    watchers: Vec<Polled>,
+    running: bool,
+}
+
+static POLLER: Mutex<Poller> = Mutex::new(Poller { watchers: Vec::new(), running: false });
+
+fn poll_suspended(polled: Polled) -> std::io::Result<()> {
+    let mut poller = POLLER.lock().unwrap();
+    if !poller.watchers.iter().any(|other| other.watches.ptr_eq(&polled.watches)) {
+        poller.watchers.push(polled);
+    }
+    if !poller.running {
+        std::thread::Builder::new().name("file-watcher-poll".into()).spawn(run_poller)?;
+        poller.running = true;
+    }
+    Ok(())
+}
+
+fn run_poller() {
+    loop {
+        std::thread::sleep(SUSPENDED_POLL);
+        let mut poller = POLLER.lock().unwrap();
+        poller.watchers.retain(resume_appeared);
+        if poller.watchers.is_empty() {
+            poller.running = false;
+            return;
+        }
+    }
+}
+
+/// baseWatcher.ts `doMonitorWithNodeJS` and `onMonitoredPathAdded`: a suspended path that exists again is reported
+/// added and watched. Returns whether the watcher is alive and still has suspended watches.
+fn resume_appeared(polled: &Polled) -> bool {
+    let (Some(watches), Some(fs_events), Some(on_changes)) = (polled.watches.upgrade(), polled.fs_events.upgrade(), polled.on_changes.upgrade()) else {
+        return false;
+    };
+    let mut watches = watches.lock().unwrap();
+    let appeared: Vec<u64> = watches.iter().filter(|(_, watch)| watch.suspended && watch.root.exists()).map(|(id, _)| *id).collect();
+    let mut added = Vec::new();
+    for id in appeared {
+        let root = watches[&id].root.clone();
+        let real_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        let uncovered = !covered_by_recursive(&watches, &real_root);
+        let watch = watches.get_mut(&id).expect("listed above");
+        let mode = if watch.recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
+        watch.registered = uncovered && fs_events.lock().unwrap().watch(&root, mode).is_ok();
+        watch.suspended = false;
+        watch.real_root = real_root;
+        added.push(Change { path: root, kind: ChangeType::Added });
+    }
+    let polling = watches.values().any(|watch| watch.suspended);
+    drop(watches);
+    if !added.is_empty()
+        && let Some(on_changes) = &*on_changes.lock().unwrap()
+    {
+        on_changes(added);
+    }
+    polling
+}
+
+/// parcelWatcher.ts `onWatchedPathDeleted`: a watch whose own path is deleted is suspended until the path is back.
+fn suspend_deleted_root(watches: &mut HashMap<u64, Watch>, path: &Path, fs_events: &Weak<Mutex<notify::RecommendedWatcher>>) -> bool {
+    let is_root = |watch: &Watch| watch.registered && (watch.real_root == path || watch.root == path);
+    if !watches.values().any(is_root) || !matches!(path.try_exists(), Ok(false)) {
+        return false;
+    }
+    let mut suspended = false;
+    for watch in watches.values_mut().filter(|watch| is_root(watch)) {
+        if let Some(fs_events) = fs_events.upgrade() {
+            let _ = fs_events.lock().unwrap().unwatch(&watch.root);
+        }
+        watch.registered = false;
+        watch.suspended = true;
+        suspended = true;
+    }
+    suspended
 }
 
 fn covered_by_recursive(watches: &HashMap<u64, Watch>, real_path: &Path) -> bool {
@@ -180,7 +289,7 @@ fn forward(event: notify::Result<notify::Event>, sender: &Sender<Change>) {
     }
 }
 
-fn deliver_batches(receiver: &Receiver<Change>, watches: &Mutex<HashMap<u64, Watch>>, on_changes: &OnChanges) {
+fn deliver_batches(receiver: &Receiver<Change>, watches: &Mutex<HashMap<u64, Watch>>, on_changes: &OnChanges, polled: &Polled) {
     const DELAY: Duration = Duration::from_millis(75);
     while let Ok(first) = receiver.recv() {
         let mut batch = vec![first];
@@ -193,13 +302,24 @@ fn deliver_batches(receiver: &Receiver<Change>, watches: &Mutex<HashMap<u64, Wat
             }
         }
         let mut covered = Vec::new();
+        let mut deleted_roots: Vec<PathBuf> = Vec::new();
         {
-            let watches = watches.lock().unwrap();
-            for change in batch {
+            let mut watches = watches.lock().unwrap();
+            for mut change in batch {
+                if suspend_deleted_root(&mut watches, &change.path, &polled.fs_events) {
+                    deleted_roots.push(change.path.clone());
+                }
+                // FSEvents follows a deleted root's removal with a metadata change of it, which would coalesce to a change.
+                if deleted_roots.contains(&change.path) {
+                    change.kind = ChangeType::Deleted;
+                }
                 if let Some(path) = watches.values().find_map(|watch| watch.covers(&change.path)) {
                     covered.push(Change { path, kind: change.kind });
                 }
             }
+        }
+        if !deleted_roots.is_empty() && let Err(error) = poll_suspended(polled.clone()) {
+            eprintln!("[File Watcher] {error}");
         }
         let changes = coalesce(covered);
         if !changes.is_empty()
@@ -301,6 +421,64 @@ mod tests {
             }
         }
         assert!(seen.iter().any(|change| change.path == file), "{seen:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// baseWatcher.ts `onMonitoredPathAdded`: a folder missing when watched is reported added once it exists, then watched.
+    #[test]
+    fn a_missing_folder_is_watched_once_it_exists() {
+        let dir = std::env::temp_dir().join(format!("files-watch-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (sender, receiver) = channel();
+        let mut watcher = Watcher::new(move |changes| sender.send(changes).unwrap()).unwrap();
+        watcher.watch(1, &dir, true, &[]).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut seen = Vec::new();
+        while let Ok(changes) = receiver.recv_timeout(Duration::from_secs(3)) {
+            seen.extend(changes);
+            if seen.contains(&change(dir.to_str().unwrap(), Added)) {
+                break;
+            }
+        }
+        assert!(seen.contains(&change(dir.to_str().unwrap(), Added)), "{seen:?}");
+        std::thread::sleep(Duration::from_millis(200));
+        std::fs::write(dir.join("later.txt"), "").unwrap();
+        while let Ok(changes) = receiver.recv_timeout(Duration::from_secs(3)) {
+            seen.extend(changes);
+            if seen.iter().any(|change| change.path == dir.join("later.txt")) {
+                break;
+            }
+        }
+        assert!(seen.iter().any(|change| change.path == dir.join("later.txt")), "{seen:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// parcelWatcher.test.ts 'deleting watched path without correlation restarts watching'.
+    #[test]
+    fn a_deleted_folder_is_watched_again_once_it_is_back() {
+        let dir = std::env::temp_dir().join(format!("files-watch-deleted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (sender, receiver) = channel();
+        let mut watcher = Watcher::new(move |changes| sender.send(changes).unwrap()).unwrap();
+        watcher.watch(1, &dir, true, &[]).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let wait_for = |seen: &mut Vec<Change>, wanted: &Change| {
+            while !seen.contains(wanted)
+                && let Ok(changes) = receiver.recv_timeout(Duration::from_secs(3))
+            {
+                seen.extend(changes);
+            }
+            assert!(seen.contains(wanted), "{seen:?}");
+        };
+        let mut seen = Vec::new();
+        std::fs::remove_dir(&dir).unwrap();
+        wait_for(&mut seen, &change(dir.to_str().unwrap(), Deleted));
+        std::fs::create_dir(&dir).unwrap();
+        wait_for(&mut seen, &change(dir.to_str().unwrap(), Added));
+        std::thread::sleep(Duration::from_millis(200));
+        std::fs::write(dir.join("back.txt"), "").unwrap();
+        wait_for(&mut seen, &change(dir.join("back.txt").to_str().unwrap(), Added));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
