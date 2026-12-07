@@ -1632,11 +1632,11 @@ impl Workbench {
             // the pointer, which would eat the double click that maximizes (Chromium's `ToggleMaximize` on the caption).
             .when(draws_frame, |bar| {
                 let pressed = self.title_bar_drag.clone();
-                let (moved, released) = (pressed.clone(), pressed.clone());
+                let tracked = pressed.clone();
                 // The press is followed across the window: a fast drag leaves the bar before the threshold, and a
                 // release elsewhere must end it.
                 let tracker = gpui::canvas(|_, _, _| (), move |_, _, window, _| {
-                    let (moved, released) = (moved.clone(), released.clone());
+                    let (moved, released) = (tracked.clone(), tracked);
                     window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, _| {
                         let Some(origin) = moved.get().filter(|_| phase == gpui::DispatchPhase::Bubble) else { return };
                         if event.pressed_button != Some(MouseButton::Left) {
