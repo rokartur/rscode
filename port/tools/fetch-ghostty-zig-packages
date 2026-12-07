@@ -1,0 +1,8 @@
+#!/bin/bash
+# Fetches the Zig packages that ghostty 573c4a21 (native/crates/ghostty_vt) builds libghostty-vt with into Zig's global
+# cache, one at a time. Issue 140: `zig build` 0.17.1 crashes (0xaa read) when it fetches them itself into an empty
+# global cache. Update the list with the ghostty pin: the URLs of its build.zig.zon and pkg/*/build.zig.zon.
+set -euo pipefail
+for package in aro-d0c8c4d9c55daa7ef6e40cf0f630a5b5e900989b uucode-1fb73433bba5d93366c57f23ff2e9d7939746500 highway-66486a10623fa0d72fe91260f96c892e41aceb06 wuffs-7411f488fe2e2c205c3d3b3d28638b7356522930 translate_c-02ff0c523fb92a38939b04d0145c4a9602a74d56; do
+  zig fetch "https://deps.files.ghostty.org/$package.tar.gz"
+done
