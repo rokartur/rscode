@@ -29,10 +29,11 @@ impl Workbench {
     /// watcher's thread wakes the window from outside the test scheduler.
     pub fn watch_settings_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (sender, mut receiver) = mpsc::unbounded();
-        let watcher = match Watcher::new(move |changes| drop(sender.unbounded_send(changes))) {
+        let mut watcher = match Watcher::new(move |changes| drop(sender.unbounded_send(changes))) {
             Ok(watcher) => watcher,
             Err(error) => return eprintln!("[Configuration] {error}"),
         };
+        watcher.on_error(self.watch_errors.clone());
         self.settings_watcher.watcher = Some(watcher);
         self.sync_settings_watches();
         cx.spawn_in(window, async move |workbench, cx| {

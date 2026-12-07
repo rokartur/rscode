@@ -327,6 +327,11 @@ impl Workbench {
             Run::Command(id, args) => {
                 let outcome = self.execute_command(&id, args, window, cx);
                 super::keyboard::report_failure(outcome, cx);
+                // notificationService.ts `neverShowAgainAction`: Don't Show Again closes its notification, from the
+                // buttons and from the secondary actions alike.
+                if action.id == super::large_file::NEVER_SHOW_AGAIN_COMMAND {
+                    self.close_notification(key, window, cx);
+                }
                 Outcome::done()
             }
         }

@@ -176,6 +176,8 @@ fn an_outside_edit_of_keybindings_json_applies(cx: &mut TestAppContext) {
     assert_eq!(press(&workbench, "cmd-k", cx, &calls).0, vec!["first".to_string()]);
     cx.executor().allow_parking();
     workbench.update(cx, |workbench, cx| workbench.start_keybindings_watcher(cx));
+    // fileService.ts `onDidWatchError`: the keybindings watcher reports to the window's.
+    workbench.read_with(cx, |workbench, _| assert!(std::sync::Arc::ptr_eq(&workbench.keybindings.watcher.as_ref().unwrap().error_handler().unwrap(), &workbench.watch_errors)));
     std::thread::sleep(std::time::Duration::from_millis(200));
     std::fs::write(&user_file, r#"[{ "key": "cmd+k", "command": "second" }]"#).unwrap();
     let mut ran = Vec::new();

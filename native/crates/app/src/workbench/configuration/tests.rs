@@ -147,6 +147,8 @@ fn settings_files_edited_outside_the_app_reach_the_watcher(cx: &mut TestAppConte
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     cx.executor().allow_parking();
     workbench.update_in(cx, |workbench, window, cx| workbench.watch_settings_files(window, cx));
+    // fileService.ts `onDidWatchError`: the settings watcher reports to the window's.
+    workbench.read_with(cx, |workbench, _| assert!(Arc::ptr_eq(&workbench.settings_watcher.watcher.as_ref().unwrap().error_handler().unwrap(), &workbench.watch_errors)));
     let tab_size = |cx: &mut gpui::VisualTestContext| {
         let overrides = config::configuration::Overrides { resource: Some(&folder), ..Default::default() };
         workbench.read_with(cx, |workbench, _| workbench.settings.lock().unwrap().get_value(Some("editor.tabSize"), &overrides))

@@ -10,7 +10,7 @@ use crate::notifications::{Action, Notification, Run, Severity};
 /// `LargeFileOptimizationsWarner.ID`, the `neverShowAgain` id.
 const WARNER_ID: &str = "editor.contrib.largeFileOptimizationsWarner";
 const FORCE_ENABLE_COMMAND: &str = "_largeFileOptimizations.forceEnable";
-const NEVER_SHOW_AGAIN_COMMAND: &str = "workbench.notification.neverShowAgain";
+pub(super) const NEVER_SHOW_AGAIN_COMMAND: &str = "workbench.notification.neverShowAgain";
 
 impl Workbench {
     pub(super) fn register_large_file_commands(&mut self) {
@@ -20,10 +20,15 @@ impl Workbench {
             cx.notify();
             Outcome::done()
         });
-        // notificationService.ts `neverShowAgain` with its default APPLICATION scope, the port's profile storage.
+        // notificationService.ts `neverShowAgain`: its default APPLICATION scope is the port's profile storage, a
+        // second argument `"workspace"` is `NeverShowAgainScope.WORKSPACE`.
         self.commands.register(NEVER_SHOW_AGAIN_COMMAND, |workbench, args, _, _| {
             if let Some(id) = args.first().and_then(Value::as_str) {
-                workbench.profile_storage.lock().unwrap().set(id, "true".into());
+                let storage = match args.get(1).and_then(Value::as_str) {
+                    Some("workspace") => &workbench.workspace_storage,
+                    _ => &workbench.profile_storage,
+                };
+                storage.lock().unwrap().set(id, "true".into());
             }
             Outcome::done()
         });
