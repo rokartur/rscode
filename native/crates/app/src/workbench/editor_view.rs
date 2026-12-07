@@ -2070,10 +2070,7 @@ impl Workbench {
                 fold_starts.insert(range.start - 1, decoration == FoldDecoration::Collapsed);
             }
         }
-        let decorations = match range.is_empty() {
-            true => Vec::new(),
-            false => Self::decorations_on(editor, editor.segment(range.start).line..=editor.segment(range.end - 1).line),
-        };
+        let decorations = if range.is_empty() { Vec::new() } else { Self::decorations_on(editor, editor.segment(range.start).line..=editor.segment(range.end - 1).line) };
         let drawn = range
             .map(|view_line| {
                 let segment = editor.segment(view_line);

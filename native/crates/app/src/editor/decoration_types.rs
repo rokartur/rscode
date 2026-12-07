@@ -89,9 +89,38 @@ impl Stickiness {
 /// One declaration of the CSS rule abstractCodeEditorService.ts writes for a `before` or `after`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Declaration {
-    pub property: String,
+    pub property: &'static str,
     pub value: DecorationColor,
     pub important: bool,
+}
+
+/// The properties `ContentStyle` reads. The others an extension writes into `textDecoration` (`vertical-align`,
+/// `overflow`) are dropped when the options are read.
+const CONTENT_PROPERTIES: &[&str] = &[
+    "content", "color", "background-color", "background", "border-radius", "box-sizing", "display", "font-style", "font-weight", "font-size", "font-family", "text-decoration", "opacity", "margin", "padding", "width", "height", "white-space", "box-shadow",
+    "border", "border-color", "border-style", "border-width",
+    "border-top", "border-top-color", "border-top-style", "border-top-width",
+    "border-right", "border-right-color", "border-right-style", "border-right-width",
+    "border-bottom", "border-bottom-color", "border-bottom-style", "border-bottom-width",
+    "border-left", "border-left-color", "border-left-style", "border-left-width",
+    "margin-top", "margin-right", "margin-bottom", "margin-left",
+    "padding-top", "padding-right", "padding-bottom", "padding-left",
+];
+
+fn content_property(name: &str) -> Option<&'static str> {
+    CONTENT_PROPERTIES.iter().find(|property| **property == name).copied()
+}
+
+/// The `property: value` declarations of a CSS text, lowercase property first and `!important` last.
+fn css_declarations(css: &str) -> impl Iterator<Item = (String, &str, bool)> {
+    css.split(';').filter_map(|declaration| {
+        let (property, value) = declaration.split_once(':')?;
+        let value = value.trim();
+        Some(match value.strip_suffix("!important") {
+            Some(value) => (property.trim().to_ascii_lowercase(), value.trim_end(), true),
+            None => (property.trim().to_ascii_lowercase(), value, false),
+        })
+    })
 }
 
 /// `IContentDecorationRenderOptions` of `before` and `after`, as the declarations
@@ -131,7 +160,7 @@ impl Attachment {
             let property = kebab_case(property);
             match (&value, property.as_str()) {
                 // `color:{0} !important;`
-                (_, "color") => self.declarations.push(Declaration { property, value, important: true }),
+                (_, "color") => self.declarations.push(Declaration { property: "color", value, important: true }),
                 (DecorationColor::Css(css), "text-decoration") => self.declare_css(&format!("text-decoration:{css}")),
                 _ => self.declare(&property, value),
             }
@@ -140,19 +169,16 @@ impl Attachment {
     }
 
     fn declare(&mut self, property: &str, value: DecorationColor) {
-        self.declarations.push(Declaration { property: property.to_string(), value, important: false });
+        if let Some(property) = content_property(property) {
+            self.declarations.push(Declaration { property, value, important: false });
+        }
     }
 
-    /// The `property: value` declarations of a CSS text.
     fn declare_css(&mut self, css: &str) {
-        for declaration in css.split(';') {
-            let Some((property, value)) = declaration.split_once(':') else { continue };
-            let value = value.trim();
-            let (value, important) = match value.strip_suffix("!important") {
-                Some(value) => (value.trim_end(), true),
-                None => (value, false),
-            };
-            self.declarations.push(Declaration { property: property.trim().to_ascii_lowercase(), value: DecorationColor::Css(value.to_string()), important });
+        for (property, value, important) in css_declarations(css) {
+            if let Some(property) = content_property(&property) {
+                self.declarations.push(Declaration { property, value: DecorationColor::Css(value.to_string()), important });
+            }
         }
     }
 }
@@ -259,15 +285,29 @@ impl DecorationStyle {
         let color = |key: &str| DecorationColor::from_value(&options[key]);
         let text = |key: &str| options[key].as_str().map(str::to_string);
         set(&mut self.background_color, color("backgroundColor"));
-        set(&mut self.color, color("color"));
         self.outline.apply(options, "outline");
         self.border.apply(options, "border");
         // `border-radius` with one radius per corner rounds every corner by the first.
         set(&mut self.border_radius, options["borderRadius"].as_str().and_then(|radius| radius.split_whitespace().next()).and_then(CssLength::parse));
+        // `getCSSTextForModelDecorationInlineClassName` writes `fontStyle`, `fontWeight`, `textDecoration` as it is,
+        // `color` and `opacity` in this order, so a declaration an extension appends to `textDecoration` after a `;`
+        // styles the range's text, and `color` and `opacity` override it.
         set(&mut self.font_style, text("fontStyle"));
         set(&mut self.font_weight, text("fontWeight"));
-        // The declarations an extension appends after a `;` style the range's text, not the box: only the value counts.
-        set(&mut self.text_decoration, options["textDecoration"].as_str().map(|value| value.split(';').next().unwrap_or_default().trim().to_string()));
+        if let Some(css) = options["textDecoration"].as_str() {
+            for (property, value, _) in css_declarations(&format!("text-decoration:{css}")) {
+                let value = Some(value.to_string());
+                match property.as_str() {
+                    "text-decoration" => set(&mut self.text_decoration, value),
+                    "font-style" => set(&mut self.font_style, value),
+                    "font-weight" => set(&mut self.font_weight, value),
+                    "color" => set(&mut self.color, value.map(DecorationColor::Css)),
+                    "opacity" => set(&mut self.opacity, value.and_then(|opacity| opacity.parse().ok())),
+                    _ => {}
+                }
+            }
+        }
+        set(&mut self.color, color("color"));
         set(&mut self.opacity, options["opacity"].as_str().and_then(|opacity| opacity.trim().parse().ok()));
         set(&mut self.overview_ruler_color, color("overviewRulerColor"));
         // The theme kind's rule follows the base one, so its declarations win.
@@ -281,7 +321,7 @@ impl DecorationStyle {
 
 /// A CSS `outline` or `border` (abstractCodeEditorService.ts `_collectOutlineSettingsCSSText`,
 /// `_collectBorderSettingsCSSText`): the width in px and style of the top, right, bottom and left sides, and the
-/// color, `None` being `currentColor`.
+/// color, `None` being `currentColor`. One color draws every side: a side's color (`border-left-color`) colors them all.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stroke {
     pub widths: [f32; 4],
@@ -358,7 +398,10 @@ impl Stroke {
                         color = Some(DecorationColor::Css(token));
                     }
                 }
-                self.color = color;
+                // shortcut: one color for every side, so a side's shorthand without a color keeps it.
+                if side.is_none() || color.is_some() {
+                    self.color = color;
+                }
                 set_sides(self, width, style);
             }
             "color" => self.color = tokens.into_iter().next().map(DecorationColor::Css),
@@ -457,7 +500,10 @@ fn set<T>(slot: &mut Option<T>, value: Option<T>) {
 /// `!important` ones over the rest.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ContentStyle {
-    pub content_text: String,
+    /// The `content`: without one the pseudo element is not generated.
+    pub content_text: Option<String>,
+    /// `display` other than the pseudo element's `inline`, which gives it a `width` and a `height`.
+    pub inline_block: bool,
     pub color: Option<DecorationColor>,
     pub background_color: Option<DecorationColor>,
     pub border: Stroke,
@@ -516,7 +562,8 @@ impl ContentStyle {
         let length = || css.and_then(CssLength::parse);
         let box_sides = || css.and_then(|css| sides(&css_tokens(css).iter().map(|token| CssLength::parse(token)).collect::<Option<Vec<_>>>()?));
         match property {
-            "content" => self.content_text = css.unwrap_or_default().to_string(),
+            "content" => self.content_text = Some(css.unwrap_or_default().to_string()),
+            "display" => self.inline_block = css.is_some_and(|css| css.trim() != "inline"),
             "color" => self.color = Some(value.clone()),
             "background-color" => self.background_color = Some(value.clone()),
             // The shorthand's color is its first value that is no image: `var(--vscode-editorGutter-background)`,
@@ -555,11 +602,12 @@ impl ContentStyle {
 
     /// The text it shows: CSS collapses each run of white space to one space unless `white-space: pre`.
     pub fn text(&self) -> Cow<'_, str> {
-        if self.white_space_pre || !self.content_text.contains(|c: char| c.is_whitespace()) {
-            return Cow::Borrowed(&self.content_text);
+        let content = self.content_text.as_deref().unwrap_or_default();
+        if self.white_space_pre || !content.contains(|c: char| c.is_whitespace()) {
+            return Cow::Borrowed(content);
         }
-        let mut text = String::with_capacity(self.content_text.len());
-        for c in self.content_text.chars() {
+        let mut text = String::with_capacity(content.len());
+        for c in content.chars() {
             if c.is_whitespace() {
                 if !text.ends_with(' ') {
                     text.push(' ');
@@ -580,12 +628,14 @@ impl ContentStyle {
         let padding = self.padding.map(px);
         let margin = self.margin.map(|length| length.px(own_font_size, own_char_width, 0.));
         let frame = padding[1] + padding[3] + border[1] + border[3];
-        let width = match self.width.map(px) {
+        // An inline box takes no `width` or `height`.
+        let sized = |length: Option<CssLength>| length.filter(|_| self.inline_block).map(px);
+        let width = match sized(self.width) {
             Some(width) if self.border_box => width.max(frame),
             Some(width) => width + frame,
             None => self.text().chars().count() as f32 * own_char_width + frame,
         };
-        ContentBox { margin_left: margin[3], margin_right: margin[1], width, height: self.height.map(px), font_size: own_font_size, border, padding }
+        ContentBox { margin_left: margin[3], margin_right: margin[1], width, height: sized(self.height), font_size: own_font_size, border, padding }
     }
 }
 
@@ -600,11 +650,12 @@ fn inset_shadow(css: &str) -> Option<(CssLength, CssLength, DecorationColor)> {
     Some((*lengths.first()?, *lengths.get(1)?, DecorationColor::Css(color)))
 }
 
-/// `renderOptions` of `IDecorationOptions`: the decoration's own `before` and `after`, per theme kind.
+/// `renderOptions` of `IDecorationOptions`: the decoration's own `before` and `after`, per theme kind, the dark
+/// ones only when the options have a `light` or `dark` object.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InstanceRenderOptions {
     light: [Option<Attachment>; 2],
-    dark: [Option<Attachment>; 2],
+    dark: Option<[Option<Attachment>; 2]>,
 }
 
 impl InstanceRenderOptions {
@@ -614,12 +665,13 @@ impl InstanceRenderOptions {
                 let style = DecorationStyle::from_options(options, dark);
                 [style.before, style.after]
             };
-            InstanceRenderOptions { light: kind(false), dark: kind(true) }
+            let themed = options["light"].is_object() || options["dark"].is_object();
+            InstanceRenderOptions { light: kind(false), dark: themed.then(|| kind(true)) }
         })
     }
 
     pub fn attachment(&self, dark: bool, side: usize) -> Option<&Attachment> {
-        (if dark { &self.dark } else { &self.light })[side].as_ref()
+        (if dark { self.dark.as_ref().unwrap_or(&self.light) } else { &self.light })[side].as_ref()
     }
 }
 
@@ -725,7 +777,7 @@ mod tests {
         let dark = DecorationStyle::from_options(&options, true);
         assert!(dark.is_whole_line);
         assert_eq!(dark.background_color, Some(DecorationColor::Theme("merge.currentHeaderBackground".into())));
-        assert_eq!(ContentStyle::resolve(dark.after.as_ref().unwrap().declarations.iter()).content_text, " (Current Change)");
+        assert_eq!(ContentStyle::resolve(dark.after.as_ref().unwrap().declarations.iter()).content_text.as_deref(), Some(" (Current Change)"));
         assert_eq!(DecorationStyle::from_options(&options, false).background_color, Some(DecorationColor::Css("#ff000033".into())));
     }
 
@@ -792,6 +844,51 @@ mod tests {
         assert!(style.border_box);
         let content = style.layout(10., 6.);
         assert_eq!((content.margin_left, content.width), (30., 8. * 6. + 4. + 2.));
+    }
+
+    /// The pseudo element exists when `getCSSTextForModelDecorationContentClassName` writes a `content`, so for an
+    /// empty `contentText` and not for a `width` alone, which takes room only as an inline block.
+    #[test]
+    fn a_content_needs_a_content_text_and_its_width_an_inline_block() {
+        let content = |options: Value| ContentStyle::resolve(DecorationType::new(&json!({ "before": options })).style(true).before.as_ref().unwrap().declarations.iter());
+        assert_eq!(content(json!({ "width": "2ch", "backgroundColor": "red" })).content_text, None);
+        let bar = content(json!({ "contentText": "", "borderWidth": "0 0 0 2px", "borderStyle": "solid", "borderColor": "red", "margin": "0 4px" }));
+        assert_eq!(bar.content_text.as_deref(), Some(""));
+        assert_eq!(bar.layout(10., 6.).advance(), 4. + 2. + 4.);
+        // `display: inline-block` comes with a `width` option, not with a `width` appended to `textDecoration`.
+        assert_eq!(content(json!({ "contentText": "ab", "width": "5ch" })).layout(10., 6.).width, 30.);
+        assert_eq!(content(json!({ "contentText": "ab", "textDecoration": "none; width: 5ch" })).layout(10., 6.).width, 12.);
+    }
+
+    /// The range's `textDecoration` goes into the inline class rule as it is, before `color` and `opacity`.
+    #[test]
+    fn declarations_appended_to_a_ranges_text_decoration_style_its_text() {
+        let style = DecorationStyle::from_options(&json!({ "fontWeight": "300", "textDecoration": "none; font-weight: bold; opacity: 0.5; color: red", "color": "blue" }), true);
+        assert_eq!((style.text_decoration.as_deref(), style.font_weight.as_deref(), style.opacity), (Some("none"), Some("bold"), Some(0.5)));
+        assert_eq!(style.color, Some(DecorationColor::Css("blue".into())));
+        assert_eq!(DecorationStyle::from_options(&json!({ "opacity": "0.8", "textDecoration": "underline; opacity: 0.5" }), true).opacity, Some(0.8));
+    }
+
+    /// A side's shorthand without a color keeps the stroke's color instead of making every side `currentColor`.
+    #[test]
+    fn a_sides_shorthand_without_a_color_keeps_the_strokes() {
+        let kind = DecorationType::new(&json!({ "after": { "contentText": "x", "textDecoration": "none; border: 1px solid red; border-left: 3px solid" } }));
+        let style = ContentStyle::resolve(kind.style(false).after.as_ref().unwrap().declarations.iter());
+        assert_eq!(style.border, Stroke { widths: [1., 1., 1., 3.], styles: ["solid"; 4], color: Some(DecorationColor::Css("red".into())) });
+    }
+
+    /// Only the properties a content box reads are kept, and a decoration's options without a theme object are
+    /// stored once for both theme kinds.
+    #[test]
+    fn render_options_keep_what_is_read_once() {
+        let options = |render_options: Value| decorations_from_options("k", &json!([{ "range": { "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 }, "renderOptions": render_options }])).remove(0).render_options.unwrap();
+        let own = options(json!({ "before": { "contentText": "a", "textDecoration": "none; display: inline-block; vertical-align: top; overflow: hidden; width: 2ch" } }));
+        assert!(own.dark.is_none());
+        let properties: Vec<_> = own.attachment(true, 0).unwrap().declarations.iter().map(|declaration| declaration.property).collect();
+        assert_eq!(properties, ["content", "text-decoration", "display", "width"]);
+        let themed = options(json!({ "before": { "contentText": "a" }, "dark": { "before": { "color": "red" } } }));
+        assert_eq!(themed.attachment(true, 0).unwrap().declarations.len(), 2);
+        assert_eq!(themed.attachment(false, 0).unwrap().declarations.len(), 1);
     }
 
     #[test]

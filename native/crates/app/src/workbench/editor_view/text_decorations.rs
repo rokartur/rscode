@@ -38,7 +38,7 @@ impl Workbench {
     }
 
     /// The `before` (`side` 0) or `after` (1) of a decoration: its type's declarations with its own `renderOptions`
-    /// after them. Without a `content` (or a `width`) the pseudo element is not drawn.
+    /// after them. Without a `content` the pseudo element is not generated.
     fn decoration_content_style(&self, decoration: &TextDecoration, side: usize) -> Option<ContentStyle> {
         let style = self.decoration_style(decoration)?;
         let own = decoration.render_options.as_ref().and_then(|options| options.attachment(!self.theme.kind.is_light(), side));
@@ -47,7 +47,7 @@ impl Workbench {
             return None;
         }
         let content = ContentStyle::resolve(base.into_iter().chain(own).flat_map(|attachment| &attachment.declarations));
-        (!content.content_text.is_empty() || content.width.is_some()).then_some(content)
+        content.content_text.is_some().then_some(content)
     }
 
     fn text_decoration_color(&self, color: &Option<DecorationColor>) -> Option<Rgba> {
@@ -174,7 +174,12 @@ impl Workbench {
         for (index, decoration) in editor.text_decorations.iter().enumerate() {
             for (side, position) in [(0, decoration.start), (1, decoration.end)] {
                 let Some(content) = self.decoration_content_style(decoration, side) else { continue };
-                let columns = content.layout(font_size, char_width).advance() / char_width;
+                let layout = content.layout(font_size, char_width);
+                // An empty box shows nothing and takes no room.
+                if layout.width <= 0. && layout.advance() == 0. {
+                    continue;
+                }
+                let columns = layout.advance() / char_width;
                 injections.push(InjectedText { position, columns, content: content.text().into_owned(), wrap: WrapWidth::Chars, owner: InjectionOwner::DecorationContent, id: index * 2 + side, at_range_start: side == 0 });
             }
         }
@@ -390,11 +395,14 @@ pub(in crate::workbench) fn overlay_text_decoration_styles(base: Vec<(Range<usiz
     result
 }
 
-/// A CSS `font-weight`: `bold`, `bolder` or a number; `normal` and `lighter` leave the font's.
+/// A CSS `font-weight`, which replaces a bold token's when it is `normal`; `bolder` and `lighter` are taken as
+/// relative to a normal weight.
 fn font_weight(weight: &str) -> Option<FontWeight> {
     match weight.trim() {
         "bold" | "bolder" => Some(FontWeight::BOLD),
-        weight => weight.parse::<f32>().ok().filter(|weight| *weight != 400.).map(FontWeight),
+        "normal" => Some(FontWeight::NORMAL),
+        "lighter" => Some(FontWeight::THIN),
+        weight => weight.parse::<f32>().ok().filter(|weight| (1. ..=1000.).contains(weight)).map(FontWeight),
     }
 }
 
@@ -435,7 +443,7 @@ fn bordered(area: Div, widths: [f32; 4], color: Rgba, dashed: bool) -> Div {
 mod tests {
     use gpui::{FontWeight, HighlightStyle, Hsla, Rgba};
 
-    use super::overlay_text_decoration_styles;
+    use super::{font_weight, overlay_text_decoration_styles};
 
     #[test]
     fn a_decorations_color_replaces_the_tokens_and_keeps_its_other_properties() {
@@ -451,5 +459,14 @@ mod tests {
         assert_eq!(runs[2].1, HighlightStyle { color: color(0x000000), ..token });
         assert_eq!(runs[3].1.color, color(0xff0000));
         assert_eq!(runs[4].1, token);
+    }
+
+    /// The inline class's `font-weight: normal` comes after `.mtkb` and wins over a bold token.
+    #[test]
+    fn a_normal_font_weight_replaces_a_bold_tokens() {
+        assert_eq!((font_weight("normal"), font_weight("400"), font_weight("600"), font_weight("heavy")), (Some(FontWeight::NORMAL), Some(FontWeight::NORMAL), Some(FontWeight::SEMIBOLD), None));
+        let token = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() };
+        let runs = overlay_text_decoration_styles(vec![(0..4, token)], &[(0..4, HighlightStyle { font_weight: font_weight("normal"), ..Default::default() })]);
+        assert_eq!(runs, vec![(0..4, HighlightStyle { font_weight: Some(FontWeight::NORMAL), ..Default::default() })]);
     }
 }
