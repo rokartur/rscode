@@ -11,7 +11,7 @@ use gpui::Context;
 use serde_json::json;
 
 use super::Workbench;
-use super::large_file::NEVER_SHOW_AGAIN_COMMAND;
+use super::notifications_view::NEVER_SHOW_AGAIN_COMMAND;
 use super::opener::{OpenOptions, Target};
 use crate::commands::Outcome;
 use crate::nls::localize_key;

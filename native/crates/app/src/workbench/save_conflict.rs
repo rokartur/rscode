@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::auto_save::SaveReason;
 use super::host_requests::uri_parts;
+use super::notifications_view::NEVER_SHOW_AGAIN_COMMAND;
 use super::text_files::SaveOptions;
 use crate::commands::Outcome;
 use crate::editor::{TextDocument, uri_string, uri_value};
@@ -80,8 +81,7 @@ impl Workbench {
         notification.id = Some(uri.to_string());
         let learn_more = "workbench.files.action.resolveConflictLearnMore";
         notification.primary = vec![Action { id: learn_more.into(), label: "Learn More".into(), run: Run::Command(learn_more.into(), Vec::new()) }];
-        let never = "workbench.notification.neverShowAgain";
-        notification.secondary = vec![Action { id: never.into(), label: "Don't Show Again".into(), run: Run::Command(never.into(), vec![json!(LEARN_MORE_IGNORE_KEY)]) }];
+        notification.secondary = vec![Action { id: NEVER_SHOW_AGAIN_COMMAND.into(), label: "Don't Show Again".into(), run: Run::Command(NEVER_SHOW_AGAIN_COMMAND.into(), vec![json!(LEARN_MORE_IGNORE_KEY)]) }];
         if let Some(key) = self.notify(notification) {
             self.text_files.conflict_messages.push(key);
         }
