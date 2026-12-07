@@ -583,6 +583,11 @@ impl TestAppContext {
         rx
     }
 
+    /// Returns whether `App::quit` was called on the platform (for example via `QuitMode::LastWindowClosed`).
+    pub fn did_quit(&self) -> bool {
+        self.test_platform.did_quit.get()
+    }
+
     /// Causes the given sources to be returned if the application queries for screen
     /// capture sources.
     pub fn set_screen_capture_sources(&self, sources: Vec<TestScreenCaptureSource>) {
@@ -946,6 +951,11 @@ impl VisualTestContext {
     /// Read the title off the window (set by `Window#set_window_title`)
     pub fn window_title(&mut self) -> Option<String> {
         self.cx.test_window(self.window).0.lock().title.clone()
+    }
+
+    /// What the window asked the platform to do to it (move, resize, zoom, minimize), oldest first.
+    pub fn window_requests(&self) -> Vec<crate::TestWindowRequest> {
+        self.cx.test_window(self.window).0.lock().requests.clone()
     }
 
     /// Read the document path off the window (set by `Window#set_document_path`)

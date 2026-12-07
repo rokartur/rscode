@@ -202,3 +202,43 @@ fn always_on_top_toggles_the_context_key_on_linux(cx: &mut TestAppContext) {
     toggle(cx);
     assert!(!on_top(cx));
 }
+
+/// Opening a folder in the only window replaces that window via `Workbench::relaunch`, which must not quit the app
+/// when GPUI's `QuitMode::Default` resolves to `LastWindowClosed` on Linux and Windows.
+#[gpui::test]
+fn relaunching_the_last_window_does_not_quit_the_app(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("vsrustium-relaunch-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (workbench, window) = empty_window(cx);
+    cx.update(|cx| cx.set_quit_mode(gpui::QuitMode::LastWindowClosed));
+    window
+        .update(cx, |_, window, cx| {
+            workbench.update(cx, |workbench, cx| {
+                workbench.open_window(vec![crate::workbench::workspace_actions::Openable::Workspace(dir.clone())], None, false, window, cx);
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.did_quit(), "relaunching the only window must not quit the app");
+    let locations: Vec<Option<PathBuf>> = cx.update(|cx| {
+        cx.windows()
+            .into_iter()
+            .filter_map(|handle| handle.downcast::<Workbench>())
+            .filter_map(|handle| handle.read(cx).ok().map(|workbench| workbench.workspace_location()))
+            .collect()
+    });
+    assert_eq!(locations, [Some(dir.clone())]);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let handle = cx.windows().into_iter().find_map(|handle| handle.downcast::<Workbench>()).unwrap();
+        handle
+            .update(cx, |workbench, window, cx| {
+                _ = workbench.execute_command("workbench.action.closeWindow", vec![], window, cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(cx.did_quit(), "closing the last window normally still quits on Linux and Windows");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

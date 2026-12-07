@@ -37,7 +37,7 @@ Before you write a helper, look for its home here. Each row is the one place the
 | Need | Home |
 |---|---|
 | Theme color by upstream's key | `app/src/workbench.rs::color`, with a fallback `app/src/workbench.rs::foreground_or` |
-| Mix, fade or parse a color | `app/src/theme.rs::color_mix`, `app/src/theme.rs::parse_hex` |
+| Mix, fade or parse a color, or tell a light one (`Color.isLighter`) | `app/src/theme.rs::color_mix`, `app/src/theme.rs::parse_hex`, `app/src/theme.rs::is_lighter` |
 | Codicon or product icon | `app/src/workbench.rs::icon`, with its own style `app/src/workbench.rs::styled_icon` |
 | File or folder icon | `app/src/file_icons.rs::file_icon` |
 | Scroll state and scrollbar of a list | `app/src/workbench/list_scroll.rs::ListId`, `app/src/workbench/list_scroll.rs::list_scroll_layer` |

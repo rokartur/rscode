@@ -159,7 +159,7 @@ impl Workbench {
             return;
         }
         let active = self.editors.active().filter(|editor| editor.document().scheme == EXTENSION_EDITOR_SCHEME).map(|editor| editor.document().path.clone());
-        let covered = self.quick_inputs.current().is_some() || self.keybindings_editor.open || self.context_menu.is_some();
+        let covered = self.webview_covered();
         let styles = self.extension_markdown_styles();
         let tokens_css = self.tokens_css();
         let theme_styles = self.webview_theme_styles();
@@ -401,7 +401,8 @@ impl Workbench {
         if let Some(Err(())) = markdown {
             return div().flex_1().child(div().ml(px(20.)).mt(px(13.)).child(no_content.to_owned()));
         }
-        let view = webview.map(Webview::view);
+        // `place` unhides the view: a covered one stays hidden.
+        let view = webview.filter(|_| !self.webview_covered()).map(Webview::view);
         div().flex_1().min_h_0().h_full().child(
             canvas(
                 move |bounds, window, _| {

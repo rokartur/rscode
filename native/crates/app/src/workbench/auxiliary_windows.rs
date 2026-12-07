@@ -291,10 +291,12 @@ impl Workbench {
     fn open_auxiliary_window(&mut self, part: u32, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
         let workbench = cx.entity().downgrade();
         let focus = self.editor_focus.clone();
+        // Linux: the editor window takes the main window's title bar style (title_bar_style.rs).
+        let window_decorations = super::title_bar_style::window_options_decorations(self.native_title_bar);
         cx.defer(move |cx| {
             let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
             // window.ts `WindowMinimumSize`.
-            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size: Some(size(px(400.), px(270.))), app_id: crate::product::linux_desktop_name(), ..Default::default() };
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size: Some(size(px(400.), px(270.))), app_id: crate::product::linux_desktop_name(), window_decorations, ..Default::default() };
             let opened = cx.open_window(options, |window, cx| {
                 let closing = workbench.clone();
                 window.on_window_should_close(cx, move |_, cx| {
@@ -307,6 +309,7 @@ impl Workbench {
                     });
                     true
                 });
+                super::title_bar_style::refresh_on_decorations_change(window);
                 let activated = workbench.clone();
                 cx.new(|cx| AuxiliaryWindow {
                     workbench: workbench.clone(),
@@ -471,6 +474,8 @@ impl Workbench {
             .child(title_bar)
             .child(editor)
             .when(self.is_status_bar_visible() && !compact, |root| root.child(status_bar))
+            // Linux, a frameless window: its edges resize it, under the overlays.
+            .children(super::title_bar_style::resize_edges(window))
             .children(overlays)
             .child(self.cross_window_drag(cx))
             .into_any_element()

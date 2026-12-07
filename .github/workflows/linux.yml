@@ -46,6 +46,7 @@ jobs:
           echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
           tar xJf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.17.1" >> "$GITHUB_PATH"
+      - run: port/tools/fetch-ghostty-zig-packages
       - name: VS Code 1.148.0
         # @vscode/ripgrep's postinstall downloads from the GitHub API, which answers 403 to runners without a token.
         env:

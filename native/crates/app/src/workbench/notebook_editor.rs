@@ -230,7 +230,7 @@ impl Workbench {
             view.editor_focused = editor_focused;
         }
         let active = self.active_notebook_tab().filter(|(_, notebook)| self.host.notebooks.model(notebook).is_some());
-        let covered = self.quick_inputs.current().is_some() || self.keybindings_editor.open || self.context_menu.is_some();
+        let covered = self.webview_covered();
         // The list records its bounds in the view, webview or not.
         if let Some((tab, _)) = &active {
             self.notebook_views.views.entry(*tab).or_default();
@@ -1210,7 +1210,7 @@ impl Workbench {
         // The back layer draws over GPUI: it leaves the find widget uncovered.
         let find_hole = self.notebook_find_widget_bounds(tab, list_width);
         let webview = view.and_then(|view| view.webview.as_ref()).filter(|layer| layer.initialized).map(|layer| (layer.webview.view(), layer.clip.clone()));
-        let covered = self.quick_inputs.current().is_some() || self.keybindings_editor.open || self.context_menu.is_some();
+        let covered = self.webview_covered();
         // The webview takes presses over outputs and previews only (`ClipView`).
         let mut hit_rects = Vec::new();
         for row in rows.iter().filter(|row| !row.hidden) {

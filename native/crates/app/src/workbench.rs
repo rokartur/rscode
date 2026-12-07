@@ -105,6 +105,7 @@ pub(crate) mod command_line;
 #[cfg(unix)]
 mod shell_command;
 mod relauncher;
+pub(crate) mod title_bar_style;
 mod update;
 mod update_title_bar;
 pub(crate) mod customize_layout;
@@ -395,6 +396,11 @@ pub struct Workbench {
     accessibility: accessibility::AccessibilityState,
     metered: power::MeteredConnection,
     relauncher: relauncher::Relauncher,
+    /// Linux: a press on the title bar of a frameless window (title_bar_style.rs `drag_region`).
+    title_bar_press: title_bar_style::TitleBarPress,
+    /// `window.titleBarStyle` is `native` when the app started: a change applies after a restart (relauncher.rs), so
+    /// the windows keep this one until then.
+    native_title_bar: bool,
     /// The update service's last state (update.ts `UpdateContribution.state`).
     update_state: crate::update::State,
     update_title_bar: update_title_bar::UpdateTitleBar,
@@ -732,6 +738,8 @@ impl Render for Workbench {
             .capture_key_up(cx.listener(|workbench, event: &gpui::KeyUpEvent, _, cx| workbench.key_up(event, cx)))
             .on_key_down(cx.listener(Self::tab_key_down))
             .child(grid)
+            // Linux, a frameless window: its edges resize it, under the overlays.
+            .children(title_bar_style::resize_edges(window))
             .children(self.debug_toolbar(window, cx))
             .children(self.breadcrumbs_picker_widget(window, cx))
             .when(self.debug_view.toolbar_drag.is_some(), |root| {
@@ -815,6 +823,8 @@ impl Workbench {
             accessibility,
             metered: Default::default(),
             relauncher: Default::default(),
+            title_bar_press: Default::default(),
+            native_title_bar: false,
             update_state: crate::update::State::Uninitialized,
             update_title_bar: Default::default(),
             user_activity: Default::default(),
@@ -1188,6 +1198,7 @@ impl Workbench {
             workbench.store_active_side_bar_container();
         })
         .detach();
+        workbench.native_title_bar = workbench.setting("window.titleBarStyle") == "native";
         workbench.customize_theme();
         workbench.editors.set_previews_disabled(workbench.setting("workbench.editor.enablePreview") == false);
         workbench
@@ -1369,7 +1380,7 @@ impl Workbench {
         match (command_center_visible, is_tahoe_or_newer()) {
             (true, _) => 35.,
             // titlebarPart.ts `minimumHeight`.
-            (false, _) if OS == Os::Windows => 30.,
+            (false, _) if OS == Os::Windows || cfg!(target_os = "linux") => 30.,
             (false, true) => 32.,
             (false, false) => 28.,
         }
@@ -1387,6 +1398,17 @@ impl Workbench {
         let background = self.theme.opaque_on_workbench(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.opaque_on_workbench("titleBar.activeBackground"));
         let opacity = if active { 1. } else { 0.6 };
         let command_center_visible = !compact && self.setting("window.commandCenter") != Value::Bool(false);
+        // Linux (title_bar_style.rs): a window without the desktop's title bar draws the window controls and moves
+        // itself; one with it shows the window title there (titlebarPart.ts `createTitle`).
+        let draws_frame = title_bar_style::draws_window_frame(window);
+        let native_title = cfg!(target_os = "linux") && !draws_frame;
+        // titlebarPart.ts `window-controls-container`, none when window.ts `getWindowControlsStyle` is `hidden` (only
+        // under the custom title bar) or in full screen (titlebarpart.css `.fullscreen`). Electron's window controls
+        // overlay (`native`) and the custom controls (`custom`) both draw minimize, maximize and close; the port draws
+        // its own for both.
+        let linux_controls = draws_frame
+            && !window.is_fullscreen()
+            && (self.native_title_bar || self.setting("window.controlsStyle") != "hidden");
         let layout_control_enabled = self.setting("workbench.layoutControl.enabled") != Value::Bool(false);
         let disabled = self.color("disabledForeground");
         let command_center = div()
@@ -1447,7 +1469,8 @@ impl Workbench {
                 items.push(title_item(command_center_bar, "center", command_center, cx));
                 title.child(title_bar_toolbar(command_center_bar, div().flex().items_center().children(items), cx)).child(div().w(px(6.)))
             }
-            false => title.text_size(px(12.)).text_color(foreground).child(self.window_title()),
+            false if native_title => title,
+            false => title.text_size(px(12.)).text_color(foreground).debug_selector(|| "window-title".into()).child(self.window_title()),
         });
         // On macOS a right-click or a Cmd+click on the title shows the title's own menu (titlebarPart.ts).
         let title = title
@@ -1560,8 +1583,8 @@ impl Workbench {
         let right = div()
             .absolute()
             .top(px(7.5 - lift))
-            // On Windows the toolbar ends at the window controls.
-            .right(px(if OS == Os::Windows { 138. + 12. } else { 12. }))
+            // On Windows and in a frameless Linux window the toolbar ends at the window controls.
+            .right(px(if OS == Os::Windows || linux_controls { 138. + 12. } else { 12. }))
             .opacity(opacity)
             .flex()
             .gap(px(4.))
@@ -1584,14 +1607,20 @@ impl Workbench {
             .when(OS == Os::Windows, |bar| {
                 bar.window_control_area(gpui::WindowControlArea::Drag)
                     .children((!auxiliary).then(|| self.custom_menubar(foreground, window, cx)).flatten().map(|menubar| div().absolute().left_0().top_0().h_full().opacity(opacity).child(menubar)))
-                    .child(div().absolute().right_0().top_0().h_full().child(self.window_controls(foreground, window)))
+                    .child(div().absolute().right_0().top_0().h_full().child(self.window_controls(foreground, background, window, cx)))
             })
+            .when(linux_controls, |bar| bar.child(div().absolute().right_0().top_0().h_full().opacity(opacity).child(self.window_controls(foreground, background, window, cx))))
             // titlebarpart.css `.titlebar-drag-region`: the bar drags the window and a double click runs the system's
             // title bar action; the no-drag parts stop the press before it gets here.
-            .on_mouse_down(MouseButton::Left, |event, window, _| match event.click_count {
-                2 => window.titlebar_double_click(),
-                _ => window.start_window_move(),
+            .when(!cfg!(target_os = "linux"), |bar| {
+                bar.on_mouse_down(MouseButton::Left, |event, window, _| match event.click_count {
+                    2 => window.titlebar_double_click(),
+                    _ => window.start_window_move(),
+                })
             })
+            // Linux: only a frameless window drags (Electron's app region does nothing under the desktop's title
+            // bar), and not in full screen, where it has no frame.
+            .when(draws_frame && !window.is_fullscreen(), |bar| title_bar_style::drag_region(bar, &self.title_bar_press))
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_title_bar_context_menu(MenuId::TitleBarContext, event.position, window, cx)))
     }
 

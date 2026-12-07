@@ -102,7 +102,8 @@ impl Workbench {
 
     /// `ModelOperations.runModel` in the Bun worker, started on first use.
     fn run_language_model(&mut self, content: String) -> Option<oneshot::Receiver<Vec<(String, f64)>>> {
-        if self.language_detection.failed {
+        // The worker answers on its own thread, which wakes the task outside a gpui test's scheduler and panics it.
+        if cfg!(test) || self.language_detection.failed {
             return None;
         }
         if self.language_detection.worker.is_none() {
