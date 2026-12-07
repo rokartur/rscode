@@ -346,13 +346,22 @@ fn failed_watch(error: notify::Error, path: &Path, recursive: bool) -> notify::E
     if recursive && std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) { unexpected(error) } else { error }
 }
 
-/// parcelWatcher.ts `onUnexpectedError`: an error of the backend after the watch started, other than the watch limit,
-/// is tagged `(EUNKNOWN)` for workspaceWatcher.ts.
+/// parcelWatcher.ts `onUnexpectedError`: the watch limit becomes its `Inotify limit reached (ENOSPC)`, any other error
+/// of the backend is tagged `(EUNKNOWN)` for workspaceWatcher.ts.
 fn unexpected(error: notify::Error) -> notify::Error {
     if is_watch_limit(&error) {
-        return error;
+        return notify::Error::generic(RECURSIVE_WATCH_LIMIT).set_paths(error.paths);
     }
     notify::Error::generic(&format!("Unexpected error: {error} (EUNKNOWN)")).set_paths(error.paths)
+}
+
+/// parcelWatcher.ts `onUnexpectedError`'s message for the watch limit of a recursive watch.
+pub const RECURSIVE_WATCH_LIMIT: &str = "Inotify limit reached (ENOSPC)";
+
+/// parcelWatcher.ts `enospcErrorLogged`: the recursive watcher reports the watch limit once; nodejsWatcherLib.ts reports
+/// a flat watch's each time.
+pub fn is_recursive_watch_limit(error: &notify::Error) -> bool {
+    matches!(&error.kind, notify::ErrorKind::Generic(message) if message == RECURSIVE_WATCH_LIMIT)
 }
 
 /// workspaceWatcher.ts `msg.indexOf('EUNKNOWN') >= 0`.
@@ -369,6 +378,7 @@ const ENOSPC: i32 = 28;
 pub fn is_watch_limit(error: &notify::Error) -> bool {
     match &error.kind {
         notify::ErrorKind::MaxFilesWatch => true,
+        notify::ErrorKind::Generic(message) => message == RECURSIVE_WATCH_LIMIT,
         #[cfg(unix)]
         notify::ErrorKind::Io(error) => error.raw_os_error() == Some(ENOSPC),
         _ => false,
@@ -471,6 +481,10 @@ mod tests {
         #[cfg(unix)]
         assert!(is_watch_limit(&notify::Error::io(std::io::Error::from_raw_os_error(ENOSPC))));
         assert!(!is_watch_limit(&notify::Error::path_not_found()));
+        // parcelWatcher.ts `onUnexpectedError`: a recursive watch's limit is still the limit, reported once.
+        let recursive = unexpected(notify::Error::new(notify::ErrorKind::MaxFilesWatch));
+        assert!(is_watch_limit(&recursive) && is_recursive_watch_limit(&recursive) && !is_unexpected(&recursive));
+        assert!(!is_recursive_watch_limit(&notify::Error::new(notify::ErrorKind::MaxFilesWatch)), "a flat watch's");
     }
 
     #[test]
@@ -597,6 +611,9 @@ mod tests {
         assert!(seen.try_recv().unwrap().0, "the backend's error");
         forward(Err(failed(Path::new("/c"))), &sender, &slot, &roots);
         assert!(!seen.try_recv().unwrap().0, "a flat watch's error");
+        forward(Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch).add_path(dir.join("b"))), &sender, &slot, &roots);
+        let (unexpected, message) = seen.try_recv().unwrap();
+        assert!(!unexpected && message.contains(RECURSIVE_WATCH_LIMIT), "the limit, once per window: {message}");
         watcher.unwatch(1);
         forward(Err(failed(&dir.join("b"))), &sender, &slot, &roots);
         assert!(!seen.try_recv().unwrap().0, "no recursive watch");

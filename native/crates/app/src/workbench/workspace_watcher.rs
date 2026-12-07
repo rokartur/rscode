@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use files::watcher::{OnError, WatchError, is_unexpected, is_watch_limit};
+use files::watcher::{OnError, WatchError, is_recursive_watch_limit, is_unexpected, is_watch_limit};
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::Context;
@@ -26,7 +26,8 @@ const RELOAD_WINDOW: &str = "workbench.action.reloadWindow";
 
 /// The `reason` of workspaceWatcher.ts `onDidWatchError` that prompts.
 enum Reason {
-    Enospc,
+    /// Whether it is the recursive watcher's, which parcelWatcher.ts reports once (`enospcErrorLogged`).
+    Enospc { recursive: bool },
     Eunknown,
 }
 
@@ -38,7 +39,7 @@ pub(super) fn watch_errors(cx: &mut Context<Workbench>) -> OnError {
     cx.spawn(async move |workbench, cx| {
         while let Some(reason) = receiver.next().await {
             let prompted = workbench.update(cx, |workbench, cx| match reason {
-                Reason::Enospc => workbench.on_watch_limit(cx),
+                Reason::Enospc { recursive } => workbench.on_watch_limit(recursive, cx),
                 Reason::Eunknown => workbench.on_unexpected_watch_error(cx),
             });
             if prompted.is_err() {
@@ -50,7 +51,7 @@ pub(super) fn watch_errors(cx: &mut Context<Workbench>) -> OnError {
     // Other errors were only logged, by the watcher that met them.
     Arc::new(move |error: &WatchError| {
         if is_watch_limit(error) {
-            drop(sender.unbounded_send(Reason::Enospc));
+            drop(sender.unbounded_send(Reason::Enospc { recursive: is_recursive_watch_limit(error) }));
         } else if is_unexpected(error) {
             drop(sender.unbounded_send(Reason::Eunknown));
         }
@@ -68,10 +69,11 @@ impl Workbench {
     }
 
     /// `onDidWatchError` with ENOSPC: the watch limit prompts unless Don't Show Again was picked in this workspace.
-    fn on_watch_limit(&mut self, cx: &mut Context<Self>) {
-        // parcelWatcher.ts reports ENOSPC once (`enospcErrorLogged`); notify reports it for every folder created past
-        // the limit and from each watcher of the window.
-        if std::mem::replace(&mut self.watch_limit_reported, true) || self.workspace_storage.lock().unwrap().get(IGNORE_ENOSPC_KEY) == Some("true") {
+    fn on_watch_limit(&mut self, recursive: bool, cx: &mut Context<Self>) {
+        // parcelWatcher.ts reports a recursive watch's ENOSPC once per window (`enospcErrorLogged`), where notify
+        // reports it for every folder created past the limit; a flat watch's prompts each time (nodejsWatcherLib.ts),
+        // the notifications model keeps one of them.
+        if (recursive && std::mem::replace(&mut self.watch_limit_reported, true)) || self.workspace_storage.lock().unwrap().get(IGNORE_ENOSPC_KEY) == Some("true") {
             return;
         }
         let message = localize_key(Some("vs/workbench/contrib/files/browser/workspaceWatcher#enospcError"), "Unable to watch for file changes. Please follow the instructions link to resolve this issue.");

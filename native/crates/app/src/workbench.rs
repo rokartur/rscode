@@ -423,7 +423,7 @@ pub struct Workbench {
     text_files: text_files::TextFiles,
     /// fileService.ts `onDidWatchError` (workbench/workspace_watcher.rs `watch_errors`).
     pub(crate) watch_errors: files::watcher::OnError,
-    /// parcelWatcher.ts `enospcErrorLogged`: the watch limit reaches `onDidWatchError` once per window.
+    /// parcelWatcher.ts `enospcErrorLogged`: a recursive watch's limit reaches `onDidWatchError` once per window.
     watch_limit_reported: bool,
     settings_watcher: configuration::SettingsWatcher,
     find: find_widget::FindWidget,

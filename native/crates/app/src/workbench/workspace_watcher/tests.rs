@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use config::registry::Registry;
 use config::service::Settings;
 use exthost::scan::scan_extension;
-use files::watcher::{WatchError, WatchErrorKind};
+use files::watcher::{RECURSIVE_WATCH_LIMIT, WatchError, WatchErrorKind};
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
 
@@ -30,11 +30,11 @@ fn open<'a>(folder: &Path, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbenc
     })
 }
 
-/// The watch limit as the workspace's watcher reports it; files' `a_folder_created_past_the_watch_limit_reaches_on_error`
+/// The watch limit as the workspace's recursive watch reports it; files' `a_folder_created_past_the_watch_limit_reaches_on_error`
 /// meets it for real (the test scheduler takes no wake from the watcher's thread).
 fn hit_the_watch_limit(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) {
     let on_error = workbench.read_with(cx, |workbench, _| workbench.text_files.watcher.as_ref().unwrap().error_handler().expect("the watcher reports its errors"));
-    on_error(&WatchError::new(WatchErrorKind::MaxFilesWatch));
+    on_error(&WatchError::generic(RECURSIVE_WATCH_LIMIT));
 }
 
 fn prompts(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<u64> {
@@ -77,6 +77,27 @@ fn the_watch_limit_prompts_once_with_instructions(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(cx.opened_url().as_deref(), Some(INSTRUCTIONS_URL));
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// nodejsWatcherLib.ts has no `enospcErrorLogged`: a flat watch that meets the limit prompts again once the warning
+/// is closed, also after the recursive watcher's one.
+#[gpui::test]
+fn a_flat_watch_at_the_watch_limit_prompts_again_after_the_warning_closes(cx: &mut TestAppContext) {
+    let folder = std::env::temp_dir().join(format!("code-gpui-enospc-flat-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (workbench, cx) = open(&folder, cx);
+    let flat = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.watch_errors)(&WatchError::new(WatchErrorKind::MaxFilesWatch)));
+    hit_the_watch_limit(&workbench, cx);
+    for _ in 0..2 {
+        cx.run_until_parked();
+        let [key] = prompts(&workbench, cx)[..] else { panic!("one prompt: {:?}", prompts(&workbench, cx)) };
+        workbench.update_in(cx, |workbench, window, cx| workbench.close_notification(key, window, cx));
+        flat(cx);
+    }
+    cx.run_until_parked();
+    let shown = prompts(&workbench, cx).len();
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(shown, 1);
 }
 
 /// notificationService.ts `neverShowAgain` (WORKSPACE scope): Don't Show Again closes the warning and is kept in
