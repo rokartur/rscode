@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
-import { inertPackages, portBuiltins, shippedBuiltins } from './shipped-files.ts';
+import { inertPackages, packageDirs, portBuiltins, shippedBuiltins } from './shipped-files.ts';
 import { vscodeSrc } from './vscode-src.ts';
 
 const root = join(import.meta.dir, '../..');
@@ -98,9 +98,8 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	for (const extension of shippedBuiltins(extensionsDir)) {
 		const target = join(app, 'extensions', basename(extension));
 		cpSync(extension, target, { recursive: true, filter: source => !skipped.test(relative(extension, source)) });
-		// The language servers of html-, css- and json-language-features are packages of their own in server/ (issue 134).
-		for (const packageDir of ['.', ...[...new Bun.Glob('*/package.json').scanSync(target)].map(dirname)]) {
-			linkLoadedDependencies(join(extension, packageDir), join(target, packageDir));
+		for (const dir of packageDirs(target)) {
+			linkLoadedDependencies(join(extension, dir), join(target, dir));
 		}
 	}
 	// The Open VSX ones ship their bundled node_modules.

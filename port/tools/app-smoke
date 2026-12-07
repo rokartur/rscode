@@ -4,8 +4,8 @@
 # checks the extension host started from the bundled bun and activated the eager built-ins (vscode.git needs a trusted
 # workspace, so trust is off as in port/tools/linux/smoke) and that README.md activates the markdown built-ins
 # (issue 23: the bundle lacked markdown-language-features' devDependency @vscode/hubrpc) and that the html, css and json
-# language servers load (issue 134); then runs
-# port/fixtures/extensions/encoding-guess-tests in it with files.autoGuessEncoding on. Run on the Studio.
+# language servers load (issue 134); then runs port/fixtures/extensions/encoding-guess-tests in it with
+# files.autoGuessEncoding on. Run on the Studio.
 set -uo pipefail
 repo=$PWD
 source port/tools/vscode-src.sh
@@ -27,13 +27,11 @@ grep -qE "eager extensions activated: (.*, )?vscode\.git(, |$)" "$dir/log" && co
 ! grep -q "activating .* failed" "$dir/log" || code=1
 
 # Issue 134: the language servers resolve their packages from server/node_modules. --no-install: bun would fetch a
-# missing package from npm instead. A server that loads exits 1 with no output at the end of stdin, so any output fails.
+# missing package from npm instead. A server that loads exits 1 with no output at the end of stdin; 124 is a hang.
 for lang in html css json; do
   server=$APP/Contents/Resources/app/extensions/$lang-language-features/server/out/node/${lang}ServerMain.js
   out=$(timeout 5 "$APP/Contents/MacOS/bun" --no-install "$server" --stdio </dev/null 2>&1)
-  if [[ -n $out ]]; then
-    echo "$lang language server did not load: $out"; code=1
-  fi
+  [[ $? != 124 && -z $out ]] || { echo "$lang language server did not load: $out"; code=1; }
 done
 
 fixtures=$VSCODE_SRC/src/vs/workbench/services/textfile/test/node/encoding/fixtures
