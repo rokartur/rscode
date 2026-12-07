@@ -64,12 +64,13 @@ pub(crate) struct TestWindowState {
     scale_factor: f32,
     appearance: WindowAppearance,
     decorations: Decorations,
-    requests: Vec<TestWindowRequest>,
+    maximized: bool,
+    pub(crate) requests: Vec<TestWindowRequest>,
     external_drag_files: Vec<(PathBuf, bool)>,
     start_external_drag_result: bool,
 }
 
-/// A window operation the platform carries out, recorded by the test window (`TestAppContext::window_requests`).
+/// A window operation the platform carries out, recorded by the test window (`VisualTestContext::window_requests`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TestWindowRequest {
     /// `Window::start_window_move`.
@@ -160,6 +161,7 @@ impl TestWindow {
             scale_factor: 2.0,
             appearance: WindowAppearance::Light,
             decorations: Decorations::default(),
+            maximized: false,
             requests: Vec::new(),
             external_drag_files: Vec::new(),
             start_external_drag_result: false,
@@ -346,11 +348,6 @@ impl TestWindow {
         self.0.lock().appearance_change_callback = Some(callback);
     }
 
-    /// What the window asked the platform to do to it, oldest first.
-    pub fn requests(&self) -> Vec<TestWindowRequest> {
-        self.0.lock().requests.clone()
-    }
-
     pub fn simulate_decorations_change(&self, decorations: Decorations) {
         let mut lock = self.0.lock();
         lock.decorations = decorations;
@@ -436,7 +433,7 @@ impl PlatformWindow for TestWindow {
     }
 
     fn is_maximized(&self) -> bool {
-        false
+        self.0.lock().maximized
     }
 
     fn content_size(&self) -> Size<Pixels> {
@@ -559,7 +556,9 @@ impl PlatformWindow for TestWindow {
     }
 
     fn zoom(&self) {
-        self.0.lock().requests.push(TestWindowRequest::Zoom);
+        let mut lock = self.0.lock();
+        lock.maximized = !lock.maximized;
+        lock.requests.push(TestWindowRequest::Zoom);
     }
 
     fn toggle_fullscreen(&self) {
@@ -761,12 +760,12 @@ impl PlatformWindow for TestWindow {
         self.0.lock().decorations
     }
 
-    // A platform that honors the request, as a compositor with client and server decorations does.
+    // A platform that honors the request and reports it as an appearance change, as X11 with a compositor does.
     fn request_decorations(&self, decorations: WindowDecorations) {
-        self.0.lock().decorations = match decorations {
+        self.simulate_decorations_change(match decorations {
             WindowDecorations::Client => Decorations::Client { tiling: Tiling::default() },
             WindowDecorations::Server => Decorations::Server,
-        };
+        });
     }
 
     fn start_window_resize(&self, edge: ResizeEdge) {

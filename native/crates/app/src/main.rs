@@ -472,6 +472,8 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     perf::mark("code/didInitWorkspaceService");
     let setting = |key: &str| settings.get_value(Some(key), &Overrides::default());
     let new_window_dimensions = setting("window.newWindowDimensions").and_then(|value| value.as_str().map(str::to_owned)).unwrap_or_default();
+    // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs).
+    let window_decorations = workbench::title_bar_style::window_options_decorations(setting("window.titleBarStyle") == Some(json!("native")));
     // windowsMainService.ts: `--skip-add-to-recently-opened` (cli.ts sets it for the stdin file) keeps them out.
     if !args.iter().any(|arg| arg == "--skip-add-to-recently-opened") {
         add_recently_opened(&mut shared_storage.lock().unwrap(), workspace.as_ref(), files.open.iter().map(|file| file.path.as_path()));
@@ -526,13 +528,12 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         ("offset", Some(inherited)) => inherited,
         _ => WindowBounds::Windowed(windows_state::cascade(bounds, &open_windows)),
     };
-    // The workbench draws its own title bar, as the reference does with window.titleBarStyle custom.
+    // The workbench draws its own title bar, as the reference does with window.titleBarStyle custom (on Linux the
+    // desktop draws it under `native`).
     let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
     let (display_id, window_bounds) = ui.and_then(|ui| windows_state::window_bounds(ui, cx)).map_or((None, default_bounds), |(display, bounds)| (Some(display), bounds));
     // window.ts `WindowMinimumSize`.
     let window_min_size = Some(size(px(400.), px(270.)));
-    // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs).
-    let window_decorations = workbench::title_bar_style::window_options_decorations(&settings.lock().unwrap().get_value(Some("window.titleBarStyle"), &Overrides::default()).unwrap_or_default());
     let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::product::linux_desktop_name(), focus: !minimized, window_decorations, ..Default::default() };
     perf::mark("code/willOpenNewWindow");
     perf::mark("code/willCreateCodeWindow");

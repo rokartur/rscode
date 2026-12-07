@@ -516,11 +516,6 @@ impl TestAppContext {
             .simulate_visibility_change(visibility);
     }
 
-    /// What the window asked the platform to do to it (move, resize, zoom, minimize), oldest first.
-    pub fn window_requests(&self, window_handle: AnyWindowHandle) -> Vec<crate::TestWindowRequest> {
-        self.test_window(window_handle).requests()
-    }
-
     /// Simulates the platform changing how the window is decorated.
     pub fn simulate_window_decorations_change(
         &self,
@@ -956,6 +951,11 @@ impl VisualTestContext {
     /// Read the title off the window (set by `Window#set_window_title`)
     pub fn window_title(&mut self) -> Option<String> {
         self.cx.test_window(self.window).0.lock().title.clone()
+    }
+
+    /// What the window asked the platform to do to it (move, resize, zoom, minimize), oldest first.
+    pub fn window_requests(&self) -> Vec<crate::TestWindowRequest> {
+        self.cx.test_window(self.window).0.lock().requests.clone()
     }
 
     /// Read the document path off the window (set by `Window#set_document_path`)

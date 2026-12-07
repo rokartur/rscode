@@ -49,26 +49,22 @@ fn frame(settings_json: &str, decorations: Decorations, cx: &mut TestAppContext)
     (controls[0], edges[0])
 }
 
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn a_client_decorated_linux_window_draws_its_controls_and_resize_edges(cx: &mut TestAppContext) {
     assert_eq!(frame("{}", Decorations::Client { tiling: Tiling::default() }, cx), (true, true));
 }
 
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn a_server_decorated_linux_window_leaves_its_frame_to_the_desktop(cx: &mut TestAppContext) {
     assert_eq!(frame(r#"{ "window.titleBarStyle": "native" }"#, Decorations::Server, cx), (false, false));
 }
 
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn hidden_window_controls_keep_the_resize_edges(cx: &mut TestAppContext) {
     assert_eq!(frame(r#"{ "window.controlsStyle": "hidden" }"#, Decorations::Client { tiling: Tiling::default() }, cx), (false, true));
 }
 
 /// Every resize edge and corner, in `resize_edges` order.
-#[cfg(target_os = "linux")]
 const RESIZE_EDGES: [&str; 8] = [
     "window-resize-top",
     "window-resize-bottom",
@@ -81,7 +77,6 @@ const RESIZE_EDGES: [&str; 8] = [
 ];
 
 /// How far the resize edge `id` stops short of the window's `side`.
-#[cfg(target_os = "linux")]
 fn distance_to(side: &str, id: &'static str, cx: &mut gpui::VisualTestContext) -> gpui::Pixels {
     let size = cx.update(|window, _| window.viewport_size());
     let bounds = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is drawn"));
@@ -95,7 +90,6 @@ fn distance_to(side: &str, id: &'static str, cx: &mut gpui::VisualTestContext) -
 
 /// An edge tiled against the screen or another window does not resize, nor do the corners at its ends; the edges
 /// along it then run to the window's corner instead of leaving the end to the corner.
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn tiled_edges_do_not_resize(cx: &mut TestAppContext) {
     let (_, cx) = workbench("{}", cx);
@@ -119,14 +113,13 @@ fn tiled_edges_do_not_resize(cx: &mut TestAppContext) {
     decorate(Decorations::Client { tiling: Tiling::default() }, cx);
     for (side, _, along) in sides {
         for id in along {
-            assert_eq!(distance_to(side, id, cx), gpui::px(super::RESIZE_CORNER), "{id} leaves its {side} end to the corner");
+            assert_eq!(distance_to(side, id, cx), super::RESIZE_CORNER, "{id} leaves its {side} end to the corner");
         }
     }
 }
 
 /// A Wayland compositor without xdg-decoration gives a `native` window client decorations: the workbench draws its
 /// frame then, or the window would have none.
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn a_native_window_the_platform_gave_client_decorations_draws_its_frame(cx: &mut TestAppContext) {
     // `window.controlsStyle` `hidden` counts only under the custom title bar (window.ts `getWindowControlsStyle`).
@@ -135,7 +128,6 @@ fn a_native_window_the_platform_gave_client_decorations_draws_its_frame(cx: &mut
 }
 
 /// titlebarpart.css `.fullscreen .window-controls-container`: no window controls and no resize edges in full screen.
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn a_full_screen_window_draws_no_frame(cx: &mut TestAppContext) {
     let (_, cx) = workbench("{}", cx);
@@ -154,24 +146,30 @@ fn click_control(id: &'static str, cx: &mut TestAppContext) -> Vec<gpui::TestWin
     decorate(Decorations::Client { tiling: Tiling::default() }, cx);
     let control = cx.debug_bounds(id).expect("the control is drawn");
     cx.simulate_click(control.center(), gpui::Modifiers::default());
-    let window = cx.update(|window, _| window.window_handle());
-    cx.window_requests(window)
+    cx.window_requests()
 }
 
-#[cfg(target_os = "linux")]
 #[gpui::test]
-fn the_minimize_control_minimizes_the_window(cx: &mut TestAppContext) {
-    assert_eq!(click_control("window-minimize", cx), [gpui::TestWindowRequest::Minimize]);
+fn the_minimize_and_maximize_controls_ask_the_platform(cx: &mut TestAppContext) {
+    for (id, request) in [("window-minimize", gpui::TestWindowRequest::Minimize), ("window-maximize", gpui::TestWindowRequest::Zoom)] {
+        assert_eq!(click_control(id, cx), [request], "{id}");
+    }
 }
 
-#[cfg(target_os = "linux")]
 #[gpui::test]
-fn the_maximize_control_maximizes_the_window(cx: &mut TestAppContext) {
-    assert_eq!(click_control("window-maximize", cx), [gpui::TestWindowRequest::Zoom]);
+fn a_maximized_window_has_no_resize_edges(cx: &mut TestAppContext) {
+    let (_, cx) = workbench("{}", cx);
+    decorate(Decorations::Client { tiling: Tiling::default() }, cx);
+    let maximize = cx.debug_bounds("window-maximize").expect("the maximize control");
+    cx.simulate_click(maximize.center(), gpui::Modifiers::default());
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| window.is_maximized()));
+    assert!(cx.debug_bounds("window-resize-top").is_none(), "no resize edges");
 }
+
 
 /// electron-browser titlebarPart.ts: Close is `closeWindow`, which asks the lifecycle first.
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn the_close_control_runs_close_window(cx: &mut TestAppContext) {
     let (workbench, cx) = workbench("{}", cx);
@@ -189,24 +187,21 @@ fn the_close_control_runs_close_window(cx: &mut TestAppContext) {
     assert_eq!(runs.get(), 1);
 }
 
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn the_edges_and_corners_resize_the_window_from_their_side(cx: &mut TestAppContext) {
     use gpui::ResizeEdge;
     let (_, cx) = workbench("{}", cx);
     decorate(Decorations::Client { tiling: Tiling::default() }, cx);
-    let window = cx.update(|window, _| window.window_handle());
     for id in RESIZE_EDGES {
         let edge = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id} is drawn"));
         cx.simulate_click(edge.center(), gpui::Modifiers::default());
     }
     let sides = [ResizeEdge::Top, ResizeEdge::Bottom, ResizeEdge::Left, ResizeEdge::Right, ResizeEdge::TopLeft, ResizeEdge::TopRight, ResizeEdge::BottomLeft, ResizeEdge::BottomRight];
-    assert_eq!(cx.window_requests(window), sides.map(gpui::TestWindowRequest::Resize));
+    assert_eq!(cx.window_requests(), sides.map(gpui::TestWindowRequest::Resize));
 }
 
 /// Without the command center the bar is 30px high (titlebarPart.ts `minimumHeight`), and it leaves the window title
 /// to the desktop's title bar when it has one (titlebarPart.ts `createTitle` is the custom title bar's).
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn without_the_command_center_the_bar_is_30px_and_titled_only_when_frameless(cx: &mut TestAppContext) {
     let (_, cx) = workbench(r#"{ "window.commandCenter": false }"#, cx);
@@ -219,7 +214,6 @@ fn without_the_command_center_the_bar_is_30px_and_titled_only_when_frameless(cx:
 
 /// relauncher.ts: `window.titleBarStyle` applies after a restart, so a window keeps the style it opened with when the
 /// restart is declined; with it, `window.controlsStyle` `hidden` (custom title bar only) keeps hiding the controls.
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn a_title_bar_style_change_without_a_restart_keeps_the_window_controls(cx: &mut TestAppContext) {
     let (workbench, cx) = workbench(r#"{ "window.controlsStyle": "hidden", "window.dialogStyle": "custom" }"#, cx);
@@ -244,7 +238,6 @@ fn a_title_bar_style_change_without_a_restart_keeps_the_window_controls(cx: &mut
 
 /// titlebarPart.ts `updateStyles`: on Linux the controls' hover follows the title bar's background (`.light` when it
 /// `isLighter`), not the theme's kind.
-#[cfg(target_os = "linux")]
 #[gpui::test]
 fn the_window_controls_hover_follows_the_title_bar_background(cx: &mut TestAppContext) {
     let customized = |color: &str| format!(r#"{{ "workbench.colorCustomizations": {{ "titleBar.activeBackground": "{color}", "titleBar.inactiveBackground": "{color}" }} }}"#);

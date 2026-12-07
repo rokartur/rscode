@@ -1,24 +1,28 @@
-//! `window.titleBarStyle` and `window.controlsStyle` on Linux (window.ts `getTitleBarStyle`,
-//! `getWindowControlsStyle`): `custom` opens the window without the desktop's title bar and the workbench's title bar
-//! draws the window controls, moves the window and the window's edges resize it, as Electron's frameless window with
-//! electron-browser titlebarPart.ts does; `native` keeps the desktop's title bar. `window.titleBarStyle` is read when the
-//! window opens and a change asks to restart (relauncher.rs). `window.controlsStyle` is read on every render, so a change
-//! applies live; upstream asks to restart for it on Windows and Linux (relauncher.contribution.ts), port/notes.md. On
-//! Linux the controls' hover follows the bar's background (menubar.rs `window_controls`). macOS and Windows keep their
-//! own title bar paths, Windows its hover from the theme's kind.
+//! `window.titleBarStyle` and `window.controlsStyle` on Linux (window.ts `getTitleBarStyle`, `getWindowControlsStyle`,
+//! electron-browser titlebarPart.ts); the design and its differences from upstream are in port/notes.md, milestone 23.
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
 
-use gpui::{Decorations, Window, WindowDecorations};
-use serde_json::Value;
+use std::cell::Cell;
+use std::rc::Rc;
 
-/// The `WindowOptions::window_decorations` of a workbench window: on Linux the custom title bar is a frameless window
-/// (windows.ts `defaultBrowserWindowOptions`, `frame: false`), the platform's default elsewhere.
-/// window.ts `getTitleBarStyle` off macOS (`nativeTabs` and `nativeFullScreen` count on macOS only): `native`, or
-/// `custom` for anything else.
-pub fn window_options_decorations(title_bar_style: &Value) -> Option<WindowDecorations> {
-    cfg!(target_os = "linux").then(|| if title_bar_style == "native" { WindowDecorations::Server } else { WindowDecorations::Client })
+use gpui::{AnyWindowHandle, CursorStyle, Decorations, DispatchPhase, Div, InteractiveElement, MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ResizeEdge, Styled, Window, WindowDecorations, div, px};
+
+/// A frameless window's resize border (titlebarpart.css `.resizer`, 4px, and Electron's resize border on the other
+/// edges) and its corners.
+const RESIZE_BORDER: Pixels = px(4.);
+const RESIZE_CORNER: Pixels = px(8.);
+/// GTK's `gtk-dnd-drag-threshold` default, which Chromium's views take on Linux.
+const DRAG_THRESHOLD: Pixels = px(8.);
+
+/// A press on a frameless window's title bar, until it moves the window or is released.
+pub type TitleBarPress = Rc<Cell<Option<(AnyWindowHandle, Point<Pixels>)>>>;
+
+/// The `WindowOptions::window_decorations` of a workbench window: on Linux `custom` is a frameless window (windows.ts
+/// `defaultBrowserWindowOptions`, `frame: false`), the platform's default elsewhere.
+pub fn window_options_decorations(native_title_bar: bool) -> Option<WindowDecorations> {
+    cfg!(target_os = "linux").then(|| if native_title_bar { WindowDecorations::Server } else { WindowDecorations::Client })
 }
 
 /// Whether the workbench draws the window's frame: on Linux when the window got client decorations, which can differ
@@ -28,15 +32,9 @@ pub fn draws_window_frame(window: &Window) -> bool {
     cfg!(target_os = "linux") && matches!(window.window_decorations(), Decorations::Client { .. })
 }
 
-/// A frameless window's resize border (titlebarpart.css `.resizer`, 4px, and Electron's resize border on the other
-/// edges): an edge tiled against the screen or another window, and every edge of a maximized or full screen window,
-/// does not resize.
-const RESIZE_BORDER: f32 = 4.;
-const RESIZE_CORNER: f32 = 2. * RESIZE_BORDER;
-
-/// The edges that resize a window the workbench draws the frame of, over the rest of the window's root.
-pub fn resize_edges(window: &Window) -> Option<gpui::Div> {
-    use gpui::{CursorStyle, InteractiveElement, MouseButton, ParentElement, ResizeEdge, Styled, div, px};
+/// The edges that resize a window the workbench draws the frame of, over the rest of the window's root. An edge tiled
+/// against the screen or another window, and every edge of a maximized or full screen window, does not resize.
+pub fn resize_edges(window: &Window) -> Option<Div> {
     if !cfg!(target_os = "linux") || window.is_fullscreen() || window.is_maximized() {
         return None;
     }
@@ -47,49 +45,84 @@ pub fn resize_edges(window: &Window) -> Option<gpui::Div> {
             window.start_window_resize(edge);
         })
     };
-    let (border, corner) = (px(RESIZE_BORDER), px(RESIZE_CORNER));
     // An edge leaves its ends to the corners, and runs to the window's corner where the neighbouring edge is tiled
     // (no corner there).
-    let end = |neighbour_tiled: bool| if neighbour_tiled { px(0.) } else { corner };
+    let end = |neighbour_tiled: bool| if neighbour_tiled { px(0.) } else { RESIZE_CORNER };
     let mut edges = Vec::new();
     if !tiling.top {
-        edges.push(edge("window-resize-top", ResizeEdge::Top, CursorStyle::ResizeUpDown).top_0().left(end(tiling.left)).right(end(tiling.right)).h(border));
+        edges.push(edge("window-resize-top", ResizeEdge::Top, CursorStyle::ResizeUpDown).top_0().left(end(tiling.left)).right(end(tiling.right)).h(RESIZE_BORDER));
     }
     if !tiling.bottom {
-        edges.push(edge("window-resize-bottom", ResizeEdge::Bottom, CursorStyle::ResizeUpDown).bottom_0().left(end(tiling.left)).right(end(tiling.right)).h(border));
+        edges.push(edge("window-resize-bottom", ResizeEdge::Bottom, CursorStyle::ResizeUpDown).bottom_0().left(end(tiling.left)).right(end(tiling.right)).h(RESIZE_BORDER));
     }
     if !tiling.left {
-        edges.push(edge("window-resize-left", ResizeEdge::Left, CursorStyle::ResizeLeftRight).left_0().top(end(tiling.top)).bottom(end(tiling.bottom)).w(border));
+        edges.push(edge("window-resize-left", ResizeEdge::Left, CursorStyle::ResizeLeftRight).left_0().top(end(tiling.top)).bottom(end(tiling.bottom)).w(RESIZE_BORDER));
     }
     if !tiling.right {
-        edges.push(edge("window-resize-right", ResizeEdge::Right, CursorStyle::ResizeLeftRight).right_0().top(end(tiling.top)).bottom(end(tiling.bottom)).w(border));
+        edges.push(edge("window-resize-right", ResizeEdge::Right, CursorStyle::ResizeLeftRight).right_0().top(end(tiling.top)).bottom(end(tiling.bottom)).w(RESIZE_BORDER));
     }
-    let corners = [
-        ("window-resize-top-left", ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight, tiling.top || tiling.left),
-        ("window-resize-top-right", ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft, tiling.top || tiling.right),
-        ("window-resize-bottom-left", ResizeEdge::BottomLeft, CursorStyle::ResizeUpRightDownLeft, tiling.bottom || tiling.left),
-        ("window-resize-bottom-right", ResizeEdge::BottomRight, CursorStyle::ResizeUpLeftDownRight, tiling.bottom || tiling.right),
-    ];
-    for (id, resize, cursor, tiled) in corners {
-        if tiled {
-            continue;
-        }
-        let corner_edge = edge(id, resize, cursor).size(corner);
-        let corner_edge = match resize {
-            ResizeEdge::TopLeft => corner_edge.top_0().left_0(),
-            ResizeEdge::TopRight => corner_edge.top_0().right_0(),
-            ResizeEdge::BottomLeft => corner_edge.bottom_0().left_0(),
-            _ => corner_edge.bottom_0().right_0(),
-        };
-        edges.push(corner_edge);
+    if !(tiling.top || tiling.left) {
+        edges.push(edge("window-resize-top-left", ResizeEdge::TopLeft, CursorStyle::ResizeUpLeftDownRight).size(RESIZE_CORNER).top_0().left_0());
+    }
+    if !(tiling.top || tiling.right) {
+        edges.push(edge("window-resize-top-right", ResizeEdge::TopRight, CursorStyle::ResizeUpRightDownLeft).size(RESIZE_CORNER).top_0().right_0());
+    }
+    if !(tiling.bottom || tiling.left) {
+        edges.push(edge("window-resize-bottom-left", ResizeEdge::BottomLeft, CursorStyle::ResizeUpRightDownLeft).size(RESIZE_CORNER).bottom_0().left_0());
+    }
+    if !(tiling.bottom || tiling.right) {
+        edges.push(edge("window-resize-bottom-right", ResizeEdge::BottomRight, CursorStyle::ResizeUpLeftDownRight).size(RESIZE_CORNER).bottom_0().right_0());
     }
     Some(div().absolute().size_full().top_0().left_0().children(edges))
 }
 
-/// GPUI reports a decorations change (a compositor started, an edge tiled) as an appearance change, which redraws
-/// nothing by itself; the title bar is a cached part view.
+/// The title bar of a frameless window moves it once a press moved past the drag threshold (a move started on the
+/// press takes the pointer to the window manager and eats the double click), and a double click maximizes it.
+/// The press is followed by window-level listeners: a fast drag leaves the bar before the threshold, and a release
+/// anywhere ends it.
+pub fn drag_region(bar: Div, press: &TitleBarPress) -> Div {
+    let tracked = press.clone();
+    let tracker = gpui::canvas(|_, _, _| (), move |_, _, window, _| {
+        let released = tracked.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+            let Some((pressed_in, origin)) = tracked.get().filter(|_| phase == DispatchPhase::Capture) else { return };
+            if pressed_in != window.window_handle() {
+                return;
+            }
+            if event.pressed_button != Some(MouseButton::Left) {
+                return tracked.set(None);
+            }
+            let delta = event.position - origin;
+            if delta.x.abs() > DRAG_THRESHOLD || delta.y.abs() > DRAG_THRESHOLD {
+                tracked.set(None);
+                window.start_window_move();
+            }
+        });
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
+            if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                released.set(None);
+            }
+        });
+    });
+    let press = press.clone();
+    bar.child(tracker.absolute().size_0()).on_mouse_down(MouseButton::Left, move |event, window, _| match event.click_count {
+        2 => {
+            press.set(None);
+            window.zoom_window();
+        }
+        _ => press.set(Some((window.window_handle(), event.position))),
+    })
+}
+
+/// GPUI reports a decorations mode change (X11 `request_decorations`, a Wayland xdg-decoration configure) as an
+/// appearance change, which redraws nothing by itself: the title bar is a cached part view. Tiling comes with a resize.
 pub fn refresh_on_decorations_change(window: &Window) {
     if cfg!(target_os = "linux") {
-        window.observe_window_appearance(|window, _| window.refresh()).detach();
+        window
+            .observe_window_appearance(|window, _| {
+                eprintln!("[window] decorations: {:?}", window.window_decorations());
+                window.refresh();
+            })
+            .detach();
     }
 }

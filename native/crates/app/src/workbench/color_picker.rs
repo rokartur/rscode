@@ -321,8 +321,7 @@ impl Workbench {
         let strip_height = if standalone { STANDALONE_STRIP_HEIGHT } else { BOX_HEIGHT };
         let color = picker.color;
         let background = self.color("editorHoverWidget.background");
-        let background_lighter = (background.r * 299. + background.g * 587. + background.b * 114.) * 255. / 1000. >= 128.;
-        let light = if color.alpha < 0.5 { background_lighter } else { color.is_lighter() };
+        let light = if color.alpha < 0.5 { crate::theme::is_lighter(background) } else { color.is_lighter() };
         let original = picker.original;
         let header = div()
             .flex()
