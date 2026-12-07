@@ -55,7 +55,13 @@ export function shippedPackages(extensionDirs: string[]): Set<string> {
 			}
 		}
 	};
-	extensionDirs.forEach(visit);
+	// A built-in's folder with a package.json of its own ships its dependencies too (html-language-features' server/).
+	for (const extension of extensionDirs) {
+		visit(extension);
+		for (const manifest of new Bun.Glob('*/package.json').scanSync(extension)) {
+			visit(join(extension, dirname(manifest)));
+		}
+	}
 	return packages;
 }
 

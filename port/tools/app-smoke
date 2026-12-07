@@ -27,11 +27,12 @@ grep -qE "eager extensions activated: (.*, )?vscode\.git(, |$)" "$dir/log" && co
 ! grep -q "activating .* failed" "$dir/log" || code=1
 
 # Issue 134: the language servers resolve their packages from server/node_modules. --no-install: bun would fetch a
-# missing package from npm instead. A server that loads exits silently at the end of stdin.
+# missing package from npm instead. A server that loads exits 1 with no output at the end of stdin, so any output fails.
 for lang in html css json; do
   server=$APP/Contents/Resources/app/extensions/$lang-language-features/server/out/node/${lang}ServerMain.js
-  if timeout 5 "$APP/Contents/MacOS/bun" --no-install "$server" --stdio </dev/null 2>&1 | grep -m1 "Cannot find"; then
-    echo "$lang language server: missing package"; code=1
+  out=$(timeout 5 "$APP/Contents/MacOS/bun" --no-install "$server" --stdio </dev/null 2>&1)
+  if [[ -n $out ]]; then
+    echo "$lang language server did not load: $out"; code=1
   fi
 done
 
