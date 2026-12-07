@@ -326,13 +326,14 @@ fn typing_in_the_table_focuses_the_next_matching_command(cx: &mut TestAppContext
 /// `super` on Linux, `cmd` on macOS, `win` on Windows.
 #[gpui::test]
 fn the_search_matches_the_builds_meta_word(cx: &mut TestAppContext) {
-    let keybindings = r#"[{ "key": "meta+f9", "command": "test.meta" }, { "key": "ctrl+f9", "command": "test.ctrl" }]"#;
+    // F19: no default table binds it (macOS binds Cmd+F9 to chat.nextFileTree).
+    let keybindings = r#"[{ "key": "meta+f19", "command": "test.meta" }, { "key": "ctrl+f19", "command": "test.ctrl" }]"#;
     let (workbench, cx, _) = keybindings_editor_window(cx, "meta-word", keybindings);
     let meta = match crate::keybindings::OS {
         crate::keybindings::Os::Linux => "super",
         crate::keybindings::Os::Macintosh => "cmd",
         crate::keybindings::Os::Windows => "win",
     };
-    search(&workbench, &format!("{meta} f9"), cx);
+    search(&workbench, &format!("{meta} f19"), cx);
     assert_eq!(shown_commands(&workbench, cx), ["test.meta"]);
 }
