@@ -4,14 +4,14 @@
 //! content as injected text in their own box, the `hoverMessage` in the content hover, and overview ruler marks.
 
 use std::borrow::Cow;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use gpui::{AnyElement, Div, FontStyle, FontWeight, HighlightStyle, Rgba, StrikethroughStyle, UnderlineStyle, div, prelude::*, px};
 use serde_json::json;
 
 use super::Workbench;
 use super::css_color::css_color;
-use crate::editor::decoration_types::{ContentStyle, CssLength, DecorationColor, DecorationStyle, Stroke, TextDecoration, css_tokens};
+use crate::editor::decoration_types::{ContentStyle, CssLength, DecorationColor, DecorationStyle, Stroke, TextDecoration, css_tokens, split_top_level};
 use crate::editor::injected_text::{InjectedText, InjectionOwner, LineLayout, WrapWidth};
 use crate::editor::{OpenEditor, Position, expand_tabs};
 use crate::workbench::content_hover::{Anchor, Part, PartContent, Participant};
@@ -59,8 +59,40 @@ impl Workbench {
 
     /// A CSS color, or `var(--vscode-<id>, <fallback>)`: colorRegistry.ts `asCssVariableName` writes a theme color's
     /// `.` as `-`.
-    fn css_value_color(&self, css: &str) -> Option<Rgba> {
-        let Some(variable) = css.trim().strip_prefix("var(").and_then(|css| css.strip_suffix(')')) else { return css_color(css) };
+    ///
+    /// A `background` of several layers (`linear-gradient(<tint>, <tint>), var(--vscode-editorGutter-background)`,
+    /// the IntelliJ-style blame gutter's) is its layers painted over each other, the first on top; a gradient is
+    /// its first color, and `color-mix(in srgb, <a> <p>%, <b>)` mixes its two colors.
+    pub(in crate::workbench) fn css_value_color(&self, css: &str) -> Option<Rgba> {
+        let css = css.trim();
+        let layers = split_top_level(css, ',');
+        if layers.len() > 1 {
+            return layers.iter().rev().filter_map(|layer| self.css_value_color(layer)).reduce(|below, above| over(above, below));
+        }
+        if let Some(arguments) = function_arguments(css, "linear-gradient") {
+            return split_top_level(arguments, ',').iter().find_map(|stop| css_tokens(stop).iter().find_map(|token| self.css_value_color(token)));
+        }
+        if let Some(arguments) = function_arguments(css, "color-mix") {
+            let parts = split_top_level(arguments, ',');
+            let [space, a, b] = parts.as_slice() else { return None };
+            if !matches!(space.trim(), "in srgb" | "in srgb-linear") {
+                return None;
+            }
+            let color = |part: &str| -> Option<(Rgba, Option<f32>)> {
+                let tokens = css_tokens(part);
+                let percent = tokens.iter().find_map(|token| token.strip_suffix('%')?.parse::<f32>().ok()).map(|percent| percent / 100.);
+                Some((tokens.iter().find_map(|token| self.css_value_color(token))?, percent))
+            };
+            let ((a, pa), (b, pb)) = (color(a)?, color(b)?);
+            let (pa, pb) = match (pa, pb) {
+                (Some(pa), Some(pb)) => (pa, pb),
+                (Some(pa), None) => (pa, 1. - pa),
+                (None, Some(pb)) => (1. - pb, pb),
+                (None, None) => (0.5, 0.5),
+            };
+            return Some(mix(a, pa, b, pb));
+        }
+        let Some(variable) = function_arguments(css, "var") else { return css_color(css) };
         let (name, fallback) = variable.split_once(',').map_or((variable, None), |(name, fallback)| (name, Some(fallback)));
         let theme = name.trim().strip_prefix("--vscode-").and_then(|id| self.theme.color(&id.replace('-', ".")));
         theme.or_else(|| self.css_value_color(fallback?))
@@ -76,13 +108,19 @@ impl Workbench {
         Some((widths, color))
     }
 
+    /// The decorations that reach model lines `lines`, walked once per frame so that each line in view looks only
+    /// at these.
+    pub(in crate::workbench) fn decorations_on(editor: &OpenEditor, lines: RangeInclusive<usize>) -> Vec<&TextDecoration> {
+        editor.text_decorations.iter().filter(|decoration| decoration.start.line <= *lines.end() && *lines.start() <= decoration.end.line).collect()
+    }
+
     /// The boxes of the decorations on model line `line`: a range spans its chars, after the injected text at its
     /// start and before the one at its end (`convertModelRangeToViewRange`).
-    pub(super) fn text_decoration_boxes(&self, editor: &OpenEditor, line: usize, scroll_left: f32, layout: &LineLayout, char_width: f32) -> Vec<Div> {
+    pub(super) fn text_decoration_boxes(&self, editor: &OpenEditor, decorations: &[&TextDecoration], line: usize, scroll_left: f32, layout: &LineLayout, char_width: f32) -> Vec<Div> {
         let line_length = editor.document().lines[line].chars().count();
         let font_size = self.editor_font_size(editor);
         let mut boxes = Vec::new();
-        for decoration in editor.text_decorations.iter().filter(|decoration| decoration.start.line <= line && line <= decoration.end.line) {
+        for decoration in decorations.iter().filter(|decoration| decoration.start.line <= line && line <= decoration.end.line) {
             let Some(style) = self.decoration_style(decoration) else { continue };
             let from = if line == decoration.start.line { decoration.start.column } else { 0 };
             let to = if line == decoration.end.line { decoration.end.column } else { line_length };
@@ -233,11 +271,11 @@ impl Workbench {
     }
 
     /// The text styles of the decorations on model line `line`, as byte ranges of its tab-expanded text.
-    pub(in crate::workbench) fn text_decoration_styles(&self, editor: &OpenEditor, line: usize, tab_size: usize) -> Vec<(Range<usize>, HighlightStyle)> {
+    pub(in crate::workbench) fn text_decoration_styles(&self, editor: &OpenEditor, decorations: &[&TextDecoration], line: usize, tab_size: usize) -> Vec<(Range<usize>, HighlightStyle)> {
         let text = &editor.document().lines[line];
         let byte = |column: usize| expand_tabs(&text.chars().take(column).collect::<String>(), tab_size).len();
         let mut styles = Vec::new();
-        for decoration in editor.text_decorations.iter().filter(|decoration| decoration.start.line <= line && line <= decoration.end.line) {
+        for decoration in decorations.iter().filter(|decoration| decoration.start.line <= line && line <= decoration.end.line) {
             let Some(style) = self.decoration_style(decoration) else { continue };
             let (underline, strikethrough) = style.text_decoration.as_deref().map(|decoration| self.text_lines(decoration)).unwrap_or_default();
             let highlight = HighlightStyle {
@@ -266,11 +304,21 @@ impl Workbench {
 
     /// `overviewRulerColor` marks: first and last line, color and `OverviewRulerLane`.
     pub(super) fn text_decoration_ruler_marks(&self, editor: &OpenEditor) -> Vec<(usize, usize, Rgba, u64)> {
+        // One type's decorations are set together, so the mark of the last key is reused.
         let mut marks = Vec::new();
+        let mut last: Option<(&str, Option<(Rgba, u64)>)> = None;
         for decoration in &editor.text_decorations {
-            let Some(style) = self.decoration_style(decoration) else { continue };
-            if let Some(color) = self.text_decoration_color(&style.overview_ruler_color) {
-                marks.push((decoration.start.line, decoration.end.line, color, style.overview_ruler_lane));
+            let mark = match last {
+                Some((key, mark)) if key == decoration.key => mark,
+                _ => {
+                    let style = self.decoration_style(decoration);
+                    let mark = style.and_then(|style| Some((self.text_decoration_color(&style.overview_ruler_color)?, style.overview_ruler_lane)));
+                    last = Some((&decoration.key, mark));
+                    mark
+                }
+            };
+            if let Some((color, lane)) = mark {
+                marks.push((decoration.start.line, decoration.end.line, color, lane));
             }
         }
         marks
@@ -300,6 +348,48 @@ impl Workbench {
     }
 }
 
+/// The decorations' text styles over the token styles: as the inline class's rules over the token's `.mtk*` in
+/// VS Code, each property a decoration sets replaces the token's, in the decorations' order, where
+/// `gpui::combine_highlights` blends overlapping styles in no fixed order. `base` is sorted and does not overlap itself.
+pub(in crate::workbench) fn overlay_text_decoration_styles(base: Vec<(Range<usize>, HighlightStyle)>, styles: &[(Range<usize>, HighlightStyle)]) -> Vec<(Range<usize>, HighlightStyle)> {
+    if styles.is_empty() {
+        return base;
+    }
+    let mut points: Vec<usize> = base.iter().chain(styles).flat_map(|(range, _)| [range.start, range.end]).collect();
+    points.sort_unstable();
+    points.dedup();
+    let mut base_index = 0;
+    let mut result: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    for pair in points.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        while base_index < base.len() && base[base_index].0.end <= start {
+            base_index += 1;
+        }
+        let base_style = base.get(base_index).filter(|(range, _)| range.start <= start).map(|(_, style)| *style);
+        let mut covering = styles.iter().filter(|(range, _)| range.start <= start && end <= range.end).peekable();
+        if base_style.is_none() && covering.peek().is_none() {
+            continue;
+        }
+        let style = covering.fold(base_style.unwrap_or_default(), |below, (_, above)| HighlightStyle {
+            color: above.color.or(below.color),
+            font_weight: above.font_weight.or(below.font_weight),
+            font_style: above.font_style.or(below.font_style),
+            background_color: above.background_color.or(below.background_color),
+            underline: above.underline.or(below.underline),
+            strikethrough: above.strikethrough.or(below.strikethrough),
+            fade_out: match (below.fade_out, above.fade_out) {
+                (Some(below), Some(above)) => Some(1. - (1. - below) * (1. - above)),
+                (below, above) => above.or(below),
+            },
+        });
+        match result.last_mut() {
+            Some((last, last_style)) if last.end == start && *last_style == style => last.end = end,
+            _ => result.push((start..end, style)),
+        }
+    }
+    result
+}
+
 /// A CSS `font-weight`: `bold`, `bolder` or a number; `normal` and `lighter` leave the font's.
 fn font_weight(weight: &str) -> Option<FontWeight> {
     match weight.trim() {
@@ -308,7 +398,58 @@ fn font_weight(weight: &str) -> Option<FontWeight> {
     }
 }
 
+/// The arguments of the CSS function `name`, when `css` is a call of it.
+fn function_arguments<'a>(css: &'a str, name: &str) -> Option<&'a str> {
+    css.trim().strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')')
+}
+
+/// `above` painted over `below` (source-over).
+fn over(above: Rgba, below: Rgba) -> Rgba {
+    let a = above.a + below.a * (1. - above.a);
+    if a == 0. {
+        return Rgba { r: 0., g: 0., b: 0., a: 0. };
+    }
+    let channel = |top: f32, bottom: f32| (top * above.a + bottom * below.a * (1. - above.a)) / a;
+    Rgba { r: channel(above.r, below.r), g: channel(above.g, below.g), b: channel(above.b, below.b), a }
+}
+
+/// css-color-5 `color-mix()` in sRGB: premultiplied by alpha, the weights scaled to add up to 1 and an alpha
+/// multiplier when they add up to less.
+fn mix(a: Rgba, pa: f32, b: Rgba, pb: f32) -> Rgba {
+    let sum = pa + pb;
+    if sum <= 0. {
+        return Rgba { r: 0., g: 0., b: 0., a: 0. };
+    }
+    let (wa, wb) = (pa / sum, pb / sum);
+    let alpha = a.a * wa + b.a * wb;
+    let channel = |x: f32, y: f32| if alpha == 0. { 0. } else { (x * a.a * wa + y * b.a * wb) / alpha };
+    Rgba { r: channel(a.r, b.r), g: channel(a.g, b.g), b: channel(a.b, b.b), a: alpha * sum.min(1.) }
+}
+
 fn bordered(area: Div, widths: [f32; 4], color: Rgba, dashed: bool) -> Div {
     let [top, right, bottom, left] = widths;
     area.border_t(px(top)).border_r(px(right)).border_b(px(bottom)).border_l(px(left)).border_color(color).when(dashed, |area| area.border_dashed())
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{FontWeight, HighlightStyle, Hsla, Rgba};
+
+    use super::overlay_text_decoration_styles;
+
+    #[test]
+    fn a_decorations_color_replaces_the_tokens_and_keeps_its_other_properties() {
+        let color = |hex: u32| Some(Hsla::from(Rgba { r: ((hex >> 16) & 0xff) as f32 / 255., g: ((hex >> 8) & 0xff) as f32 / 255., b: (hex & 0xff) as f32 / 255., a: 1. }));
+        let token = HighlightStyle { color: color(0xce9178), font_weight: Some(FontWeight::BOLD), ..Default::default() };
+        let base = vec![(0..4, HighlightStyle { color: color(0xd4d4d4), ..Default::default() }), (4..10, token)];
+        // The decoration's black over the string token, then a later decoration's red over part of it.
+        let styles = vec![(2..8, HighlightStyle { color: color(0x000000), ..Default::default() }), (6..8, HighlightStyle { color: color(0xff0000), ..Default::default() })];
+        let runs = overlay_text_decoration_styles(base, &styles);
+        let ranges: Vec<_> = runs.iter().map(|(range, _)| range.clone()).collect();
+        assert_eq!(ranges, vec![0..2, 2..4, 4..6, 6..8, 8..10]);
+        assert_eq!(runs[1].1.color, color(0x000000));
+        assert_eq!(runs[2].1, HighlightStyle { color: color(0x000000), ..token });
+        assert_eq!(runs[3].1.color, color(0xff0000));
+        assert_eq!(runs[4].1, token);
+    }
 }

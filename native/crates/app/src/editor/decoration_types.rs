@@ -405,6 +405,24 @@ fn css_width(value: &str) -> Option<f32> {
 }
 
 /// The space-separated values of a shorthand, keeping `rgb(1, 2, 3)` whole.
+/// `value` split at each `separator` outside parentheses: `linear-gradient(a, b), c` is two layers.
+pub fn split_top_level(value: &str, separator: char) -> Vec<&str> {
+    let (mut parts, mut depth, mut start) = (Vec::new(), 0, 0);
+    for (index, c) in value.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            c if c == separator && depth == 0 => {
+                parts.push(&value[start..index]);
+                start = index + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    parts.push(&value[start..]);
+    parts
+}
+
 pub fn css_tokens(value: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let (mut token, mut depth) = (String::new(), 0);
@@ -501,8 +519,15 @@ impl ContentStyle {
             "content" => self.content_text = css.unwrap_or_default().to_string(),
             "color" => self.color = Some(value.clone()),
             "background-color" => self.background_color = Some(value.clone()),
-            // The shorthand's color is its first value that is no image: `var(--vscode-editorGutter-background)`, `#fff center`.
-            "background" => self.background_color = Some(value.clone()).filter(|_| css.is_none()).or_else(|| css_tokens(css?).into_iter().find(|token| !token.starts_with("url(")).map(DecorationColor::Css)),
+            // The shorthand's color is its first value that is no image: `var(--vscode-editorGutter-background)`,
+            // `#fff center`; layers (`linear-gradient(<tint>, <tint>), <color>`) stay whole, to be painted together.
+            "background" => {
+                self.background_color = match css {
+                    None => Some(value.clone()),
+                    Some(css) if split_top_level(css, ',').len() > 1 => Some(DecorationColor::Css(css.trim().to_string())),
+                    Some(css) => css_tokens(css).into_iter().find(|token| !token.starts_with("url(")).map(DecorationColor::Css),
+                }
+            }
             "border-radius" => self.border_radius = css.and_then(|css| css.split_whitespace().next()).and_then(CssLength::parse),
             "box-sizing" => self.border_box = css == Some("border-box"),
             "font-style" => self.font_style = text(),

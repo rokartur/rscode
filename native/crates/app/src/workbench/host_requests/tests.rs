@@ -179,6 +179,16 @@ fn a_decorations_content_box_takes_its_width_and_margin(cx: &mut TestAppContext)
     let content = cx.debug_bounds("decoration-content-1").expect("the after content is drawn");
     // GPUI rounds the layout to whole pixels.
     assert_eq!(f32::from(content.size.width), (5. * char_width).round());
+
+    // The IntelliJ-style blame gutter's `background`: a tint layer over the gutter's color, and its
+    // uncommitted lines' `color-mix()`.
+    workbench.read_with(cx, |workbench, _| {
+        let gutter = workbench.theme.color("editorGutter.background").unwrap();
+        let tinted = workbench.css_value_color("linear-gradient(rgba(246, 106, 10, 0.32), rgba(246, 106, 10, 0.32)), var(--vscode-editorGutter-background)").unwrap();
+        assert!((tinted.r - (0.32 * 246. / 255. + 0.68 * gutter.r)).abs() < 1e-4 && (tinted.b - (0.32 * 10. / 255. + 0.68 * gutter.b)).abs() < 1e-4 && tinted.a == 1., "{tinted:?}");
+        let mixed = workbench.css_value_color("color-mix(in srgb, #ff0000 35%, transparent)").unwrap();
+        assert!((mixed.r - 1.).abs() < 1e-4 && (mixed.a - 0.35).abs() < 1e-4, "{mixed:?}");
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }
 

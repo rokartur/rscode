@@ -2070,6 +2070,10 @@ impl Workbench {
                 fold_starts.insert(range.start - 1, decoration == FoldDecoration::Collapsed);
             }
         }
+        let decorations = match range.is_empty() {
+            true => Vec::new(),
+            false => Self::decorations_on(editor, editor.segment(range.start).line..=editor.segment(range.end - 1).line),
+        };
         let drawn = range
             .map(|view_line| {
                 let segment = editor.segment(view_line);
@@ -2159,7 +2163,9 @@ impl Workbench {
                 }
                 content = content.children(inner_corners).children(pieces);
                 let line_bracket_guides = editor.view_bracket_guides(view_line, bracket_guides.get(index.wrapping_sub(guides_start)).map_or(&[][..], Vec::as_slice));
-                // indentGuides.ts: a visible column counts from the view line's left, past a wrap too.
+                // indentGuides.ts: a visible column counts from the view line's left, past a wrap too, and from
+                // the left of its first char (`visibleRangeForPosition` of column 1): after a decoration's `before`.
+                let guide_shift = shift + if segment.first { (layout.char_x(0) - layout.x(0)) * char_width } else { 0. };
                 for level in (0..editor.view_indent_guides(view_line)).filter(|_| indentation) {
                     let indent_column = level * editor.document().indentation.indent_size() + 1;
                     let x = (indent_column - 1) as f32 * char_width;
@@ -2173,15 +2179,15 @@ impl Workbench {
                     }
                     let active = (highlight_active_indentation == json!("always") || line_bracket_guides.is_empty())
                         && active_guide.as_ref().is_some_and(|(lines, indent)| lines.contains(&index) && level + 1 == *indent);
-                    let guide = div().absolute().top_0().left(px(x + shift)).w(px(1.)).h_full().bg(if active { colors.active_guide } else { colors.guide });
+                    let guide = div().absolute().top_0().left(px(x + guide_shift)).w(px(1.)).h_full().bg(if active { colors.active_guide } else { colors.guide });
                     content = content.child(guide.debug_selector(|| format!("indent-guide-{model_id}-{view_line}-{level}")));
                 }
                 for guide in line_bracket_guides.iter().filter(|_| !bracket_guide_colors.is_empty()) {
                     let left = match guide.visible_column {
-                        Some(column) => (column - 1) as f32 * char_width + shift,
+                        Some(column) => (column - 1) as f32 * char_width + guide_shift,
                         None => layout.x(guide.column) * char_width,
                     };
-                    if max_indent_left.is_some_and(|max| left - shift > max) {
+                    if max_indent_left.is_some_and(|max| left - guide_shift > max) {
                         break;
                     }
                     let (inactive_color, active_color) = bracket_guide_colors[guide.level % 30 % bracket_guide_colors.len()];
@@ -2205,7 +2211,7 @@ impl Workbench {
                 content = content.children(find_whole_lines);
                 content = content.children(self.diff_line_decorations(editor, index, char_width, scroll_left));
                 content = content.children(self.merge_line_decorations(editor, index, char_width, scroll_left));
-                content = content.children(self.text_decoration_boxes(editor, index, scroll_left, &layout, char_width));
+                content = content.children(self.text_decoration_boxes(editor, &decorations, index, scroll_left, &layout, char_width));
                 content = content.children(self.coverage_inline_boxes(editor, index, &layout, char_width));
                 content = content.children(self.search_editor_line_decorations(editor, index, char_width));
                 // anchorSelect.css: `.selection-anchor` is a 2px #007ACC bar in every theme, under the word highlights.
@@ -2305,7 +2311,8 @@ impl Workbench {
                 let highlights = super::semantic_tokens::overlay_semantic_styles(highlights, &self.semantic_token_styles(editor, index, tab_size));
                 let highlights = gpui::combine_highlights(highlights, self.link_styles(editor, index, tab_size));
                 let highlights = gpui::combine_highlights(highlights, self.linked_editing_styles(editor, index, tab_size));
-                let runs = gpui::combine_highlights(gpui::combine_highlights(highlights, self.text_decoration_styles(editor, index, tab_size)), find_colors);
+                let highlights = text_decorations::overlay_text_decoration_styles(highlights.collect(), &self.text_decoration_styles(editor, &decorations, index, tab_size));
+                let runs = gpui::combine_highlights(highlights, find_colors);
                 let runs = gpui::combine_highlights(runs, self.marker_text_styles(editor, index, tab_size));
                 let runs = gpui::combine_highlights(runs, self.definition_link_styles(editor, index, tab_size));
                 let mut show_more = None;

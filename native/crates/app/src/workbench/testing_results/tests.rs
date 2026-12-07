@@ -87,7 +87,7 @@ fn an_opened_plain_text_message_shows_its_ansi_styles(cx: &mut TestAppContext) {
         workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 1 });
         let editor = workbench.message_editor().expect("the message's code editor");
         assert_eq!(editor.document().lines, vec!["got red line end".to_owned()]);
-        let styles: Vec<_> = workbench.text_decoration_styles(editor, 0, 4).into_iter().map(|(range, style)| (range, style.color, style.underline.is_some())).collect();
+        let styles: Vec<_> = workbench.text_decoration_styles(editor, &Workbench::decorations_on(editor, 0..=0), 0, 4).into_iter().map(|(range, style)| (range, style.color, style.underline.is_some())).collect();
         let red = workbench.theme.color("terminal.ansiRed").map(Into::into);
         assert_eq!(styles, vec![(4..7, red, false), (7..12, red, true)]);
     });

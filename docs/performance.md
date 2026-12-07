@@ -32,7 +32,7 @@ The margins come from the spread of the samples in `port/results/benchmark.md`. 
 |---|---|---|
 | Typing in a 50,000-line TypeScript file | Under 16 ms per edit at p95 | `app/src/syntax.rs::typing_latency_on_a_large_file` |
 | Comment and trim whitespace on that file | Under 16 ms | the same test |
-| Scroll frame: Explorer, editor, Extensions, Settings | Under 8 ms at the median and at p95 | `app/src/workbench/scroll_frame_time.rs` |
+| Scroll frame: Explorer, editor (plain and with extension decorations on every line), Extensions, Settings | Under 8 ms at the median and at p95 | `app/src/workbench/scroll_frame_time.rs` |
 | A change inside one part draws only that part | Render counts | `app/src/workbench/part_view/tests.rs` |
 
 16 ms is one frame at 60 Hz. 8 ms is one frame at 120 Hz. The gate values are constants in the tests, so the test is the one place to change them.
