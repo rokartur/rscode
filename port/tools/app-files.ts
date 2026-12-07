@@ -86,15 +86,19 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	for (const extension of shippedBuiltins(extensionsDir)) {
 		const target = join(app, 'extensions', basename(extension));
 		cpSync(extension, target, { recursive: true, filter: source => !skipped.test(relative(extension, source)) });
-		const manifest = JSON.parse(readFileSync(join(extension, 'package.json'), 'utf8'));
-		// Upstream bundles every built-in and ships no node_modules; the port runs the unbundled `out`, so it ships the
-		// dependencies that code loads (mermaid-markdown-features' are inputs of its prebuilt webviews, 300 MB), dev ones
-		// included: the bundle inlines them (markdown-language-features' `@vscode/hubrpc`). A package named as a Node module
-		// (emmet's `util`) never loads.
-		const code = [...new Bun.Glob('**/*.{js,cjs,mjs}').scanSync(target)].map(file => readFileSync(join(target, file), 'utf8')).join('\n');
-		const loaded = (name: string) => new RegExp(`(require(\\.resolve)?\\(|import\\(|from )\\s*['"]${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"/]`).test(code);
-		for (const [name, path] of copyDependencies(extension, Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies, ...manifest.devDependencies }).filter(name => loaded(name) && !isBuiltin(name)))) {
-			link(path, join(target, 'node_modules', name));
+		// The language servers of html-, css- and json-language-features are packages of their own in server/ (issue 134).
+		for (const dir of ['.', ...[...new Bun.Glob('*/package.json').scanSync(target)].map(dirname)]) {
+			const packageDir = join(target, dir);
+			const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
+			// Upstream bundles every built-in and ships no node_modules; the port runs the unbundled `out`, so it ships the
+			// dependencies that code loads (mermaid-markdown-features' are inputs of its prebuilt webviews, 300 MB), dev ones
+			// included: the bundle inlines them (markdown-language-features' `@vscode/hubrpc`). A package named as a Node module
+			// (emmet's `util`) never loads.
+			const code = [...new Bun.Glob('**/*.{js,cjs,mjs}').scanSync(packageDir)].map(file => readFileSync(join(packageDir, file), 'utf8')).join('\n');
+			const loaded = (name: string) => new RegExp(`(require(\\.resolve)?\\(|import\\(|from )\\s*['"]${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"/]`).test(code);
+			for (const [name, path] of copyDependencies(join(extension, dir), Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies, ...manifest.devDependencies }).filter(name => loaded(name) && !isBuiltin(name)))) {
+				link(path, join(packageDir, 'node_modules', name));
+			}
 		}
 	}
 	// The Open VSX ones ship their bundled node_modules.
