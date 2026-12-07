@@ -23,7 +23,16 @@ use super::workspace_actions::Openable;
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
-use crate::{CliProfile, WindowRequest, open_window_or_log};
+#[cfg(not(test))]
+use crate::open_window_or_log;
+use crate::{CliProfile, WindowRequest};
+
+/// Counts `Workbench::relaunch` calls between closing the old window and opening its replacement, so GPUI's
+/// `QuitMode::Default` (`LastWindowClosed` on Linux and Windows) does not quit the app mid-relaunch.
+#[derive(Default)]
+struct RelaunchesInFlight(usize);
+
+impl gpui::Global for RelaunchesInFlight {}
 
 impl Workbench {
     pub(super) fn register_host_commands(&mut self) {
@@ -121,12 +130,28 @@ impl Workbench {
             workbench.lifecycle.window_closed = true;
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
+            cx.default_global::<RelaunchesInFlight>().0 += 1;
+            cx.set_quit_mode(gpui::QuitMode::Explicit);
             window.remove_window();
             cx.spawn(async move |_, cx| {
                 if let Some(ended) = ended {
                     let _ = ended.await;
                 }
-                let _ = cx.update(|cx| open_window_or_log(request, cx));
+                let _ = cx.update(|cx| {
+                    #[cfg(not(test))]
+                    open_window_or_log(request, cx);
+                    #[cfg(test)]
+                    tests::open_request_window(request, cx);
+                    let in_flight = cx.default_global::<RelaunchesInFlight>();
+                    in_flight.0 -= 1;
+                    if in_flight.0 == 0 {
+                        // GPUI has no quit mode getter; `app` never sets one, so Default is the mode to restore.
+                        cx.set_quit_mode(gpui::QuitMode::Default);
+                        if cfg!(not(target_os = "macos")) && cx.windows().is_empty() {
+                            cx.quit();
+                        }
+                    }
+                });
             })
             .detach();
         });

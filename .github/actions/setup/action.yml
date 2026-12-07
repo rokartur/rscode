@@ -74,6 +74,10 @@ runs:
       with:
         path: ${{ runner.temp }}/zig-0.17.1
         key: ${{ steps.zig.outputs.cache-primary-key }}
+    # Windows keeps Zig's global cache in %LOCALAPPDATA%, not where the script writes.
+    - if: runner.os != 'Windows'
+      shell: bash
+      run: port/tools/fetch-ghostty-zig-packages
     # Saved on failure too: the Windows and Linux tests are red today and would otherwise rebuild from scratch each run.
     # Saved from main only, as longbridge/gpui-component's CI does: five jobs' Rust and upstream caches pass the 10 GB
     # repository limit, and a pull request's caches, scoped to its ref, would evict main's.

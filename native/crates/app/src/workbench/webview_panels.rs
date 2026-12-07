@@ -283,15 +283,19 @@ impl Workbench {
         )
     }
 
+    /// Native views draw over GPUI's layer: a quick input, menu or dialog on top of a webview would be hidden.
+    /// shortcut: the webview hides under these overlays, where Electron draws them over its iframe.
+    pub(super) fn webview_covered(&self) -> bool {
+        self.quick_inputs.current().is_some() || self.keybindings_editor.open || self.context_menu.is_some() || !self.dialogs.is_empty()
+    }
+
     /// Runs each render: the active panel's webview exists, the others hide or are released, and a webview
     /// gives the keyboard back once GPUI focused one of its own elements.
     pub(super) fn update_webview_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update_webview_views();
         let visible_views = self.visible_webview_views();
         let visible_editors = self.visible_editor_documents();
-        // Native views draw over GPUI's layer: a quick input or menu on top of the webview would be hidden.
-        // shortcut: the webview hides under these overlays, where Electron draws them over its iframe.
-        let covered = self.quick_inputs.current().is_some() || self.keybindings_editor.open || self.context_menu.is_some();
+        let covered = self.webview_covered();
         // The modal part covers the grid's webviews.
         let modal = self.modal_group_open().then(|| self.editors.group_tabs(crate::editor::MODAL_GROUP)).and_then(|(editors, active)| active.map(|index| &editors[index]));
         let modal = modal.map(|editor| (editor.document().scheme.clone(), editor.document().path.clone(), editor.model_id));
@@ -966,6 +970,32 @@ mod tests {
         request("$disposeWebview", vec![json!("h1")], cx);
         assert!(workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels.is_empty()));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A custom dialog covers the webviews: their native views would draw over its modal block (vsrustium#135).
+    #[gpui::test]
+    fn a_custom_dialog_covers_the_webviews(cx: &mut gpui::TestAppContext) {
+        use super::super::dialog_view::{CustomDialog, DialogButton};
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let init = json!({ "title": "Preview", "panelOptions": {}, "webviewOptions": {} });
+        let covered = |cx: &mut gpui::VisualTestContext| {
+            workbench.update_in(cx, |workbench, window, cx| {
+                workbench.update_webview_panels(window, cx);
+                workbench.webview_panels.panels[0].covered
+            })
+        };
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_webview_request("$createWebviewPanel", &[json!({ "id": "ext" }), json!("h1"), json!("preview"), init, json!({ "viewColumn": 0 })], window, cx)));
+        assert!(!covered(cx));
+
+        let dialog = CustomDialog { icon: "warning", message: "Trust?".into(), detail: None, details: Vec::new(), inputs: Vec::new(), checkbox: None, checkbox_checked: false, buttons: vec![DialogButton { label: "OK".into(), detail: None }], cancel: Some(0) };
+        let _answer = workbench.update(cx, |workbench, cx| workbench.show_custom_dialog(dialog, cx));
+        assert!(covered(cx));
+
+        workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+        assert!(!covered(cx));
     }
 
     /// webviewElement.ts `did-context-menu`: `MenuId.WebviewContext` in the press's `data-vscode-context` keys and

@@ -588,6 +588,11 @@ impl TestAppContext {
         rx
     }
 
+    /// Returns whether `App::quit` was called on the platform (for example via `QuitMode::LastWindowClosed`).
+    pub fn did_quit(&self) -> bool {
+        self.test_platform.did_quit.get()
+    }
+
     /// Causes the given sources to be returned if the application queries for screen
     /// capture sources.
     pub fn set_screen_capture_sources(&self, sources: Vec<TestScreenCaptureSource>) {
