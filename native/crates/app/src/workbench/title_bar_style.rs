@@ -118,11 +118,6 @@ pub fn drag_region(bar: Div, press: &TitleBarPress) -> Div {
 /// appearance change, which redraws nothing by itself: the title bar is a cached part view. Tiling comes with a resize.
 pub fn refresh_on_decorations_change(window: &Window) {
     if cfg!(target_os = "linux") {
-        window
-            .observe_window_appearance(|window, _| {
-                eprintln!("[window] decorations: {:?}", window.window_decorations());
-                window.refresh();
-            })
-            .detach();
+        window.observe_window_appearance(|window, _| window.refresh()).detach();
     }
 }

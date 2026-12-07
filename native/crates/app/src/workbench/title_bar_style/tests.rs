@@ -168,7 +168,6 @@ fn a_maximized_window_has_no_resize_edges(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("window-resize-top").is_none(), "no resize edges");
 }
 
-
 /// electron-browser titlebarPart.ts: Close is `closeWindow`, which asks the lifecycle first.
 #[gpui::test]
 fn the_close_control_runs_close_window(cx: &mut TestAppContext) {

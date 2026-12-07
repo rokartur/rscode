@@ -463,7 +463,8 @@ fn less_prominent(color: Rgba, background: Rgba, factor: f32, transparency: f32)
     from_hsla(h, s, l, round3(a * transparency as f64))
 }
 
-/// color.ts `Color.isLighter`: YIQ brightness of 128 or more, on the 0-255 channels `RGBA` keeps.
+/// color.ts `Color.isLighter`: YIQ brightness of 128 or more on 0-255 channels, rounded where `RGBA` truncates, so
+/// a hex channel `k / 255` stays `k` in f32.
 pub(crate) fn is_lighter(color: Rgba) -> bool {
     let channel = |value: f32| (value * 255.).round();
     (channel(color.r) * 299. + channel(color.g) * 587. + channel(color.b) * 114.) / 1000. >= 128.
