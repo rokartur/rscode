@@ -118,7 +118,7 @@ impl Workbench {
 
     /// Runs each render: the insets whose zone shows in the editor get their webview, the others hide.
     pub(super) fn update_editor_insets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let covered = self.quick_inputs.current().is_some() || self.keybindings_editor.open || self.context_menu.is_some();
+        let covered = self.webview_covered();
         let mut created = Vec::new();
         for index in 0..self.webview_panels.insets.len() {
             let inset = &self.webview_panels.insets[index];
