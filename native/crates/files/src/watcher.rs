@@ -119,7 +119,9 @@ pub struct Watcher {
     recursive_roots: RecursiveRoots,
 }
 
-type RecursiveRoots = Arc<Mutex<HashMap<u64, PathBuf>>>;
+/// A recursive watch's requested root and its realpath: notify names paths below the one it was given, as
+/// `Watch::covers` matches both.
+type RecursiveRoots = Arc<Mutex<HashMap<u64, (PathBuf, PathBuf)>>>;
 
 /// The callback is dropped here, not on the watcher's thread: a channel sender in it, dropped there, would drop or wake
 /// the GPUI foreground task that receives from it off the main thread.
@@ -179,7 +181,7 @@ impl Watcher {
             }
         }
         if recursive {
-            self.recursive_roots.lock().unwrap().insert(id, real_root.clone());
+            self.recursive_roots.lock().unwrap().insert(id, (path.to_path_buf(), real_root.clone()));
         }
         watches.insert(id, Watch { root: path.to_path_buf(), real_root, recursive, excludes, registered, suspended });
         // POLLER is locked before a watcher's watches, never after.
@@ -238,7 +240,7 @@ struct Polled {
     fs_events: Weak<Mutex<notify::RecommendedWatcher>>,
     on_changes: Weak<Callback>,
     on_error: Weak<Mutex<Option<OnError>>>,
-    recursive_roots: Weak<Mutex<HashMap<u64, PathBuf>>>,
+    recursive_roots: Weak<Mutex<HashMap<u64, (PathBuf, PathBuf)>>>,
 }
 
 /// One thread polls the suspended watches of every watcher, as long as one has any.
@@ -305,7 +307,7 @@ fn resume_appeared(polled: &Polled) -> bool {
         if watch.recursive
             && let Some(roots) = polled.recursive_roots.upgrade()
         {
-            roots.lock().unwrap().insert(id, real_root.clone());
+            roots.lock().unwrap().insert(id, (root.clone(), real_root.clone()));
         }
         watch.real_root = real_root;
         added.push(Change { path: root, kind: ChangeType::Added });
@@ -384,14 +386,15 @@ fn covered_by_recursive(watches: &HashMap<u64, Watch>, real_path: &Path) -> bool
 }
 
 /// parcel's FSEvents handling: a create, remove or rename is an add when the path exists afterwards, else a delete.
-fn forward(event: notify::Result<notify::Event>, sender: &Sender<Change>, on_error: &Mutex<Option<OnError>>, recursive_roots: &Mutex<HashMap<u64, PathBuf>>) {
+fn forward(event: notify::Result<notify::Event>, sender: &Sender<Change>, on_error: &Mutex<Option<OnError>>, recursive_roots: &Mutex<HashMap<u64, (PathBuf, PathBuf)>>) {
     let event = match event {
         Ok(event) => event,
         Err(error) => {
             // parcelWatcher.ts `onUnexpectedError` is the recursive watcher's; nodejsWatcherLib.ts only logs the error
             // of a flat watch. An error without a path is the backend's, every watch's.
             let roots = recursive_roots.lock().unwrap();
-            let recursive = roots.values().any(|root| error.paths.is_empty() || error.paths.iter().any(|path| path.starts_with(root)));
+            let below = |path: &PathBuf| roots.values().any(|(root, real_root)| path.starts_with(root) || path.starts_with(real_root));
+            let recursive = !roots.is_empty() && (error.paths.is_empty() || error.paths.iter().any(below));
             drop(roots);
             let error = if recursive { unexpected(error) } else { error };
             eprintln!("[File Watcher] {error}");
@@ -599,6 +602,28 @@ mod tests {
         assert!(!seen.try_recv().unwrap().0, "no recursive watch");
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(!is_unexpected(&notify::Error::new(notify::ErrorKind::MaxFilesWatch)));
+    }
+
+    /// An error below a recursive watch asked for through a symlink is EUNKNOWN under either root: notify names the
+    /// paths below the one it was given, `canonicalize` the realpath.
+    #[cfg(unix)]
+    #[test]
+    fn an_error_below_a_symlinked_recursive_root_reaches_on_error_as_unexpected() {
+        let (sender, _receiver) = channel();
+        let (errors, seen) = channel();
+        let slot = Mutex::new(Some(Arc::new(move |error: &notify::Error| errors.send(is_unexpected(error)).unwrap()) as OnError));
+        let dir = std::env::temp_dir().join(format!("files-watch-symlinked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+        let mut watcher = Watcher::new(|_| {}).unwrap();
+        watcher.watch(1, &dir.join("link"), true, &[]).unwrap();
+        let failed = |path: PathBuf| Err(notify::Error::io(std::io::Error::other("read failed")).add_path(path));
+        forward(failed(dir.join("link/b")), &sender, &slot, &watcher.recursive_roots);
+        forward(failed(std::fs::canonicalize(dir.join("real")).unwrap().join("b")), &sender, &slot, &watcher.recursive_roots);
+        drop(watcher);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(seen.try_iter().collect::<Vec<_>>(), [true, true]);
     }
 
     /// parcelWatcher.ts `startWatching`: a recursive subscription that fails is `onUnexpectedError`, a flat one is
