@@ -404,7 +404,7 @@ fn keybinding_matches(os: Os, keybinding: &[Chord], search: &str, words: &[&str]
         if first_matched || second_matched {
             matched_words.push(index);
         }
-        match_first = match_first && is_modifier(os, word);
+        match_first = match_first && (CTRL..=META).any(|modifier| is_modifier_word(os, modifier, word));
     }
     if matched_words.len() != words.len() {
         return None;
@@ -418,19 +418,19 @@ fn keybinding_matches(os: Os, keybinding: &[Chord], search: &str, words: &[&str]
 fn match_part(os: Os, chord: Option<&Chord>, matched: &mut ChordMatch, word: &str, complete_match: bool) -> bool {
     let Some(chord) = chord else { return false };
     let mut any = false;
-    if chord.meta && is_modifier_word(os, 3, word) {
+    if chord.meta && is_modifier_word(os, META, word) {
         matched.meta = true;
         any = true;
     }
-    if chord.ctrl && is_modifier_word(os, 0, word) {
+    if chord.ctrl && is_modifier_word(os, CTRL, word) {
         matched.ctrl = true;
         any = true;
     }
-    if chord.shift && is_modifier_word(os, 1, word) {
+    if chord.shift && is_modifier_word(os, SHIFT, word) {
         matched.shift = true;
         any = true;
     }
-    if chord.alt && is_modifier_word(os, 2, word) {
+    if chord.alt && is_modifier_word(os, ALT, word) {
         matched.alt = true;
         any = true;
     }
@@ -460,12 +460,14 @@ fn complete(chord: Option<&Chord>) -> ChordMatch {
     ChordMatch { ctrl: chord.ctrl, shift: chord.shift, alt: chord.alt, meta: chord.meta, key: true }
 }
 
-fn is_modifier(os: Os, word: &str) -> bool {
-    (0..4).any(|modifier| is_modifier_word(os, modifier, word))
-}
+/// The modifier indices of the label providers' `[ctrl, shift, alt, meta]`.
+const CTRL: usize = 0;
+const SHIFT: usize = 1;
+const ALT: usize = 2;
+const META: usize = 3;
 
 /// `wordMatchesCtrlModifier`, `wordMatchesShiftModifier`, `wordMatchesAltModifier` and `wordMatchesMetaModifier`
-/// (modifier 0 to 3): the UI, aria or user settings label of `os`, and `option` for Alt and `meta` for Meta.
+/// (`CTRL` to `META`): the UI, aria or user settings label of `os`, and `option` for Alt and `meta` for Meta.
 fn is_modifier_word(os: Os, modifier: usize, word: &str) -> bool {
     let extra = ["", "", "option", "meta"][modifier];
     let labels = [keybindings::ui_modifier_labels(os).0[modifier], keybindings::aria_modifier_labels(os)[modifier], keybindings::user_settings_modifier_labels(os)[modifier], extra];

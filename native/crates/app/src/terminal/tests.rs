@@ -277,25 +277,3 @@ fn a_power_shell_terminal_runs_a_path_with_its_call_operator() {
     assert_eq!(instance.prepare_path_for_shell("/a/b c.ps1"), "& '/a/b c.ps1'");
     assert_eq!(instance.prepare_path_for_shell("/a/b\u{7}.ps1"), "'/a/b.ps1'");
 }
-
-/// terminalClipboard.ts `shouldPasteTerminalText`.
-#[test]
-fn multi_line_pastes_follow_the_paste_warning() {
-    let auto = serde_json::json!("auto");
-    assert_eq!(check_paste("ls", false, &auto), PasteCheck::Paste("ls".into()));
-    assert_eq!(check_paste("rm -rf ~\n", false, &auto), PasteCheck::Paste("rm -rf ~".into()), "a trailing newline does not run the command");
-    assert_eq!(check_paste("a\r\n  ", false, &auto), PasteCheck::Paste("a".into()));
-    assert_eq!(check_paste("a\nb", true, &auto), PasteCheck::Paste("a\nb".into()), "a bracketed paste does not ask");
-    assert_eq!(check_paste("a\r\nb", false, &auto), PasteCheck::Ask(vec!["a".into(), "b".into()]));
-    assert_eq!(check_paste("a\nb\r", false, &auto), PasteCheck::Ask(vec!["a".into(), "b\r".into()]), "a CR goes only with its LF");
-    assert_eq!(check_paste("a\n", true, &serde_json::json!("always")), PasteCheck::Ask(vec!["a".into(), "".into()]));
-    assert_eq!(check_paste("a\nb", false, &serde_json::json!("never")), PasteCheck::Paste("a\nb".into()));
-    assert_eq!(check_paste("a\nb", false, &serde_json::json!(false)), PasteCheck::Paste("a\nb".into()), "legacy false is never");
-    assert_eq!(check_paste("a\nb", true, &serde_json::json!(true)), PasteCheck::Paste("a\nb".into()), "legacy true is auto");
-    assert_eq!(check_paste("a\nb", true, &serde_json::json!("other")), PasteCheck::Paste("a\nb".into()), "an invalid value is auto");
-    let lines: Vec<String> = ["1234567890123456789012345678901", "b", "c", "d"].map(String::from).into();
-    assert_eq!(
-        paste_prompt(&lines),
-        ("Are you sure you want to paste 4 lines of text into the terminal?".into(), "Preview:\n123456789012345678901234567890…\nb\nc\n…".into())
-    );
-}

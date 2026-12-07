@@ -859,7 +859,6 @@
 {"key":"ctrl+shift+alt+`","command":"workbench.action.terminal.newInNewWindow","when":"terminalHasBeenCreated || terminalProcessSupported"},
 {"key":"ctrl+shift+c","command":"workbench.action.terminal.openNativeConsole","when":"!isSessionsWindow && !terminalFocus"},
 {"key":"ctrl+shift+v","command":"workbench.action.terminal.paste","when":"terminalFocus && terminalHasBeenCreated || terminalFocus && terminalProcessSupported"},
-{"key":"shift+insert","command":"workbench.action.terminal.pasteSelection","when":"terminalFocus && terminalHasBeenCreated || terminalFocus && terminalProcessSupported"},
 {"key":"f2","command":"workbench.action.terminal.renameActiveTab","when":"terminalHasBeenCreated && terminalTabsFocus && terminalTabsSingularSelection || terminalProcessSupported && terminalTabsFocus && terminalTabsSingularSelection"},
 {"key":"ctrl+shift+left","command":"workbench.action.terminal.resizePaneLeft","when":"terminalFocus && terminalHasBeenCreated || terminalFocus && terminalProcessSupported"},
 {"key":"ctrl+shift+right","command":"workbench.action.terminal.resizePaneRight","when":"terminalFocus && terminalHasBeenCreated || terminalFocus && terminalProcessSupported"},

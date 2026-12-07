@@ -2737,8 +2737,7 @@ mod tests {
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-u"));
         assert_eq!(lines(cx), ["let a = 1;", "    let b = 2;"], "editor.action.removeCommentLine");
         // comment.ts `BlockCommentAction`: Shift+Alt+A, Ctrl+Shift+A on Linux.
-        let linux = matches!(crate::keybindings::OS, crate::keybindings::Os::Linux);
-        let block = if linux { "ctrl-shift-a" } else { "shift-alt-a" };
+        let block = if crate::keybindings::OS == crate::keybindings::Os::Linux { "ctrl-shift-a" } else { "shift-alt-a" };
         cx.simulate_keystrokes(block);
         assert_eq!(lines(cx), ["/* let a = 1;", "    let b = 2; */"], "editor.action.blockComment");
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-z"));

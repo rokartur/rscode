@@ -577,11 +577,6 @@ impl TerminalInstance {
         self.input(&data);
     }
 
-    /// xterm.js `modes.bracketedPasteMode`.
-    pub fn bracketed_paste_mode(&self) -> bool {
-        self.term.mode().contains(TermMode::BRACKETED_PASTE)
-    }
-
     /// Answers the OSC 52 queries with the clipboard's text.
     pub fn answer_clipboard_loads(&mut self, text: &str) {
         let encoded = base64::engine::general_purpose::STANDARD.encode(text);
@@ -820,63 +815,6 @@ fn strip_sgr(text: &str) -> String {
 fn strip_prompt_escapes(text: &str) -> String {
     let non_printable = regex::Regex::new(r"\\\[.*?\\\]").unwrap();
     non_printable.replace_all(&crate::tasks::problem_collector::strip_ansi(text), "").into_owned()
-}
-
-/// terminalClipboard.ts `shouldPasteTerminalText` before its prompt: what to paste without asking, else the lines
-/// to ask about.
-#[derive(Debug, PartialEq)]
-pub enum PasteCheck {
-    Paste(String),
-    Ask(Vec<String>),
-}
-
-/// terminalClipboard.ts `shouldPasteTerminalText`: one line pastes; `terminal.integrated.enableMultiLinePasteWarning`
-/// `never` pastes; `auto` pastes in bracketed paste mode, and drops a trailing empty line so a copied command does
-/// not run; the rest asks. A boolean is the legacy form (`true` is `auto`), anything else is `auto`.
-pub fn check_paste(text: &str, bracketed: bool, warning: &serde_json::Value) -> PasteCheck {
-    // `text.split(/\r?\n/)`: a CR goes only with the LF after it.
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    let last = lines.len() - 1;
-    for line in &mut lines[..last] {
-        *line = line.strip_suffix('\r').unwrap_or(line);
-    }
-    if lines.len() == 1 {
-        return PasteCheck::Paste(text.to_owned());
-    }
-    let warning = match warning {
-        serde_json::Value::String(value) if value == "always" || value == "never" => value.as_str(),
-        serde_json::Value::Bool(false) => "never",
-        _ => "auto",
-    };
-    if warning == "never" {
-        return PasteCheck::Paste(text.to_owned());
-    }
-    if warning == "auto" {
-        if bracketed {
-            return PasteCheck::Paste(text.to_owned());
-        }
-        if lines.len() == 2 && lines[1].trim().is_empty() {
-            return PasteCheck::Paste(lines[0].to_owned());
-        }
-    }
-    PasteCheck::Ask(lines.into_iter().map(str::to_owned).collect())
-}
-
-/// terminalClipboard.ts `shouldPasteTerminalText`'s prompt: its message and the preview of the first three lines,
-/// each cut at 30 characters.
-pub fn paste_prompt(lines: &[String]) -> (String, String) {
-    let mut detail = "Preview:".to_owned();
-    for line in lines.iter().take(3) {
-        detail.push('\n');
-        match line.char_indices().nth(30) {
-            Some((end, _)) => detail.push_str(&format!("{}…", &line[..end])),
-            None => detail.push_str(line),
-        }
-    }
-    if lines.len() > 3 {
-        detail.push_str("\n…");
-    }
-    (format!("Are you sure you want to paste {} lines of text into the terminal?", lines.len()), detail)
 }
 
 fn paste_data(text: &str, bracketed: bool) -> String {

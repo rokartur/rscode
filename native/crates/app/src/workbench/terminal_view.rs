@@ -461,18 +461,12 @@ impl Workbench {
             }
             Outcome::done()
         });
-        self.commands.register("workbench.action.terminal.paste", |workbench, _, window, cx| {
-            if let (Some(text), Some(id)) = (cx.read_from_clipboard().and_then(|item| item.text()), workbench.terminal_view.active_instance_id()) {
-                workbench.paste_into_terminal(id, text, window, cx);
+        self.commands.register("workbench.action.terminal.paste", |workbench, _, _, cx| {
+            let text = cx.read_from_clipboard().and_then(|item| item.text());
+            if let (Some(text), Some(instance)) = (text, workbench.terminal_view.active_instance_mut()) {
+                instance.paste(&text);
             }
-            Outcome::done()
-        });
-        // terminal.clipboard.contribution.ts `pasteSelection`: Linux pastes the selection clipboard (Shift+Insert).
-        #[cfg(target_os = "linux")]
-        self.commands.register("workbench.action.terminal.pasteSelection", |workbench, _, window, cx| {
-            if let (Some(text), Some(id)) = (cx.read_from_primary().and_then(|item| item.text()), workbench.terminal_view.active_instance_id()) {
-                workbench.paste_into_terminal(id, text, window, cx);
-            }
+            cx.notify();
             Outcome::done()
         });
         self.commands.register("workbench.action.terminal.selectAll", |workbench, _, _, cx| {
@@ -1510,42 +1504,6 @@ impl Workbench {
         self.open_panel_view(TERMINAL_VIEW_ID, cx);
     }
 
-    /// terminal.clipboard.contribution.ts `_paste`: `shouldPasteTerminalText` may ask first (Paste, Paste as one
-    /// line, Cancel, and "Do not ask me again" turning the warning to `never`), then terminal `id` gets the text.
-    fn paste_into_terminal(&mut self, id: u32, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(bracketed) = self.terminal_view.instance(id).map(|instance| instance.bracketed_paste_mode()) else { return };
-        let lines = match crate::terminal::check_paste(&text, bracketed, &self.setting("terminal.integrated.enableMultiLinePasteWarning")) {
-            crate::terminal::PasteCheck::Paste(text) => {
-                if let Some(instance) = self.terminal_view.instance_mut(id) {
-                    instance.paste(&text);
-                }
-                cx.notify();
-                return;
-            }
-            crate::terminal::PasteCheck::Ask(lines) => lines,
-        };
-        let (message, detail) = crate::terminal::paste_prompt(&lines);
-        let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, gpui::PromptLevel::Warning, &message, Some(&detail), &["Paste", "Paste as one line", "Cancel"], Some("Do not ask me again"), cx);
-        cx.spawn_in(window, async move |workbench, cx| {
-            let Ok((button, checked)) = answer.await else { return };
-            let text = match button {
-                0 => text,
-                1 => lines.concat(),
-                _ => return,
-            };
-            let _ = workbench.update(cx, |workbench, cx| {
-                if checked {
-                    workbench.update_setting("terminal.integrated.enableMultiLinePasteWarning", json!("never"));
-                }
-                if let Some(instance) = workbench.terminal_view.instance_mut(id) {
-                    instance.paste(&text);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     /// terminalActions.ts RunActiveFile: the active file's path, quoted for the shell, run in the active terminal.
     fn run_active_file_in_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((on_disk, path)) = self.editors.active().map(|editor| {
@@ -1790,7 +1748,7 @@ impl Workbench {
                     }
                     None => {
                         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                            self.paste_into_terminal(id, text, window, cx);
+                            instance.paste(&text);
                         }
                     }
                 }
