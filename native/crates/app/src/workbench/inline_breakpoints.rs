@@ -46,7 +46,7 @@ impl Workbench {
     /// after a `debug-breakpoint-placeholder` of `0.9em` when it has one.
     pub(super) fn sync_inline_breakpoints(&mut self, cx: &mut Context<Self>) {
         self.request_breakpoint_candidates(cx);
-        let placeholder = 0.9 * super::editor_view::EDITOR_FONT_SIZE * self.editor_zoom.multiplier() / self.editors.viewport.char_width;
+        let placeholder = 0.9 * self.active_editor_font_size() / self.editors.viewport.char_width;
         let mut widgets = HashMap::new();
         let mut wanted = Vec::new();
         for editor in self.editors.all_editors() {

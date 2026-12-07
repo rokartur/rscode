@@ -1706,8 +1706,12 @@ impl Workbench {
 
     /// `TerminalConfigurationService.getFont`: `terminal.integrated.fontFamily`, else the editor's font.
     fn terminal_metrics(&mut self, window: &Window) -> CellMetrics {
-        let family = self.setting("terminal.integrated.fontFamily");
-        let family = family.as_str().and_then(|family| family.split(',').next()).map(|family| family.trim().trim_matches(['\'', '"']).to_owned()).filter(|family| !family.is_empty()).unwrap_or_else(|| "Menlo".into());
+        // The list's first installed family, `monospace` (appended by `getFont`) the port's editor font.
+        let family = match self.setting("terminal.integrated.fontFamily") {
+            Value::String(family) if !family.is_empty() => family,
+            _ => self.global_editor_option(&super::editor_options::FONT_FAMILY),
+        };
+        let family = super::editor_view::font_info::resolve_family(&family, window);
         let font_size = self.setting("terminal.integrated.fontSize").as_f64().unwrap_or(12.) as f32;
         let line_height = self.setting("terminal.integrated.lineHeight").as_f64().unwrap_or(1.) as f32;
         let letter_spacing = self.setting("terminal.integrated.letterSpacing").as_f64().unwrap_or(0.) as f32;
@@ -1719,7 +1723,7 @@ impl Workbench {
             _ => fallback,
         };
         let (normal, bold) = (weight("terminal.integrated.fontWeight", FontWeight::NORMAL), weight("terminal.integrated.fontWeightBold", FontWeight::BOLD));
-        let family = SharedString::from(family);
+        let family = SharedString::new_static(family);
         let current = self.terminal_view.metrics.as_ref();
         let stale = current.is_none_or(|metrics| metrics.family != family || metrics.font_size != font_size || metrics.line_height != line_height || metrics.letter_spacing != letter_spacing || metrics.normal_weight != normal || metrics.bold_weight != bold || metrics.scale != window.scale_factor());
         if stale {

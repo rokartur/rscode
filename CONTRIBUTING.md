@@ -4,7 +4,7 @@ VSRustium is a 1:1 port of VS Code 1.148.0 to Rust and [GPUI](https://www.gpui.r
 
 ## Setup
 
-You need Rust (stable) with [cargo-gc](https://cargo-gc.leostera.dev) 0.2.0 (`cargo install cargo-gc --version 0.2.0 --locked`), [Bun](https://bun.sh) 1.4.5 and Node.js 24 (for VS Code's own install and compile). Every cargo command runs as `cargo gc <cmd>`: it removes the build artifacts no recent build used, so `native/target` stays bounded.
+You need Rust (stable) with [cargo-gc](https://cargo-gc.leostera.dev) 0.2.0 (`cargo install cargo-gc --version 0.2.0 --locked`), [Bun](https://bun.sh) 1.4.5, Node.js 24 (for VS Code's own install and compile) and [Zig](https://ziglang.org) 0.17.1 (libghostty-vt-sys builds libghostty-vt with it). Every cargo command runs as `cargo gc <cmd>`: it removes the build artifacts no recent build used, so `native/target` stays bounded.
 
 ```sh
 git clone --branch 1.148.0 --depth 1 https://github.com/microsoft/vscode upstream

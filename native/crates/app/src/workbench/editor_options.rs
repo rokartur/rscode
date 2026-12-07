@@ -85,6 +85,8 @@ pub(super) const GUIDES_HIGHLIGHT_ACTIVE_INDENTATION: EditorOption<Value> = Edit
 pub(super) const GUIDES_INDENTATION: EditorOption<bool> = EditorOption { key: "editor.guides.indentation", validate: |value| boolean(value, true) };
 /// editorConfigurationSchema.ts, a model option: the schema's default.
 pub(super) const INSERT_SPACES: EditorOption<bool> = EditorOption { key: "editor.insertSpaces", validate: |value| boolean(value, true) };
+/// `EditorLineHeight.validate`: clamped to 0 to 150; 0 is computed from the font size.
+pub(super) const LINE_HEIGHT: EditorOption<f32> = EditorOption { key: "editor.lineHeight", validate: |value| float(value, 0.).clamp(0., 150.) as f32 };
 pub(super) const MINIMAP_AUTOHIDE: EditorOption<&str> = EditorOption { key: "editor.minimap.autohide", validate: |value| string_set(value, "none", &["none", "mouseover", "scroll"]) };
 pub(super) const MINIMAP_ENABLED: EditorOption<bool> = EditorOption { key: "editor.minimap.enabled", validate: |value| boolean(value, true) };
 /// `EditorMinimap.validate`: a pattern that does not compile is the default.
@@ -126,6 +128,10 @@ pub(super) const STABLE_PEEK: EditorOption<bool> = EditorOption { key: "editor.s
 pub(super) const STICKY_SCROLL_ENABLED: EditorOption<bool> = EditorOption { key: "editor.stickyScroll.enabled", validate: |value| boolean(value, true) };
 pub(super) const STICKY_SCROLL_MAX_LINE_COUNT: EditorOption<usize> = EditorOption { key: "editor.stickyScroll.maxLineCount", validate: |value| clamped_int(value, 5, 1, 20) };
 pub(super) const STICKY_SCROLL_SCROLL_WITH_EDITOR: EditorOption<bool> = EditorOption { key: "editor.stickyScroll.scrollWithEditor", validate: |value| boolean(value, true) };
+/// 0 is `editor.fontSize`'s.
+pub(super) const SUGGEST_FONT_SIZE: EditorOption<usize> = EditorOption { key: "editor.suggestFontSize", validate: |value| clamped_int(value, 0, 0, 1000) };
+/// 0 is `editor.lineHeight`'s.
+pub(super) const SUGGEST_LINE_HEIGHT: EditorOption<usize> = EditorOption { key: "editor.suggestLineHeight", validate: |value| clamped_int(value, 0, 0, 1000) };
 pub(super) const TAB_FOCUS_MODE: EditorOption<bool> = EditorOption { key: "editor.tabFocusMode", validate: |value| boolean(value, false) };
 /// editorConfigurationSchema.ts, a model option: the schema's default and minimum.
 pub(super) const TAB_SIZE: EditorOption<usize> = EditorOption { key: "editor.tabSize", validate: |value| clamped_int(value, 4, 1, MAX_SAFE_SMALL_INTEGER) };

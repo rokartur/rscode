@@ -837,7 +837,7 @@ impl Workbench {
     }
 
     fn ghost_text_row(&self, text: String, italic: bool) -> gpui::Div {
-        let mut row = div().flex().items_center().whitespace_nowrap().when(italic, |row| row.italic()).font_family(EDITOR_FONT).text_color(self.foreground_or("editorGhostText.foreground"));
+        let mut row = div().flex().items_center().whitespace_nowrap().when(italic, |row| row.italic()).font_family(self.editors.active().map_or(EDITOR_FONT, |editor| self.editor_font_family(editor))).text_color(self.foreground_or("editorGhostText.foreground"));
         if let Some(background) = self.theme.color("editorGhostText.background") {
             row = row.bg(background);
         }
