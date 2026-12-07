@@ -56,12 +56,14 @@ Who watches what:
 - The session: `exthost/src/main_thread_files.rs::MainThreadFiles` watches the same folders again for the host, and serves the host's `$watch` calls. A correlated flat watch or a `vscode-userdata` watch gets a `Watcher` of its own, because a batch carries no watch id: the callback is the only place that knows the session and the scheme.
 - Single folders: settings (`app/src/workbench/configuration.rs`), `keybindings.json` (`app/src/workbench/keyboard.rs`), the profile's extensions (`app/src/workbench/extension_management.rs`), and the policy file on Linux (`app/src/policy/linux.rs`). Each makes its own `Watcher` and watches flat.
 
+Errors: `files/src/watcher.rs::Watcher::on_error` hears the errors `watch` returns and those notify meets later. Every watcher of the window passes the window's handler, `app/src/workbench/workspace_watcher.rs::watch_errors` (fileService.ts `onDidWatchError`); only the extensions and policy watchers do not, as upstream's run outside the window. The watch limit (`files/src/watcher.rs::is_watch_limit`) prompts, a recursive watch's once per window (`files/src/watcher.rs::is_recursive_watch_limit`); another error of a recursive watch is tagged EUNKNOWN (`files/src/watcher.rs::is_unexpected`) and offers a reload. A new watcher in the window calls `on_error` with `watch_errors`.
+
 Traps:
 
 - A batch says "something changed here", not "this is the state". A consumer reads the disk again or compares a stat; `files_changed` waits 100 ms before it believes a delete (upstream issue 13665).
 - An event covered by two watches of one `Watcher` is reported once, under the root of whichever watch matches first. Watches that need their own paths or their own events need their own `Watcher`.
 - Paths are keyed ignoring case in `coalesce` and exclude patterns match ignoring case, as upstream does on macOS. This holds on every OS here.
-- The callback is dropped by `Drop` of `Watcher` on the dropping thread, not on `file-watcher`: a channel sender dropped there would wake a GPUI foreground task off the main thread. Drop a `Watcher` on the thread its callback's captures belong to: the main thread in `app`, the session thread in `exthost`.
+- The callback and the error handler are dropped by `Drop` of `Watcher` on the dropping thread, not on `file-watcher`: a channel sender dropped there would wake a GPUI foreground task off the main thread. Drop a `Watcher` on the thread its callback's captures belong to: the main thread in `app`, the session thread in `exthost`.
 - A workspace folder is under two recursive watches (workbench and session). A change to watcher cost counts twice.
 
 ## Search
@@ -100,6 +102,7 @@ Traps:
 - Globs (upstream's `glob.test.ts` cases): `port/tools/cargo-test -p files glob`.
 - The watcher: `port/tools/cargo-test -p files coalesces_like_the_event_coalescer reports_changes_below_the_requested_path`. The second one writes real files and waits for FSEvents.
 - Watcher events in the workbench: `port/tools/cargo-test clean_models_follow_their_file_and_deleted_files_orphan_them`.
+- Watcher errors: `port/tools/cargo-test -p files watcher`, `port/tools/cargo-test -p app workspace_watcher`, `port/tools/cargo-test -p exthost main_thread_files`. The watch limit tests re-run themselves in a user namespace and skip where `unshare -r` fails.
 - Search: `port/tools/cargo-test -p search file_search`, `port/tools/cargo-test -p search text_search`, `port/tools/cargo-test -p search too_many_symlink_loops`.
 - The host side (`workspace.fs`, watch sessions, `findFiles`): `port/tools/cargo-test -p exthost user_data_watch_events_keep_their_scheme`, then upstream's API tests with `port/tools/api-tests` ([testing.md](testing.md)).
 - After a rename or a move: `bun port/tools/docs-check.ts`.

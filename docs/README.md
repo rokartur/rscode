@@ -57,7 +57,7 @@ Before you write a helper, look for its home here. Each row is the one place the
 | Context keys and a `when` clause | `app/src/workbench/keyboard.rs::key_context`, `app/src/contextkey.rs::Expr` |
 | Menu items of a menu id | `app/src/menus.rs::menu_actions` |
 | Quick pick or input box | `app/src/quick_input.rs::QuickInput`, shown by `app/src/workbench/quick_input_view.rs::show_quick_input` |
-| Notification | `app/src/workbench/notifications_view.rs::notify`, `app/src/workbench/notifications_view.rs::notify_error` |
+| Notification | `app/src/workbench/notifications_view.rs::notify`, `app/src/workbench/notifications_view.rs::notify_error`; Don't Show Again: `app/src/workbench/notifications_view.rs::NEVER_SHOW_AGAIN_COMMAND` |
 | Message dialog | `app/src/dialog.rs::show_message_box` |
 | File open or save dialog | `app/src/workbench/file_dialogs.rs::show_open_dialog`, `app/src/workbench/file_dialogs.rs::show_save_dialog` |
 | Open an editor | `app/src/workbench.rs::open_file` |
@@ -70,7 +70,7 @@ Before you write a helper, look for its home here. Each row is the one place the
 | Edit text and tell the host | `app/src/editor/edit.rs::execute_edits`, then `app/src/workbench/model_events.rs::model_content_changed` |
 | Screen reader announcement, sound signal | `app/src/workbench/accessibility.rs::aria_alert`, `app/src/workbench/accessibility.rs::aria_status`, `app/src/workbench/accessibility.rs::play_signal` |
 | File operation with upstream's checks and errors | `files/src/lib.rs::FileSystem` ([files-and-search.md](files-and-search.md)) |
-| Watch a path | `files/src/watcher.rs::Watcher` |
+| Watch a path | `files/src/watcher.rs::Watcher`, its errors to `app/src/workbench/workspace_watcher.rs::watch_errors` |
 | Glob | `files/src/glob.rs::parse` |
 | Parse JSONC, or edit it and keep the comments | `config/src/json.rs::parse`, `config/src/json_edit.rs::set_property` |
 | URI | `app/src/uri.rs::Uri` |
