@@ -374,7 +374,8 @@ mod tests {
         }
         // /var/folders is a link to /private/var/folders; the path comes back as requested.
         assert!(seen.contains(&change(dir.join("seen.txt").to_str().unwrap(), Added)), "{seen:?}");
-        assert!(!seen.iter().any(|change| change.path.starts_with(dir.join(".git"))), "{seen:?}");
+        // FSEvents may still report the folders made just before the watch; only `.git/objects/**` is excluded.
+        assert!(!seen.iter().any(|change| change.path.starts_with(dir.join(".git/objects"))), "{seen:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
