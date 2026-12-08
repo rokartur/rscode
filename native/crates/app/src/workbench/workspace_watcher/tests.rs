@@ -11,6 +11,7 @@ use serde_json::json;
 use super::{IGNORE_ENOSPC_KEY, INSTRUCTIONS_COMMAND, INSTRUCTIONS_URL, RELOAD_WINDOW};
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
+use crate::notifications::{Priority, Severity};
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
@@ -59,7 +60,7 @@ fn the_watch_limit_prompts_once_with_instructions(cx: &mut TestAppContext) {
     workbench.read_with(cx, |workbench, _| {
         let item = workbench.notifications.model.item(key).unwrap();
         assert!(item.sticky());
-        assert_eq!(item.severity, crate::notifications::Severity::Warning);
+        assert_eq!(item.severity, Severity::Warning);
         assert_eq!(item.primary.iter().map(|action| action.label.as_str()).collect::<Vec<_>>(), ["Instructions"]);
         assert_eq!(item.secondary.iter().map(|action| action.label.as_str()).collect::<Vec<_>>(), ["Don't Show Again"]);
     });
@@ -187,8 +188,8 @@ fn an_unexpected_watcher_error_offers_a_reload(cx: &mut TestAppContext) {
     workbench.read_with(cx, |workbench, _| {
         let item = workbench.notifications.model.item(key).unwrap();
         assert!(item.sticky());
-        assert_eq!(item.severity, crate::notifications::Severity::Warning);
-        assert_eq!(item.priority, crate::notifications::Priority::Silent);
+        assert_eq!(item.severity, Severity::Warning);
+        assert_eq!(item.priority, Priority::Silent);
         assert_eq!(item.primary.iter().map(|action| (action.id.as_str(), action.label.as_str())).collect::<Vec<_>>(), [(RELOAD_WINDOW, "Reload")]);
     });
     std::fs::remove_dir_all(&folder).unwrap();

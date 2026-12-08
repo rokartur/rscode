@@ -81,7 +81,7 @@ impl Workbench {
         notification.sticky = true;
         let instructions = localize_key(Some("vs/workbench/contrib/files/browser/workspaceWatcher#learnMore"), "Instructions").into_owned();
         notification.primary = vec![Action { id: INSTRUCTIONS_COMMAND.into(), label: instructions, run: Run::Command(INSTRUCTIONS_COMMAND.into(), Vec::new()) }];
-        // `neverShowAgain: { isSecondary: true }`: the action comes last among the secondary ones.
+        // `neverShowAgain: { isSecondary: true }`: a secondary action, not a button.
         let never_show_again = localize_key(Some("vs/workbench/services/notification/common/notificationService#neverShowAgain"), "Don't Show Again").into_owned();
         notification.secondary = vec![Action { id: NEVER_SHOW_AGAIN_COMMAND.into(), label: never_show_again, run: Run::Command(NEVER_SHOW_AGAIN_COMMAND.into(), vec![json!(IGNORE_ENOSPC_KEY), json!("workspace")]) }];
         self.notify(notification);
