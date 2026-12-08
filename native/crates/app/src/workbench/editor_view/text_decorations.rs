@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::Workbench;
 use super::css_color::css_color;
-use crate::editor::decoration_types::{ContentStyle, CssLength, DecorationColor, DecorationStyle, Stroke, TextDecoration, css_tokens, split_top_level};
+use crate::editor::decoration_types::{ContentStyle, CssLength, CssValue, DecorationStyle, Stroke, TextDecoration, css_tokens, split_top_level};
 use crate::editor::injected_text::{InjectedText, InjectionOwner, LineLayout, WrapWidth};
 use crate::editor::{OpenEditor, Position, expand_tabs};
 use crate::workbench::content_hover::{Anchor, Part, PartContent, Participant};
@@ -37,8 +37,8 @@ impl Workbench {
         Some(Cow::Owned(DecorationStyle::from_options(&options, dark)))
     }
 
-    /// The `before` (`side` 0) or `after` (1) of a decoration: its type's declarations with its own `renderOptions`
-    /// after them. Without a `content` the pseudo element is not generated.
+    /// The `before` (`side` 0) or `after` (1) of a decoration: its type's declarations and its own `renderOptions`
+    /// in CSS cascade order. Without a `content` the pseudo element is not generated.
     fn decoration_content_style(&self, decoration: &TextDecoration, side: usize) -> Option<ContentStyle> {
         let style = self.decoration_style(decoration)?;
         let own = decoration.render_options.as_ref().and_then(|options| options.attachment(!self.theme.kind.is_light(), side));
@@ -46,14 +46,14 @@ impl Workbench {
         if base.is_none() && own.is_none() {
             return None;
         }
-        let content = ContentStyle::resolve(base.into_iter().chain(own).flat_map(|attachment| &attachment.declarations));
+        let content = ContentStyle::cascade(base, own);
         content.content_text.is_some().then_some(content)
     }
 
-    fn text_decoration_color(&self, color: &Option<DecorationColor>) -> Option<Rgba> {
+    fn text_decoration_color(&self, color: &Option<CssValue>) -> Option<Rgba> {
         match color.as_ref()? {
-            DecorationColor::Theme(id) => self.theme.color(id),
-            DecorationColor::Css(css) => self.css_value_color(css),
+            CssValue::Theme(id) => self.theme.color(id),
+            CssValue::Css(css) => self.css_value_color(css),
         }
     }
 
@@ -64,24 +64,34 @@ impl Workbench {
     /// the IntelliJ-style blame gutter's) is its layers painted over each other, the first on top; a gradient is
     /// its first color, and `color-mix(in srgb, <a> <p>%, <b>)` mixes its two colors.
     pub(in crate::workbench) fn css_value_color(&self, css: &str) -> Option<Rgba> {
+        self.nested_css_color(css, 0)
+    }
+
+    /// `css_value_color` of a value nested `depth` functions or layers deep: an extension's CSS could nest deep
+    /// enough to overflow the stack, so past 8 levels it is no color.
+    fn nested_css_color(&self, css: &str, depth: usize) -> Option<Rgba> {
+        if depth > 8 {
+            return None;
+        }
+        let nested = |css: &str| self.nested_css_color(css, depth + 1);
         let css = css.trim();
         let layers = split_top_level(css, ',');
         if layers.len() > 1 {
-            return layers.iter().rev().filter_map(|layer| self.css_value_color(layer)).reduce(|below, above| over(above, below));
+            return layers.iter().rev().filter_map(|layer| nested(layer)).reduce(|below, above| over(above, below));
         }
         if let Some(arguments) = function_arguments(css, "linear-gradient") {
-            return split_top_level(arguments, ',').iter().find_map(|stop| css_tokens(stop).iter().find_map(|token| self.css_value_color(token)));
+            return split_top_level(arguments, ',').iter().find_map(|stop| css_tokens(stop).iter().find_map(|token| nested(token)));
         }
         if let Some(arguments) = function_arguments(css, "color-mix") {
             let parts = split_top_level(arguments, ',');
             let [space, a, b] = parts.as_slice() else { return None };
-            if !matches!(space.trim(), "in srgb" | "in srgb-linear") {
+            if space.trim() != "in srgb" {
                 return None;
             }
             let color = |part: &str| -> Option<(Rgba, Option<f32>)> {
                 let tokens = css_tokens(part);
                 let percent = tokens.iter().find_map(|token| token.strip_suffix('%')?.parse::<f32>().ok()).map(|percent| percent / 100.);
-                Some((tokens.iter().find_map(|token| self.css_value_color(token))?, percent))
+                Some((tokens.iter().find_map(|token| nested(token))?, percent))
             };
             let ((a, pa), (b, pb)) = (color(a)?, color(b)?);
             let (pa, pb) = match (pa, pb) {
@@ -95,11 +105,11 @@ impl Workbench {
         let Some(variable) = function_arguments(css, "var") else { return css_color(css) };
         let (name, fallback) = variable.split_once(',').map_or((variable, None), |(name, fallback)| (name, Some(fallback)));
         let theme = name.trim().strip_prefix("--vscode-").and_then(|id| self.theme.color(&id.replace('-', ".")));
-        theme.or_else(|| self.css_value_color(fallback?))
+        theme.or_else(|| nested(fallback?))
     }
 
     /// A drawn stroke's side widths and color; `currentColor` is the decoration's text color, else the editor's.
-    fn stroke_color(&self, stroke: &Stroke, current: &Option<DecorationColor>) -> Option<([f32; 4], Rgba)> {
+    fn stroke_color(&self, stroke: &Stroke, current: &Option<CssValue>) -> Option<([f32; 4], Rgba)> {
         let widths = stroke.drawn_widths()?;
         let color = match &stroke.color {
             Some(color) => self.text_decoration_color(&Some(color.clone()))?,
@@ -179,7 +189,7 @@ impl Workbench {
                 if layout.width <= 0. && layout.advance() == 0. {
                     continue;
                 }
-                let columns = layout.advance() / char_width;
+                let columns = layout.advance().max(0.) / char_width;
                 injections.push(InjectedText { position, columns, content: content.text().into_owned(), wrap: WrapWidth::Chars, owner: InjectionOwner::DecorationContent, id: index * 2 + side, at_range_start: side == 0 });
             }
         }
@@ -221,7 +231,7 @@ impl Workbench {
             element = element.bg(background);
         }
         if let Some(radius) = content.border_radius {
-            element = element.rounded(px(radius.px(layout.font_size, char_width * layout.font_size / font_size, layout.width)));
+            element = element.rounded(px(radius.px(layout.font_size, layout.char_width, layout.width)));
         }
         if let Some((widths, color)) = self.stroke_color(&content.border, &content.color) {
             element = bordered(element, widths, color, content.border.is_dashed());
@@ -245,7 +255,7 @@ impl Workbench {
         if let Some((x, y, color)) = &content.inset_shadow
             && let Some(color) = self.text_decoration_color(&Some(color.clone()))
         {
-            let (x, y) = (x.px(layout.font_size, char_width, 0.), y.px(layout.font_size, char_width, 0.));
+            let (x, y) = (x.px(layout.font_size, layout.char_width, 0.), y.px(layout.font_size, layout.char_width, 0.));
             let bar = || div().absolute().bg(color);
             if x != 0. {
                 let bar = bar().top_0().bottom_0().w(px(x.abs()));
@@ -282,6 +292,8 @@ impl Workbench {
         let mut styles = Vec::new();
         for decoration in decorations.iter().filter(|decoration| decoration.start.line <= line && line <= decoration.end.line) {
             let Some(style) = self.decoration_style(decoration) else { continue };
+            // A built-in decoration's rule is in another sheet: it goes under every registered type's.
+            let order = self.editors.decoration_types.get(&decoration.key).map_or(usize::MAX, |decoration_type| decoration_type.order);
             let (underline, strikethrough) = style.text_decoration.as_deref().map(|decoration| self.text_lines(decoration)).unwrap_or_default();
             let highlight = HighlightStyle {
                 color: self.text_decoration_color(&style.color).map(Into::into),
@@ -300,11 +312,12 @@ impl Workbench {
                 false => (if line == decoration.start.line { decoration.start.column } else { 0 }, if line == decoration.end.line { decoration.end.column } else { text.chars().count() }),
             };
             if from < to {
-                styles.push((byte(from)..byte(to), highlight));
+                styles.push((order, byte(from)..byte(to), highlight));
             }
         }
-        styles.sort_by_key(|(range, _)| range.start);
-        styles
+        // The type registered first has its rule last in the sheet: it goes on top.
+        styles.sort_by_key(|(order, ..)| std::cmp::Reverse(*order));
+        styles.into_iter().map(|(_, range, highlight)| (range, highlight)).collect()
     }
 
     /// `overviewRulerColor` marks: first and last line, color and `OverviewRulerLane`.
@@ -354,8 +367,9 @@ impl Workbench {
 }
 
 /// The decorations' text styles over the token styles: as the inline class's rules over the token's `.mtk*` in
-/// VS Code, each property a decoration sets replaces the token's, in the decorations' order, where
-/// `gpui::combine_highlights` blends overlapping styles in no fixed order. `base` is sorted and does not overlap itself.
+/// VS Code, each property a decoration sets replaces the token's, each style over the ones before it in `styles`,
+/// where `gpui::combine_highlights` blends overlapping styles in no fixed order. `base` is sorted and does not overlap
+/// itself.
 pub(in crate::workbench) fn overlay_text_decoration_styles(base: Vec<(Range<usize>, HighlightStyle)>, styles: &[(Range<usize>, HighlightStyle)]) -> Vec<(Range<usize>, HighlightStyle)> {
     if styles.is_empty() {
         return base;

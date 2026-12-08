@@ -88,6 +88,17 @@ impl Workbench {
             decoration.stickiness = stickiness;
         }
         let editor = self.editors.active_mut().expect("with_host_editor made it active");
+        // textModel.ts `_validateRangeRelaxedNoAllocations`: an extension's range is kept inside the model and ordered.
+        let document = editor.document();
+        let clamp = |position: Position| {
+            let line = position.line.min(document.lines.len() - 1);
+            Position::new(line, position.column.min(document.lines[line].chars().count()))
+        };
+        for decoration in &mut decorations {
+            let (start, end) = (clamp(decoration.start), clamp(decoration.end));
+            (decoration.start, decoration.end) = (start.min(end), start.max(end));
+        }
+        drop(document);
         editor.text_decorations.retain(|decoration| decoration.key != key);
         editor.text_decorations.extend(decorations);
         let injections = self.decoration_content_text(self.editors.active().expect("found above"));

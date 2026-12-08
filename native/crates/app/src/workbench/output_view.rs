@@ -14,7 +14,7 @@ use super::panel::PanelView;
 use super::bulk_text_edits::document_end;
 use super::input_box_view::{InputId, InputView};
 use super::view_filter::ViewFilter;
-use crate::editor::decoration_types::TextDecoration;
+use crate::editor::decoration_types::{Stickiness, TextDecoration};
 use crate::editor::{EditReason, OpenEditor, PANEL_GROUP, TextDocument};
 use crate::input_box::InputBox;
 use crate::main_thread_status_bar::{StatusEntry, set_or_update_entry};
@@ -325,9 +325,9 @@ impl Workbench {
                 false => Default::default(),
             };
             editor.folding.set_hidden_areas(hidden);
-            editor.text_decorations.retain(|decoration| decoration.key != FILTER_MATCH_DECORATION);
-            let decorations = matches.into_iter().map(|range| TextDecoration::new(FILTER_MATCH_DECORATION, range.start, range.end));
-            editor.text_decorations.extend(decorations);
+            // findDecorations.ts `_FIND_MATCH_DECORATION`: `NeverGrowsWhenTypingAtEdges`.
+            let decorations = matches.into_iter().map(|range| TextDecoration { stickiness: Stickiness::NeverGrowsWhenTypingAtEdges, ..TextDecoration::new(FILTER_MATCH_DECORATION, range.start, range.end) }).collect();
+            editor.replace_decorations(FILTER_MATCH_DECORATION, decorations);
         });
     }
 

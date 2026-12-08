@@ -159,6 +159,49 @@ fn decorations_merge_their_render_options_track_edits_and_show_their_hover_messa
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Where two types color one range, the one registered first wins (its rule is last in the sheet), whatever the
+/// order they are set in; an extension's range is clamped to the model; a built-in decoration set around an
+/// extension's keeps its content at its decoration.
+#[gpui::test]
+fn the_first_registered_type_wins_ranges_are_clamped_and_built_in_decorations_keep_the_content(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("decoration-order", cx);
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx));
+    request("$registerTextEditorDecorationType", vec![json!("test"), json!("A"), json!({ "color": "#ff0000", "after": { "contentText": "a" } })], cx).unwrap();
+    request("$registerTextEditorDecorationType", vec![json!("test"), json!("B"), json!({ "color": "#0000ff" })], cx).unwrap();
+    request("$trySetDecorationsFast", vec![json!(id), json!("A"), json!([1, 1, 1, 4])], cx).unwrap();
+    request("$trySetDecorationsFast", vec![json!(id), json!("B"), json!([1, 1, 1, 4])], cx).unwrap();
+    let colors = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        workbench.text_decoration_styles(editor, &Workbench::decorations_on(editor, 0..=0), 0, 4).into_iter().map(|(_, style)| style.color).collect::<Vec<_>>()
+    });
+    let color = |hex: u32| Some(gpui::Hsla::from(gpui::rgb(hex)));
+    assert_eq!(colors, [color(0x0000ff), color(0xff0000)]);
+
+    let range = json!({ "startLineNumber": 99, "startColumn": 9, "endLineNumber": 2, "endColumn": 99 });
+    request("$trySetDecorations", vec![json!(id), json!("B"), json!([{ "range": range }])], cx).unwrap();
+    let ranges = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().text_decorations.iter().map(|decoration| (decoration.key.clone(), decoration.start, decoration.end)).collect::<Vec<_>>());
+    assert_eq!(ranges(cx)[1], ("B".to_string(), Position::new(1, 3), Position::new(2, 5)));
+
+    // A built-in decoration before the extension's, then removed: the extension's `after` stays at its end.
+    workbench.update(cx, |workbench, _| {
+        let editor = workbench.editors.active_mut().unwrap();
+        editor.replace_decorations("built-in", vec![crate::editor::decoration_types::TextDecoration::new("built-in", Position::new(2, 0), Position::new(2, 1))]);
+    });
+    request("$trySetDecorationsFast", vec![json!(id), json!("A"), json!([1, 1, 1, 4])], cx).unwrap();
+    workbench.update(cx, |workbench, _| {
+        let editor = workbench.editors.active_mut().unwrap();
+        editor.replace_decorations("built-in", Vec::new());
+        editor.move_to(Position::new(0, 0), false);
+        editor.type_text("x");
+    });
+    let after = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().injected_text.iter().map(|injection| (injection.id, injection.position)).collect::<Vec<_>>());
+    assert_eq!(ranges(cx).iter().map(|(key, ..)| key.as_str()).collect::<Vec<_>>(), ["B", "A"]);
+    assert_eq!(after, [(3, Position::new(0, 4))]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// abstractCodeEditorService.ts `getCSSTextForModelDecorationContentClassName`: `width` makes the content an
 /// inline block, its border box with `box-sizing: border-box` once a border is set, and the margin takes room
 /// outside it.

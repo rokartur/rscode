@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::peek_view::{LayoutStorage, PeekKind, PeekLayout, UI_FONT};
 use crate::commands::Outcome;
-use crate::editor::decoration_types::TextDecoration;
+use crate::editor::decoration_types::{Stickiness, TextDecoration};
 use crate::editor::{OpenEditor, PeekOwner, Position, Selection, TextDocument, VerticalReveal, Viewport, char_column, utf16_column};
 use crate::references_model::{Location, ReferencesModel};
 use crate::workbench::editor_options::STABLE_PEEK;
@@ -261,15 +261,16 @@ impl Workbench {
         peek.viewport = viewport;
         let preview = &mut peek.editor;
         if !preview.document().is(&scheme, &path) {
-            return preview.text_decorations.clear();
+            return preview.replace_decorations(REFERENCE_DECORATION, Vec::new());
         }
         let position = |(line, column): (usize, usize)| {
             let line = line - 1;
             Position::new(line, char_column(&preview.document().lines[line], column - 1))
         };
-        let decorations = decorated.into_iter().map(|range| TextDecoration::new(REFERENCE_DECORATION, position(range.start), position(range.end))).collect();
+        // referencesWidget.ts `DecorationsManager.DecorationOptions`.
+        let decorations = decorated.into_iter().map(|range| TextDecoration { stickiness: Stickiness::NeverGrowsWhenTypingAtEdges, ..TextDecoration::new(REFERENCE_DECORATION, position(range.start), position(range.end)) }).collect();
         let start = position(location.selection().start);
-        preview.text_decorations = decorations;
+        preview.replace_decorations(REFERENCE_DECORATION, decorations);
         preview.set_selections(vec![Selection::caret(start)]);
         preview.reveal_range(start, start, VerticalReveal::Center, viewport);
     }

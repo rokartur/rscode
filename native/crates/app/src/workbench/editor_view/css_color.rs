@@ -48,21 +48,22 @@ fn arguments_of(arguments: &str) -> Option<(Vec<&str>, Option<&str>)> {
 
 /// A number, a percentage being of `whole`.
 fn number(value: &str, whole: f32) -> Option<f32> {
-    match value.strip_suffix('%') {
-        Some(percent) => Some(percent.trim().parse::<f32>().ok()? / 100. * whole),
-        None => value.trim().parse().ok(),
-    }
+    let number = match value.strip_suffix('%') {
+        Some(percent) => percent.trim().parse::<f32>().ok()? / 100. * whole,
+        None => value.trim().parse().ok()?,
+    };
+    number.is_finite().then_some(number)
 }
 
 fn percent(value: &str) -> Option<f32> {
     let value = value.strip_suffix('%').unwrap_or(value);
-    Some((value.trim().parse::<f32>().ok()? / 100.).clamp(0., 1.))
+    Some((value.trim().parse::<f32>().ok().filter(|value| value.is_finite())? / 100.).clamp(0., 1.))
 }
 
 /// A hue in degrees, from `deg`, `turn`, `rad`, `grad` or a plain number.
 fn hue(value: &str) -> Option<f32> {
     let (number, factor) = [("deg", 1.), ("grad", 0.9), ("rad", 180. / std::f32::consts::PI), ("turn", 360.)].iter().find_map(|(unit, factor)| value.strip_suffix(unit).map(|number| (number, *factor))).unwrap_or((value, 1.));
-    Some((number.trim().parse::<f32>().ok()? * factor).rem_euclid(360.))
+    Some((number.trim().parse::<f32>().ok().filter(|number| number.is_finite())? * factor).rem_euclid(360.))
 }
 
 /// CSS Color Module Level 4 named colors, sorted by name.
@@ -235,5 +236,6 @@ mod tests {
         assert_eq!(css_color("hsla(280deg 60% 40% / 0.5)").unwrap().a, 0.5);
         assert!(css_color("var(--vscode-editor-background)").is_none());
         assert!(css_color("notacolor").is_none());
+        assert!(css_color("rgb(nan, 0, 0)").is_none() && css_color("hsl(inf, 0%, 0%)").is_none() && css_color("rgb(0 0 0 / nan)").is_none());
     }
 }
