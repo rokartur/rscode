@@ -26,7 +26,6 @@ const RELOAD_WINDOW: &str = "workbench.action.reloadWindow";
 
 /// The `reason` of workspaceWatcher.ts `onDidWatchError` that prompts.
 enum Reason {
-    /// Whether the watch is recursive.
     Enospc { recursive: bool },
     Eunknown,
 }
@@ -42,13 +41,12 @@ pub(super) fn watch_errors(cx: &mut Context<Workbench>) -> OnError {
             if matches!(reason, Reason::Enospc { recursive: true }) && std::mem::replace(&mut limit_reported, true) {
                 continue;
             }
-            let updated = workbench.update(cx, |workbench, cx| match reason {
+            let Ok(()) = workbench.update(cx, |workbench, cx| match reason {
                 Reason::Enospc { .. } => workbench.on_watch_limit(cx),
                 Reason::Eunknown => workbench.on_unexpected_watch_error(cx),
-            });
-            if updated.is_err() {
+            }) else {
                 return;
-            }
+            };
         }
     })
     .detach();

@@ -124,8 +124,8 @@ impl NotificationsUi {
 
 impl Workbench {
     pub(super) fn register_notifications_commands(&mut self) {
-        // notificationService.ts `neverShowAgain`: its default APPLICATION scope is the port's profile storage, a
-        // second argument `"workspace"` is `NeverShowAgainScope.WORKSPACE`.
+        // notificationService.ts `neverShowAgain`: the default APPLICATION scope is kept in profile storage here (the
+        // same store in the default profile); a second argument `"workspace"` is `NeverShowAgainScope.WORKSPACE`.
         self.commands.register(NEVER_SHOW_AGAIN_COMMAND, |workbench, args, _, _| {
             if let Some(id) = args.first().and_then(Value::as_str) {
                 let storage = match args.get(1).and_then(Value::as_str) {

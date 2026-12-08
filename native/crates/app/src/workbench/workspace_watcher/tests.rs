@@ -119,13 +119,13 @@ fn dont_show_again_closes_the_warning_and_is_kept_for_the_workspace(cx: &mut Tes
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// The workspace watch meets the watch limit for real at startup: the error `Watcher::watch` returns reaches the
-/// window, which prompts once main.rs has restored the workspace storage. Linux: in a user namespace whose
-/// `max_inotify_watches` is 0 (the host's limit is untouched).
 /// Set by the test that runs the ignored one in a user namespace it made (files' watcher tests use the same marker).
 #[cfg(target_os = "linux")]
 const UNSHARED: &str = "VSRUSTIUM_TEST_IN_NEW_USER_NAMESPACE";
 
+/// The workspace watch meets the watch limit for real at startup: the error `Watcher::watch` returns reaches the
+/// window, which prompts once main.rs has restored the workspace storage. Linux: in a user namespace whose
+/// `max_inotify_watches` is 0 (the host's limit is untouched).
 #[cfg(target_os = "linux")]
 #[test]
 fn a_watch_that_failed_at_startup_prompts() {
