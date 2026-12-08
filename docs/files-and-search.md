@@ -63,7 +63,7 @@ Traps:
 - A batch says "something changed here", not "this is the state". A consumer reads the disk again or compares a stat; `files_changed` waits 100 ms before it believes a delete (upstream issue 13665).
 - An event covered by two watches of one `Watcher` is reported once, under the root of whichever watch matches first. Watches that need their own paths or their own events need their own `Watcher`.
 - Paths are keyed ignoring case in `coalesce` and exclude patterns match ignoring case, as upstream does on macOS. This holds on every OS here.
-- The callback and the error handler are dropped by `Drop` of `Watcher` on the dropping thread, not on `file-watcher`: a channel sender dropped there would wake a GPUI foreground task off the main thread. Drop a `Watcher` on the thread its callback's captures belong to: the main thread in `app`, the session thread in `exthost`.
+- The callback and the error handler are dropped by `Drop` of `Watcher` on the dropping thread, not on `file-watcher`: a channel sender dropped there would wake a GPUI foreground task off the main thread. Drop a `Watcher` on the thread its callback's captures belong to: the main thread in `app`, the session thread in `exthost`. The session's watchers also hold the window's `watch_errors`, a sender to a main-thread task, as the session thread's `status` sender does (`app/src/extension_host_start.rs::run_extension_host`): the session may drop the last clone, which only wakes that task.
 - A workspace folder is under two recursive watches (workbench and session). A change to watcher cost counts twice.
 
 ## Search
