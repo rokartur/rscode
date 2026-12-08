@@ -138,7 +138,6 @@ pub fn vertical(lines: &[String], hidden: &[Range<usize>], position: Position, l
 /// `vertical` where the visible columns count the `injected` chars of the view line (`position` is `past` of the
 /// ones at its column); a column touching injections goes after them down, before them up (`RightOfInjectedText`,
 /// `LeftOfInjectedText`).
-#[allow(clippy::too_many_arguments)]
 pub fn vertical_over_injections(lines: &[String], injected: &[InjectedText], hidden: &[Range<usize>], position: Position, past: usize, leftover: isize, down: bool, tab_size: usize) -> (Position, isize) {
     let from = ViewLine::new(lines, injected, position.line);
     let visible = from.visible(from.view_column(position.column, past), tab_size) + leftover;

@@ -671,7 +671,6 @@ impl Workbench {
     /// `.pane` with its body under the header while expanded, and the drop overlay of a dragged header.
     /// Side by side (`horizontal`), a pane after the first has the section border on its left, and a collapsed one is
     /// its header turned into a column (paneview.css `.pane.horizontal:not(.expanded)`).
-    #[allow(clippy::too_many_arguments)]
     fn pane(&self, container: PaneContainer, id: &'static str, size: f32, header: Div, body: Option<AnyElement>, horizontal: bool, cx: &mut Context<Self>) -> AnyElement {
         let tracked = self.panes(container).bounds.clone();
         let first = self.panes(container).view.as_ref().is_some_and(|view| view.ids().first() == Some(&id));
@@ -796,7 +795,6 @@ impl Workbench {
 
     /// `.pane-header`: a click, Enter or Space toggles, Left collapses, Right expands, Up and Down move to the
     /// neighbouring header; dragged onto another pane it moves this one.
-    #[allow(clippy::too_many_arguments)]
     fn pane_header(&self, container: PaneContainer, index: usize, id: &'static str, title: &str, description: Option<String>, actions: Option<AnyElement>, show_actions: bool, expanded: bool, count: usize, window: &Window, cx: &mut Context<Self>) -> Div {
         let title = self.moved_view_title(id, crate::nls::localize_in(id, title).into_owned());
         let focus = &self.panes(container).focus[id];

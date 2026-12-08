@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Axis, Bounds, Context, DispatchPhase, EntityId, Hitbox, HitboxBehavior, IntoElement, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, Rgba, ScrollDelta, ScrollHandle, ScrollWheelEvent, Styled, Task, Window, canvas, div, fill, point, prelude::*, px, size,
+    Pixels, Point, Rgba, ScrollDelta, ScrollHandle, ScrollEvent, Styled, Task, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 use serde_json::{Value, json};
 
@@ -326,7 +326,7 @@ impl Workbench {
 
     /// scrollableElement.ts `_onMouseWheel`. A physical wheel (AppKit's line deltas) scrolls smoothly with
     /// `workbench.list.smoothScrolling`; a trackpad always scrolls at once.
-    pub(super) fn list_wheel(&mut self, list: ListId, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn list_wheel(&mut self, list: ListId, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (x, y) = match event.delta {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
             ScrollDelta::Lines(delta) => (delta.x, delta.y),
@@ -382,7 +382,7 @@ impl Workbench {
     }
 
     /// Whether the wheel would move the list from where it is.
-    fn list_takes_wheel(&self, list: ListId, event: &ScrollWheelEvent) -> bool {
+    fn list_takes_wheel(&self, list: ListId, event: &ScrollEvent) -> bool {
         let (x, y) = match event.delta {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
             ScrollDelta::Lines(delta) => (delta.x, delta.y),
@@ -535,7 +535,7 @@ impl Workbench {
                 let workbench_wheel = workbench.clone();
                 let wheel_hitbox = list_hitbox.clone();
                 // Capture phase: the list's own GPUI scrolling must not see the wheel.
-                window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     // Not `is_hovered`: it is false after a key press until the pointer moves, and a wheel does not move it.
                     if phase == DispatchPhase::Capture && wheel_hitbox.should_handle_scroll(window) {
                         // ScrollableElement without `consumeMouseWheelIfScrollbarIsNeeded`: a wheel these cannot take goes
@@ -620,7 +620,6 @@ impl Workbench {
 
     /// abstractScrollbar.ts `_onPointerDown`: off the slider the track jumps (a page with `scrollByPage`, else
     /// centering the slider on the pointer), then the slider follows the pointer.
-    #[allow(clippy::too_many_arguments)]
     fn press_list_scrollbar(&mut self, list: ListId, axis: Axis, bar: Scrollbar, offset: f32, pointer: f32, scroll_by_page: bool, cx: &mut Context<Self>) {
         let scroller = self.list_scroller(list);
         let position = scroller.position();

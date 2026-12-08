@@ -142,7 +142,6 @@ fn label_color(history_item: &HistoryItem, color_map: &HashMap<String, Option<Co
 
 /// scmHistory.ts `toISCMHistoryItemViewModelArray`. A `color_map` entry of `None` gives the ref the color of
 /// its item's graph node.
-#[allow(clippy::too_many_arguments)]
 pub fn to_history_item_view_models(
     history_items: &[HistoryItem],
     color_map: &HashMap<String, Option<ColorId>>,

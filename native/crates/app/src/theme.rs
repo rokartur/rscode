@@ -473,6 +473,13 @@ pub(crate) fn over(top: Rgba, bottom: Rgba) -> Rgba {
     Rgba { r: channel(top.r, bottom.r), g: channel(top.g, bottom.g), b: channel(top.b, bottom.b), a }
 }
 
+/// color.ts `Color.isLighter`: YIQ brightness of 128 or more on 0-255 channels, rounded where `RGBA` truncates, so
+/// a hex channel `k / 255` stays `k` in f32.
+pub(crate) fn is_lighter(color: Rgba) -> bool {
+    let channel = |value: f32| (value * 255.).round();
+    (channel(color.r) * 299. + channel(color.g) * 587. + channel(color.b) * 114.) / 1000. >= 128.
+}
+
 /// CSS `color-mix(in srgb, color amount, background)`, interpolated premultiplied: a mix with `transparent` keeps the
 /// color and lowers its alpha.
 pub(crate) fn color_mix(color: Rgba, amount: f32, background: Rgba) -> Rgba {

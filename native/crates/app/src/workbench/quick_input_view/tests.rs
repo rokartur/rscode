@@ -217,7 +217,7 @@ fn keep_scroll_position_keeps_the_list_where_it_is(cx: &mut TestAppContext) {
     let bounds = workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::QuickInput).bounds());
     cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_hover(ListId::QuickInput).map(|(over, _)| over)), Some(true));
-    cx.simulate_event(gpui::ScrollWheelEvent { position: bounds.center(), delta: gpui::ScrollDelta::Lines(point(0., -1.)), ..Default::default() });
+    cx.simulate_event(gpui::ScrollEvent { position: bounds.center(), delta: gpui::ScrollDelta::Lines(point(0., -1.)), ..Default::default() });
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::QuickInput).position().y), 50.);
 }

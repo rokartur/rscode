@@ -131,7 +131,7 @@ fn the_arrow_and_page_commands_scroll_the_page(cx: &mut TestAppContext) {
 fn a_wheel_line_scrolls_the_page_50px(cx: &mut TestAppContext) {
     let (workbench, cx, _) = workbench(cx);
     let center = workbench.read_with(cx, |workbench, _| workbench.playground.scroll.bounds().center());
-    cx.simulate_event(gpui::ScrollWheelEvent { position: center, delta: gpui::ScrollDelta::Lines(gpui::point(0., -2.)), ..Default::default() });
+    cx.simulate_event(gpui::ScrollEvent { position: center, delta: gpui::ScrollDelta::Lines(gpui::point(0., -2.)), ..Default::default() });
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.playground_scroll_top()), 100.);
 }
@@ -189,7 +189,7 @@ fn a_wheel_over_an_unfocused_snippet_scrolls_that_snippet(cx: &mut TestAppContex
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     let bounds = cx.debug_bounds(Box::leak(format!("snippet-editor-{first_id}").into_boxed_str())).unwrap();
-    cx.simulate_event(gpui::ScrollWheelEvent { position: bounds.center(), delta: gpui::ScrollDelta::Pixels(point(px(-100.), px(0.))), ..Default::default() });
+    cx.simulate_event(gpui::ScrollEvent { position: bounds.center(), delta: gpui::ScrollDelta::Pixels(point(px(-100.), px(0.))), ..Default::default() });
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| {
         assert_eq!(workbench.editors.active().unwrap().model_id, second_id);
@@ -219,7 +219,7 @@ fn a_smooth_wheel_over_an_unfocused_snippet_animates_that_snippet(cx: &mut TestA
     assert_eq!(scroll_left(first_id, cx), 0.);
     let bounds = cx.debug_bounds(Box::leak(format!("snippet-editor-{first_id}").into_boxed_str())).unwrap();
     // AppKit line deltas: a physical wheel notch, which scrolls smoothly.
-    cx.simulate_event(gpui::ScrollWheelEvent { position: bounds.center(), delta: gpui::ScrollDelta::Lines(point(-2., 0.)), ..Default::default() });
+    cx.simulate_event(gpui::ScrollEvent { position: bounds.center(), delta: gpui::ScrollDelta::Lines(point(-2., 0.)), ..Default::default() });
     cx.executor().advance_clock(std::time::Duration::from_millis(300));
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().model_id, second_id));

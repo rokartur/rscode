@@ -281,7 +281,6 @@ impl FindModel {
     }
 
     /// `_getNextMatch`: the next match in the search range from `after`, searching the model.
-    #[allow(clippy::too_many_arguments)]
     fn next_match(&self, editor: &mut OpenEditor, state: &FindState, viewport: Viewport, mut after: Position, capture_matches: bool, force_move: bool, is_recursed: bool) -> Option<FindMatch> {
         if self.cannot_find(editor, state, viewport) {
             return None;

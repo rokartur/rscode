@@ -228,17 +228,18 @@ fn keys_define_a_keybinding_that_lands_in_keybindings_json(cx: &mut TestAppConte
     cx.simulate_keystrokes("enter");
     assert!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.define.is_some()), "Enter opens the define widget");
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-j"));
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.define.as_ref().unwrap().chords.clone()), parse_keybinding("cmd+k cmd+j"));
+    let k_j = crate::keybindings::primary_keys("secondary-k secondary-j").replace('-', "+");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.define.as_ref().unwrap().chords.clone()), parse_keybinding(&k_j));
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let written = std::fs::read_to_string(&file).unwrap();
-    assert!(written.contains("\"key\": \"cmd+k cmd+j\"") && written.contains("\"command\": \"workbench.action.clearCommandHistory\""), "{written}");
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.entries[0].row.keybinding.clone()), parse_keybinding("cmd+k cmd+j"));
+    assert!(written.contains(&format!("\"key\": \"{k_j}\"")) && written.contains("\"command\": \"workbench.action.clearCommandHistory\""), "{written}");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.entries[0].row.keybinding.clone()), parse_keybinding(&k_j));
 
     // Cmd+Backspace (Delete outside macOS) removes it; the list keys move through the rows, Escape in the table closes the modal.
     cx.simulate_keystrokes(if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "cmd-backspace" } else { "delete" });
     cx.run_until_parked();
-    assert!(!std::fs::read_to_string(&file).unwrap().contains("cmd+k cmd+j"));
+    assert!(!std::fs::read_to_string(&file).unwrap().contains(&k_j));
     search(&workbench, "workbench.action", cx);
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("keybindings.editor.focusKeybindings", Vec::new(), window, cx)));
     cx.simulate_keystrokes("home down down up");
@@ -319,4 +320,20 @@ fn typing_in_the_table_focuses_the_next_matching_command(cx: &mut TestAppContext
     assert_eq!(selected(cx), (focus, true));
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("list.focusAnyDown", Vec::new(), window, cx)));
     assert_eq!(selected(cx), (focus.map(|index| index + 1), false));
+}
+
+/// keybindingsEditorModel.ts `wordMatchesMetaModifier`: the open editor searches with the build's modifier words,
+/// `super` on Linux, `cmd` on macOS, `win` on Windows.
+#[gpui::test]
+fn the_search_matches_the_builds_meta_word(cx: &mut TestAppContext) {
+    // F19: no default table binds it (macOS binds Cmd+F9 to chat.nextFileTree).
+    let keybindings = r#"[{ "key": "meta+f19", "command": "test.meta" }, { "key": "ctrl+f19", "command": "test.ctrl" }]"#;
+    let (workbench, cx, _) = keybindings_editor_window(cx, "meta-word", keybindings);
+    let meta = match crate::keybindings::OS {
+        crate::keybindings::Os::Linux => "super",
+        crate::keybindings::Os::Macintosh => "cmd",
+        crate::keybindings::Os::Windows => "win",
+    };
+    search(&workbench, &format!("{meta} f19"), cx);
+    assert_eq!(shown_commands(&workbench, cx), ["test.meta"]);
 }

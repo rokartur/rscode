@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::command_palette::{EDITOR_ACTIONS, MenuItem, locale_compare, reference_label, word_filter};
 use crate::contextkey::Expr;
 use crate::filters::{Matches, matches_camel_case, matches_contiguous_sub_string, matches_contiguous_words, matches_words};
-use crate::keybindings::{self, Chord, ExtensionSource, Item};
+use crate::keybindings::{self, Chord, ExtensionSource, Item, Os};
 
 static COMMAND_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)@command:\s*([^+]+)").unwrap());
 static WHEN_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\+when:\s*(.+)").unwrap());
@@ -100,16 +100,22 @@ pub struct Entry {
 }
 
 
-#[derive(Default)]
 pub struct Model {
     rows: Vec<Row>,
     rows_by_precedence: Vec<Row>,
+    os: Os,
+}
+
+impl Default for Model {
+    fn default() -> Model {
+        Model { rows: Vec::new(), rows_by_precedence: Vec::new(), os: keybindings::OS }
+    }
 }
 
 impl Model {
     /// `resolve`: `keybindings` in the resolver's order, `defaults` the default keybindings.
     /// `registered` are the ids of `CommandsRegistry`.
-    pub fn new(keybindings: &[Item], defaults: &[Item], menu: &[MenuItem], registered: &[&str]) -> Model {
+    pub fn new(os: Os, keybindings: &[Item], defaults: &[Item], menu: &[MenuItem], registered: &[&str]) -> Model {
         let commands: HashMap<&str, &MenuItem> = menu.iter().rev().map(|item| (item.id.as_str(), item)).collect();
         let mut by_precedence = Vec::new();
         let mut bound = HashSet::new();
@@ -129,7 +135,7 @@ impl Model {
         by_precedence.retain(|row| seen.insert(row.id()));
         let mut rows = by_precedence.clone();
         rows.sort_by(compare_rows);
-        Model { rows, rows_by_precedence: by_precedence }
+        Model { rows, rows_by_precedence: by_precedence, os }
     }
 
     pub fn fetch(&self, search: &str, sort_by_precedence: bool) -> Vec<Entry> {
@@ -164,7 +170,7 @@ impl Model {
         if search.is_empty() {
             return rows.into_iter().cloned().map(Entry::unmatched).collect();
         }
-        filter_by_text(rows, search)
+        filter_by_text(self.os, rows, search)
     }
 }
 
@@ -272,7 +278,7 @@ fn filter_by_when(rows: Vec<Row>, command: &str, when: &str) -> Vec<Row> {
     vec![row]
 }
 
-fn filter_by_text(rows: Vec<&Row>, search: &str) -> Vec<Entry> {
+fn filter_by_text(os: Os, rows: Vec<&Row>, search: &str) -> Vec<Entry> {
     let complete_match = search.starts_with('"') && search.ends_with('"');
     let search = search.strip_prefix('"').unwrap_or(search);
     let search = search.strip_suffix('"').unwrap_or(search).trim();
@@ -280,7 +286,7 @@ fn filter_by_text(rows: Vec<&Row>, search: &str) -> Vec<Entry> {
     let keybinding_words: Vec<&str> = words.iter().flat_map(|word| word.split('+')).filter(|word| !word.is_empty()).collect();
     let mut entries = Vec::new();
     for row in rows {
-        let matches = item_matches(row, search, &words, &keybinding_words, complete_match);
+        let matches = item_matches(os, row, search, &words, &keybinding_words, complete_match);
         let any = matches.command_id.is_some()
             || matches.command_label.is_some()
             || matches.source.is_some()
@@ -296,7 +302,7 @@ fn filter_by_text(rows: Vec<&Row>, search: &str) -> Vec<Entry> {
 }
 
 /// `KeybindingItemMatches`.
-fn item_matches(row: &Row, search: &str, words: &[&str], keybinding_words: &[&str], complete_match: bool) -> EntryMatches {
+fn item_matches(os: Os, row: &Row, search: &str, words: &[&str], keybinding_words: &[&str], complete_match: bool) -> EntryMatches {
     let mut matches = EntryMatches::default();
     if !complete_match {
         let words_or_camel_case = |word: &str, target: &str| matches_words(word, target).or_else(|| matches_camel_case(word, target));
@@ -321,7 +327,7 @@ fn item_matches(row: &Row, search: &str, words: &[&str], keybinding_words: &[&st
         }
     }
     if !row.keybinding.is_empty() {
-        matches.keybinding = keybinding_matches(&row.keybinding, search, keybinding_words, complete_match);
+        matches.keybinding = keybinding_matches(os, &row.keybinding, search, keybinding_words, complete_match);
     }
     matches
 }
@@ -353,10 +359,11 @@ fn filter_and_sort(matches: Matches) -> Matches {
 }
 
 /// `matchesKeybinding`: modifier words and the key match the first chord, the next words the second.
-fn keybinding_matches(keybinding: &[Chord], search: &str, words: &[&str], complete_match: bool) -> Option<[ChordMatch; 2]> {
+fn keybinding_matches(os: Os, keybinding: &[Chord], search: &str, words: &[&str], complete_match: bool) -> Option<[ChordMatch; 2]> {
     let first = keybinding.first();
     let second = keybinding.get(1);
-    let labels = [keybindings::user_settings_label(keybinding), keybindings::aria_label(keybinding), keybindings::label(keybinding)];
+    let joined = |label: fn(&Chord, Os) -> String| keybinding.iter().map(|chord| label(chord, os)).collect::<Vec<_>>().join(" ");
+    let labels = [joined(Chord::user_settings_label_in), joined(Chord::aria_label_in), joined(Chord::label_in)];
     if labels.iter().any(|label| !label.is_empty() && label.to_lowercase() == search.to_lowercase()) {
         return Some([complete(first), complete(second)]);
     }
@@ -372,7 +379,7 @@ fn keybinding_matches(keybinding: &[Chord], search: &str, words: &[&str], comple
         match_first = match_first && !first_match.key;
         let mut match_second = !second_match.key;
         if match_first {
-            first_matched = match_part(first, &mut first_match, word, complete_match);
+            first_matched = match_part(os, first, &mut first_match, word, complete_match);
             if first_match.key {
                 for word_index in &second_matched_words {
                     if !first_matched_words.contains(word_index) {
@@ -386,7 +393,7 @@ fn keybinding_matches(keybinding: &[Chord], search: &str, words: &[&str], comple
             }
         }
         if match_second {
-            second_matched = match_part(second, &mut second_match, word, complete_match);
+            second_matched = match_part(os, second, &mut second_match, word, complete_match);
         }
         if first_matched {
             first_matched_words.push(index);
@@ -397,7 +404,7 @@ fn keybinding_matches(keybinding: &[Chord], search: &str, words: &[&str], comple
         if first_matched || second_matched {
             matched_words.push(index);
         }
-        match_first = match_first && is_modifier(word);
+        match_first = match_first && (CTRL..=META).any(|modifier| is_modifier_word(os, modifier, word));
     }
     if matched_words.len() != words.len() {
         return None;
@@ -408,22 +415,22 @@ fn keybinding_matches(keybinding: &[Chord], search: &str, words: &[&str], comple
     (first_match.any() || second_match.any()).then_some([first_match, second_match])
 }
 
-fn match_part(chord: Option<&Chord>, matched: &mut ChordMatch, word: &str, complete_match: bool) -> bool {
+fn match_part(os: Os, chord: Option<&Chord>, matched: &mut ChordMatch, word: &str, complete_match: bool) -> bool {
     let Some(chord) = chord else { return false };
     let mut any = false;
-    if chord.meta && is_meta(word) {
+    if chord.meta && is_modifier_word(os, META, word) {
         matched.meta = true;
         any = true;
     }
-    if chord.ctrl && is_ctrl(word) {
+    if chord.ctrl && is_modifier_word(os, CTRL, word) {
         matched.ctrl = true;
         any = true;
     }
-    if chord.shift && is_shift(word) {
+    if chord.shift && is_modifier_word(os, SHIFT, word) {
         matched.shift = true;
         any = true;
     }
-    if chord.alt && is_alt(word) {
+    if chord.alt && is_modifier_word(os, ALT, word) {
         matched.alt = true;
         any = true;
     }
@@ -453,27 +460,16 @@ fn complete(chord: Option<&Chord>) -> ChordMatch {
     ChordMatch { ctrl: chord.ctrl, shift: chord.shift, alt: chord.alt, meta: chord.meta, key: true }
 }
 
-fn is_modifier(word: &str) -> bool {
-    is_alt(word) || is_ctrl(word) || is_meta(word) || is_shift(word)
-}
+/// The modifier indices of the label providers' `[ctrl, shift, alt, meta]`.
+const CTRL: usize = 0;
+const SHIFT: usize = 1;
+const ALT: usize = 2;
+const META: usize = 3;
 
-/// The macOS modifier labels of the UI, aria and user settings label providers, plus upstream's extra words.
-fn is_one_of(word: &str, labels: &[&str]) -> bool {
-    labels.iter().any(|label| label.to_lowercase() == word.to_lowercase())
-}
-
-fn is_alt(word: &str) -> bool {
-    is_one_of(word, &["⌥", "Option", "alt", "option"])
-}
-
-fn is_ctrl(word: &str) -> bool {
-    is_one_of(word, &["\u{2303}", "Control", "ctrl"])
-}
-
-fn is_meta(word: &str) -> bool {
-    is_one_of(word, &["⌘", "Command", "cmd", "meta"])
-}
-
-fn is_shift(word: &str) -> bool {
-    is_one_of(word, &["⇧", "Shift", "shift"])
+/// `wordMatchesCtrlModifier`, `wordMatchesShiftModifier`, `wordMatchesAltModifier` and `wordMatchesMetaModifier`
+/// (`CTRL` to `META`): the UI, aria or user settings label of `os`, and `option` for Alt and `meta` for Meta.
+fn is_modifier_word(os: Os, modifier: usize, word: &str) -> bool {
+    let extra = ["", "", "option", "meta"][modifier];
+    let labels = [keybindings::ui_modifier_labels(os).0[modifier], keybindings::aria_modifier_labels(os)[modifier], keybindings::user_settings_modifier_labels(os)[modifier], extra];
+    labels.iter().any(|label| !label.is_empty() && label.to_lowercase() == word.to_lowercase())
 }

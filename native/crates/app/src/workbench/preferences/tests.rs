@@ -130,7 +130,7 @@ fn the_default_keybindings_file_lists_the_defaults_then_the_unbound_commands(cx:
     });
     assert_eq!(name, "Default Keybindings");
     assert_eq!(lines[..2], ["// Override key bindings by placing them into your key bindings file.", "["]);
-    let key = format!("\"{}\",", if cfg!(windows) { "ctrl+," } else { "cmd+," });
+    let key = format!("\"{}\",", if crate::keybindings::OS == crate::keybindings::Os::Macintosh { "cmd+," } else { "ctrl+," });
     assert!(lines.contains(&format!("{{ \"key\": {key:<25}\"command\": \"workbench.action.openSettings\" }},")), "{lines:#?}");
     let when = lines.iter().position(|line| line.trim_start().starts_with("\"when\": ")).unwrap();
     assert!(lines[when].starts_with("                                     \"when\": \"") && lines[when - 1].ends_with(","));

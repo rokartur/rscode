@@ -1,7 +1,7 @@
 //! The search box's suggest widget (suggestEnabledInput.ts with the `SettingsEditor2` provider): a typed
 //! `@` or `:` opens the completions of the word before the caret.
 
-use gpui::{Context, MouseButton, ScrollWheelEvent, Window, canvas, div, prelude::*, px};
+use gpui::{Context, MouseButton, ScrollEvent, Window, canvas, div, prelude::*, px};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -181,7 +181,7 @@ impl Workbench {
                     inset: false,
                 }])
                 .text_size(px(13.))
-                .on_scroll_wheel(cx.listener(|workbench, event: &ScrollWheelEvent, window, cx| {
+                .on_scroll(cx.listener(|workbench, event: &ScrollEvent, window, cx| {
                     let Some(suggest) = &mut workbench.settings_editor.suggest else { return };
                     let delta = f32::from(event.delta.pixel_delta(window.line_height()).y);
                     let rows = (-delta / ITEM_HEIGHT).round() as isize;

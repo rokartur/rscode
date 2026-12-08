@@ -1,7 +1,6 @@
 //! promptInputModel.ts: the command line the user is typing after the prompt, read back from the terminal buffer.
 //! Indexes count chars (Unicode scalar values) of the value, where upstream counts UTF-16 code units.
-// Nothing calls the model yet; the terminal instance and terminal-suggest will.
-#![allow(dead_code)]
+#![allow(dead_code, reason = "nothing calls the model yet; the terminal instance and terminal-suggest will")]
 
 use ghostty_vt::{Cell, Color, Column, Flags, Line, Row, Term};
 

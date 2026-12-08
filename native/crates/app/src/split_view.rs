@@ -351,7 +351,6 @@ impl SplitView {
 
     /// Moves the boundary after view `index` by `delta` from `sizes`: the views before it take the delta, the
     /// nearest first, the views after it give it, each within its bounds. Returns the delta applied.
-    #[allow(clippy::too_many_arguments)]
     fn resize(&mut self, index: usize, delta: f32, sizes: &[f32], low: &[usize], high: &[usize], min_delta: f32, max_delta: f32, snap_before: Option<SnapState>, snap_after: Option<SnapState>) -> f32 {
         let mut up: Vec<usize> = (0..=index).rev().collect();
         let mut down: Vec<usize> = (index + 1..self.views.len()).collect();

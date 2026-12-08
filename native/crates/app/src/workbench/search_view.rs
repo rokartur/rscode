@@ -348,8 +348,8 @@ fn child_folder(folder: &Path, path: &Path) -> Option<PathBuf> {
 impl Workbench {
     /// historyWidgetKeybindingHint.ts `showHistoryKeybindingHint`: history.showPrevious and showNext are Up and Down.
     pub(super) fn show_history_keybinding_hint(&self) -> bool {
-        let label = |command| self.keybindings.resolver.lookup_primary_keybinding(command, &self.context_keys).map(|item| crate::keybindings::label(&item.keybinding));
-        label("history.showPrevious").as_deref() == Some("↑") && label("history.showNext").as_deref() == Some("↓")
+        let accelerator = |command| self.keybindings.resolver.lookup_primary_keybinding(command, &self.context_keys).and_then(|item| crate::keybindings::electron_accelerator(&item.keybinding));
+        accelerator("history.showPrevious").as_deref() == Some("Up") && accelerator("history.showNext").as_deref() == Some("Down")
     }
     /// `SearchContext.ViewHasSomeCollapsibleKey`: some folder or file row of the results is expanded.
     pub(super) fn search_has_expanded_rows(&self) -> bool {
@@ -688,7 +688,6 @@ impl Workbench {
     }
 
     /// `FolderMatchRenderer`: the folder's icon, its name and its count badge.
-    #[allow(clippy::too_many_arguments)]
     fn search_folder_row(&self, key: &RowKey, label: &str, files: &[usize], collapsed: bool, focused: bool, selected: bool, foreground: Rgba, cx: &mut Context<Self>) -> Div {
         let count = files.iter().map(|&file| self.search.result.files[file].matches.len()).sum();
         let label_line = if self.theme.kind.is_high_contrast() { 20. } else { 22. };

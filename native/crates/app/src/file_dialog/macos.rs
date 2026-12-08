@@ -124,7 +124,7 @@ fn filter_types(filters: &[(String, Vec<String>)]) -> Vec<Option<Vec<String>>> {
 }
 
 // The UTType API Electron uses needs the UniformTypeIdentifiers framework; the extension list picks the same files.
-#[allow(deprecated)]
+#[allow(deprecated, reason = "setAllowedFileTypes, deprecated for the UTType API")]
 fn set_allowed_types(panel: &NSSavePanel, types: &Option<Vec<String>>) {
     match types {
         Some(types) => {

@@ -23,6 +23,11 @@ export function shippedBuiltins(extensionsDir: string): string[] {
 		.sort();
 }
 
+// A built-in's folder and its direct subfolders with a package.json of their own: the language servers' server/ (vsrustium#134).
+export function packageDirs(extension: string) {
+	return ['.', ...[...new Bun.Glob('*/package.json').scanSync(extension)].map(dirname)];
+}
+
 /**
  * The port's built-ins (port/notes.md "Built-in extensions"): its own in port/extensions, then port/product.json
  * `portBuiltInExtensions` fetched for `target` (VS Code's target platform name, darwin-arm64) into native/target.
@@ -38,7 +43,7 @@ export function portBuiltins(target: string): string[] {
 	return [...shippedBuiltins(join(root, 'port/extensions')), ...names.map(name => join(fetched, name))];
 }
 
-/** Package folders (real paths) each built-in extension resolves through its dependencies, the inert ones left out. */
+/** Package folders (real paths) each built-in extension and each of its packageDirs resolves through its dependencies, the inert ones left out. */
 export function shippedPackages(extensionDirs: string[]): Set<string> {
 	const packages = new Set<string>();
 	const visit = (dir: string) => {
@@ -55,7 +60,11 @@ export function shippedPackages(extensionDirs: string[]): Set<string> {
 			}
 		}
 	};
-	extensionDirs.forEach(visit);
+	for (const extension of extensionDirs) {
+		for (const dir of packageDirs(extension)) {
+			visit(join(extension, dir));
+		}
+	}
 	return packages;
 }
 

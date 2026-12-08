@@ -425,7 +425,6 @@ impl Gallery {
         Ok(distinct)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn collect_dependencies_and_packs(&self, id: &str, dependencies: &[String], pack: &[String], installed: &[ScannedExtension], pre_release: bool, known: &mut Vec<String>, found: &mut Vec<GalleryExtension>) -> anyhow::Result<()> {
         known.push(id.to_lowercase());
         let dependencies: Vec<&String> = dependencies.iter().filter(|dependency| !installed.iter().any(|other| other.id.eq_ignore_ascii_case(dependency))).collect();

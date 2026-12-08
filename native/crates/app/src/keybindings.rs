@@ -28,13 +28,19 @@ pub enum Os {
     Linux,
 }
 
-/// This build's `OS`. Linux keeps the macOS table and labels until M23 ports its table (`default_table`).
-pub const OS: Os = if cfg!(target_os = "windows") { Os::Windows } else { Os::Macintosh };
+/// platform.ts `OS`: this build's, Linux for every OS that is neither macOS nor Windows.
+pub const OS: Os = if cfg!(target_os = "macos") {
+    Os::Macintosh
+} else if cfg!(target_os = "windows") {
+    Os::Windows
+} else {
+    Os::Linux
+};
 
-/// GPUI parses `secondary` as ctrl on Linux, where `OS` keeps the macOS table until M23 ports Linux's.
+/// GPUI's `secondary`: cmd on macOS, ctrl elsewhere, as `KeyMod.CtrlCmd`.
 #[cfg(test)]
 pub fn primary_keys(keys: &str) -> String {
-    keys.replace("secondary-", if OS == Os::Windows { "ctrl-" } else { "cmd-" })
+    keys.replace("secondary-", if OS == Os::Macintosh { "cmd-" } else { "ctrl-" })
 }
 
 /// One key press with its modifiers: a `KeyCodeChord` (`key` indexes `KEY_CODES`, 0 is `KeyCode.Unknown`), or a
@@ -738,8 +744,8 @@ fn rule_item(rule: &Value, key: &str, is_default: bool) -> Option<Item> {
 fn default_table(os: Os) -> &'static str {
     match os {
         Os::Windows => include_str!("keybindings/default-win.json"),
-        // shortcut: Linux has the macOS table until M23 adds default-linux.json (M23 row app/src/keybindings.rs:86).
-        Os::Macintosh | Os::Linux => include_str!("keybindings/default-macos.json"),
+        Os::Linux => include_str!("keybindings/default-linux.json"),
+        Os::Macintosh => include_str!("keybindings/default-macos.json"),
     }
 }
 

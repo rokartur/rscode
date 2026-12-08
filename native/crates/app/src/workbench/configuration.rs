@@ -33,6 +33,7 @@ impl Workbench {
             Ok(watcher) => watcher,
             Err(error) => return eprintln!("[Configuration] {error}"),
         };
+        watcher.on_error(self.watch_errors.clone());
         self.settings_watcher.watcher = Some(watcher);
         self.sync_settings_watches();
         cx.spawn_in(window, async move |workbench, cx| {

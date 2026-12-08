@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Bounds, Context, CursorStyle, DispatchPhase, Div, DragMoveEvent, ExternalPaths, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollWheelEvent,
+    AnyElement, Bounds, Context, CursorStyle, DispatchPhase, Div, DragMoveEvent, ExternalPaths, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, ScrollEvent,
     SharedString, Stateful, StatefulInteractiveElement, Styled, Task, Window, canvas, div, prelude::*, px,
 };
 use serde_json::{Value, json};
@@ -986,7 +986,7 @@ impl Workbench {
                     }
                 });
                 let scrolled = workbench.clone();
-                window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
                         cx.stop_propagation();
                         scrolled.update(cx, |workbench, cx| workbench.with_group(group, |workbench| workbench.editor_wheel(event, window, cx)));

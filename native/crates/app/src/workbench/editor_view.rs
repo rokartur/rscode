@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     Axis, Bounds, Context, DispatchPhase, Div, DragMoveEvent, ElementInputHandler, ExternalPaths, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point,
-    PathBuilder, Rgba, ScrollDelta, ScrollWheelEvent, Stateful, StyledText, Task, Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
+    PathBuilder, Rgba, ScrollDelta, ScrollEvent, Stateful, StyledText, Task, Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
 };
 
 pub(super) mod diff_editor_view;
@@ -1351,7 +1351,7 @@ impl Workbench {
             .on_key_down(cx.listener(Self::editor_key_down))
             .on_key_up(cx.listener(Self::inspect_tokens_key_up))
             .when(!in_multi_diff, |area| {
-                area.on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, window, cx| match drawn {
+                area.on_scroll(cx.listener(move |workbench, event: &ScrollEvent, window, cx| match drawn {
                     Some(id) => workbench.with_code_editor(id, |workbench| workbench.editor_wheel(event, window, cx)),
                     None => workbench.editor_wheel(event, window, cx),
                 }))
@@ -1713,7 +1713,7 @@ impl Workbench {
 
     /// The wheel scrolls the editor in `StandardWheelEvent` units: 40 browser pixels or one line per notch. With
     /// `editor.mouseWheelZoom`, Cmd or Ctrl without Shift and Alt zooms instead (mouseHandler.ts).
-    pub(super) fn editor_wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn editor_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (x, y) = match event.delta {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
             ScrollDelta::Lines(delta) => (delta.x, delta.y),
@@ -2082,10 +2082,7 @@ impl Workbench {
                 let shift = (segment.start_x(&layout) - segment.indent as f32) * char_width;
                 let collapsed = fold_starts.get(&index).copied().filter(|_| segment.first);
                 // lineNumbers.ts marks only the primary cursor's line active.
-                let number = div()
-                    .w(px(metrics.line_numbers_width))
-                    .flex_none()
-                    .text_right()
+                let number = line_number_column(metrics.line_numbers_width)
                     .text_color(if index == primary_line { colors.active_number } else { colors.number })
                     // lineNumbers.css `.relative-current-line-number`: the cursor's line number aligns left.
                     .when(metrics.line_numbers == LineNumbers::Relative && index == primary_line, |number| number.text_left())
@@ -2737,7 +2734,6 @@ impl Workbench {
     /// line, four clicks everything; their drags go on by words or lines. With Alt (`multiCursorModifier`) a click
     /// adds or removes a cursor, and a drag or a double or triple click works on the cursor added last; with Shift
     /// too it selects a column. `visible` is the pointer's visible column (`mouseColumn`).
-    #[allow(clippy::too_many_arguments)]
     fn dispatch_mouse(&mut self, position: Position, visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, reveal: bool, cx: &mut Context<Self>) {
         let column_selection = self.active_editor_option(&COLUMN_SELECTION);
         let selects_block = self.active_editor_option(&DOUBLE_CLICK_SELECTS_BLOCK);
@@ -3236,6 +3232,11 @@ fn decoration_before_columns(editor: &OpenEditor, line: usize) -> f32 {
     at_start.filter(|injection| injection.owner == crate::editor::injected_text::InjectionOwner::DecorationContent).map(|injection| injection.columns).sum()
 }
 
+/// The right-aligned line number column. nowrap: the rounded width can be a fraction of a pixel narrower than the number.
+fn line_number_column(width: f32) -> Div {
+    div().w(px(width)).flex_none().text_right().whitespace_nowrap()
+}
+
 /// lineNumbers.ts `_getLineRenderLineNumber` for the zero-based `line` with the primary cursor on `cursor_line`.
 fn line_number_label(render: LineNumbers, line: usize, cursor_line: usize, line_count: usize) -> Option<String> {
     let number = line + 1;
@@ -3668,6 +3669,14 @@ mod tests {
             (editor.model_id, editor.view_line(1), editor.view_line(3))
         });
         (dir, cx, model_id, wrapped, blank)
+    }
+
+    /// editorOptions.ts rounds the gutter to `Math.round(digits * maxDigitWidth)`, so 10000 at Menlo 12 (36.12px) is wider
+    /// than its 36px column; CSS never breaks a number, GPUI wraps at a glyph unless the column is nowrap.
+    #[test]
+    fn a_line_number_column_never_wraps() {
+        let mut column = super::line_number_column(36.);
+        assert_eq!(gpui::Styled::text_style(&mut column).white_space, Some(gpui::WhiteSpace::Nowrap));
     }
 
     fn indent_guide(model_id: u32, view_line: usize, level: usize, cx: &mut VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {

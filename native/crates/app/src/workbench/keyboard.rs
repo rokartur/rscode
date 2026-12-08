@@ -77,6 +77,7 @@ impl Workbench {
             Ok(watcher) => watcher,
             Err(error) => return eprintln!("[Keybindings] {error}"),
         };
+        watcher.on_error(self.watch_errors.clone());
         self.keybindings.watcher = Some(watcher);
         self.watch_user_keybindings();
         cx.spawn(async move |workbench, cx| {

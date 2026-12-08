@@ -207,7 +207,7 @@ impl FileSystem for Disk {
     fn delete(&mut self, resource: &Resource, recursive: bool, use_trash: bool) -> Result<()> {
         let target = path(resource)?;
         if use_trash {
-            #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+            #[cfg_attr(not(target_os = "macos"), allow(unused_mut, reason = "only macOS sets a delete method"))]
             let mut context = trash::TrashContext::default();
             #[cfg(target_os = "macos")]
             trash::macos::TrashContextExtMacos::set_delete_method(&mut context, trash::macos::DeleteMethod::NsFileManager);

@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use diff::{LineRange, LinesDiff};
-use gpui::{Context, Div, PathBuilder, Rgba, ScrollWheelEvent, StyledText, Window, canvas, div, fill, point, prelude::*, px, size};
+use gpui::{Context, Div, PathBuilder, Rgba, ScrollEvent, StyledText, Window, canvas, div, fill, point, prelude::*, px, size};
 use serde_json::{Value, json};
 
 use super::unchanged_regions_view::{PLACEHOLDER_HEIGHT, zero_based};
@@ -927,7 +927,7 @@ impl Workbench {
             .id("diff-overview")
             .relative()
             .when_some(background, |ruler, background| ruler.bg(background))
-            .on_scroll_wheel(cx.listener(|workbench, event: &ScrollWheelEvent, window, cx| workbench.editor_wheel(event, window, cx)))
+            .on_scroll(cx.listener(|workbench, event: &ScrollEvent, window, cx| workbench.editor_wheel(event, window, cx)))
             .child(
                 canvas(
                     |_, _, _| (),

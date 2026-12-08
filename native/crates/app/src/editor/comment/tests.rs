@@ -22,7 +22,6 @@ fn run(lines: &[&str], given: Sel, expected: &[&str], expected_selection: Sel, m
 
 const MARKS: Comments<'static> = Comments { line: Some("!@#"), line_no_indent: false, block: Some(("<!@#", "#@!>")) };
 
-#[allow(clippy::too_many_arguments)]
 fn line_with(comments: Comments<'static>, kind: LineCommentKind, insert_space: bool, ignore_empty_lines: bool, lines: &[&str], given: Sel, expected: &[&str], expected_selection: Sel) {
     run(lines, given, expected, expected_selection, |text, selection| line_comment_command(text, selection, 4, kind, insert_space, ignore_empty_lines, false, &|_, _| comments));
 }

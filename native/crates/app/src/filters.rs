@@ -687,7 +687,6 @@ pub fn is_pattern_in_word(pattern_low: &[char], mut pattern_pos: usize, pattern_
     pattern_pos == pattern_len
 }
 
-#[allow(clippy::too_many_arguments)]
 fn fuzzy_char_score(pattern: &[char], pattern_low: &[char], pattern_pos: usize, pattern_start: usize, word: &[char], word_low: &[char], word_pos: usize, word_len: usize, word_start: usize, new_match_start: bool, first_match_strong: &mut bool) -> Option<i32> {
     if pattern_low[pattern_pos] != word_low[word_pos] {
         return None;

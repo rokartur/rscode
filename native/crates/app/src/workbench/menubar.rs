@@ -12,6 +12,7 @@ use std::rc::Rc;
 use gpui::{
     Action, AnyWindowHandle, App, Bounds, Context, Div, InteractiveElement, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, MouseButton, OsAction, ParentElement, Pixels, Rgba, SharedString, Styled, SystemMenuType, Window, WindowControlArea, actions, div, px,
 };
+use gpui::prelude::{FluentBuilder, StatefulInteractiveElement};
 #[cfg(target_os = "macos")]
 use objc2::{MainThreadMarker, sel};
 #[cfg(target_os = "macos")]
@@ -275,19 +276,42 @@ impl Workbench {
 
     /// The window controls titlebarPart.ts leaves room for on Windows, as Electron's title bar overlay draws them
     /// (titlebarpart.css `.window-icon`): minimize, maximize or restore and close, 46px each. Windows runs them
-    /// from their hit test areas.
-    pub(super) fn window_controls(&self, foreground: Rgba, window: &Window) -> Div {
-        let hover = if self.theme.kind.is_light() { gpui::rgba(0x0000001a) } else { gpui::rgba(0xffffff1a) };
+    /// from their hit test areas; a frameless Linux window from their clicks (electron-browser titlebarPart.ts
+    /// `minimizeWindow`, `maximizeWindow` or `unmaximizeWindow`, `closeWindow`, which asks the lifecycle first).
+    pub(super) fn window_controls(&self, foreground: Rgba, background: Option<Rgba>, window: &Window, cx: &mut Context<Self>) -> Div {
+        let linux = cfg!(target_os = "linux");
+        // titlebarpart.css `.window-icon:hover`: dark on a `.light` bar. On Linux titlebarPart.ts `updateStyles` sets
+        // `.light` when the bar's background `isLighter` (YIQ brightness of 128 or more); Windows keeps the theme's kind.
+        let light = match linux {
+            true => background.is_some_and(crate::theme::is_lighter),
+            false => self.theme.kind.is_light(),
+        };
+        let hover = if light { gpui::rgba(0x0000001a) } else { gpui::rgba(0xffffff1a) };
         let control = |id: &'static str, icon: &str, area: WindowControlArea, hover: Rgba| {
-            div().id(id).h_full().w(px(46.)).flex().items_center().justify_center().occlude().window_control_area(area).hover(move |control| control.bg(hover)).child(self.icon(icon, 16., 16., foreground))
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .h_full()
+                .w(px(46.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .occlude()
+                .window_control_area(area)
+                .hover(move |control| control.bg(hover))
+                .child(self.styled_icon(icon, 16., 16., |svg| {
+                    svg.text_color(foreground).when(linux && id == "window-close", |svg| svg.group_hover(id, |svg| svg.text_color(gpui::white())))
+                }))
         };
         let maximize = if window.is_maximized() { "chrome-restore" } else { "chrome-maximize" };
         div()
             .h_full()
             .flex()
-            .child(control("window-minimize", "chrome-minimize", WindowControlArea::Min, hover))
-            .child(control("window-maximize", maximize, WindowControlArea::Max, hover))
-            .child(control("window-close", "chrome-close", WindowControlArea::Close, gpui::rgba(0xe81123e6)))
+            .child(control("window-minimize", "chrome-minimize", WindowControlArea::Min, hover).when(linux, |control| control.on_click(|_, window, _| window.minimize_window())))
+            .child(control("window-maximize", maximize, WindowControlArea::Max, hover).when(linux, |control| control.on_click(|_, window, _| window.zoom_window())))
+            .child(control("window-close", "chrome-close", WindowControlArea::Close, gpui::rgba(0xe81123e6)).when(linux, |control| {
+                control.group("window-close").on_click(cx.listener(|workbench, _, window, cx| drop(workbench.execute_command("workbench.action.closeWindow", Vec::new(), window, cx))))
+            }))
     }
 }
 

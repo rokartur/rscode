@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use gpui::{AnyElement, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, ScrollWheelEvent, Stateful, Window, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, ScrollEvent, Stateful, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -532,7 +532,7 @@ impl Workbench {
             .bg(self.color("peekViewResult.background"))
             .text_color(self.color("peekViewResult.lineForeground"))
             .children(elements)
-            .on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(move |workbench, event: &ScrollEvent, _, cx| {
                 let delta = f32::from(event.delta.pixel_delta(px(ROW_HEIGHT)).y);
                 let count = workbench.peek_rows().len();
                 let Some(widget) = workbench.references_peek.widget.as_mut() else { return };

@@ -74,7 +74,7 @@ pub(super) struct TextFiles {
     save_errors: HashMap<String, u64>,
     /// `pendingResolveSaveConflictMessages`: the conflict editor's help messages.
     pub conflict_messages: Vec<u64>,
-    watcher: Option<Watcher>,
+    pub(super) watcher: Option<Watcher>,
     /// editorService.ts `activeOutOfWorkspaceWatchers`, by watch id.
     pub(super) watched_files: HashMap<PathBuf, u64>,
     next_watch: u64,
@@ -739,6 +739,7 @@ impl Workbench {
             Ok(watcher) => watcher,
             Err(error) => return eprintln!("[File Watcher] {error}"),
         };
+        watcher.on_error(self.watch_errors.clone());
         let folders: Vec<PathBuf> = self.workspace().into_iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.path.clone())).collect();
         for folder in folders {
             let excludes = self.settings.lock().unwrap().get_value(Some("files.watcherExclude"), &Overrides { resource: Some(&folder), ..Overrides::default() });

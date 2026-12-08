@@ -12,7 +12,7 @@ use config::registry::Registry;
 use config::service::Settings;
 use config::workspace::Workspace;
 use exthost::extension_management::UserExtensions;
-use gpui::{AppContext, HeadlessAppContext, InputEvent, Modifiers, Pixels, Point, ScrollDelta, ScrollWheelEvent, TouchPhase, WindowHandle, point, px, size};
+use gpui::{AppContext, HeadlessAppContext, InputEvent, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TouchPhase, WindowHandle, point, px, size};
 use serde_json::Value;
 
 use super::Workbench;
@@ -76,7 +76,7 @@ impl Fixture {
             .update_window(self.window.into(), |_, window, cx| {
                 let start = Instant::now();
                 if let Some(position) = scroll {
-                    let event = ScrollWheelEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(-30.))), modifiers: Modifiers::none(), touch_phase: TouchPhase::Moved, source: gpui::ScrollSource::Pointer };
+                    let event = ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(0.), px(-30.))), modifiers: Modifiers::none(), touch_phase: TouchPhase::Moved, source: gpui::ScrollSource::Pointer };
                     window.dispatch_event(event.to_platform_input(), cx);
                 }
                 window.draw(cx).clear(cx);

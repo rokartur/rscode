@@ -12,7 +12,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use ghostty_vt::{Config, CursorShape, CursorStyle, Scroll, SelectionType, Side, TermMode};
-use gpui::{Bounds, ClipboardItem, Context, Div, FocusHandle, FontWeight, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, SharedString, Size, Window, canvas, div, prelude::*, px};
+use gpui::{Bounds, ClipboardItem, Context, Div, FocusHandle, FontWeight, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Size, Window, canvas, div, prelude::*, px};
 use config::configuration::Overrides;
 use config::service::Target;
 use serde_json::{Value, json};
@@ -73,6 +73,8 @@ pub struct TerminalView {
     /// Where each instance's pane painted, for its mouse events.
     pub(super) pane_bounds: HashMap<u32, Bounds<Pixels>>,
     hovered: Option<u32>,
+    /// The tab row under the pointer, whose inline actions show: gpui `group_hover` toggling their display panics.
+    tab_hovered: Option<u32>,
     /// The instance a left button drag selects in.
     selecting: Option<u32>,
     /// The wheel's fraction of a line not scrolled yet.
@@ -205,6 +207,7 @@ impl TerminalView {
             metrics: None,
             pane_bounds: HashMap::new(),
             hovered: None,
+            tab_hovered: None,
             selecting: None,
             scroll_remainder: 0.,
             title_polling: false,
@@ -1563,7 +1566,7 @@ impl Workbench {
             .bg(background)
             .when(tabs_left, |body| body.flex_row_reverse())
             .child(panes)
-            .when(self.terminal_tabs_shown(), |body| body.child(self.terminal_tabs_list(tabs_left, cx)))
+            .when(self.terminal_tabs_shown(), |body| body.child(self.terminal_tabs_list(tabs_left, window.current_view(), cx)))
     }
 
     pub(super) fn terminal_pane(&self, id: u32, border_left: bool, border: gpui::Rgba, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1595,7 +1598,7 @@ impl Workbench {
             .on_mouse_down(MouseButton::Middle, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.terminal_mouse_down(id, event, window, cx)))
             .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, window, cx| workbench.terminal_mouse_move(id, event, window, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.terminal_mouse_up(id, event, cx)))
-            .on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, _, cx| workbench.terminal_wheel(id, event, cx)))
+            .on_scroll(cx.listener(move |workbench, event: &ScrollEvent, _, cx| workbench.terminal_wheel(id, event, cx)))
     }
 
     /// Lays out and paints one pane: the instance takes the columns and rows its pane fits (`_evaluateColsAndRows`).
@@ -1734,7 +1737,6 @@ impl Workbench {
 
     /// terminalContextMenu.ts `openContextMenu` after `rightClickBehavior`: selectWord (the macOS default) selects
     /// the word under the pointer when nothing is selected, copyPaste copies a selection or pastes, paste pastes.
-    #[allow(clippy::too_many_arguments)]
     fn terminal_right_click(&mut self, id: u32, row: i32, column: usize, side: Side, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let behavior = self.setting("terminal.integrated.rightClickBehavior");
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
@@ -1881,7 +1883,7 @@ impl Workbench {
     /// xterm.js `Viewport` wheel handling: a program that asked for the mouse gets wheel reports; in the alternate
     /// buffer the wheel sends arrow keys; otherwise the scrollback scrolls by `mouseWheelScrollSensitivity` lines,
     /// `fastScrollSensitivity` with Alt.
-    fn terminal_wheel(&mut self, id: u32, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn terminal_wheel(&mut self, id: u32, event: &ScrollEvent, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let modifiers = event.modifiers;
         if (modifiers.platform || modifiers.control) && !modifiers.shift && !modifiers.alt && self.setting("terminal.integrated.mouseWheelZoom") == true {
@@ -1928,7 +1930,7 @@ impl Workbench {
 
     /// terminalTabsList.ts: one 22px row per terminal, `┌ ├ └` before the panes of a split group, the inline
     /// Split and Kill actions on hover once the list is wide enough.
-    fn terminal_tabs_list(&self, at_left: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn terminal_tabs_list(&self, at_left: bool, part: gpui::EntityId, cx: &mut Context<Self>) -> impl IntoElement {
         let view = &self.terminal_view;
         let foreground = self.foreground_or("foreground");
         let active_id = view.group_active_instance_id();
@@ -1947,7 +1949,6 @@ impl Workbench {
                 let description = self.terminal_description(instance);
                 let row = div()
                     .id(("terminal-tab", id as usize))
-                    .group("terminal-tab")
                     .relative()
                     .debug_selector(move || format!("terminal-tab-{id}"))
                     .h(px(TAB_HEIGHT))
@@ -1978,15 +1979,24 @@ impl Workbench {
                     .children(instance.primary_status().and_then(|status| status.icon.map(|icon| div().ml(px(5.)).child(self.terminal_status_icon(id, icon, self.terminal_status_color(status.severity).unwrap_or(foreground))))))
                     .when(TABS_DEFAULT_WIDTH >= TABS_ACTIONBAR_MINIMUM_WIDTH, |row| {
                         row.child(
-                            // terminal.css: `.actions { display: none }`, shown on the hovered row.
+                            // terminal.css: `.tabs-list .actions { display: none }`, `display: block` on the hovered row.
                             div()
-                                .hidden()
+                                .debug_selector(move || format!("terminal-tab-actions-{id}"))
+                                .map(|actions| if view.tab_hovered == Some(id) { actions.flex() } else { actions.hidden() })
                                 .ml(px(6.))
-                                .group_hover("terminal-tab", |actions| actions.flex())
                                 .child(self.terminal_tab_action("split-horizontal", id, false, cx))
                                 .child(self.terminal_tab_action("trash", id, true, cx)),
                         )
                     })
+                    .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
+                        let view = &mut workbench.terminal_view;
+                        match hovered {
+                            true => view.tab_hovered = Some(id),
+                            false if view.tab_hovered == Some(id) => view.tab_hovered = None,
+                            false => return,
+                        }
+                        gpui::App::notify(cx, part);
+                    }))
                     .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                         workbench.terminal_view.set_active(id);
                         workbench.sync_terminals_to_host();

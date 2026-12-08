@@ -13,7 +13,7 @@ use config::service::Settings;
 use files::disk::Disk;
 use files::operations::{FileOperation, SourceTarget, UndoInfo, WorkingCopyFiles};
 use files::user_data::FileUserDataProvider;
-use files::watcher::{Change, ChangeType, Watcher};
+use files::watcher::{Change, ChangeType, OnError, Watcher};
 use files::{FileError, FileSystem, Mode, Resource, Stat};
 use serde_json::{Value, json};
 
@@ -40,7 +40,8 @@ struct ExtensionProvider {
 }
 
 pub struct MainThreadFiles {
-    watcher: Watcher,
+    /// `None` when the system refused a watcher (inotify `max_user_instances`); the session goes on unwatched.
+    watcher: Option<Watcher>,
     /// Correlated extension watchers and `vscode-userdata` watchers each get their own, so their events carry the
     /// session and the scheme.
     correlated: HashMap<u64, Watcher>,
@@ -55,19 +56,36 @@ pub struct MainThreadFiles {
     activation_schemes: HashSet<String>,
     activated_schemes: HashSet<String>,
     settings: Arc<Mutex<Settings>>,
+    /// The workbench's fileService.ts `onDidWatchError`, which every watcher here reports to.
+    on_error: OnError,
 }
 
 impl MainThreadFiles {
     /// `WorkspaceWatcher.watchWorkspace`: each folder recursively, minus its `files.watcherExclude` patterns set to true.
-    pub fn new(folders: &[(PathBuf, Vec<String>)], extensions: &[ScannedExtension], settings: Arc<Mutex<Settings>>, waker: Waker) -> anyhow::Result<Self> {
+    pub fn new(folders: &[(PathBuf, Vec<String>)], extensions: &[ScannedExtension], settings: Arc<Mutex<Settings>>, waker: Waker, on_error: OnError) -> Self {
         let (sender, receiver) = channel();
         let sender = WakingSender::new(sender, waker);
         let workspace_sender = sender.clone();
-        let mut watcher = Watcher::new(move |changes| {
+        let watcher = Watcher::new(move |changes| {
             let _ = workspace_sender.send((None, "file", changes));
-        })?;
+        });
+        // workspaceWatcher.ts `onDidWatchError`: a refused folder or watcher does not end the session (issue 105); a
+        // folder's error reaches the workbench.
+        let mut watcher = match watcher {
+            Ok(watcher) => {
+                watcher.on_error(on_error.clone());
+                Some(watcher)
+            }
+            Err(error) => {
+                eprintln!("[File Watcher] {error}");
+                None
+            }
+        };
         for (index, (folder, excludes)) in folders.iter().enumerate() {
-            watcher.watch(WORKSPACE_WATCH - index as u64, folder, true, excludes)?;
+            let Some(watcher) = &mut watcher else { break };
+            if let Err(error) = watcher.watch(WORKSPACE_WATCH - index as u64, folder, true, excludes) {
+                eprintln!("[File Watcher] {}: {error}", folder.display());
+            }
         }
         let mut activation_schemes = HashSet::new();
         for extension in extensions {
@@ -77,7 +95,7 @@ impl MainThreadFiles {
                 }
             }
         }
-        Ok(MainThreadFiles {
+        MainThreadFiles {
             watcher,
             correlated: HashMap::new(),
             sender,
@@ -87,7 +105,8 @@ impl MainThreadFiles {
             activation_schemes,
             activated_schemes: HashSet::new(),
             settings,
-        })
+            on_error,
+        }
     }
 
     /// The `$onFileEvent` arguments of the disk changes seen since the last call.
@@ -198,7 +217,9 @@ fn call(session: &mut Session, method: &str, args: &[Arg]) -> Result<Reply, File
         "$unwatch" => {
             let watch_session = json(0).as_u64().unwrap_or_default();
             let main_thread = files(fs.session);
-            main_thread.watcher.unwatch(watch_session);
+            if let Some(watcher) = &mut main_thread.watcher {
+                watcher.unwatch(watch_session);
+            }
             main_thread.correlated.remove(&watch_session);
             if let Some(handle) = main_thread.provider_watches.remove(&watch_session) {
                 fs.session.notify("ExtHostFileSystem", "$unwatch", vec![json!(handle), json!(watch_session)]);
@@ -247,12 +268,15 @@ fn watch(fs: &mut Providers, watch_session: u64, uri: &Value, options: &Value, c
             let _ = sender.send((session, scheme, changes));
         })
         .and_then(|mut watcher| {
+            watcher.on_error(main_thread.on_error.clone());
             watcher.watch(watch_session, &path, recursive, &excludes)?;
             main_thread.correlated.insert(watch_session, watcher);
             Ok(())
         })
+    } else if let Some(watcher) = &mut main_thread.watcher {
+        watcher.watch(watch_session, &path, recursive, &excludes)
     } else {
-        main_thread.watcher.watch(watch_session, &path, recursive, &excludes)
+        return;
     };
     if let Err(err) = watched {
         eprintln!("[File Watcher] {}: {err}", path.display());
@@ -579,7 +603,7 @@ mod tests {
     #[test]
     fn user_data_watch_events_keep_their_scheme() {
         let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None)));
-        let mut main_thread = MainThreadFiles::new(&[], &[], settings, crate::Inbox::default().waker()).unwrap();
+        let mut main_thread = MainThreadFiles::new(&[], &[], settings, crate::Inbox::default().waker(), Arc::new(|_: &_| {}));
         let path = PathBuf::from("/nonexistent/User/settings.json");
         main_thread.sender.send((Some(7), files::user_data::SCHEME, vec![Change { path: path.clone(), kind: ChangeType::Added }])).unwrap();
         main_thread.sender.send((None, "file", vec![Change { path: path.clone(), kind: ChangeType::Updated }])).unwrap();
@@ -588,5 +612,49 @@ mod tests {
         assert_eq!(events[0]["created"][0]["path"], "/nonexistent/User/settings.json");
         assert_eq!(events[0]["session"], 7);
         assert_eq!(events[1]["changed"][0], file_uri(&path));
+    }
+
+    /// workspaceWatcher.ts `onDidWatchError`: a workspace folder the watcher refuses leaves the session running and
+    /// reaches the workbench's `onDidWatchError`.
+    #[test]
+    fn a_folder_that_cannot_be_watched_does_not_end_the_session() {
+        let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None)));
+        let watched = std::env::temp_dir().join(format!("watch-error-{}", std::process::id()));
+        std::fs::create_dir_all(&watched).unwrap();
+        // A missing folder is polled until it exists (files::watcher `poll_suspended`); a NUL byte is refused.
+        let folders = [(PathBuf::from("/nonexistent/fol\0der"), Vec::new()), (watched.clone(), Vec::new())];
+        let (errors, reported) = channel();
+        let on_error: OnError = Arc::new(move |error: &_| errors.send(error.to_string()).unwrap());
+        let mut main_thread = MainThreadFiles::new(&folders, &[], settings, crate::Inbox::default().waker(), on_error);
+        assert_eq!(reported.try_iter().count(), 1);
+        // The folder after the refused one is still watched.
+        let file = watched.join("a.txt");
+        let mut seen = false;
+        for _ in 0..100 {
+            std::fs::write(&file, "x").unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            if main_thread.take_events().iter().any(|event| event.to_string().contains("a.txt")) {
+                seen = true;
+                break;
+            }
+        }
+        std::fs::remove_dir_all(&watched).unwrap();
+        assert!(seen);
+    }
+
+    /// A correlated watch of a path the watcher refuses (a NUL byte; a missing one is suspended) reaches the
+    /// workbench's `onDidWatchError` too.
+    #[test]
+    fn a_correlated_watch_that_fails_reaches_on_error() {
+        let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None)));
+        let (errors, reported) = channel();
+        let on_error: OnError = Arc::new(move |error: &_| errors.send(error.to_string()).unwrap());
+        let main_thread = MainThreadFiles::new(&[], &[], settings, crate::Inbox::default().waker(), on_error);
+        let (host, _peer) = crate::ExtensionHost::silent(crate::Inbox::default());
+        let mut session = Session::new(host);
+        session.files = Some(main_thread);
+        let args = [json!("ext.id"), json!(3), file_uri(Path::new("/nonexistent/fol\0der")), json!({ "recursive": false }), json!(true)].map(Arg::Json);
+        assert!(matches!(serve(&mut session, 1, "$watch", &args), Message::ReplyOk { .. }));
+        assert_eq!(reported.try_iter().count(), 1);
     }
 }

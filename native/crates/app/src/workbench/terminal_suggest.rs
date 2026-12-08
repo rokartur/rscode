@@ -7,7 +7,7 @@ mod tests;
 use std::time::{Duration, Instant};
 
 use futures::future::{Either, join_all};
-use gpui::{AnyElement, Context, FontWeight, HighlightStyle, MouseButton, ScrollWheelEvent, StyledText, Task, Window, anchored, deferred, div, point, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, HighlightStyle, MouseButton, ScrollEvent, StyledText, Task, Window, anchored, deferred, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -595,7 +595,6 @@ impl Workbench {
         Some(deferred(anchored().position(point(px(left), px(top))).child(content)).with_priority(1).into_any_element())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn terminal_suggest_widget_body(&self, width: f32, height: f32, status_height: f32, item_height: f32, family: &gpui::SharedString, font_size: f32, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let state = self.terminal_view.suggest.state;
         let mut widget = div()
@@ -640,7 +639,7 @@ impl Workbench {
             .flex()
             .flex_col()
             .h(px(height))
-            .on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(move |workbench, event: &ScrollEvent, window, cx| {
                 let delta = f32::from(event.delta.pixel_delta(window.line_height()).y);
                 let rows = (-delta / item_height).round() as isize;
                 let suggest = &mut workbench.terminal_view.suggest;

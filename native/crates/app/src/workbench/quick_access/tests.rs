@@ -246,7 +246,14 @@ fn the_view_picker_groups_views_by_container_and_opens_the_pick(cx: &mut TestApp
     });
     cx.run_until_parked();
 
-    cx.simulate_keystrokes("ctrl-q");
+    // viewQuickAccess.ts `OpenViewPickerAction`: Ctrl+Q, no key on Linux (Ctrl+Q quits there).
+    let linux = crate::keybindings::OS == crate::keybindings::Os::Linux;
+    if linux {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.quickOpenView", Vec::new(), window, cx)));
+        cx.run_until_parked();
+    } else {
+        cx.simulate_keystrokes("ctrl-q");
+    }
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().placeholder.clone()).as_deref(), Some("Type the name of a view, output channel or terminal to open."));
     assert_eq!(workbench.read_with(cx, labels), [
         "--Side Bar--Explorer",
@@ -283,6 +290,9 @@ fn the_view_picker_groups_views_by_container_and_opens_the_pick(cx: &mut TestApp
     assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.quick_inputs.current().is_none(), workbench.is_view_visible("workbench.panel.markers.view"))), (true, true), "the pick opens its view");
 
     // `quickNavigateConfiguration`: Ctrl+Q again moves to the next pick, releasing Ctrl opens it.
+    if linux {
+        return;
+    }
     cx.simulate_modifiers_change(gpui::Modifiers::control());
     cx.simulate_keystrokes("ctrl-q ctrl-q");
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()));

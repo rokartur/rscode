@@ -148,12 +148,10 @@ pub(super) enum Autohide {
 
 /// `EditorLayoutInfoComputer` for the minimap: the text area's outer size, the gutter's width, the editor font's
 /// metrics and the view's line count.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn minimap_info(outer_width: f32, outer_height: f32, content_left: f32, char_width: f32, line_height: f32, view_line_count: usize, pixel_ratio: f32, options: MinimapOptions) -> MinimapLayoutInfo {
     compute_minimap_layout(&layout_input(outer_width, outer_height, content_left, char_width, line_height, view_line_count, pixel_ratio, options))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn layout_input(outer_width: f32, outer_height: f32, content_left: f32, char_width: f32, line_height: f32, view_line_count: usize, pixel_ratio: f32, options: MinimapOptions) -> MinimapLayoutInput {
     MinimapLayoutInput {
         outer_width: outer_width as f64,
@@ -561,7 +559,6 @@ impl Workbench {
     /// size above the first line to the last.
     /// Found again for each model version, on the UI thread rather than in the worker: port/notes.md "Scheduling
     /// differences". New tokens find them again at most once a second (`onDidChangeModelTokens`), and once all are in.
-    #[allow(clippy::too_many_arguments)]
     fn minimap_section_labels(&self, editor: &OpenEditor, info: &MinimapLayoutInfo, pixel_ratio: f64, layout: &MinimapLayout, options: &SectionHeaderOptions, sampling: Option<&MinimapSampling>) -> Vec<SectionLabel> {
         let key = (editor.model_id, editor.text_model().version_id, options.show_region, options.mark_regex.clone());
         let first_untrusted = {
@@ -620,7 +617,6 @@ impl Workbench {
     }
 
     /// A press off the slider: `revealLineNumber` of the line under the pointer.
-    #[allow(clippy::too_many_arguments)]
     fn press_minimap(&mut self, pointer: f32, info: MinimapLayoutInfo, pixel_ratio: f64, layout: MinimapLayout, sampling: Option<&MinimapSampling>, cx: &mut Context<Self>) {
         let offset = (pointer - self.minimap.top.get()) as f64;
         let line_index = (offset * pixel_ratio / info.line_height).floor() as usize;

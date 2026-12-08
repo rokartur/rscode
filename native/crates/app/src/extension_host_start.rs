@@ -94,6 +94,7 @@ impl Workbench {
             workspace: self.workspace().cloned(),
             development,
             host_debug: self.extension_host_debug.clone(),
+            watch_errors: self.watch_errors.clone(),
         };
         let window_closed = Arc::new(AtomicBool::new(false));
         let (session_ended, ended) = oneshot::channel::<()>();
@@ -155,6 +156,8 @@ struct WindowState {
     workspace: Option<Workspace>,
     development: Option<ExtensionDevelopment>,
     host_debug: ExtensionHostDebug,
+    /// fileService.ts `onDidWatchError`: the session's watchers report to the workbench's.
+    watch_errors: files::watcher::OnError,
 }
 
 /// The extension host bundle: in the app files of VSRustium.app, else port/tools/build-exthost's output in the checkout.
@@ -177,7 +180,7 @@ fn run_extension_host(
     status: &UnboundedSender<String>,
     window_closed: &AtomicBool,
 ) -> anyhow::Result<()> {
-    let WindowState { launch, app_root, extensions, settings, mut storage, workspace_trusted, workspace, development, host_debug } = window_state;
+    let WindowState { launch, app_root, extensions, settings, mut storage, workspace_trusted, workspace, development, host_debug, watch_errors } = window_state;
     let user_data = launch.user_data;
     let paths = SessionPaths { app_root: &app_root, user_data: &user_data, workspace: workspace.as_ref() };
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
@@ -219,7 +222,7 @@ fn run_extension_host(
         let excludes: Vec<String> = excludes.as_ref().and_then(|excludes| excludes.as_object()).into_iter().flatten().filter(|(_, on)| **on == true).map(|(pattern, _)| pattern.clone()).collect();
         watched.push((folder.clone(), excludes));
     }
-    session.files = Some(MainThreadFiles::new(&watched, &extensions, settings.clone(), waker.clone())?);
+    session.files = Some(MainThreadFiles::new(&watched, &extensions, settings.clone(), waker.clone(), watch_errors));
     session.workspace = Some(MainThreadWorkspace::new(folders, settings.clone(), &app_root, waker));
     session.configuration = Some(MainThreadConfiguration::new(settings, development.is_some()));
     session.storage = Some(storage);

@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use gpui::{ClickEvent, ClipboardItem, Context, FocusHandle, Keystroke, Role, ScrollWheelEvent, Window, div, prelude::*, px};
+use gpui::{ClickEvent, ClipboardItem, Context, FocusHandle, Keystroke, Role, ScrollEvent, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -974,7 +974,7 @@ impl Workbench {
             .role(Role::MultilineTextInput)
             .aria_label(self.accessible_view_aria_label(shown))
             .when_some(page, |body, page| body.a11y_synthetic_children(move |builder| page.build(builder)))
-            .on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(move |workbench, event: &ScrollEvent, window, cx| {
                 let delta = event.delta.pixel_delta(px(LINE_HEIGHT));
                 let Some(shown) = &mut workbench.accessibility.view.shown else { return };
                 let lines = (-f32::from(delta.y) / LINE_HEIGHT).round() as isize;
@@ -1137,7 +1137,9 @@ mod tests {
             let item = workbench.notifications.model.item(key).unwrap().clone();
             workbench.notification_aria_label(&item, window)
         });
-        assert_eq!(label, format!("Warning: Disk is full, notification, Inspect the response in the accessible view with {alt}+F2"));
+        // accessibleViewActions.ts: Linux's primary key is Shift+Alt+F2, Alt+F2 its secondary.
+        let accessible_view = if crate::keybindings::OS == crate::keybindings::Os::Linux { "Shift+Alt+F2".to_owned() } else { format!("{alt}+F2") };
+        assert_eq!(label, format!("Warning: Disk is full, notification, Inspect the response in the accessible view with {accessible_view}"));
         cx.run_until_parked();
         let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("notifications.focusToasts", Vec::new(), window, cx));
         drop(outcome);

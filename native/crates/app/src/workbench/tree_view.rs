@@ -599,7 +599,6 @@ impl Workbench {
 
     /// A `monaco-text-button` with `supportIcons` (button.css: 4px 8px padding, 16px lines of 12px text), secondary
     /// colors after another button; a disabled one is dimmed and takes no click.
-    #[allow(clippy::too_many_arguments)]
     fn tree_message_button(&self, id: String, label: &str, href: String, title: Option<String>, secondary: bool, enabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let [background, foreground, hover] = match secondary {
             true => ["button.secondaryBackground", "button.secondaryForeground", "button.secondaryHoverBackground"],
@@ -633,7 +632,6 @@ impl Workbench {
             })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn tree_row(&self, id: &'static str, tree: &CustomTree, item: &TreeItem, depth: usize, index: usize, focused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
         let handle = item.handle.clone();

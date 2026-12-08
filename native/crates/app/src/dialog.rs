@@ -64,13 +64,11 @@ pub enum InTests {
 /// The pressed button's index (buttons in `massageMessageBoxOptions` order: primary first, cancel last) and
 /// whether the checkbox, if any, was checked.
 /// With `window.dialogStyle: custom` the workbench's custom dialog shows it instead (dialog.contribution.ts).
-#[allow(clippy::too_many_arguments)]
 pub fn show_message_box(window: &Window, in_tests: InTests, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[&str], checkbox: Option<&str>, cx: &App) -> oneshot::Receiver<(usize, bool)> {
     show_message_box_with_checkbox(window, in_tests, level, message, detail, buttons, checkbox.map(|label| (label, false)), cx)
 }
 
 /// `show_message_box` with the checkbox's label and its state when the box opens.
-#[allow(clippy::too_many_arguments)]
 pub fn show_message_box_with_checkbox(window: &Window, in_tests: InTests, level: PromptLevel, message: &str, detail: Option<&str>, buttons: &[&str], checkbox: Option<(&str, bool)>, cx: &App) -> oneshot::Receiver<(usize, bool)> {
     let (sender, receiver) = oneshot::channel();
     #[cfg(target_os = "macos")]

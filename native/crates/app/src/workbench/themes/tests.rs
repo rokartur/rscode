@@ -319,7 +319,7 @@ fn laid_out_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut
         let action = |label: &str| Action { id: label.into(), label: label.into(), run: Run::Command(String::new(), Vec::new()) };
         let mut notification = Notification::new(Severity::Info, "message");
         notification.primary = vec![action("Yes"), action("No")];
-        drop(workbench.notify(notification));
+        workbench.notify(notification);
     });
     cx.run_until_parked();
     (workbench, cx, dir)

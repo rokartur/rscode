@@ -89,7 +89,6 @@ impl<'a> FileWalker<'a> {
 
     /// `cmdTraversal`. When ripgrep reports too many symbolic link loops, the folder is listed again without following
     /// symbolic links, skipping `paths_to_skip`: the paths the first run already reported.
-    #[allow(clippy::too_many_arguments)]
     fn cmd_traversal(
         &mut self,
         folder_query: &FolderQuery,

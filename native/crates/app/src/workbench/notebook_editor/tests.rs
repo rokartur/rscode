@@ -476,7 +476,7 @@ fn the_notebook_list_scrolls_beyond_its_last_cell_with_the_wheel(cx: &mut TestAp
     });
     assert!(content < f32::from(bounds.size.height), "one cell fits the list: {content} in {bounds:?}");
     assert_eq!(scroller(cx).max_position().y, content - 50.);
-    cx.simulate_event(gpui::ScrollWheelEvent { position: bounds.center(), delta: gpui::ScrollDelta::Lines(gpui::point(0., -1.)), ..Default::default() });
+    cx.simulate_event(gpui::ScrollEvent { position: bounds.center(), delta: gpui::ScrollDelta::Lines(gpui::point(0., -1.)), ..Default::default() });
     cx.run_until_parked();
     assert_eq!(scroller(cx).position().y, 50.);
 }
@@ -502,7 +502,8 @@ fn the_cell_list_takes_the_keyboard_and_enter_and_escape_move_into_and_out_of_a_
     assert_eq!(state(cx), (0, false, true), "Enter edits the markdown cell");
     cx.simulate_keystrokes("escape");
     assert_eq!(state(cx), (0, true, false), "Escape leaves the cell editor for the list");
-    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-down"));
+    // arrow.ts `notebook.focusBottom`: CtrlCmd+End, and Cmd+Down on macOS.
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-end"));
     assert_eq!(state(cx), (1, true, false));
     let crumbs = workbench.read_with(cx, |workbench, _| workbench.notebook_breadcrumbs(gpui::rgba(0xffffffff), 22.).unwrap().1.into_iter().map(|(_, label)| label).collect::<Vec<_>>());
     // notebookOutline.ts renders `' ' + label` right after a margin-less codicon.
@@ -1118,7 +1119,7 @@ fn a_wheel_over_an_unfocused_cell_scrolls_that_cell(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let handle = workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].cells[1].handle);
     let bounds = cx.debug_bounds(Box::leak(format!("notebook-cell-editor-{handle}").into_boxed_str())).unwrap();
-    cx.simulate_event(gpui::ScrollWheelEvent { position: bounds.center(), delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(-100.), gpui::px(0.))), ..Default::default() });
+    cx.simulate_event(gpui::ScrollEvent { position: bounds.center(), delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(-100.), gpui::px(0.))), ..Default::default() });
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| {
         let cells = &workbench.host.notebooks.models[0].cells;

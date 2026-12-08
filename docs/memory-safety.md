@@ -82,16 +82,16 @@ Each check fails on a violation. "Shown red" names the planted violation that pr
 |---|---|---|---|
 | No `unsafe` in the eight pure crates | `#![forbid(unsafe_code)]` at each crate root | Every build | An `unsafe` block added to `diff/src/lib.rs` stops the build. |
 | An unsafe operation in an `unsafe fn` needs its own block | `unsafe_op_in_unsafe_fn = "deny"` in `native/Cargo.toml` | Every build | A raw pointer read without a block in an `unsafe fn` of `exthost` stops the build. |
-| Each block has a `SAFETY` comment | `clippy::undocumented_unsafe_blocks = "deny"` in `native/Cargo.toml` | `cargo clippy -p app -p exthost --all-targets --locked -- -A clippy::all`, in the `safety` jobs of `.github/workflows/ci.yml` | A block without a comment in `exthost/src/utc.rs` fails clippy. |
+| Each block has a `SAFETY` comment | `clippy::undocumented_unsafe_blocks = "deny"` in `native/Cargo.toml` | `cargo clippy --workspace --all-targets --locked -- -D warnings`, in the `safety` jobs of `.github/workflows/ci.yml` | A block without a comment in `exthost/src/utc.rs` fails clippy. |
 | `unsafe` only in the listed files | `bun port/tools/docs-check.ts` | Seconds, anywhere, and in the `checks` job of `.github/workflows/ci.yml` | A file with `unsafe` that is not in the inventory fails the check. |
 | No known vulnerable dependency | `cargo deny --locked check advisories` with `native/deny.toml` | Seconds, needs the advisory database. In the `checks` job of `.github/workflows/ci.yml` | The first run on the lock file failed on four advisories. |
 
 Notes on the checks:
 
-- Clippy sees only the code of the OS it builds for, so the gate is one run per OS. `-A clippy::all` turns the other clippy lints off: the run is only the memory safety gate. All three run from a laptop through the Studio:
-  - macOS: `port/tools/studio 'cd native && cargo gc clippy --workspace --all-targets --locked -- -A clippy::all'`
-  - Windows: `port/tools/windows-build 'cargo xwin clippy -p app -p exthost --all-targets --target x86_64-pc-windows-msvc --locked -- -A clippy::all'`
-  - Linux: `port/tools/linux-build 'cd native && rustup component add clippy && cargo gc clippy --workspace --all-targets --locked -- -A clippy::all'`. The image of `port/tools/linux/Dockerfile` has no clippy, so each run adds it.
+- Clippy sees only the code of the OS it builds for, so the gate is one run per OS. `native/Cargo.toml` turns the other clippy lints off except a few that catch leftovers (`dbg!`, `todo!`, a lock held across `.await`, an `allow` without a reason), and `-D warnings` fails the run on any rustc warning. All three run from a laptop through the Studio:
+  - macOS: `port/tools/studio 'cd native && cargo gc clippy --workspace --all-targets --locked -- -D warnings'`
+  - Windows: `port/tools/windows-build 'cargo xwin clippy --workspace --all-targets --target x86_64-pc-windows-msvc --locked -- -D warnings'`
+  - Linux: `port/tools/linux-build 'cd native && rustup component add clippy && cargo gc clippy --workspace --all-targets --locked -- -D warnings'`. The image of `port/tools/linux/Dockerfile` has no clippy, so each run adds it.
 - An ignored advisory in `native/deny.toml` has a reason. If the reason no longer holds, remove the entry.
 - `.github/workflows/ci.yml` runs clippy in its own `safety` job on macOS arm64 and Linux x64 and arm64, none of them expected red, so a missing SAFETY comment fails the run on each. Windows is paused and out of ci.yml: there the `port/tools/windows-build` command of this list is the gate.
 

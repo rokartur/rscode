@@ -176,11 +176,12 @@ fn the_initial_hint_stays_when_the_terminal_loses_focus(cx: &mut TestAppContext)
     workbench.update_in(cx, |_, window, cx| window.focus(&elsewhere, cx));
     cx.run_until_parked();
     assert!(cx.debug_bounds("terminal-initial-hint").is_some(), "the hint stays without the focus");
-    // keybindingLabel.css: the first key has no left margin, so "^" follows "Show suggestions " directly; the
-    // last selector match is "Space", past the 24px "^" and the 2 + 2px between keys.
+    // keybindingLabel.css: the first key has no left margin, so "^" ("Ctrl" off macOS) follows "Show suggestions "
+    // directly; the last selector match is "Space", past the 24px "^" (38.5px "Ctrl") and the 2 + 2px between keys.
     let link = cx.debug_bounds("terminal-initial-hint-suggest").expect("the hint offers suggestions");
     let key = cx.debug_bounds("terminal-initial-hint-key").expect("the hint names the keybinding");
-    assert_eq!(key.origin.x, link.origin.x + link.size.width + gpui::px(28.));
+    let first_key = if crate::keybindings::OS == crate::keybindings::Os::Macintosh { 24. } else { 38.5 };
+    assert_eq!(key.origin.x, link.origin.x + link.size.width + gpui::px(first_key + 4.));
     assert_eq!(key.size.height, gpui::px(18.));
     // One space between ". " and "Start typing to dismiss or ", as HTML collapses upstream's two.
     let char_width = link.size.width / "Show suggestions ".len() as f32;

@@ -25,6 +25,9 @@ use crate::uri::Uri;
 #[cfg(test)]
 mod tests;
 
+/// notificationService.ts `neverShowAgainAction`.
+pub(super) const NEVER_SHOW_AGAIN_COMMAND: &str = "workbench.notification.neverShowAgain";
+
 /// `NotificationsToasts.MAX_WIDTH`; the center has the same width.
 const WIDTH: f32 = 450.;
 /// `COMPACT_NOTIFICATION_ROW_HEIGHT`, the row height the workbench sets.
@@ -121,6 +124,18 @@ impl NotificationsUi {
 
 impl Workbench {
     pub(super) fn register_notifications_commands(&mut self) {
+        // notificationService.ts `neverShowAgain`: the default APPLICATION scope is kept in profile storage here (the
+        // same store in the default profile); a second argument `"workspace"` is `NeverShowAgainScope.WORKSPACE`.
+        self.commands.register(NEVER_SHOW_AGAIN_COMMAND, |workbench, args, _, _| {
+            if let Some(id) = args.first().and_then(Value::as_str) {
+                let storage = match args.get(1).and_then(Value::as_str) {
+                    Some("workspace") => &workbench.workspace_storage,
+                    _ => &workbench.profile_storage,
+                };
+                storage.lock().unwrap().set(id, "true".into());
+            }
+            Outcome::done()
+        });
         self.commands.register("notifications.showList", |workbench, _, window, cx| {
             workbench.show_notifications_center(window, cx);
             Outcome::done()
@@ -327,6 +342,11 @@ impl Workbench {
             Run::Command(id, args) => {
                 let outcome = self.execute_command(&id, args, window, cx);
                 super::keyboard::report_failure(outcome, cx);
+                // notificationService.ts: Don't Show Again closes its notification (`neverShowAgainAction` for `notify`,
+                // the choice's `onDidRun` for `prompt`), from the buttons and the secondary actions alike.
+                if action.id == NEVER_SHOW_AGAIN_COMMAND {
+                    self.close_notification(key, window, cx);
+                }
                 Outcome::done()
             }
         }

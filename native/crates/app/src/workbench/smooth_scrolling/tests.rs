@@ -82,7 +82,7 @@ fn a_smooth_wheel_over_an_unfocused_group_animates_its_editor(cx: &mut TestAppCo
     cx.run_until_parked();
     let bounds = cx.debug_bounds(format!("text-area-{left_id}").leak()).unwrap();
     // AppKit line deltas: a physical wheel notch, which scrolls smoothly.
-    cx.simulate_event(gpui::ScrollWheelEvent { position: bounds.center(), delta: gpui::ScrollDelta::Lines(gpui::point(0., -2.)), ..Default::default() });
+    cx.simulate_event(gpui::ScrollEvent { position: bounds.center(), delta: gpui::ScrollDelta::Lines(gpui::point(0., -2.)), ..Default::default() });
     cx.executor().advance_clock(Duration::from_millis(300));
     cx.run_until_parked();
     let top = |group: Option<u32>, cx: &mut VisualTestContext| {

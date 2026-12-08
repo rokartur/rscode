@@ -83,6 +83,21 @@ fn dont_save_reverts_and_shuts_down(cx: &mut TestAppContext) {
     assert!(!a_is_dirty(&workbench, cx, &dir));
 }
 
+/// vsrustium#131: the quit runs in the window that asked for it, whose state is still saved as the last active one.
+#[gpui::test]
+fn quitting_the_only_window_saves_it_as_the_last_active_window(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "files.hotExit": "off" }"#);
+    workbench.update(cx, |workbench, _| workbench.skip_dialogs = true);
+    std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
+    let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    let app_state = crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: dir.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage };
+    cx.update(|_, cx| cx.set_global(app_state));
+    workbench.update_in(cx, |_, window, cx| cx.spawn_in(window, async move |_, cx| _ = quit_all_windows(cx).await).detach());
+    cx.run_until_parked();
+    let (last_active, _) = windows_state::load(&dir);
+    assert_eq!(last_active.unwrap().folder, Some(dir));
+}
+
 /// Leaves dirty `a.txt` in its group and opens `b.txt` in a new active group.
 fn open_b_in_another_group(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, dir: &Path) {
     std::fs::write(dir.join("b.txt"), "b").unwrap();

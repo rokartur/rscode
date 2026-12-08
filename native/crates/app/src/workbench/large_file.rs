@@ -1,16 +1,16 @@
 //! largeFileOptimizations.ts: a model too large for tokenization (`TextModel.isTooLargeForTokenization`) gets
 //! a prompt when an editor shows it, with Forcefully Enable Features and Don't Show Again.
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Workbench;
+use super::notifications_view::NEVER_SHOW_AGAIN_COMMAND;
 use crate::commands::Outcome;
 use crate::notifications::{Action, Notification, Run, Severity};
 
 /// `LargeFileOptimizationsWarner.ID`, the `neverShowAgain` id.
 const WARNER_ID: &str = "editor.contrib.largeFileOptimizationsWarner";
 const FORCE_ENABLE_COMMAND: &str = "_largeFileOptimizations.forceEnable";
-const NEVER_SHOW_AGAIN_COMMAND: &str = "workbench.notification.neverShowAgain";
 
 impl Workbench {
     pub(super) fn register_large_file_commands(&mut self) {
@@ -18,13 +18,6 @@ impl Workbench {
             workbench.update_setting("editor.largeFileOptimizations", json!(false));
             workbench.notify(Notification::new(Severity::Info, "Please reopen file in order for this setting to take effect."));
             cx.notify();
-            Outcome::done()
-        });
-        // notificationService.ts `neverShowAgain` with its default APPLICATION scope, the port's profile storage.
-        self.commands.register(NEVER_SHOW_AGAIN_COMMAND, |workbench, args, _, _| {
-            if let Some(id) = args.first().and_then(Value::as_str) {
-                workbench.profile_storage.lock().unwrap().set(id, "true".into());
-            }
             Outcome::done()
         });
     }

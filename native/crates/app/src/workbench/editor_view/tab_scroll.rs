@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui::{Context, Div, MouseButton, MouseDownEvent, ScrollDelta, ScrollHandle, ScrollWheelEvent, Window, canvas, div, point, prelude::*, px};
+use gpui::{Context, Div, MouseButton, MouseDownEvent, ScrollDelta, ScrollHandle, ScrollEvent, Window, canvas, div, point, prelude::*, px};
 
 use super::super::Workbench;
 use super::super::list_scroll::ListId;
@@ -185,7 +185,7 @@ impl Workbench {
 
     /// multiEditorTabsControl.ts's wheel listener: with `workbench.editor.scrollToSwitchTabs` (or Shift without it)
     /// the wheel opens the next or previous tab instead of scrolling. Returns whether it did.
-    pub(in crate::workbench) fn switch_tab_by_wheel(&mut self, group: u32, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(in crate::workbench) fn switch_tab_by_wheel(&mut self, group: u32, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let switches = self.setting("workbench.editor.scrollToSwitchTabs") == serde_json::json!(true);
         if switches == event.modifiers.shift {
             return false;

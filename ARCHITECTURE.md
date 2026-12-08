@@ -139,7 +139,7 @@ All user data is under `~/.vsrustium` (`--user-data-dir` changes it), in upstrea
 - State file. `storage/src/state.rs::FileStorage` is `storage.json`: the windows of the last session and other state the app needs before a window exists.
 - Profiles. `storage/src/profiles.rs::Profiles` and `app/src/user_data_profile.rs`.
 - Dirty files. `app/src/backups.rs` writes working copy backups (hot exit). `app/src/workbench/backup_tracker.rs` restores them.
-- Keybindings. The defaults are generated tables in `app/src/keybindings` (`port/tools/default-keybindings`), one for macOS and one for Windows; Linux reads the macOS table until it has its own (`app/src/keybindings.rs::default_table`). The user file is `keybindings.json` of the profile.
+- Keybindings. The defaults are generated tables in `app/src/keybindings` (`port/tools/default-keybindings`), one each for macOS, Windows and Linux, picked by the build's `OS` (`app/src/keybindings.rs::default_table`). The user file is `keybindings.json` of the profile.
 - Secrets. `exthost/src/main_thread_secret_state.rs` stores them in the Keychain, the Secret Service or the Credential Manager.
 
 **Invariant:** a lock on settings or storage is short and never held across an await or a call to the host. The session thread takes the same locks.

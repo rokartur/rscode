@@ -2,7 +2,7 @@
 //! typeHierarchyPeek.ts: the peek of the calls to or from the symbol at the cursor, or of its super- and subtypes,
 //! the item's file previewed on the left; and the `_executePrepareCallHierarchy`-family API commands.
 
-use gpui::{AnyElement, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, ScrollWheelEvent, Stateful, Task, Window, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, ScrollEvent, Stateful, Task, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -508,7 +508,7 @@ impl Workbench {
             .bg(self.color("peekViewResult.background"))
             .text_color(self.color("peekViewResult.lineForeground"))
             .children(elements)
-            .on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(move |workbench, event: &ScrollEvent, _, cx| {
                 let delta = f32::from(event.delta.pixel_delta(px(ROW_HEIGHT)).y);
                 let Some(widget) = workbench.hierarchy_peek.widget.as_mut() else { return };
                 widget.tree_scroll = (widget.tree_scroll - delta).clamp(0., (count as f32 * ROW_HEIGHT - height).max(0.));

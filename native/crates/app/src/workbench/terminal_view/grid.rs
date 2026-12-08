@@ -332,7 +332,6 @@ pub fn paint_sticky_scroll(bounds: Bounds<Pixels>, instance: &TerminalInstance, 
 }
 
 /// The cell's text joins its row's, shaped and painted later; underline and strikethrough paint now.
-#[allow(clippy::too_many_arguments)]
 fn push_cell_text(cell: &Cell, column: usize, fg: Rgba, cell_bounds: Bounds<Pixels>, line: &mut RowText, resolve: &dyn Fn(Color, bool) -> Rgba, metrics: &CellMetrics, window: &mut Window) {
     let flags = cell.flags;
     if cell.c == ' ' || cell.c == '\0' || flags.contains(Flags::HIDDEN) {

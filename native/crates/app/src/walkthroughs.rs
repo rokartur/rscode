@@ -828,7 +828,7 @@ mod tests {
     #[test]
     fn filters_start_entries_and_steps_by_when() {
         let shown = |context: &HashMap<String, Value>| START_ENTRIES.iter().filter(|entry| when_holds(entry.when, context)).map(|entry| entry.id).collect::<Vec<_>>();
-        let open: &[&str] = if cfg!(windows) { &["topLevelOpenFile", "topLevelOpenFolder"] } else { &["topLevelOpenMac"] };
+        let open: &[&str] = if cfg!(target_os = "macos") { &["topLevelOpenMac"] } else { &["topLevelOpenFile", "topLevelOpenFolder"] };
         assert_eq!(shown(&context(&[("config.git.enabled", json!(true))])), [&["welcome.showNewFileEntries"], open, &["topLevelGitClone"]].concat());
         assert_eq!(shown(&context(&[("config.git.enabled", json!(true)), ("git.missing", json!(true)), ("workbenchState", json!("workspace"))])), [&["welcome.showNewFileEntries"], open].concat());
         let beginner = &built_in(Path::new("/app"))[2];

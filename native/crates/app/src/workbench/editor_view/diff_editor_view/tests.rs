@@ -404,7 +404,7 @@ fn switch_side_moves_the_focus_and_the_selection_to_the_other_side(cx: &mut Test
 /// decorations and alignment zones, and a wheel over it scrolls both sides.
 #[gpui::test]
 fn the_original_side_draws_its_removed_lines_and_scrolls_both_sides(cx: &mut TestAppContext) {
-    use gpui::{ScrollDelta, ScrollWheelEvent, point, px};
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
     let (dir, workbench, _receiver, cx) = workbench_in("diff-original-editor", cx);
     let lines = |changed: &str| (0..200).map(|line| if line == 1 { changed.to_string() } else { format!("line {line}") }).collect::<Vec<_>>().join("\n");
     std::fs::write(dir.join("a.txt"), lines("two")).unwrap();
@@ -427,7 +427,7 @@ fn the_original_side_draws_its_removed_lines_and_scrolls_both_sides(cx: &mut Tes
 
     let selector: &'static str = format!("text-area-{original}").leak();
     let area = cx.debug_bounds(selector).expect("the original side draws as a code editor");
-    cx.simulate_event(ScrollWheelEvent { position: area.center(), delta: ScrollDelta::Pixels(point(px(0.), px(-200.))), ..Default::default() });
+    cx.simulate_event(ScrollEvent { position: area.center(), delta: ScrollDelta::Pixels(point(px(0.), px(-200.))), ..Default::default() });
     cx.run_until_parked();
     let (original_top, modified_top) = workbench.read_with(cx, |workbench, _| {
         let diff = workbench.editors.active_diff().unwrap();
