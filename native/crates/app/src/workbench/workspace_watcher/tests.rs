@@ -122,6 +122,10 @@ fn dont_show_again_closes_the_warning_and_is_kept_for_the_workspace(cx: &mut Tes
 /// The workspace watch meets the watch limit for real at startup: the error `Watcher::watch` returns reaches the
 /// window, which prompts once main.rs has restored the workspace storage. Linux: in a user namespace whose
 /// `max_inotify_watches` is 0 (the host's limit is untouched).
+/// Set by the test that runs the ignored one in a user namespace it made (files' watcher tests use the same marker).
+#[cfg(target_os = "linux")]
+const UNSHARED: &str = "VSRUSTIUM_TEST_IN_NEW_USER_NAMESPACE";
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_watch_that_failed_at_startup_prompts() {
@@ -129,7 +133,7 @@ fn a_watch_that_failed_at_startup_prompts() {
         return eprintln!("skipped: no unprivileged user namespace");
     }
     let inner = "workbench::workspace_watcher::tests::a_watch_that_failed_at_startup_prompts_in_a_user_namespace";
-    let output = std::process::Command::new("unshare").arg("-r").arg(std::env::current_exe().unwrap()).args(["--exact", inner, "--ignored"]).output().unwrap();
+    let output = std::process::Command::new("unshare").arg("-r").arg(std::env::current_exe().unwrap()).args(["--exact", inner, "--ignored"]).env(UNSHARED, "1").output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
 }
@@ -138,9 +142,7 @@ fn a_watch_that_failed_at_startup_prompts() {
 #[gpui::test]
 #[ignore = "run by a_watch_that_failed_at_startup_prompts inside a user namespace"]
 fn a_watch_that_failed_at_startup_prompts_in_a_user_namespace(cx: &mut TestAppContext) {
-    // In the initial user namespace this would lower the host's limit.
-    let uid_map = std::fs::read_to_string("/proc/self/uid_map").unwrap();
-    assert!(!uid_map.split_whitespace().eq(["0", "0", "4294967295"]), "run only inside `unshare -r`");
+    assert!(std::env::var_os(UNSHARED).is_some(), "run only by the test above: it would lower the limit of this user namespace");
     std::fs::write("/proc/sys/user/max_inotify_watches", "0").unwrap();
     let folder = std::env::temp_dir().join(format!("code-gpui-enospc-fresh-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();

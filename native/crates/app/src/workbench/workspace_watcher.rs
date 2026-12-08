@@ -26,7 +26,7 @@ const RELOAD_WINDOW: &str = "workbench.action.reloadWindow";
 
 /// The `reason` of workspaceWatcher.ts `onDidWatchError` that prompts.
 enum Reason {
-    /// Whether it is the recursive watcher's, which parcelWatcher.ts reports once (`enospcErrorLogged`).
+    /// Whether the watch is recursive.
     Enospc { recursive: bool },
     Eunknown,
 }
@@ -39,29 +39,27 @@ pub(super) fn watch_errors(cx: &mut Context<Workbench>) -> OnError {
         // parcelWatcher.ts `enospcErrorLogged`: a recursive watch's limit once per window, a flat one's each time.
         let mut limit_reported = false;
         while let Some(reason) = receiver.next().await {
-            if let Reason::Enospc { recursive: true } = reason {
-                if limit_reported {
-                    continue;
-                }
-                limit_reported = true;
+            if matches!(reason, Reason::Enospc { recursive: true }) && std::mem::replace(&mut limit_reported, true) {
+                continue;
             }
-            let shown = workbench.update(cx, |workbench, cx| match reason {
+            let updated = workbench.update(cx, |workbench, cx| match reason {
                 Reason::Enospc { .. } => workbench.on_watch_limit(cx),
                 Reason::Eunknown => workbench.on_unexpected_watch_error(cx),
             });
-            if shown.is_err() {
+            if updated.is_err() {
                 return;
             }
         }
     })
     .detach();
-    // Other errors were only logged, by the watcher that met them.
     Arc::new(move |error: &WatchError| {
         if is_watch_limit(error) {
             drop(sender.unbounded_send(Reason::Enospc { recursive: is_recursive_watch_limit(error) }));
         } else if is_unexpected(error) {
             drop(sender.unbounded_send(Reason::Eunknown));
         }
+        // Any other error is only logged: by the watcher for those it meets later, by the caller for those `watch`
+        // returns.
     })
 }
 
