@@ -52,7 +52,7 @@ pub fn is_localhost_authority(authority: &str) -> bool {
     LOCALHOST.is_match(authority) || LOOPBACK.is_match(authority) || IPV6_LOOPBACK.is_match(authority)
 }
 
-fn is_http(url: &Uri) -> bool {
+pub(crate) fn is_http(url: &Uri) -> bool {
     url.scheme.eq_ignore_ascii_case("http") || url.scheme.eq_ignore_ascii_case("https")
 }
 
