@@ -387,7 +387,7 @@ fn is_unknown_content_character(ch: char) -> bool {
 }
 
 /// `JSONVisitor`: every callback gets the offset and length of its token.
-#[allow(unused_variables)]
+#[allow(unused_variables, reason = "the default callbacks ignore their arguments")]
 pub trait Visitor {
     fn on_object_begin(&mut self, offset: usize, length: usize) {}
     fn on_object_property(&mut self, name: &str, offset: usize, length: usize) {}

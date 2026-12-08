@@ -121,7 +121,6 @@ impl Workbench {
 
     /// The peek over its zone: the arrow, then the frame with `head` and the body `body` draws at the preview's width
     /// and the body height, with the split sash when it answers `true` (a preview and a tree, not a message).
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn peek_zone(&self, kind: PeekKind, editor: &OpenEditor, content_left: f32, char_width: f32, head: Div, body: impl FnOnce(f32, f32, &mut Context<Self>) -> (AnyElement, bool), cx: &mut Context<Self>) -> Option<AnyElement> {
         let layout = self.peek_layout(kind).filter(|layout| layout.model_id == editor.model_id)?;
         let viewport = self.editors.viewport;

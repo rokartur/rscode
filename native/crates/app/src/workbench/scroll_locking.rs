@@ -218,7 +218,7 @@ mod tests {
             (left, workbench.with_group(left, |workbench| workbench.editors.active().unwrap().model_id))
         });
         let bounds = cx.debug_bounds(format!("text-area-{left_id}").leak()).unwrap();
-        cx.simulate_event(gpui::ScrollWheelEvent { position: bounds.center(), delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-60.))), ..Default::default() });
+        cx.simulate_event(gpui::ScrollEvent { position: bounds.center(), delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-60.))), ..Default::default() });
         cx.run_until_parked();
         let (left_top, focused_top) = workbench.update(cx, |workbench, _| {
             (workbench.with_group(left, |workbench| workbench.editors.active().unwrap().scroll.top), workbench.editors.active().unwrap().scroll.top)

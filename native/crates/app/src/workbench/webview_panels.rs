@@ -807,7 +807,6 @@ impl Workbench {
 }
 
 impl WebviewPanel {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(handle: String, scheme: String, path: PathBuf, view_type: &str, title: String, extension: &Value, content_options: Value, retain_context_when_hidden: bool, custom: Option<CustomEditor>) -> Self {
         let extension_id = extension["id"]["value"].as_str().or(extension["id"].as_str()).unwrap_or_default().to_owned();
         WebviewPanel {

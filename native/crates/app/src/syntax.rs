@@ -385,7 +385,6 @@ impl Tokenization {
     }
 
     /// `bracket_guides` of lines `range` over the pairs the brackets were colored with, or `pairs` without a grammar.
-    #[allow(clippy::too_many_arguments)]
     pub fn bracket_guides(&self, theme: &Theme, languages: &Languages, lines: &[String], language: &str, tab_size: usize, range: Range<usize>, cursor: Option<(usize, usize)>, options: &BracketGuideOptions) -> Vec<Vec<BracketGuide>> {
         if self.grammar.is_some() {
             return crate::brackets::bracket_guides(&self.brackets(theme, languages, lines).pairs_in_lines(range.clone()), lines, tab_size, range, cursor, options);

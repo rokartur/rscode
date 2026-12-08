@@ -34,7 +34,7 @@ native/target/release/vsrustium
 - Match upstream 1.148.0: its behavior, look and tests. Cite the upstream file the change follows. A deliberate difference is a decision in `port/notes.md`.
 - A fix comes with a test that fails without it (`port/tools/cargo-test <name>`).
 - A UI change comes with a side-by-side check against VS Code: `port/tools/pixel-check` for still windows, `port/tools/ui-pair` for states reached by clicks and keys.
-- An `unsafe` block has a `// SAFETY:` comment and its file a row in the inventory of [docs/memory-safety.md](docs/memory-safety.md). `cargo gc clippy -p app -p exthost --all-targets -- -A clippy::all` fails without the comment, `bun port/tools/docs-check.ts` without the row.
+- An `unsafe` block has a `// SAFETY:` comment and its file a row in the inventory of [docs/memory-safety.md](docs/memory-safety.md). `cargo gc clippy --workspace --all-targets --locked -- -D warnings` fails without the comment, `bun port/tools/docs-check.ts` without the row.
 - A change to a hot path comes with the numbers of its gate from before and after ([docs/performance.md](docs/performance.md)).
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org): `fix(titlebar): draw disabled Go Back in disabledForeground`.
 - Markdown: one paragraph per source line, no hard wrapping. UI labels use title-style capitalization, as upstream's.

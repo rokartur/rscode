@@ -4,7 +4,7 @@
 //! resized from its edges, put back by a double click on its title, and a line ties it to the outlined code.
 //! Coordinates: x from the left of the code area (`contentLeft`), y from the editor's top or the document's top.
 
-use gpui::{AnyElement, Bounds, BoxShadow, ContentMask, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Rgba, ScrollHandle, ScrollWheelEvent, Window, canvas, div, point, prelude::*, px, rgba, size};
+use gpui::{AnyElement, Bounds, BoxShadow, ContentMask, Context, CursorStyle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Rgba, ScrollHandle, ScrollEvent, Window, canvas, div, point, prelude::*, px, rgba, size};
 use serde_json::Value;
 
 use super::Workbench;
@@ -1026,7 +1026,7 @@ impl Workbench {
                 cx.notify();
             }))
             // `_onMouseWheel`: a wheel the comments don't take scrolls the editor; the widget moves with the code.
-            .on_scroll_wheel(cx.listener(|workbench, event: &ScrollWheelEvent, window, cx| workbench.editor_wheel(event, window, cx)))
+            .on_scroll(cx.listener(|workbench, event: &ScrollEvent, window, cx| workbench.editor_wheel(event, window, cx)))
             .child(head)
             .child(body)
             .children(self.floating_sashes(key, floating, cx));

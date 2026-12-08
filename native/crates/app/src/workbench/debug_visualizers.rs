@@ -317,7 +317,6 @@ impl Workbench {
 
     /// `VisualizedVariableRenderer`: a visualized row, then its expanded children. `original` is the variable row it
     /// replaces, which shows Remove Visualizer.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn visualized_rows(&self, tree_id: &str, item: &Value, original: Option<&RowKey>, key: String, depth: usize, list_focused: bool, rows: &mut Vec<super::debug_view::DebugTreeRow>, window: &Window, cx: &mut Context<Self>) {
         let item_id = item["id"].as_i64().unwrap_or_default();
         let edit = Editing::Visualized { tree_id: tree_id.to_owned(), item_id };

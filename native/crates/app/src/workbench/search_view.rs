@@ -688,7 +688,6 @@ impl Workbench {
     }
 
     /// `FolderMatchRenderer`: the folder's icon, its name and its count badge.
-    #[allow(clippy::too_many_arguments)]
     fn search_folder_row(&self, key: &RowKey, label: &str, files: &[usize], collapsed: bool, focused: bool, selected: bool, foreground: Rgba, cx: &mut Context<Self>) -> Div {
         let count = files.iter().map(|&file| self.search.result.files[file].matches.len()).sum();
         let label_line = if self.theme.kind.is_high_contrast() { 20. } else { 22. };

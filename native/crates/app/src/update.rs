@@ -460,7 +460,7 @@ impl UpdateService {
         true
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(crate) fn set_state_for_tests(&mut self, state: State, cx: &mut Context<Self>) {
         self.set_state(state, cx);
     }

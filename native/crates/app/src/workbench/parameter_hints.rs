@@ -52,7 +52,7 @@ enum State {
     #[default]
     Default,
     /// The request (dropping it cancels the provider calls), and the hints active before it (`previouslyActiveHints`).
-    Pending(#[allow(dead_code)] Task<()>, Option<Value>),
+    Pending(#[allow(dead_code, reason = "held only to keep the request alive")] Task<()>, Option<Value>),
     Active(Value),
 }
 

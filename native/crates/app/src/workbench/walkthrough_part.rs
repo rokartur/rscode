@@ -293,7 +293,6 @@ impl Workbench {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn page_block(&self, id: &str, block: &Block, snippets: &[&OpenEditor], next_snippet: &mut usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match block {
             Block::Paragraph(inline) => div().w_full().child(self.page_inline(id, inline, FontWeight::NORMAL, cx)).into_any_element(),

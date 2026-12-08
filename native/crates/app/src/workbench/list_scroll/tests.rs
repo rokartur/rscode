@@ -5,7 +5,7 @@ use config::registry::Registry;
 use config::service::Settings;
 use config::workspace::Workspace;
 use exthost::scan::scan_extension;
-use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext, point, px};
+use gpui::{Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point, px};
 use serde_json::json;
 
 use super::ListId;
@@ -56,7 +56,7 @@ fn scroll_top(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -
 
 fn wheel(workbench: &gpui::Entity<Workbench>, lines: f32, modifiers: Modifiers, cx: &mut VisualTestContext) {
     let bounds = workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Explorer).bounds());
-    cx.simulate_event(ScrollWheelEvent { position: bounds.center(), delta: ScrollDelta::Lines(point(0., lines)), modifiers, ..Default::default() });
+    cx.simulate_event(ScrollEvent { position: bounds.center(), delta: ScrollDelta::Lines(point(0., lines)), modifiers, ..Default::default() });
     cx.run_until_parked();
 }
 
@@ -182,7 +182,7 @@ fn the_problems_tree_scrolls_with_a_scrollbar(cx: &mut TestAppContext) {
     let bounds = workbench.read_with(cx, |workbench, _| workbench.list_scroller(problems).bounds());
     cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_hover(problems).map(|(over, _)| over)), Some(true));
-    cx.simulate_event(ScrollWheelEvent { position: bounds.center(), delta: ScrollDelta::Lines(point(0., -1.)), ..Default::default() });
+    cx.simulate_event(ScrollEvent { position: bounds.center(), delta: ScrollDelta::Lines(point(0., -1.)), ..Default::default() });
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_scroller(problems).position().y), 50.);
     std::fs::remove_dir_all(dir).unwrap();

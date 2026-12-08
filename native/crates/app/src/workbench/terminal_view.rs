@@ -12,7 +12,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use ghostty_vt::{Config, CursorShape, CursorStyle, Scroll, SelectionType, Side, TermMode};
-use gpui::{Bounds, ClipboardItem, Context, Div, FocusHandle, FontWeight, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollWheelEvent, SharedString, Size, Window, canvas, div, prelude::*, px};
+use gpui::{Bounds, ClipboardItem, Context, Div, FocusHandle, FontWeight, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Size, Window, canvas, div, prelude::*, px};
 use config::configuration::Overrides;
 use config::service::Target;
 use serde_json::{Value, json};
@@ -1598,7 +1598,7 @@ impl Workbench {
             .on_mouse_down(MouseButton::Middle, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.terminal_mouse_down(id, event, window, cx)))
             .on_mouse_move(cx.listener(move |workbench, event: &MouseMoveEvent, window, cx| workbench.terminal_mouse_move(id, event, window, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, _, cx| workbench.terminal_mouse_up(id, event, cx)))
-            .on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, _, cx| workbench.terminal_wheel(id, event, cx)))
+            .on_scroll(cx.listener(move |workbench, event: &ScrollEvent, _, cx| workbench.terminal_wheel(id, event, cx)))
     }
 
     /// Lays out and paints one pane: the instance takes the columns and rows its pane fits (`_evaluateColsAndRows`).
@@ -1737,7 +1737,6 @@ impl Workbench {
 
     /// terminalContextMenu.ts `openContextMenu` after `rightClickBehavior`: selectWord (the macOS default) selects
     /// the word under the pointer when nothing is selected, copyPaste copies a selection or pastes, paste pastes.
-    #[allow(clippy::too_many_arguments)]
     fn terminal_right_click(&mut self, id: u32, row: i32, column: usize, side: Side, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let behavior = self.setting("terminal.integrated.rightClickBehavior");
         let Some(instance) = self.terminal_view.instance_mut(id) else { return };
@@ -1884,7 +1883,7 @@ impl Workbench {
     /// xterm.js `Viewport` wheel handling: a program that asked for the mouse gets wheel reports; in the alternate
     /// buffer the wheel sends arrow keys; otherwise the scrollback scrolls by `mouseWheelScrollSensitivity` lines,
     /// `fastScrollSensitivity` with Alt.
-    fn terminal_wheel(&mut self, id: u32, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn terminal_wheel(&mut self, id: u32, event: &ScrollEvent, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let modifiers = event.modifiers;
         if (modifiers.platform || modifiers.control) && !modifiers.shift && !modifiers.alt && self.setting("terminal.integrated.mouseWheelZoom") == true {

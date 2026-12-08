@@ -103,7 +103,6 @@ impl Workbench {
     }
 
     /// `computeLinksNow`: every provider of the model, newest first (`ordered(model).reverse()`).
-    #[allow(clippy::type_complexity)]
     fn request_links(&mut self) -> Option<(u32, u32, Vec<(u64, futures::channel::oneshot::Receiver<Result<Value, Value>>)>)> {
         let editor = self.editors.active()?;
         if !self.links_enabled(editor) {

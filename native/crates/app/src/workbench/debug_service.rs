@@ -1885,7 +1885,6 @@ async fn resolve_with_substituted_variables(this: &WeakEntity<Workbench>, cx: &m
 }
 /// The rest of `createSession` after the providers: variables, `resolveDebugConfigurationWithSubstitutedVariables`,
 /// the debugger check, then `doCreateSession` and `launchOrAttachToSession`.
-#[allow(clippy::too_many_arguments)]
 async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, folder: Option<PathBuf>, folder_uri: Option<Value>, config: Value, unresolved: Value, options: Value, inputs: Vec<Value>, tasks: DebugTasks) -> Result<bool, String> {
     let debug_type = config["type"].as_str().unwrap_or_default().to_owned();
     let registered = on_workbench(this, cx, |workbench, _, _| workbench.debug.adapter_types.contains(&debug_type))?;

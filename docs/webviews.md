@@ -96,4 +96,4 @@ A panel outlives its webview. `WebviewPanel` holds the HTML, options and state; 
 - `port/tools/cargo-test -p app webview_panels`: panels, restore, the context menu, resource reads through the file service.
 - `port/tools/cargo-test -p app webview_views` and `port/tools/cargo-test -p app custom_documents`: the other panel kinds.
 - `port/tools/studio --lane 'port/tools/webview-check'`: the fixture extension `port/fixtures/extensions/webview-tests` in the port and in the reference, one line per check. It covers messages with ArrayBuffers both ways and resource loads in a real view.
-- `cargo gc clippy -p app -p exthost --all-targets -- -A clippy::all` after a change to `unsafe` code.
+- `cargo gc clippy --workspace --all-targets --locked -- -D warnings` after a change to `unsafe` code.

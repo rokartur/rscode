@@ -461,7 +461,6 @@ impl Workbench {
     }
 
     /// `_showQuickPick`: the tasks sorted by label, the default entry when there is none, extra entries after.
-    #[allow(clippy::too_many_arguments)]
     fn show_task_list(&mut self, mut tasks: Vec<Task>, placeholder: &str, default: (&str, TaskPick), extra: Option<(&str, TaskPick)>, action: PickAction, window: &mut Window, cx: &mut Context<Self>) {
         tasks.retain(|task| !task.hide);
         tasks.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()));

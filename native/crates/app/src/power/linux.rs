@@ -60,7 +60,7 @@ pub(super) type Assertion = Option<Inhibitor>;
 pub(super) enum Inhibitor {
     ScreenSaver(u32),
     // Logind releases the inhibitor when the fd closes.
-    Logind(#[allow(dead_code)] OwnedFd),
+    Logind(#[allow(dead_code, reason = "held only to keep the fd open")] OwnedFd),
 }
 
 pub(super) fn create_assertion(blocker_type: &str) -> Option<Assertion> {

@@ -65,7 +65,7 @@ jobs:
           arguments: --locked
           command: check advisories
 
-  # clippy::undocumented_unsafe_blocks (native/Cargo.toml); every other clippy lint is off. The crates without unsafe
+  # clippy::undocumented_unsafe_blocks and the leftover lints of native/Cargo.toml, every rustc warning denied. The crates without unsafe
   # code forbid it, which the build itself checks (docs/memory-safety.md). Its own job: clippy's build shares nothing
   # with the test build, and inside the macOS test job it added 261 s to the run. Not expected red on any OS.
   # macOS runs the smoke run here too: one macOS job fewer per run, as the account runs 5 at a time (port/notes.md "CI").
@@ -97,7 +97,7 @@ jobs:
           rust-cache-job: ${{ matrix.os == 'macos' && 'safety-smoke' || '' }}
           save-rust-cache: ${{ matrix.os == 'macos' }}
       - working-directory: native
-        run: cargo clippy -p app -p exthost --all-targets --locked -- -A clippy::all
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - id: build
         if: matrix.os == 'macos' && !cancelled()
         working-directory: native

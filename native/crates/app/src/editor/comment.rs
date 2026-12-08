@@ -86,7 +86,6 @@ struct LinePreflight<'a> {
 
 /// `LineCommentCommand.getEditOperations` and `computeCursorState`: line comments when the language at the
 /// first line's start has a line comment token, else the block comment command on the whole lines.
-#[allow(clippy::too_many_arguments)]
 fn line_comment_command(lines: &[String], selection: Selection, indent_size: usize, kind: LineCommentKind, insert_space: bool, ignore_empty_lines: bool, ignore_first_line: bool, comments_at: CommentsAt) -> Command {
     let (start, end) = (selection.start(), selection.end());
     if start.line == end.line && ignore_first_line {
@@ -138,7 +137,6 @@ fn tracked_cursor_state(move_end_down: bool, delta_column: usize) -> Box<dyn FnO
 
 /// `_analyzeLines`: fills in which lines count and where their comment token goes; answers whether the
 /// comments are removed (every counted line has one, for a toggle).
-#[allow(clippy::too_many_arguments)]
 fn analyze_lines(kind: LineCommentKind, insert_space: bool, lines: &[String], preflight: &mut [LinePreflight], start_line: usize, ignore_empty_lines: bool, ignore_first_line: bool, no_indent: bool) -> bool {
     let mut only_whitespace_lines = true;
     let mut should_remove = kind != LineCommentKind::ForceAdd;

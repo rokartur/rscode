@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use gpui::{ClickEvent, ClipboardItem, Context, FocusHandle, Keystroke, Role, ScrollWheelEvent, Window, div, prelude::*, px};
+use gpui::{ClickEvent, ClipboardItem, Context, FocusHandle, Keystroke, Role, ScrollEvent, Window, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -974,7 +974,7 @@ impl Workbench {
             .role(Role::MultilineTextInput)
             .aria_label(self.accessible_view_aria_label(shown))
             .when_some(page, |body, page| body.a11y_synthetic_children(move |builder| page.build(builder)))
-            .on_scroll_wheel(cx.listener(move |workbench, event: &ScrollWheelEvent, window, cx| {
+            .on_scroll(cx.listener(move |workbench, event: &ScrollEvent, window, cx| {
                 let delta = event.delta.pixel_delta(px(LINE_HEIGHT));
                 let Some(shown) = &mut workbench.accessibility.view.shown else { return };
                 let lines = (-f32::from(delta.y) / LINE_HEIGHT).round() as isize;

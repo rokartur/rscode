@@ -148,7 +148,7 @@ fn docs_taller_than_the_widget_scroll(cx: &mut TestAppContext) {
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     let center = gpui::point(gpui::px(bounds.center().x), gpui::px(bounds.center().y));
-    cx.simulate_event(gpui::ScrollWheelEvent { position: center, delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-100.))), ..Default::default() });
+    cx.simulate_event(gpui::ScrollEvent { position: center, delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-100.))), ..Default::default() });
     cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.parameter_hints.body_scroll.offset().y) < gpui::px(0.));
 }

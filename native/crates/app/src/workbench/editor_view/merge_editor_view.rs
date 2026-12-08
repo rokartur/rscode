@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use diff::LineRange;
-use gpui::{Context, Div, MouseButton, Rgba, ScrollWheelEvent, StyledText, Window, div, prelude::*, px, relative};
+use gpui::{Context, Div, MouseButton, Rgba, ScrollEvent, StyledText, Window, div, prelude::*, px, relative};
 use serde_json::{Value, json};
 
 use super::diff_editor_view::{char_ranges, diagonal_fill};
@@ -989,7 +989,6 @@ impl Workbench {
 
     /// A merge code editor's overlays: the action rows and the spacers' diagonal fill in its view zones, and the border
     /// of each range in `blocks` (its index, its lines and whether it is handled).
-    #[allow(clippy::too_many_arguments)]
     fn merge_overlays(&self, editor: &OpenEditor, placed: &[(u32, Zone)], actions: impl Fn(usize) -> Vec<Action>, id: &'static str, blocks: &[(usize, LineRange, bool)], window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
         let viewport = self.merge_viewport(editor);
         let content_left = self.editor_metrics(editor, window).content_left();
@@ -1048,7 +1047,6 @@ impl Workbench {
     }
 
     /// The whole-line background of `change` on one line, then its changed characters on `side`.
-    #[allow(clippy::too_many_arguments)]
     fn merge_change_decorations(&self, change: &diff::LineRangeMapping, side: ZoneSide, text: &str, tab_size: usize, line_number: usize, char_width: f32, scroll_left: f32) -> Vec<Div> {
         let mut decorations = vec![div().absolute().inset_0().left(px(scroll_left)).bg(self.color("mergeEditor.change.background"))];
         let word = self.color("mergeEditor.change.word.background");
@@ -1157,13 +1155,12 @@ impl Workbench {
             .line_height(px(line_height))
             .bg(self.color("editor.background"))
             .text_color(self.color("editor.foreground"))
-            .on_scroll_wheel(cx.listener(|workbench, event: &ScrollWheelEvent, window, cx| workbench.editor_wheel(event, window, cx)))
+            .on_scroll(cx.listener(|workbench, event: &ScrollEvent, window, cx| workbench.editor_wheel(event, window, cx)))
             .children(rows)
     }
 
     /// inputCodeEditorView.ts `MergeConflictGutterItemView`: a checkbox at the range's first line, a bracket along a
     /// longer range; checking it adds the input to the range's state, unchecking removes it.
-    #[allow(clippy::too_many_arguments)]
     fn merge_checkbox(&self, model: &MergeModel, index: usize, input: Input, lines: LineRange, handled: bool, focused: bool, block_height: f32, cx: &mut Context<Self>) -> Div {
         let state = model.accepted[index];
         let checked = state.includes(input);

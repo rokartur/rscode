@@ -89,4 +89,4 @@ On quit the buffers of the persistent terminals are written as escape sequences 
 - The view and the editor terminals: `port/tools/cargo-test terminal_view::`, `port/tools/cargo-test terminal_editor::`.
 - The extension API has no Rust test of its events. Run upstream's suites: `MOCHA_GREP='vscode API - terminal' port/tools/api-tests` and `MOCHA_GREP='vscode API - Terminal.shellIntegration' port/tools/api-tests`.
 - The typing budget: `cargo gc test --release -p app -- --ignored terminal_typing_frame_time --nocapture`, on a quiet machine ([performance.md](performance.md)).
-- After a change to `app/src/terminal/pty.rs` or `app/src/terminal/pty/conpty.rs`: `cargo gc clippy -p app -p exthost --all-targets -- -A clippy::all` and the inventory row in [memory-safety.md](memory-safety.md).
+- After a change to `app/src/terminal/pty.rs` or `app/src/terminal/pty/conpty.rs`: `cargo gc clippy --workspace --all-targets --locked -- -D warnings` and the inventory row in [memory-safety.md](memory-safety.md).

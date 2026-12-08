@@ -25,7 +25,7 @@ pub const BUNDLE_IDENTIFIER: &str = "com.rokartur.vsrustium";
 /// `createWatcher(productName, policyDefinitions)`'s first update: the value of every policy the registry
 /// defines, read as the type `PolicyConfiguration.toPolicyDefinitionType` gives its setting.
 /// filePolicyService.ts on Linux reads any JSON value under a defined policy name: no bundle id, no type check.
-#[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(unused_variables))]
+#[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(unused_variables, reason = "only macOS reads the application's bundle id"))]
 pub fn read_native_policies(registry: &Registry, application: &str) -> PolicyValues {
     #[cfg(target_os = "linux")]
     let file = linux::read_policy_file(std::path::Path::new(WATCHED_PATH));

@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, Modifiers, MouseButton, MouseDownEvent, Pixels, ScrollDelta, ScrollWheelEvent, Window, canvas, div, point, prelude::*, px, size};
+use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, Modifiers, MouseButton, MouseDownEvent, Pixels, ScrollDelta, ScrollEvent, Window, canvas, div, point, prelude::*, px, size};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -492,7 +492,7 @@ impl Workbench {
                     _ => ScrollDelta::Pixels(point(px(delta.x), px(delta.y))),
                 };
                 let modifiers = Modifiers { shift: payload["shiftKey"] == true, ..Default::default() };
-                let event = ScrollWheelEvent { position: window.mouse_position(), delta, modifiers, ..Default::default() };
+                let event = ScrollEvent { position: window.mouse_position(), delta, modifiers, ..Default::default() };
                 self.list_wheel(ListId::Notebook(tab), &event, window, cx);
             }
             "mouseLeaveMarkupCell" => {
@@ -1262,7 +1262,6 @@ impl Workbench {
     }
 
     /// One cell at its place in the list.
-    #[allow(clippy::too_many_arguments)]
     fn notebook_cell(&self, tab: u32, model: &NotebookModel, row: &CellRow, focused: bool, scroll_top: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let cell = &model.cells[row.index];
         let top = row.layout.top - scroll_top;
@@ -1382,7 +1381,7 @@ impl Workbench {
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
             move |_, hitbox, window, _| {
-                window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     if phase == gpui::DispatchPhase::Capture && hitbox.should_handle_scroll(window) {
                         workbench.update(cx, |workbench, cx| workbench.with_code_editor(model_id, |workbench| workbench.editor_wheel(event, window, cx)));
                     }

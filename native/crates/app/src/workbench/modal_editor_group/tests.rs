@@ -265,7 +265,7 @@ fn a_wheel_over_the_settings_modal_scrolls_the_settings_list(cx: &mut TestAppCon
     run(&workbench, "workbench.action.openSettings2", cx);
     let sash = cx.debug_bounds("settings-sash").expect("the Settings editor is drawn");
     let over_list = sash.center() + gpui::point(gpui::px(100.), gpui::px(0.));
-    cx.simulate_event(gpui::ScrollWheelEvent { position: over_list, delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-60.))), ..Default::default() });
+    cx.simulate_event(gpui::ScrollEvent { position: over_list, delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-60.))), ..Default::default() });
     cx.run_until_parked();
     workbench.update(cx, |workbench, _| {
         assert_eq!(workbench.with_group(0, |workbench| workbench.editors.active().unwrap().scroll.top), 0.);

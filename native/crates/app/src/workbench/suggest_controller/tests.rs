@@ -482,7 +482,7 @@ fn resolve_additional_text_edits_async_when_needed_conflict(cx: &mut TestAppCont
 #[gpui::test]
 fn the_list_and_the_details_scroll_with_scrollbars(cx: &mut TestAppContext) {
     use crate::workbench::list_scroll::ListId;
-    use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, point, px};
+    use gpui::{Modifiers, ScrollDelta, ScrollEvent, point, px};
     let words: Vec<String> = (0..40).map(|index| format!("word{index:02}")).collect();
     let (workbench, cx) = open(cx, &format!("{}\n", words.join(" ")));
     workbench.update(cx, |workbench, _| workbench.pin_editor_font());
@@ -501,7 +501,7 @@ fn the_list_and_the_details_scroll_with_scrollbars(cx: &mut TestAppContext) {
         let bounds = workbench.read_with(cx, |workbench, _| workbench.list_scroller(list).bounds());
         cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_hover(list).map(|(over, _)| over)), Some(true), "{list:?}");
-        cx.simulate_event(ScrollWheelEvent { position: bounds.center(), delta: ScrollDelta::Lines(point(0., -1.)), ..Default::default() });
+        cx.simulate_event(ScrollEvent { position: bounds.center(), delta: ScrollDelta::Lines(point(0., -1.)), ..Default::default() });
         cx.run_until_parked();
         workbench.read_with(cx, |workbench, _| workbench.list_scroller(list).position().y)
     };

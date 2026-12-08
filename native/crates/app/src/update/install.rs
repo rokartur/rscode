@@ -33,7 +33,7 @@ pub fn shipit_dir() -> PathBuf {
 /// SQRLUpdater's check before it looks for updates: a bundle that cannot be replaced (a mounted disk image, App
 /// Translocation's read-only mount, a folder without write access) is never updated. Its message, as Electron
 /// joins the error's description and recovery suggestion.
-#[cfg(unix)]
+#[cfg(all(unix, any(target_os = "macos", test)))]
 pub fn check_writable(bundle: &Path) -> anyhow::Result<()> {
     let writable = |path: &Path| {
         let path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).expect("a path without NUL");

@@ -8,13 +8,23 @@ exclude = ["vendor"]
 edition = "2024"
 license = "Apache-2.0"
 
-# The memory safety gates of docs/memory-safety.md. rustc checks the first on every build; the second is a clippy lint:
-# cargo gc clippy --workspace --all-targets --locked -- -A clippy::all
+# The memory safety gates of docs/memory-safety.md (unsafe_op_in_unsafe_fn, undocumented_unsafe_blocks) and the lints
+# that catch what agents leave behind. rustc checks the rust lints on every build; the clippy ones need
+# cargo gc clippy --workspace --all-targets --locked -- -D warnings
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
+# Every other clippy lint is off: the port follows upstream's shape, not clippy's style.
 [workspace.lints.clippy]
+all = { level = "allow", priority = -1 }
 undocumented_unsafe_blocks = "deny"
+allow_attributes_without_reason = "deny"
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+await_holding_invalid_type = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
 
 [workspace.dependencies]
 anyhow = "1"

@@ -310,7 +310,6 @@ impl MinimapLayout {
 
     /// `MinimapLayout.create` for a viewport whose first, partly shown line is `viewport_start_line_number`;
     /// `line_count` counts minimap lines, `real_line_count` view lines.
-    #[allow(clippy::too_many_arguments)]
     pub fn create(options: &SliderOptions, viewport_start_line_number: usize, viewport_height: f64, line_count: usize, real_line_count: usize, scroll_top: f64, scroll_height: f64, previous: Option<&MinimapLayout>) -> MinimapLayout {
         let pixel_ratio = options.pixel_ratio;
         let minimap_line_height = options.minimap_line_height;
@@ -485,7 +484,6 @@ impl CharRenderer {
         CharRenderer { scale, normal: soften(12. / 15.), light: soften(50. / 60.) }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn render_char(&self, target: &mut MinimapImage, dx: usize, dy: usize, code: u32, color: [u8; 3], foreground_alpha: u8, background: [u8; 3], background_alpha: u8, font_scale: usize, use_lighter_font: bool, force_1px_height: bool) {
         let char_width = BASE_CHAR_WIDTH * self.scale;
         let char_height = BASE_CHAR_HEIGHT * self.scale;
@@ -511,7 +509,6 @@ impl CharRenderer {
     }
 
     /// `blockRenderChar`, for `editor.minimap.renderCharacters` off: a half-strength block.
-    #[allow(clippy::too_many_arguments)]
     pub fn block_render_char(&self, target: &mut MinimapImage, dx: usize, dy: usize, color: [u8; 3], foreground_alpha: u8, background: [u8; 3], background_alpha: u8, force_1px_height: bool) {
         let char_width = BASE_CHAR_WIDTH * self.scale;
         let char_height = BASE_CHAR_HEIGHT * self.scale;
@@ -712,7 +709,6 @@ pub struct Fill {
 /// `InnerMinimap.renderDecorations` for `MinimapPosition.Inline` decorations: one half-transparent line highlight
 /// per line, the selection's first, then the selections and decorations over their columns. `selections` sort by
 /// start, `decorations` by z-index; `line` gives a view line's text.
-#[allow(clippy::too_many_arguments)]
 pub fn decoration_fills<'a>(info: &MinimapLayoutInfo, layout: &MinimapLayout, selection_color: Option<Rgba>, selections: &[MinimapRange], decorations: &[(MinimapRange, Rgba)], tab_size: usize, line: impl Fn(usize) -> std::borrow::Cow<'a, str>) -> Vec<Fill> {
     let selection_color = selection_color.filter(|color| color.a > 0.);
     let line_height = info.line_height;

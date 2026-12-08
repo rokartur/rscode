@@ -226,10 +226,12 @@ impl<E: Split> UndoRedoService<E> {
         self.stacks.get(key).is_some_and(|stack| !stack.past.is_empty() || !stack.future.is_empty())
     }
 
+    #[cfg(test)]
     pub fn can_undo(&self, key: &str) -> bool {
         self.stacks.get(key).is_some_and(|stack| !stack.past.is_empty())
     }
 
+    #[cfg(test)]
     pub fn can_redo(&self, key: &str) -> bool {
         self.stacks.get(key).is_some_and(|stack| !stack.future.is_empty())
     }
