@@ -423,8 +423,6 @@ pub struct Workbench {
     text_files: text_files::TextFiles,
     /// fileService.ts `onDidWatchError` (workbench/workspace_watcher.rs `watch_errors`).
     pub(crate) watch_errors: files::watcher::OnError,
-    /// parcelWatcher.ts `enospcErrorLogged`: a recursive watch's limit reaches `onDidWatchError` once per window.
-    watch_limit_reported: bool,
     settings_watcher: configuration::SettingsWatcher,
     find: find_widget::FindWidget,
     /// The line and whether on its folding control a press may toggle a fold (folding.ts `mouseDownInfo`).
@@ -843,7 +841,6 @@ impl Workbench {
             auto_save: Default::default(),
             text_files: Default::default(),
             watch_errors: workspace_watcher::watch_errors(cx),
-            watch_limit_reported: false,
             settings_watcher: Default::default(),
             find: find_widget::FindWidget::new(cx),
             fold_mouse_down: None,

@@ -69,11 +69,10 @@ impl MainThreadFiles {
         let watcher = Watcher::new(move |changes| {
             let _ = workspace_sender.send((None, "file", changes));
         });
-        // workspaceWatcher.ts `onDidWatchError`: a watcher or folder the system refuses (inotify limits) does not end
-        // the session (issue 105); a folder's error reaches the workbench, a refused watcher is only logged, as the
-        // workbench's own watchers do.
+        // workspaceWatcher.ts `onDidWatchError`: a refused folder or watcher does not end the session (issue 105); a
+        // folder's error reaches the workbench.
         let mut watcher = match watcher {
-            Ok(mut watcher) => {
+            Ok(watcher) => {
                 watcher.on_error(on_error.clone());
                 Some(watcher)
             }
@@ -625,10 +624,8 @@ mod tests {
         // A missing folder is polled until it exists (files::watcher `poll_suspended`); a NUL byte is refused.
         let folders = [(PathBuf::from("/nonexistent/fol\0der"), Vec::new()), (watched.clone(), Vec::new())];
         let (errors, reported) = channel();
-        let errors = Mutex::new(errors);
-        let on_error: OnError = Arc::new(move |error: &_| errors.lock().unwrap().send(error.to_string()).unwrap());
+        let on_error: OnError = Arc::new(move |error: &_| errors.send(error.to_string()).unwrap());
         let mut main_thread = MainThreadFiles::new(&folders, &[], settings, crate::Inbox::default().waker(), on_error);
-        // The refused folder reaches the workbench's `onDidWatchError`.
         assert_eq!(reported.try_iter().count(), 1);
         // The folder after the refused one is still watched.
         let file = watched.join("a.txt");
@@ -651,8 +648,7 @@ mod tests {
     fn a_correlated_watch_that_fails_reaches_on_error() {
         let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None)));
         let (errors, reported) = channel();
-        let errors = Mutex::new(errors);
-        let on_error: OnError = Arc::new(move |error: &_| errors.lock().unwrap().send(error.to_string()).unwrap());
+        let on_error: OnError = Arc::new(move |error: &_| errors.send(error.to_string()).unwrap());
         let main_thread = MainThreadFiles::new(&[], &[], settings, crate::Inbox::default().waker(), on_error);
         let (host, _peer) = crate::ExtensionHost::silent(crate::Inbox::default());
         let mut session = Session::new(host);

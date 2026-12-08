@@ -73,7 +73,7 @@ impl Workbench {
     /// thread wakes the window from outside the test scheduler.
     pub fn start_keybindings_watcher(&mut self, cx: &mut Context<Self>) {
         let (sender, mut receiver) = mpsc::unbounded::<Vec<Change>>();
-        let mut watcher = match Watcher::new(move |changes| drop(sender.unbounded_send(changes))) {
+        let watcher = match Watcher::new(move |changes| drop(sender.unbounded_send(changes))) {
             Ok(watcher) => watcher,
             Err(error) => return eprintln!("[Keybindings] {error}"),
         };

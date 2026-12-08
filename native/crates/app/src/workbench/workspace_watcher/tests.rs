@@ -50,7 +50,7 @@ fn the_watch_limit_prompts_once_with_instructions(cx: &mut TestAppContext) {
     let (workbench, cx) = open(&folder, cx);
     workbench.read_with(cx, |workbench, _| (workbench.watch_errors)(&WatchError::path_not_found()));
     cx.run_until_parked();
-    assert_eq!(prompts(&workbench, cx), [0; 0], "only the watch limit prompts");
+    assert!(prompts(&workbench, cx).is_empty(), "only the watch limit prompts");
 
     hit_the_watch_limit(&workbench, cx);
     hit_the_watch_limit(&workbench, cx);
@@ -66,11 +66,11 @@ fn the_watch_limit_prompts_once_with_instructions(cx: &mut TestAppContext) {
     // Through the opener: the trusted domains prompt (which refuses in tests) holds back an untrusted domain.
     workbench.update_in(cx, |workbench, window, cx| workbench.run_notification_action(key, 0, window, cx));
     cx.run_until_parked();
-    assert_eq!(prompts(&workbench, cx), [0; 0], "Instructions closes the notification");
+    assert!(prompts(&workbench, cx).is_empty(), "Instructions closes the notification");
     assert_eq!(cx.opened_url(), None, "the link goes through the opener's domain check");
     hit_the_watch_limit(&workbench, cx);
     cx.run_until_parked();
-    assert_eq!(prompts(&workbench, cx), [0; 0], "once per window");
+    assert!(prompts(&workbench, cx).is_empty(), "once per window");
 
     workbench.read_with(cx, |workbench, _| workbench.application_storage.lock().unwrap().set(crate::trusted_domains::STORAGE_KEY, json!(["https://go.microsoft.com"]).to_string()));
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(INSTRUCTIONS_COMMAND, Vec::new(), window, cx)));
@@ -110,8 +110,8 @@ fn dont_show_again_closes_the_warning_and_is_kept_for_the_workspace(cx: &mut Tes
     hit_the_watch_limit(&workbench, cx);
     cx.run_until_parked();
     let [key] = prompts(&workbench, cx)[..] else { panic!("one prompt: {:?}", prompts(&workbench, cx)) };
-    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("_notifications.runSecondaryAction", vec![json!(key), json!(0)], window, cx));
-    assert_eq!(prompts(&workbench, cx), [0; 0], "Don't Show Again closes the notification");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_notifications.runSecondaryAction", vec![json!(key), json!(0)], window, cx)));
+    assert!(prompts(&workbench, cx).is_empty(), "Don't Show Again closes the notification");
     workbench.read_with(cx, |workbench, _| {
         assert_eq!(workbench.workspace_storage.lock().unwrap().get(IGNORE_ENOSPC_KEY), Some("true"));
         assert_eq!(workbench.profile_storage.lock().unwrap().get(IGNORE_ENOSPC_KEY), None, "workspace scope");
@@ -123,8 +123,8 @@ fn dont_show_again_closes_the_warning_and_is_kept_for_the_workspace(cx: &mut Tes
 /// window, which prompts once main.rs has restored the workspace storage. Linux: in a user namespace whose
 /// `max_inotify_watches` is 0 (the host's limit is untouched).
 #[cfg(target_os = "linux")]
-#[gpui::test]
-fn a_watch_that_failed_at_startup_prompts_in_a_workspace_without_dont_show_again() {
+#[test]
+fn a_watch_that_failed_at_startup_prompts() {
     if !std::process::Command::new("unshare").args(["-r", "true"]).status().is_ok_and(|status| status.success()) {
         return eprintln!("skipped: no unprivileged user namespace");
     }
@@ -136,8 +136,11 @@ fn a_watch_that_failed_at_startup_prompts_in_a_workspace_without_dont_show_again
 
 #[cfg(target_os = "linux")]
 #[gpui::test]
-#[ignore = "run by a_watch_that_failed_at_startup_prompts_in_a_workspace_without_dont_show_again inside a user namespace"]
+#[ignore = "run by a_watch_that_failed_at_startup_prompts inside a user namespace"]
 fn a_watch_that_failed_at_startup_prompts_in_a_user_namespace(cx: &mut TestAppContext) {
+    // In the initial user namespace this would lower the host's limit.
+    let uid_map = std::fs::read_to_string("/proc/self/uid_map").unwrap();
+    assert!(!uid_map.split_whitespace().eq(["0", "0", "4294967295"]), "run only inside `unshare -r`");
     std::fs::write("/proc/sys/user/max_inotify_watches", "0").unwrap();
     let folder = std::env::temp_dir().join(format!("code-gpui-enospc-fresh-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -163,7 +166,7 @@ fn dont_show_again_of_an_earlier_session_holds_for_a_watch_that_failed_at_startu
     cx.run_until_parked();
     let shown = prompts(&workbench, cx);
     std::fs::remove_dir_all(&folder).unwrap();
-    assert_eq!(shown, [0; 0]);
+    assert!(shown.is_empty());
 }
 
 /// workspaceWatcher.ts `onDidWatchError` with EUNKNOWN (parcelWatcher.ts `onUnexpectedError`): a sticky, silent

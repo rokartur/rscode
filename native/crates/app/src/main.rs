@@ -560,10 +560,11 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.proposed_api = proposed_api.clone();
                 workbench.cli_profile = cli_profile.clone();
                 workbench.load_keybindings(keybindings::default_keybindings(&extensions), keybindings_file.clone());
+                // The watchers' errors prompt on a later turn (workspace_watcher.rs `watch_errors`), after the workspace
+                // storage below.
                 workbench.watch_settings_files(window, cx);
                 workbench.migrate_configurations(cx);
                 workbench.watch_policies(cx);
-                // Its errors prompt on a later turn (workspace_watcher.rs `watch_errors`), after the workspace storage below.
                 workbench.start_file_watcher(cx);
                 workbench.start_keybindings_watcher(cx);
                 workbench.start_system_wide_keybindings(window, cx);
