@@ -210,6 +210,32 @@ fn the_first_registered_type_wins_ranges_are_clamped_and_built_in_decorations_ke
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// An `after` at a line's end drops its trailing space when it is set (the view line's `nowrap`), and keeps drawing
+/// the text whose width took its room after typing moves the line's end past it.
+#[gpui::test]
+fn a_contents_trimmed_text_is_drawn_after_an_edit(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("decoration-content-trim", cx);
+    open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
+    let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx));
+    request("$registerTextEditorDecorationType", vec![json!("test"), json!("T"), json!({ "rangeBehavior": 1, "after": { "contentText": "xy  " } })], cx).unwrap();
+    request("$trySetDecorationsFast", vec![json!(id), json!("T"), json!([1, 1, 1, 4])], cx).unwrap();
+    workbench.update(cx, |workbench, _| {
+        let editor = workbench.editors.active_mut().unwrap();
+        assert_eq!(editor.injected_text[0].content, "xy");
+        editor.move_to(Position::new(0, 3), false);
+        editor.type_text("z");
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let char_width = workbench.read_with(cx, |workbench, _| workbench.editor_font_size(workbench.editors.active().unwrap()) * crate::workbench::inlay_hints::EDITOR_CHAR_EM);
+    let content = cx.debug_bounds("decoration-content-1").expect("the after content is drawn");
+    // GPUI rounds the layout to half pixels; a third char ("xy ") would be 7 px wider.
+    let width = f32::from(content.size.width);
+    assert!((width - 2. * char_width).abs() <= 0.5, "{width} for chars {char_width} wide");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// abstractCodeEditorService.ts `getCSSTextForModelDecorationContentClassName`: `width` makes the content an
 /// inline block, its border box with `box-sizing: border-box` once a border is set, and the margin takes room
 /// outside it.
