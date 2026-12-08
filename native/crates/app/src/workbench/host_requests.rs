@@ -38,11 +38,7 @@ impl Workbench {
     pub(crate) fn remove_decoration_type(&mut self, key: &str, cx: &mut Context<Self>) {
         self.editors.decoration_types.remove(key);
         for editor in self.editors.all_editors_mut() {
-            editor.text_decorations.retain(|decoration| decoration.key != key);
-        }
-        let content: Vec<_> = self.editors.all_editors().map(|editor| self.decoration_content_text(editor)).collect();
-        for (editor, injections) in self.editors.all_editors_mut().zip(content) {
-            editor.set_injected_text(InjectionOwner::DecorationContent, injections);
+            editor.replace_decorations(key, Vec::new());
         }
         cx.notify();
     }
@@ -84,19 +80,21 @@ impl Workbench {
 
     pub(crate) fn set_host_decorations(&mut self, key: &str, mut decorations: Vec<TextDecoration>, cx: &mut Context<Self>) -> HostResult {
         let stickiness = self.editors.decoration_types.get(key).map(|decoration_type| decoration_type.stickiness).unwrap_or_default();
-        for decoration in &mut decorations {
-            decoration.stickiness = stickiness;
-        }
         let editor = self.editors.active_mut().expect("with_host_editor made it active");
-        // textModel.ts `_validateRangeRelaxedNoAllocations`: an extension's range is kept inside the model and ordered.
+        // textModel.ts `_validateRangeRelaxedNoAllocations`: an extension's range is kept inside the model and ordered,
+        // its UTF-16 columns as chars.
         let document = editor.document();
-        let clamp = |position: Position| {
-            let line = position.line.min(document.lines.len() - 1);
-            Position::new(line, position.column.min(document.lines[line].chars().count()))
+        let clamp = |position: Position| match document.lines.get(position.line) {
+            Some(text) => Position::new(position.line, char_column(text, position.column)),
+            None => {
+                let last = document.lines.len() - 1;
+                Position::new(last, document.lines[last].chars().count())
+            }
         };
         for decoration in &mut decorations {
             let (start, end) = (clamp(decoration.start), clamp(decoration.end));
             (decoration.start, decoration.end) = (start.min(end), start.max(end));
+            decoration.stickiness = stickiness;
         }
         drop(document);
         editor.text_decorations.retain(|decoration| decoration.key != key);

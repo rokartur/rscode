@@ -34,13 +34,17 @@ impl CssValue {
     }
 }
 
-/// A registered decoration type: its render options for each theme kind, read once, the `rangeBehavior` its
-/// decorations track edits with (`DecorationTypeOptionsProvider.stickiness`), and its place in the order of
-/// registration.
+/// A registered decoration type: its render options for each theme kind, read once, and the `rangeBehavior` its
+/// decorations track edits with (`DecorationTypeOptionsProvider.stickiness`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DecorationType {
     light: DecorationStyle,
     dark: DecorationStyle,
+    /// The base options alone and each theme kind's object alone: as range text rules, a `.vs-dark` one is more
+    /// specific than every type's unthemed one.
+    unthemed_rule: DecorationStyle,
+    light_rule: DecorationStyle,
+    dark_rule: DecorationStyle,
     pub stickiness: Stickiness,
     /// domStylesheets.ts `createCSSRule` inserts each rule first in the sheet, so where two types' rules tie, the
     /// one registered first (the lower `order`) wins.
@@ -50,7 +54,20 @@ pub struct DecorationType {
 impl DecorationType {
     pub fn new(options: &Value, order: usize) -> Self {
         let stickiness = Stickiness::from_range_behavior(&options["rangeBehavior"]);
-        DecorationType { light: DecorationStyle::from_options(options, false), dark: DecorationStyle::from_options(options, true), stickiness, order }
+        DecorationType {
+            light: DecorationStyle::from_options(options, false),
+            dark: DecorationStyle::from_options(options, true),
+            unthemed_rule: DecorationStyle::from_rule(options),
+            light_rule: DecorationStyle::from_rule(&options["light"]),
+            dark_rule: DecorationStyle::from_rule(&options["dark"]),
+            stickiness,
+            order,
+        }
+    }
+
+    /// The unthemed rule and the theme kind's rule, apart.
+    pub fn rules(&self, dark: bool) -> (&DecorationStyle, &DecorationStyle) {
+        (&self.unthemed_rule, if dark { &self.dark_rule } else { &self.light_rule })
     }
 
     /// The `.vs-dark` and `.hc-black` rules when `dark`, else the `.vs` and `.hc-light` ones.
@@ -135,12 +152,12 @@ fn css_declarations(css: &str) -> impl Iterator<Item = (String, &str, bool)> {
 pub struct Attachment {
     pub declarations: Vec<Declaration>,
     /// Where the `light` or `dark` object's declarations start: their `.vs-dark` rule is one class more specific.
-    pub themed: usize,
+    themed_from: usize,
 }
 
 impl Attachment {
     fn unthemed_and_themed(&self) -> (&[Declaration], &[Declaration]) {
-        self.declarations.split_at(self.themed)
+        self.declarations.split_at(self.themed_from)
     }
 
     fn from_options(options: &Value) -> Option<Self> {
@@ -237,12 +254,14 @@ impl CssLength {
 
     /// In px for a font of `font_size` whose chars are `char_width` wide, a percentage being of `whole`.
     pub fn px(self, font_size: f32, char_width: f32, whole: f32) -> f32 {
-        match self {
+        let px = match self {
             CssLength::Px(px) => px,
             CssLength::Em(em) => em * font_size,
             CssLength::Ch(ch) => ch * char_width,
             CssLength::Percent(percent) => percent / 100. * whole,
-        }
+        };
+        // A finite length times the font size can still overflow to infinity.
+        px.clamp(-1e6, 1e6)
     }
 }
 
@@ -287,9 +306,16 @@ impl DecorationStyle {
         let mut style = DecorationStyle { is_whole_line: options["isWholeLine"] == true, overview_ruler_lane: options["overviewRulerLane"].as_u64().unwrap_or(7), ..DecorationStyle::default() };
         style.apply(options);
         for attachment in [&mut style.before, &mut style.after].into_iter().flatten() {
-            attachment.themed = attachment.declarations.len();
+            attachment.themed_from = attachment.declarations.len();
         }
         style.apply(&options[if dark { "dark" } else { "light" }]);
+        style
+    }
+
+    /// The options of one rule alone, the base or a theme kind's object.
+    fn from_rule(options: &Value) -> Self {
+        let mut style = DecorationStyle::default();
+        style.apply(options);
         style
     }
 
@@ -626,10 +652,10 @@ impl ContentStyle {
         }
     }
 
-    /// The text it shows: CSS collapses each run of white space to one space unless `white-space: pre`.
+    /// The text it shows: CSS collapses each run of spaces, tabs and segment breaks (not a no-break space) to one
+    /// space unless `white-space: pre`.
     pub fn text(&self) -> Cow<'_, str> {
         let content = self.content_text.as_deref().unwrap_or_default();
-        // CSS collapses spaces, tabs and segment breaks only: a no-break space stays.
         let collapsible = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}');
         if self.white_space_pre || !content.contains(collapsible) {
             return Cow::Borrowed(content);
@@ -649,8 +675,11 @@ impl ContentStyle {
 
     /// The box of its text in an editor font of `font_size` with chars `char_width` wide.
     pub fn layout(&self, font_size: f32, char_width: f32) -> ContentBox {
-        // CSS drops a negative size; the cap keeps an extension's glyph raster within the atlas.
-        let own_font_size = self.font_size.map(|size| size.px(font_size, char_width, font_size)).filter(|size| *size > 0.).map_or(font_size, |size| size.min(font_size * 8.));
+        let own_font_size = match self.font_size.map(|size| size.px(font_size, char_width, font_size)) {
+            // CSS drops a negative size; the cap keeps an extension's glyph raster within the atlas.
+            Some(size) if size >= 0. => size.min(font_size * 8.),
+            _ => font_size,
+        };
         let own_char_width = char_width * own_font_size / font_size.max(1.);
         let px = |length: CssLength| length.px(own_font_size, own_char_width, 0.).max(0.);
         let border = self.border.drawn_widths().unwrap_or_default();
@@ -754,7 +783,7 @@ pub fn decorations_from_options(key: &str, options: &Value) -> Vec<TextDecoratio
         .flatten()
         .filter_map(|option| {
             let range = &option["range"];
-            let position = |line: &str, column: &str| Some(Position::new((range[line].as_u64()? as usize).saturating_sub(1), (range[column].as_u64()? as usize).saturating_sub(1)));
+            let position = |line: &str, column: &str| Some(host_position(range[line].as_u64()? as usize, range[column].as_u64()? as usize));
             let mut decoration = TextDecoration::new(key, position("startLineNumber", "startColumn")?, position("endLineNumber", "endColumn")?);
             decoration.render_options = InstanceRenderOptions::from_options(&option["renderOptions"]).map(Box::new);
             decoration.hover_message = match &option["hoverMessage"] {
@@ -771,7 +800,16 @@ pub fn decorations_from_options(key: &str, options: &Value) -> Vec<TextDecoratio
 /// `$trySetDecorationsFast(id, key, ranges)`: four 1-based numbers per range.
 pub fn decorations_from_numbers(key: &str, numbers: &Value) -> Vec<TextDecoration> {
     let numbers: Vec<usize> = numbers.as_array().into_iter().flatten().filter_map(Value::as_u64).map(|number| number as usize).collect();
-    numbers.chunks_exact(4).map(|range| TextDecoration::new(key, Position::new(range[0].saturating_sub(1), range[1].saturating_sub(1)), Position::new(range[2].saturating_sub(1), range[3].saturating_sub(1)))).collect()
+    numbers.chunks_exact(4).map(|range| TextDecoration::new(key, host_position(range[0], range[1]), host_position(range[2], range[3]))).collect()
+}
+
+/// A 1-based position of the host, its column in UTF-16 units; a line below 1 is the model's start
+/// (textModel.ts `_validateRangeRelaxedNoAllocations`).
+fn host_position(line: usize, column: usize) -> Position {
+    match line {
+        0 => Position::default(),
+        line => Position::new(line - 1, column.saturating_sub(1)),
+    }
 }
 
 /// Puts each `before` and `after` injected text at its decoration's start and end, which their own stickiness
@@ -793,14 +831,18 @@ pub(super) fn place_decoration_content(decorations: &[TextDecoration], injected_
 }
 
 impl super::OpenEditor {
-    /// Sets the decorations of the built-in `key`, keeping the extensions'. The `before` and `after` injections name
-    /// their decorations by index, so they follow the indices the others move to.
+    /// Sets the decorations of `key`, keeping the others'. The `before` and `after` injections name their decorations
+    /// by index, so they follow the indices the others move to; `decorations` get none, as a built-in key has none.
     pub fn replace_decorations(&mut self, key: &str, decorations: Vec<TextDecoration>) {
         let mut moved_to = Vec::with_capacity(self.text_decorations.len());
         let mut kept = 0;
         for decoration in &self.text_decorations {
-            moved_to.push((decoration.key != key).then_some(kept));
-            kept += usize::from(decoration.key != key);
+            if decoration.key == key {
+                moved_to.push(None);
+            } else {
+                moved_to.push(Some(kept));
+                kept += 1;
+            }
         }
         self.text_decorations.retain(|decoration| decoration.key != key);
         self.text_decorations.extend(decorations);
@@ -884,7 +926,7 @@ mod tests {
             "hoverMessage": { "value": "blame" },
         }]));
         let own_before = own[0].render_options.as_ref().unwrap().attachment(true, 0).unwrap();
-        let style = ContentStyle::resolve(kind.style(true).before.as_ref().unwrap().declarations.iter().chain(&own_before.declarations));
+        let style = ContentStyle::cascade(kind.style(true).before.as_ref(), Some(own_before));
         assert_eq!(style.color, Some(CssValue::Theme("editorLineNumber.foreground".into())));
         assert_eq!(style.margin, [CssLength::Px(0.), CssLength::Em(1.5), CssLength::Px(0.), CssLength::Px(0.)]);
         assert_eq!((style.width, style.padding[1], style.font_size), (Some(CssLength::Ch(20.)), CssLength::Ch(1.), Some(CssLength::Percent(90.))));
@@ -963,6 +1005,7 @@ mod tests {
     fn ranges_become_zero_based_positions() {
         let fast = decorations_from_numbers("k", &json!([1, 1, 2, 5, 3, 2, 3, 4]));
         assert_eq!((fast[1].start, fast[1].end), (Position::new(2, 1), Position::new(2, 3)));
+        assert_eq!(decorations_from_numbers("k", &json!([0, 5, 1, 3]))[0].start, Position::default());
         let options = decorations_from_options("k", &json!([{ "range": { "startLineNumber": 4, "startColumn": 1, "endLineNumber": 4, "endColumn": 7 }, "renderOptions": { "after": { "contentText": "x" } } }]));
         assert_eq!(options[0].start, Position::new(3, 0));
         assert!(options[0].render_options.is_some());

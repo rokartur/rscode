@@ -70,7 +70,7 @@ impl Workbench {
     /// `css_value_color` of a value nested `depth` functions or layers deep: an extension's CSS could nest deep
     /// enough to overflow the stack, so past 8 levels it is no color.
     fn nested_css_color(&self, css: &str, depth: usize) -> Option<Rgba> {
-        if depth > 8 {
+        if depth >= 8 {
             return None;
         }
         let nested = |css: &str| self.nested_css_color(css, depth + 1);
@@ -90,7 +90,7 @@ impl Workbench {
             }
             let color = |part: &str| -> Option<(Rgba, Option<f32>)> {
                 let tokens = css_tokens(part);
-                let percent = tokens.iter().find_map(|token| token.strip_suffix('%')?.parse::<f32>().ok()).map(|percent| percent / 100.);
+                let percent = tokens.iter().find_map(|token| token.strip_suffix('%')?.parse::<f32>().ok().filter(|percent| (0. ..=100.).contains(percent))).map(|percent| percent / 100.);
                 Some((tokens.iter().find_map(|token| nested(token))?, percent))
             };
             let ((a, pa), (b, pb)) = (color(a)?, color(b)?);
@@ -290,34 +290,51 @@ impl Workbench {
         let text = &editor.document().lines[line];
         let byte = |column: usize| expand_tabs(&text.chars().take(column).collect::<String>(), tab_size).len();
         let mut styles = Vec::new();
+        let dark = !self.theme.kind.is_light();
         for decoration in decorations.iter().filter(|decoration| decoration.start.line <= line && line <= decoration.end.line) {
             let Some(style) = self.decoration_style(decoration) else { continue };
-            // A built-in decoration's rule is in another sheet: it goes under every registered type's.
-            let order = self.editors.decoration_types.get(&decoration.key).map_or(usize::MAX, |decoration_type| decoration_type.order);
-            let (underline, strikethrough) = style.text_decoration.as_deref().map(|decoration| self.text_lines(decoration)).unwrap_or_default();
-            let highlight = HighlightStyle {
-                color: self.text_decoration_color(&style.color).map(Into::into),
-                font_style: (style.font_style.as_deref() == Some("italic")).then_some(FontStyle::Italic),
-                font_weight: style.font_weight.as_deref().and_then(font_weight),
-                fade_out: style.opacity.map(|opacity| 1. - opacity),
-                underline,
-                strikethrough,
-                ..Default::default()
-            };
-            if highlight == HighlightStyle::default() {
-                continue;
-            }
             let (from, to) = match style.is_whole_line {
                 true => (0, text.chars().count()),
                 false => (if line == decoration.start.line { decoration.start.column } else { 0 }, if line == decoration.end.line { decoration.end.column } else { text.chars().count() }),
             };
-            if from < to {
-                styles.push((order, byte(from)..byte(to), highlight));
+            if from >= to {
+                continue;
+            }
+            // A registered type's unthemed and themed rules rank apart; a built-in decoration's rule is in another
+            // sheet and goes under every registered type's.
+            let (order, unthemed, themed) = match self.editors.decoration_types.get(&decoration.key) {
+                Some(decoration_type) => {
+                    let (unthemed, themed) = decoration_type.rules(dark);
+                    (decoration_type.order, unthemed, Some(themed))
+                }
+                None => (usize::MAX, style.as_ref(), None),
+            };
+            for (is_themed, rule) in [(false, Some(unthemed)), (true, themed)] {
+                let Some(rule) = rule else { continue };
+                let highlight = self.text_highlight(rule);
+                if highlight != HighlightStyle::default() {
+                    styles.push(((is_themed, std::cmp::Reverse(order)), byte(from)..byte(to), highlight));
+                }
             }
         }
-        // The type registered first has its rule last in the sheet: it goes on top.
-        styles.sort_by_key(|(order, ..)| std::cmp::Reverse(*order));
+        // A `.vs-dark` rule is more specific than every unthemed one; among equals, the type registered first has its
+        // rule last in the sheet and goes on top.
+        styles.sort_by_key(|(rank, ..)| *rank);
         styles.into_iter().map(|(_, range, highlight)| (range, highlight)).collect()
+    }
+
+    /// The text style of one range rule.
+    fn text_highlight(&self, style: &DecorationStyle) -> HighlightStyle {
+        let (underline, strikethrough) = style.text_decoration.as_deref().map(|decoration| self.text_lines(decoration)).unwrap_or_default();
+        HighlightStyle {
+            color: self.text_decoration_color(&style.color).map(Into::into),
+            font_style: (style.font_style.as_deref() == Some("italic")).then_some(FontStyle::Italic),
+            font_weight: style.font_weight.as_deref().and_then(font_weight),
+            fade_out: style.opacity.map(|opacity| 1. - opacity),
+            underline,
+            strikethrough,
+            ..Default::default()
+        }
     }
 
     /// `overviewRulerColor` marks: first and last line, color and `OverviewRulerLane`.

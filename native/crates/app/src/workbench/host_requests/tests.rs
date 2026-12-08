@@ -160,8 +160,8 @@ fn decorations_merge_their_render_options_track_edits_and_show_their_hover_messa
 }
 
 /// Where two types color one range, the one registered first wins (its rule is last in the sheet), whatever the
-/// order they are set in; an extension's range is clamped to the model; a built-in decoration set around an
-/// extension's keeps its content at its decoration.
+/// order they are set in, and a themed rule over both; an extension's range is clamped to the model; a built-in
+/// decoration set around an extension's keeps its content at its decoration.
 #[gpui::test]
 fn the_first_registered_type_wins_ranges_are_clamped_and_built_in_decorations_keep_the_content(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("decoration-order", cx);
@@ -172,12 +172,20 @@ fn the_first_registered_type_wins_ranges_are_clamped_and_built_in_decorations_ke
     request("$registerTextEditorDecorationType", vec![json!("test"), json!("B"), json!({ "color": "#0000ff" })], cx).unwrap();
     request("$trySetDecorationsFast", vec![json!(id), json!("A"), json!([1, 1, 1, 4])], cx).unwrap();
     request("$trySetDecorationsFast", vec![json!(id), json!("B"), json!([1, 1, 1, 4])], cx).unwrap();
-    let colors = workbench.read_with(cx, |workbench, _| {
-        let editor = workbench.editors.active().unwrap();
-        workbench.text_decoration_styles(editor, &Workbench::decorations_on(editor, 0..=0), 0, 4).into_iter().map(|(_, style)| style.color).collect::<Vec<_>>()
-    });
+    let drawn = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let editor = workbench.editors.active().unwrap();
+            let styles = workbench.text_decoration_styles(editor, &Workbench::decorations_on(editor, 0..=0), 0, 4);
+            crate::workbench::editor_view::text_decorations::overlay_text_decoration_styles(Vec::new(), &styles)[0].1.color
+        })
+    };
     let color = |hex: u32| Some(gpui::Hsla::from(gpui::rgb(hex)));
-    assert_eq!(colors, [color(0x0000ff), color(0xff0000)]);
+    assert_eq!(drawn(cx), color(0xff0000));
+    // A theme kind's rule is more specific than every type's unthemed one.
+    request("$registerTextEditorDecorationType", vec![json!("test"), json!("C"), json!({ "light": { "color": "#00ff00" }, "dark": { "color": "#00ff00" } })], cx).unwrap();
+    request("$trySetDecorationsFast", vec![json!(id), json!("C"), json!([1, 1, 1, 4])], cx).unwrap();
+    assert_eq!(drawn(cx), color(0x00ff00));
+    request("$removeTextEditorDecorationType", vec![json!("C")], cx).unwrap();
 
     let range = json!({ "startLineNumber": 99, "startColumn": 9, "endLineNumber": 2, "endColumn": 99 });
     request("$trySetDecorations", vec![json!(id), json!("B"), json!([{ "range": range }])], cx).unwrap();
