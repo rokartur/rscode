@@ -135,8 +135,8 @@ struct ErrorReport {
     backend_error_reported: bool,
 }
 
-/// The callback is dropped here, not on the watcher's thread: a channel sender in it, dropped there, would drop or wake
-/// the GPUI foreground task that receives from it off the main thread.
+/// The callback and the error handler are dropped here, not on the watcher's thread: a channel sender in them, dropped
+/// there, would drop or wake the GPUI foreground task that receives from it off the main thread.
 impl Drop for Watcher {
     fn drop(&mut self) {
         self.on_changes.lock().unwrap().take();
@@ -162,7 +162,8 @@ impl Watcher {
         Ok(watcher)
     }
 
-    /// fileService.ts `onDidWatchError`: every error of a watch, the ones `watch` returns and those notify meets later.
+    /// fileService.ts `onDidWatchError`: every error of a watch: returned by `watch`, met when `unwatch` or the poller
+    /// registers it again, and met later by notify.
     pub fn on_error(&self, on_error: OnError) {
         self.errors.lock().unwrap().on_error = Some(on_error);
     }
@@ -182,14 +183,14 @@ impl Watcher {
         let uncovered = !covered_by_recursive(&watches, &real_root);
         let suspended = uncovered && matches!(path.try_exists(), Ok(false));
         let registered = uncovered && !suspended;
-        // Before notify watches: it reports the limit of a folder created meanwhile to the event handler.
+        // Every recursive watch, before notify watches: it reports the limit of a folder created meanwhile to the event
+        // handler, and a covered or suspended one may be registered later.
         if recursive {
             self.recursive_roots.lock().unwrap().insert(id, (path.to_path_buf(), real_root.clone()));
         }
         if registered {
-            let shared = recursive && watches.values().any(|other| other.registered && other.root.starts_with(path));
-            let registering = register(&mut self.fs_events.lock().unwrap(), path, recursive, shared, &self.errors);
-            if let Err(error) = registering {
+            let nested = registered_below(&watches, path, recursive);
+            if let Err(error) = register(&mut self.fs_events.lock().unwrap(), path, recursive, &nested, &self.errors) {
                 self.recursive_roots.lock().unwrap().remove(&id);
                 return Err(error);
             }
@@ -220,9 +221,9 @@ impl Watcher {
             if covered_by_recursive(&watches, &watches[&id].real_root) {
                 continue;
             }
-            let shared = watches[&id].recursive && watches.values().any(|other| other.registered && other.root.starts_with(&watches[&id].root));
+            let nested = registered_below(&watches, &watches[&id].root, watches[&id].recursive);
             let other = watches.get_mut(&id).expect("listed above");
-            other.registered = register(&mut fs_events, &other.root, other.recursive, shared, &self.errors).inspect_err(|error| eprintln!("[File Watcher] {}: {error}", other.root.display())).is_ok();
+            other.registered = register(&mut fs_events, &other.root, other.recursive, &nested, &self.errors).inspect_err(|error| eprintln!("[File Watcher] {}: {error}", other.root.display())).is_ok();
         }
     }
 
@@ -295,11 +296,11 @@ fn resume_appeared(polled: &Polled) -> bool {
         let root = watches[&id].root.clone();
         let real_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
         let uncovered = !covered_by_recursive(&watches, &real_root);
-        let shared = watches[&id].recursive && watches.values().any(|other| other.registered && other.root.starts_with(&root));
+        let nested = registered_below(&watches, &root, watches[&id].recursive);
         let watch = watches.get_mut(&id).expect("listed above");
         // baseWatcher.ts `resumeWatchRequest` goes through `doWatch`.
         watch.registered = uncovered
-            && register(&mut fs_events.lock().unwrap(), &root, watch.recursive, shared, &errors).inspect_err(|error| eprintln!("[File Watcher] {}: {error}", root.display())).is_ok();
+            && register(&mut fs_events.lock().unwrap(), &root, watch.recursive, &nested, &errors).inspect_err(|error| eprintln!("[File Watcher] {}: {error}", root.display())).is_ok();
         watch.suspended = false;
         if watch.recursive {
             recursive_roots.lock().unwrap().insert(id, (root.clone(), real_root.clone()));
@@ -338,7 +339,7 @@ fn suspend_deleted_root(watches: &mut HashMap<u64, Watch>, path: &Path, fs_event
 /// parcelWatcher.ts `startWatching`: a recursive subscription that fails is `onUnexpectedError`; a path that is not a
 /// folder it can stat is not (`isPathValid` fails the watch first, and baseWatcher.ts watches it until it is).
 fn failed_watch(error: notify::Error, path: &Path, recursive: bool) -> notify::Error {
-    if recursive && std::fs::metadata(path).is_ok_and(|metadata| metadata.is_dir()) { unexpected(error) } else { error }
+    if recursive && path.is_dir() { unexpected(error) } else { error }
 }
 
 /// parcelWatcher.ts `onUnexpectedError`: the watch limit becomes its `Inotify limit reached (ENOSPC)`, any other error
@@ -357,18 +358,18 @@ pub const RECURSIVE_WATCH_LIMIT: &str = "Inotify limit reached (ENOSPC)";
 
 /// parcelWatcher.ts `enospcErrorLogged`: the recursive watcher reports the watch limit once; nodejsWatcherLib.ts reports
 /// a flat watch's each time.
-pub fn is_recursive_watch_limit(error: &notify::Error) -> bool {
+pub fn is_recursive_watch_limit(error: &WatchError) -> bool {
     matches!(&error.kind, notify::ErrorKind::Generic(message) if message == RECURSIVE_WATCH_LIMIT)
 }
 
 /// workspaceWatcher.ts `msg.indexOf('EUNKNOWN') >= 0`.
-pub fn is_unexpected(error: &notify::Error) -> bool {
+pub fn is_unexpected(error: &WatchError) -> bool {
     matches!(&error.kind, notify::ErrorKind::Generic(message) if message.contains("(EUNKNOWN)"))
 }
 
 /// workspaceWatcher.ts `msg.indexOf('ENOSPC') >= 0`: notify reports inotify's ENOSPC as `MaxFilesWatch`, an io error
 /// (`StorageFull`) elsewhere.
-pub fn is_watch_limit(error: &notify::Error) -> bool {
+pub fn is_watch_limit(error: &WatchError) -> bool {
     match &error.kind {
         notify::ErrorKind::MaxFilesWatch => true,
         notify::ErrorKind::Generic(_) => is_recursive_watch_limit(error),
@@ -390,19 +391,40 @@ fn report(errors: &Errors, error: &notify::Error) -> bool {
     true
 }
 
-/// fileService.ts `onDidWatchError` hears every error of a watch, the returned ones too. `shared`: another registered
-/// watch is at or below `root`, so notify's watches there stay.
-fn register(fs_events: &mut notify::RecommendedWatcher, root: &Path, recursive: bool, shared: bool, errors: &Errors) -> notify::Result<()> {
-    let mode = if recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive };
-    let Err(error) = fs_events.watch(root, mode) else { return Ok(()) };
-    // notify's inotify walk keeps the folders it watched before the one that failed, against the limit. FSEvents'
-    // `unwatch` would restart its stream.
-    if cfg!(target_os = "linux") && recursive && !shared {
-        let _ = fs_events.unwatch(root);
+/// notify's watch of `root`. A failure is undone on Linux, tagged as parcelWatcher.ts `startWatching` does and
+/// reported (fileService.ts `onDidWatchError` hears the returned errors too). `nested`: `registered_below`.
+fn register(fs_events: &mut notify::RecommendedWatcher, root: &Path, recursive: bool, nested: &[(PathBuf, bool)], errors: &Errors) -> notify::Result<()> {
+    let Err(error) = fs_events.watch(root, mode(recursive)) else { return Ok(()) };
+    // notify's inotify walk keeps the folders it watched before the one that failed, against the limit, and its
+    // `unwatch` also drops the registered watches below `root`, so those are watched again.
+    if cfg!(target_os = "linux") && recursive {
+        if let Err(error) = fs_events.unwatch(root)
+            && !matches!(error.kind, notify::ErrorKind::WatchNotFound)
+        {
+            eprintln!("[File Watcher] {}: {error}", root.display());
+        }
+        for (below, below_recursive) in nested {
+            if let Err(error) = fs_events.watch(below, mode(*below_recursive)) {
+                eprintln!("[File Watcher] {}: {error}", below.display());
+            }
+        }
     }
     let error = failed_watch(error, root, recursive);
     report(errors, &error);
     Err(error)
+}
+
+/// The registered watches at or below a recursive `root`, which undoing its failed watch on Linux must keep; none
+/// elsewhere, so a flat watch skips the scan (issue 116).
+fn registered_below(watches: &HashMap<u64, Watch>, root: &Path, recursive: bool) -> Vec<(PathBuf, bool)> {
+    if !cfg!(target_os = "linux") || !recursive {
+        return Vec::new();
+    }
+    watches.values().filter(|watch| watch.registered && watch.root.starts_with(root)).map(|watch| (watch.root.clone(), watch.recursive)).collect()
+}
+
+fn mode(recursive: bool) -> RecursiveMode {
+    if recursive { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive }
 }
 
 fn covered_by_recursive(watches: &HashMap<u64, Watch>, real_path: &Path) -> bool {
@@ -414,7 +436,7 @@ fn forward(event: notify::Result<notify::Event>, sender: &Sender<Change>, errors
     let event = match event {
         Ok(event) => event,
         Err(error) => {
-            if error.paths.is_empty() && std::mem::replace(&mut errors.lock().unwrap().backend_error_reported, true) {
+            if error.paths.is_empty() && !is_watch_limit(&error) && std::mem::replace(&mut errors.lock().unwrap().backend_error_reported, true) {
                 return;
             }
             // parcelWatcher.ts `onUnexpectedError` is the recursive watcher's; nodejsWatcherLib.ts only logs the error
@@ -606,6 +628,10 @@ mod tests {
         let slot = reporting_to(Arc::new(move |error: &notify::Error| errors.send(is_watch_limit(error)).unwrap()));
         forward(Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch)), &sender, &slot, &Mutex::default());
         assert_eq!(seen.try_recv(), Ok(true));
+        // notify's inotify loop reports a failing read on every turn: the first only, also for flat watches.
+        forward(Err(notify::Error::io(std::io::Error::other("read failed"))), &sender, &slot, &Mutex::default());
+        forward(Err(notify::Error::io(std::io::Error::other("read failed"))), &sender, &slot, &Mutex::default());
+        assert_eq!(seen.try_iter().count(), 1);
     }
 
     /// parcelWatcher.ts `onUnexpectedError`: another error of the backend below a recursive watch, or of the whole
@@ -835,6 +861,40 @@ mod tests {
         }
         assert!(seen.iter().any(|change| change.path == file), "{seen:?}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A recursive watch that fails partway through notify's inotify walk is undone, and a registered watch below its
+    /// root keeps its events.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_watch_below_a_failed_recursive_watch_keeps_its_events() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("files-watch-undone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::create_dir_all(dir.join("denied")).unwrap();
+        let (sender, receiver) = channel();
+        let mut watcher = Watcher::new(move |changes| sender.send(changes).unwrap()).unwrap();
+        watcher.watch(1, &dir.join("a"), false, &[]).unwrap();
+        std::fs::set_permissions(dir.join("denied"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let failed = watcher.watch(2, &dir, true, &[]);
+        std::fs::set_permissions(dir.join("denied"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        if failed.is_ok() {
+            std::fs::remove_dir_all(&dir).unwrap();
+            return eprintln!("skipped: a folder without read permission can be watched (root)");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let file = dir.join("a/file.txt");
+        std::fs::write(&file, "").unwrap();
+        let mut seen = Vec::new();
+        while let Ok(changes) = receiver.recv_timeout(Duration::from_secs(3)) {
+            seen.extend(changes);
+            if seen.iter().any(|change| change.path == file) {
+                break;
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(seen.iter().any(|change| change.path == file), "{seen:?}");
     }
 
     /// baseWatcher.ts `onMonitoredPathAdded`: a folder missing when watched is reported added once it exists, then watched.
