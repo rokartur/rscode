@@ -432,7 +432,7 @@ impl Stroke {
                         width = px;
                     } else if let Some(line) = line_style(&token) {
                         style = line;
-                    } else {
+                    } else if !token.eq_ignore_ascii_case("currentcolor") {
                         color = Some(CssValue::Css(token));
                     }
                 }
@@ -442,7 +442,8 @@ impl Stroke {
                 }
                 set_sides(self, width, style);
             }
-            "color" => self.color = tokens.into_iter().next().map(CssValue::Css),
+            // `currentColor` is the stroke's `None`.
+            "color" => self.color = tokens.into_iter().next().filter(|token| !token.eq_ignore_ascii_case("currentcolor")).map(CssValue::Css),
             "style" => match side {
                 Some(side) => self.styles[side] = tokens.first().and_then(|token| line_style(token)).unwrap_or(self.styles[side]),
                 None => {
@@ -671,6 +672,24 @@ impl ContentStyle {
             }
         }
         Cow::Owned(text)
+    }
+
+    /// Drops the collapsible spaces a line box removes at its `start` and its `end`.
+    pub fn trim_collapsible(&mut self, start: bool, end: bool) {
+        if self.white_space_pre {
+            return;
+        }
+        let text = self.text();
+        let mut trimmed: &str = &text;
+        if start {
+            trimmed = trimmed.trim_start_matches(' ');
+        }
+        if end {
+            trimmed = trimmed.trim_end_matches(' ');
+        }
+        if trimmed.len() != self.content_text.as_ref().map_or(0, String::len) {
+            self.content_text = Some(trimmed.to_string());
+        }
     }
 
     /// The box of its text in an editor font of `font_size` with chars `char_width` wide.
@@ -1028,6 +1047,22 @@ mod tests {
     fn a_no_break_space_does_not_collapse() {
         let style = ContentStyle { content_text: Some("\u{a0}\u{a0}a  b".into()), ..ContentStyle::default() };
         assert_eq!(style.text(), "\u{a0}\u{a0}a b");
+    }
+
+    #[test]
+    fn a_line_box_drops_the_collapsible_spaces_at_its_edges() {
+        let trimmed = |text: &str, start: bool, end: bool| {
+            let mut style = ContentStyle { content_text: Some(text.into()), ..ContentStyle::default() };
+            style.trim_collapsible(start, end);
+            style.text().into_owned()
+        };
+        assert_eq!((trimmed("  x  ", true, false), trimmed("  x  ", false, true), trimmed("\u{a0}x ", true, true)), ("x ".to_string(), " x".to_string(), "\u{a0}x".to_string()));
+    }
+
+    #[test]
+    fn current_color_strokes_take_the_text_color() {
+        assert_eq!(DecorationStyle::from_options(&json!({ "border": "1px solid currentColor" }), true).border.color, None);
+        assert_eq!(DecorationStyle::from_options(&json!({ "border": "1px solid red", "borderColor": "currentcolor" }), true).border.color, None);
     }
 
     /// An extension's lengths, sizes and opacities stay finite and in range.

@@ -2161,8 +2161,9 @@ impl Workbench {
                 content = content.children(inner_corners).children(pieces);
                 let line_bracket_guides = editor.view_bracket_guides(view_line, bracket_guides.get(index.wrapping_sub(guides_start)).map_or(&[][..], Vec::as_slice));
                 // indentGuides.ts: a visible column counts from the view line's left, past a wrap too, and from
-                // the left of its first char (`visibleRangeForPosition` of column 1): after a decoration's `before`.
-                let guide_shift = shift + if segment.first { (layout.char_x(0) - layout.x(0)) * char_width } else { 0. };
+                // the left of its first char (`visibleRangeForPosition` of column 1): after a decoration's `before`, a
+                // pseudo element, and not after an inlay hint or ghost text, which are in the view line.
+                let guide_shift = shift + if segment.first { decoration_before_columns(editor, index) * char_width } else { 0. };
                 for level in (0..editor.view_indent_guides(view_line)).filter(|_| indentation) {
                     let indent_column = level * editor.document().indentation.indent_size() + 1;
                     let x = (indent_column - 1) as f32 * char_width;
@@ -3225,6 +3226,14 @@ pub(super) enum LineNumbers {
 /// A comment's reply or edit editor (simpleCommentEditor.ts).
 fn is_comment_input(editor: &OpenEditor) -> bool {
     editor.document().scheme == super::comments::INPUT_SCHEME
+}
+
+/// The columns the `before` contents at the start of model line `line` take.
+fn decoration_before_columns(editor: &OpenEditor, line: usize) -> f32 {
+    let start = Position::new(line, 0);
+    let first = editor.injected_text.partition_point(|injection| injection.position < start);
+    let at_start = editor.injected_text[first..].iter().take_while(|injection| injection.position == start);
+    at_start.filter(|injection| injection.owner == crate::editor::injected_text::InjectionOwner::DecorationContent).map(|injection| injection.columns).sum()
 }
 
 /// lineNumbers.ts `_getLineRenderLineNumber` for the zero-based `line` with the primary cursor on `cursor_line`.

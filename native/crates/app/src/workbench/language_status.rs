@@ -16,6 +16,7 @@ use crate::commands::Outcome;
 use crate::editor::marker_decorations::MAX_MARKER_DECORATIONS;
 use crate::language_features::{Candidate, LanguageFeatures};
 use crate::main_thread_status_bar::StatusEntry;
+use crate::theme::over;
 use crate::notifications::{Node, parse_linked_text};
 
 #[cfg(test)]
@@ -516,16 +517,6 @@ fn linked_text_label(text: &str) -> String {
         }
     }
     label
-}
-
-/// CSS source-over of two translucent colors.
-fn over(top: Rgba, bottom: Rgba) -> Rgba {
-    let a = top.a + bottom.a * (1. - top.a);
-    if a == 0. {
-        return top;
-    }
-    let channel = |top_channel: f32, bottom_channel: f32| (top_channel * top.a + bottom_channel * bottom.a * (1. - top.a)) / a;
-    Rgba { r: channel(top.r, bottom.r), g: channel(top.g, bottom.g), b: channel(top.b, bottom.b), a }
 }
 
 /// The width of a `$(icon)` label in the hover: its text plus one codicon per icon.

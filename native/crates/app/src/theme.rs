@@ -463,6 +463,16 @@ fn less_prominent(color: Rgba, background: Rgba, factor: f32, transparency: f32)
     from_hsla(h, s, l, round3(a * transparency as f64))
 }
 
+/// CSS source-over of two translucent colors.
+pub(crate) fn over(top: Rgba, bottom: Rgba) -> Rgba {
+    let a = top.a + bottom.a * (1. - top.a);
+    if a == 0. {
+        return top;
+    }
+    let channel = |top_channel: f32, bottom_channel: f32| (top_channel * top.a + bottom_channel * bottom.a * (1. - top.a)) / a;
+    Rgba { r: channel(top.r, bottom.r), g: channel(top.g, bottom.g), b: channel(top.b, bottom.b), a }
+}
+
 /// CSS `color-mix(in srgb, color amount, background)`, interpolated premultiplied: a mix with `transparent` keeps the
 /// color and lowers its alpha.
 pub(crate) fn color_mix(color: Rgba, amount: f32, background: Rgba) -> Rgba {

@@ -15,6 +15,7 @@ use crate::editor::decoration_types::{ContentStyle, CssLength, CssValue, Decorat
 use crate::editor::injected_text::{InjectedText, InjectionOwner, LineLayout, WrapWidth};
 use crate::editor::{OpenEditor, Position, expand_tabs};
 use crate::workbench::content_hover::{Anchor, Part, PartContent, Participant};
+use crate::theme::{color_mix, over};
 use crate::workbench::inlay_hints::EDITOR_CHAR_EM;
 
 impl Workbench {
@@ -37,17 +38,22 @@ impl Workbench {
         Some(Cow::Owned(DecorationStyle::from_options(&options, dark)))
     }
 
-    /// The `before` (`side` 0) or `after` (1) of a decoration: its type's declarations and its own `renderOptions`
-    /// in CSS cascade order. Without a `content` the pseudo element is not generated.
-    fn decoration_content_style(&self, decoration: &TextDecoration, side: usize) -> Option<ContentStyle> {
+    /// The `before` (`side` 0) or `after` (1) of a decoration in `editor`: its type's declarations and its own
+    /// `renderOptions` in CSS cascade order. Without a `content` the pseudo element is not generated.
+    fn decoration_content_style(&self, editor: &OpenEditor, decoration: &TextDecoration, side: usize) -> Option<ContentStyle> {
         let style = self.decoration_style(decoration)?;
         let own = decoration.render_options.as_ref().and_then(|options| options.attachment(!self.theme.kind.is_light(), side));
         let base = if side == 0 { style.before.as_ref() } else { style.after.as_ref() };
         if base.is_none() && own.is_none() {
             return None;
         }
-        let content = ContentStyle::cascade(base, own);
-        content.content_text.is_some().then_some(content)
+        let mut content = ContentStyle::cascade(base, own);
+        content.content_text.as_ref()?;
+        // The view line's `nowrap` drops collapsible spaces at a line's start and end, and an inline block is a line.
+        let starts_line = side == 0 && decoration.start.column == 0;
+        let ends_line = side == 1 && editor.document().lines[decoration.end.line].chars().nth(decoration.end.column).is_none();
+        content.trim_collapsible(starts_line || content.inline_block, ends_line || content.inline_block);
+        Some(content)
     }
 
     fn text_decoration_color(&self, color: &Option<CssValue>) -> Option<Rgba> {
@@ -100,7 +106,13 @@ impl Workbench {
                 (None, Some(pb)) => (1. - pb, pb),
                 (None, None) => (0.5, 0.5),
             };
-            return Some(mix(a, pa, b, pb));
+            // css-color-5: the weights scaled to add up to 1, and an alpha multiplier when they add up to less.
+            let sum = pa + pb;
+            if sum <= 0. {
+                return None;
+            }
+            let mixed = color_mix(a, pa / sum, b);
+            return Some(Rgba { a: mixed.a * sum.min(1.), ..mixed });
         }
         let Some(variable) = function_arguments(css, "var") else { return css_color(css) };
         let (name, fallback) = variable.split_once(',').map_or((variable, None), |(name, fallback)| (name, Some(fallback)));
@@ -183,7 +195,7 @@ impl Workbench {
         let mut injections = Vec::new();
         for (index, decoration) in editor.text_decorations.iter().enumerate() {
             for (side, position) in [(0, decoration.start), (1, decoration.end)] {
-                let Some(content) = self.decoration_content_style(decoration, side) else { continue };
+                let Some(content) = self.decoration_content_style(editor, decoration, side) else { continue };
                 let layout = content.layout(font_size, char_width);
                 // An empty box shows nothing and takes no room.
                 if layout.width <= 0. && layout.advance() == 0. {
@@ -199,7 +211,7 @@ impl Workbench {
     /// One `before` or `after` box: its margins around it, its border, padding, background and inset shadow, and its
     /// text in the editor font unless it gives its own size or family.
     pub(super) fn decoration_content_element(&self, editor: &OpenEditor, id: usize, left: f32, line_height: f32) -> Option<AnyElement> {
-        let content = self.decoration_content_style(editor.text_decorations.get(id / 2)?, id % 2)?;
+        let content = self.decoration_content_style(editor, editor.text_decorations.get(id / 2)?, id % 2)?;
         let font_size = self.editor_font_size(editor);
         let char_width = font_size * EDITOR_CHAR_EM;
         let layout = content.layout(font_size, char_width);
@@ -236,8 +248,8 @@ impl Workbench {
         if let Some((widths, color)) = self.stroke_color(&content.border, &content.color) {
             element = bordered(element, widths, color, content.border.is_dashed());
         }
-        if content.font_style.as_deref() == Some("italic") {
-            element = element.italic();
+        if let Some(style) = content.font_style.as_deref().and_then(font_style) {
+            element.text_style().font_style = Some(style);
         }
         if let Some(weight) = content.font_weight.as_deref().and_then(font_weight) {
             element = element.font_weight(weight);
@@ -328,7 +340,7 @@ impl Workbench {
         let (underline, strikethrough) = style.text_decoration.as_deref().map(|decoration| self.text_lines(decoration)).unwrap_or_default();
         HighlightStyle {
             color: self.text_decoration_color(&style.color).map(Into::into),
-            font_style: (style.font_style.as_deref() == Some("italic")).then_some(FontStyle::Italic),
+            font_style: style.font_style.as_deref().and_then(font_style),
             font_weight: style.font_weight.as_deref().and_then(font_weight),
             fade_out: style.opacity.map(|opacity| 1. - opacity),
             underline,
@@ -426,6 +438,16 @@ pub(in crate::workbench) fn overlay_text_decoration_styles(base: Vec<(Range<usiz
     result
 }
 
+/// A CSS `font-style`, which replaces an italic token's when it is `normal`.
+fn font_style(style: &str) -> Option<FontStyle> {
+    match style.trim() {
+        "normal" => Some(FontStyle::Normal),
+        "italic" => Some(FontStyle::Italic),
+        style if style.starts_with("oblique") => Some(FontStyle::Oblique),
+        _ => None,
+    }
+}
+
 /// A CSS `font-weight`, which replaces a bold token's when it is `normal`; `bolder` and `lighter` are taken as
 /// relative to a normal weight.
 fn font_weight(weight: &str) -> Option<FontWeight> {
@@ -440,29 +462,6 @@ fn font_weight(weight: &str) -> Option<FontWeight> {
 /// The arguments of the CSS function `name`, when `css` is a call of it.
 fn function_arguments<'a>(css: &'a str, name: &str) -> Option<&'a str> {
     css.trim().strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')')
-}
-
-/// `above` painted over `below` (source-over).
-fn over(above: Rgba, below: Rgba) -> Rgba {
-    let a = above.a + below.a * (1. - above.a);
-    if a == 0. {
-        return Rgba { r: 0., g: 0., b: 0., a: 0. };
-    }
-    let channel = |top: f32, bottom: f32| (top * above.a + bottom * below.a * (1. - above.a)) / a;
-    Rgba { r: channel(above.r, below.r), g: channel(above.g, below.g), b: channel(above.b, below.b), a }
-}
-
-/// css-color-5 `color-mix()` in sRGB: premultiplied by alpha, the weights scaled to add up to 1 and an alpha
-/// multiplier when they add up to less.
-fn mix(a: Rgba, pa: f32, b: Rgba, pb: f32) -> Rgba {
-    let sum = pa + pb;
-    if sum <= 0. {
-        return Rgba { r: 0., g: 0., b: 0., a: 0. };
-    }
-    let (wa, wb) = (pa / sum, pb / sum);
-    let alpha = a.a * wa + b.a * wb;
-    let channel = |x: f32, y: f32| if alpha == 0. { 0. } else { (x * a.a * wa + y * b.a * wb) / alpha };
-    Rgba { r: channel(a.r, b.r), g: channel(a.g, b.g), b: channel(a.b, b.b), a: alpha * sum.min(1.) }
 }
 
 fn bordered(area: Div, widths: [f32; 4], color: Rgba, dashed: bool) -> Div {
