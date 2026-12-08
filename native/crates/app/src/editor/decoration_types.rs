@@ -280,7 +280,8 @@ fn side_index(side: &str) -> Option<usize> {
     ["top", "right", "bottom", "left"].iter().position(|name| *name == side)
 }
 
-/// The render options one theme kind sees: the base options with its `light` or `dark` object over them.
+/// Render options: what one theme kind sees, the base with its `light` or `dark` object over it (`from_options`), or
+/// one rule alone (`from_rule`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DecorationStyle {
     pub is_whole_line: bool,
@@ -680,14 +681,14 @@ impl ContentStyle {
             return;
         }
         let text = self.text();
-        let mut trimmed: &str = &text;
+        let mut trimmed = text.as_ref();
         if start {
             trimmed = trimmed.trim_start_matches(' ');
         }
         if end {
             trimmed = trimmed.trim_end_matches(' ');
         }
-        if trimmed.len() != self.content_text.as_ref().map_or(0, String::len) {
+        if trimmed.len() != text.len() || matches!(text, Cow::Owned(_)) {
             self.content_text = Some(trimmed.to_string());
         }
     }
@@ -851,7 +852,8 @@ pub(super) fn place_decoration_content(decorations: &[TextDecoration], injected_
 
 impl super::OpenEditor {
     /// Sets the decorations of `key`, keeping the others'. The `before` and `after` injections name their decorations
-    /// by index, so they follow the indices the others move to; `decorations` get none, as a built-in key has none.
+    /// by index, so they follow the indices the others move to; `decorations` get no content: a built-in key has none,
+    /// and a removed type passes none.
     pub fn replace_decorations(&mut self, key: &str, decorations: Vec<TextDecoration>) {
         let mut moved_to = Vec::with_capacity(self.text_decorations.len());
         let mut kept = 0;

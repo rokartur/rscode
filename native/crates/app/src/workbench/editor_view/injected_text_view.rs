@@ -67,7 +67,7 @@ impl Workbench {
                 }
                 InjectionOwner::Color => self.color_decorator_element(editor, injection.id, left, metrics.line_height, cx),
                 InjectionOwner::GhostText => self.ghost_text_element(injection.id, left, metrics.line_height),
-                InjectionOwner::DecorationContent => self.decoration_content_element(editor, injection.id, left, metrics.line_height),
+                InjectionOwner::DecorationContent => self.decoration_content_element(editor, injection, left, metrics.line_height),
                 InjectionOwner::InlineProgress => None,
                 InjectionOwner::DebugInlineValue => Some(self.debug_inline_value_element(&injection.content, left, metrics.line_height)),
                 InjectionOwner::StackFrameColumn => Some(self.stack_frame_column_element(injection.id == 1, left, metrics.line_height)),

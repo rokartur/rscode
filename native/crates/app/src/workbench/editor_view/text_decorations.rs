@@ -38,22 +38,17 @@ impl Workbench {
         Some(Cow::Owned(DecorationStyle::from_options(&options, dark)))
     }
 
-    /// The `before` (`side` 0) or `after` (1) of a decoration in `editor`: its type's declarations and its own
-    /// `renderOptions` in CSS cascade order. Without a `content` the pseudo element is not generated.
-    fn decoration_content_style(&self, editor: &OpenEditor, decoration: &TextDecoration, side: usize) -> Option<ContentStyle> {
+    /// The `before` (`side` 0) or `after` (1) of a decoration: its type's declarations and its own `renderOptions`
+    /// in CSS cascade order. Without a `content` the pseudo element is not generated.
+    fn decoration_content_style(&self, decoration: &TextDecoration, side: usize) -> Option<ContentStyle> {
         let style = self.decoration_style(decoration)?;
         let own = decoration.render_options.as_ref().and_then(|options| options.attachment(!self.theme.kind.is_light(), side));
         let base = if side == 0 { style.before.as_ref() } else { style.after.as_ref() };
         if base.is_none() && own.is_none() {
             return None;
         }
-        let mut content = ContentStyle::cascade(base, own);
-        content.content_text.as_ref()?;
-        // The view line's `nowrap` drops collapsible spaces at a line's start and end, and an inline block is a line.
-        let starts_line = side == 0 && decoration.start.column == 0;
-        let ends_line = side == 1 && editor.document().lines[decoration.end.line].chars().nth(decoration.end.column).is_none();
-        content.trim_collapsible(starts_line || content.inline_block, ends_line || content.inline_block);
-        Some(content)
+        let content = ContentStyle::cascade(base, own);
+        content.content_text.is_some().then_some(content)
     }
 
     fn text_decoration_color(&self, color: &Option<CssValue>) -> Option<Rgba> {
@@ -192,10 +187,16 @@ impl Workbench {
     pub(in crate::workbench) fn decoration_content_text(&self, editor: &OpenEditor) -> Vec<InjectedText> {
         let font_size = self.editor_font_size(editor);
         let char_width = font_size * EDITOR_CHAR_EM;
+        let document = editor.document();
         let mut injections = Vec::new();
         for (index, decoration) in editor.text_decorations.iter().enumerate() {
             for (side, position) in [(0, decoration.start), (1, decoration.end)] {
-                let Some(content) = self.decoration_content_style(editor, decoration, side) else { continue };
+                let Some(mut content) = self.decoration_content_style(decoration, side) else { continue };
+                // The view line's `nowrap` drops collapsible spaces at its start and end; an `inline-block` content is
+                // its own line box, trimmed at both.
+                let starts_line = side == 0 && position.column == 0;
+                let ends_line = side == 1 && document.lines[position.line].chars().nth(position.column).is_none();
+                content.trim_collapsible(starts_line || content.inline_block, ends_line || content.inline_block);
                 let layout = content.layout(font_size, char_width);
                 // An empty box shows nothing and takes no room.
                 if layout.width <= 0. && layout.advance() == 0. {
@@ -209,9 +210,12 @@ impl Workbench {
     }
 
     /// One `before` or `after` box: its margins around it, its border, padding, background and inset shadow, and its
-    /// text in the editor font unless it gives its own size or family.
-    pub(super) fn decoration_content_element(&self, editor: &OpenEditor, id: usize, left: f32, line_height: f32) -> Option<AnyElement> {
-        let content = self.decoration_content_style(editor, editor.text_decorations.get(id / 2)?, id % 2)?;
+    /// text in the editor font unless it gives its own size or family. The text is the injection's, whose width took
+    /// its room when the decorations were set.
+    pub(super) fn decoration_content_element(&self, editor: &OpenEditor, injection: &InjectedText, left: f32, line_height: f32) -> Option<AnyElement> {
+        let id = injection.id;
+        let mut content = self.decoration_content_style(editor.text_decorations.get(id / 2)?, id % 2)?;
+        content.content_text = Some(injection.content.clone());
         let font_size = self.editor_font_size(editor);
         let char_width = font_size * EDITOR_CHAR_EM;
         let layout = content.layout(font_size, char_width);
