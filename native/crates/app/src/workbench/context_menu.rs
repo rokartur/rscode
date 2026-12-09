@@ -68,6 +68,11 @@ pub struct ContextMenu {
     /// False for a split button whose primary action is fixed (`excludePrimaryActionFromDropdown`): the key only marks
     /// its dropdown open.
     pub(super) remember_primary_action: bool,
+    /// The add tab button that showed the menu (editorAddTabControl.ts `defaultEntry`): a press on it picks the first
+    /// entry, the pointer on it focuses that entry, and the entry picked is remembered.
+    pub(super) add_tab_button: Option<Bounds<Pixels>>,
+    /// `.add-tab-menu-entry-description` after the first entry's label.
+    pub(super) first_description: Option<&'static str>,
     focus: FocusHandle,
     /// None when nothing had focus, as a title bar right-click in a window without editors.
     pub(super) focus_to_return: Option<FocusHandle>,
@@ -148,6 +153,8 @@ impl Workbench {
             args,
             primary_action_storage_key: None,
             remember_primary_action: false,
+            add_tab_button: None,
+            first_description: None,
             focus,
             focus_to_return,
             shown: self.context_menus_shown,
@@ -156,6 +163,21 @@ impl Workbench {
             _window_deactivated: window_deactivated,
         });
         cx.notify();
+    }
+
+    /// editorAddTabControl.ts's dropdown with `recentFirst` and `defaultEntry`: below the button, the first entry
+    /// focused while the pointer is on it (`highlightDefault`), `description` after its label.
+    #[allow(clippy::too_many_arguments, reason = "the entries, the description, the button, the anchor, the arguments")]
+    pub(super) fn show_add_tab_context_menu(&mut self, actions: Vec<MenuAction>, description: Option<&'static str>, button: Bounds<Pixels>, anchor: Bounds<Pixels>, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_context_menu_actions(actions, &HashMap::new(), anchor, args, window, cx);
+        let Some(menu) = self.context_menu.as_mut() else { return };
+        menu.add_tab_button = Some(button);
+        menu.first_description = description;
+        let level = &mut menu.levels[0];
+        level.focused = Some(0);
+        if let Some(description) = description {
+            level.width += text_width(description, window);
+        }
     }
 
     /// A title toolbar's dropdown (compositePart.ts `getTitleAreaDropDownAnchorAlignment`, `AnchorAlignment.RIGHT`):
@@ -360,6 +382,9 @@ impl Workbench {
         if let Some(key) = menu.primary_action_storage_key.as_ref().filter(|_| menu.remember_primary_action) {
             self.workspace_storage.lock().unwrap().set(key, id.clone());
         }
+        if menu.add_tab_button.is_some() {
+            self.remember_add_tab_entry(&id);
+        }
         self.hide_context_menu(window, cx);
         let outcome = self.execute_command(&id, args, window, cx);
         super::keyboard::report_failure(outcome, cx);
@@ -375,12 +400,23 @@ impl Workbench {
             .inset_0()
             .occlude()
             // The pointer leaving the menus unfocuses their items (`MOUSE_OUT`); `on_hover` would also fire on key presses.
-            .on_mouse_move(cx.listener(|workbench, _, window, cx| {
-                if workbench.context_menu.as_ref().is_some_and(|menu| menu.levels[0].focused.is_some() && !menu.keyboard_navigation) {
-                    workbench.context_menu_hover(0, None, window, cx);
+            .on_mouse_move(cx.listener(|workbench, event: &gpui::MouseMoveEvent, window, cx| {
+                let Some(menu) = workbench.context_menu.as_ref().filter(|menu| !menu.keyboard_navigation) else { return };
+                let on_add_tab_button = menu.add_tab_button.is_some_and(|button| button.contains(&event.position));
+                let focused = on_add_tab_button.then_some(0);
+                if menu.levels[0].focused != focused {
+                    workbench.context_menu_hover(0, focused, window, cx);
                 }
             }))
-            .on_any_mouse_down(cx.listener(|workbench, _, window, cx| workbench.hide_context_menu(window, cx)));
+            .on_any_mouse_down(cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| {
+                // editorAddTabControl.ts `_pickDefaultEntryOnSecondPress`: a left press on the button picks the first entry.
+                let on_add_tab_button = workbench.context_menu.as_ref().and_then(|menu| menu.add_tab_button).is_some_and(|button| button.contains(&event.position));
+                if on_add_tab_button && event.button == MouseButton::Left {
+                    cx.stop_propagation();
+                    return workbench.run_context_menu_item(0, 0, false, window, cx);
+                }
+                workbench.hide_context_menu(window, cx);
+            }));
         Some(div().absolute().inset_0().child(block).children(panels).into_any_element())
     }
 
@@ -512,6 +548,8 @@ impl Workbench {
                     .when(!enabled, |label| label.text_color(self.color("disabledForeground")))
                     .child(mnemonic_menu_label(title)),
             )
+            // editorAddTabControl.css: `flex: 0 0 auto` at 0.7 opacity, right after the label's padding.
+            .children(menu.first_description.filter(|_| level == 0 && index == 0).map(|description| div().flex_none().opacity(0.7).child(description)))
             .child(trailing)
             .on_mouse_move(cx.listener(move |workbench, _, window, cx| {
                 if workbench.context_menu.as_ref().is_some_and(|menu| menu.levels[level].focused != Some(index) || menu.keyboard_navigation) {

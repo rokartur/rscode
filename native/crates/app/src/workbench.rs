@@ -65,6 +65,7 @@ mod dialogs;
 mod lifecycle;
 mod editor_commands;
 mod editor_menus;
+mod add_tab;
 mod editor_options;
 mod side_by_side_editor;
 mod editor_type_picker;
@@ -1037,6 +1038,7 @@ impl Workbench {
         workbench.register_scm_repositories_commands();
         workbench.register_scm_actions();
         workbench.register_text_file_commands();
+        workbench.register_add_tab_commands();
         workbench.register_save_conflict_commands();
         workbench.register_cancel_operation_command();
         workbench.register_large_file_commands();

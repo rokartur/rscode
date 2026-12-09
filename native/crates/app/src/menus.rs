@@ -39,6 +39,8 @@ pub enum MenuId {
     EditorActionsPositionSubmenu,
     /// `MenuId.EditorTabsBarContext`: the context menu of the tab bar's empty space.
     EditorTabsBarContext,
+    /// `MenuId.EditorTabsBarAddTab`: the add tab button's menu.
+    EditorTabsBarAddTab,
     ActivityBarPositionMenu,
     PanelPositionMenu,
     PanelAlignmentMenu,
@@ -688,6 +690,10 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.splitEditorRight", "Split Right", "2_split", 40., None, None),
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.newEmptyEditorWindow", "New Window", "3_window", 10., None, None),
     (MenuId::EmptyEditorGroupContext, None, "workbench.action.closeGroup", "Close", "5_close", 10., Some("multipleEditorGroups"), None),
+    // newTabButtonActions.ts: the add tab button's entries. The integrated browser's (order 4) and the chat's are of
+    // features the port has not (browserView is removed, chat is the extension's).
+    (MenuId::EditorTabsBarAddTab, None, "workbench.action.files.newUntitledFileFromNewTabButton", "New Untitled Text File", "navigation", 1., Some("config.workbench.editor.newTabButton"), None),
+    (MenuId::EditorTabsBarAddTab, None, "workbench.action.files.newMarkdownDocumentFromNewTabButton", "New Markdown Document", "navigation", 2., Some("config.workbench.editor.newTabButton"), None),
     // fileActions.contribution.ts, terminalMenus.ts and editor.contribution.ts: the tab bar's context menu.
     (MenuId::EditorTabsBarContext, None, "workbench.action.files.newUntitledFile", "New Text File", "1_file", 10., None, None),
     (MenuId::EditorTabsBarContext, None, "workbench.action.quickOpen", "Open File...", "1_file", 20., None, None),

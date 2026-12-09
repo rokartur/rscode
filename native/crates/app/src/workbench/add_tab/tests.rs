@@ -1,0 +1,84 @@
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+use serde_json::json;
+
+use super::{MARKDOWN_DOCUMENT_COMMAND, RECENT_ENTRY_KEY, UNTITLED_FILE_COMMAND};
+use crate::workbench::Workbench;
+use crate::workbench::editor_groups::tests::workbench_with;
+
+fn turn_on_new_tab_button(dir: &std::path::Path, workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) {
+    workbench.update(cx, |workbench, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.editor.newTabButton": true }"#).unwrap();
+        workbench.reload_changed_settings_files(cx);
+    });
+    cx.run_until_parked();
+}
+
+fn titles(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<String> {
+    workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().map(|editor| editor.document().path.display().to_string()).collect())
+}
+
+/// newTabButton.ts: the button shows only with `workbench.editor.newTabButton`; an entry opens a pinned editor after
+/// the group's last tab, not after the active one.
+#[gpui::test]
+fn the_add_tab_button_opens_a_pinned_untitled_editor_after_the_last_tab(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("add-tab-open", &["a.txt", "b.txt"], cx);
+    assert!(cx.debug_bounds("add-tab").is_none(), "off by default");
+    turn_on_new_tab_button(&dir, &workbench, cx);
+    assert!(cx.debug_bounds("add-tab").is_some());
+    let group = workbench.update(cx, |workbench, cx| {
+        workbench.editors.activate(0);
+        workbench.editors_changed(cx);
+        workbench.editors.id
+    });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(UNTITLED_FILE_COMMAND, vec![json!({ "groupId": group })], window, cx)));
+    cx.run_until_parked();
+    let names = titles(&workbench, cx);
+    assert_eq!(names.last().map(String::as_str), Some("Untitled-1"), "{names:?}");
+    workbench.read_with(cx, |workbench, _| {
+        let active = workbench.editors.active_index().unwrap();
+        assert_eq!(active, workbench.editors.editors.len() - 1);
+        assert!(!workbench.editors.editors[active].preview);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// editorAddTabControl.ts with `recentFirst` and `defaultEntry`: the menu shows below the button with its first entry
+/// focused; a second press on the button picks it, the entry picked comes first next time as "recently used".
+#[gpui::test]
+fn a_second_press_on_the_add_tab_button_picks_the_first_entry_and_the_picked_one_comes_first(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("add-tab-menu", &["a.txt"], cx);
+    turn_on_new_tab_button(&dir, &workbench, cx);
+    let button = cx.debug_bounds("add-tab").expect("the add tab button");
+    let entries = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let menu = workbench.context_menu.as_ref()?;
+            let ids = menu.levels[0].actions.iter().map(|action| match action {
+                crate::menus::MenuAction::Command { id, .. } => id.clone(),
+                _ => String::new(),
+            });
+            Some((ids.collect::<Vec<_>>(), menu.levels[0].focused, menu.first_description))
+        })
+    };
+    cx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(entries(cx), Some((vec![UNTITLED_FILE_COMMAND.into(), MARKDOWN_DOCUMENT_COMMAND.into()], Some(0), None)));
+    cx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(entries(cx), None, "the second press hides the menu");
+    assert_eq!(titles(&workbench, cx).last().map(String::as_str), Some("Untitled-1"));
+    let recent = workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get(RECENT_ENTRY_KEY).map(str::to_string));
+    assert_eq!(recent.as_deref(), Some(UNTITLED_FILE_COMMAND));
+
+    workbench.update(cx, |workbench, _| workbench.profile_storage.lock().unwrap().set(RECENT_ENTRY_KEY, MARKDOWN_DOCUMENT_COMMAND.to_string()));
+    let button = cx.debug_bounds("add-tab").expect("the add tab button");
+    cx.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(entries(cx), Some((vec![MARKDOWN_DOCUMENT_COMMAND.into(), UNTITLED_FILE_COMMAND.into()], Some(0), Some("recently used"))));
+    std::fs::remove_dir_all(dir).unwrap();
+}
