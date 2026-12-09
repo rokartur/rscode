@@ -304,6 +304,18 @@ impl OpenEditor {
         cursor_stop(&self.cursor_stops(head), past)
     }
 
+    /// `head_past_injections` where the cursor draws. viewLine.ts `_readPixelOffset`: on an empty line whose only
+    /// injections are decoration content (CSS content, no view position), it draws at the left edge of the first
+    /// `after` content, past every `before` one.
+    pub fn drawn_past_injections(&self, index: usize) -> usize {
+        let line = self.selections[index].head.line;
+        let injections = self.injected_text_on(line);
+        if injections.is_empty() || injections.iter().any(|injection| injection.owner != InjectionOwner::DecorationContent) || !self.document().lines[line].is_empty() {
+            return self.head_past_injections(index);
+        }
+        injections.iter().position(|injection| !injection.at_range_start).unwrap_or(injections.len())
+    }
+
     /// After a cursor move: each head (position, injections past it, `usize::MAX` for all) at its cursor stop.
     pub(super) fn set_heads_past_injections(&mut self, heads: impl IntoIterator<Item = (Position, usize)>) {
         let heads: Vec<_> = heads.into_iter().map(|(head, past)| (head, cursor_stop(&self.cursor_stops(head), past))).filter(|(_, past)| *past > 0).collect();

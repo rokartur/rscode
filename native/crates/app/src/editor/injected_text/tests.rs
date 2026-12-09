@@ -134,6 +134,25 @@ fn a_cursor_rests_at_the_injections_stops() {
     assert_eq!(cursor_stop(&[], 3), 0);
 }
 
+/// viewLine.ts `_readPixelOffset`: on an empty line with decoration content before and after it, the cursor sits at
+/// the left edge of the first `after` content, wherever the press lands; with only `before` content, past it.
+#[test]
+fn a_cursor_on_an_empty_line_sits_between_before_and_after_content() {
+    let mut editor = crate::editor::edit::tests::editor("\nx", "\n");
+    let content = |id, at_range_start| InjectedText { position: Position::new(0, 0), columns: 2., content: "ab".into(), wrap: WrapWidth::Chars, owner: InjectionOwner::DecorationContent, id, at_range_start };
+    editor.set_injected_text(InjectionOwner::DecorationContent, vec![content(0, true), content(1, false)]);
+    editor.set_selections(vec![crate::editor::Selection::caret(Position::new(0, 0))]);
+    assert_eq!(editor.drawn_past_injections(0), 1, "a keyboard caret");
+    for x in [0.5, 2.5, 3.9] {
+        editor.click_past_injections(0, x);
+        assert_eq!(editor.drawn_past_injections(0), 1, "a press at {x}");
+    }
+    editor.set_injected_text(InjectionOwner::DecorationContent, vec![content(0, true)]);
+    assert_eq!(editor.drawn_past_injections(0), 1, "only before content");
+    editor.set_injected_text(InjectionOwner::DecorationContent, vec![content(1, false)]);
+    assert_eq!(editor.drawn_past_injections(0), 0, "only after content");
+}
+
 fn wrap_options() -> WrapOptions {
     WrapOptions {
         column: 10,

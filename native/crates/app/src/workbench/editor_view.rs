@@ -2365,7 +2365,7 @@ impl Workbench {
                     if self.stop_rendering_line_after.is_some_and(|limit| selection.head.column > limit) {
                         continue;
                     }
-                    let x = layout.cursor_x(selection.head.column, editor.head_past_injections(cursor_index)) * char_width;
+                    let x = layout.cursor_x(selection.head.column, editor.drawn_past_injections(cursor_index)) * char_width;
                     if block_cursor {
                         // viewCursor.ts block: one char wide (a tab too), the char under it in `editorCursor.background`,
                         // else the caret color's opposite (viewCursors.ts).
