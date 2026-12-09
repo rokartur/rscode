@@ -123,7 +123,7 @@ impl Workbench {
         let (model_id, version_id) = (editor.model_id, editor.text_model().version_id);
         let resolve = self.resolve_rename_location(editor, &handles, position);
         let operation = self.start_cancellable_operation();
-        self.rename.request = Some(cx.spawn_in(window, async move |workbench, cx| {
+        let request = cx.spawn_in(window, async move |workbench, cx| {
             let resolved = resolve.await;
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 workbench.rename.request = None;
@@ -141,7 +141,8 @@ impl Workbench {
                 }
                 workbench.show_rename_input(location, position, handles, provider_index, window, cx);
             });
-        }));
+        });
+        self.rename.request = Some(self.show_editor_progress_while(request, super::editor_progress::SHOW_WHILE_DELAY, cx));
     }
 
     /// `RenameSkeleton.resolveRenameLocation`: the providers that can resolve in order, stopping at the first that
@@ -271,7 +272,7 @@ impl Workbench {
             .map(|handle| (*handle, vec![json!(handle), uri.clone(), position.clone(), json!(new_name)]))
             .collect();
         let call = self.host.caller();
-        self.rename.request = Some(cx.spawn_in(window, async move |workbench, cx| {
+        let request = cx.spawn_in(window, async move |workbench, cx| {
             let mut rejects = Vec::new();
             let mut result = None;
             for (_, args) in calls {
@@ -304,7 +305,8 @@ impl Workbench {
                 }
                 cx.notify();
             });
-        }));
+        });
+        self.rename.request = Some(self.show_editor_progress_while(request, super::editor_progress::SHOW_WHILE_DELAY, cx));
     }
 
     /// `bulkEditService.apply(renameResult, { showPreview })`: an edit that needs confirmation shows the preview too;

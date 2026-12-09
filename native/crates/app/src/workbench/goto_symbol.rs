@@ -253,6 +253,7 @@ impl Workbench {
             None => self.provide_locations(action.kind, editor, position, action.compact, cx),
         };
         let title = if generic.is_some() { "Locations" } else { action.kind.title };
+        let task = self.show_editor_progress_while(task, super::editor_progress::SHOW_WHILE_DELAY, cx);
         let operation = self.start_cancellable_operation();
         cx.spawn_in(window, async move |workbench, cx| {
             let links = task.await;

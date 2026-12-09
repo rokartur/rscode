@@ -349,6 +349,11 @@ impl Workbench {
                 let _ = workbench.update(cx, |workbench, cx| workbench.code_actions_ready(id, trigger, start, set, cx));
             }
         });
+        // codeActionModel.ts: `showWhile(actions, 250)` for a manual request.
+        let task = match trigger.kind == INVOKE {
+            true => self.show_editor_progress_while(task, super::editor_progress::SHOW_WHILE_DELAY, cx),
+            false => task,
+        };
         let request = Request { id, kind: trigger.kind, position: start, _task: task, caches };
         match deferred {
             true => {
@@ -426,7 +431,7 @@ impl Workbench {
             if let Some(item) = valid_action_to_apply(&trigger, &set) {
                 self.hide_lightbulb();
                 let window = trigger.window.expect("manual triggers carry their window");
-                self.apply_code_action(item, set, false, false, window, cx).detach();
+                self.apply_code_action_with_progress(item, set, false, false, window, cx);
                 return cx.notify();
             }
             if trigger.not_available.is_some()
@@ -503,12 +508,18 @@ impl Workbench {
         })
     }
 
+    /// `CodeActionController.applyCodeAction`: the editor progress bar shows after 500ms while the action applies.
+    fn apply_code_action_with_progress(&mut self, item: CodeActionItem, set: Rc<CodeActionSet>, retrigger: bool, preview: bool, window: AnyWindowHandle, cx: &mut Context<Self>) {
+        let apply = self.apply_code_action(item, set, retrigger, preview, window, cx);
+        self.show_editor_progress_while(apply, std::time::Duration::from_millis(500), cx).detach();
+    }
+
     /// An action picked in the widget: it applies and an automatic request follows.
     pub(super) fn accept_code_action(&mut self, index: usize, set: Rc<CodeActionSet>, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
         let item = set.all.iter().chain(&set.valid).nth(index).cloned();
         let Some(item) = item else { return };
         window.focus(&self.editor_focus, cx);
-        self.apply_code_action(item, set, true, preview, window.window_handle(), cx).detach();
+        self.apply_code_action_with_progress(item, set, true, preview, window.window_handle(), cx);
     }
 
     /// `_executeCodeActionProvider`: the valid actions for a range of a model, as an Invoke with source actions,
@@ -741,7 +752,7 @@ impl Workbench {
         let set = lightbulb.set.clone();
         if set.all_ai_fixes && set.valid.len() == 1 {
             let item = set.valid[0].clone();
-            return self.apply_code_action(item, set, true, false, window.window_handle(), cx).detach();
+            return self.apply_code_action_with_progress(item, set, true, false, window.window_handle(), cx);
         }
         self.show_code_action_list(set, Anchor::Point(at), false, true, cx);
     }

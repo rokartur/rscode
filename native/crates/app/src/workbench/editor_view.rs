@@ -114,6 +114,7 @@ impl Workbench {
                 "single" => part.child(self.single_editor_tab_title(self.active_text_editor_control().unwrap_or(editor), breadcrumbs, window, cx)),
                 _ => part,
             })
+            .children(self.editor_progress_bar(cx).map(|bar| bar.top(px((self.editor_title_offset(show_tabs) - 2.).max(0.)))))
             .map(|part| match editor.document().scheme.as_str() {
                 // The playground's focused snippet is the active editor; the page draws it with the others.
                 _ if self.playground_active() => part.child(self.playground_body(window, cx)),
@@ -228,6 +229,17 @@ impl Workbench {
             false => upper.h(px(TAB_STRIP_HEIGHT)).bg(self.pill_tab_strip_background()).child(self.tab_bar_tabs(0..sticky_count, true, TAB_STRIP_HEIGHT, window, cx)),
         };
         div().flex_none().flex().flex_col().child(self.clip_to_part_corners(upper)).child(lower)
+    }
+
+    /// editorGroupView.ts `titleHeight.offset`: the height of the title's tabs, without the breadcrumbs under them.
+    fn editor_title_offset(&self, show_tabs: &str) -> f32 {
+        match show_tabs {
+            "multiple" if self.two_tab_bars() && self.connected_editor_tabs() => TAB_STRIP_HEIGHT + UPPER_TAB_BAR_HEIGHT,
+            "multiple" if self.two_tab_bars() => 2. * TAB_STRIP_HEIGHT,
+            "multiple" => TAB_STRIP_HEIGHT,
+            "single" => SINGLE_TAB_TITLE_HEIGHT,
+            _ => 0.,
+        }
     }
 
     /// The editor actions toolbar of a group title (`MenuId.EditorTitle`, Split Editor, lock, more), drawn only with

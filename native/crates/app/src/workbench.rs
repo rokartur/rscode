@@ -162,6 +162,7 @@ mod part_grid;
 mod part_view;
 mod zen_mode;
 mod activity;
+mod editor_progress;
 mod centered_layout;
 pub mod output_actions;
 mod output_view;
@@ -592,6 +593,7 @@ pub struct Workbench {
     part_views: HashMap<part_view::CachedPart, gpui::Entity<part_view::PartView>>,
     zen_mode: zen_mode::ZenMode,
     activities: activity::Activities,
+    editor_progress: editor_progress::EditorProgress,
     centered_layout: centered_layout::CenteredLayout,
     side_by_side_splits: side_by_side_editor::SideBySideSplits,
     editor_type_picker: editor_type_picker::EditorTypePicker,
@@ -974,6 +976,7 @@ impl Workbench {
             part_views: HashMap::new(),
             zen_mode: Default::default(),
             activities: Default::default(),
+            editor_progress: Default::default(),
             centered_layout: Default::default(),
             side_by_side_splits: Default::default(),
             editor_type_picker: Default::default(),

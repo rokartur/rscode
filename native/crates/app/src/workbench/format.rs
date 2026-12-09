@@ -185,6 +185,7 @@ impl Workbench {
         }
         let Some(key) = self.active_model_key() else { return Outcome::done() };
         let format = self.format_document_with_selected_provider(key, Mode::Explicit, window.window_handle(), cx);
+        let format = self.show_editor_progress_while(format, super::editor_progress::SHOW_WHILE_DELAY, cx);
         pending(cx, format)
     }
 
@@ -201,6 +202,7 @@ impl Workbench {
         let ranges = ranges.collect();
         let Some(key) = self.active_model_key() else { return Outcome::done() };
         let format = self.format_ranges_with_selected_provider(key, ranges, Mode::Explicit, window.window_handle(), cx);
+        let format = self.show_editor_progress_while(format, super::editor_progress::SHOW_WHILE_DELAY, cx);
         pending(cx, format)
     }
 

@@ -414,7 +414,8 @@ impl Workbench {
         if let Some(previous) = editor.cancellation.replace(cancellation) {
             previous.cancel();
         }
-        editor.run = Some(cx.spawn_in(window, async move |workbench, cx| {
+        let searched = path.clone();
+        let run = cx.spawn_in(window, async move |workbench, cx| {
             let mut found = Vec::new();
             while let Some(file) = receiver.next().await {
                 found.push(file);
@@ -430,7 +431,10 @@ impl Workbench {
                     window.focus(&workbench.editor_focus, cx);
                 }
             });
-        }));
+        });
+        // searchEditor.ts `searchOperation.start(500)`.
+        let run = self.show_editor_progress_while(run, Duration::from_millis(500), cx);
+        self.search_editors.get_mut(&searched).expect("searched while open").run = Some(run);
     }
 
     /// False when the results were dropped.

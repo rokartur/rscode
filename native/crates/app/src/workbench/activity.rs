@@ -293,13 +293,18 @@ impl Workbench {
     /// of total (progressbar.ts `worked`), else the infinite bit. The caller places it.
     pub(super) fn scoped_progress_bar(&self, scope: &str) -> Option<Div> {
         let (_, progress) = self.activities.bars.iter().filter(|(_, bar)| bar.visible && bar.scope == scope).max_by_key(|(handle, _)| **handle)?;
+        Some(self.progress_bar(progress.state, "scoped-progress").debug_selector(|| "scoped-progress-bar".into()))
+    }
+
+    /// progressbar.ts: the 2px `progressBar.background` bar, `animation` naming its infinite bit's animation.
+    pub(super) fn progress_bar(&self, state: CompositeProgress, animation: &'static str) -> Div {
         let color = self.color("progressBar.background");
-        let bar = div().absolute().left_0().w_full().h(px(2.)).overflow_hidden().debug_selector(|| "scoped-progress-bar".into());
+        let bar = div().absolute().left_0().w_full().h(px(2.)).overflow_hidden();
         // `.max(0.)` turns the NaN of an extension's `total: 0` into an empty bar.
-        Some(match progress.state {
+        match state {
             CompositeProgress::Discrete { total, worked } => bar.child(div().h_full().w(relative((worked.min(total) / total).max(0.) as f32)).bg(color).debug_selector(|| "scoped-progress-worked".into())),
-            CompositeProgress::Infinite { .. } => bar.child(super::quick_input_view::infinite_progress_bit("scoped-progress", color)),
-        })
+            CompositeProgress::Infinite { .. } => bar.child(super::quick_input_view::infinite_progress_bit(animation, color)),
+        }
     }
 
     /// The progress ended: its bar goes (`done`), an unshown badge goes, a shown one after its minimum time.
