@@ -101,8 +101,8 @@ impl Workbench {
             false => None,
         };
         let row = |index: usize| match upper {
-            true => TabRow::Upper,
-            false => TabRow::Main { first: index == tabs.start, clip: clip.filter(|_| index == active).unwrap_or_default(), after_sticky: fixed > tabs.start },
+            true => TabRow::Upper { wrapped: false, first: index == tabs.start },
+            false => TabRow::Main { first: index == tabs.start, clip: clip.filter(|_| index == active).unwrap_or_default(), after_sticky: fixed > tabs.start, wrapped: false },
         };
         let active_id = self.editors.editors[active].model_id;
         let reveal = scrolled.contains(&active).then(|| active - fixed);
@@ -118,7 +118,7 @@ impl Workbench {
             .flex()
             .child(canvas(move |bounds, _, _| measured.area_width.set(f32::from(bounds.size.width)), |_, _, _, _| {}).absolute().size_full())
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_tabs_bar_context_menu(group, event.position, window, cx)))
-            .child(div().flex_none().h_full().flex().children((tabs.start..fixed).map(|index| self.tab(index, index == active, row(index), window, cx))))
+            .child(div().flex_none().h_full().flex().children((tabs.start..fixed).map(|index| self.measured_tab(index, index == active, row(index), window, cx))))
             // The tabs' overflow also clips vertically in GPUI, so the scrolled box reaches into the part's top
             // border row, where the active tab's fill starts.
             .child(
@@ -135,7 +135,7 @@ impl Workbench {
                     .flex()
                     .overflow_x_scroll()
                     .track_scroll(&scroll.handle)
-                    .children(scrolled.map(|index| self.tab(index, index == active, row(index), window, cx))),
+                    .children(scrolled.map(|index| self.measured_tab(index, index == active, row(index), window, cx))),
             )
             .children(add_tab)
             .child(self.list_scroll_layer(ListId::EditorTabs { group, upper }, cx))

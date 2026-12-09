@@ -82,3 +82,18 @@ fn a_second_press_on_the_add_tab_button_picks_the_first_entry_and_the_picked_one
     assert_eq!(entries(cx), Some((vec![MARKDOWN_DOCUMENT_COMMAND.into(), UNTITLED_FILE_COMMAND.into()], Some(0), Some("recently used"))));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// multiEditorTabsControl.ts: a tab dropped on the add tab button goes after the group's last tab.
+#[gpui::test]
+fn a_tab_dropped_on_the_add_tab_button_goes_last(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("add-tab-drop", &["a.txt", "b.txt", "c.txt"], cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let group = workbench.editors.id;
+        let dragged = workbench.dragged_tab(group, 0, cx);
+        workbench.drop_tab_at_end(&dragged, group, window, cx);
+    });
+    cx.run_until_parked();
+    let names: Vec<String> = titles(&workbench, cx).iter().map(|path| path.rsplit('/').next().unwrap().to_string()).collect();
+    assert_eq!(names, ["b.txt", "c.txt", "a.txt"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}

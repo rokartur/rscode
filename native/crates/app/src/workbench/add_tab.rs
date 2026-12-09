@@ -1,7 +1,7 @@
 //! The add tab (`+`) button at the end of the editor tab bar (editorAddTabControl.ts, newTabButton.ts) and the
 //! entries of its menu, `MenuId.EditorTabsBarAddTab` (newTabButtonActions.ts).
 
-use gpui::{Bounds, ClickEvent, Context, MouseButton, MouseDownEvent, Pixels, Stateful, Div, Window, canvas, prelude::*, px};
+use gpui::{Bounds, ClickEvent, Context, Div, MouseButton, MouseDownEvent, Pixels, Stateful, Window, canvas, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -60,7 +60,7 @@ impl Workbench {
         let foreground = self.color("icon.foreground");
         let open = self.context_menu.as_ref().is_some_and(|menu| menu.add_tab_button.is_some() && menu.args.first().is_some_and(|arg| arg["groupId"] == json!(group)));
         // multieditortabscontrol.css `.tabs-bar-add-tab .action-label`: 4px on each side; connectedEditorTabs.css: 2px,
-        // the start pulled over the last tab's shoulder (`- shoulder radius - stroke`) outside the upper bar.
+        // the start pulled over the last tab's shoulder (minus the shoulder radius) outside the upper bar.
         let (margin_left, margin_right) = match (self.connected_editor_tabs(), upper) {
             (true, false) => (2. - super::editor_view::tab_scroll::CONNECTED_TAB_RADIUS, 2.),
             (true, true) => (2., 2.),
@@ -81,7 +81,10 @@ impl Workbench {
             .on_click(|_: &ClickEvent, _, cx| cx.stop_propagation())
             .child(canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full())
             .child(self.hover_target(("add-tab-hover", group as usize), HoverContent::Text("Add Tab".into()), HoverOptions::mouse()));
-        Some(gpui::div().id(("add-tab-container", group as usize)).flex_none().h_full().flex().items_center().cursor_pointer().ml(px(margin_left)).mr(px(margin_right)).child(button))
+        // The wrapped layout reads its width with the margins, as `--last-tab-add-tab-width` holds them.
+        let wrap_width = self.tab_wrap(group).add_tab_width;
+        let measure = canvas(move |bounds, _, _| wrap_width.set(f32::from(bounds.size.width) + margin_left + margin_right), |_, _, _, _| {}).absolute().size_full();
+        Some(gpui::div().id(("add-tab-container", group as usize)).relative().flex_none().h_full().flex().items_center().cursor_pointer().ml(px(margin_left)).mr(px(margin_right)).child(button).child(measure).on_drop(cx.listener(move |workbench, dragged: &super::editor_groups::DraggedTab, window, cx| workbench.drop_tab_at_end(dragged, group, window, cx))))
     }
 
     /// editorAddTabControl.ts `getActions` with `recentFirst` (the workbench's part): the entry picked last comes first,

@@ -135,6 +135,8 @@ pub(super) struct EditorGroups {
     pub(super) dragged_tab: Option<DraggedTab>,
     /// Each group's tab bars' scrolling, by group and `upper` bar; read while drawing.
     pub(super) tab_scrolls: std::cell::RefCell<HashMap<(u32, bool), super::editor_view::tab_scroll::TabScroll>>,
+    /// Each group's tab widths as laid out, for wrapping its tabs.
+    pub(super) tab_wraps: std::cell::RefCell<HashMap<u32, super::editor_view::tab_wrap::TabWrap>>,
     /// multiEditorTabsControl.ts `lastMouseWheelEventTime`.
     pub(super) last_tab_wheel: Cell<Option<std::time::Instant>>,
     /// The group whose title `...` opened the context menu: its button keeps `.monaco-dropdown.active` while it shows.
@@ -1054,6 +1056,13 @@ impl Workbench {
                 workbench.editor_groups.drop_target = None;
                 workbench.move_dragged_tab(dragged, group, Some(index), window, cx);
             }))
+    }
+
+    /// multiEditorTabsControl.ts: a tab dropped on the add tab button goes after the last tab.
+    pub(super) fn drop_tab_at_end(&mut self, dragged: &DraggedTab, group: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_groups.drop_target = None;
+        let count = self.with_group(group, |workbench| workbench.editors.editors.len());
+        self.move_dragged_tab(dragged, group, Some(count), window, cx);
     }
 
     pub(super) fn dragged_tab(&self, group: u32, index: usize, cx: &Context<Self>) -> DraggedTab {
