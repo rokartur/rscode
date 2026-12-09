@@ -64,6 +64,8 @@ pub(super) struct WebviewPanel {
     /// `IWebviewContentOptions`.
     pub(super) content_options: Value,
     pub(super) retain_context_when_hidden: bool,
+    /// `WebviewOptions.allowFullscreen`: the page's frame may go fullscreen (`allow=fullscreen`).
+    pub(super) allow_fullscreen: bool,
     /// `do-update-state`: what `vscode.setState` stored, given back when a released webview loads again.
     pub(super) state: Value,
     /// `$setIconPath`: the light and the dark theme's icon file.
@@ -259,6 +261,11 @@ impl Workbench {
 
     /// The body of a webview editor: an empty box the native view is placed over once laid out.
     pub(super) fn webview_editor_body(&self, editor: &OpenEditor) -> Div {
+        // webviewEditor.ts `claimWebview` for its own group only: a panel the modal part shows too is the modal's.
+        let modal = self.modal_active_editor().filter(|_| self.editors.id != crate::editor::MODAL_GROUP);
+        if modal.is_some_and(|modal| self.webview_panels.panels.iter().any(|panel| panel.shows(editor) && panel.shows(modal))) {
+            return div().flex_1().min_h_0();
+        }
         self.webview_body(|panel| panel.shows(editor), self.color("editor.background"))
     }
 
@@ -307,6 +314,7 @@ impl Workbench {
     /// gives the keyboard back once GPUI focused one of its own elements.
     pub(super) fn update_webview_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update_webview_views();
+        self.sync_media_fullscreen();
         let visible_views = self.visible_webview_views();
         let visible_editors = self.visible_editor_documents();
         let covered = self.webview_covered();
@@ -853,6 +861,7 @@ impl WebviewPanel {
             html: String::new(),
             content_options,
             retain_context_when_hidden,
+            allow_fullscreen: false,
             state: Value::Null,
             icon: None,
             webview: None,
@@ -901,7 +910,7 @@ impl WebviewPanel {
             json!({
                 "contents": self.html,
                 "title": self.title,
-                "options": { "allowMultipleAPIAcquire": false, "allowScripts": allow_scripts, "allowForms": allow_forms },
+                "options": { "allowMultipleAPIAcquire": false, "allowScripts": allow_scripts, "allowForms": allow_forms, "allowFullscreen": self.allow_fullscreen },
                 "state": self.state,
                 "cspSource": "'self' https://*.vscode-cdn.net",
                 "confirmBeforeClose": "keyboardOnly",

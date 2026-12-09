@@ -996,6 +996,7 @@ impl Workbench {
     /// `.modal-editor-header`: the editor's icon and title, and the `ModalEditorTitle` actions.
     fn modal_header(&self, header: ModalHeader, context: HashMap<String, Value>, diff_actions: Vec<(f64, String, gpui::Stateful<gpui::Div>)>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let foreground = self.foreground_or("titleBar.activeForeground");
+        let can_move_to_editor_area = self.modal_can_move_to_editor_area();
         let (mut editor_actions, more) = self.modal_editor_menu_actions(&header.args, context, foreground, cx);
         editor_actions.extend(diff_actions);
         let action = |name: &'static str, title: &'static str, command: &'static str, args: Vec<Value>| {
@@ -1049,7 +1050,7 @@ impl Workbench {
                 let shown = !editor_actions.is_empty() || more.is_some();
                 row.when(shown, |row| row.child(div().flex().items_center().gap(px(4.)).children(editor_actions.into_iter().map(|(_, _, action)| action)).children(more))).when(shown, |row| row.child(div().mx(px(4.)).w(px(1.)).h(px(16.)).bg(foreground).opacity(0.3)))
             })
-            .child(action("open-in-product", "Open Modal Editor in Main Window", "workbench.action.moveModalEditorToMain", Vec::new()))
+            .when(can_move_to_editor_area, |row| row.child(action("open-in-product", "Open Modal Editor in Main Window", "workbench.action.moveModalEditorToMain", Vec::new())))
             .child(action(if self.keybindings_editor.maximized { "screen-normal" } else { "screen-full" }, maximize_title, "workbench.action.toggleModalEditorMaximized", Vec::new()).ml(px(4.)))
             .child(action("close", "Close Modal Editor", CLOSE_MODAL_COMMAND, Vec::new()).ml(px(4.)))
     }

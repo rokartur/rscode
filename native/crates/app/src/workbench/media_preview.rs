@@ -28,6 +28,7 @@ const SELECT_IMAGE_ZOOM_LEVEL_COMMAND_ID: &str = "imagePreview.selectZoomLevel";
 /// `webviewGenericCspSource`.
 const CSP_SOURCE: &str = "'self' https://*.vscode-cdn.net";
 const OPEN_IN_TEXT_EDITOR: &str = "Open in Text Editor";
+const FULLSCREEN_DESCRIPTION: &str = "Use the player's fullscreen control to view the video in a floating dialog. Press Escape to return to the inline player.";
 const IMAGE_PAGE: &str = include_str!("media_preview/image.html");
 const PLAYER_PAGE: &str = include_str!("media_preview/player.html");
 /// mediaPlayerEditorInput.ts `maxMediaSourceSize`.
@@ -58,6 +59,8 @@ pub(super) struct MediaPreview {
     scale: Value,
     dimensions: Option<(u64, u64)>,
     view_state: Value,
+    /// The video shows in the modal part, opened by the player's fullscreen control (`_fullscreenGroup`).
+    pub(super) expanded: bool,
 }
 
 /// The built-in previews as the editor resolver ranks them (`RegisteredEditorPriority.builtin`).
@@ -123,8 +126,9 @@ impl Workbench {
                 let retain = kind != MediaKind::Image;
                 let custom = Some(CustomEditor { resource: resource.clone(), resolved: true, backup_id: None, navigation: super::custom_editors::Navigation::None, diff: None });
                 let mut panel = WebviewPanel::new(handle.clone(), WEBVIEW_PANEL_SCHEME.into(), placeholder, view_type, title, &Value::Null, roots, retain, custom);
-                let media = MediaPreview { kind, resource: media_resource.clone(), file_size: None, git_lfs: false, scale: Value::Null, dimensions: None, view_state: Value::Null };
+                let media = MediaPreview { kind, resource: media_resource.clone(), file_size: None, git_lfs: false, scale: Value::Null, dimensions: None, view_state: Value::Null, expanded: false };
                 panel.media = Some(media);
+                panel.allow_fullscreen = self.can_open_media_fullscreen(kind);
                 self.webview_panels.panels.push(panel);
                 self.resolve_media_preview(handle.clone(), media_resource, cx);
                 self.leave_locked_group(WEBVIEW_PANEL_SCHEME, &document.path);
@@ -158,11 +162,12 @@ impl Workbench {
             };
             let _ = workbench.update(cx, |workbench, cx| {
                 let (auto_play, looped) = (workbench.setting("mediaPreview.video.autoPlay"), workbench.setting("mediaPreview.video.loop"));
+                let fullscreen = workbench.can_open_media_fullscreen(MediaKind::Video);
                 let Some(panel) = workbench.webview_panel_mut(&handle) else { return };
                 let Some(media) = &mut panel.media else { return };
                 media.file_size = file_size;
                 media.git_lfs = git_lfs;
-                panel.html = media.page(&auto_play, &looped);
+                panel.html = media.page(&auto_play, &looped, fullscreen);
                 panel.update_content();
                 cx.notify();
             });
@@ -180,7 +185,7 @@ impl Workbench {
                 media.scale = message["scale"].clone();
                 media.dimensions = message["width"].as_u64().zip(message["height"].as_u64());
                 media.view_state = message["viewState"].clone();
-                let page = media.page(&Value::Null, &Value::Null);
+                let page = media.page(&Value::Null, &Value::Null, false);
                 panel.html = page;
                 cx.notify();
             }
@@ -204,21 +209,76 @@ impl Workbench {
                     };
                     let _ = workbench.update(cx, |workbench, _| {
                         if let Some(message) = message
-                            && let Some(webview) = workbench.webview_panel_mut(&handle).and_then(|panel| panel.webview.as_mut())
+                            && let Some(panel) = workbench.webview_panel_mut(&handle)
                         {
-                            webview.send("message", json!({ "message": message, "buffers": [] }));
+                            post_media_message(panel, message);
                         }
                     });
                 })
                 .detach();
             }
             "reopen-as-text" => drop(self.reopen_active_editor_with(Some("default".into()), window, cx)),
+            // The native control went fullscreen: the page leaves it, then asks for the modal part.
+            "prepare-fullscreen" => post_media_message(panel, json!({ "type": "exit-native-fullscreen" })),
+            "toggle-fullscreen" => self.toggle_media_fullscreen(handle, window, cx),
+            "get-fullscreen" => {
+                let path = panel.path.clone();
+                let expanded = self.media_in_modal(&path);
+                let panel = self.webview_panel_mut(handle).expect("found above");
+                post_media_message(panel, json!({ "type": "fullscreen", "expanded": expanded }));
+            }
             "open-externally" if can_open_externally(&media.resource) => {
                 let path = PathBuf::from(&media.resource.path);
                 cx.open_with_system(&path);
             }
             _ => {}
         }
+    }
+
+    /// mediaPlayerEditorInput.ts `_canOpenFullscreen`: a video, unless the modal part is off.
+    fn can_open_media_fullscreen(&self, kind: MediaKind) -> bool {
+        kind == MediaKind::Video && self.setting("workbench.editor.useModal") != json!("off")
+    }
+
+    /// `_toggleFullscreen`: the expanded video's modal editor closes; an inline one opens its own input in the modal
+    /// part, sharing the panel, so the video element and its playback go on.
+    fn toggle_media_fullscreen(&mut self, handle: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.webview_panels.panels.iter().find(|panel| panel.handle == handle) else { return };
+        let Some(media) = &panel.media else { return };
+        let (kind, path) = (media.kind, panel.path.clone());
+        if self.media_in_modal(&path) {
+            self.activate_group(crate::editor::MODAL_GROUP);
+            let index = self.editors.editors.iter().position(|editor| editor.document().is(WEBVIEW_PANEL_SCHEME, &path)).expect("the modal part shows it");
+            return drop(self.close_editors(vec![index], window, cx));
+        }
+        if !self.can_open_media_fullscreen(kind) {
+            return;
+        }
+        let document = TextDocument::from_text(WEBVIEW_PANEL_SCHEME, &path, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
+        self.editors.ensure_detached_group(crate::editor::MODAL_GROUP);
+        self.activate_group(crate::editor::MODAL_GROUP);
+        self.editors.open(document, false);
+        self.editors_changed(cx);
+        let panel = self.webview_panel_mut(handle).expect("found above");
+        panel.media.as_mut().expect("found above").expanded = true;
+        post_media_message(panel, json!({ "type": "fullscreen", "expanded": true }));
+        self.focus_webview_panel(handle, window, cx);
+    }
+
+    /// The modal part closed an expanded video (Escape, its close button): the page shows it inline again.
+    pub(super) fn sync_media_fullscreen(&mut self) {
+        let modal = self.modal_active_editor().filter(|editor| editor.document().scheme == WEBVIEW_PANEL_SCHEME).map(|editor| editor.document().path.clone());
+        for panel in &mut self.webview_panels.panels {
+            let in_modal = modal.as_ref() == Some(&panel.path);
+            let Some(media) = panel.media.as_mut().filter(|media| media.expanded && !in_modal) else { continue };
+            media.expanded = false;
+            post_media_message(panel, json!({ "type": "fullscreen", "expanded": false }));
+        }
+    }
+
+    /// The modal part's active editor is the preview's (`.modal-editor-part` holds its overlay anchor).
+    fn media_in_modal(&self, path: &Path) -> bool {
+        self.modal_active_editor().is_some_and(|editor| editor.document().is(WEBVIEW_PANEL_SCHEME, path))
     }
 
     /// mediaPreviewStatusBar.ts: the zoom (Select Zoom Level), dimensions and file size entries of the active preview.
@@ -246,8 +306,8 @@ impl Workbench {
         let Some(editor) = self.editors.active() else { return Outcome::done() };
         let (scheme, path) = (editor.document().scheme.clone(), editor.document().path.clone());
         let panel = self.webview_panels.panels.iter_mut().find(|panel| panel.scheme == scheme && panel.path == path);
-        if let Some(webview) = panel.filter(|panel| panel.media.as_ref().is_some_and(|media| media.kind == MediaKind::Image)).and_then(|panel| panel.webview.as_mut()) {
-            webview.send("message", json!({ "message": message, "buffers": [] }));
+        if let Some(panel) = panel.filter(|panel| panel.media.as_ref().is_some_and(|media| media.kind == MediaKind::Image)) {
+            post_media_message(panel, message);
         }
         Outcome::done()
     }
@@ -279,7 +339,7 @@ impl Workbench {
 impl MediaPreview {
     /// The preview's page: imagePreviewEditor.ts and imageViewer.ts for images, mediaPlayerEditorInput.ts `_getHtml`
     /// for video and audio.
-    fn page(&self, auto_play: &Value, looped: &Value) -> String {
+    fn page(&self, auto_play: &Value, looped: &Value, fullscreen: bool) -> String {
         let name = self.resource.basename();
         // mediaPlayerEditorInput.ts' `version` query against the cache, unless the resource has a query.
         let mut src = as_webview_uri(&self.resource);
@@ -308,7 +368,12 @@ impl MediaPreview {
                     false => {
                         let auto_play = if *auto_play == true { " autoplay muted" } else { "" };
                         let looped = if *looped == true { " loop" } else { "" };
-                        format!("<video src=\"{}\" controls playsinline{auto_play}{looped}></video>", escape(&src))
+                        // The page hands the native fullscreen control to the modal part.
+                        let fullscreen = match fullscreen {
+                            true => format!(" data-fullscreen-dialog aria-description=\"{}\"", escape(FULLSCREEN_DESCRIPTION)),
+                            false => String::new(),
+                        };
+                        format!("<video src=\"{}\" controls playsinline{fullscreen}{auto_play}{looped}></video>", escape(&src))
                     }
                 };
                 let error = match (audio, self.git_lfs) {
@@ -327,6 +392,13 @@ impl MediaPreview {
             }
         };
         page.replace("{{csp_source}}", CSP_SOURCE).replace("{{nonce}}", &nonce).replace("{{open_in_text_editor}}", &escape(OPEN_IN_TEXT_EDITOR))
+    }
+}
+
+/// The bridge's `deserialize` takes the message as JSON text, as extHostWebviewMessaging.ts sends it.
+fn post_media_message(panel: &mut WebviewPanel, message: Value) {
+    if let Some(webview) = panel.webview.as_mut() {
+        webview.send("message", json!({ "message": message.to_string(), "buffers": [] }));
     }
 }
 
@@ -500,8 +572,8 @@ mod tests {
     fn fills_every_placeholder_of_the_pages() {
         for kind in [MediaKind::Image, MediaKind::Video, MediaKind::Audio] {
             for git_lfs in [false, true] {
-                let media = MediaPreview { kind, resource: files::Resource::file("/w/a.png"), file_size: None, git_lfs, scale: Value::Null, dimensions: None, view_state: json!({ "x": "</script>" }) };
-                let page = media.page(&json!(true), &json!(false));
+                let media = MediaPreview { kind, resource: files::Resource::file("/w/a.png"), file_size: None, git_lfs, scale: Value::Null, dimensions: None, view_state: json!({ "x": "</script>" }), expanded: false };
+                let page = media.page(&json!(true), &json!(false), true);
                 assert!(!page.contains("{{"), "{page}");
                 assert!(!page.contains("\"</script>"), "{page}");
             }
@@ -609,6 +681,42 @@ mod tests {
     }
 
     /// editorGroupView.ts `replaceEditors`: Reopen Editor With puts the replacement in the replaced editor's place.
+    #[gpui::test]
+    fn the_video_players_fullscreen_control_opens_it_in_the_modal_part_and_escape_brings_it_back(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/webviews/video.mp4");
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(video.clone(), true, window, cx));
+        cx.run_until_parked();
+        let (handle, path) = workbench.read_with(cx, |workbench, _| {
+            let panel = workbench.webview_panels.panels.iter().find(|panel| panel.media.is_some()).expect("the video preview");
+            // mediaPlayerEditorInput.ts `create`: `allowFullscreen` and the page's `data-fullscreen-dialog` with `useModal` on.
+            assert!(panel.allow_fullscreen);
+            assert!(panel.html.contains("data-fullscreen-dialog"), "{}", panel.html);
+            (panel.handle.clone(), panel.path.clone())
+        });
+        let toggle = json!({ "type": "toggle-fullscreen" });
+        workbench.update_in(cx, |workbench, window, cx| workbench.handle_media_preview_message(&handle, &toggle, window, cx));
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, _, _| {
+            assert!(workbench.media_in_modal(&path), "the same input opens in the modal part");
+            let grid = workbench.with_group(workbench.groups_in_grid_order()[0], |workbench| workbench.editors.active().map(|editor| editor.document().path.clone()));
+            assert_eq!(grid.as_deref(), Some(path.as_path()), "the grid group keeps its editor, without the webview");
+            assert!(workbench.webview_panels.panels.iter().any(|panel| panel.media.as_ref().is_some_and(|media| media.expanded)));
+            assert!(!workbench.modal_can_move_to_editor_area(), "Open Modal Editor in Main Window is hidden");
+        });
+        // The page's Escape while expanded asks to toggle again: the modal editor closes and the video is inline.
+        workbench.update_in(cx, |workbench, window, cx| workbench.handle_media_preview_message(&handle, &toggle, window, cx));
+        cx.run_until_parked();
+        workbench.update_in(cx, |workbench, _, _| {
+            assert!(!workbench.modal_group_open());
+            workbench.sync_media_fullscreen();
+            assert!(!workbench.webview_panels.panels.iter().any(|panel| panel.media.as_ref().is_some_and(|media| media.expanded)));
+        });
+    }
+
     #[gpui::test]
     fn a_reopened_preview_keeps_its_tab_position(cx: &mut gpui::TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();

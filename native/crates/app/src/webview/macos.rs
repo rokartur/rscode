@@ -170,6 +170,10 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
         let pool: *mut objc2::runtime::AnyObject = msg_send![&*configuration, processPool];
         let _: () = msg_send![pool, _registerURLSchemeAsSecure: &*NSString::from_str("http")];
     }
+    // A frame goes fullscreen only with its `allow=fullscreen` (`WebviewOptions.allowFullscreen`, index.html), as in
+    // Electron, where element fullscreen is on; WebKit's default is off.
+    // SAFETY: main thread; `preferences` is the configuration's, and the setter exists from macOS 12.3 (the app needs 13.0).
+    unsafe { configuration.preferences().setElementFullscreenEnabled(true) };
     // SAFETY: a getter on the configuration made above, on the main thread.
     let content = unsafe { configuration.userContentController() };
     let bridge = MessageHandler::new(mtm, resources);

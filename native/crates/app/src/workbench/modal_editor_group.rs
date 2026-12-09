@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::keybindings_editor_view::ModalHeader;
+use super::webview_panels::WEBVIEW_PANEL_SCHEME;
 use crate::editor::{MODAL_GROUP, OpenEditor, TextDocument};
 use crate::theme::ThemeKind;
 
@@ -145,7 +146,7 @@ impl Workbench {
         self.editors.all_editors().any(|editor| editor.document().is(PREFERENCES_EDITOR_SCHEME, Path::new(path)))
     }
 
-    fn modal_active_editor(&self) -> Option<&OpenEditor> {
+    pub(super) fn modal_active_editor(&self) -> Option<&OpenEditor> {
         self.modal_group_open().then(|| self.editors.group_active_tab(MODAL_GROUP)).flatten()
     }
 
@@ -232,7 +233,13 @@ impl Workbench {
         context.insert("editorPartModal".into(), json!(true));
         context.insert("editorPartModalVisible".into(), json!(true));
         context.insert("editorPartModalMaximized".into(), json!(self.keybindings_editor.maximized));
-        context.insert("editorPartModalCanMoveToEditorArea".into(), json!(true));
+        context.insert("editorPartModalCanMoveToEditorArea".into(), json!(self.modal_can_move_to_editor_area()));
+    }
+
+    /// mediaPlayerEditorInput.ts `getModalEditorOptions`: an expanded video goes back inline, not to the editor area.
+    pub(super) fn modal_can_move_to_editor_area(&self) -> bool {
+        let Some(modal) = self.modal_active_editor() else { return true };
+        !self.webview_panels.panels.iter().any(|panel| panel.media.as_ref().is_some_and(|media| media.expanded) && panel.shows(modal))
     }
 
     /// The modal part around the group's active editor.
@@ -265,14 +272,17 @@ impl Workbench {
                 let secondary = workbench.side_by_side_secondary(window, cx);
                 let editor = workbench.editors.active().expect("an open modal group has an active editor");
                 // `NoEditorTabsControl` keeps the breadcrumbs (breadcrumbs.enabled) without the tabs.
-                // An Images Preview (`RequiresModal`) is a webview editor without a resource, so without breadcrumbs.
+                let breadcrumbs = workbench.setting("breadcrumbs.enabled") != json!(false);
+                // An Images Preview (`RequiresModal`) is a webview editor without a resource, so without breadcrumbs; an
+                // expanded video is a custom editor's, with them.
                 if workbench.shows_webview(editor) {
-                    return div().flex_1().min_h_0().flex().flex_col().child(workbench.webview_editor_body(editor));
+                    let breadcrumbs = (breadcrumbs && workbench.custom_editor_resource(&editor.document().path).is_some()).then(|| workbench.breadcrumbs(editor, cx));
+                    return div().flex_1().min_h_0().flex().flex_col().children(breadcrumbs).child(workbench.webview_editor_body(editor));
                 }
                 if let Some(diff) = workbench.editors.active_diff() {
                     return div().flex_1().min_h_0().flex().flex_col().child(workbench.diff_editor_body(diff, diff.modified_editor.as_ref().unwrap_or(editor), window, cx));
                 }
-                let breadcrumbs = (workbench.setting("breadcrumbs.enabled") != json!(false)).then(|| workbench.breadcrumbs(editor, cx));
+                let breadcrumbs = breadcrumbs.then(|| workbench.breadcrumbs(editor, cx));
                 let part = div().flex_1().min_h_0().flex().flex_col().children(breadcrumbs);
                 match secondary {
                     Some(secondary) => part.child(workbench.side_by_side_body(secondary, editor, window, cx)),
@@ -313,10 +323,10 @@ impl Workbench {
         let foreground = self.foreground_or("titleBar.activeForeground");
         let path = &editor.document().path;
         // `EditorInput.getDescription` of an Images Preview is empty; sideBySideEditorInput.ts `getDescription`: none
-        // for two different sides.
+        // for two different sides; a webview input's (an expanded video's) none either.
         let folder = path
             .parent()
-            .filter(|_| !self.is_image_carousel(path))
+            .filter(|_| !self.is_image_carousel(path) && editor.document().scheme != WEBVIEW_PANEL_SCHEME)
             .map(|folder| crate::quick_input::path_label(folder, self.workspace()))
             .filter(|label| !label.is_empty() && self.editors.side_group().is_none());
         // iconlabel.css `.label-description`: 0.9em at 0.7 opacity (0.95 in light themes), 0.5em after the name.
