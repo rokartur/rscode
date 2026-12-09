@@ -5,6 +5,7 @@
 pub mod ansi;
 pub mod configuration;
 pub mod disassembly;
+pub mod repl_completions;
 pub mod session;
 #[cfg(test)]
 mod tests;

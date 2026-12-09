@@ -546,6 +546,7 @@ impl Workbench {
             for key in ["textInputFocus", "inputFocus", "historyNavigationWidgetFocus", "historyNavigationForwardsEnabled", "historyNavigationBackwardsEnabled"] {
                 context.insert(key.into(), json!(true));
             }
+            self.repl_suggest_context(context);
         }
         context.insert("breakpointWidgetVisible".into(), json!(self.breakpoint_widget.is_some()));
         context.insert("inBreakpointWidget".into(), json!(self.breakpoint_widget.is_some() && self.debug_view.widget_focus.is_focused(window)));

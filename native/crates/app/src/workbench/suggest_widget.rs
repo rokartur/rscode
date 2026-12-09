@@ -448,7 +448,7 @@ impl Workbench {
         } else {
             widget = widget.child(self.suggest_rows(font, height - 2. - status_bar_height, status_bar_height > 0., cx));
             if status_bar_height > 0. {
-                widget = widget.child(self.suggest_status_bar(font, item_height, window, cx));
+                widget = widget.child(self.suggest_status_bar(font.size, item_height, window, cx));
             }
         }
         let mut layer = div().absolute().top_0().left_0().child(widget);
@@ -755,9 +755,9 @@ impl Workbench {
 
     /// suggestWidgetStatus.ts: the `suggestWidgetStatusbarMenu` actions, group `left` on the left and the rest on the
     /// right, as `TextOnlyMenuEntryActionViewItem`s: `title (keybinding)` with Enter as ⏎, joined by commas.
-    fn suggest_status_bar(&self, font: EditorFont, height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
+    /// The `SuggestWidgetStatusBar` menu's actions with their keys, also under the Debug Console's widget.
+    pub(super) fn suggest_status_bar(&self, font_size: f32, height: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let context = self.key_context(window);
-        let font_size = font.size;
         let bar = |left: bool, cx: &mut Context<Self>| {
             let actions = menu_group_actions(&self.menus, MenuId::SuggestWidgetStatusBar, &context, |group| (group == "left") == left);
             let mut commands = Vec::new();

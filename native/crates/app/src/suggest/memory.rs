@@ -202,7 +202,7 @@ fn line_suffix(line: &str, column: usize) -> String {
 }
 
 /// `CompletionItemKinds.fromString`, not strict: older stored memories name the kind.
-fn kind_from_string(name: &str) -> u64 {
+pub(crate) fn kind_from_string(name: &str) -> u64 {
     const NAMES: [(&str, u64); 31] = [
         ("method", 0), ("function", 1), ("constructor", 2), ("field", 3), ("variable", 4), ("class", 5), ("struct", 6), ("interface", 7),
         ("module", 8), ("property", 9), ("event", 10), ("operator", 11), ("unit", 12), ("value", 13), ("constant", 14), ("enum", 15),

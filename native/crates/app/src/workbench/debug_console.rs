@@ -21,6 +21,8 @@ use super::view_filter::ViewFilter;
 use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
 
+mod repl_suggest;
+
 /// debug.ts `DEBUG_PANEL_ID`, the panel container of the Debug Console view.
 pub const DEBUG_PANEL_ID: &str = "workbench.panel.repl";
 
@@ -55,6 +57,9 @@ pub struct DebugConsole {
     /// repl.ts `sessionsToIgnore`: inactive sessions whose console was cleared.
     ignored_sessions: HashSet<String>,
     pub(super) find: super::debug_hover::TreeFind,
+    /// The input's suggest widget, and the `completions` request that will fill it.
+    suggest: Option<repl_suggest::ReplSuggest>,
+    suggest_request: Option<Task<()>>,
 }
 
 impl DebugConsole {
@@ -77,6 +82,8 @@ impl DebugConsole {
             selected_session: None,
             ignored_sessions: HashSet::new(),
             find: super::debug_hover::TreeFind::new(cx),
+            suggest: None,
+            suggest_request: None,
         }
     }
 }
@@ -405,6 +412,7 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("repl.action.acceptInput", |workbench, _, window, cx| {
+            workbench.hide_repl_suggest();
             let expression = std::mem::take(&mut workbench.debug_console.input).value;
             if expression.trim().is_empty() {
                 return Outcome::done();
@@ -428,6 +436,7 @@ impl Workbench {
         let value = value.unwrap_or_default();
         console.input = InputBox::default();
         console.input.set_value(value);
+        self.hide_repl_suggest();
         cx.notify();
     }
 
@@ -463,7 +472,11 @@ impl Workbench {
     }
 
     pub(super) fn edit_debug_console_input(&mut self, edit: impl FnOnce(&mut InputBox), cx: &mut Context<Self>) {
+        let before = self.debug_console.input.len();
         edit(&mut self.debug_console.input);
+        let input = &self.debug_console.input;
+        let typed = (input.len() == before + 1).then(|| input.value.chars().nth(input.selection.1.wrapping_sub(1))).flatten();
+        self.update_repl_suggest(typed, cx);
         cx.notify();
     }
 
@@ -499,16 +512,20 @@ impl Workbench {
         let tree = div().relative().flex_1().min_h_0().child(list).children(self.repl_find_widget(&shown_elements, window, cx));
         let focused = self.debug_console.input_focus.is_focused(window);
         let prompt_color = self.color("debugConsoleInputIcon.foreground");
+        let input_height = line_height + 8.;
         let input = div()
+            .relative()
             .flex_none()
-            .h(px(line_height + 8.))
+            .h(px(input_height))
             .flex()
             .items_center()
             .border_t_1()
             .border_color(self.color("panel.border"))
             .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| window.focus(&workbench.debug_console.input_focus, cx)))
             .child(self.icon("chevron-right", 20., 16., prompt_color))
-            .child(div().flex_1().h(px(line_height)).flex().child(self.input_text(InputId::DebugConsole, InputLook { password: false, placeholder: None, focused }, cx)));
+            .child(div().flex_1().h(px(line_height)).flex().child(self.input_text(InputId::DebugConsole, InputLook { password: false, placeholder: None, focused }, cx)))
+            // The chevron is 20px wide.
+            .children(self.repl_suggest_widget(20., input_height, window, cx));
         let console = div()
             .flex_1()
             .min_h_0()
