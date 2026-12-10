@@ -99,6 +99,11 @@ thread_local! {
     static THREAD_ALLOWLIST: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Whether `check_unc_access` checks UNC hosts: on Windows unless disabled, and on this thread while a test restricts it.
+pub fn is_unc_access_restricted() -> bool {
+    THREAD_ALLOWLIST.with_borrow(Option::is_some) || !is_unc_access_restrictions_disabled()
+}
+
 /// For tests on any OS: Windows' restrictions with `allowlist` on this thread, `None` back to the process's.
 pub fn restrict_unc_access_on_this_thread(allowlist: Option<&[&str]>) {
     THREAD_ALLOWLIST.set(allowlist.map(|hosts| hosts.iter().map(|host| host.to_lowercase()).collect()));

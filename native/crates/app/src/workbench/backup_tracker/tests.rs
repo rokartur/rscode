@@ -404,3 +404,30 @@ fn quit_backs_up_a_dirty_file_in_another_group(cx: &mut TestAppContext) {
     assert_eq!(backups_of(&workbench, cx).len(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// backupMainService.ts `registerFolderBackup` and `storeWorkspacesMetadata`: a folder is registered by its URI
+/// (`folderUri.toString()`), so a folder of another scheme at the same path is its own entry, and a `file` folder's
+/// entry keeps the bytes `URI.file` of its path gave it.
+#[gpui::test]
+fn a_folder_registers_its_backups_by_its_uri(cx: &mut TestAppContext) {
+    let dir = scratch();
+    open(cx, &dir, "{}");
+    let vfs = crate::vfs(&dir.join("folder"));
+    let workspace = config::workspace::Workspace::open_uri(vfs.clone());
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("user/User"), Some(workspace.clone()))));
+    let user_data = dir.join("user");
+    let (workbench, vcx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root, Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.start_backups(&user_data, None, window, cx);
+        workbench
+    });
+    vcx.run_until_parked();
+    let local = json!(file_uri(&dir.join("folder")));
+    let expected = format!(r#"{{"rootURIWorkspaces":[],"folders":[{{"folderUri":{local}}},{{"folderUri":{}}}],"emptyWindows":[]}}"#, json!(vfs.to_string(false)));
+    assert_eq!(std::fs::read_to_string(backups::workspaces_file(&user_data)).unwrap(), expected);
+    let home = workbench.read_with(vcx, |workbench, _| workbench.lifecycle.backups.home.clone()).unwrap();
+    assert_eq!(home, user_data.join("Backups").join(exthost::session::workspace_id(&config::workspace::Workspace::open_uri(vfs))));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

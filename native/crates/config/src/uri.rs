@@ -34,6 +34,11 @@ impl Uri {
         try_file_uri(path, cfg!(windows))
     }
 
+    /// `try_file`, else a `file` URI of the path as given: a folder at a path `URI.file` rejects keeps that path.
+    pub fn file_or_given(path: &str) -> Uri {
+        Uri::try_file(path).unwrap_or_else(|_| Uri { scheme: "file".into(), path: path.to_owned(), ..Uri::default() })
+    }
+
     /// `fsPath`.
     pub fn fs_path(&self) -> String {
         fs_path(&self.scheme, &self.authority, &self.path)
@@ -81,6 +86,21 @@ impl Uri {
         let mut changed = self.clone();
         change(&mut changed);
         Uri::new(&changed.scheme, &changed.authority, &changed.path, &changed.query, &changed.fragment)
+    }
+
+    /// resources.ts `basenameOrAuthority`: the last segment of the path, else the authority.
+    pub fn basename_or_authority(&self) -> &str {
+        self.path.trim_end_matches('/').rsplit('/').next().filter(|name| !name.is_empty()).unwrap_or(&self.authority)
+    }
+
+    /// resources.ts `extUriBiasedIgnorePathCase.isEqual`: the `toString` of both, the path in lowercase unless it is a
+    /// `file` URI on Linux (`ignorePathCasing`).
+    pub fn is_equal_biased_ignore_path_case(&self, other: &Uri) -> bool {
+        let key = |uri: &Uri| match uri.scheme != "file" || !cfg!(target_os = "linux") {
+            true => Uri { path: uri.path.to_lowercase(), ..uri.clone() }.to_string(false),
+            false => uri.to_string(false),
+        };
+        key(self) == key(other)
     }
 
     /// `toString(skipEncoding)`: `_asFormatted`.

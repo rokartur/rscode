@@ -9,7 +9,7 @@ use gpui::{Context, PromptLevel, Window};
 use serde_json::Value;
 
 use super::Workbench;
-use super::command_line::{FileToOpen, FilesToOpen};
+use super::command_line::{FileToOpen, FilesToOpen, sanitized};
 use super::file_dialogs::Pick;
 use super::lifecycle::ShutdownReason;
 use crate::CliProfile;
@@ -28,7 +28,9 @@ pub enum Openable {
 }
 
 impl Openable {
+    /// `doResolveFilePath`: the sanitized path, a folder or workspace file as on disk.
     pub(super) fn of(path: PathBuf) -> Openable {
+        let path = sanitized(&path);
         let folder = files::unc::is_unc_access_allowed(&path) && path.is_dir();
         match folder || path.extension().is_some_and(|extension| extension == "code-workspace") {
             true => Openable::Workspace(path),
@@ -187,21 +189,11 @@ impl Workbench {
         });
     }
 
-    /// The path of the open folder, or of the `.code-workspace` file of a multi-root window.
-    /// The window's workspace as a reload opens it again: a workspace file read anew, a folder as it is.
-    pub(super) fn workspace_to_reopen(&self) -> Option<config::workspace::Workspace> {
-        let workspace = self.workspace()?;
-        Some(workspace.file.clone().map_or_else(|| workspace.clone(), config::workspace::Workspace::open))
-    }
-
-    /// The workspace file or the folder on the disk this window has open; `None` for a folder of another scheme,
-    /// which no path names, so it never matches a local window or recent entry.
+    /// The local path a window is found by: its workspace file or its `file` folder. None for a folder of another
+    /// scheme, which no local path equals (windowsFinder.ts `findWindowOnWorkspaceOrFolder` compares URIs).
     pub(super) fn workspace_location(&self) -> Option<PathBuf> {
         let workspace = self.workspace()?;
-        match &workspace.file {
-            Some(file) => Some(file.clone()),
-            None => workspace.folders[0].local_path().map(Path::to_path_buf),
-        }
+        workspace.file.clone().or_else(|| workspace.folders.first().and_then(|folder| folder.local_path()).map(Path::to_path_buf))
     }
 
     /// `pickFileFolderAndOpen`, `pickFileAndOpen` and `pickFolderAndOpen` of the native dialogs: what is picked
@@ -281,7 +273,7 @@ impl Workbench {
                 // one would be reused.
                 super::host::open_window_request(Some(Openable::Workspace(path)), config.window_request(files.take().unwrap_or_default()), cx);
             } else {
-                self.relaunch_with(ShutdownReason::Load, Some(config::workspace::Workspace::open(path)), files.take().unwrap_or_default(), &config, window, cx);
+                self.relaunch_with(ShutdownReason::Load, Some(config::workspace::Workspace::unread(path)), files.take().unwrap_or_default(), &config, window, cx);
             }
             folder_in_new_window = true;
         }
@@ -435,7 +427,7 @@ impl Workbench {
 }
 
 pub fn recent_openable(entry: &Value) -> Openable {
-    let path = recently_opened::path(entry).expect("picks are `file` entries");
+    let path = sanitized(&recently_opened::path(entry).expect("picks are `file` entries"));
     match recently_opened::kind(entry) {
         Some(RecentKind::File) => Openable::File(path),
         _ => Openable::Workspace(path),

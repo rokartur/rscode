@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use config::workspace::Workspace;
 use gpui::{App, Bounds, DisplayId, Pixels, Window, WindowBounds, point, px, size};
 use serde_json::{Value, json};
 use storage::state::FileStorage;
@@ -17,13 +18,26 @@ pub const MAXIMIZED: u64 = 0;
 pub const NORMAL: u64 = 1;
 pub const FULLSCREEN: u64 = 3;
 
-/// `IWindowState` of one window: its workspace file, folder or empty window backup folder, and `uiState`.
+/// `IWindowState` of one window: its workspace file, folder (`folderUri`, of any scheme) or empty window backup
+/// folder, and `uiState`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WindowState {
     pub workspace: Option<PathBuf>,
     pub folder: Option<Uri>,
     pub backup_path: Option<PathBuf>,
     pub ui: Option<UiState>,
+}
+
+impl WindowState {
+    /// `toWindowState` of a window on `workspace`: its workspace file, else its folder's URI.
+    pub fn of(workspace: Option<&Workspace>, backup_path: Option<PathBuf>, ui: Option<UiState>) -> WindowState {
+        WindowState {
+            workspace: workspace.and_then(|workspace| workspace.file.clone()),
+            folder: workspace.filter(|workspace| workspace.file.is_none()).map(|workspace| workspace.folders[0].uri().clone()),
+            backup_path,
+            ui,
+        }
+    }
 }
 
 /// `IWindowUIState`: the mode, and the bounds in points from the top left of the display.
@@ -65,7 +79,7 @@ pub fn stored_ui_state(user_data: &Path, window: &WindowState, first_window: boo
     let (last_active, opened) = load(user_data);
     let same = |other: &&WindowState| match (&window.workspace, &window.folder) {
         (Some(workspace), _) => other.workspace.as_ref() == Some(workspace),
-        (None, Some(folder)) => other.folder.as_ref() == Some(folder),
+        (None, Some(folder)) => other.folder.as_ref().is_some_and(|other| other.is_equal_biased_ignore_path_case(folder)),
         (None, None) => window.backup_path.is_some() && other.backup_path == window.backup_path,
     };
     if let Some(ui) = opened.iter().find(same).and_then(|other| other.ui) {
@@ -139,13 +153,22 @@ pub fn to_restore(setting: &str, last_active: Option<WindowState>, opened: Vec<W
     };
     windows.extend(last_active);
     let mut restore: Vec<WindowState> = Vec::new();
-    for window in windows {
+    for mut window in windows {
+        // windowsMainService.ts `resolveOpenable`: a `file` path is sanitized (`doResolveFilePath`) before the disk check
+        // and the duplicate check, which `doOpen` runs on the resolved workspaces (`distinct`).
+        let sanitized = crate::workbench::command_line::sanitized;
+        window.workspace = window.workspace.map(|file| sanitized(&file));
+        window.folder = window.folder.map(|folder| match folder.scheme == "file" {
+            true => Uri::file(&sanitized(Path::new(&folder.fs_path())).to_string_lossy()),
+            false => folder,
+        });
+        // Only a `file` folder is checked on disk.
         let has_workspace = window.workspace.as_ref().is_some_and(|file| file.is_file()) || window.folder.as_ref().is_some_and(|folder| folder.scheme != "file" || Path::new(&folder.fs_path()).is_dir());
         let empty_with_backups = window.backup_path.is_some() && setting != "folders";
         if !has_workspace && !empty_with_backups {
             continue;
         }
-        let same = |other: &WindowState| (other.workspace.is_some() && other.workspace == window.workspace) || (other.folder.is_some() && other.folder == window.folder) || (other.backup_path.is_some() && other.backup_path == window.backup_path);
+        let same = |other: &WindowState| (other.workspace.is_some() && other.workspace == window.workspace) || other.folder.as_ref().zip(window.folder.as_ref()).is_some_and(|(other, folder)| other.is_equal_biased_ignore_path_case(folder)) || (other.backup_path.is_some() && other.backup_path == window.backup_path);
         if let Some(index) = restore.iter().position(same) {
             restore.remove(index);
         }
@@ -206,7 +229,9 @@ fn parse(window: &Value) -> WindowState {
         (Some(x), Some(y), Some(width), Some(height)) => Some(UiState { mode: ui["mode"].as_u64().unwrap_or(NORMAL), display: ui["display"].as_u64(), x, y, width, height, minimized: ui["minimized"] == true }),
         _ => None,
     };
-    WindowState { workspace: path(&window["workspaceIdentifier"]["configURIPath"]), folder: window["folder"].as_str().and_then(|uri| Uri::parse(uri).ok()), backup_path: window["backupPath"].as_str().map(PathBuf::from), ui }
+    // `restoreWindowState`: `URI.parse` of the folder, any scheme.
+    let folder = window["folder"].as_str().and_then(|uri| Uri::parse(uri).ok());
+    WindowState { workspace: path(&window["workspaceIdentifier"]["configURIPath"]), folder, backup_path: window["backupPath"].as_str().map(PathBuf::from), ui }
 }
 
 fn serialize(window: &WindowState) -> Value {
@@ -244,14 +269,63 @@ mod tests {
         PathBuf::from(Uri::file(&dir.to_string_lossy()).fs_path())
     }
 
+    fn file_uri(path: &Path) -> Uri {
+        Uri::file(&path.to_string_lossy())
+    }
+
     #[test]
     fn the_state_round_trips_through_storage_json() {
         let dir = scratch("save");
         let ui = Some(UiState { mode: NORMAL, display: Some(1), x: 10., y: 20., width: 1024., height: 768., minimized: true });
-        let folder = WindowState { folder: Some(Uri::file(&dir.join("folder").to_string_lossy())), backup_path: Some(dir.join("Backups/abc")), ui, ..WindowState::default() };
+        let folder = WindowState { folder: Some(file_uri(&dir.join("folder"))), backup_path: Some(dir.join("Backups/abc")), ui, ..WindowState::default() };
         let empty = WindowState { backup_path: Some(dir.join("Backups/123")), ..WindowState::default() };
         save(&dir, Some(&folder), &[empty.clone(), folder.clone()], None);
-        assert_eq!(load(&dir), (Some(folder), vec![empty, WindowState { folder: Some(Uri::file(&dir.join("folder").to_string_lossy())), backup_path: Some(dir.join("Backups/abc")), ui, ..WindowState::default() }]));
+        assert_eq!(load(&dir), (Some(folder), vec![empty, WindowState { folder: Some(file_uri(&dir.join("folder"))), backup_path: Some(dir.join("Backups/abc")), ui, ..WindowState::default() }]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A `file` folder is stored as it was before folders kept their URI (`URI.file` of the path); a path `URI.file`
+    /// rejects (four leading slashes) is stored by its folder's URI and reads back as no folder.
+    #[test]
+    fn a_file_folder_is_stored_as_before() {
+        let dir = scratch("file-bytes");
+        let folder = |path: PathBuf| WindowState { folder: Some(config::workspace::Workspace::folder(path).folders[0].uri().clone()), ..WindowState::default() };
+        save(&dir, None, &[folder(dir.join("folder")), folder(PathBuf::from("////x"))], None);
+        let before = serde_json::to_string(&Uri::file(&dir.join("folder").to_string_lossy()).to_string(false)).unwrap();
+        let expected = format!("{{\n    \"windowsState\": {{\n        \"openedWindows\": [\n            {{\n                \"folder\": {before}\n            }},\n            {{\n                \"folder\": \"file://////x\"\n            }}\n        ]\n    }}\n}}");
+        assert_eq!(std::fs::read_to_string(storage_file(&dir)).unwrap(), expected);
+        assert_eq!(load(&dir).1, [WindowState { folder: Some(file_uri(&dir.join("folder"))), ..WindowState::default() }, WindowState::default()]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// windowsStateHandler.test.ts 'storing and restoring': a folder of another scheme is stored as `toString()` and
+    /// parsed back.
+    #[test]
+    fn a_folder_of_another_scheme_round_trips_through_storage_json() {
+        let dir = scratch("vfs");
+        let vfs = crate::vfs(&dir.join("gone"));
+        let window = WindowState { folder: Some(vfs), ..WindowState::default() };
+        save(&dir, Some(&window), std::slice::from_ref(&window), None);
+        let stored: Value = serde_json::from_str(&std::fs::read_to_string(storage_file(&dir)).unwrap()).unwrap();
+        let expected = format!("vscode-vfs://github{}", file_uri(&dir.join("gone")).to_string(false).strip_prefix("file://").unwrap());
+        assert_eq!((stored[WINDOWS_STATE_KEY]["lastActiveWindow"]["folder"].as_str(), stored[WINDOWS_STATE_KEY]["openedWindows"][0]["folder"].as_str()), (Some(expected.as_str()), Some(expected.as_str())));
+        assert_eq!(load(&dir), (Some(window.clone()), vec![window]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `doGetNewWindowState` matches a stored window by its folder URI (`extUriBiasedIgnorePathCase.isEqual`): a folder
+    /// of another scheme at a stored local folder's path does not take that window's place, and its path case does not
+    /// count.
+    #[gpui::test]
+    fn a_folder_of_another_scheme_does_not_take_a_local_windows_place(cx: &mut gpui::TestAppContext) {
+        let dir = scratch("ui-state");
+        let local = file_uri(&dir.join("folder"));
+        let ui = UiState { mode: NORMAL, display: Some(1), x: 10., y: 20., width: 800., height: 600., minimized: false };
+        let vfs_ui = UiState { x: 30., ..ui };
+        let stored = |folder: Uri, ui: UiState| WindowState { folder: Some(folder), ui: Some(ui), ..WindowState::default() };
+        save(&dir, None, &[stored(local.clone(), ui), stored(crate::vfs(&dir.join("vfs")), vfs_ui)], None);
+        let place = |folder: &Uri| cx.update(|cx| stored_ui_state(&dir, &WindowState { folder: Some(folder.clone()), ..WindowState::default() }, false, cx));
+        assert_eq!((place(&local), place(&crate::vfs(&dir.join("folder"))), place(&crate::vfs(&dir.join("VFS")))), (Some(ui), None, Some(vfs_ui)));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -276,8 +350,8 @@ mod tests {
     #[test]
     fn restore_follows_window_restore_windows() {
         let dir = scratch("restore");
-        let folder = WindowState { folder: Some(Uri::file(&dir.join("folder").to_string_lossy())), ..WindowState::default() };
-        let gone = WindowState { folder: Some(Uri::file(&dir.join("gone").to_string_lossy())), ..WindowState::default() };
+        let folder = WindowState { folder: Some(file_uri(&dir.join("folder"))), ..WindowState::default() };
+        let gone = WindowState { folder: Some(file_uri(&dir.join("gone"))), ..WindowState::default() };
         let empty = WindowState { backup_path: Some(dir.join("Backups/1")), ..WindowState::default() };
         let opened = vec![folder.clone(), gone, empty.clone()];
         assert_eq!(to_restore("all", Some(folder.clone()), opened.clone()), vec![empty.clone(), folder.clone()], "each window once, the last active last");

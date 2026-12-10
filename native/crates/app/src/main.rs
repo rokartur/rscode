@@ -183,6 +183,7 @@ fn main() -> anyhow::Result<()> {
         None => default_user_data()?,
     };
     std::fs::create_dir_all(&user_data).with_context(|| format!("creating {}", user_data.display()))?;
+    workbench::command_line::USER_DATA.set(user_data.clone()).expect("set once");
     // Packaged (product::BUNDLED_APP) the app files sit beside the binary's folder; run from the
     // checkout they are the VS Code tree (VSCODE_SRC, native/vscode_src.rs).
     #[cfg(target_os = "macos")]
@@ -312,8 +313,7 @@ fn main() -> anyhow::Result<()> {
         cx.set_global(user_data_profile::UserDataProfilesService::load(&app.user_data, &app.user_extensions_folder));
         cx.set_global(app);
         for window in restored {
-            let workspace = window.workspace.clone().map(Workspace::open).or(window.folder.clone().map(Workspace::folder_uri));
-            open_window_or_log(WindowRequest { workspace, backup_folder: window.backup_path, ui: window.ui, ..WindowRequest::default() }, cx);
+            open_window_or_log(restored_request(window), cx);
         }
         if opens_startup && let Err(error) = open_window(startup, cx) {
             eprintln!("{error:#}");
@@ -523,12 +523,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     // A half-point origin (an odd display height, e.g. 1650 px over screen sharing) makes the drawable 1 point taller.
     bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
     let open_windows: Vec<Bounds<gpui::Pixels>> = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.update(cx, |_, window, _| window.bounds()).ok()).collect();
-    let location = windows_state::WindowState {
-        workspace: workspace.as_ref().and_then(|workspace| workspace.file.clone()),
-        folder: workspace.as_ref().filter(|workspace| workspace.file.is_none()).map(|workspace| workspace.folders[0].uri().clone()),
-        backup_path: backup_folder.clone(),
-        ui: None,
-    };
+    let location = windows_state::WindowState::of(workspace.as_ref(), backup_folder.clone(), None);
     // Only a restored window of an exact restore asks for it; it must not take focus (windowImpl.ts `applyState`).
     let minimized = ui.is_some_and(|ui| ui.minimized);
     let ui = ui.or_else(|| windows_state::stored_ui_state(&user_data, &location, open_windows.is_empty(), cx).filter(|_| !extension_tests));
@@ -791,6 +786,12 @@ fn test_name() -> String {
     std::thread::current().name().unwrap_or("main").replace("::", "-")
 }
 
+/// A folder of another scheme at `path`'s URI path, where a local folder could also be.
+#[cfg(test)]
+fn vfs(path: &Path) -> uri::Uri {
+    uri::Uri::new("vscode-vfs", "github", &uri::Uri::file(&path.to_string_lossy()).path, "", "").unwrap()
+}
+
 #[test]
 fn icon_theme_follows_workbench_icon_theme() {
     let extensions = scan_builtin_extensions(&PathBuf::from(env!("VSCODE_SRC")).join("extensions")).unwrap();
@@ -823,6 +824,13 @@ fn last_session_windows(user_data: &Path, cli_paths: bool, opens_documents: bool
         ui.mode = windows_state::NORMAL;
     }
     windows
+}
+
+/// windowsMainService.ts `doOpen` of a window of the last session: its workspace file, else its folder by URI
+/// (`resolveOpenable`), with its empty window backup folder and its state.
+fn restored_request(window: windows_state::WindowState) -> WindowRequest {
+    let workspace = window.workspace.map(Workspace::open).or_else(|| window.folder.map(Workspace::open_uri));
+    WindowRequest { workspace, backup_folder: window.backup_path, ui: window.ui, ..WindowRequest::default() }
 }
 
 #[test]

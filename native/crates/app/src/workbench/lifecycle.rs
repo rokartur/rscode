@@ -153,13 +153,7 @@ impl Workbench {
 
     /// `toWindowState`.
     fn window_state(&self, window: &Window, cx: &App) -> WindowState {
-        let workspace = self.workspace();
-        WindowState {
-            workspace: workspace.and_then(|workspace| workspace.file.clone()),
-            folder: workspace.filter(|workspace| workspace.file.is_none()).map(|workspace| workspace.folders[0].uri().clone()),
-            backup_path: self.lifecycle.backups.home.clone(),
-            ui: Some(windows_state::ui_state(window, cx)),
-        }
+        WindowState::of(self.workspace(), self.lifecycle.backups.home.clone(), Some(windows_state::ui_state(window, cx)))
     }
 
     /// `showSaveConfirm`: Save (Save All for more than one), Don't Save, Cancel; Don't Save without a dialog while

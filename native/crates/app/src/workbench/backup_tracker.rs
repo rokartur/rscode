@@ -79,7 +79,7 @@ impl BackupTracker {
 /// What the window's backup folder is: its workspace, its folder, or an empty window's folder.
 pub(super) enum BackupWorkspace<'a> {
     Workspace { id: &'a str, config: &'a Path },
-    Folder { id: &'a str, folder: &'a config::workspace::WorkspaceFolder },
+    Folder { id: &'a str, folder: &'a Uri },
     /// An empty window takes its restored backup folder, else the first empty window backup of the last session,
     /// else a new folder.
     Empty(Option<String>),
@@ -90,10 +90,8 @@ pub(super) enum BackupWorkspace<'a> {
 pub(super) fn backup_home(user_data: &Path, workspace: BackupWorkspace) -> PathBuf {
     let (key, entry, folder) = match workspace {
         BackupWorkspace::Workspace { id, config } => ("rootURIWorkspaces", json!({ "workspace": { "id": id, "configURIPath": file_uri(config) } }), id.to_owned()),
-        BackupWorkspace::Folder { id, folder } => {
-            let uri = folder.local_path().map_or_else(|| folder.uri().to_string(false), file_uri);
-            ("folders", json!({ "folderUri": uri }), id.to_owned())
-        }
+        // backupMainService.ts `storeWorkspacesMetadata`: `folderUri.toString()`, any scheme.
+        BackupWorkspace::Folder { id, folder } => ("folders", json!({ "folderUri": folder.to_string(false) }), id.to_owned()),
         BackupWorkspace::Empty(restored) => {
             // `createEmptyWorkspaceIdentifier`: `Date.now()` plus up to a second at random.
             let new_id = || {
@@ -127,7 +125,7 @@ impl Workbench {
         let backup_workspace = match (self.workspace(), &id) {
             (Some(workspace), Some(id)) => match &workspace.file {
                 Some(config) => BackupWorkspace::Workspace { id, config },
-                None => BackupWorkspace::Folder { id, folder: &workspace.folders[0] },
+                None => BackupWorkspace::Folder { id, folder: workspace.folders[0].uri() },
             },
             _ => BackupWorkspace::Empty(restored_folder.and_then(|folder| folder.file_name().map(|name| name.to_string_lossy().into_owned()))),
         };

@@ -142,3 +142,29 @@ fn file_uris_and_fs_paths_per_platform() {
         }
     }
 }
+
+/// The cases of resources.test.ts 'isEqual' with `extUriBiasedIgnorePathCase`: path case counts only for a `file` URI on
+/// Linux; scheme, authority, a trailing separator, query and fragment always count.
+#[test]
+fn is_equal_ignores_path_case_unless_a_linux_file() {
+    let equal = |a: &str, b: &str| parse(a).is_equal_biased_ignore_path_case(&parse(b));
+    assert_eq!(equal("file:///foo/bar", "file:///foo/Bar"), !cfg!(target_os = "linux"));
+    assert!(equal("foo://server:453/foo/bar", "foo://server:453/foo/Bar"));
+    assert!(!equal("file:///foo/bar", "foo://server:453/foo/bar"));
+    assert!(!equal("foo://server/a", "foo://gitlab/a"));
+    assert!(equal("file://server", "file://server/"));
+    assert!(equal("http://server", "http://server/"));
+    assert!(!equal("foo://server", "foo://server/"));
+    assert!(!equal("foo://server/foo", "foo://server/foo/"));
+    assert!(equal("foo://server/foo", "foo://server/foo?"));
+    assert!(!equal("foo://server:453/foo/bar?q=1", "foo://server:453/foo/bar"));
+    assert!(!equal("foo://server:453/foo/bar#xy", "foo://server:453/foo/bar?q=1"));
+    assert!(!equal("foo://server:453/foo/bar#xy", "foo://server:453/foo/bar"));
+}
+
+/// A path `URI.file` rejects (four leading slashes) keeps its own path in a `file` URI; any other path is `URI.file`'s.
+#[test]
+fn file_or_given_keeps_a_path_uri_file_rejects() {
+    assert_eq!(Uri::file_or_given("////x"), Uri { scheme: "file".into(), path: "////x".into(), ..Uri::default() });
+    assert_eq!(Uri::file_or_given("//server/a"), Uri::file("//server/a"));
+}

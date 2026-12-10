@@ -68,3 +68,12 @@ fn the_access_error_names_the_host_and_takes_slashes_as_separators() {
     assert_eq!(unc_access_error(r"c:\foo\a.png", &allowed_hosts), None);
     assert_eq!(unc_access_error("/foo/a.png", &allowed_hosts), None);
 }
+
+#[test]
+fn a_test_restricts_unc_access_on_its_thread_only() {
+    super::restrict_unc_access_on_this_thread(Some(&[]));
+    assert!(super::is_unc_access_restricted());
+    assert_eq!(std::thread::spawn(super::is_unc_access_restricted).join().unwrap(), !super::is_unc_access_restrictions_disabled());
+    super::restrict_unc_access_on_this_thread(None);
+    assert_eq!(super::is_unc_access_restricted(), !super::is_unc_access_restrictions_disabled());
+}
