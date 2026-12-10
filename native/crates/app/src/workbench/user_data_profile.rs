@@ -209,7 +209,7 @@ impl Workbench {
         input.placeholder = Some("Select Profile".into());
         let items = profiles.iter().enumerate().map(|(handle, profile)| {
             let label = if profile.id == current { format!("$(check) {}", profile.name) } else { profile.name.clone() };
-            PickEntry::Item(Item { handle: handle as i64, label, pickable: true, ..Item::default() })
+            PickEntry::Item(Item { handle: handle as i64, label, ..Item::default() })
         });
         input.set_items(items.collect());
         let picked = self.choose(input, window, cx);
@@ -236,7 +236,7 @@ impl Workbench {
         input.can_select_many = true;
         let items = profiles.iter().enumerate().map(|(handle, profile)| {
             let description = (profile.id == current).then(|| "Current".to_owned());
-            PickEntry::Item(Item { handle: handle as i64, label: profile.name.clone(), description, pickable: true, ..Item::default() })
+            PickEntry::Item(Item { handle: handle as i64, label: profile.name.clone(), description, ..Item::default() })
         });
         input.set_items(items.collect());
         let picked = self.choose(input, window, cx);
@@ -262,7 +262,7 @@ impl Workbench {
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.title = Some("New Window with Profile".into());
         input.placeholder = Some("Select Profile".into());
-        let items = profiles.iter().enumerate().map(|(handle, profile)| PickEntry::Item(Item { handle: handle as i64, label: profile.name.clone(), pickable: true, ..Item::default() }));
+        let items = profiles.iter().enumerate().map(|(handle, profile)| PickEntry::Item(Item { handle: handle as i64, label: profile.name.clone(), ..Item::default() }));
         input.set_items(items.collect());
         let picked = self.choose(input, window, cx);
         cx.spawn_in(window, async move |workbench, cx| {

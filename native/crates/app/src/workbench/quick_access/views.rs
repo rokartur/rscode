@@ -66,11 +66,11 @@ impl Workbench {
                 entries.push(Entry::Separator(Some(separator)));
                 last_container = Some(pick.container_label);
             }
-            entries.push(Entry::Item(Item { handle: accepts.len() as i64, label: pick.label, label_highlights, pickable: true, ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: accepts.len() as i64, label: pick.label, label_highlights, ..Item::default() }));
             accepts.push(pick.accept);
         }
         if accepts.is_empty() {
-            entries = vec![Entry::Item(Item { handle: 0, label: "No matching views".into(), pickable: true, ..Item::default() })];
+            entries = vec![Entry::Item(Item { handle: 0, label: "No matching views".into(), ..Item::default() })];
             accepts = vec![Accept::Nothing];
         }
         (entries, accepts)

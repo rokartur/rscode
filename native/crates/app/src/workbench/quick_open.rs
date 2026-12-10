@@ -220,7 +220,7 @@ impl Workbench {
             }
         }
         if accepts.is_empty() && !original_filter.is_empty() {
-            entries = vec![Entry::Item(Item { handle: 0, label: "No matching results".into(), pickable: true, ..Item::default() })];
+            entries = vec![Entry::Item(Item { handle: 0, label: "No matching results".into(), ..Item::default() })];
             accepts = vec![Accept::Nothing];
         }
         Some((entries, accepts, loading))
@@ -239,7 +239,6 @@ impl Workbench {
             handle,
             label: pick.label.clone(),
             description: Some(pick.description.clone()).filter(|description| !description.is_empty()),
-            pickable: true,
             file_icon: Some(pick.path.clone()),
             buttons,
             label_highlights: pick.label_highlights.clone(),

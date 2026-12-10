@@ -251,7 +251,7 @@ impl Workbench {
                 Some(renderer) => format!("{} ({})", if renderer.display_name.is_empty() { &renderer.id } else { &renderer.display_name }, renderer.extension_id),
                 None => "renderer not available".into(),
             };
-            let item = Item { handle: position as i64, label: mime.clone(), detail: Some(detail), picked: position == active, description: (position == active).then(|| "Currently Active".into()), pickable: true, ..Default::default() };
+            let item = Item { handle: position as i64, label: mime.clone(), detail: Some(detail), picked: position == active, description: (position == active).then(|| "Currently Active".into()), ..Default::default() };
             match renderer {
                 Some(_) => items.push(Entry::Item(item)),
                 None => unsupported.push(Entry::Item(item)),
@@ -259,7 +259,7 @@ impl Workbench {
         }
         let install = presentations.len() as i64;
         if presentations.iter().any(|(mime, renderer)| renderer.is_none() && JUPYTER_RENDERER_MIMETYPES.contains(&mime.as_str())) {
-            unsupported.push(Entry::Item(Item { handle: install, label: "Install additional renderers from the marketplace".into(), pickable: true, ..Default::default() }));
+            unsupported.push(Entry::Item(Item { handle: install, label: "Install additional renderers from the marketplace".into(), ..Default::default() }));
         }
         items.push(Entry::Separator(None));
         items.extend(unsupported);

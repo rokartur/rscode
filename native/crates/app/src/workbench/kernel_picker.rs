@@ -95,7 +95,7 @@ impl Workbench {
             entries.push(Entry::Separator(None));
         }
         let select_another = picked.len() as i64;
-        entries.push(Entry::Item(Item { handle: select_another, label: "Select Another Kernel...".into(), pickable: true, ..Default::default() }));
+        entries.push(Entry::Item(Item { handle: select_another, label: "Select Another Kernel...".into(), ..Default::default() }));
         let ids: Vec<String> = picked.iter().map(|kernel| kernel.id.clone()).collect();
         let label = self.notebook_uri_label(&uri);
         let mut input = QuickInput::new(0, Kind::QuickPick);
@@ -201,16 +201,16 @@ impl Workbench {
         let mut picks = Vec::new();
         for (extension, kernels) in groups {
             if let [kernel] = kernels[..] {
-                picks.push((Item { label: kernel.label.clone(), pickable: true, ..Default::default() }, SourcePick::Kernel(kernel.id.clone())));
+                picks.push((Item { label: kernel.label.clone(), ..Default::default() }, SourcePick::Kernel(kernel.id.clone())));
                 continue;
             }
             let manifest = self.extensions.iter().find(|scanned| scanned.id.eq_ignore_ascii_case(&extension)).map(|scanned| &scanned.description);
             let source = manifest.and_then(|manifest| manifest["displayName"].as_str().or(manifest["description"].as_str())).unwrap_or(&extension).to_owned();
             let ids = kernels.iter().map(|kernel| kernel.id.clone()).collect();
-            picks.push((Item { label: source.clone(), pickable: true, ..Default::default() }, SourcePick::Group { source, kernels: ids }));
+            picks.push((Item { label: source.clone(), ..Default::default() }, SourcePick::Group { source, kernels: ids }));
         }
         for (id, title) in actions {
-            picks.push((Item { label: title.clone(), pickable: true, ..Default::default() }, SourcePick::Action { id, title }));
+            picks.push((Item { label: title.clone(), ..Default::default() }, SourcePick::Action { id, title }));
         }
         picks
     }
@@ -254,10 +254,10 @@ impl Workbench {
             if enabled == extension_ids.len() {
                 return Vec::new();
             }
-            let item = Item { label: "$(lightbulb) Install/Enable suggested extensions".into(), description: Some(display_name.into()), pickable: true, ..Default::default() };
+            let item = Item { label: "$(lightbulb) Install/Enable suggested extensions".into(), description: Some(display_name.into()), ..Default::default() };
             picks.push((item, SourcePick::Install(extension_ids.iter().map(|id| (*id).to_owned()).collect())));
         }
-        picks.push((Item { label: "Browse marketplace for kernel extensions".into(), pickable: true, ..Default::default() }, SourcePick::Marketplace));
+        picks.push((Item { label: "Browse marketplace for kernel extensions".into(), ..Default::default() }, SourcePick::Marketplace));
         picks
     }
 
@@ -348,7 +348,7 @@ fn kernel_item(handle: i64, kernel: &Kernel, selected: Option<&Kernel>) -> Item 
         (true, None) => Some("Currently Selected".into()),
         (true, Some(description)) => Some(format!("{description} - Currently Selected")),
     };
-    Item { handle, label: kernel.label.clone(), description, detail: kernel.detail.clone(), picked: current, pickable: true, ..Default::default() }
+    Item { handle, label: kernel.label.clone(), description, detail: kernel.detail.clone(), picked: current, ..Default::default() }
 }
 
 /// `getSuggestedLanguage`: the metadata's `language_info.name`, else the language of every non-markdown cell when

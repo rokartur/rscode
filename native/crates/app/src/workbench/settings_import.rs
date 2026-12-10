@@ -52,7 +52,7 @@ impl Workbench {
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some("Select the editor to import from".into());
         let items = sources.iter().enumerate().map(|(handle, source)| {
-            Entry::Item(Item { handle: handle as i64, label: source.name.into(), description: Some(source.user_dir.display().to_string()), pickable: true, ..Item::default() })
+            Entry::Item(Item { handle: handle as i64, label: source.name.into(), description: Some(source.user_dir.display().to_string()), ..Item::default() })
         });
         input.set_items(items.collect());
         let picked = self.choose(input, window, cx);
@@ -82,7 +82,7 @@ impl Workbench {
             .iter()
             .enumerate()
             .filter(|(_, (_, count))| *count > 0)
-            .map(|(handle, (label, count))| Entry::Item(Item { handle: handle as i64, label: (*label).into(), description: Some(count.to_string()), picked: true, pickable: true, ..Item::default() }))
+            .map(|(handle, (label, count))| Entry::Item(Item { handle: handle as i64, label: (*label).into(), description: Some(count.to_string()), picked: true, ..Item::default() }))
             .collect();
         if items.is_empty() {
             self.notify_error(format!("{} has nothing to import.", source.name));

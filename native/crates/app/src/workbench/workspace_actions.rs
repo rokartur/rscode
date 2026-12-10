@@ -442,7 +442,6 @@ fn recent_pick(entry: &Value, handle: i64, current: Option<&Path>) -> Item {
         handle,
         label: name,
         description: Some(parent),
-        pickable: true,
         file_icon: (kind == Some(RecentKind::File)).then_some(path),
         buttons: vec![button],
         ..Item::default()

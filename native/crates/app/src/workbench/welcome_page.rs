@@ -629,7 +629,7 @@ impl Workbench {
         let items = shown
             .iter()
             .enumerate()
-            .map(|(handle, walkthrough)| Entry::Item(Item { handle: handle as i64, label: walkthrough.title.clone(), detail: Some(walkthrough.description.clone()), description: Some(walkthrough.source.clone()), pickable: true, ..Item::default() }))
+            .map(|(handle, walkthrough)| Entry::Item(Item { handle: handle as i64, label: walkthrough.title.clone(), detail: Some(walkthrough.description.clone()), description: Some(walkthrough.source.clone()), ..Item::default() }))
             .collect();
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = placeholder.map(Into::into);

@@ -121,7 +121,7 @@ pub fn position_of(editor: &crate::editor::OpenEditor, (line, column): (usize, u
 }
 
 fn label_pick(label: &str) -> (Vec<Entry>, Vec<Accept>, bool) {
-    (vec![Entry::Item(Item { handle: 0, label: label.into(), pickable: true, ..Item::default() })], vec![Accept::Nothing], false)
+    (vec![Entry::Item(Item { handle: 0, label: label.into(), ..Item::default() })], vec![Accept::Nothing], false)
 }
 
 struct Pick {
@@ -176,7 +176,6 @@ pub fn symbol_entries(symbols: &[DocumentSymbol], filter: &str) -> (Vec<Entry>, 
         let item = Item {
             label,
             description: container,
-            pickable: true,
             label_highlights: if deprecated { Vec::new() } else { matches },
             description_highlights: if deprecated { Vec::new() } else { container_matches },
             strikethrough: deprecated,

@@ -351,7 +351,7 @@ async fn configure_trusted_domains(workbench: &WeakEntity<Workbench>, trusted: V
     }
     choices.push(("Trust all domains (disables link protection)".into(), Some("*".into())));
     choices.push(("Manage Trusted Domains".into(), None));
-    let items = choices.iter().enumerate().map(|(handle, (label, _))| Entry::Item(Item { handle: handle as i64, label: label.clone(), pickable: true, ..Item::default() })).collect();
+    let items = choices.iter().enumerate().map(|(handle, (label, _))| Entry::Item(Item { handle: handle as i64, label: label.clone(), ..Item::default() })).collect();
     let mut input = QuickInput::new(0, Kind::QuickPick);
     input.set_items(items);
     input.set_active_items(&[0]);
@@ -471,11 +471,11 @@ fn choose_opener(valid: &[(UriOpener, u64)]) -> Choice {
 
 /// `showOpenerPrompt`: the openers, the default browser, and a way to configure the default.
 async fn prompt_for_opener(workbench: &WeakEntity<Workbench>, openers: Vec<UriOpener>, href: &str, source: &Uri, cx: &mut AsyncWindowContext) -> bool {
-    let mut items: Vec<Entry> = openers.iter().enumerate().map(|(handle, opener)| Entry::Item(Item { handle: handle as i64, label: opener.label.clone(), pickable: true, ..Item::default() })).collect();
+    let mut items: Vec<Entry> = openers.iter().enumerate().map(|(handle, opener)| Entry::Item(Item { handle: handle as i64, label: opener.label.clone(), ..Item::default() })).collect();
     let default_handle = openers.len() as i64;
-    items.push(Entry::Item(Item { handle: default_handle, label: "Open in Default Browser".into(), pickable: true, ..Item::default() }));
+    items.push(Entry::Item(Item { handle: default_handle, label: "Open in Default Browser".into(), ..Item::default() }));
     items.push(Entry::Separator(None));
-    items.push(Entry::Item(Item { handle: default_handle + 1, label: "Configure default opener...".into(), pickable: true, ..Item::default() }));
+    items.push(Entry::Item(Item { handle: default_handle + 1, label: "Configure default opener...".into(), ..Item::default() }));
     let mut input = QuickInput::new(0, Kind::QuickPick);
     input.placeholder = Some(format!("How would you like to open: {}", Uri::parse(href).map(|uri| uri.to_string(false)).unwrap_or_else(|_| href.to_owned())));
     input.set_items(items);

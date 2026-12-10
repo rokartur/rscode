@@ -172,7 +172,7 @@ pub(super) async fn pick_dynamic_configuration(this: &WeakEntity<Workbench>, cx:
     for (handle, (launch, config)) in configurations.iter().enumerate() {
         let button = Button { handle: 0, codicon: Some("gear".into()), tooltip: Some("Edit Debug Configuration in launch.json".into()), ..Button::default() };
         let label = config["name"].as_str().unwrap_or_default().to_owned();
-        entries.push(Entry::Item(Item { handle: handle as i64, label, description: Some(launch.name()), pickable: true, buttons: vec![button], ..Item::default() }));
+        entries.push(Entry::Item(Item { handle: handle as i64, label, description: Some(launch.name()), buttons: vec![button], ..Item::default() }));
     }
     let picked = on_workbench(this, cx, |workbench, window, cx| workbench.debug_pick("Select Launch Configuration", entries, window, cx))?;
     let Some(picked) = picked.await.ok().flatten() else { return Ok(None) };

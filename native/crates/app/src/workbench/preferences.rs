@@ -344,7 +344,7 @@ impl Workbench {
             .map(|(handle, folder)| {
                 let parent = folder.fs_path().parent().map(|parent| path_label(parent, Some(&workspace))).unwrap_or_default();
                 let description = (parent != folder.name).then_some(parent);
-                Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description, pickable: true, ..Item::default() })
+                Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description, ..Item::default() })
             })
             .collect();
         let mut input = QuickInput::new(0, Kind::QuickPick);
