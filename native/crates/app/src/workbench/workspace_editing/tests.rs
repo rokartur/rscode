@@ -132,6 +132,8 @@ fn an_extension_adds_a_folder_of_its_file_system_provider(cx: &mut TestAppContex
     cx.run_until_parked();
 
     let args = [json!("vscode.memfs"), json!(0), json!(0), json!([{ "uri": { "$mid": 1, "scheme": "memfs", "path": "/" }, "name": "MemFS" }])];
+    // The folder change restarts the file watcher, whose thread reports to the test scheduler.
+    cx.executor().allow_parking();
     let added = workbench.update_in(cx, |workbench, window, cx| workbench.api_update_workspace_folders(&args, window, cx));
     assert!(matches!(added, crate::commands::Outcome::Ready(Ok(_))));
     let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
