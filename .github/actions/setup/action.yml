@@ -81,7 +81,9 @@ runs:
     # Saved on failure too: the Windows and Linux tests are red today and would otherwise rebuild from scratch each run.
     # Saved from main only, as longbridge/gpui-component's CI does: five jobs' Rust and upstream caches pass the 10 GB
     # repository limit, and a pull request's caches, scoped to its ref, would evict main's.
-    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+    # A self-hosted runner keeps native/target, which rust-cache would download again and trim afterwards.
+    - if: runner.environment == 'github-hosted'
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         workspaces: native
         shared-key: ${{ inputs.rust-cache-job }}
@@ -89,6 +91,7 @@ runs:
         save-if: ${{ github.ref == 'refs/heads/main' && inputs.save-rust-cache == 'true' }}
     # port/patches apply in build-exthost, after this cache, so the key has only what the install and compile read.
     - id: upstream
+      if: runner.environment == 'github-hosted'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: upstream
@@ -99,7 +102,13 @@ runs:
       # @vscode/ripgrep's postinstall downloads from the GitHub API, which answers 403 to runners without a token.
       env:
         GITHUB_TOKEN: ${{ github.token }}
+        # The restore step's key: a self-hosted runner rebuilds its kept upstream/ only when the key changes.
+        KEY: upstream-1.148.0-pnpm12.16.0-node24-trimmed-${{ runner.os }}-${{ runner.arch }}
       run: |
+        if [[ $(cat upstream/.ci-key 2>/dev/null) == "$KEY" ]]; then
+          exit 0
+        fi
+        rm -rf upstream
         git clone --branch 1.148.0 --depth 1 https://github.com/microsoft/vscode upstream
         port/tools/fetch-builtin-extensions
         cd upstream
@@ -107,8 +116,9 @@ runs:
         npx -y pnpm@12.16.0 run compile
         # Nothing the tests, build-exthost or the smoke run read (port/notes.md "CI"): about half of the cache.
         rm -rf .git out build/node_modules node_modules/.pnpm/{electron@,@openai+codex,@github+copilot,@anthropic-ai+claude-agent-sdk,@microsoft+copilot-sdk,foundry-local-sdk}*
+        echo "$KEY" > .ci-key
     # Saved here, not in a post step, so a failing test run later in the job still keeps it.
-    - if: steps.upstream.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+    - if: runner.environment == 'github-hosted' && steps.upstream.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: upstream
