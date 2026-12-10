@@ -202,7 +202,7 @@ impl Workbench {
                 if keep_disabled {
                     // `IGlobalExtensionEnablementService.disableExtension`.
                     let mut profile = workbench.profile_storage.lock().unwrap();
-                    Enablement { profile: &mut profile, workspace: None }.set_user_state(&Identifier { id, uuid: None }, EnablementState::DisabledGlobally);
+                    Enablement { profile: &mut profile, workspace: None, virtual_workspace: false }.set_user_state(&Identifier { id, uuid: None }, EnablementState::DisabledGlobally);
                 }
                 reset(&mut storage.lock().unwrap());
                 drop(workbench.execute_command(RELOAD_WINDOW, Vec::new(), window, cx));

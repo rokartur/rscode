@@ -74,7 +74,7 @@ fn fixture() -> Vec<Extension> {
 fn names(query: &str) -> Vec<String> {
     let extensions = fixture();
     let query = Query::parse(query);
-    filter_local(&extensions, &query, SortBy::parse(&query.sort_by), NOW).iter().map(|extension| extension.name().to_owned()).collect()
+    filter_local(&extensions, &query, SortBy::parse(&query.sort_by), NOW, None).iter().map(|extension| extension.name().to_owned()).collect()
 }
 
 #[test]
@@ -111,4 +111,32 @@ fn local_query_with_sorting_order() {
 fn contribute_lists_extensions_with_the_feature() {
     assert_eq!(names("@contribute:themes"), ["my-theme"]);
     assert!(names("@contribute:unknown").is_empty());
+}
+
+#[test]
+fn workspace_unsupported_lists_the_virtual_workspace_support_in_a_virtual_workspace() {
+    let extensions = [
+        local("git", json!({ "capabilities": { "virtualWorkspaces": false } }), true, 0, false),
+        local("search", json!({ "capabilities": { "virtualWorkspaces": { "supported": "limited" } } }), false, 0, true),
+        local("theme", json!({}), false, 0, true),
+    ];
+    let names = |query: &str, virtual_workspace: Option<&Value>| -> Vec<String> {
+        let query = Query::parse(query);
+        filter_local(&extensions, &query, None, NOW, virtual_workspace).iter().map(|extension| extension.name().to_owned()).collect()
+    };
+    let configured = json!({ "pub.theme": false });
+    assert_eq!(names("@workspaceUnsupported", Some(&configured)), ["git", "search", "theme"]);
+    assert_eq!(names("@workspaceUnsupported:virtual", Some(&configured)), ["git", "theme"]);
+    assert_eq!(names("@workspaceUnsupported:virtualPartial", Some(&configured)), ["search"]);
+    assert_eq!(names("@workspaceUnsupported:virtual gi", Some(&configured)), ["git"]);
+    assert!(names("@workspaceUnsupported:untrusted", Some(&configured)).is_empty());
+    assert!(names("@workspaceUnsupported", None).is_empty(), "not a virtual workspace");
+}
+
+#[test]
+fn a_workspace_unsupported_query_turns_specific_per_view() {
+    assert_eq!(to_specific_workspace_unsupported_query("", "virtual").as_deref(), Some("@workspaceUnsupported:virtual"));
+    assert_eq!(to_specific_workspace_unsupported_query("@workspaceUnsupported git", "virtualPartial").as_deref(), Some("@workspaceUnsupported:virtualPartial git"));
+    assert_eq!(to_specific_workspace_unsupported_query("@workspaceUnsupported:virtual", "virtual").as_deref(), Some("@workspaceUnsupported:virtual"));
+    assert_eq!(to_specific_workspace_unsupported_query("@workspaceUnsupported:virtualPartial", "virtual"), None);
 }

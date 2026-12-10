@@ -105,6 +105,38 @@ impl Workbench {
         }
     }
 
+    /// `FolderConfiguration` of each folder of another scheme: its settings, tasks, launch and mcp files read
+    /// through its provider on the host thread, applied as one change. A file the provider cannot read is absent.
+    // shortcut: read once at startup; the provider's change events and a folder added later do not read them again.
+    pub fn read_provider_folder_settings(&mut self, cx: &mut Context<Self>) {
+        let folders: Vec<(PathBuf, crate::uri::Uri)> = self.workspace().into_iter().flat_map(|workspace| &workspace.folders).filter(|folder| folder.local_path().is_none()).map(|folder| (folder.fs_path().to_path_buf(), folder.uri().clone())).collect();
+        for (folder, uri) in folders {
+            let reads: Vec<_> = config::service::Settings::folder_config_files()
+                .into_iter()
+                .map(|name| {
+                    let resource = files::Resource { scheme: uri.scheme.clone(), authority: uri.authority.clone(), path: format!("{}/{name}", uri.path.trim_end_matches('/')), query: String::new() };
+                    (name, self.host.read_file(resource))
+                })
+                .collect();
+            cx.spawn(async move |workbench, cx| {
+                let mut files = HashMap::new();
+                for (name, read) in reads {
+                    if let Ok(Ok(bytes)) = read.await {
+                        files.insert(name, String::from_utf8_lossy(&bytes).into_owned());
+                    }
+                }
+                let _ = workbench.update(cx, |workbench, cx| {
+                    let before = workbench.model_creation_options();
+                    let change = workbench.settings.lock().unwrap().set_provider_folder(&folder, files);
+                    if !change.keys.is_empty() {
+                        workbench.configuration_changed(&change, before, cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
     /// Reloads the settings files that changed on disk and applies the change.
     pub fn reload_changed_settings_files(&mut self, cx: &mut Context<Self>) {
         self.reload_settings_files(None, cx);

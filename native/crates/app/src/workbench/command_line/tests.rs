@@ -223,3 +223,11 @@ fn a_missing_file_opens_untitled_and_is_created_on_save(cx: &mut TestAppContext)
     run(&workbench, cx, "workbench.action.closeActiveEditor");
     assert!(!marker.exists());
 }
+
+/// `URI.parse` is not strict: a missing scheme is `file`.
+#[test]
+fn folder_uris_keep_their_scheme_and_a_root_path() {
+    let parsed = command_line(&["--folder-uri", "memfs:/sample", "--folder-uri", "vscode-vfs://github", "--folder-uri", "no-scheme"], Path::new("/"));
+    let uris: Vec<String> = parsed.folder_uris.iter().map(|uri| uri.to_string(false)).collect();
+    assert_eq!(uris, ["memfs:/sample", "vscode-vfs://github/", "file:///no-scheme"]);
+}

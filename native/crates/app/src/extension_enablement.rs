@@ -15,6 +15,7 @@ pub enum EnablementState {
     EnabledByEnvironment,
     DisabledByInvalidExtension,
     DisabledByExtensionDependency,
+    DisabledByVirtualWorkspace,
     DisabledGlobally,
     DisabledWorkspace,
     EnabledGlobally,
@@ -54,12 +55,38 @@ pub struct EnablementInput<'a> {
     /// The extension under development (`--extensionDevelopmentPath`).
     pub enabled_in_env: bool,
     pub is_valid: bool,
+    /// `getExtensionVirtualWorkspaceSupportType`.
+    pub virtual_workspace_support: VirtualWorkspaceSupport,
+}
+
+/// `ExtensionVirtualWorkspaceSupportType`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum VirtualWorkspaceSupport {
+    Supported,
+    Limited,
+    Unsupported,
+}
+
+/// extensionManifestPropertiesService.ts `getExtensionVirtualWorkspaceSupportType`: the `extensions.supportVirtualWorkspaces`
+/// entry (`configured`), then the manifest's `capabilities.virtualWorkspaces`; supported when neither says. Neither
+/// product.json has `extensionVirtualWorkspacesSupport`.
+pub fn virtual_workspace_support(id: &str, manifest: &Value, configured: &Value) -> VirtualWorkspaceSupport {
+    let configured = configured.as_object().into_iter().flatten().find(|(key, _)| key.eq_ignore_ascii_case(id)).and_then(|(_, value)| value.as_bool());
+    let declared = &manifest["capabilities"]["virtualWorkspaces"];
+    let declared = if declared.is_object() { &declared["supported"] } else { declared };
+    match configured.map(Value::Bool).as_ref().unwrap_or(declared) {
+        Value::Bool(false) => VirtualWorkspaceSupport::Unsupported,
+        Value::String(limited) if limited == "limited" => VirtualWorkspaceSupport::Limited,
+        _ => VirtualWorkspaceSupport::Supported,
+    }
 }
 
 /// The storage lists behind the enablement; `workspace` is `None` without a folder (`hasWorkspace`).
 pub struct Enablement<'a> {
     pub profile: &'a mut Storage,
     pub workspace: Option<&'a mut Storage>,
+    /// `isVirtualWorkspace` of the window's workspace.
+    pub virtual_workspace: bool,
 }
 
 impl Enablement<'_> {
@@ -83,7 +110,7 @@ impl Enablement<'_> {
         identifiers(self.profile, DISABLED_EXTENSIONS_STORAGE_PATH).iter().any(|e| e.same(identifier))
     }
 
-    /// `_computeEnablementState` for `extensions[index]`, without malicious, allowlist, virtual workspace, trust,
+    /// `_computeEnablementState` for `extensions[index]`, without malicious, allowlist, trust,
     /// extension kind and sessions window states the port has no source for.
     pub fn state(&self, extensions: &[EnablementInput], index: usize) -> EnablementState {
         self.compute(extensions, index, &mut Vec::new())
@@ -98,6 +125,9 @@ impl Enablement<'_> {
         }
         if extension.disabled_in_env {
             return EnablementState::DisabledByEnvironment;
+        }
+        if self.virtual_workspace && extension.virtual_workspace_support == VirtualWorkspaceSupport::Unsupported {
+            return EnablementState::DisabledByVirtualWorkspace;
         }
         if enabled && self.disabled_by_dependency(extensions, index, visiting) {
             return EnablementState::DisabledByExtensionDependency;
@@ -133,6 +163,7 @@ impl Enablement<'_> {
         match self.state(extensions, index) {
             EnablementState::DisabledByEnvironment => Some(format!("Cannot change enablement of {name} extension because it is disabled in environment")),
             EnablementState::DisabledByInvalidExtension => Some(format!("Cannot change enablement of {name} extension because of it is invalid")),
+            EnablementState::DisabledByVirtualWorkspace => Some(format!("Cannot change enablement of {name} extension because it does not support virtual workspaces")),
             // Upstream throws for the first dependency that is not enabled.
             EnablementState::DisabledByExtensionDependency => {
                 let dependencies = extension.manifest["extensionDependencies"].as_array().cloned().unwrap_or_default();

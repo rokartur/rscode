@@ -83,7 +83,7 @@ fn disabled(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> 
     workbench.read_with(cx, |workbench, _| {
         let viewlet = &workbench.extensions_viewlet;
         let disabled = workbench.local_extensions().into_iter().filter(|extension| extension.enablement == EnablementState::DisabledByEnvironment);
-        let startup = crate::workbench::extensions_view::disabled_at_startup(&viewlet.installed, &mut Storage::in_memory(), None, &[], viewlet.bisect.as_ref());
+        let startup = crate::workbench::extensions_view::disabled_at_startup(&viewlet.installed, &mut Storage::in_memory(), None, &[], viewlet.bisect.as_ref(), None);
         let disabled: Vec<String> = disabled.map(|extension| extension.local.unwrap().id).collect();
         assert_eq!(disabled, startup, "the window and the host leave out the same extensions");
         disabled
@@ -138,7 +138,7 @@ fn bisect_finds_the_extension_and_keeps_it_disabled(cx: &mut TestAppContext) {
     assert!(workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.bisect.is_none() && workbench.notifications.model.items.is_empty()));
     let user_state = workbench.read_with(cx, |workbench, _| {
         let mut profile = workbench.profile_storage.lock().unwrap();
-        Enablement { profile: &mut profile, workspace: None }.user_state(&Identifier { id: "pub.a".into(), uuid: None })
+        Enablement { profile: &mut profile, workspace: None, virtual_workspace: false }.user_state(&Identifier { id: "pub.a".into(), uuid: None })
     });
     assert_eq!(user_state, EnablementState::DisabledGlobally);
 }

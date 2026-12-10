@@ -125,7 +125,7 @@ impl Workbench {
         let disabled: Vec<&String> = import.disabled_extensions.iter().filter(|id| missing.contains(id)).collect();
         if !disabled.is_empty() {
             let mut profile = self.profile_storage.lock().unwrap();
-            let mut enablement = Enablement { profile: &mut profile, workspace: None };
+            let mut enablement = Enablement { profile: &mut profile, workspace: None, virtual_workspace: false };
             for id in disabled {
                 enablement.set_user_state(&Identifier { id: id.clone(), uuid: None }, EnablementState::DisabledGlobally);
             }

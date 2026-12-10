@@ -11,7 +11,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::command_palette::locale_compare;
-use crate::extension_enablement::{EnablementState, Identifier};
+use crate::extension_enablement::{EnablementState, Identifier, VirtualWorkspaceSupport, virtual_workspace_support};
 
 /// `ExtensionState`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -369,13 +369,46 @@ fn matches_categories(extension: &Extension, included: &[String], excluded: &[St
     categories.iter().any(|category| included.contains(category))
 }
 
+/// `filterWorkspaceUnsupported` without the untrusted half: workspace trust is off in these views.
+fn filter_workspace_unsupported<'a>(local: &'a [Extension], value: &str, virtual_workspace: Option<&Value>) -> Vec<&'a Extension> {
+    static UNSUPPORTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^\s*@workspaceUnsupported(?::(untrusted|virtual)(Partial)?)?(?:\s+([^\s]*))?").expect("the query pattern"));
+    let Some(found) = UNSUPPORTED.captures(value) else { return Vec::new() };
+    let kind = found.get(1).map(|kind| kind.as_str().to_lowercase());
+    let wanted = if found.get(2).is_some() { VirtualWorkspaceSupport::Limited } else { VirtualWorkspaceSupport::Unsupported };
+    let name_filter = found.get(3).map(|name| name.as_str().to_lowercase());
+    let Some(configured) = virtual_workspace.filter(|_| kind.as_deref() != Some("untrusted")) else { return Vec::new() };
+    let support = |extension: &Extension| extension.local.as_ref().map(|local| virtual_workspace_support(&local.id, &local.description, configured));
+    local
+        .iter()
+        .filter(|extension| name_filter.as_ref().is_none_or(|name| extension.name().to_lowercase().contains(name) || extension.display_name().to_lowercase().contains(name)))
+        .filter(|extension| match kind {
+            Some(_) => support(extension) == Some(wanted),
+            None => support(extension) != Some(VirtualWorkspaceSupport::Supported),
+        })
+        .collect()
+}
+
+/// extensionsViews.ts `toSpecificWorkspaceUnsupportedQuery`: `None` for a query of another qualifier.
+pub fn to_specific_workspace_unsupported_query(query: &str, qualifier: &str) -> Option<String> {
+    if query.is_empty() {
+        return Some(format!("@workspaceUnsupported:{qualifier}"));
+    }
+    let specific = Regex::new(&format!(r"(?i)@workspaceUnsupported(:{qualifier})?(\s|$)")).expect("the qualifier pattern");
+    let found = specific.captures(query)?;
+    match found.get(1) {
+        Some(_) => Some(query.to_owned()),
+        None => Some(Regex::new("(?i)@workspaceUnsupported").expect("a query pattern").replace_all(query, format!("@workspaceUnsupported:{qualifier}")).into_owned()),
+    }
+}
+
 fn strip(value: &str, pattern: &str) -> String {
     let value = Regex::new(pattern).expect("a query pattern").replace_all(value, "");
     SORT.replace_all(&value, "").trim().to_lowercase()
 }
 
-/// `filterLocal`: the installed extensions a local query shows, in its order. `now` is `Date.now()`.
-pub fn filter_local<'a>(local: &'a [Extension], query: &Query, sort_by: Option<SortBy>, now: u64) -> Vec<&'a Extension> {
+/// `filterLocal`: the installed extensions a local query shows, in its order. `now` is `Date.now()`, `virtual_workspace`
+/// the `extensions.supportVirtualWorkspaces` value in a virtual workspace.
+pub fn filter_local<'a>(local: &'a [Extension], query: &Query, sort_by: Option<SortBy>, now: u64, virtual_workspace: Option<&Value>) -> Vec<&'a Extension> {
     let value = query.value.as_str();
     let include_builtin = test(r"(?i)@builtin", value);
     let (text, included, excluded) = parse_categories(value);
@@ -410,9 +443,11 @@ pub fn filter_local<'a>(local: &'a [Extension], query: &Query, sort_by: Option<S
         result.sort_by(by_display_name);
         return sort_extensions(result, sort_by);
     }
-    // Workspace trust and virtual workspaces are off in the port, and Open VSX serves no deprecation list
-    // (the control manifest), so these lists are empty as upstream's are then.
-    if test(r"(?i)@workspaceUnsupported|@deprecated", value) {
+    if test(r"(?i)@workspaceUnsupported", value) {
+        return sort_extensions(filter_workspace_unsupported(local, value, virtual_workspace), sort_by);
+    }
+    // Open VSX serves no deprecation list (the control manifest), so this list is empty as upstream's is then.
+    if test(r"(?i)@deprecated", value) {
         return Vec::new();
     }
     if test(r"(?i)@recentlyUpdated", value) {

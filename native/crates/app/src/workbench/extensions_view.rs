@@ -21,6 +21,7 @@ use super::themes::ThemeType;
 use super::input_box_view::InputView;
 use super::view_panes::{MINIMUM_BODY_SIZE, PaneContainer};
 use crate::commands::Outcome;
+use config::configuration::Overrides;
 use crate::extension_recommendations as recommendations;
 use crate::extension_enablement::{Enablement, EnablementInput, EnablementState, Identifier};
 use crate::extensions_model::{self as model, Extension, ExtensionState, Query, SortBy};
@@ -65,13 +66,21 @@ enum ViewKind {
     WorkspaceRecommended,
     /// `RecommendedExtensionsView`.
     OtherRecommended,
-    /// The views that show nothing in this product: workspace trust and virtual workspaces are off.
+    /// `VirtualWorkspaceUnsupportedExtensionsView` and `VirtualWorkspacePartiallySupportedExtensionsView` with their
+    /// qualifier.
+    WorkspaceUnsupported(&'static str),
+    /// The views that show nothing in this product: workspace trust is off.
     Empty,
 }
 
 impl ViewDescriptor {
     const fn new(id: &'static str, title: &'static str, kind: ViewKind) -> ViewDescriptor {
         ViewDescriptor { id, title, kind }
+    }
+
+    /// A view whose `show` lists nothing: an `Empty` one, or one whose query `view_query` left empty.
+    fn lists_nothing(&self, view_query: &str) -> bool {
+        self.kind == ViewKind::Empty || (view_query.is_empty() && matches!(self.kind, ViewKind::WorkspaceUnsupported(_)))
     }
 
     /// The query this view's `show` runs for the container's `query`.
@@ -92,13 +101,14 @@ impl ViewDescriptor {
             ViewKind::Static(static_query) => static_query.to_owned(),
             ViewKind::WorkspaceRecommended => "@recommended:workspace".into(),
             ViewKind::OtherRecommended => "@recommended".into(),
+            ViewKind::WorkspaceUnsupported(qualifier) => model::to_specific_workspace_unsupported_query(query, qualifier).unwrap_or_default(),
             ViewKind::Empty => String::new(),
         }
     }
 }
 
 /// The ids of every view `visible_views` can show.
-pub const VIEW_IDS: [&str; 19] = [
+pub const VIEW_IDS: [&str; 21] = [
     "workbench.views.extensions.installed",
     "workbench.views.extensions.popular",
     "extensions.recommendedList",
@@ -111,6 +121,8 @@ pub const VIEW_IDS: [&str; 19] = [
     "workbench.views.extensions.searchBuiltin",
     "workbench.views.extensions.untrustedUnsupportedExtensions",
     "workbench.views.extensions.untrustedPartiallySupportedExtensions",
+    "workbench.views.extensions.virtualUnsupportedExtensions",
+    "workbench.views.extensions.virtualPartiallySupportedExtensions",
     "workbench.views.extensions.workspaceRecommendations",
     "workbench.views.extensions.otherRecommendations",
     "workbench.views.extensions.builtinFeatureExtensions",
@@ -121,8 +133,9 @@ pub const VIEW_IDS: [&str; 19] = [
 ];
 
 /// The views of extensionsViewlet.ts `registerViews` the search `value` shows, in their order, with
-/// `has_installed` (`hasInstalledExtensions`) and `has_workspace` (`WorkbenchStateContext` not empty).
-pub fn visible_views(value: &str, has_installed: bool, has_workspace: bool) -> Vec<ViewDescriptor> {
+/// `has_installed` (`hasInstalledExtensions`), `has_workspace` (`WorkbenchStateContext` not empty) and
+/// `virtual_workspace` (`VirtualWorkspaceContext`).
+pub fn visible_views(value: &str, has_installed: bool, has_workspace: bool, virtual_workspace: bool) -> Vec<ViewDescriptor> {
     let query = Query::parse(value);
     let default_views = value.is_empty() || model::is_sort_installed_extensions_query(&query.value, &query.sort_by);
     let recommended = model::is_recommended_extensions_query(value);
@@ -163,6 +176,10 @@ pub fn visible_views(value: &str, has_installed: bool, has_workspace: bool) -> V
     if model::is_search_workspace_unsupported_extensions_query(value) {
         views.push(ViewDescriptor::new("workbench.views.extensions.untrustedUnsupportedExtensions", "Disabled in Restricted Mode", ViewKind::Empty));
         views.push(ViewDescriptor::new("workbench.views.extensions.untrustedPartiallySupportedExtensions", "Limited in Restricted Mode", ViewKind::Empty));
+        if virtual_workspace {
+            views.push(ViewDescriptor::new("workbench.views.extensions.virtualUnsupportedExtensions", "Disabled in Virtual Workspaces", ViewKind::WorkspaceUnsupported("virtual")));
+            views.push(ViewDescriptor::new("workbench.views.extensions.virtualPartiallySupportedExtensions", "Limited in Virtual Workspaces", ViewKind::WorkspaceUnsupported("virtualPartial")));
+        }
     }
     if recommended {
         if has_workspace {
@@ -279,14 +296,16 @@ impl ExtensionsViewlet {
 }
 
 /// The ids main.rs leaves out of the host at startup: what the user disabled, globally or in this workspace, and
-/// what a running extension bisect disables.
-pub fn disabled_at_startup(extensions: &[ScannedExtension], profile: &mut storage::Storage, workspace: Option<&mut storage::Storage>, development: &[String], bisect: Option<&BisectState>) -> Vec<String> {
-    let enablement = Enablement { profile, workspace };
-    let inputs = enablement_inputs(extensions, &[], false, development, bisect);
+/// what a running extension bisect disables, and in a virtual workspace (`virtual_workspace`, the
+/// `extensions.supportVirtualWorkspaces` value) what does not support it.
+pub fn disabled_at_startup(extensions: &[ScannedExtension], profile: &mut storage::Storage, workspace: Option<&mut storage::Storage>, development: &[String], bisect: Option<&BisectState>, virtual_workspace: Option<&Value>) -> Vec<String> {
+    let enablement = Enablement { profile, workspace, virtual_workspace: virtual_workspace.is_some() };
+    let inputs = enablement_inputs(extensions, &[], false, development, bisect, virtual_workspace);
     (0..inputs.len()).filter(|&index| !enablement.state(&inputs, index).is_enabled()).map(|index| extensions[index].id.clone()).collect()
 }
 
-fn enablement_inputs<'a>(extensions: &'a [ScannedExtension], disabled_in_env: &[String], disable_all: bool, development: &[String], bisect: Option<&BisectState>) -> Vec<EnablementInput<'a>> {
+fn enablement_inputs<'a>(extensions: &'a [ScannedExtension], disabled_in_env: &[String], disable_all: bool, development: &[String], bisect: Option<&BisectState>, virtual_workspace: Option<&Value>) -> Vec<EnablementInput<'a>> {
+    let configured = virtual_workspace.cloned().unwrap_or_default();
     extensions
         .iter()
         .map(|extension| {
@@ -300,6 +319,7 @@ fn enablement_inputs<'a>(extensions: &'a [ScannedExtension], disabled_in_env: &[
                 disabled_in_env: disabled_by_bisect || disabled_in_env.iter().any(|disabled| disabled.eq_ignore_ascii_case(id)) || (disable_all && !is_builtin),
                 enabled_in_env: development.iter().any(|developed| developed.eq_ignore_ascii_case(id)),
                 is_valid: true,
+                virtual_workspace_support: crate::extension_enablement::virtual_workspace_support(id, &extension.description, &configured),
             }
         })
         .collect()
@@ -375,10 +395,11 @@ impl Workbench {
     /// The installed extensions `keep` accepts, as `local_extensions` models them.
     fn local_extensions_where(&self, keep: impl Fn(&ScannedExtension) -> bool) -> Vec<Extension> {
         let viewlet = &self.extensions_viewlet;
-        let inputs = enablement_inputs(&viewlet.installed, &viewlet.disabled_in_env, viewlet.disable_all_in_env, &viewlet.development, viewlet.bisect.as_ref());
+        let virtual_workspace = self.virtual_workspace_configuration();
+        let inputs = enablement_inputs(&viewlet.installed, &viewlet.disabled_in_env, viewlet.disable_all_in_env, &viewlet.development, viewlet.bisect.as_ref(), virtual_workspace.as_ref());
         let mut profile = self.profile_storage.lock().unwrap();
         let mut workspace = self.workspace_storage.lock().unwrap();
-        let enablement = Enablement { profile: &mut profile, workspace: self.folder.is_some().then_some(&mut *workspace) };
+        let enablement = Enablement { profile: &mut profile, workspace: self.folder.is_some().then_some(&mut *workspace), virtual_workspace: virtual_workspace.is_some() };
         viewlet
             .installed
             .iter()
@@ -409,21 +430,28 @@ impl Workbench {
             .collect()
     }
 
+    /// The `extensions.supportVirtualWorkspaces` value in a virtual workspace, `None` in any other.
+    pub(crate) fn virtual_workspace_configuration(&self) -> Option<Value> {
+        self.workspace().filter(|workspace| workspace.is_virtual())?;
+        Some(self.settings.lock().unwrap().get_value(Some("extensions.supportVirtualWorkspaces"), &Overrides::default()).unwrap_or_default())
+    }
+
     /// `canChangeEnablement` of an installed extension.
     pub(crate) fn can_change_enablement(&self, id: &str) -> bool {
         let viewlet = &self.extensions_viewlet;
         let Some(index) = viewlet.installed.iter().position(|extension| extension.id.eq_ignore_ascii_case(id)) else { return false };
-        let inputs = enablement_inputs(&viewlet.installed, &viewlet.disabled_in_env, viewlet.disable_all_in_env, &viewlet.development, viewlet.bisect.as_ref());
+        let virtual_workspace = self.virtual_workspace_configuration();
+        let inputs = enablement_inputs(&viewlet.installed, &viewlet.disabled_in_env, viewlet.disable_all_in_env, &viewlet.development, viewlet.bisect.as_ref(), virtual_workspace.as_ref());
         let mut profile = self.profile_storage.lock().unwrap();
         let mut workspace = self.workspace_storage.lock().unwrap();
-        let enablement = Enablement { profile: &mut profile, workspace: self.folder.is_some().then_some(&mut *workspace) };
+        let enablement = Enablement { profile: &mut profile, workspace: self.folder.is_some().then_some(&mut *workspace), virtual_workspace: virtual_workspace.is_some() };
         enablement.cannot_change(&inputs, index).is_none()
     }
 
     /// `isDisabledGlobally`: the profile's disabled list names the extension, whatever the workspace says.
     pub(crate) fn is_disabled_globally(&self, identifier: &Identifier) -> bool {
         let mut profile = self.profile_storage.lock().unwrap();
-        Enablement { profile: &mut profile, workspace: None }.is_disabled_globally(identifier)
+        Enablement { profile: &mut profile, workspace: None, virtual_workspace: false }.is_disabled_globally(identifier)
     }
 
     /// A gallery result as the view shows it: the installed copy's state when it is installed.
@@ -786,7 +814,7 @@ impl Workbench {
         // suggestEnabledInput.ts:197: the search box's `createModel('', null)` is a plaintext model.
         self.host.request_rich_language_features("plaintext");
         let value = model::normalized_query(&self.extensions_viewlet.search.value);
-        let descriptors = visible_views(&value, self.extensions_viewlet.has_installed(), self.folder.is_some());
+        let descriptors = visible_views(&value, self.extensions_viewlet.has_installed(), self.folder.is_some(), self.workspace().is_some_and(|workspace| workspace.is_virtual()));
         let unchanged = !refresh && self.extensions_viewlet.panes.iter().map(|pane| pane.descriptor).eq(descriptors.iter().copied());
         if unchanged {
             return;
@@ -819,7 +847,7 @@ impl Workbench {
         let pane = &self.extensions_viewlet.panes[index];
         let query = Query::parse(&pane.query);
         let descriptor = pane.descriptor;
-        if descriptor.kind == ViewKind::Empty {
+        if descriptor.lists_nothing(&pane.query) {
             return;
         }
         if model::is_recommendations_query(&query.value) {
@@ -828,8 +856,9 @@ impl Workbench {
         let is_local = model::is_local_extensions_query(&query.value, &query.sort_by);
         if is_local && !query.value.starts_with("@id:") {
             let local = self.local_extensions();
+            let virtual_workspace = self.virtual_workspace_configuration();
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);
-            let extensions: Vec<Extension> = model::filter_local(&local, &query, SortBy::parse(&query.sort_by), now).into_iter().cloned().collect();
+            let extensions: Vec<Extension> = model::filter_local(&local, &query, SortBy::parse(&query.sort_by), now, virtual_workspace.as_ref()).into_iter().cloned().collect();
             let pane = &mut self.extensions_viewlet.panes[index];
             pane.total = extensions.len();
             pane.extensions = extensions;
@@ -1081,15 +1110,16 @@ impl Workbench {
     pub(super) fn refresh_extensions_views(&mut self, cx: &mut Context<Self>) {
         self.rescan_installed_extensions();
         let local = self.local_extensions();
+        let virtual_workspace = self.virtual_workspace_configuration();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);
         for index in 0..self.extensions_viewlet.panes.len() {
             let pane = &self.extensions_viewlet.panes[index];
             let extensions: Vec<Extension> = match &pane.gallery {
                 Some(gallery) => gallery.iter().map(|gallery| self.gallery_extension(gallery, &local)).collect(),
-                None if pane.descriptor.kind == ViewKind::Empty => Vec::new(),
+                None if pane.descriptor.lists_nothing(&pane.query) => Vec::new(),
                 None => {
                     let query = Query::parse(&pane.query);
-                    model::filter_local(&local, &query, SortBy::parse(&query.sort_by), now).into_iter().cloned().collect()
+                    model::filter_local(&local, &query, SortBy::parse(&query.sort_by), now, virtual_workspace.as_ref()).into_iter().cloned().collect()
                 }
             };
             let pane = &mut self.extensions_viewlet.panes[index];
@@ -1106,11 +1136,12 @@ impl Workbench {
     /// already activated.
     pub(crate) fn set_extension_enablement(&mut self, ids: &[String], state: EnablementState, cx: &mut Context<Self>) -> Outcome {
         let viewlet = &self.extensions_viewlet;
-        let inputs = enablement_inputs(&viewlet.installed, &viewlet.disabled_in_env, viewlet.disable_all_in_env, &viewlet.development, viewlet.bisect.as_ref());
+        let virtual_workspace = self.virtual_workspace_configuration();
+        let inputs = enablement_inputs(&viewlet.installed, &viewlet.disabled_in_env, viewlet.disable_all_in_env, &viewlet.development, viewlet.bisect.as_ref(), virtual_workspace.as_ref());
         let changed: Result<Vec<usize>, String> = {
             let mut profile = self.profile_storage.lock().unwrap();
             let mut workspace = self.workspace_storage.lock().unwrap();
-            let mut enablement = Enablement { profile: &mut profile, workspace: self.folder.is_some().then_some(&mut *workspace) };
+            let mut enablement = Enablement { profile: &mut profile, workspace: self.folder.is_some().then_some(&mut *workspace), virtual_workspace: virtual_workspace.is_some() };
             let mut changed = Vec::new();
             let mut result = Ok(());
             for id in ids {
@@ -1157,7 +1188,7 @@ impl Workbench {
     pub(super) fn reset_extension_enablement(&mut self, id: &str) {
         let mut profile = self.profile_storage.lock().unwrap();
         let mut workspace = self.workspace_storage.lock().unwrap();
-        let mut enablement = Enablement { profile: &mut profile, workspace: self.folder.is_some().then_some(&mut *workspace) };
+        let mut enablement = Enablement { profile: &mut profile, workspace: self.folder.is_some().then_some(&mut *workspace), virtual_workspace: false };
         enablement.reset(&Identifier { id: id.to_owned(), uuid: None });
     }
 

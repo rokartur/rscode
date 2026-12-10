@@ -6,7 +6,7 @@ use storage::Storage;
 use super::*;
 
 fn input<'a>(id: &str, manifest: &'a Value) -> EnablementInput<'a> {
-    EnablementInput { identifier: Identifier { id: id.into(), uuid: None }, manifest, disabled_in_env: false, enabled_in_env: false, is_valid: true }
+    EnablementInput { identifier: Identifier { id: id.into(), uuid: None }, manifest, disabled_in_env: false, enabled_in_env: false, is_valid: true, virtual_workspace_support: VirtualWorkspaceSupport::Supported }
 }
 
 struct Fixture {
@@ -20,7 +20,7 @@ impl Fixture {
     }
 
     fn enablement(&mut self) -> Enablement<'_> {
-        Enablement { profile: &mut self.profile, workspace: Some(&mut self.workspace) }
+        Enablement { profile: &mut self.profile, workspace: Some(&mut self.workspace), virtual_workspace: false }
     }
 }
 
@@ -74,7 +74,7 @@ fn state_of_multiple_extensions() {
 fn workspace_enablement_needs_a_workspace() {
     let mut profile = Storage::in_memory();
     let manifest = json!({});
-    let mut enablement = Enablement { profile: &mut profile, workspace: None };
+    let mut enablement = Enablement { profile: &mut profile, workspace: None, virtual_workspace: false };
     assert_eq!(enablement.set_enablement(&[input("pub.a", &manifest)], 0, EnablementState::DisabledWorkspace), Err("No workspace.".into()));
 }
 
@@ -123,6 +123,32 @@ fn invalid_and_environment_states() {
     assert_eq!(enablement.state(&extensions, 2), EnablementState::EnabledByEnvironment);
     assert!(enablement.cannot_change(&extensions, 1).is_some());
     assert!(enablement.cannot_change(&extensions, 2).is_some());
+}
+
+#[test]
+fn an_extension_without_virtual_workspace_support_is_disabled_in_a_virtual_workspace() {
+    let mut fixture = Fixture::new();
+    let (unsupported, dependent) = (json!({ "displayName": "Git", "capabilities": { "virtualWorkspaces": false } }), json!({ "extensionDependencies": ["pub.a"] }));
+    let configured = json!({});
+    let mut extensions = [input("pub.a", &unsupported), input("pub.b", &dependent)];
+    extensions[0].virtual_workspace_support = virtual_workspace_support("pub.a", &unsupported, &configured);
+    let mut enablement = fixture.enablement();
+    assert_eq!(enablement.state(&extensions, 0), EnablementState::EnabledGlobally, "not in a virtual workspace");
+    enablement.virtual_workspace = true;
+    assert_eq!(enablement.state(&extensions, 0), EnablementState::DisabledByVirtualWorkspace);
+    assert_eq!(enablement.state(&extensions, 1), EnablementState::DisabledByExtensionDependency);
+    assert_eq!(enablement.cannot_change(&extensions, 0), Some("Cannot change enablement of Git extension because it does not support virtual workspaces".into()));
+}
+
+#[test]
+fn virtual_workspace_support_reads_the_setting_then_the_manifest() {
+    let limited = json!({ "capabilities": { "virtualWorkspaces": { "supported": "limited", "description": "Read only." } } });
+    let unsupported = json!({ "capabilities": { "virtualWorkspaces": false } });
+    assert_eq!(virtual_workspace_support("pub.a", &json!({}), &json!({})), VirtualWorkspaceSupport::Supported);
+    assert_eq!(virtual_workspace_support("pub.a", &limited, &json!({})), VirtualWorkspaceSupport::Limited);
+    assert_eq!(virtual_workspace_support("pub.a", &unsupported, &json!({})), VirtualWorkspaceSupport::Unsupported);
+    assert_eq!(virtual_workspace_support("pub.a", &unsupported, &json!({ "Pub.A": true })), VirtualWorkspaceSupport::Supported);
+    assert_eq!(virtual_workspace_support("pub.a", &json!({}), &json!({ "pub.a": false })), VirtualWorkspaceSupport::Unsupported);
 }
 
 #[test]

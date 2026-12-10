@@ -46,6 +46,8 @@ impl FilesToOpen {
 #[derive(Debug, Default)]
 pub(crate) struct CommandLine {
     pub workspaces: Vec<PathBuf>,
+    /// `--folder-uri`: `cliArgToUri` of each.
+    pub folder_uris: Vec<crate::uri::Uri>,
     pub folders_to_add: Vec<PathBuf>,
     pub files: FilesToOpen,
     pub new_window: bool,
@@ -87,6 +89,17 @@ impl CommandLine {
             command_line.files.merge = files.drain(..).map(|file| file.path).collect();
         }
         command_line.files.open = files;
+        for raw in args.strings("folder-uri") {
+            match crate::uri::Uri::parse(raw) {
+                Ok(mut uri) if !uri.scheme.is_empty() => {
+                    if uri.path.is_empty() {
+                        uri.path = "/".into();
+                    }
+                    command_line.folder_uris.push(uri);
+                }
+                _ => eprintln!("[windows] Invalid URI input string, scheme missing: {raw}"),
+            }
+        }
         command_line.files.wait_marker = args.string("waitMarkerFilePath").filter(|_| args.flag("wait")).map(PathBuf::from);
         command_line
     }

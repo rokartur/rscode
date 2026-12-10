@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use config::workspace::Workspace;
 use exthost::Waker;
 use exthost::extension_development::{ExtensionDevelopment, ExtensionHostDebug};
 use futures::channel::oneshot;
@@ -37,8 +38,8 @@ impl gpui::Global for RelaunchesInFlight {}
 impl Workbench {
     pub(super) fn register_host_commands(&mut self) {
         self.commands.register("workbench.action.reloadWindow", |workbench, _, window, cx| {
-            let folder = workbench.workspace_location();
-            workbench.relaunch(ShutdownReason::Reload, folder, FilesToOpen::default(), window, cx)
+            let workspace = workbench.workspace_to_reopen();
+            workbench.relaunch(ShutdownReason::Reload, workspace, FilesToOpen::default(), window, cx)
         });
         // windowActions.ts `NewWindowAction` (Shift+Cmd+N): an empty window.
         self.commands.register("workbench.action.newWindow", |_, _, _, cx| {
@@ -105,19 +106,19 @@ impl Workbench {
     }
 
     /// `reload` and opening a workspace in this window: after the shutdown vetoes this window closes, and once its
-    /// session let go of the workspace storage a window opens on `folder` (a folder or workspace file) in the same
+    /// session let go of the workspace storage a window opens on `workspace` in the same
     /// place, as the reference renderer loads again in its BrowserWindow, with the command line's `files`. A reloaded
     /// empty window keeps its backups.
-    pub(super) fn relaunch(&mut self, reason: ShutdownReason, folder: Option<PathBuf>, files: FilesToOpen, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        self.relaunch_with(reason, folder, files, &OpenConfig::default(), window, cx)
+    pub(super) fn relaunch(&mut self, reason: ShutdownReason, workspace: Option<Workspace>, files: FilesToOpen, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        self.relaunch_with(reason, workspace, files, &OpenConfig::default(), window, cx)
     }
 
     /// `relaunch` with `config`'s forced profile (`forceProfile`, `forceTempProfile`) and `noRecentEntry`.
-    pub(super) fn relaunch_with(&mut self, reason: ShutdownReason, folder: Option<PathBuf>, files: FilesToOpen, config: &OpenConfig, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    pub(super) fn relaunch_with(&mut self, reason: ShutdownReason, workspace: Option<Workspace>, files: FilesToOpen, config: &OpenConfig, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let (forced_profile, no_recent_entry) = (config.profile.clone(), config.no_recent_entry);
         self.shutdown(reason, window, cx, move |workbench, window, cx| {
             let ended = workbench.lifecycle.session_ended.take();
-            let backup_folder = workbench.lifecycle.backups.home.clone().filter(|_| reason == ShutdownReason::Reload && folder.is_none());
+            let backup_folder = workbench.lifecycle.backups.home.clone().filter(|_| reason == ShutdownReason::Reload && workspace.is_none());
             // A reload keeps the window's command line profile, or its transient one; another folder in this window
             // resolves its own.
             let transient = workbench.user_data_profiles.state.as_ref().map(|state| &state.current).filter(|current| current.is_transient);
@@ -133,7 +134,7 @@ impl Workbench {
                 true => (workbench.development.clone(), workbench.extension_host_debug.clone()),
                 false => Default::default(),
             };
-            let request = WindowRequest { workspace: folder.map(config::workspace::Workspace::open), backup_folder, ui: Some(crate::windows_state::ui_state(window, cx)), profile, files, development, host_debug, no_recent_entry, ..WindowRequest::default() };
+            let request = WindowRequest { workspace, backup_folder, ui: Some(crate::windows_state::ui_state(window, cx)), profile, files, development, host_debug, no_recent_entry, ..WindowRequest::default() };
             workbench.lifecycle.window_closed = true;
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
@@ -270,9 +271,17 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         Err(error) => return eprintln!("[windows] {error}"),
     };
     let profile = CliProfile::from_args(&args, launched_from_cli);
-    let CommandLine { workspaces, folders_to_add, files, new_window, reuse_window } = CommandLine::from_args(&parsed, &cwd);
+    let CommandLine { workspaces, folder_uris, folders_to_add, mut files, new_window, reuse_window } = CommandLine::from_args(&parsed, &cwd);
     let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|window| window.downcast::<Workbench>());
     let setting = |key: &str, cx: &App| last_active.and_then(|handle| handle.read(cx).ok()).map(|workbench| workbench.setting(key));
+    // shortcut: a `--folder-uri` opens in a new window, without `window.openFoldersInNewWindow`; reuse a window when a provider-backed folder is common.
+    for uri in folder_uris.iter().cloned() {
+        let files = std::mem::take(&mut files);
+        open_window_request(None, WindowRequest { workspace: Some(Workspace::folder_uri(uri)), files, profile: profile.clone(), ..WindowRequest::default() }, cx);
+    }
+    if parsed.positional.is_empty() && !folder_uris.is_empty() {
+        return;
+    }
     if parsed.positional.is_empty() {
         let in_new_window = new_window || profile.is_forced() || (!reuse_window && setting("window.openWithoutArgumentsInNewWindow", cx).is_none_or(|value| value == "on"));
         match last_active.filter(|_| !in_new_window) {
@@ -313,7 +322,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         match last_active.filter(|_| reuse) {
             Some(handle) => {
                 let files = files.take().unwrap_or_default();
-                drop(handle.update(cx, |workbench, window, cx| workbench.relaunch(ShutdownReason::Load, Some(path), files, window, cx)));
+                drop(handle.update(cx, |workbench, window, cx| workbench.relaunch(ShutdownReason::Load, Some(Workspace::open(path)), files, window, cx)));
             }
             None => open_command_line_window(Some(path), files.take().unwrap_or_default(), profile.clone(), cx),
         }
@@ -372,7 +381,7 @@ pub(super) fn open_window_request(openable: Option<Openable>, mut request: Windo
         None => {}
     }
     cx.defer(move |cx| {
-        let location = request.workspace.as_ref().map(|workspace| workspace.file.clone().unwrap_or_else(|| workspace.folders[0].fs_path().to_path_buf()));
+        let location = request.workspace.as_ref().and_then(|workspace| workspace.file.clone().or_else(|| workspace.folders[0].local_path().map(Path::to_path_buf)));
         let existing = location.and_then(|location| window_on(&location, None, cx));
         match existing {
             Some(handle) => drop(handle.update(cx, |workbench, window, cx| {
@@ -416,8 +425,8 @@ pub(super) fn open_extension_development_host_window(args: &[String], cx: &mut A
         if let Some(handle) = existing {
             drop(handle.update(cx, |workbench, window, cx| {
                 workbench.extension_host_debug = host_debug;
-                let folder = workbench.workspace_location();
-                workbench.relaunch(ShutdownReason::Reload, folder, FilesToOpen::default(), window, cx)
+                let workspace = workbench.workspace_to_reopen();
+                workbench.relaunch(ShutdownReason::Reload, workspace, FilesToOpen::default(), window, cx)
             }));
             return;
         }

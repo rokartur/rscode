@@ -21,7 +21,7 @@ pub const FULLSCREEN: u64 = 3;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WindowState {
     pub workspace: Option<PathBuf>,
-    pub folder: Option<PathBuf>,
+    pub folder: Option<Uri>,
     pub backup_path: Option<PathBuf>,
     pub ui: Option<UiState>,
 }
@@ -140,7 +140,7 @@ pub fn to_restore(setting: &str, last_active: Option<WindowState>, opened: Vec<W
     windows.extend(last_active);
     let mut restore: Vec<WindowState> = Vec::new();
     for window in windows {
-        let has_workspace = window.workspace.as_ref().is_some_and(|file| file.is_file()) || window.folder.as_ref().is_some_and(|folder| folder.is_dir());
+        let has_workspace = window.workspace.as_ref().is_some_and(|file| file.is_file()) || window.folder.as_ref().is_some_and(|folder| folder.scheme != "file" || Path::new(&folder.fs_path()).is_dir());
         let empty_with_backups = window.backup_path.is_some() && setting != "folders";
         if !has_workspace && !empty_with_backups {
             continue;
@@ -206,7 +206,7 @@ fn parse(window: &Value) -> WindowState {
         (Some(x), Some(y), Some(width), Some(height)) => Some(UiState { mode: ui["mode"].as_u64().unwrap_or(NORMAL), display: ui["display"].as_u64(), x, y, width, height, minimized: ui["minimized"] == true }),
         _ => None,
     };
-    WindowState { workspace: path(&window["workspaceIdentifier"]["configURIPath"]), folder: path(&window["folder"]), backup_path: window["backupPath"].as_str().map(PathBuf::from), ui }
+    WindowState { workspace: path(&window["workspaceIdentifier"]["configURIPath"]), folder: window["folder"].as_str().and_then(|uri| Uri::parse(uri).ok()), backup_path: window["backupPath"].as_str().map(PathBuf::from), ui }
 }
 
 fn serialize(window: &WindowState) -> Value {
@@ -217,7 +217,7 @@ fn serialize(window: &WindowState) -> Value {
         state["workspaceIdentifier"] = json!({ "id": id, "configURIPath": uri(workspace) });
     }
     if let Some(folder) = &window.folder {
-        state["folder"] = uri(folder);
+        state["folder"] = json!(folder.to_string(false));
     }
     if let Some(backup_path) = &window.backup_path {
         state["backupPath"] = json!(backup_path.to_string_lossy());
@@ -248,10 +248,10 @@ mod tests {
     fn the_state_round_trips_through_storage_json() {
         let dir = scratch("save");
         let ui = Some(UiState { mode: NORMAL, display: Some(1), x: 10., y: 20., width: 1024., height: 768., minimized: true });
-        let folder = WindowState { folder: Some(dir.join("folder")), backup_path: Some(dir.join("Backups/abc")), ui, ..WindowState::default() };
+        let folder = WindowState { folder: Some(Uri::file(&dir.join("folder").to_string_lossy())), backup_path: Some(dir.join("Backups/abc")), ui, ..WindowState::default() };
         let empty = WindowState { backup_path: Some(dir.join("Backups/123")), ..WindowState::default() };
         save(&dir, Some(&folder), &[empty.clone(), folder.clone()], None);
-        assert_eq!(load(&dir), (Some(folder), vec![empty, WindowState { folder: Some(dir.join("folder")), backup_path: Some(dir.join("Backups/abc")), ui, ..WindowState::default() }]));
+        assert_eq!(load(&dir), (Some(folder), vec![empty, WindowState { folder: Some(Uri::file(&dir.join("folder").to_string_lossy())), backup_path: Some(dir.join("Backups/abc")), ui, ..WindowState::default() }]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -276,14 +276,24 @@ mod tests {
     #[test]
     fn restore_follows_window_restore_windows() {
         let dir = scratch("restore");
-        let folder = WindowState { folder: Some(dir.join("folder")), ..WindowState::default() };
-        let gone = WindowState { folder: Some(dir.join("gone")), ..WindowState::default() };
+        let folder = WindowState { folder: Some(Uri::file(&dir.join("folder").to_string_lossy())), ..WindowState::default() };
+        let gone = WindowState { folder: Some(Uri::file(&dir.join("gone").to_string_lossy())), ..WindowState::default() };
         let empty = WindowState { backup_path: Some(dir.join("Backups/1")), ..WindowState::default() };
         let opened = vec![folder.clone(), gone, empty.clone()];
         assert_eq!(to_restore("all", Some(folder.clone()), opened.clone()), vec![empty.clone(), folder.clone()], "each window once, the last active last");
         assert_eq!(to_restore("one", Some(empty.clone()), opened.clone()), vec![empty]);
         assert_eq!(to_restore("folders", None, opened.clone()), vec![folder]);
         assert!(to_restore("none", None, opened).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_virtual_folder_window_is_stored_and_restored_by_its_uri() {
+        let dir = scratch("virtual");
+        let memfs = WindowState { folder: Some(Uri::parse("memfs:/sample").unwrap()), ..WindowState::default() };
+        save(&dir, Some(&memfs), &[], None);
+        assert_eq!(load(&dir).0, Some(memfs.clone()));
+        assert_eq!(to_restore("all", Some(memfs.clone()), Vec::new()), vec![memfs], "not checked on the disk");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

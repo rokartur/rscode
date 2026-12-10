@@ -342,7 +342,7 @@ impl Workbench {
     /// `WorkspaceTrustedUrisTable`: the trusted `file` folders, each with Edit Path, Open File Picker and Delete Path
     /// on hover or selection, and Add Folder below.
     fn trusted_folders(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let workspace_uris: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).chain(workspace.file.clone()).collect()).unwrap_or_default();
+        let workspace_uris: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().filter_map(|folder| folder.local_path().map(Path::to_path_buf)).chain(workspace.file.clone()).collect()).unwrap_or_default();
         let entries = trusted_entries(self.workspace_trust.trusted_paths().collect(), &workspace_uris);
         let description = match entries.is_empty() {
             true => "You haven't trusted any folders or workspace files yet.",

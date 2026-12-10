@@ -2,6 +2,7 @@
 //! and configuration.ts): it loads the user and folder settings files, reloads them when they change on disk,
 //! and writes values into them as common/configurationEditing.ts does.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -99,6 +100,8 @@ pub struct Settings {
     trusted: bool,
     /// What the policy service reports, kept to rebuild the policy layer when the registry changes.
     policy_values: PolicyValues,
+    /// The settings, tasks, launch and mcp files of each folder of another scheme, as its provider last read them.
+    provider_folders: HashMap<PathBuf, HashMap<String, String>>,
 }
 
 impl Settings {
@@ -113,7 +116,7 @@ impl Settings {
         let defaults = registry.default_model();
         let has_workspace = workspace.is_some();
         let configuration = Configuration { defaults, has_workspace, ..Configuration::default() };
-        let mut settings = Settings { registry, configuration, user_home, user_files, workspace, stamps: Vec::new(), trusted: true, policy_values: PolicyValues::new() };
+        let mut settings = Settings { registry, configuration, user_home, user_files, workspace, stamps: Vec::new(), trusted: true, policy_values: PolicyValues::new(), provider_folders: HashMap::new() };
         settings.configuration.application = settings.load_application();
         settings.configuration.local_user = settings.load_user();
         // `FolderConfiguration` reads a folder's files through the file service: a folder of another scheme has no
@@ -460,7 +463,7 @@ impl Settings {
         let user_files = &self.user_files;
         let mut files: Vec<PathBuf> = [&user_files.settings, &user_files.tasks, &user_files.mcp].into_iter().chain(&user_files.default_settings).cloned().collect();
         files.extend(self.workspace_file().map(Path::to_path_buf));
-        for (folder, _) in &self.configuration.folders {
+        for (folder, _) in self.configuration.folders.iter().filter(|(folder, _)| !self.provider_folders.contains_key(folder)) {
             for dir in FOLDER_CONFIG_DIRS {
                 files.extend(["settings.json", "tasks.json", "launch.json", "mcp.json"].iter().map(|name| folder.join(dir).join(name)));
             }
@@ -496,6 +499,10 @@ impl Settings {
 
     /// `FolderConfiguration` of each of FOLDER_CONFIG_DIRS, the later winning per key.
     fn load_folder(&self, folder: &Path) -> ConfigurationModel {
+        if let Some(files) = self.provider_folders.get(folder) {
+            let models: Vec<ConfigurationModel> = FOLDER_CONFIG_DIRS.iter().map(|dir| self.folder_dir_model(&|name| files.get(&format!("{dir}/{name}")).cloned())).collect();
+            return models[0].merge(&models[1..]);
+        }
         let models: Vec<ConfigurationModel> = FOLDER_CONFIG_DIRS.iter().map(|dir| self.load_folder_dir(&folder.join(dir))).collect();
         models[0].merge(&models[1..])
     }
@@ -503,11 +510,35 @@ impl Settings {
     /// `.vscode/settings.json` with WORKSPACE_SCOPES in a folder window and FOLDER_SCOPES in a workspace (the window
     /// is trusted, as the reference runs with workspace trust off), plus tasks.json, launch.json and mcp.json.
     fn load_folder_dir(&self, directory: &Path) -> ConfigurationModel {
+        self.folder_dir_model(&|name| std::fs::read_to_string(directory.join(name)).ok())
+    }
+
+    /// `load_folder_dir` of the files `read` answers by name.
+    fn folder_dir_model(&self, read: &dyn Fn(&str) -> Option<String>) -> ConfigurationModel {
         let scopes = if self.workspace_file().is_some() { FOLDER_SCOPES.to_vec() } else { WORKSPACE_SCOPES.to_vec() };
         let filter = ParseFilter { scopes: Some(scopes), skip_restricted: !self.trusted, skip_unregistered: !self.trusted, ..ParseFilter::default() };
-        let settings = parse_content(&read_or_empty(&directory.join("settings.json")), Some(&self.registry), &filter).model;
-        let standalone = ["tasks", "launch", "mcp"].map(|name| standalone_model(name, &directory.join(format!("{name}.json"))));
+        let settings = read("settings.json").filter(|content| !content.is_empty()).unwrap_or_else(|| "{}".into());
+        let settings = parse_content(&settings, Some(&self.registry), &filter).model;
+        let standalone = ["tasks", "launch", "mcp"].map(|name| read(&format!("{name}.json")).map(|content| standalone_content(name, &content)));
         settings.merge(&standalone.into_iter().flatten().collect::<Vec<_>>())
+    }
+
+    /// `FolderConfiguration` of a folder of another scheme, from the files its provider read (`files`, keyed by
+    /// their path under the folder, `.vscode/settings.json`); the folder gets its layer on the first call.
+    pub fn set_provider_folder(&mut self, folder: &Path, files: HashMap<String, String>) -> Change {
+        self.provider_folders.insert(folder.to_path_buf(), files);
+        let model = self.load_folder(folder);
+        if !self.configuration.folders.iter().any(|(path, _)| path == folder) {
+            self.configuration.folders.push((folder.to_path_buf(), ConfigurationModel::default()));
+        }
+        let single_folder = self.workspace_file().is_none();
+        self.configuration.compare_and_update_folder(folder, model, single_folder)
+    }
+
+    /// The files under a folder `set_provider_folder` reads: each of FOLDER_CONFIG_DIRS's settings, tasks, launch
+    /// and mcp files.
+    pub fn folder_config_files() -> Vec<String> {
+        FOLDER_CONFIG_DIRS.iter().flat_map(|dir| ["settings.json", "tasks.json", "launch.json", "mcp.json"].map(|name| format!("{dir}/{name}"))).collect()
     }
 
     /// The workspace layer: the folder's model in a folder window; in a workspace, the workspace file's `settings`
@@ -737,12 +768,15 @@ fn target_name(editable: Editable) -> &'static str {
 
 /// `StandaloneConfigurationModelParser`: a tasks, launch or mcp file as the `name` section; `None` when missing.
 fn standalone_model(name: &str, path: &Path) -> Option<ConfigurationModel> {
-    let content = std::fs::read_to_string(path).ok()?;
-    let raw = match json::parse(&content, &mut Vec::new(), ParseOptions::default()) {
+    Some(standalone_content(name, &std::fs::read_to_string(path).ok()?))
+}
+
+fn standalone_content(name: &str, content: &str) -> ConfigurationModel {
+    let raw = match json::parse(content, &mut Vec::new(), ParseOptions::default()) {
         Some(Value::Object(raw)) => raw,
         _ => Map::new(),
     };
-    Some(standalone_section(name, &raw))
+    standalone_section(name, &raw)
 }
 
 /// A tasks, launch or mcp object as the `name` section.
@@ -1219,6 +1253,26 @@ mod tests {
 
         fixture.settings.update_workspace_trust(true);
         assert_eq!(value(&fixture, "configurationEditing.service.restrictedSetting"), Some(json!("folder")));
+    }
+
+    /// `FolderConfiguration` of a folder of another scheme: its files as the provider read them, also the workspace
+    /// layer of a folder window, kept across a trust change, never read or watched on the disk at its path.
+    #[test]
+    fn a_folder_of_another_scheme_takes_its_settings_from_its_provider() {
+        let memfs = |root: &Path| crate::workspace::WorkspaceFolder::new(crate::uri::Uri::parse(&format!("memfs:{}", root.join("folder").to_string_lossy())).unwrap(), "folder".into());
+        let mut fixture = Fixture::with_workspace("provider-folder", |root| Some(Workspace { file: None, folders: vec![memfs(root)], transient: false }));
+        write_file(&fixture.folder("settings.json"), r#"{ "configurationEditing.service.testSetting": "disk" }"#);
+        let folder = fixture.root.join("folder");
+        let value = |fixture: &Fixture| fixture.settings.get_value(Some("configurationEditing.service.testSetting"), &Overrides::default());
+        assert_eq!(value(&fixture), Some(json!("isSet")));
+        let files = HashMap::from([(".vscode/settings.json".to_owned(), r#"{ "configurationEditing.service.testSetting": "provider" }"#.to_owned())]);
+        let change = fixture.settings.set_provider_folder(&folder, files);
+        assert_eq!(change.keys, ["configurationEditing.service.testSetting"]);
+        assert_eq!(value(&fixture), Some(json!("provider")));
+        fixture.settings.update_workspace_trust(true);
+        assert_eq!(value(&fixture), Some(json!("provider")), "read again from the provider's files, not the disk");
+        assert!(fixture.settings.watched_files().iter().all(|file| !file.starts_with(&folder)));
+        assert!(Settings::folder_config_files().contains(&".vscode/settings.json".to_owned()));
     }
 
     /// workspace.ts `IWorkspaceFolder` of another scheme: its files are behind its file system provider, so the

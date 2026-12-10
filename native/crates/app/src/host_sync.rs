@@ -56,6 +56,7 @@ pub enum FileJob {
     Write(files::Resource, Vec<u8>),
     Read(files::Resource, oneshot::Sender<files::Result<Vec<u8>>>),
     Stat(files::Resource, oneshot::Sender<files::Result<files::Stat>>),
+    ReadDir(files::Resource, oneshot::Sender<files::Result<Vec<(String, u32)>>>),
 }
 
 pub struct FileWork {
@@ -83,6 +84,10 @@ impl FileWork {
             }
             FileJob::Stat(resource, stat) => {
                 let _ = stat.send(files::stat(fs, &resource));
+                Ok(FileUndo::default())
+            }
+            FileJob::ReadDir(resource, entries) => {
+                let _ = entries.send(files::read_dir(fs, &resource));
                 Ok(FileUndo::default())
             }
         };
@@ -571,6 +576,13 @@ impl HostSync {
     pub fn stat_file(&self, resource: files::Resource) -> oneshot::Receiver<files::Result<files::Stat>> {
         let (reply, receiver) = oneshot::channel();
         drop(self.run_files(FileJob::Stat(resource, reply)));
+        receiver
+    }
+
+    /// `fileService.resolve`'s children on the host thread: each entry's name and `FileType`.
+    pub fn read_dir(&self, resource: files::Resource) -> oneshot::Receiver<files::Result<Vec<(String, u32)>>> {
+        let (reply, receiver) = oneshot::channel();
+        drop(self.run_files(FileJob::ReadDir(resource, reply)));
         receiver
     }
 

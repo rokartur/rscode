@@ -110,11 +110,11 @@ impl Workbench {
     }
 
     pub(super) fn register_explorer_actions(&mut self) {
-        self.commands.register("explorer.newFile", |workbench, _, window, cx| workbench.new_explorer_item(false, window, cx));
-        self.commands.register("explorer.newFolder", |workbench, _, window, cx| workbench.new_explorer_item(true, window, cx));
-        self.commands.register("renameFile", |workbench, _, window, cx| workbench.rename_explorer_item(window, cx));
-        self.commands.register("moveFileToTrash", |workbench, _, window, cx| workbench.delete_explorer_items(true, window, cx));
-        self.commands.register("deleteFile", |workbench, _, window, cx| workbench.delete_explorer_items(false, window, cx));
+        self.commands.register("explorer.newFile", |workbench, _, window, cx| workbench.refuse_provider_items().unwrap_or_else(|| workbench.new_explorer_item(false, window, cx)));
+        self.commands.register("explorer.newFolder", |workbench, _, window, cx| workbench.refuse_provider_items().unwrap_or_else(|| workbench.new_explorer_item(true, window, cx)));
+        self.commands.register("renameFile", |workbench, _, window, cx| workbench.refuse_provider_items().unwrap_or_else(|| workbench.rename_explorer_item(window, cx)));
+        self.commands.register("moveFileToTrash", |workbench, _, window, cx| workbench.refuse_provider_items().unwrap_or_else(|| workbench.delete_explorer_items(true, window, cx)));
+        self.commands.register("deleteFile", |workbench, _, window, cx| workbench.refuse_provider_items().unwrap_or_else(|| workbench.delete_explorer_items(false, window, cx)));
         self.commands.register("filesExplorer.copy", |workbench, _, _, cx| workbench.copy_explorer_items(false, cx));
         self.commands.register("filesExplorer.cut", |workbench, _, _, cx| workbench.copy_explorer_items(true, cx));
         self.commands.register("filesExplorer.cancelCut", |workbench, _, _, cx| {
@@ -125,7 +125,7 @@ impl Workbench {
             cx.notify();
             Outcome::done()
         });
-        self.commands.register("filesExplorer.paste", |workbench, _, window, cx| workbench.paste_explorer_items(window, cx));
+        self.commands.register("filesExplorer.paste", |workbench, _, window, cx| workbench.refuse_provider_items().unwrap_or_else(|| workbench.paste_explorer_items(window, cx)));
         self.commands.register("copyFilePath", |workbench, args, window, cx| {
             let resources = workbench.multi_selected_resources(&args, window);
             workbench.copy_paths_to_clipboard(false, resources, cx)
@@ -161,6 +161,9 @@ impl Workbench {
         self.commands.register("workbench.files.action.refreshFilesExplorer", |workbench, _, _, cx| {
             if workbench.folder.as_ref().is_some_and(|tree| tree.is_filtering()) {
                 return Outcome::done();
+            }
+            if let Some(tree) = &workbench.folder {
+                tree.forget_provider_children();
             }
             workbench.side_bar_view = SideBarView::Explorer;
             cx.notify();
@@ -489,6 +492,19 @@ impl Workbench {
     /// `workbench.tree.indent`, clamped to 0..40 as abstractTree.ts `updateOptions` does; 8 without a number.
     pub(super) fn tree_indent(&self) -> f32 {
         tree_indent(&self.setting("workbench.tree.indent"))
+    }
+
+    /// The file operations act on the disk: an item under a root of another scheme, or no item with such a first
+    /// root, gets an error instead, so a path of the provider never reaches the disk.
+    // shortcut: upstream creates, renames, deletes and pastes through the provider (`IFileService`); route these through `HostSync::run_files` when a writable provider is in use.
+    fn refuse_provider_items(&self) -> Option<Outcome> {
+        let tree = self.folder.as_ref()?;
+        let context = tree.context(true, false);
+        let provider = match context.is_empty() {
+            true => tree.workspace.folders.first().is_some_and(|folder| folder.local_path().is_none()),
+            false => context.iter().any(|path| tree.provider_resource(path).is_some()),
+        };
+        provider.then(|| Outcome::error("Explorer file operations are not supported in a folder of a file system provider yet"))
     }
 
     /// `openExplorerAndCreate`: the new item's row with the name editor, in the focused folder or the focused
@@ -1069,6 +1085,9 @@ impl Workbench {
         let copy = window.modifiers().alt;
         let distinct: Vec<PathBuf> = items.paths.iter().filter(|stat| !items.paths.iter().any(|other| other != *stat && stat.starts_with(other))).cloned().collect();
         let (roots, sources): (Vec<PathBuf>, Vec<PathBuf>) = distinct.iter().cloned().partition(|stat| tree.is_root(stat));
+        if sources.iter().chain(&target).any(|path| tree.provider_resource(path).is_some()) {
+            return self.notify_error("Explorer file operations are not supported in a folder of a file system provider yet");
+        }
         let accepted = match sources.is_empty() {
             true => root_drop.is_some(),
             false => target.is_some(),
@@ -1233,6 +1252,9 @@ impl Workbench {
         let Some(target) = self.explorer.drop_target.take() else { return };
         let Some(tree) = self.folder.as_ref() else { return };
         cx.notify();
+        if tree.provider_resource(&target).is_some() {
+            return self.notify_error("Explorer file operations are not supported in a folder of a file system provider yet");
+        }
         window.activate_window();
         let folders: Vec<PathBuf> = paths.paths().iter().filter(|path| path.is_dir()).cloned().collect();
         let ask_about_folders = !folders.is_empty() && tree.is_root(&target);

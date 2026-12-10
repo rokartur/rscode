@@ -95,7 +95,7 @@ fn quitting_the_only_window_saves_it_as_the_last_active_window(cx: &mut TestAppC
     workbench.update_in(cx, |_, window, cx| cx.spawn_in(window, async move |_, cx| _ = quit_all_windows(cx).await).detach());
     cx.run_until_parked();
     let (last_active, _) = windows_state::load(&dir);
-    assert_eq!(last_active.unwrap().folder, Some(dir));
+    assert_eq!(last_active.unwrap().folder.map(|folder| std::path::PathBuf::from(folder.fs_path())), Some(dir));
 }
 
 /// Leaves dirty `a.txt` in its group and opens `b.txt` in a new active group.

@@ -122,8 +122,18 @@ impl Workbench {
                         Some(user_data) => Openable::Workspace(user_data.join("Workspaces").join(uri.path.trim_start_matches('/')).join(UNTITLED_WORKSPACE_NAME)),
                         None => return Outcome::error("Unable to open an untitled workspace without a user data folder"),
                     },
-                    // A folder of another scheme is a virtual workspace (milestone 25, port/ledger.md).
-                    _ => return Outcome::error(format!("Unable to open '{}': virtual workspaces are not supported yet", uri.to_string(false))),
+                    // A folder of another scheme opens as a virtual workspace, in this window unless `forceNewWindow`.
+                    _ if index == 0 => {
+                        let mut request = config.window_request(FilesToOpen::default());
+                        request.workspace = Some(config::workspace::Workspace::folder_uri(uri));
+                        if config.force_new_window {
+                            super::host::open_window_request(None, request, cx);
+                            return Outcome::done();
+                        }
+                        return workbench.relaunch_with(ShutdownReason::Load, request.workspace, FilesToOpen::default(), &config, window, cx);
+                    }
+                    // shortcut: a `filesToOpen` entry of another scheme is refused; open it through its provider when one is needed.
+                    _ => return Outcome::error(format!("Unable to open '{}': only files on the disk open with a folder", uri.to_string(false))),
                 });
             }
             workbench.open_window_with(openables, None, config, window, cx);
@@ -178,8 +188,20 @@ impl Workbench {
     }
 
     /// The path of the open folder, or of the `.code-workspace` file of a multi-root window.
+    /// The window's workspace as a reload opens it again: a workspace file read anew, a folder as it is.
+    pub(super) fn workspace_to_reopen(&self) -> Option<config::workspace::Workspace> {
+        let workspace = self.workspace()?;
+        Some(workspace.file.clone().map_or_else(|| workspace.clone(), config::workspace::Workspace::open))
+    }
+
+    /// The workspace file or the folder on the disk this window has open; `None` for a folder of another scheme,
+    /// which no path names, so it never matches a local window or recent entry.
     pub(super) fn workspace_location(&self) -> Option<PathBuf> {
-        self.workspace().map(|workspace| workspace.file.clone().unwrap_or_else(|| workspace.folders[0].fs_path().to_path_buf()))
+        let workspace = self.workspace()?;
+        match &workspace.file {
+            Some(file) => Some(file.clone()),
+            None => workspace.folders[0].local_path().map(Path::to_path_buf),
+        }
     }
 
     /// `pickFileFolderAndOpen`, `pickFileAndOpen` and `pickFolderAndOpen` of the native dialogs: what is picked
@@ -259,7 +281,7 @@ impl Workbench {
                 // one would be reused.
                 super::host::open_window_request(Some(Openable::Workspace(path)), config.window_request(files.take().unwrap_or_default()), cx);
             } else {
-                self.relaunch_with(ShutdownReason::Load, Some(path), files.take().unwrap_or_default(), &config, window, cx);
+                self.relaunch_with(ShutdownReason::Load, Some(config::workspace::Workspace::open(path)), files.take().unwrap_or_default(), &config, window, cx);
             }
             folder_in_new_window = true;
         }

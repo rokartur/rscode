@@ -54,6 +54,11 @@ pub struct FileTree {
     pub screen_reader_optimized: bool,
     /// Each folder's sorted entries as last read, with what they were read under.
     entries_cache: RefCell<HashMap<PathBuf, (EntriesKey, Vec<Entry>)>>,
+    /// The children of the folders under a root of another scheme, read through its file system provider on the
+    /// host thread: `None` while the read runs (`fileService.resolve`).
+    provider_children: RefCell<HashMap<PathBuf, Option<Result<Vec<Child>, String>>>>,
+    /// The folders `provider_children` misses, for the workbench to read (`take_provider_reads`).
+    provider_reads: RefCell<Vec<(PathBuf, files::Resource)>>,
 }
 
 #[derive(PartialEq)]
@@ -185,6 +190,8 @@ impl FileTree {
             filter: None,
             screen_reader_optimized: false,
             entries_cache: RefCell::default(),
+            provider_children: RefCell::default(),
+            provider_reads: RefCell::default(),
         }
     }
 
@@ -421,14 +428,54 @@ impl FileTree {
     /// from the folder's URI, not from the disk at its path). An unreadable folder resolves without children.
     pub fn root_error(&self, path: &Path) -> Option<String> {
         let folder = self.workspace.folders.iter().find(|folder| folder.fs_path() == path)?;
-        let resource = match folder.local_path() {
-            Some(path) => files::Resource::file(path.to_string_lossy()),
-            None => {
-                let uri = folder.uri();
-                files::Resource { scheme: uri.scheme.clone(), authority: uri.authority.clone(), path: uri.path.clone(), query: uri.query.clone() }
-            }
+        let Some(local) = folder.local_path() else {
+            self.children(path);
+            return match self.provider_children.borrow().get(path) {
+                Some(Some(Err(error))) => Some(error.clone()),
+                _ => None,
+            };
         };
-        files::resolve(&mut files::disk::Disk, &resource).err().map(|error| error.message)
+        files::resolve(&mut files::disk::Disk, &files::Resource::file(local.to_string_lossy())).err().map(|error| error.message)
+    }
+
+    /// The resource of `path` under a root of another scheme: the root's URI with the path, `None` on the disk.
+    pub fn provider_resource(&self, path: &Path) -> Option<files::Resource> {
+        let root = self.workspace.folders.iter().filter(|folder| folder.local_path().is_none() && path.starts_with(folder.fs_path())).max_by_key(|folder| folder.fs_path().as_os_str().len())?;
+        let uri = root.uri();
+        Some(files::Resource { scheme: uri.scheme.clone(), authority: uri.authority.clone(), path: path.to_string_lossy().into_owned(), query: String::new() })
+    }
+
+    /// The provider folders the rows wanted and nobody reads yet; each is read once until `set_provider_children`.
+    pub fn take_provider_reads(&self) -> Vec<(PathBuf, files::Resource)> {
+        std::mem::take(&mut self.provider_reads.borrow_mut())
+    }
+
+    /// A provider folder's entries (name and `FileType`) or its error, as the host thread read them.
+    pub fn set_provider_children(&self, folder: PathBuf, read: files::Result<Vec<(String, u32)>>) {
+        let children = read.map_err(|error| error.message).map(|entries| {
+            let to_child = |(name, file_type): (String, u32)| Child { path: folder.join(&name), name, is_dir: file_type & files::DIRECTORY != 0, mtime: UNIX_EPOCH };
+            entries.into_iter().map(to_child).collect()
+        });
+        self.provider_children.borrow_mut().insert(folder, Some(children));
+    }
+
+    /// Refresh Explorer: the provider folders are read again when the rows next want them.
+    // shortcut: a provider's `onDidChangeFile` does not refresh them; route `$onFileSystemChange` here when a provider edits behind the Explorer.
+    pub fn forget_provider_children(&self) {
+        self.provider_children.borrow_mut().clear();
+    }
+
+    /// The items of `folder` in no order, excluded names too: from the disk, or as its provider last read them.
+    fn children(&self, folder: &Path) -> Vec<Child> {
+        let Some(resource) = self.provider_resource(folder) else { return read_children(folder) };
+        match self.provider_children.borrow_mut().entry(folder.to_path_buf()) {
+            std::collections::hash_map::Entry::Occupied(read) => read.get().clone().and_then(Result::ok).unwrap_or_default(),
+            std::collections::hash_map::Entry::Vacant(missing) => {
+                missing.insert(None);
+                self.provider_reads.borrow_mut().push((folder.to_path_buf(), resource));
+                Vec::new()
+            }
+        }
     }
 
     /// Where a new or pasted item goes for the item it was invoked on: the folder itself, else its parent.
@@ -546,10 +593,7 @@ impl FileTree {
                 rows.push(Row { path: folder.fs_path().to_path_buf(), name: folder.name.clone(), depth: 1, is_dir: false, has_nests: false, expanded: false, is_new: false, compressed: Vec::new() });
                 return rows;
             }
-            // A root that resolves is on the disk: `root_error` fails for any other scheme.
-            if let Some(local) = folder.local_path() {
-                self.push_children(local, 1, &mut rows);
-            }
+            self.push_children(folder.fs_path(), 1, &mut rows);
             return rows;
         }
         for folder in &self.workspace.folders {
@@ -558,9 +602,8 @@ impl FileTree {
             }
             let expanded = self.expanded.contains(folder.fs_path());
             rows.push(Row { path: folder.fs_path().to_path_buf(), name: folder.name.clone(), depth: 1, is_dir: true, has_nests: false, expanded, is_new: false, compressed: Vec::new() });
-            // explorerModel.ts `fetchChildren`: a root whose resolve fails (another scheme: `root_error`) has no children.
-            if let Some(local) = folder.local_path().filter(|_| expanded) {
-                self.push_children(local, 2, &mut rows);
+            if expanded {
+                self.push_children(folder.fs_path(), 2, &mut rows);
             }
         }
         rows
@@ -606,7 +649,7 @@ impl FileTree {
             if !self.expanded.contains(last) || self.new_item.as_ref().is_some_and(|item| item.parent == *last) {
                 break;
             }
-            let mut children = read_children(last);
+            let mut children = self.children(last);
             if children.len() != 1 || !children[0].is_dir {
                 break;
             }
@@ -628,6 +671,9 @@ impl FileTree {
     /// shows a fine granularity, so there 100 ms is enough. `modified` order reads every file's mtime.
     fn entries(&self, folder: &Path) -> Vec<Entry> {
         let sorter = self.file_sorter();
+        if self.provider_resource(folder).is_some() {
+            return self.read_entries(folder, sorter, &self.filter_key(folder));
+        }
         let mtime = std::fs::metadata(folder).and_then(|metadata| metadata.modified()).ok();
         let settled = mtime.filter(|mtime| {
             let fine = mtime.duration_since(UNIX_EPOCH).is_ok_and(|since| since.subsec_nanos() != 0);
@@ -650,7 +696,7 @@ impl FileTree {
     }
 
     fn read_entries(&self, folder: &Path, sorter: FileSorter, filter: &FilterKey) -> Vec<Entry> {
-        let children = read_children(folder);
+        let children = self.children(folder);
         let filter = FilesFilter::new(filter);
         let folder_excluded = filter.is_folder_excluded(folder);
         let has_sibling = |name: &str| children.iter().any(|child| child.name == name);
@@ -696,7 +742,9 @@ impl FileTree {
     fn filter_key(&self, folder: &Path) -> FilterKey {
         let root = self.workspace.folders.iter().map(|root| root.fs_path()).filter(|root| folder.starts_with(root)).max_by_key(|root| root.as_os_str().len()).expect("an Explorer folder is under a root");
         let setting = |key| self.nesting_setting(root, key);
-        FilterKey::new(root, folder, setting("files.exclude"), setting("explorer.excludeGitIgnore") == json!(true))
+        // shortcut: a provider folder's `.gitignore` files are not read; read them through the provider when one is needed.
+        let exclude_git_ignore = setting("explorer.excludeGitIgnore") == json!(true) && self.provider_resource(folder).is_none();
+        FilterKey::new(root, folder, setting("files.exclude"), exclude_git_ignore)
     }
 
     fn file_sorter(&self) -> FileSorter {
@@ -893,14 +941,22 @@ mod tests {
         let uri = crate::uri::Uri::new("vscode-vfs", "github", &crate::uri::Uri::file(&root.join("vfs").to_string_lossy()).path, "", "").unwrap();
         let vfs = config::workspace::WorkspaceFolder::new(uri.clone(), "vfs".into());
         let uri = uri.to_string(false);
+        let enopro = format!("ENOPRO: No file system provider found for resource '{uri}'");
         let single = FileTree::new(Workspace { file: None, folders: vec![vfs.clone()], transient: false }, crate::default_settings());
-        assert_eq!(single.root_error(&root.join("vfs")), Some(format!("ENOPRO: No file system provider found for resource '{uri}'")));
+        assert_eq!(single.root_error(&root.join("vfs")), None, "unknown until the provider answers");
+        let reads = single.take_provider_reads();
+        assert_eq!(reads.iter().map(|(path, resource)| (path.clone(), resource.scheme.as_str())).collect::<Vec<_>>(), [(root.join("vfs"), "vscode-vfs")]);
+        assert!(single.rows().is_empty() && single.take_provider_reads().is_empty(), "nothing read from the disk, nor asked twice");
+        single.set_provider_children(root.join("vfs"), Err(files::provider_error("Unavailable", enopro.clone())));
+        assert_eq!(single.root_error(&root.join("vfs")), Some(enopro));
         assert_eq!(single.rows().into_iter().map(|row| (row.name, row.is_dir)).collect::<Vec<_>>(), [("vfs".to_string(), false)]);
         let folder = config::workspace::WorkspaceFolder::file(root.join("folder"), "folder".into());
         let workspace = Workspace { file: Some(root.join("w.code-workspace")), folders: vec![vfs, folder], transient: false };
         let tree = FileTree::new(workspace, crate::default_settings());
         assert!(tree.is_expanded(&root.join("vfs")), "the first five roots are expanded");
         assert_eq!(names(&tree), [("vfs".to_string(), 1), ("folder".to_string(), 1), ("a.txt".to_string(), 2)]);
+        tree.set_provider_children(root.join("vfs"), Ok(vec![("src".into(), files::DIRECTORY), ("b.md".into(), files::FILE)]));
+        assert_eq!(names(&tree), [("vfs".to_string(), 1), ("src".to_string(), 2), ("b.md".to_string(), 2), ("folder".to_string(), 1), ("a.txt".to_string(), 2)]);
         std::fs::remove_dir_all(root).unwrap();
     }
 

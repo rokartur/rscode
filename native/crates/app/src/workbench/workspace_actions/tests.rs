@@ -163,13 +163,23 @@ fn open_folder_of_a_workspace_json_outside_user_data_opens_it_as_a_file(cx: &mut
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A folder of another scheme is a virtual workspace, which the port does not open yet: the command fails.
+/// A folder of another scheme opens as a virtual workspace: its URI, not a local folder at its path.
 #[gpui::test]
-fn open_folder_of_another_scheme_fails(cx: &mut TestAppContext) {
+fn open_folder_of_another_scheme_opens_a_virtual_workspace(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("scheme", "{}", cx);
-    let error = run(&workbench, cx, "vscode.openFolder", vec![json!({ "scheme": "vscode-vfs", "authority": "github", "path": "/o/r" })]).unwrap_err();
-    assert_eq!(error["message"], json!("Unable to open 'vscode-vfs://github/o/r': virtual workspaces are not supported yet"));
-    assert_eq!(window_folders(cx), [None]);
+    let opened = |cx: &mut VisualTestContext| {
+        let windows: Vec<_> = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).collect();
+        let mut opened: Vec<_> = windows.into_iter().filter_map(|handle| handle.read_with(cx, |workbench, _| workbench.workspace().map(|workspace| (workspace.folders[0].uri().scheme.clone(), workspace.is_virtual()))).ok()).collect();
+        opened.sort();
+        opened
+    };
+    // A local window on the same path is not the memfs folder's window.
+    run(&workbench, cx, "vscode.openFolder", vec![uri(&dir), json!({ "forceReuseWindow": true })]).unwrap();
+    let memfs = json!({ "scheme": "memfs", "authority": "", "path": dir.to_string_lossy() });
+    let new_window = cx.windows().into_iter().find_map(|handle| handle.downcast::<Workbench>()).unwrap();
+    new_window.update(cx, |workbench, window, cx| drop(workbench.execute_command("vscode.openFolder", vec![memfs, json!({ "forceNewWindow": true })], window, cx))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(opened(cx), [Some(("file".to_owned(), false)), Some(("memfs".to_owned(), true))]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

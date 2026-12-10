@@ -156,7 +156,7 @@ impl Workbench {
         let workspace = self.workspace();
         WindowState {
             workspace: workspace.and_then(|workspace| workspace.file.clone()),
-            folder: workspace.filter(|workspace| workspace.file.is_none()).map(|workspace| workspace.folders[0].fs_path().to_path_buf()),
+            folder: workspace.filter(|workspace| workspace.file.is_none()).map(|workspace| workspace.folders[0].uri().clone()),
             backup_path: self.lifecycle.backups.home.clone(),
             ui: Some(windows_state::ui_state(window, cx)),
         }

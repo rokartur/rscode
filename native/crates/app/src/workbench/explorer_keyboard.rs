@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use gpui::{Context, Pixels, Window, px};
+use serde_json::json;
 
 use super::Workbench;
 use crate::commands::Outcome;
@@ -43,14 +44,14 @@ impl Workbench {
         // fileCommands.ts `explorer.openAndPassFocus`: the context opened pinned, with the focus.
         self.commands.register("explorer.openAndPassFocus", |workbench, _, window, cx| {
             for path in workbench.explorer_context_files() {
-                workbench.open_file(path, true, window, cx);
+                workbench.open_explorer_file(path, true, window, cx);
             }
             Outcome::done()
         });
         // fileActions.ts `openFilePreserveFocusHandler`: the context's files opened as previews, the focus kept.
         self.commands.register("filesExplorer.openFilePreserveFocus", |workbench, _, window, cx| {
             for path in workbench.explorer_context_files() {
-                workbench.open_file(path, false, window, cx);
+                workbench.open_explorer_file(path, false, window, cx);
             }
             Outcome::done()
         });
@@ -179,15 +180,23 @@ impl Workbench {
         let Some(tree) = self.folder.as_mut() else { return };
         let Some(focused) = tree.focused.clone() else { return };
         let row = tree.rows().into_iter().find(|row| row.path == focused);
+        let is_dir = row.as_ref().is_some_and(|row| row.is_dir);
         let collapsible = row.is_some_and(|row| row.is_dir || row.has_nests);
         if collapsible {
             tree.toggle(&focused);
         }
         tree.set_selection(&focused);
         cx.notify();
-        if !focused.is_dir() {
-            self.open_file(focused, !preserve_focus, window, cx);
+        if !is_dir {
+            self.open_explorer_file(focused, !preserve_focus, window, cx);
         }
+    }
+
+    /// `open_file` of an Explorer item: one under a root of another scheme opens by its URI, through its provider.
+    pub(super) fn open_explorer_file(&mut self, path: PathBuf, pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(resource) = self.folder.as_ref().and_then(|tree| tree.provider_resource(&path)) else { return self.open_file(path, pinned, window, cx) };
+        let uri = json!({ "$mid": 1, "scheme": resource.scheme, "authority": resource.authority, "path": resource.path });
+        drop(self.open_with_resolver(&uri, None, json!({ "pinned": pinned, "preserveFocus": !pinned }), window, cx));
     }
 
     /// listCommands.ts `list.showHover`: the focused row's path hover, placed by the row as it is drawn.

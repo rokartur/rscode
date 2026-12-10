@@ -145,6 +145,26 @@ fn missing_dependencies_offer_reload_enable_or_install(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn a_dependency_a_virtual_workspace_disables_is_not_supported_there(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = open(cx, "virtual");
+    workbench.update(cx, |workbench, _| {
+        let folder = config::workspace::WorkspaceFolder::new(crate::uri::Uri::parse("memfs:/project").unwrap(), "project".into());
+        let workspace = config::workspace::Workspace { file: None, folders: vec![folder], transient: false };
+        workbench.folder = Some(crate::explorer::FileTree::new(workspace, workbench.settings.clone()));
+        workbench.extensions.push(ScannedExtension { id: "pub.ext".into(), location: "/x".into(), description: json!({ "name": "ext", "displayName": "My Ext" }) });
+        let description = json!({ "name": "dep", "displayName": "The Dep", "capabilities": { "virtualWorkspaces": false } });
+        workbench.extensions_viewlet.installed.push(ScannedExtension { id: "pub.dep".into(), location: "/dep".into(), description });
+    });
+    let failed = json!([{ "value": "pub.ext" }, { "$isError": true, "message": "missing" }, { "dependency": "pub.dep" }]);
+    observe(&workbench, cx, "MainThreadExtensionService", "$onExtensionActivationError", failed);
+    let notification = workbench.read_with(cx, |workbench, _| {
+        let item = workbench.notifications.model.items.first().unwrap();
+        (item.message.raw.clone(), item.primary.len())
+    });
+    assert_eq!(notification, ("Cannot activate the 'My Ext' extension because it depends on the 'The Dep' extension which is not supported in the current workspace".into(), 0));
+}
+
+#[gpui::test]
 fn a_dependency_restricted_mode_disables_offers_to_manage_trust(cx: &mut TestAppContext) {
     let (workbench, cx, _) = open(cx, "restricted");
     workbench.update(cx, |workbench, _| {

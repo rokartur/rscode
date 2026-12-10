@@ -278,6 +278,15 @@ impl ParsedArgs {
         }
     }
 
+    /// A string array option (`--folder-uri a --folder-uri b`), or a single one.
+    pub fn strings(&self, id: &str) -> Vec<&str> {
+        match self.values.get(id) {
+            Some(Value::List(values)) => values.iter().map(String::as_str).collect(),
+            Some(Value::Str(value)) => vec![value.as_str()],
+            _ => Vec::new(),
+        }
+    }
+
     pub fn string(&self, id: &str) -> Option<&str> {
         match self.values.get(id) {
             Some(Value::Str(value)) => Some(value),

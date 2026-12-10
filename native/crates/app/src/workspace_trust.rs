@@ -31,6 +31,8 @@ pub struct WorkspaceTrust {
     entries: Vec<Value>,
     /// `getWorkspaceUris`: the folders, then the workspace file.
     workspace_uris: Vec<PathBuf>,
+    /// The schemes of the folders not on the disk (`isVirtualResource`).
+    virtual_schemes: Vec<String>,
     trusted: bool,
     /// WorkspaceTrustRequestService's pending `requestWorkspaceTrust` promise, shared by every caller.
     pub requests: Vec<oneshot::Sender<Result<Value, Value>>>,
@@ -51,15 +53,15 @@ pub struct Startup<'a> {
 /// A window whose trust is never asked for, until main hands the workbench the real one.
 impl Default for WorkspaceTrust {
     fn default() -> WorkspaceTrust {
-        WorkspaceTrust { enabled: false, shared: Arc::new(Mutex::new(Storage::in_memory())), entries: Vec::new(), workspace_uris: Vec::new(), trusted: true, requests: Vec::new(), startup_prompt_open: false }
+        WorkspaceTrust { enabled: false, shared: Arc::new(Mutex::new(Storage::in_memory())), entries: Vec::new(), workspace_uris: Vec::new(), virtual_schemes: Vec::new(), trusted: true, requests: Vec::new(), startup_prompt_open: false }
     }
 }
 
 impl WorkspaceTrust {
     pub fn new(shared: Arc<Mutex<Storage>>, startup: Startup) -> WorkspaceTrust {
         let entries = load_entries(&shared.lock().unwrap());
-        let workspace_uris = workspace_uris(startup.workspace);
-        let mut trust = WorkspaceTrust { enabled: startup.enabled, shared, entries, workspace_uris, trusted: false, requests: Vec::new(), startup_prompt_open: false };
+        let (workspace_uris, virtual_schemes) = workspace_uris(startup.workspace);
+        let mut trust = WorkspaceTrust { enabled: startup.enabled, shared, entries, workspace_uris, virtual_schemes, trusted: false, requests: Vec::new(), startup_prompt_open: false };
         trust.trusted = trust.calculate(startup.workspace_storage, startup.empty_window_trusted);
         if trust.enabled && trust.is_empty(startup.workspace_storage) && memento(startup.workspace_storage)["isEmptyWorkspaceTrusted"].is_null() {
             let trusted = trust.trusted;
@@ -74,7 +76,7 @@ impl WorkspaceTrust {
 
     /// `isEmptyWorkspace`: an empty window, or one that accepted files from outside its folders.
     pub fn is_empty(&self, workspace_storage: &Storage) -> bool {
-        self.workspace_uris.is_empty() || memento(workspace_storage)["acceptsOutOfWorkspaceFiles"] == true
+        (self.workspace_uris.is_empty() && self.virtual_schemes.is_empty()) || memento(workspace_storage)["acceptsOutOfWorkspaceFiles"] == true
     }
 
     /// `doGetUriTrustInfo`: the longest trusted folder that contains `path`, compared ignoring case as the macOS disk is.
@@ -96,7 +98,7 @@ impl WorkspaceTrust {
 
     /// `canSetParentFolderTrust`: a single folder window whose folder has a parent.
     pub fn parent_folder(&self) -> Option<&Path> {
-        let [folder] = self.workspace_uris.as_slice() else { return None };
+        let ([folder], []) = (self.workspace_uris.as_slice(), self.virtual_schemes.as_slice()) else { return None };
         folder.parent()
     }
 
@@ -113,7 +115,7 @@ impl WorkspaceTrust {
     /// `onDidChangeWorkspaceFolders`: `updateWorkspaceTrust` for the window's new folders and workspace file. True
     /// when the window's trust changed.
     pub fn set_workspace(&mut self, workspace: &Workspace, workspace_storage: &mut Storage, empty_window_trusted: bool) -> bool {
-        self.workspace_uris = workspace_uris(Some(workspace));
+        (self.workspace_uris, self.virtual_schemes) = workspace_uris(Some(workspace));
         self.update(None, workspace_storage, empty_window_trusted)
     }
 
@@ -172,15 +174,23 @@ impl WorkspaceTrust {
         if self.is_empty(workspace_storage) {
             return memento(workspace_storage)["isEmptyWorkspaceTrusted"].as_bool().unwrap_or(empty_window_trusted);
         }
-        self.workspace_uris.iter().all(|uri| self.uri_trust_info(uri).0)
+        self.workspace_uris.iter().all(|uri| self.uri_trust_info(uri).0) && self.virtual_schemes.iter().all(|scheme| is_trusted_virtual_scheme(scheme))
     }
 }
 
-/// `getWorkspaceUris`: the folders, then the workspace file.
-fn workspace_uris(workspace: Option<&Workspace>) -> Vec<PathBuf> {
-    let mut uris: Vec<PathBuf> = workspace.iter().flat_map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf())).collect();
+/// `getWorkspaceUris`: the folders on the disk, then the workspace file; and the schemes of the other folders.
+fn workspace_uris(workspace: Option<&Workspace>) -> (Vec<PathBuf>, Vec<String>) {
+    let folders = workspace.iter().flat_map(|workspace| &workspace.folders);
+    let mut uris: Vec<PathBuf> = folders.clone().filter_map(|folder| folder.local_path().map(Path::to_path_buf)).collect();
     uris.extend(workspace.and_then(|workspace| workspace.file.clone()));
-    uris
+    let virtual_schemes = folders.filter(|folder| folder.local_path().is_none()).map(|folder| folder.uri().scheme.clone()).collect();
+    (uris, virtual_schemes)
+}
+
+/// `isTrustedVirtualResource`: network and repository folders can carry executable workspace configuration.
+// shortcut: a `vscode-vfs`, `http` or `https` folder is never trusted, as the trusted list holds paths only; store URIs when such a provider ships.
+fn is_trusted_virtual_scheme(scheme: &str) -> bool {
+    !matches!(scheme, "http" | "https" | "vscode-vfs")
 }
 
 /// extensionEnablementService.ts `_isDisabledByWorkspaceTrust` in an untrusted window: an extension inside the

@@ -87,8 +87,7 @@ impl Workbench {
         }
     }
 
-    /// `_handleMissingInstalledDependency`. The port has no virtual workspaces, so `notSupportedInWorkspace` has no
-    /// counterpart.
+    /// `_handleMissingInstalledDependency`.
     fn missing_installed_dependency(&mut self, name: &str, dependency: &Extension) {
         let local = dependency.local.as_ref().expect("an installed extension");
         let dependency_name = display_name(&local.description);
@@ -101,6 +100,8 @@ impl Workbench {
         let notification = if dependency.enablement.is_enabled() && !disabled_by_trust {
             let message = format!("Cannot activate the '{name}' extension because it depends on the '{dependency_name}' extension, which is not loaded. Would you like to reload the window to load the extension?");
             with_action(message, "reload", "Reload Window", Run::Command(RELOAD_WINDOW.into(), Vec::new()))
+        } else if dependency.enablement == EnablementState::DisabledByVirtualWorkspace {
+            Notification::new(Severity::Error, format!("Cannot activate the '{name}' extension because it depends on the '{dependency_name}' extension which is not supported in the current workspace"))
         } else if disabled_by_trust {
             let message = format!("Cannot activate the '{name}' extension because it depends on the '{dependency_name}' extension which is not supported in Restricted Mode");
             with_action(message, "manageWorkspaceTrust", "Manage Workspace Trust", Run::Command("workbench.trust.manage".into(), Vec::new()))

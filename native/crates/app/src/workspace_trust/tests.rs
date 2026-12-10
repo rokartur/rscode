@@ -47,6 +47,17 @@ fn a_folder_is_trusted_by_itself_or_a_parent_ignoring_case() {
 }
 
 #[test]
+fn a_virtual_folder_is_trusted_by_its_scheme_not_by_a_local_path() {
+    let folder = |uri: &str| Workspace::folder_uri(config::uri::Uri::parse(uri).unwrap());
+    let shared = || shared_with(&["/project"]);
+    let memfs = open(shared(), Some(&folder("memfs:/other")), &mut Storage::in_memory(), false);
+    assert!(memfs.is_trusted(), "isTrustedVirtualResource");
+    assert!(!memfs.is_empty(&Storage::in_memory()));
+    assert!(memfs.parent_folder().is_none());
+    assert!(!open(shared(), Some(&folder("vscode-vfs://github/project")), &mut Storage::in_memory(), true).is_trusted(), "a repository folder does not share /project's trust");
+}
+
+#[test]
 fn untrusted_and_unparsable_entries_are_dropped_on_load() {
     let workspace = Workspace::folder(PathBuf::from("/Folder"));
     let mut shared = Storage::in_memory();

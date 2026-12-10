@@ -556,8 +556,9 @@ impl Workbench {
         };
         context.insert("workbenchState".into(), json!(workbench_state));
         context.insert("workspaceFolderCount".into(), json!(self.workspace().map_or(0, |workspace| workspace.folders.len())));
-        // virtualWorkspace.ts `hasVirtualWorkspaceContent`: the port's folders and workspace files are on disk.
-        context.insert("workspaceHasVirtualContent".into(), json!(false));
+        context.insert("workspaceHasVirtualContent".into(), json!(self.workspace().is_some_and(|workspace| workspace.has_virtual_content())));
+        let virtual_scheme = self.workspace().and_then(|workspace| workspace.virtual_location()).map_or("", |uri| uri.scheme.as_str());
+        context.insert("virtualWorkspace".into(), json!(virtual_scheme));
         context.insert("resourceSelectedForCompare".into(), json!(self.resource_to_compare.is_some()));
         // RemoteNameContext of a local window.
         context.insert("remoteName".into(), json!(""));
