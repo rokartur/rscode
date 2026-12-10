@@ -2,6 +2,28 @@
 
 `port/tools/pixel-check` on the Mac Studio: the reference workbench captured through CDP (`port/tools/ref-screenshot`, 1024x768 at 2x, frozen: solid cursor, reduced motion, no startup editor, `chat.disableAIFeatures`) against the port's frame read back from Metal (`code-gpui --theme <id> --screenshot`, built with `--features screenshot`). Neither capture needs Screen Recording permission. Diff: `native/crates/pixeldiff`, threshold 0, anti-aliased pixels counted apart.
 
+## Completion check, milestone 21
+
+Full `port/tools/pixel-check` on the Studio host lane against `~/Developer/vscode-ref-1.148.0` (`REF` and `VSCODE_GPUI_EXTENSIONS` set to it) at 379a98dd13c (branch m21-uplift-rest, every M21 item in), fresh release build, default 10 windows (2026-12-10).
+
+| window | dark | light | hc | hclight |
+|---|---|---|---|---|
+| empty | 129745 | 129581 | 126378 | 126349 |
+| folder | 130053 | 129831 | 126727 | 126604 |
+| file | 7831 | 4896 | 2920 | 3621 |
+| main | 8284 | 4802 | 3973 | 3708 |
+| multiroot | 130163 | 129871 | 126822 | 126645 |
+| folded | 73945 | 12130 | 4817 | 6527 |
+| find | 10704 | 17713 | 6483 | 19284 |
+| quickopen | 41928 | 61709 | 4990 | 16284 |
+| split | 13250 | 8422 | 4982 | 9704 |
+| panel | 13708 | 12571 | 19711 | 22375 |
+
+- Cause, intended: empty, folder and multiroot grow by about 5,900 in every theme from the baseline: the letterpress was redrawn after it (5b3924fec43, vsrustium#75); the letterpress box is about 125,800 of the empty dark count.
+- Cause, new, not from an M21 item: GPUI moved to gpui-fast after the baseline (91367bfc144), whose `premultiplied_8bit` (vendor/gpui-fast/crates/gpui_apple/src/shaders.metal) rounds a translucent fill's premultiplied color to 8 bits as Chromium's layers do. Where the reference blends straight, the port lands one level higher: the folded lines' `editor.foldBackground` is (33,46,58) for the reference's (33,45,58), about 63,000 of folded dark; the split window's word highlight on "Port" is 72 for 71. Matching both needs to know which Chromium fills go through an 8-bit layer; open.
+- Quickopen light (+8,700) differs inside the quick input box only, which looks the same; likely cause, not measured: gpui-fast came with `Window::paint_backdrop_blur` (port/notes.md "GPUI on gpui-fast"), so the frosted glass is now blurred where it was a flat fill before. Find hclight (+4,500) and split dark (+2,700) sit on the find widget and the word highlights; not measured further.
+- File, main, panel and the other windows are within about 2,100 pixels of the baseline or below it.
+
 ## Baseline against 1.148.0, milestone 21
 
 Full `port/tools/pixel-check` on the Studio host lane against `~/Developer/vscode-ref-1.148.0` (`REF` and `VSCODE_GPUI_EXTENSIONS` set to it) with the version bump built, default 10 windows, before any 1.148.0 work item: the starting point milestone 21's items are measured from.
