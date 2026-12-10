@@ -451,6 +451,23 @@ mod tests {
         assert!(workbench.read_with(cx, |workbench, _| workbench.testing.is_continuous_for("c\0t")));
     }
 
+    /// testExplorerActions.ts `selectContinuousRunProfiles` (`canSelectMany`): the profiles are pickable, so checking
+    /// one in the shown pick and accepting starts that profile's continuous run.
+    #[gpui::test]
+    fn continuous_run_using_starts_the_checked_profile(cx: &mut TestAppContext) {
+        let (workbench, cx, host) = workbench_with(vec![profile("c", 1, "Run", GROUP_RUN), profile("c", 2, "Debug", GROUP_DEBUG)], cx);
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("testing.continuousRunUsingForTest", vec![json!("c\0t")], window, cx)));
+        cx.run_until_parked();
+        // The first SelectNext focuses `Run`, the second `Debug`.
+        let next = "workbench.action.quickOpenSelectNext";
+        for command in [next, next, "workbench.action.quickPickManyToggle", "workbench.action.acceptSelectedQuickOpenItem"] {
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
+            cx.run_until_parked();
+        }
+        let requests = started(&host);
+        assert_eq!(requests.iter().map(|message| message.args.clone()).collect::<Vec<_>>(), [vec![json!([{ "excludeExtIds": [], "profileId": 2, "controllerId": "c", "testIds": ["c\0t"] }])]]);
+    }
+
     #[gpui::test]
     fn a_continuous_run_holds_one_cancellable_request_per_profile_until_it_stops(cx: &mut TestAppContext) {
         let (workbench, cx, host) = workbench_with(vec![profile("c", 1, "Run", GROUP_RUN)], cx);

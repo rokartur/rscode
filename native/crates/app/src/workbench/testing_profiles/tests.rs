@@ -165,3 +165,21 @@ fn select_default_profile_stores_the_picked_defaults(cx: &mut TestAppContext) {
     let republished = workbench.read_with(cx, |workbench, _| workbench.testing.profiles.iter().map(|profile| (profile.profile_id, profile.is_default)).collect::<Vec<_>>());
     assert_eq!(republished, [(1, false)]);
 }
+
+/// testingConfigurationUi.ts `vscode.pickMultipleTestProfiles` (`canSelectMany`): the profiles are pickable, so unchecking the
+/// default and checking the other in the shown pick and accepting stores the checked one as the default.
+#[gpui::test]
+fn select_default_profile_writes_the_profiles_checked_in_the_pick(cx: &mut TestAppContext) {
+    let profiles = vec![profile(1, "Fast", GROUP_RUN, true, false), profile(2, "Slow", GROUP_RUN, false, false)];
+    let (workbench, cx, _host) = workbench_with(profiles, cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("testing.selectDefaultTestProfiles", vec![json!(GROUP_RUN)], window, cx)));
+    cx.run_until_parked();
+    // The first SelectNext focuses `Fast`, the second `Slow`.
+    let (next, toggle) = ("workbench.action.quickOpenSelectNext", "workbench.action.quickPickManyToggle");
+    for command in [next, toggle, next, toggle, "workbench.action.acceptSelectedQuickOpenItem"] {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
+        cx.run_until_parked();
+    }
+    let defaults = workbench.read_with(cx, |workbench, _| workbench.testing.profiles.iter().map(|profile| (profile.profile_id, profile.is_default)).collect::<Vec<_>>());
+    assert_eq!(defaults, [(1, false), (2, true)]);
+}
