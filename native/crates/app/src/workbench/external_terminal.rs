@@ -30,7 +30,7 @@ impl Workbench {
     /// the pick is dismissed), else the last active workspace root, else the active file's folder, else no cwd, which
     /// `open` turns into the home directory.
     /// A folder of another scheme is not a cwd (`root?.scheme === Schemas.file`): the active file's folder or no cwd.
-    fn native_console_cwd(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<Option<Option<PathBuf>>> {
+    pub(super) fn native_console_cwd(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<Option<Option<PathBuf>>> {
         let active = self.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone());
         let active_folder = active.as_ref().and_then(|file| file.parent().map(Path::to_path_buf));
         if let Some(workspace) = self.workspace().filter(|workspace| workspace.folders.len() > 1).cloned() {

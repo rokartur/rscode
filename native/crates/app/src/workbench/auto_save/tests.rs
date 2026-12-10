@@ -179,3 +179,27 @@ fn toggling_auto_save_on_saves_a_dirty_file_in_another_group(cx: &mut TestAppCon
     assert!(!a_is_dirty(&workbench, cx, &dir));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// filesConfigurationService.ts `isOutOfWorkspace`: with `files.autoSaveWorkspaceFilesOnly` an edit to a file inside
+/// the workspace folders saves after the delay, one to a file outside them does not.
+#[gpui::test]
+fn workspace_files_only_leaves_out_a_file_outside_the_folders(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "{}");
+    let outside = std::env::temp_dir().join(format!("code-gpui-auto-save-outside-{}.txt", std::process::id()));
+    std::fs::write(&outside, "o").unwrap();
+    workbench.update(cx, |workbench, _| {
+        for (key, value) in [("files.autoSave", json!("afterDelay")), ("files.autoSaveDelay", json!(50)), ("files.autoSaveWorkspaceFilesOnly", json!(true))] {
+            workbench.settings.lock().unwrap().update_value(key, Some(&value), config::service::Target::User, None, &[]).unwrap();
+        }
+    });
+    type_text(&workbench, cx, "x");
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(outside.clone(), true, window, cx));
+    cx.run_until_parked();
+    type_text(&workbench, cx, "x");
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    let on_disk = |path: &Path| std::fs::read_to_string(path).unwrap();
+    assert_eq!((on_disk(&dir.join("a.txt")), on_disk(&outside)), ("xa".to_owned(), "o".to_owned()));
+    std::fs::remove_file(outside).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -506,6 +506,18 @@ mod tests {
         std::fs::remove_dir_all(user_home).unwrap();
     }
 
+    /// `getDefaultEncodingOverrides`: a file in a workspace folder's `.vscode` is UTF-8 whatever `files.encoding` says.
+    #[test]
+    fn a_folder_settings_file_is_utf8() {
+        let dir = std::env::temp_dir().join(format!("vsrustium-encoding-folder-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(dir.join("User/settings.json"), r#"{ "files.encoding": "windows1252" }"#).unwrap();
+        let settings = Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(config::workspace::Workspace::folder(dir.join("folder"))));
+        let encoding = |path: &str| read_encoding(&settings, &Overrides { resource: Some(&dir.join(path)), override_identifier: None }, None, None);
+        assert_eq!((encoding("folder/.vscode/tasks.json"), encoding("folder/a.txt")), (UTF8.to_string(), "windows1252".to_string()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn encode_empty_text_with_bom() {
         assert_eq!(encode("", UTF8, false), b"");

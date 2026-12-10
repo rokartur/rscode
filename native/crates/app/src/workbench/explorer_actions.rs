@@ -380,8 +380,12 @@ impl Workbench {
         let tree = self.folder.as_mut().expect("the Explorer shows with a folder");
         tree.context_menu_select(stat);
         tree.file_copied = crate::clipboard::has_resources();
-        // `$mid` 1 makes the extension host revive a `vscode.Uri`; markdown.showPreview ignores plain objects.
-        let uri = |path: &Path| json!({ "$mid": 1, "scheme": "file", "authority": "", "path": path.to_string_lossy(), "query": "", "fragment": "" });
+        // explorerView.ts `onContextMenu`: a root's resource is its folder's `uri`, not a `file` URI of its path. Rows are
+        // keyed by path, so a row at a root's path counts as that root.
+        let uri = |path: &Path| match tree.workspace.folders.iter().find(|folder| folder.fs_path() == path) {
+            Some(root) => exthost::session::folder_uri(root),
+            None => exthost::scan::file_uri(path),
+        };
         let (arg, selection) = match stat {
             Some(stat) => {
                 // A compact row's menu acts on its current folder.

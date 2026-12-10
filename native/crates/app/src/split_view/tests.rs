@@ -50,6 +50,26 @@ fn sashes_are_properly_enabled_and_disabled() {
     assert_eq!(fixed.sash_states(), [SashState::Disabled]);
 }
 
+/// splitview.ts `updateSashEnablement` with `startSnappingEnabled` and `endSnappingEnabled`: a view snapped at either end
+/// shows again from its sash unless snapping is off at that end.
+#[test]
+fn a_view_snapped_at_an_end_shows_again_from_its_sash_unless_snapping_is_off_there() {
+    let split = |snapped_first: bool| {
+        let (snapped, other) = (View::new(50., 20., f32::INFINITY).snap().visible(false), View::new(200., 20., f32::INFINITY));
+        let mut split_view = SplitView::new(200., if snapped_first { vec![snapped, other] } else { vec![other, snapped] });
+        split_view.layout(200.);
+        split_view
+    };
+    let mut at_start = split(true);
+    assert_eq!(at_start.sash_states(), [SashState::AtMinimum]);
+    at_start.set_snapping_enabled(false, true);
+    assert_eq!(at_start.sash_states(), [SashState::Disabled]);
+    let mut at_end = split(false);
+    assert_eq!(at_end.sash_states(), [SashState::AtMaximum]);
+    at_end.set_snapping_enabled(true, false);
+    assert_eq!(at_end.sash_states(), [SashState::Disabled]);
+}
+
 #[test]
 fn a_sash_drag_moves_the_boundary_within_the_bounds_and_keeps_the_new_proportions() {
     let mut split_view = SplitView::new(200., views(&[100., 100.]));

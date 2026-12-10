@@ -947,6 +947,11 @@ mod tests {
             assert_eq!(data["folders"][0]["uri"], vfs.uri().to_json(), "a folder of another scheme goes with its components");
             assert_eq!(folder_of_data(&data["folders"][0]), Some(vfs.clone()));
         }
+        // `//host/share` is a UNC path to `URI.file` (authority `host`); the host gets the fs path as opened.
+        let unc = WorkspaceFolder::file(PathBuf::from("//host/share/p"), "p".into());
+        let data = workspace_data_of(&Workspace { file: None, folders: vec![unc.clone()], transient: false });
+        assert_eq!(data["folders"][0]["uri"], file_uri(Path::new("//host/share/p")), "a file folder goes with its fs path");
+        assert_eq!(folder_of_data(&data["folders"][0]), Some(unc), "and reads back as the same file folder");
         std::fs::remove_file(file).unwrap();
     }
 

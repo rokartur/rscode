@@ -28,6 +28,9 @@ fn a_folder_in_the_installation_folder_shows_the_warning_until_closed(cx: &mut T
     let install = crate::quick_input::path_label(&dir.join("VSRustium.app"), None);
     let message = format!("Files you store within the installation folder ('{install}') may be OVERWRITTEN or DELETED IRREVERSIBLY without warning at update time.");
     assert_eq!(item(&workbench, cx), Some(("appRootWarning.banner", message)));
+    workbench.update(cx, |workbench, _| workbench.extension_development = true);
+    assert_eq!(item(&workbench, cx), None, "not while developing an extension");
+    workbench.update(cx, |workbench, _| workbench.extension_development = false);
     workbench.update_in(cx, |workbench, window, cx| {
         _ = workbench.execute_command("workbench.action.focusBanner", vec![], window, cx);
         _ = workbench.execute_command("workbench.banner.focusPreviousAction", vec![], window, cx);

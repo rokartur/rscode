@@ -162,11 +162,21 @@ struct Branch {
     children: Vec<Node>,
 }
 
+/// What the workbench grid has around its middle section (layout.ts `createGridDescriptor`): the title bar and banner
+/// above, the status bar below, and `edgeSnapping`, on while the main window is full screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Surroundings {
+    pub above: f32,
+    pub below: f32,
+    pub edge_snapping: bool,
+}
+
 pub struct Grid {
     root: Branch,
     arrangement: Arrangement,
     width: f32,
     height: f32,
+    surroundings: Surroundings,
     dragged: Option<usize>,
     /// `window.density.layout: compact` (layoutService.ts `isModernUICompact`): the cards meet without gaps.
     compact: bool,
@@ -243,7 +253,7 @@ impl Grid {
         }
         let (children, views) = row.into_iter().unzip();
         let root = Branch { split: SplitView::with_priorities(width, views), children };
-        let mut grid = Grid { root, arrangement, width, height, dragged: None, compact: false };
+        let mut grid = Grid { root, arrangement, width, height, surroundings: Surroundings::default(), dragged: None, compact: false };
         grid.refresh();
         grid
     }
@@ -265,6 +275,15 @@ impl Grid {
         if self.compact != compact {
             self.compact = compact;
             self.refresh();
+        }
+    }
+
+    /// The parts around the middle section and full screen: a view snapped against the window's edge shows again from
+    /// its sash only with `edgeSnapping`.
+    pub fn set_surroundings(&mut self, surroundings: Surroundings) {
+        if self.surroundings != surroundings {
+            self.surroundings = surroundings;
+            self.update_edge_snapping();
         }
     }
 
@@ -336,6 +355,7 @@ impl Grid {
         // The dragged split keeps its size; its children and the limits a snapped view changes follow.
         branch.layout_children();
         self.root.update_limits(true);
+        self.update_edge_snapping();
     }
 
     pub fn end_sash_drag(&mut self) {
@@ -362,6 +382,13 @@ impl Grid {
             branch.split.resize_view(index, rail);
         }
         self.root.layout(self.width, self.height);
+        self.update_edge_snapping();
+    }
+
+    /// gridview.ts `updateSplitviewEdgeSnappingEnablement` on every branch after a layout.
+    fn update_edge_snapping(&mut self) {
+        let (size, surroundings) = ([self.width, self.height], self.surroundings);
+        self.root.update_edge_snapping(true, [0., 0., self.width, self.height], size, surroundings);
     }
 
     /// activitybarPart.ts `floatingHorizontalGutter`: a right rail with no side bar before it adds the gap it needs.
@@ -539,6 +566,26 @@ impl Branch {
         }
     }
 
+    /// gridview.ts `updateSplitviewEdgeSnappingEnablement` for this branch at `rect` and the branches in it: a view
+    /// snapped at the branch's start or end shows again from its sash unless that end is the workbench's edge. Along
+    /// the height the title bar and banner sit above the middle section and the status bar below it. Sizes may be
+    /// fractional, so an end within half a pixel of the edge is at it.
+    fn update_edge_snapping(&mut self, horizontal: bool, [x, y, width, height]: [f32; 4], grid: [f32; 2], around: Surroundings) {
+        let (offset, size, total) = match horizontal {
+            true => (x, width, grid[0]),
+            false => (around.above + y, height, around.above + grid[1] + around.below),
+        };
+        self.split.set_snapping_enabled(around.edge_snapping || offset > 0.5, around.edge_snapping || offset + size < total - 0.5);
+        let mut offset = 0.;
+        for (child, size) in self.children.iter_mut().zip(self.split.sizes()) {
+            let rect = if horizontal { [x + offset, y, size, height] } else { [x, y + offset, width, size] };
+            offset += size;
+            if let Node::Branch(branch) = child {
+                branch.update_edge_snapping(!horizontal, rect, grid, around);
+            }
+        }
+    }
+
     /// Lays the children out again after a sash in this branch moved.
     fn layout_children(&mut self) {
         let sizes = self.split.sizes();
@@ -570,13 +617,17 @@ impl Branch {
         *counter += 1;
         let sizes = self.split.sizes();
         let mut offset = 0.;
+        // A sash at the branch's edge, where a view snapped, stays inside the branch: at the end it takes the last card's
+        // outer gap rather than the status bar's top, which would take the press too.
+        let along = if horizontal { width } else { height };
         for (index, state) in self.split.sash_states().into_iter().enumerate() {
             offset += sizes[index];
+            let start = if compact { offset - CARD_MARGIN / 2. } else { offset }.min(along - CARD_MARGIN).max(0.);
             let rect = match (horizontal, compact) {
-                (true, false) => [x + offset, y, CARD_MARGIN, height],
-                (false, false) => [x + CARD_MARGIN / 2., y + offset, width - CARD_MARGIN / 2., CARD_MARGIN],
-                (true, true) => [x + offset - CARD_MARGIN / 2., y, CARD_MARGIN, height],
-                (false, true) => [x, y + offset - CARD_MARGIN / 2., width, CARD_MARGIN],
+                (true, false) => [x + start, y, CARD_MARGIN, height],
+                (false, false) => [x + CARD_MARGIN / 2., y + start, width - CARD_MARGIN / 2., CARD_MARGIN],
+                (true, true) => [x + start, y, CARD_MARGIN, height],
+                (false, true) => [x, y + start, width, CARD_MARGIN],
             };
             out.push((Sash { branch: id, index, vertical: horizontal }, state, rect));
         }

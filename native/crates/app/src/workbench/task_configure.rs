@@ -64,7 +64,7 @@ impl Workbench {
         .detach();
     }
 
-    fn show_configure_tasks(&mut self, tasks: Vec<Task>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_configure_tasks(&mut self, tasks: Vec<Task>, window: &mut Window, cx: &mut Context<Self>) {
         let mut entries = Vec::new();
         let mut picks = Vec::new();
         let configured = tasks.iter().filter(|task| !is_contributed(task)).count();

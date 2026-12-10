@@ -111,6 +111,44 @@ fn cmd_j_shows_the_panel_under_the_editor_and_maximize_hides_the_editor_until_th
     assert_eq!((context["auxiliaryBarVisible"].clone(), context["panelVisible"].clone()), (true.into(), false.into()));
 }
 
+/// gridview.ts `updateSplitviewEdgeSnappingEnablement`: the title bar sits above the grid's middle section and the
+/// status bar below it, so the panel's sash stays at the edge where the editor snapped or the panel hid, and the mouse
+/// drags them back. The press at the bottom is the sash's, not the status bar's.
+#[gpui::test]
+fn the_panel_sash_drags_back_a_snapped_editor_and_a_hidden_panel(cx: &mut TestAppContext) {
+    let stores = stores();
+    stores.workspace.lock().unwrap().set("workbench.panelpart.activepanelid", super::super::output_view::OUTPUT_VIEW_ID.to_string());
+    let (workbench, window_cx) = open(None, &stores, cx);
+    window_cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-j"));
+    let grid = |cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let grid = workbench.part_grid.grid.as_ref().unwrap();
+            (grid.part_bounds(Part::Editor), grid.dimensions()[1])
+        })
+    };
+    let drag = |from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(from, None, Modifiers::none());
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    };
+    let (Some([x, _, width, height]), _) = grid(window_cx) else { panic!("the editor shows") };
+    let x = x + width / 2.;
+    // The sash fills the 4px gap after the editor, below the 35px title bar; up to the title bar snaps the editor.
+    drag(point(px(x), px(35. + height + 2.)), point(px(x), px(40.)), window_cx);
+    assert!(workbench.read_with(window_cx, |workbench, _| workbench.is_panel_maximized()));
+    drag(point(px(x), px(35. + 2.)), point(px(x), px(335.)), window_cx);
+    assert!(workbench.read_with(window_cx, |workbench, _| workbench.is_part_visible(Part::Editor) && !workbench.is_panel_maximized()));
+
+    window_cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-j"));
+    assert!(!workbench.read_with(window_cx, |workbench, _| workbench.is_part_visible(Part::Panel)));
+    let (_, section) = grid(window_cx);
+    // In the editor card's outer gap, 4px above the status bar.
+    drag(point(px(x), px(35. + section - 2.)), point(px(x), px(35. + section - 202.)), window_cx);
+    assert!(workbench.read_with(window_cx, |workbench, _| workbench.is_part_visible(Part::Panel)));
+    assert!(!workbench.update_in(window_cx, |workbench, window, _| workbench.status_bar_focus.is_focused(window)));
+}
+
 #[gpui::test]
 fn dragging_the_side_bar_sash_resizes_it_stores_the_size_and_past_half_its_minimum_hides_it(cx: &mut TestAppContext) {
     let stores = stores();

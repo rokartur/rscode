@@ -12,7 +12,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::layout::{Alignment, Arrangement, Grid, Part, PartSizes, Position, Sash, card_margins};
+use super::layout::{Alignment, Arrangement, Grid, Part, PartSizes, Position, Sash, Surroundings, card_margins};
 use super::part_view::CachedPart;
 use super::transition::{Transition, ease_out, next_frame, toggle};
 use crate::commands::Outcome;
@@ -506,7 +506,8 @@ impl Workbench {
     /// and the sashes. A changed `workbench.sideBar.location` moves the parts (`onDidChangeConfiguration`).
     pub(super) fn middle_section(&mut self, viewport: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let status_bar_height = if self.is_status_bar_visible() { self.status_bar_height() } else { 0. };
-        let (width, height) = (f32::from(viewport.width), f32::from(viewport.height) - TITLE_BAR_HEIGHT - self.banner_height() - status_bar_height);
+        let above = TITLE_BAR_HEIGHT + self.banner_height();
+        let (width, height) = (f32::from(viewport.width), f32::from(viewport.height) - above - status_bar_height);
         let activity_bar_visible = self.is_part_visible(Part::ActivityBar);
         let stored = self.stored_arrangement();
         if self.part_grid.grid.is_none() {
@@ -526,6 +527,7 @@ impl Workbench {
         let grid = self.part_grid.grid.as_mut().expect("laid out above");
         grid.set_compact(compact);
         grid.layout(width, height);
+        grid.set_surroundings(Surroundings { above, below: status_bar_height, edge_snapping: window.is_fullscreen() });
         grid.set_visible(Part::ActivityBar, activity_bar_visible);
         let arrangement = grid.arrangement();
         let parts = grid.bounds();

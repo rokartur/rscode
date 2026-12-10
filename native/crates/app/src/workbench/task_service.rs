@@ -338,7 +338,7 @@ impl Workbench {
         }
     }
 
-    fn task_from_dto(&self, dto: &Value) -> Option<Task> {
+    pub(super) fn task_from_dto(&self, dto: &Value) -> Option<Task> {
         let task_type = dto["definition"]["type"].as_str().unwrap_or_default();
         let folder = self.workspace().and_then(|workspace| workspace.folders.first()).and_then(|folder| folder.local_path()).map(Path::to_path_buf);
         Task::from_dto(dto, self.tasks.definition(task_type), folder.as_deref())

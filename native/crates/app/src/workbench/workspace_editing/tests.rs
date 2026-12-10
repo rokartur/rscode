@@ -10,6 +10,7 @@ use serde_json::json;
 
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
+use crate::terminal::ShellLaunchConfig;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 use crate::workbench::workspace_editing::file_folder_to_add;
@@ -233,12 +234,17 @@ fn a_new_workspace_keeps_the_window_profile(cx: &mut TestAppContext) {
 /// A workspace whose first folder is of another scheme (`vscode-vfs`) at a local path holding the files a disk reader
 /// would find there, and a `file` folder holding the same files.
 fn workbench_with_a_vfs_folder<'a>(name: &str, cx: &'a mut TestAppContext) -> (std::path::PathBuf, gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext) {
+    workbench_with_a_vfs_folder_and(name, &["folder"], cx)
+}
+
+/// `workbench_with_a_vfs_folder` with the `file` folders `local` after the vfs one.
+fn workbench_with_a_vfs_folder_and<'a>(name: &str, local: &[&str], cx: &'a mut TestAppContext) -> (std::path::PathBuf, gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let dir = std::env::temp_dir().join(format!("vsrustium-vfs-folder-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
-    for folder in ["vfs", "folder"] {
+    for folder in std::iter::once(&"vfs").chain(local) {
         std::fs::create_dir_all(dir.join(folder).join(".vscode")).unwrap();
         std::fs::create_dir_all(dir.join(folder).join("sub")).unwrap();
         std::fs::write(dir.join(folder).join("sub/marker.json"), "{}").unwrap();
@@ -247,7 +253,8 @@ fn workbench_with_a_vfs_folder<'a>(name: &str, cx: &'a mut TestAppContext) -> (s
     let tasks = json!({ "version": "2.0.0", "tasks": [{ "label": "ws", "type": "shell", "command": "echo" }] });
     std::fs::write(dir.join("w.code-workspace"), json!({ "folders": [], "tasks": tasks }).to_string()).unwrap();
     let uri = crate::uri::Uri::new("vscode-vfs", "github", &crate::uri::Uri::file(&dir.join("vfs").to_string_lossy()).path, "", "").unwrap();
-    let folders = vec![config::workspace::WorkspaceFolder::new(uri, "vfs".into()), config::workspace::WorkspaceFolder::file(dir.join("folder"), "folder".into())];
+    let local = local.iter().map(|name| config::workspace::WorkspaceFolder::file(dir.join(name), (*name).into()));
+    let folders = std::iter::once(config::workspace::WorkspaceFolder::new(uri, "vfs".into())).chain(local).collect();
     let workspace = Workspace { file: Some(dir.join("w.code-workspace")), folders, transient: false };
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
@@ -345,5 +352,221 @@ fn a_walkthrough_restores_in_the_folder_of_its_uri(cx: &mut TestAppContext) {
     };
     assert!(!restores(crate::editor_history::file_uri_string(&dir.join("vfs")), cx), "the local folder at the same path is another folder");
     assert!(restores(vfs, cx), "the vscode-vfs folder's own URI");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The label, description and handle of each row the open quick pick shows.
+fn picks(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> Vec<(String, Option<String>, i64)> {
+    workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().expect("a quick pick");
+        input.order.iter().map(|row| &input.rows[*row].item).map(|item| (item.label.clone(), item.description.clone(), item.handle)).collect()
+    })
+}
+
+/// The labels of `picks`.
+fn labels(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> Vec<String> {
+    picks(workbench, cx).into_iter().map(|(label, _, _)| label).collect()
+}
+
+/// welcomePage.contribution.ts startup editor `readme`: a folder's README is read from the disk only for a `file`
+/// folder.
+#[gpui::test]
+fn the_startup_readme_comes_from_a_file_folder_only(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder("readme", cx);
+    for folder in ["vfs", "folder"] {
+        std::fs::write(dir.join(folder).join("README.txt"), "readme").unwrap();
+    }
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_readme(window, cx));
+    cx.run_until_parked();
+    let open = |folder: &str, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join(folder).join("README.txt")).is_some());
+    assert_eq!((open("folder", cx), open("vfs", cx)), (true, false));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// snippetsService.ts workspace snippet files live in a folder's `.vscode` on the disk: Configure Snippets offers a
+/// new file for the `file` folder only.
+#[gpui::test]
+fn configure_snippets_offers_a_file_folder_only(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder("snippets", cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.openSnippets", vec![], window, cx)));
+    cx.run_until_parked();
+    let new_files: Vec<String> = labels(&workbench, cx).into_iter().filter(|label| label.starts_with("New Snippets file for")).collect();
+    assert_eq!(new_files, ["New Snippets file for 'folder'..."]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// taskService `_runConfigureTasks` and `$createTaskId`: a first folder of another scheme has no tasks.json on the
+/// disk to open and is no task's folder.
+#[gpui::test]
+fn tasks_take_no_folder_of_another_scheme(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder("tasks", cx);
+    std::fs::write(dir.join("vfs/.vscode/tasks.json"), "{}").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_configure_tasks(Vec::new(), window, cx));
+    cx.run_until_parked();
+    assert_eq!(labels(&workbench, cx), ["Create tasks.json file from template"], "not Open: the vfs folder's tasks.json is not read from the disk");
+    let dto = json!({ "name": "build", "definition": { "type": "npm", "script": "build" }, "source": { "label": "npm", "extensionId": "vscode.npm" }, "execution": { "commandLine": "npm run build" }, "problemMatchers": [] });
+    let task = workbench.read_with(cx, |workbench, _| workbench.task_from_dto(&dto)).expect("a task");
+    assert_eq!((task.label.as_str(), task.workspace_folder), ("npm: build", None));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// externalTerminal.contribution.ts `openNativeConsole`: a picked folder of another scheme is no cwd, the active
+/// file's folder is.
+#[gpui::test]
+fn the_native_console_opens_in_the_active_file_folder_for_a_folder_of_another_scheme(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder("console", cx);
+    let file = dir.join("folder/sub/marker.json");
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
+    cx.run_until_parked();
+    let cwd = workbench.update_in(cx, |workbench, window, cx| workbench.native_console_cwd(window, cx));
+    cx.run_until_parked();
+    assert_eq!(picks(&workbench, cx)[0].0, "vfs");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.acceptSelectedQuickOpenItem", vec![], window, cx)));
+    cx.run_until_parked();
+    assert_eq!(futures::executor::block_on(cwd), Some(Some(dir.join("folder/sub"))));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// workspaceExtensionsConfig.ts reads and writes a folder's extensions.json through the file service: the folder
+/// picks of Configure Recommended Extensions and of a recommendation toggle list the `file` folders only, each
+/// with the handle of its extensions.json.
+#[gpui::test]
+fn recommendation_pickers_list_file_folders_only(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder_and("recommend", &["folder", "other"], cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.configureWorkspaceFolderRecommendedExtensions", vec![], window, cx)));
+    cx.run_until_parked();
+    assert_eq!(labels(&workbench, cx), ["folder", "other"]);
+    for command in ["workbench.action.quickOpenSelectNext", "workbench.action.acceptSelectedQuickOpenItem"] {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
+        cx.run_until_parked();
+    }
+    let extensions_file = dir.join("other/.vscode/extensions.json");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &extensions_file).is_some()), "the picked folder's extensions.json");
+    workbench.update_in(cx, |workbench, window, cx| workbench.toggle_workspace_recommendation("pub.new", window, cx));
+    cx.run_until_parked();
+    let folder = || Some("Workspace Folder".to_owned());
+    assert_eq!(picks(&workbench, cx), [("folder".into(), folder(), 0), ("other".into(), folder(), 1), ("Workspace".into(), None, 2)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// workspaceExtensionsConfig.ts `pickWorkspaceOrFolders`: the toggle's picks are pickable (`canPickMany`), so
+/// checking `other` and `Workspace` and accepting writes the recommendation to those two only.
+#[gpui::test]
+fn accepting_a_recommendation_toggle_pick_writes_the_checked_folder(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder_and("recommend-accept", &["folder", "other"], cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.toggle_workspace_recommendation("pub.new", window, cx));
+    cx.run_until_parked();
+    // The first SelectNext focuses `folder`, the second `other`, the third `Workspace`.
+    let (next, toggle) = ("workbench.action.quickOpenSelectNext", "workbench.action.quickPickManyToggle");
+    for command in [next, next, toggle, next, toggle, "workbench.action.acceptSelectedQuickOpenItem"] {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
+        cx.run_until_parked();
+    }
+    let recommended = |folder: &str| crate::extension_recommendations::read_folder_config(&dir.join(folder)).recommendations.unwrap_or_default();
+    assert_eq!(recommended("other"), ["pub.other", "pub.new"]);
+    assert_eq!(recommended("folder"), ["pub.folder"]);
+    let workspace = crate::extension_recommendations::read_workspace_file_config(&dir.join("w.code-workspace")).and_then(|config| config.recommendations);
+    assert_eq!(workspace, Some(vec!["pub.new".to_owned()]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// abstractTaskService.ts `_runConfigureTasks`: with only user tasks configured the template entry shows too
+/// ("If the only configured tasks are user tasks, then we should also show the option to create from a template").
+#[gpui::test]
+fn configure_tasks_offers_the_template_with_user_tasks_only(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder("user-tasks", cx);
+    let user = crate::tasks::configuration::Task { label: "u".into(), source: json!({ "label": "User" }), ..Default::default() };
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_configure_tasks(vec![user], window, cx));
+    cx.run_until_parked();
+    assert_eq!(labels(&workbench, cx), ["u", "Create tasks.json file from template"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// historyService.ts `getLastActiveWorkspaceRoot`: the folder of the active `file` editor, not the first folder.
+#[gpui::test]
+fn the_last_active_workspace_root_is_the_active_files_folder(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder_and("active-root", &["folder", "other"], cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("other/sub/marker.json"), true, window, cx));
+    cx.run_until_parked();
+    let root = workbench.read_with(cx, |workbench, _| workbench.last_active_workspace_root());
+    assert_eq!(root, Some(dir.join("other").to_string_lossy().into_owned()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// opener.contribution.ts `WorkbenchOpenerContribution`: a link to a folder inside the workspace reveals it in the
+/// Explorer (`REVEAL_IN_EXPLORER_COMMAND_ID`).
+#[gpui::test]
+fn a_link_to_a_folder_in_the_workspace_reveals_it_in_the_explorer(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder("folder-link", cx);
+    let sub = dir.join("folder/sub");
+    let target = crate::workbench::opener::Target::Uri(crate::uri::Uri::file(&sub.to_string_lossy()));
+    let opened = workbench.update_in(cx, |workbench, window, cx| workbench.open_link(target, Default::default(), window, cx));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().focused.clone()), Some(sub));
+    assert_eq!(futures::executor::block_on(opened).unwrap(), Ok(json!(true)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// terminalInstance.ts `description` (`terminal.integrated.tabs.description`): `${workspaceFolderName}` is the folder
+/// the terminal was launched in.
+#[gpui::test]
+fn a_terminal_description_names_the_folder_of_its_launch(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder_and("terminal-description", &["folder", "other"], cx);
+    let launch = ShellLaunchConfig { extension_pty: true, cwd: dir.join("other/sub"), ..Default::default() };
+    let (instance, _) = crate::terminal::TerminalInstance::new(1, launch, 20, 4, ghostty_vt::Config::default());
+    let description = workbench.update(cx, |workbench, _| {
+        workbench.settings.lock().unwrap().update_value("terminal.integrated.tabs.description", Some(&json!("${workspaceFolderName}")), config::service::Target::User, None, &[]).unwrap();
+        workbench.terminal_description(&instance)
+    });
+    assert_eq!(description, "other");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// environmentVariableCollection.ts `applyToProcessEnvironment`: a mutator scoped to a workspace folder applies to a
+/// terminal launched in that folder only.
+#[gpui::test]
+fn a_folder_scoped_environment_mutator_applies_in_its_folder_only(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder_and("terminal-env", &["folder", "other"], cx);
+    let mutator = json!({ "value": "other", "type": 1, "variable": "SCOPED", "scope": { "workspaceFolder": { "index": 2 } } });
+    workbench.update(cx, |workbench, _| workbench.terminal_view.host.environment_collections.set("pub.ext", false, Some(&json!([["SCOPED", mutator]])), &serde_json::Value::Null));
+    let scoped = |cwd: std::path::PathBuf, cx: &mut gpui::VisualTestContext| {
+        let mut launch = ShellLaunchConfig { cwd, is_feature_terminal: true, ..Default::default() };
+        workbench.read_with(cx, |workbench, _| workbench.prepare_terminal_launch(&mut launch));
+        launch.env.get("SCOPED").cloned()
+    };
+    assert_eq!(scoped(dir.join("other/sub"), cx).as_deref(), Some("other"));
+    assert_eq!(scoped(dir.join("folder/sub"), cx), None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// settingsEditor2.ts `FolderSettingsActionViewItem`: the Folder tab's menu lists the folders, and the picked one
+/// becomes the target.
+#[gpui::test]
+fn the_settings_folder_menu_lists_the_folders_and_targets_the_picked_one(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder("settings-folders", cx);
+    let titles = |cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.show_settings_folder_menu(gpui::Bounds::default(), window, cx));
+        workbench.read_with(cx, |workbench, _| {
+            let actions = &workbench.context_menu.as_ref().expect("the folder menu").levels[0].actions;
+            actions.iter().filter_map(|action| match action {
+                crate::menus::MenuAction::Command { title, checked, .. } => Some((title.clone(), *checked)),
+                _ => None,
+            }).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(titles(cx), [("vfs".into(), false), ("folder".into(), false)]);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_settingsEditor.folder.1", vec![], window, cx)));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.settings_editor.folder.clone()), Some(dir.join("folder")));
+    assert_eq!(titles(cx), [("vfs".into(), false), ("folder".into(), true)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// explorerView.ts `onContextMenu`: below the rows of several folders the menu's argument is an empty object.
+#[gpui::test]
+fn the_explorer_empty_space_menu_takes_no_folder_of_several(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder("empty-space-menu", cx);
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_explorer_context_menu(None, gpui::Point::default(), window, cx));
+    let args = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("the Explorer menu").args.clone());
+    assert_eq!(args, [json!({}), json!([])]);
     std::fs::remove_dir_all(dir).unwrap();
 }

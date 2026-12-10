@@ -1,4 +1,4 @@
-use super::{Alignment, Arrangement, CARD_MARGIN, Grid, Part, PartSizes, Position, Sash, card_margins};
+use super::{Alignment, Arrangement, CARD_MARGIN, Grid, Part, PartSizes, Position, Sash, Surroundings, card_margins};
 use crate::split_view::SashState;
 
 fn arrangement(side_bar: Position, panel: Position, alignment: Alignment) -> Arrangement {
@@ -12,6 +12,13 @@ fn reference_grid(arrangement: Arrangement) -> Grid {
 
 fn bounds(grid: &Grid, part: Part) -> [f32; 4] {
     grid.part_bounds(part).unwrap()
+}
+
+/// The reference window's title bar above the middle section and status bar below it.
+const REFERENCE_SURROUNDINGS: Surroundings = Surroundings { above: 35., below: 28., edge_snapping: false };
+
+fn sash_state(grid: &Grid, sash: Sash) -> SashState {
+    grid.sashes().into_iter().find(|(shown, _, _)| *shown == sash).unwrap().1
 }
 
 #[test]
@@ -78,6 +85,64 @@ fn dragging_the_side_bar_sash_below_half_its_minimum_hides_it() {
     assert!(!grid.is_visible(Part::SideBar));
     grid.end_sash_drag();
     assert_eq!(grid.part_bounds(Part::SideBar), None);
+}
+
+/// gridview.ts `updateSplitviewEdgeSnappingEnablement`: the title bar sits above the middle section, so the sash of an
+/// editor the panel snapped hidden stays at its minimum and drags the editor back.
+#[test]
+fn an_editor_snapped_under_the_title_bar_comes_back_from_its_sash() {
+    let mut grid = reference_grid(Arrangement::default());
+    grid.set_surroundings(REFERENCE_SURROUNDINGS);
+    let sash = Sash { branch: 1, index: 0, vertical: false };
+    grid.start_sash_drag(sash, 449., false);
+    grid.drag_sash(20., false);
+    grid.end_sash_drag();
+    assert!(!grid.is_visible(Part::Editor));
+    assert_eq!(sash_state(&grid, sash), SashState::AtMinimum);
+    grid.start_sash_drag(sash, 0., false);
+    grid.drag_sash(300., false);
+    grid.end_sash_drag();
+    assert!(grid.is_visible(Part::Editor));
+}
+
+/// The status bar below the middle section: a hidden bottom panel shows again from its sash, which with no status bar
+/// is the window's edge.
+#[test]
+fn a_hidden_bottom_panel_comes_back_from_its_sash_above_the_status_bar() {
+    let mut grid = reference_grid(Arrangement::default());
+    grid.set_visible(Part::Panel, false);
+    let sash = Sash { branch: 1, index: 0, vertical: false };
+    grid.set_surroundings(REFERENCE_SURROUNDINGS);
+    assert_eq!(sash_state(&grid, sash), SashState::AtMaximum);
+    // In the editor card's outer gap, above the status bar rather than over its top.
+    assert_eq!(grid.sashes().into_iter().find(|(shown, _, _)| *shown == sash).unwrap().2, [306., 701., 462., CARD_MARGIN]);
+    grid.set_surroundings(Surroundings { below: 0., ..REFERENCE_SURROUNDINGS });
+    assert_eq!(sash_state(&grid, sash), SashState::Disabled);
+}
+
+/// layout.ts `edgeSnapping`: a side bar snapped against the window's left edge, with the activity bar hidden, shows
+/// again from its sash only while the window is full screen.
+#[test]
+fn a_side_bar_snapped_at_the_window_edge_comes_back_from_its_sash_only_in_full_screen() {
+    let mut grid = reference_grid(Arrangement::default());
+    grid.set_visible(Part::ActivityBar, false);
+    grid.set_visible(Part::SideBar, false);
+    let sash = Sash { branch: 0, index: 1, vertical: true };
+    grid.set_surroundings(REFERENCE_SURROUNDINGS);
+    assert_eq!(sash_state(&grid, sash), SashState::Disabled);
+    grid.set_surroundings(Surroundings { edge_snapping: true, ..REFERENCE_SURROUNDINGS });
+    assert_eq!(sash_state(&grid, sash), SashState::AtMinimum);
+}
+
+/// A branch whose views all hid has no room, here the editor's row in a hidden column: its sashes lay out at its start.
+#[test]
+fn the_sashes_of_a_branch_with_no_room_lay_out_at_its_start() {
+    let mut grid = reference_grid(arrangement(Position::Left, Position::Bottom, Alignment::Justify));
+    for part in [Part::SideBar, Part::Editor, Part::AuxiliaryBar, Part::Panel] {
+        grid.set_visible(part, false);
+    }
+    let row = grid.sashes().into_iter().filter(|(sash, _, _)| sash.branch == 2).map(|(_, _, rect)| rect).collect::<Vec<_>>();
+    assert_eq!(row, [[48., 0., CARD_MARGIN, 0.]; 2]);
 }
 
 #[test]

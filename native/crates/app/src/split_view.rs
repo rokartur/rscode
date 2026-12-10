@@ -103,19 +103,23 @@ pub struct SplitView {
     proportions: Option<Vec<Option<f32>>>,
     proportional: bool,
     drag: Option<SashDrag>,
+    /// `startSnappingEnabled`, `endSnappingEnabled`: a view snapped at the split's start or end shows again from its
+    /// sash. On by default; the workbench grid turns them off at the window's edges (gridview.ts).
+    start_snapping_enabled: bool,
+    end_snapping_enabled: bool,
 }
 
 impl SplitView {
     /// `options.descriptor`: the views at their sizes out of `size`, laid out by those proportions.
     pub fn new(size: f32, views: Vec<View>) -> Self {
-        let mut split_view = SplitView { size, content_size: views.iter().map(|view| view.size).sum(), views, proportions: None, proportional: true, drag: None };
+        let mut split_view = SplitView { size, content_size: views.iter().map(|view| view.size).sum(), views, proportions: None, proportional: true, drag: None, start_snapping_enabled: true, end_snapping_enabled: true };
         split_view.save_proportions();
         split_view
     }
 
     /// `proportionalLayout: false`: a new size goes to the views by priority, high first and low last.
     pub fn with_priorities(size: f32, views: Vec<View>) -> Self {
-        SplitView { size, content_size: views.iter().map(|view| view.size).sum(), views, proportions: None, proportional: false, drag: None }
+        SplitView { size, content_size: views.iter().map(|view| view.size).sum(), views, proportions: None, proportional: false, drag: None, start_snapping_enabled: true, end_snapping_enabled: true }
     }
 
     pub fn sizes(&self) -> Vec<f32> {
@@ -206,6 +210,11 @@ impl SplitView {
         self.views[index].visible
     }
 
+    /// The `startSnappingEnabled` and `endSnappingEnabled` setters.
+    pub fn set_snapping_enabled(&mut self, start: bool, end: bool) {
+        (self.start_snapping_enabled, self.end_snapping_enabled) = (start, end);
+    }
+
     /// `updateSashEnablement`; sash `index` sits after view `index`.
     pub fn sash_states(&self) -> Vec<SashState> {
         let running = |flags: Vec<bool>| flags.into_iter().scan(false, |any, flag| { *any |= flag; Some(*any) }).collect::<Vec<_>>();
@@ -223,9 +232,9 @@ impl SplitView {
                 match (min, max) {
                     (true, true) => {
                         let snapped = |snap: Option<usize>| snap.is_some_and(|snap| !self.views[snap].visible);
-                        if snapped(self.first_snap_index((0..=index).rev())) && collapses_up[index] && position > 0. {
+                        if snapped(self.first_snap_index((0..=index).rev())) && collapses_up[index] && (position > 0. || self.start_snapping_enabled) {
                             SashState::AtMinimum
-                        } else if snapped(self.first_snap_index(index + 1..self.views.len())) && collapses_down[index] && position < self.content_size {
+                        } else if snapped(self.first_snap_index(index + 1..self.views.len())) && collapses_down[index] && (position < self.content_size || self.end_snapping_enabled) {
                             SashState::AtMaximum
                         } else {
                             SashState::Disabled

@@ -1,14 +1,15 @@
 use std::path::{Path, PathBuf};
 
-use config::workspace::Workspace;
+use config::workspace::{Workspace, WorkspaceFolder};
 use exthost::scan::scan_extension;
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 use serde_json::json;
 
-use crate::host_sync::HostSync;
+use crate::host_sync::{HostMessage, HostSync};
 use crate::languages::Languages;
 use crate::menus::MenuAction;
 use crate::theme::load_theme;
+use crate::uri::Uri;
 use crate::workbench::Workbench;
 use crate::workbench::view_panes::{FILE_VIEW, PaneContainer};
 
@@ -570,7 +571,7 @@ fn dragging_a_root_reorders_the_workspace_folders(cx: &mut TestAppContext) {
         std::fs::create_dir_all(dir.join(folder)).unwrap();
     }
     let file = dir.join("w.code-workspace");
-    std::fs::write(&file, r#"{ "folders": [{ "path": "one" }, { "path": "two" }, { "path": "three" }] }"#).unwrap();
+    std::fs::write(&file, r#"{ "folders": [{ "path": "one" }, { "path": "two" }, { "path": "three", "name": "Third" }] }"#).unwrap();
     let workspace = Workspace::open(file.clone());
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
@@ -594,11 +595,36 @@ fn dragging_a_root_reorders_the_workspace_folders(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     // The first folder stays: changing it restarts the extension host.
     assert_eq!(drag(point(px(120.), px(151.)), point(px(120.), px(121.)), cx), Some((Some("two".into()), false)));
-    assert_eq!(folders(cx), ["one", "three", "two"]);
+    assert_eq!(folders(cx), ["one", "Third", "two"]);
     assert_eq!(drag(point(px(120.), px(129.)), point(px(120.), px(400.)), cx), Some((None, true)));
-    assert_eq!(folders(cx), ["one", "two", "three"]);
+    assert_eq!(folders(cx), ["one", "two", "Third"]);
     assert_eq!(drag(point(px(120.), px(129.)), point(px(120.), px(158.)), cx), Some((Some("three".into()), true)));
-    assert_eq!(folders(cx), ["one", "three", "two"]);
+    assert_eq!(folders(cx), ["one", "Third", "two"]);
+    // `confirmDragAndDrop` names the dragged root by its workspace folder.
+    workbench.update(cx, |workbench, _| {
+        workbench.skip_dialogs = false;
+        workbench.settings.lock().unwrap().update_value("window.dialogStyle", Some(&serde_json::json!("custom")), config::service::Target::User, None, &[]).unwrap();
+    });
+    drag(point(px(120.), px(129.)), point(px(120.), px(400.)), cx);
+    let message = workbench.read_with(cx, |workbench, _| workbench.dialogs.first().map(|shown| shown.dialog.message.clone()));
+    assert_eq!(message.as_deref(), Some("Are you sure you want to change the order of root folder 'Third' in your workspace?"));
+    // Cancel.
+    workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(1, cx));
+    cx.run_until_parked();
+    assert_eq!(folders(cx), ["one", "Third", "two"], "Cancel keeps the order");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// explorerView.ts `onContextMenu`: below the rows of a single folder the menu acts on that folder, as on its row.
+#[gpui::test]
+fn the_empty_space_menu_of_a_single_folder_takes_the_folder(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-empty-space-menu", cx);
+    let args = |stat: Option<&Path>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.show_explorer_context_menu(stat, gpui::Point::default(), window, cx));
+        workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("a context menu shows").args[0].clone())
+    };
+    let root = args(Some(&dir), cx);
+    assert_eq!(args(None, cx), root);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -1149,4 +1175,86 @@ fn the_pane_header_actions_are_a_tab_stop_with_their_hover(cx: &mut TestAppConte
     cx.simulate_keystrokes("tab");
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.explorer.focus.is_focused(window)), "Tab from the actions focuses the tree");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An Explorer on `workspace` whose host channel the test reads, with the extension command `root.cmd` registered
+/// through the host's own `$registerCommand` and offered in `explorer/context`.
+fn command_explorer(workspace: Workspace, cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, std::sync::mpsc::Receiver<HostMessage>, &mut VisualTestContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (sender, host) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
+        window.focus(&workbench.explorer.focus.clone(), cx);
+        let extension = exthost::scan::ScannedExtension {
+            id: "test.root".into(),
+            location: PathBuf::new(),
+            description: json!({ "contributes": {
+                "commands": [{ "command": "root.cmd", "title": "Root Command" }],
+                "menus": { "explorer/context": [{ "command": "root.cmd", "group": "navigation@0" }] }
+            } }),
+        };
+        workbench.menus.extend(crate::menus::extension_menus(&[extension]));
+        workbench
+    });
+    workbench.update_in(cx, |workbench, window, cx| {
+        let register = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadCommands", method: "$registerCommand".into(), args: vec![json!("root.cmd")] };
+        drop(workbench.handle_host_request(register, window, cx));
+    });
+    cx.run_until_parked();
+    (workbench, host, cx)
+}
+
+/// Right-clicks at `position`, runs `Root Command` (the first item) with the keyboard and returns the arguments the
+/// extension host is called with.
+fn root_command_args(workbench: &gpui::Entity<Workbench>, host: &std::sync::mpsc::Receiver<HostMessage>, position: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext) -> Vec<serde_json::Value> {
+    cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(menu_titles(workbench, cx)[0], "Root Command");
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_none()), "running the item closes the menu");
+    let calls: Vec<_> = host.try_iter().filter(|message| message.method == "$executeContributedCommand").collect();
+    assert_eq!(calls.len(), 1, "the command reached the host once");
+    calls[0].args.clone()
+}
+
+/// explorerView.ts `onContextMenu`: the command gets the root's `uri`, for the space below the rows, for the root
+/// row itself (a vfs folder's ENOPRO row) and for each root in the selection, as the host's
+/// `workspace.workspaceFolders` shows it; a `file` root is what it was.
+#[gpui::test]
+fn the_context_menu_hands_a_root_its_uri(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("explorer-root-uri-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("local")).unwrap();
+    let vfs_path = Uri::file(&dir.to_string_lossy()).path;
+    let vfs_folder = WorkspaceFolder::new(Uri::new("vscode-vfs", "github", &vfs_path, "", "").unwrap(), "vfs".into());
+    let revived = json!({ "$mid": 1, "scheme": "vscode-vfs", "authority": "github", "path": vfs_path, "query": "", "fragment": "" });
+    let local = |path: &Path| json!({ "$mid": 1, "scheme": "file", "authority": "", "path": path.to_string_lossy(), "query": "", "fragment": "" });
+    // Rows are 22px from y 96: a single folder that does not resolve shows its root as the one row.
+    let (below, first_row) = (point(px(120.), px(500.)), point(px(120.), px(107.)));
+
+    let (workbench, host, window_cx) = command_explorer(Workspace { file: None, folders: vec![vfs_folder.clone()], transient: false }, cx);
+    let enopro = format!("ENOPRO: No file system provider found for resource '{}'", vfs_folder.uri().to_string(false));
+    workbench.update(window_cx, |workbench, _| workbench.folder.as_ref().unwrap().set_provider_children(dir.clone(), Err(files::provider_error("Unavailable", enopro))));
+    window_cx.run_until_parked();
+    assert_eq!(root_command_args(&workbench, &host, below, window_cx), [json!("root.cmd"), revived.clone(), json!([])], "empty space");
+    assert_eq!(root_command_args(&workbench, &host, first_row, window_cx), [json!("root.cmd"), revived.clone(), json!([revived])], "the root row, selected");
+
+    // A workspace shows its folders as rows: the vfs root first, then a `file` root, both selected with a click and a
+    // Cmd-click. The `file` root's entry is the same bytes either way; it pins the order of the selection.
+    let roots = vec![vfs_folder, WorkspaceFolder::file(dir.join("local"), "local".into())];
+    let (workbench, host, window_cx) = command_explorer(Workspace { file: Some(dir.join("w.code-workspace")), folders: roots, transient: false }, cx);
+    let second_row = point(px(120.), px(129.));
+    for (row, modifiers) in [(first_row, Modifiers::none()), (second_row, Modifiers::command())] {
+        window_cx.simulate_mouse_down(row, MouseButton::Left, modifiers);
+        window_cx.simulate_mouse_up(row, MouseButton::Left, modifiers);
+    }
+    window_cx.run_until_parked();
+    assert_eq!(root_command_args(&workbench, &host, first_row, window_cx), [json!("root.cmd"), revived.clone(), json!([revived, local(&dir.join("local"))])], "a selection of roots");
+
+    let (workbench, host, window_cx) = command_explorer(Workspace::folder(dir.clone()), cx);
+    assert_eq!(root_command_args(&workbench, &host, below, window_cx), [json!("root.cmd"), local(&dir), json!([])], "a file root is as before");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

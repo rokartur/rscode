@@ -181,4 +181,19 @@ mod tests {
         assert_eq!(request.join().unwrap().map(|info| info.main_pid), Some(7));
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// diagnosticsMainService.ts `getMainDiagnostics`: each window with its title and folders.
+    #[gpui::test]
+    fn the_main_diagnostics_list_each_window_with_its_folders(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let folder = std::env::temp_dir().join(format!("vsrustium-launch-diagnostics-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let workspace = config::workspace::Workspace::folder(folder.clone());
+        let (workbench, cx) = cx.add_window_view(|_, cx| crate::workbench::Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let title = workbench.read_with(cx, |workbench, _| workbench.window_title());
+        let windows: Vec<_> = cx.cx.update(main_diagnostics).windows.into_iter().map(|window| (window.pid, window.title, window.folders)).collect();
+        assert_eq!(windows, [(std::process::id(), title, vec![folder.clone()])]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

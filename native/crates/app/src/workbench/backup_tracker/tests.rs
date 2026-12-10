@@ -114,6 +114,23 @@ fn quit_backs_up_and_the_next_window_restores(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// backupMainService.ts `registerFolderBackup`: a folder window backs up in the folder's own backup home, listed under
+/// `folders` in workspaces.json.
+#[gpui::test]
+fn a_folder_window_backs_up_in_the_folders_backup_home(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, cx) = open(cx, &dir, "{}");
+    let folder = dir.join("folder");
+    let id = exthost::session::workspace_id(&config::workspace::Workspace::folder(folder.clone()));
+    type_x(&workbench, cx);
+    cx.executor().advance_clock(BACKUP_DELAY);
+    cx.run_until_parked();
+    assert_eq!(backups::list(&dir.join("user/Backups").join(id)).len(), 1);
+    let workspaces: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("user/Backups/workspaces.json")).unwrap()).unwrap();
+    assert_eq!(workspaces["folders"], json!([{ "folderUri": file_uri(&folder) }]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// textFileEditorModel.ts `doResolveFromBackup`: the backup of a file that is gone still opens, dirty with the
 /// backed up text, and orphaned when its meta says so.
 #[gpui::test]

@@ -174,7 +174,7 @@ impl Workbench {
     }
 
     /// startupPage.ts `openReadme`: markdown readmes in the preview, others as editors, else the Welcome page.
-    fn open_readme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_readme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let folders: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().filter_map(|folder| folder.local_path()).map(Path::to_path_buf).collect()).unwrap_or_default();
         let mut readmes = Vec::new();
         for folder in folders {
