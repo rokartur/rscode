@@ -110,11 +110,11 @@ impl Workbench {
     }
 
     pub(super) fn register_explorer_actions(&mut self) {
-        self.commands.register("explorer.newFile", |workbench, _, window, cx| workbench.refuse_provider_items().unwrap_or_else(|| workbench.new_explorer_item(false, window, cx)));
-        self.commands.register("explorer.newFolder", |workbench, _, window, cx| workbench.refuse_provider_items().unwrap_or_else(|| workbench.new_explorer_item(true, window, cx)));
-        self.commands.register("renameFile", |workbench, _, window, cx| workbench.refuse_provider_items().unwrap_or_else(|| workbench.rename_explorer_item(window, cx)));
-        self.commands.register("moveFileToTrash", |workbench, _, window, cx| workbench.refuse_provider_items().unwrap_or_else(|| workbench.delete_explorer_items(true, window, cx)));
-        self.commands.register("deleteFile", |workbench, _, window, cx| workbench.refuse_provider_items().unwrap_or_else(|| workbench.delete_explorer_items(false, window, cx)));
+        self.commands.register("explorer.newFile", |workbench, _, window, cx| workbench.new_explorer_item(false, window, cx));
+        self.commands.register("explorer.newFolder", |workbench, _, window, cx| workbench.new_explorer_item(true, window, cx));
+        self.commands.register("renameFile", |workbench, _, window, cx| workbench.rename_explorer_item(window, cx));
+        self.commands.register("moveFileToTrash", |workbench, _, window, cx| workbench.delete_explorer_items(true, window, cx));
+        self.commands.register("deleteFile", |workbench, _, window, cx| workbench.delete_explorer_items(false, window, cx));
         self.commands.register("filesExplorer.copy", |workbench, _, _, cx| workbench.copy_explorer_items(false, cx));
         self.commands.register("filesExplorer.cut", |workbench, _, _, cx| workbench.copy_explorer_items(true, cx));
         self.commands.register("filesExplorer.cancelCut", |workbench, _, _, cx| {
@@ -494,9 +494,9 @@ impl Workbench {
         tree_indent(&self.setting("workbench.tree.indent"))
     }
 
-    /// The file operations act on the disk: an item under a root of another scheme, or no item with such a first
-    /// root, gets an error instead, so a path of the provider never reaches the disk.
-    // shortcut: upstream creates, renames, deletes and pastes through the provider (`IFileService`); route these through `HostSync::run_files` when a writable provider is in use.
+    /// Paste and drop check names and merge folders on the disk: an item under a root of another scheme, or no
+    /// item with such a first root, gets an error instead, so a path of the provider never reaches the disk.
+    // shortcut: upstream pastes and drops through the provider (`IFileService`); give `paste_explorer_items` and `explorer_drop` provider resources when copying inside a provider folder is needed.
     fn refuse_provider_items(&self) -> Option<Outcome> {
         let tree = self.folder.as_ref()?;
         let context = tree.context(true, false);
@@ -504,7 +504,7 @@ impl Workbench {
             true => tree.workspace.folders.first().is_some_and(|folder| folder.local_path().is_none()),
             false => context.iter().any(|path| tree.provider_resource(path).is_some()),
         };
-        provider.then(|| Outcome::error("Explorer file operations are not supported in a folder of a file system provider yet"))
+        provider.then(|| Outcome::error("Paste and drop are not supported in a folder of a file system provider yet"))
     }
 
     /// `openExplorerAndCreate`: the new item's row with the name editor, in the focused folder or the focused
@@ -518,8 +518,8 @@ impl Workbench {
         };
         let parent = match tree.context(false, false).first() {
             Some(stat) => tree.folder_for(stat),
-            None => match tree.workspace.folders.first().and_then(|folder| folder.local_path()) {
-                Some(folder) => folder.to_path_buf(),
+            None => match tree.workspace.folders.first() {
+                Some(folder) => folder.fs_path().to_path_buf(),
                 None => return Outcome::done(),
             },
         };
@@ -531,10 +531,12 @@ impl Workbench {
 
     /// `renameHandler`: the name editor on the focused item, the name before the extension selected.
     fn rename_explorer_item(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let Some(stat) = self.folder.as_ref().and_then(|tree| tree.context(false, false).into_iter().next()) else { return Outcome::done() };
+        let Some(tree) = self.folder.as_ref() else { return Outcome::done() };
+        let Some(stat) = tree.context(false, false).into_iter().next() else { return Outcome::done() };
+        let is_dir = tree.is_folder(&stat);
         let name = file_name(&stat);
         let end = match name.rfind('.') {
-            Some(dot) if dot > 0 && !stat.is_dir() => name[..dot].chars().count(),
+            Some(dot) if dot > 0 && !is_dir => name[..dot].chars().count(),
             _ => name.chars().count(),
         };
         let mut input = InputBox::new(name);
@@ -572,7 +574,8 @@ impl Workbench {
     /// `validateFileName` of the editor's value.
     pub(super) fn explorer_edit_message(&self) -> Option<(String, Severity)> {
         let (parent, name) = self.explorer_edit_parent()?;
-        file_actions::validate_file_name(&parent, name.as_deref(), &self.explorer.edit.as_ref()?.input.value)
+        let children = self.folder.as_ref()?.child_names(&parent);
+        file_actions::validate_file_name(&children, name.as_deref(), &self.explorer.edit.as_ref()?.input.value)
     }
 
     /// explorerviewlet.css `.explorer-item .monaco-inputbox`: a 20px input inside a 1px focusBorder outline
@@ -647,7 +650,7 @@ impl Workbench {
             "escape" => self.finish_explorer_edit(false, window, cx),
             "f2" => {
                 let Some(edit) = self.explorer.edit.as_mut() else { return true };
-                let is_dir = edit.renamed.as_ref().is_some_and(|path| path.is_dir());
+                let is_dir = edit.renamed.as_ref().zip(self.folder.as_ref()).is_some_and(|(path, tree)| tree.is_folder(path));
                 let Some(dot) = edit.input.value.rfind('.').filter(|_| !is_dir) else { return true };
                 let dot = edit.input.value[..dot].chars().count();
                 let len = edit.input.len();
@@ -681,7 +684,8 @@ impl Workbench {
         match (edit.renamed, new_item) {
             (Some(renamed), _) if renamed != target => {
                 let label = format!("Rename {} to {value}", file_name(&renamed));
-                let edits = vec![FileEdit::Rename { old: resource(&renamed), new: resource(&target), options: FileEditOptions::default() }];
+                let Some(tree) = self.folder.as_ref() else { return };
+                let edits = vec![FileEdit::Rename { old: tree.resource(&renamed), new: tree.resource(&target), options: FileEditOptions::default() }];
                 let confirm = self.setting("explorer.confirmUndo") == json!("verbose");
                 cx.spawn_in(window, async move |workbench, cx| {
                     if let Err(error) = apply_bulk_edit(&workbench, cx, edits, label, confirm).await {
@@ -698,14 +702,15 @@ impl Workbench {
     /// `onSuccess` of openExplorerAndCreate: a new folder is selected, a new file opens pinned; a failure offers
     /// to try again (`onErrorWithRetry`).
     fn create_explorer_item(&mut self, target: PathBuf, is_dir: bool, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(new) = self.folder.as_ref().map(|tree| tree.resource(&target)) else { return };
         cx.spawn_in(window, async move |workbench, cx| {
             let options = FileEditOptions { folder: Some(is_dir), ..FileEditOptions::default() };
-            let edits = vec![FileEdit::Create { new: resource(&target), options, contents: None }];
+            let edits = vec![FileEdit::Create { new: new.clone(), options, contents: None }];
             match apply_bulk_edit(&workbench, cx, edits, format!("Create {value}"), true).await {
                 Ok(()) => {
                     let _ = workbench.update_in(cx, |workbench, window, cx| match is_dir {
                         true => workbench.select_explorer_item(&target, window, cx),
-                        false => workbench.open_file(target, true, window, cx),
+                        false => workbench.open_explorer_file(target, true, window, cx),
                     });
                 }
                 Err(error) => {
@@ -753,8 +758,10 @@ impl Workbench {
         }
         // `resources.distinctParents`: an item inside another deleted one goes with it.
         let distinct: Vec<PathBuf> = stats.iter().filter(|stat| !stats.iter().any(|other| other != *stat && stat.starts_with(other))).cloned().collect();
-        let use_trash = use_trash && self.setting("files.enableTrash") == json!(true);
-        cx.spawn_in(window, async move |workbench, cx| delete_files(workbench, cx, distinct, use_trash).await).detach();
+        // `useTrash` needs the provider's Trash capability, which no extension provider has.
+        let use_trash = use_trash && self.setting("files.enableTrash") == json!(true) && distinct.iter().all(|stat| tree.provider_resource(stat).is_none());
+        let items: Vec<(PathBuf, files::Resource, bool)> = distinct.into_iter().map(|stat| (tree.resource(&stat), tree.is_folder(&stat), stat)).map(|(resource, is_dir, stat)| (stat, resource, is_dir)).collect();
+        cx.spawn_in(window, async move |workbench, cx| delete_files(workbench, cx, items, use_trash).await).detach();
         Outcome::done()
     }
 
@@ -1086,7 +1093,7 @@ impl Workbench {
         let distinct: Vec<PathBuf> = items.paths.iter().filter(|stat| !items.paths.iter().any(|other| other != *stat && stat.starts_with(other))).cloned().collect();
         let (roots, sources): (Vec<PathBuf>, Vec<PathBuf>) = distinct.iter().cloned().partition(|stat| tree.is_root(stat));
         if sources.iter().chain(&target).any(|path| tree.provider_resource(path).is_some()) {
-            return self.notify_error("Explorer file operations are not supported in a folder of a file system provider yet");
+            return self.notify_error("Paste and drop are not supported in a folder of a file system provider yet");
         }
         let accepted = match sources.is_empty() {
             true => root_drop.is_some(),
@@ -1253,7 +1260,7 @@ impl Workbench {
         let Some(tree) = self.folder.as_ref() else { return };
         cx.notify();
         if tree.provider_resource(&target).is_some() {
-            return self.notify_error("Explorer file operations are not supported in a folder of a file system provider yet");
+            return self.notify_error("Paste and drop are not supported in a folder of a file system provider yet");
         }
         window.activate_window();
         let folders: Vec<PathBuf> = paths.paths().iter().filter(|path| path.is_dir()).cloned().collect();
@@ -1401,14 +1408,14 @@ fn collect_merge_file_edits(source: &Path, target: &Path, copy: bool, edits: &mu
 
 /// `deleteFiles`: asks about unsaved changes, then for confirmation (`explorer.confirmDelete`), then deletes;
 /// a failure offers to delete permanently, or to retry.
-async fn delete_files(workbench: WeakEntity<Workbench>, cx: &mut AsyncWindowContext, items: Vec<PathBuf>, mut use_trash: bool) {
-    let deleted: Vec<Deleted> = items.iter().map(|path| Deleted { name: file_name(path), is_dir: path.is_dir() }).collect();
+async fn delete_files(workbench: WeakEntity<Workbench>, cx: &mut AsyncWindowContext, items: Vec<(PathBuf, files::Resource, bool)>, mut use_trash: bool) {
+    let deleted: Vec<Deleted> = items.iter().map(|(path, _, is_dir)| Deleted { name: file_name(path), is_dir: *is_dir }).collect();
     let mut skip_confirm = false;
     let mut ignore_if_not_exists = false;
     loop {
         let primary = if use_trash { "Move to Trash" } else { "Delete" };
         let Ok((dirty, confirm_delete)) = workbench.update(cx, |workbench, _| {
-            let dirty = workbench.editors.all_editors().filter(|editor| editor.is_dirty() && items.iter().any(|item| editor.document().path.starts_with(item))).count();
+            let dirty = workbench.editors.all_editors().filter(|editor| editor.is_dirty() && items.iter().any(|(item, _, _)| editor.document().path.starts_with(item))).count();
             (dirty, workbench.setting("explorer.confirmDelete") != json!(false))
         }) else {
             return;
@@ -1438,7 +1445,7 @@ async fn delete_files(workbench: WeakEntity<Workbench>, cx: &mut AsyncWindowCont
         let edits = items
             .iter()
             .zip(&deleted)
-            .map(|(path, item)| {
+            .map(|((_, resource, _), item)| {
                 let options = FileEditOptions {
                     recursive: Some(true),
                     folder: Some(item.is_dir),
@@ -1447,7 +1454,7 @@ async fn delete_files(workbench: WeakEntity<Workbench>, cx: &mut AsyncWindowCont
                     max_size: Some(MAX_UNDO_FILE_SIZE),
                     ..FileEditOptions::default()
                 };
-                FileEdit::Delete { old: resource(path), options, undoes_create: false }
+                FileEdit::Delete { old: resource.clone(), options, undoes_create: false }
             })
             .collect();
         let label = if items.len() > 1 { format!("Delete {} files", items.len()) } else { format!("Delete {}", deleted[0].name) };
@@ -1473,6 +1480,9 @@ async fn apply_bulk_edit(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindow
     workbench
         .update(cx, |workbench, cx| {
             workbench.follow_explorer_moves(&undo);
+            if let Some(tree) = &workbench.folder {
+                tree.forget_provider_children();
+            }
             let group = undo.group;
             let element = UndoElement::File(undo);
             workbench.editors.undo_redo.borrow_mut().push(label, element.resources(), group, UNDO_SOURCE, confirm_before_undo, element);

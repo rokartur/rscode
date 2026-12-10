@@ -585,7 +585,6 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.migrate_configurations(cx);
                 workbench.watch_policies(cx);
                 workbench.start_file_watcher(cx);
-                workbench.read_provider_folder_settings(cx);
                 workbench.start_keybindings_watcher(cx);
                 workbench.start_system_wide_keybindings(window, cx);
                 workbench.register_update_actions(window, cx);

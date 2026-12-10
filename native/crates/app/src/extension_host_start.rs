@@ -122,6 +122,7 @@ impl Workbench {
             while let Some(line) = status_lines.next().await {
                 eprintln!("{line}");
                 if line == EXITED_LINE {
+                    let _ = workbench.update(cx, |workbench, _| workbench.host.started = false);
                     let _ = workbench.update_in(cx, |workbench, window, cx| workbench.extension_host_exited(start, window, cx));
                 }
                 if line.starts_with(HANDSHAKE_PREFIX) {
@@ -132,6 +133,9 @@ impl Workbench {
                     if start == 1 {
                         perf::mark("code/didLoadExtensions");
                     }
+                }
+                if line.starts_with(ACTIVATED_PREFIX) {
+                    let _ = workbench.update(cx, |workbench, cx| workbench.extension_host_activated(cx));
                 }
                 if line.starts_with(ACTIVATED_PREFIX)
                     && let Some(sender) = activated_sender.take()

@@ -336,12 +336,22 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
             workbench.push_file_undo(serde_json::from_value(arg(&request, 0)).expect("main_thread_bulk_edits.rs sends a FileUndo"));
             Outcome::done()
         }),
-        ("workbench", "fileSystemProviderChanged") => (Forwarded, |workbench, request, _, _| {
+        ("workbench", "fileSystemProviderChanged") => (Forwarded, |workbench, request, _, cx| {
             let scheme = arg(&request, 0).as_str().unwrap_or_default().to_owned();
             if arg(&request, 1) == true {
-                workbench.file_system_providers.insert(scheme);
+                workbench.file_system_providers.insert(scheme.clone());
             } else {
                 workbench.file_system_providers.remove(&scheme);
+            }
+            workbench.provider_files_changed(&scheme, None, cx);
+            Outcome::done()
+        }),
+        // `FileService.onDidFilesChange` of an extension provider's changes.
+        ("workbench", "providerFilesChanged") => (Forwarded, |workbench, request, _, cx| {
+            let changes = arg(&request, 0);
+            for change in changes.as_array().into_iter().flatten() {
+                let scheme = change["resource"]["scheme"].as_str().unwrap_or_default().to_owned();
+                workbench.provider_files_changed(&scheme, change["resource"]["path"].as_str(), cx);
             }
             Outcome::done()
         }),

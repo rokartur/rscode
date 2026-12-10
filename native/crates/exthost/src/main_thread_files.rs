@@ -208,6 +208,7 @@ fn call(session: &mut Session, method: &str, args: &[Arg]) -> Result<Reply, File
             let of_type = |kind: u64| changes.as_array().into_iter().flatten().filter(|change| change["type"] == kind).map(|change| change["resource"].clone()).collect::<Vec<_>>();
             let event = json!({ "created": of_type(1), "changed": of_type(0), "deleted": of_type(2) });
             fs.session.notify("ExtHostFileSystemEventService", "$onFileEvent", vec![event]);
+            _ = fs.session.ask_workbench("workbench", "providerFilesChanged", vec![changes]);
             Ok(Reply::Empty)
         }
         "$watch" => {

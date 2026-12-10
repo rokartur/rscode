@@ -1,7 +1,6 @@
 //! The pure parts of the Explorer's file actions (contrib/files/browser/fileActions.ts): new names for pasted
 //! files, name validation of the inline input, and the texts of the delete confirmations.
 
-use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
@@ -117,8 +116,8 @@ fn extname(name: &str) -> &str {
 }
 
 /// `validateFileName` for a name typed in `parent`; `editing` is the renamed item's current name.
-/// The parent's children are read from disk and compared ignoring case, as the macOS file system does.
-pub fn validate_file_name(parent: &Path, editing: Option<&str>, name: &str) -> Option<(String, Severity)> {
+/// `children` are the parent's item names, compared ignoring case as the macOS file system does.
+pub fn validate_file_name(children: &[String], editing: Option<&str>, name: &str) -> Option<(String, Severity)> {
     let name = name.trim_matches('\t').trim_end_matches(['/', '\\']);
     if name.trim().is_empty() {
         return Some(("A file or folder name must be provided.".into(), Severity::Error));
@@ -129,7 +128,7 @@ pub fn validate_file_name(parent: &Path, editing: Option<&str>, name: &str) -> O
     let names: Vec<&str> = name.split(['/', '\\']).filter(|name| !name.is_empty()).collect();
     if Some(name) != editing {
         let taken = |child: &str| child.to_lowercase() == name.to_lowercase() && Some(child.to_lowercase()) != editing.map(str::to_lowercase);
-        let exists = std::fs::read_dir(parent).into_iter().flatten().flatten().any(|entry| taken(&entry.file_name().to_string_lossy()));
+        let exists = children.iter().any(|child| taken(child));
         if exists {
             return Some((format!("A file or folder **{name}** already exists at this location. Please choose a different name."), Severity::Error));
         }
@@ -289,7 +288,8 @@ mod tests {
         std::fs::create_dir_all(root.join("path/to/stat")).unwrap();
         std::fs::write(root.join("alles.klar"), "").unwrap();
         std::fs::write(root.join("path/to/stat/fileNested"), "").unwrap();
-        let error = |name: &str| validate_file_name(&root, None, name).map(|(_, severity)| severity);
+        let children: Vec<String> = std::fs::read_dir(&root).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+        let error = |name: &str| validate_file_name(&children, None, name).map(|(_, severity)| severity);
         for name in ["", "  ", "alles.klar", "Alles.klar", "/slashAtBeginning", "/path/to/stat/fileNested/aChild", "/path/to/stat/", ".", "a/../b/.."] {
             assert_eq!(error(name), Some(Severity::Error), "{name:?}");
         }
@@ -297,10 +297,10 @@ mod tests {
             assert_eq!(error(name), None, "{name:?}");
         }
         assert_eq!(error(" foo"), Some(Severity::Warning));
-        assert_eq!(validate_file_name(&root, Some("alles.klar"), "alles.klar"), None, "the item keeps its name");
-        assert_eq!(validate_file_name(&root, Some("alles.klar"), "Alles.Klar"), None, "a rename may change the case");
+        assert_eq!(validate_file_name(&children, Some("alles.klar"), "alles.klar"), None, "the item keeps its name");
+        assert_eq!(validate_file_name(&children, Some("alles.klar"), "Alles.Klar"), None, "a rename may change the case");
         assert_eq!(
-            validate_file_name(&root, None, "alles.klar").unwrap().0,
+            validate_file_name(&children, None, "alles.klar").unwrap().0,
             "A file or folder **alles.klar** already exists at this location. Please choose a different name."
         );
         std::fs::remove_dir_all(root).unwrap();

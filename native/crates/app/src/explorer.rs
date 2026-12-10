@@ -445,6 +445,26 @@ impl FileTree {
         Some(files::Resource { scheme: uri.scheme.clone(), authority: uri.authority.clone(), path: path.to_string_lossy().into_owned(), query: String::new() })
     }
 
+    /// The resource of an Explorer item: its provider's, else the disk's.
+    pub fn resource(&self, path: &Path) -> files::Resource {
+        self.provider_resource(path).unwrap_or_else(|| files::Resource::file(path.to_string_lossy()))
+    }
+
+    /// The names in `folder`, excluded ones too: from the disk, or as its provider last listed them.
+    pub fn child_names(&self, folder: &Path) -> Vec<String> {
+        self.children(folder).into_iter().map(|child| child.name).collect()
+    }
+
+    /// Whether an item is a folder: as its provider last listed it, else on the disk.
+    pub fn is_folder(&self, path: &Path) -> bool {
+        if self.provider_resource(path).is_none() {
+            return path.is_dir();
+        }
+        let is_root = self.workspace.folders.iter().any(|folder| folder.fs_path() == path);
+        let listed = path.parent().and_then(|parent| self.provider_children.borrow().get(parent).cloned().flatten()?.ok());
+        is_root || listed.is_some_and(|children| children.iter().any(|child| child.path == path && child.is_dir))
+    }
+
     /// The provider folders the rows wanted and nobody reads yet; each is read once until `set_provider_children`.
     pub fn take_provider_reads(&self) -> Vec<(PathBuf, files::Resource)> {
         std::mem::take(&mut self.provider_reads.borrow_mut())
@@ -459,8 +479,8 @@ impl FileTree {
         self.provider_children.borrow_mut().insert(folder, Some(children));
     }
 
-    /// Refresh Explorer: the provider folders are read again when the rows next want them.
-    // shortcut: a provider's `onDidChangeFile` does not refresh them; route `$onFileSystemChange` here when a provider edits behind the Explorer.
+    /// Refresh Explorer and a provider's change events: the provider folders are read again when the rows next
+    /// want them.
     pub fn forget_provider_children(&self) {
         self.provider_children.borrow_mut().clear();
     }
@@ -480,7 +500,7 @@ impl FileTree {
 
     /// Where a new or pasted item goes for the item it was invoked on: the folder itself, else its parent.
     pub fn folder_for(&self, path: &Path) -> PathBuf {
-        match path.is_dir() {
+        match self.is_folder(path) {
             true => path.to_path_buf(),
             false => path.parent().expect("an Explorer item has a parent").to_path_buf(),
         }
@@ -957,6 +977,17 @@ mod tests {
         assert_eq!(names(&tree), [("vfs".to_string(), 1), ("folder".to_string(), 1), ("a.txt".to_string(), 2)]);
         tree.set_provider_children(root.join("vfs"), Ok(vec![("src".into(), files::DIRECTORY), ("b.md".into(), files::FILE)]));
         assert_eq!(names(&tree), [("vfs".to_string(), 1), ("src".to_string(), 2), ("b.md".to_string(), 2), ("folder".to_string(), 1), ("a.txt".to_string(), 2)]);
+        // The file operations take the provider's resources and listing, never the disk's at the same path.
+        let src = root.join("vfs/src");
+        assert_eq!((tree.resource(&src).scheme.as_str(), tree.resource(&src).authority.as_str()), ("vscode-vfs", "github"));
+        assert_eq!(tree.resource(&root.join("folder/a.txt")).scheme, "file");
+        assert!(tree.is_folder(&src) && !tree.is_folder(&root.join("vfs/b.md")));
+        assert_eq!(tree.folder_for(&root.join("vfs/b.md")), root.join("vfs"));
+        assert_eq!(tree.child_names(&root.join("vfs")), ["src", "b.md"], "not the disk's a.txt");
+        tree.take_provider_reads();
+        tree.forget_provider_children();
+        names(&tree);
+        assert_eq!(tree.take_provider_reads().len(), 1, "read again after a change");
         std::fs::remove_dir_all(root).unwrap();
     }
 
