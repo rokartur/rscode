@@ -753,16 +753,24 @@ impl Workbench {
             .child(div().pt(px(5.)).text_size(px(35.1)).line_height(px(42.)).whitespace_nowrap().child(crate::product::name_long()))
             .child(div().mt(px(10.92)).mb(px(18.2)).text_size(px(18.2)).line_height(px(25.48)).text_color(self.color("descriptionForeground")).child("Editing evolved"));
         let footer = div().flex().justify_center().child(self.welcome_show_on_startup(cx));
-        // media/gettingStarted.css `.gettingStartedCategoriesContainer`: columns 1fr 6fr 1fr 6fr 1fr, at most 1200px;
-        // `height-constrained` drops the header and puts the columns in the grid's first two tracks.
+        // media/gettingStarted.css `.gettingStartedCategoriesContainer`: columns 1fr 6fr 1fr 6fr 1fr, at most 1200px.
+        // `height-constrained` hides the header; its `grid-template-areas` has rows of unequal length, which the browser
+        // drops as invalid, so the columns keep the base areas' tracks.
         let grid = div().w_full().max_w(px(1200.)).mx_auto().min_h(px(content_height)).flex().flex_col();
+        let columns = |left, right| {
+            div()
+                .flex_1()
+                .flex()
+                .child(div().w(relative(1. / 15.)))
+                .child(column(left).debug_selector(|| "welcome-left-column".into()).w(relative(6. / 15.)))
+                .child(div().w(relative(1. / 15.)))
+                .child(column(right).debug_selector(|| "welcome-right-column".into()).w(relative(6. / 15.)))
+        };
+        let wide = |child: Div| div().ml(relative(1. / 15.)).w(relative(13. / 15.)).child(child);
         let grid = match (width_constrained, height_constrained) {
             (true, _) => grid.child(column(left)).child(column(right)).child(footer),
-            (false, true) => grid.child(div().flex_1().flex().child(column(left).w(relative(1. / 15.))).child(column(right).w(relative(6. / 15.)))).child(footer),
-            (false, false) => grid
-                .child(div().ml(relative(1. / 15.)).w(relative(13. / 15.)).child(header))
-                .child(div().flex_1().flex().child(div().w(relative(1. / 15.))).child(column(left).w(relative(6. / 15.))).child(div().w(relative(1. / 15.))).child(column(right).w(relative(6. / 15.))))
-                .child(div().ml(relative(1. / 15.)).w(relative(13. / 15.)).child(footer)),
+            (false, true) => grid.child(columns(left, right)).child(wide(footer)),
+            (false, false) => grid.child(wide(header)).child(columns(left, right)).child(wide(footer)),
         };
         // gettingStarted.ts `categoriesPageScrollbar`, a DomScrollableElement with the default options.
         self.dom_scrollable("welcome-categories", None, div().id("welcome-categories").px(px(24.)).py(px(12.)).child(grid), cx).size_full()
@@ -1824,6 +1832,24 @@ mod tests {
         assert_eq!(run(1200., cx), (2, false), "wide: a group beside the page");
         let page_group = workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order()[0]);
         assert!(workbench.read_with(cx, |workbench, _| workbench.editors.group_active_tab(page_group).unwrap().document().is(WALKTHROUGH_SCHEME, Path::new(GETTING_STARTED_PATH))));
+    }
+
+    /// gettingStarted.css `height-constrained`: a short, wide page hides the header and keeps the columns' 1fr 6fr 1fr
+    /// 6fr 1fr tracks, the two columns as wide as each other and apart.
+    #[gpui::test]
+    fn a_short_page_keeps_the_columns_side_by_side_and_apart(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        cx.simulate_resize(gpui::size(px(1200.), px(560.)));
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_welcome_page(false, window, cx));
+        cx.run_until_parked();
+        let size = workbench.read_with(cx, |workbench, _| workbench.welcome.size.get());
+        assert!(size.width > px(400.) && size.height <= px(600.), "the page is height-constrained only: {size:?}");
+        let left = cx.debug_bounds("welcome-left-column").expect("the page draws its left column");
+        let right = cx.debug_bounds("welcome-right-column").expect("the page draws its right column");
+        assert_eq!(left.size.width, right.size.width);
+        assert!(left.right() < right.left(), "the left column ends at {:?}, past the right one's start {:?}", left.right(), right.left());
     }
 
     /// startupPage.ts `run`: `workbench.startupEditor` `terminal` opens a terminal editor.
