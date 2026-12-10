@@ -132,7 +132,7 @@ fn main_diagnostics(cx: &mut App) -> crate::diagnostics::MainDiagnostics {
     let mut windows = Vec::new();
     for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<crate::workbench::Workbench>()) {
         let _ = handle.update(cx, |workbench, _, _| {
-            let folders = workbench.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect()).unwrap_or_default();
+            let folders = workbench.workspace().map(|workspace| workspace.folders.iter().map(Into::into).collect()).unwrap_or_default();
             windows.push(crate::diagnostics::WindowDiagnostics { id: handle.window_id().as_u64(), pid: main_pid, title: workbench.window_title(), folders });
         });
     }
@@ -193,7 +193,7 @@ mod tests {
         let (workbench, cx) = cx.add_window_view(|_, cx| crate::workbench::Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         let title = workbench.read_with(cx, |workbench, _| workbench.window_title());
         let windows: Vec<_> = cx.cx.update(main_diagnostics).windows.into_iter().map(|window| (window.pid, window.title, window.folders)).collect();
-        assert_eq!(windows, [(std::process::id(), title, vec![folder.clone()])]);
+        assert_eq!(windows, [(std::process::id(), title, vec![crate::diagnostics::DiagnosticsFolder::Local(folder.clone())])]);
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

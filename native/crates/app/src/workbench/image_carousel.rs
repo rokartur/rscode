@@ -23,18 +23,28 @@ const MEDIA_EXTENSIONS: [&str; 12] = ["png", "jpg", "jpeg", "jpe", "gif", "webp"
 impl Workbench {
     pub(super) fn register_image_carousel_commands(&mut self) {
         self.commands.register("workbench.action.openImagesInCarousel", |workbench, args, window, cx| {
-            let resource = args.first().and_then(|arg| arg["path"].as_str()).map(PathBuf::from);
-            workbench.open_images_in_carousel(resource, window, cx);
+            let resource = args.first().filter(|arg| arg["path"].is_string());
+            // Without a resource the first root (`folders[0].uri`) is the folder read.
+            let first = workbench.workspace().and_then(|workspace| workspace.folders.first());
+            let local = resource.map_or(first.is_none_or(|folder| folder.local_path().is_some()), |arg| arg["scheme"].as_str().is_none_or(crate::editor::on_disk));
+            workbench.open_images_in_carousel(resource.and_then(|arg| arg["path"].as_str()).map(PathBuf::from), local, window, cx);
             Outcome::done()
         });
     }
 
     /// `OpenImagesInCarouselFromExplorerAction.run`: one media file opens its folder's media at it; a selection
     /// opens its files and its folders' media; no selection opens the right-clicked folder or the first root.
-    fn open_images_in_carousel(&mut self, resource: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    /// `collectImageFilesFromFolder` reads through the folder's file system provider, so an item, `resource` or first
+    /// root of another scheme is never the local folder at its path: reading it fails here.
+    fn open_images_in_carousel(&mut self, resource: Option<PathBuf>, local: bool, window: &mut Window, cx: &mut Context<Self>) {
         let context = self.folder.as_ref().map(|tree| tree.context(true, false)).unwrap_or_default();
+        let all_local = self.folder.as_ref().is_none_or(|tree| context.iter().all(|path| tree.is_local(path)));
         let mut start = None;
-        let images = match self.carousel_media(&context, resource, &mut start) {
+        let images = match all_local && (local || !context.is_empty()) {
+            true => self.carousel_media(&context, resource, &mut start),
+            false => Err(std::io::Error::other("no file system provider here reads the folder")),
+        };
+        let images = match images {
             Ok(images) => images,
             Err(_) => {
                 self.notify_error("Could not read folder contents.");

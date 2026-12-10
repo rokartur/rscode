@@ -1258,3 +1258,88 @@ fn the_context_menu_hands_a_root_its_uri(cx: &mut TestAppContext) {
     assert_eq!(root_command_args(&workbench, &host, below, window_cx), [json!("root.cmd"), local(&dir), json!([])], "a file root is as before");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// contextkeys.ts `ResourceContextKey` and explorerView.ts `setContextKeys` of a focused `vscode-vfs` root: its URI's
+/// keys (`uriToPath` is the URI's path, `isFileSystemResource` = `fileService.hasProvider`), the read-only state and
+/// the trash of its resource, not of the local folder at its path. imageCarousel's `collectImageFilesFromFolder` reads
+/// the root through its provider, never the local images at its path.
+#[gpui::test]
+fn a_vfs_root_has_the_resource_keys_of_its_uri(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-vfs-root-keys-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("vfs")).unwrap();
+    std::fs::write(dir.join("vfs/p.png"), "").unwrap();
+    let (vfs, uri) = (dir.join("vfs"), crate::vfs(&dir.join("vfs")));
+    let workspace = Workspace { file: None, folders: vec![WorkspaceFolder::new(uri.clone(), "vfs".into())], transient: false };
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.skip_dialogs = true;
+        window.focus(&workbench.explorer.focus, cx);
+        workbench
+    });
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| workbench.readonly_overrides.insert(("file".into(), vfs.clone()), true));
+    select(&workbench, &vfs, cx);
+    let keys = |cx: &mut VisualTestContext| {
+        let context = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
+        ["resource", "resourceScheme", "resourceFilename", "resourceDirname", "resourcePath", "resourceExtname", "isFileSystemResource", "explorerResourceReadonly", "explorerResourceMoveableToTrash"].map(|key| context[key].clone())
+    };
+    let parent = Uri::file(&dir.to_string_lossy()).path;
+    assert_eq!(keys(cx), [json!(uri.to_string(false)), json!("vscode-vfs"), json!("vfs"), json!(parent), json!(uri.path), json!(""), json!(false), json!(false), json!(false)]);
+    workbench.update(cx, |workbench, _| workbench.file_system_providers.insert("vscode-vfs".into()));
+    assert_eq!(keys(cx)[6], json!(true), "with its provider registered");
+    let revealed = workbench.update_in(cx, |workbench, window, _| workbench.paths_to_reveal(workbench.multi_selected(&[], window)));
+    assert_eq!(revealed, Vec::<PathBuf>::new(), "Reveal in Finder of the selected vfs root reveals no local path");
+    run(&workbench, "copyFilePath", cx);
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(vfs.to_string_lossy().into_owned()), "Copy Path copies a provider item's label too");
+    // An active vfs editor with the Explorer blurred: Reveal in Finder takes no local path (`toLocalFileUri`).
+    workbench.update_in(cx, |workbench, window, cx| {
+        let mut document = crate::editor::TextDocument::untitled(&vfs.join("p.png"), "", None, &workbench.languages, &workbench.settings.lock().unwrap());
+        document.scheme = "vscode-vfs".into();
+        workbench.editors.open(document, false);
+        window.blur(cx);
+        cx.notify();
+    });
+    let revealed = workbench.update_in(cx, |workbench, window, _| workbench.multi_selected(&[], window));
+    assert_eq!(revealed, Some(Vec::new()), "the active vfs editor reveals no local path");
+    // A folder the provider listed, with nothing at its path on the disk.
+    workbench.update(cx, |workbench, _| workbench.folder.as_ref().unwrap().set_provider_children(vfs.clone(), Ok(vec![("d".into(), files::DIRECTORY)])));
+    select(&workbench, &vfs.join("d"), cx);
+    let context = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
+    assert_eq!((&context["explorerResourceIsFolder"], &context["resource"]), (&json!(true), &json!(format!("{}/d", uri.to_string(false)))));
+    select(&workbench, &vfs, cx);
+
+    let notified = |cx: &mut VisualTestContext| workbench.update(cx, |workbench, _| workbench.notifications.model.items.drain(..).map(|item| item.message.raw).collect::<Vec<_>>());
+    run(&workbench, "workbench.action.openImagesInCarousel", cx);
+    assert_eq!(notified(cx), ["Could not read folder contents."], "the selected root");
+    workbench.update_in(cx, |workbench, window, cx| {
+        let tree = workbench.folder.as_mut().unwrap();
+        tree.selected.clear();
+        tree.focused = None;
+        drop(workbench.execute_command("workbench.action.openImagesInCarousel", vec![uri.to_json()], window, cx));
+    });
+    assert_eq!(notified(cx), ["Could not read folder contents."], "the root's URI as the argument");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.openImagesInCarousel", Vec::new(), window, cx)));
+    assert_eq!(notified(cx), ["Could not read folder contents."], "no selection: the first root");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// imageCarousel.contribution.ts `OpenImagesInCarouselFromExplorerAction`: with nothing selected it opens the media of
+/// the first root, a `file` folder read from the disk.
+#[gpui::test]
+fn the_carousel_of_no_selection_opens_the_media_of_the_first_file_root(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("carousel-first-root", cx);
+    std::fs::write(dir.join("p.png"), "").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let tree = workbench.folder.as_mut().unwrap();
+        tree.selected.clear();
+        tree.focused = None;
+        drop(workbench.execute_command("workbench.action.openImagesInCarousel", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    let notified = workbench.update(cx, |workbench, _| workbench.notifications.model.items.drain(..).map(|item| item.message.raw).collect::<Vec<_>>());
+    assert_eq!(notified, Vec::<String>::new(), "the folder's one image opens, with no error and no `No images found`");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -738,15 +738,15 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::OpenEditorsContext, None, "workbench.action.files.revert", "Revert File", "2_save", 20., Some("!groupFocusedInOpenEditors && !readonlyEditorFocusedInOpenEditors && resourceScheme != 'untitled' && !autoSaveAfterShortDelayContext"), Some("dirtyEditorFocusedInOpenEditors")),
     (MenuId::OpenEditorsContext, None, "workbench.files.action.saveAllInGroup", "Save All", "2_save", 30., Some("groupFocusedInOpenEditors"), Some("dirtyWorkingCopies")),
     (MenuId::OpenEditorsContext, None, "workbench.files.action.compareWithSaved", "Compare with Saved", "3_compare", 10., Some("isFileSystemResource && !autoSaveAfterShortDelayContext && !listDoubleSelection"), Some("dirtyEditorFocusedInOpenEditors")),
-    (MenuId::OpenEditorsContext, None, "compareFiles", "Compare with Selected", "3_compare", 20., Some("hasResource && resourceSelectedForCompare && (isFileSystemResource || resourceScheme == 'untitled') && !listDoubleSelection"), None),
-    (MenuId::OpenEditorsContext, None, "selectForCompare", "Select for Compare", "3_compare", 30., Some("hasResource && (isFileSystemResource || resourceScheme == 'untitled') && !listDoubleSelection"), None),
-    (MenuId::OpenEditorsContext, None, "compareSelected", "Compare Selected", "3_compare", 30., Some("hasResource && listDoubleSelection && openEditorsSelectedFileOrUntitled"), None),
+    (MenuId::OpenEditorsContext, None, "compareFiles", "Compare with Selected", "3_compare", 20., Some("resourceSet && resourceSelectedForCompare && (isFileSystemResource || resourceScheme == 'untitled') && !listDoubleSelection"), None),
+    (MenuId::OpenEditorsContext, None, "selectForCompare", "Select for Compare", "3_compare", 30., Some("resourceSet && (isFileSystemResource || resourceScheme == 'untitled') && !listDoubleSelection"), None),
+    (MenuId::OpenEditorsContext, None, "compareSelected", "Compare Selected", "3_compare", 30., Some("resourceSet && listDoubleSelection && openEditorsSelectedFileOrUntitled"), None),
     (MenuId::OpenEditorsContext, None, "workbench.action.closeActiveEditor", "Close", "4_close", 10., Some("!groupFocusedInOpenEditors"), None),
     (MenuId::OpenEditorsContext, None, "workbench.action.closeOtherEditors", "Close Others", "4_close", 20., Some("!groupFocusedInOpenEditors"), None),
     (MenuId::OpenEditorsContext, None, "workbench.action.closeUnmodifiedEditors", "Close Saved", "4_close", 30., None, None),
     (MenuId::OpenEditorsContext, None, "workbench.action.closeEditorsInGroup", "Close All", "4_close", 40., None, None),
     // fileActions.contribution.ts, the ExplorerContext items of the commands the port has.
-    (MenuId::ExplorerContext, None, "explorer.openToSide", "Open to the Side", "navigation", 10., Some("!explorerResourceIsFolder && hasResource"), None),
+    (MenuId::ExplorerContext, None, "explorer.openToSide", "Open to the Side", "navigation", 10., Some("!explorerResourceIsFolder && resourceSet"), None),
     (MenuId::ExplorerContext, None, "explorer.openWith", "Open With...", "navigation", 20., Some("!explorerResourceIsFolder && explorerResourceAvailableEditorIds"), None),
     (MenuId::ExplorerContext, None, "explorer.newFile", "New File...", "navigation", 4., Some("explorerResourceIsFolder"), Some("!explorerResourceReadonly")),
     (MenuId::ExplorerContext, None, "explorer.newFolder", "New Folder...", "navigation", 6., Some("explorerResourceIsFolder"), Some("!explorerResourceReadonly")),
@@ -754,11 +754,11 @@ const WORKBENCH_MENUS: &[Row] = &[
     // preferences.contribution.ts.
     (MenuId::ExplorerContext, None, "_workbench.action.openFolderSettings", "Open Folder Settings", "2_workspace", 20., Some("explorerResourceIsRoot && explorerResourceIsFolder"), None),
     (MenuId::ExplorerContext, None, "removeRootFolder", "Remove Folder from Workspace", "2_workspace", 30., Some("explorerResourceIsRoot && explorerResourceIsFolder && workspaceFolderCount != '0' && (enterMultiRootWorkspaceSupport || workbenchState == 'workspace')"), None),
-    (MenuId::ExplorerContext, None, "compareFiles", "Compare with Selected", "3_compare", 20., Some("!explorerResourceIsFolder && hasResource && resourceSelectedForCompare && !listDoubleSelection"), None),
-    (MenuId::ExplorerContext, None, "selectForCompare", "Select for Compare", "3_compare", 30., Some("!explorerResourceIsFolder && hasResource && !listDoubleSelection"), None),
-    (MenuId::ExplorerContext, None, "compareSelected", "Compare Selected", "3_compare", 30., Some("!explorerResourceIsFolder && hasResource && listDoubleSelection"), None),
-    // timeline.contribution.ts; the port's resource keys name `resourceSet` `hasResource`.
-    (MenuId::ExplorerContext, None, "files.openTimeline", "Open Timeline", "4_timeline", 1., Some("hasResource && timelineHasProvider"), None),
+    (MenuId::ExplorerContext, None, "compareFiles", "Compare with Selected", "3_compare", 20., Some("!explorerResourceIsFolder && resourceSet && resourceSelectedForCompare && !listDoubleSelection"), None),
+    (MenuId::ExplorerContext, None, "selectForCompare", "Select for Compare", "3_compare", 30., Some("!explorerResourceIsFolder && resourceSet && !listDoubleSelection"), None),
+    (MenuId::ExplorerContext, None, "compareSelected", "Compare Selected", "3_compare", 30., Some("!explorerResourceIsFolder && resourceSet && listDoubleSelection"), None),
+    // timeline.contribution.ts.
+    (MenuId::ExplorerContext, None, "files.openTimeline", "Open Timeline", "4_timeline", 1., Some("resourceSet && timelineHasProvider"), None),
     (MenuId::ExplorerContext, None, "revealFileInOS", "Reveal in Finder", "navigation", 20., Some("resourceScheme == 'file' || resourceScheme == 'vscode-userdata'"), None),
     // imageCarousel.contribution.ts `OpenImagesInCarouselFromExplorerAction`.
     (MenuId::ExplorerContext, None, "workbench.action.openImagesInCarousel", "Open in Images Preview", "navigation", 25., Some("config.imageCarousel.explorerContextMenu.enabled && (explorerResourceIsFolder || resourceExtname =~ /^\\.(png|jpg|jpeg|jpe|gif|webp|svg|bmp|ico|mp4|webm|mov)$/i)"), None),

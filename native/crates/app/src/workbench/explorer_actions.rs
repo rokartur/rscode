@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use config::configuration::Overrides;
+use config::workspace::{WorkspaceFolder, folder_key};
 use files::Resource;
 use files::operations::{FileEdit, FileEditOptions, FileUndo};
 use gpui::{AsyncWindowContext, Context, Div, DragMoveEvent, ExternalPaths, FocusHandle, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, PromptLevel, Rgba, ScrollHandle, StyledText, Subscription, Task, WeakEntity, Window, deferred, div, prelude::*, px};
@@ -28,6 +29,7 @@ use crate::input_box::InputBox;
 use crate::menus::MenuId;
 use crate::editor::edit_stack::UndoElement;
 use crate::undo_redo::Direction;
+use crate::uri::Uri;
 
 #[cfg(test)]
 mod tests;
@@ -127,11 +129,11 @@ impl Workbench {
         });
         self.commands.register("filesExplorer.paste", |workbench, _, window, cx| workbench.paste_explorer_items(window, cx));
         self.commands.register("copyFilePath", |workbench, args, window, cx| {
-            let resources = workbench.multi_selected_resources(&args, window);
+            let resources = workbench.selected_resources(&args, false, window).unwrap_or_default();
             workbench.copy_paths_to_clipboard(false, resources, cx)
         });
         self.commands.register("copyRelativeFilePath", |workbench, args, window, cx| {
-            let resources = workbench.multi_selected_resources(&args, window);
+            let resources = workbench.selected_resources(&args, false, window).unwrap_or_default();
             workbench.copy_paths_to_clipboard(true, resources, cx)
         });
         self.commands.register("workbench.action.files.copyPathOfActiveFile", |workbench, _, _, cx| {
@@ -139,11 +141,11 @@ impl Workbench {
             workbench.copy_paths_to_clipboard(false, resources, cx)
         });
         self.commands.register("revealFileInOS", |workbench, args, window, cx| {
-            let resources = workbench.multi_selected_resources(&args, window);
+            let resources = workbench.multi_selected(&args, window);
             workbench.reveal_in_os(resources, cx)
         });
         self.commands.register("workbench.action.files.revealActiveFileInWindows", |workbench, _, _, cx| {
-            let resources = workbench.editors.active().map(|editor| editor.document().path.clone()).into_iter().collect();
+            let resources = workbench.active_file_to_reveal();
             workbench.reveal_in_os(resources, cx)
         });
         self.register_explorer_view_actions();
@@ -247,19 +249,57 @@ impl Workbench {
         Outcome::done()
     }
 
-    /// files.ts `getMultiSelectedResources`: the Explorer's context while it has focus, else the command's
-    /// resource, else the active editor's.
+    /// files.ts `getMultiSelectedResources` as local paths; see `multi_selected`.
     pub(super) fn multi_selected_resources(&self, args: &[Value], window: &Window) -> Vec<PathBuf> {
+        self.multi_selected(args, window).unwrap_or_default()
+    }
+
+    /// files.ts `getMultiSelectedResources` for callers that act on local paths (reveal, terminal, compare, find in
+    /// folder): a resource no disk path stands for (`toLocalFileUri`: `file` and `vscode-userdata`, `editor::on_disk`)
+    /// is left out, and a selection of only such items is empty, not `None`.
+    pub(super) fn multi_selected(&self, args: &[Value], window: &Window) -> Option<Vec<PathBuf>> {
+        self.selected_resources(args, true, window)
+    }
+
+    /// files.ts `getMultiSelectedResources`: the Explorer's context while it has focus, else the command's
+    /// resource, else the active editor's; `None` without any. With `local_only`, the resources on the disk only.
+    fn selected_resources(&self, args: &[Value], local_only: bool, window: &Window) -> Option<Vec<PathBuf>> {
         if let Some(tree) = self.folder.as_ref().filter(|_| self.explorer.focus.is_focused(window)) {
             let context = tree.context(true, true);
             if !context.is_empty() {
-                return context;
+                return Some(context.into_iter().filter(|path| !local_only || tree.is_local(path)).collect());
             }
         }
-        if let Some(path) = args.first().and_then(|uri| uri["path"].as_str()) {
-            return vec![PathBuf::from(path)];
+        if let Some(uri) = args.first().filter(|uri| uri["path"].is_string()) {
+            return Some(uri["path"].as_str().filter(|_| !local_only || uri["scheme"].as_str().is_none_or(crate::editor::on_disk)).map(PathBuf::from).into_iter().collect());
         }
-        self.editors.active().map(|editor| editor.document().path.clone()).into_iter().collect()
+        let document = self.editors.active()?.document();
+        Some((!local_only || crate::editor::on_disk(&document.scheme)).then(|| document.path.clone()).into_iter().collect())
+    }
+
+    /// electron-browser fileActions.contribution.ts REVEAL_ACTIVE_FILE_IN_OS: the active editor's `file` resource
+    /// (`filterByScheme: [Schemas.file]`), else none, so `revealResourcesInOS` reveals the first folder.
+    pub(super) fn active_file_to_reveal(&self) -> Option<Vec<PathBuf>> {
+        self.editors.active().map(|editor| editor.document()).filter(|document| document.scheme == "file").map(|document| vec![document.path.clone()])
+    }
+
+    /// fileCommands.ts REMOVE_ROOT_FOLDER_COMMAND_ID: `getMultiSelectedResources` kept to the workspace folders, a
+    /// root of any scheme (`extUri.isEqual` with each folder's `uri`).
+    pub(super) fn selected_roots(&self, args: &[Value], window: &Window) -> Vec<WorkspaceFolder> {
+        let folders = self.workspace().map(|workspace| workspace.folders.clone()).unwrap_or_default();
+        if let Some(tree) = self.folder.as_ref().filter(|_| self.explorer.focus.is_focused(window)) {
+            let context = tree.context(true, true);
+            if !context.is_empty() {
+                // Rows are keyed by path: a row at a root's path is the first root there.
+                return context.iter().filter_map(|path| folders.iter().find(|folder| folder.fs_path() == path)).cloned().collect();
+            }
+        }
+        let argument = args.first().filter(|uri| uri["path"].is_string()).and_then(|uri| Uri::from_json(uri).ok());
+        let is_selected = |folder: &WorkspaceFolder| match &argument {
+            Some(uri) => folder_key(folder) == folder_key(&WorkspaceFolder::new(uri.clone(), String::new())),
+            None => self.editors.active().is_some_and(|editor| editor.document().scheme == "file" && folder.local_path() == Some(editor.document().path.as_path())),
+        };
+        folders.into_iter().filter(|folder| is_selected(folder)).collect()
     }
 
     /// fileCommands.ts `resourcesToClipboard`: one path per line, with `explorer.copyPathSeparator` or
@@ -279,16 +319,26 @@ impl Workbench {
         Outcome::done()
     }
 
-    /// electron-browser fileCommands.ts `revealResourcesInOS`: each resource selected in Finder, else the first
-    /// workspace folder.
-    fn reveal_in_os(&mut self, mut resources: Vec<PathBuf>, cx: &mut Context<Self>) -> Outcome {
-        if resources.is_empty() {
-            resources.extend(self.workspace().and_then(|workspace| workspace.folders.first()).and_then(|folder| folder.local_path()).map(Path::to_path_buf));
-        }
-        for path in resources {
+    /// electron-browser fileCommands.ts `revealResourcesInOS`: each resource selected in Finder.
+    fn reveal_in_os(&self, resources: Option<Vec<PathBuf>>, cx: &mut Context<Self>) -> Outcome {
+        for path in self.paths_to_reveal(resources) {
             cx.reveal_path(&path);
         }
         Outcome::done()
+    }
+
+    /// `revealResourcesInOS`'s resources: the selected ones with a local path (`toLocalFileUri`), and the first
+    /// workspace folder only when nothing is selected (`resources.length` 0), not for a selection of another scheme.
+    pub(super) fn paths_to_reveal(&self, resources: Option<Vec<PathBuf>>) -> Vec<PathBuf> {
+        match resources {
+            Some(resources) => resources,
+            None => self.workspace().and_then(|workspace| workspace.folders.first()).and_then(|folder| folder.local_path()).map(Path::to_path_buf).into_iter().collect(),
+        }
+    }
+
+    /// `fileService.hasProvider` for `scheme`: the disk's schemes and the extensions' registered providers.
+    pub(super) fn has_file_system_provider(&self, scheme: &str) -> bool {
+        crate::editor::on_disk(scheme) || self.file_system_providers.contains(scheme)
     }
 
     /// The Explorer's context keys (explorerView.ts `setContextKeys`, `onFocusChanged`, `itemsCopied`).
@@ -329,16 +379,18 @@ impl Workbench {
         let Some(stat) = tree.focused.clone().or_else(|| tree.workspace.folders.last().map(|folder| folder.fs_path().to_path_buf())) else { return };
         let is_root = tree.focused.is_none() || tree.is_root(&stat);
         context.insert("explorerResourceIsRoot".into(), json!(is_root));
-        context.insert("explorerResourceIsFolder".into(), json!(is_root || stat.is_dir()));
+        context.insert("explorerResourceIsFolder".into(), json!(is_root || tree.is_folder(&stat)));
         // explorerView.ts `setContextKeys`: the ids of the editors that can open the focused resource.
         if let Some(focused) = &tree.focused {
             let ids: Vec<String> = self.resource_editors("file", focused, false).into_iter().map(|(id, ..)| id).collect();
             context.insert("explorerResourceAvailableEditorIds".into(), json!(ids.join(",")));
         }
-        context.insert("explorerResourceReadonly".into(), json!(self.readonly("file", &stat).is_some()));
+        // `stat.isReadonly` of the item's resource: an item of another scheme is not looked up on the disk at its path.
+        context.insert("explorerResourceReadonly".into(), json!(self.readonly(&tree.resource(&stat).scheme, &stat).is_some()));
         let parent = if is_root { None } else { stat.parent() };
-        context.insert("explorerResourceParentReadOnly".into(), json!(parent.is_some_and(|parent| self.readonly("file", parent).is_some())));
-        context.insert("explorerResourceMoveableToTrash".into(), json!(tree.focused.is_some() && self.setting("files.enableTrash") == json!(true)));
+        context.insert("explorerResourceParentReadOnly".into(), json!(parent.is_some_and(|parent| self.readonly(&tree.resource(parent).scheme, parent).is_some())));
+        // A provider's item is deleted without the trash (`FileSystemProviderCapabilities.Trash` is the disk's).
+        context.insert("explorerResourceMoveableToTrash".into(), json!(tree.focused.is_some() && tree.is_local(&stat) && self.setting("files.enableTrash") == json!(true)));
         context.insert("explorerResourceCut".into(), json!(tree.cut && !tree.clipboard.is_empty()));
         context.insert("fileCopied".into(), json!(tree.file_copied));
         let navigation = focused_index.and_then(|index| tree.navigation(&rows[index]));
@@ -358,11 +410,15 @@ impl Workbench {
     /// explorerView.ts `resourceContext` (contextkeys.ts `ResourceContextKey`) of the focused row, in the view's scope:
     /// while the Explorer has focus it replaces the editor's resource keys, and no focused row clears them.
     fn explorer_resource_context(&self, stat: Option<&Path>, context: &mut HashMap<String, Value>) {
-        let keys = ["resource", "resourceScheme", "resourceFilename", "resourceDirname", "resourcePath", "resourceLangId", "resourceExtname", "hasResource", "isFileSystemResource"];
+        let keys = ["resource", "resourceScheme", "resourceFilename", "resourceDirname", "resourcePath", "resourceLangId", "resourceExtname", "resourceSet", "isFileSystemResource"];
         for key in keys {
             context.remove(key);
         }
         let Some(stat) = stat else { return };
+        if let Some(resource) = self.folder.as_ref().and_then(|tree| tree.provider_resource(stat)) {
+            let has_provider = self.has_file_system_provider(&resource.scheme);
+            return non_file_resource_context(&resource, self.languages.guess_language(Path::new(resource.basename()), ""), has_provider, context);
+        }
         context.insert("resource".into(), json!(crate::editor::uri_string("file", stat)));
         context.insert("resourceScheme".into(), json!("file"));
         context.insert("resourceFilename".into(), json!(stat.file_name().map(|name| name.to_string_lossy()).unwrap_or_default()));
@@ -370,7 +426,7 @@ impl Workbench {
         context.insert("resourcePath".into(), json!(stat.to_string_lossy()));
         context.insert("resourceLangId".into(), json!(self.languages.guess_language(stat, "")));
         context.insert("resourceExtname".into(), json!(stat.extension().map(|ext| format!(".{}", ext.to_string_lossy())).unwrap_or_default()));
-        context.insert("hasResource".into(), json!(true));
+        context.insert("resourceSet".into(), json!(true));
         context.insert("isFileSystemResource".into(), json!(true));
     }
 
@@ -1639,6 +1695,22 @@ fn resource(path: &Path) -> Resource {
 /// `FileTree::exists` from a task: a provider item as its provider last listed it, else the disk.
 fn tree_exists(workbench: &WeakEntity<Workbench>, cx: &AsyncWindowContext, path: &Path) -> bool {
     workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().is_some_and(|tree| tree.exists(path))).unwrap_or(false)
+}
+
+/// contextkeys.ts `AbstractResourceContextKey.set` of a resource of another scheme: its URI, `uriToPath` (the URI's
+/// path), `basename`/`extname` of the path, and `fileService.hasProvider`.
+fn non_file_resource_context(resource: &Resource, language: Option<&str>, has_provider: bool, context: &mut HashMap<String, Value>) {
+    let uri = Uri { scheme: resource.scheme.clone(), authority: resource.authority.clone(), path: resource.path.clone(), query: resource.query.clone(), fragment: String::new() };
+    let name = resource.basename();
+    context.insert("resource".into(), json!(uri.to_string(false)));
+    context.insert("resourceScheme".into(), json!(resource.scheme));
+    context.insert("resourceFilename".into(), json!(name));
+    context.insert("resourceDirname".into(), json!(resource.dirname().path));
+    context.insert("resourcePath".into(), json!(resource.path));
+    context.insert("resourceLangId".into(), json!(language));
+    context.insert("resourceExtname".into(), json!(file_actions::extname(name)));
+    context.insert("resourceSet".into(), json!(true));
+    context.insert("isFileSystemResource".into(), json!(has_provider));
 }
 
 /// How clicks act on list rows; the defaults are Cmd for multi-selection and single clicks to open and expand.

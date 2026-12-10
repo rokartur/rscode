@@ -199,7 +199,7 @@ fn open_folder_link(workbench: &WeakEntity<Workbench>, uri: &Uri, cx: &mut Async
     let path = PathBuf::from(&uri.path);
     workbench
         .update_in(cx, |workbench, window, cx| {
-            let inside = workbench.workspace().is_some_and(|workspace| workspace.folders.iter().any(|folder| path.starts_with(folder.fs_path())));
+            let inside = workbench.workspace().is_some_and(|workspace| workspace.folders.iter().any(|folder| folder.holds_file(&path)));
             if !inside || !path.is_dir() {
                 return false;
             }

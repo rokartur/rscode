@@ -58,6 +58,12 @@ impl WorkspaceFolder {
     pub fn local_path(&self) -> Option<&Path> {
         (self.uri.scheme == "file").then_some(self.fs_path.as_path())
     }
+
+    /// `extUri.isEqualOrParent(URI.file(path), folder.uri)`, as `isInsideWorkspace` and `getWorkspaceFolder` compare a
+    /// local path: only a `file` folder holds it, by path components (case-sensitive, as the Linux disk provider).
+    pub fn holds_file(&self, path: &Path) -> bool {
+        self.local_path().is_some_and(|folder| path.starts_with(folder))
+    }
 }
 
 impl Workspace {
@@ -124,6 +130,21 @@ impl Workspace {
             .max_by_key(|folder| folder.fs_path().components().count())
     }
 
+    /// `Workspace.getFolder` of a resource of `scheme` at `path`: the closest folder of that scheme, as
+    /// `TernarySearchTree.forUris` keys by scheme before the path; a `file` folder compared as `folder_of`, another
+    /// scheme's by path components, case kept.
+    pub fn folder_of_resource(&self, scheme: &str, path: &Path) -> Option<&WorkspaceFolder> {
+        let key = comparison_key(path);
+        self.folders
+            .iter()
+            .filter(|folder| folder.uri().scheme == scheme)
+            .filter(|folder| match folder.local_path() {
+                Some(folder) => key.starts_with(&comparison_key(folder)),
+                None => path.starts_with(folder.fs_path()),
+            })
+            .max_by_key(|folder| folder.fs_path().components().count())
+    }
+
     /// virtualWorkspace.ts `getVirtualWorkspaceLocation`: the first folder's URI when every folder is virtual. The
     /// workspace file is always on the disk here.
     pub fn virtual_location(&self) -> Option<&Uri> {
@@ -174,33 +195,48 @@ pub fn to_workspace_folders(configured: &[Value], workspace_file: &Path) -> Vec<
     stored_folders(configured, workspace_file).into_iter().map(|(folder, _)| folder).collect()
 }
 
+/// A `file` folder at `path`, named `name` or after its last segment.
+fn local_folder(path: PathBuf, name: Option<&str>) -> WorkspaceFolder {
+    let name = name.map(str::to_owned).unwrap_or_else(|| path.file_name().map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy()).into_owned());
+    WorkspaceFolder::file(path, name)
+}
+
+/// resources.ts `getComparisonKey` of a folder: a `file` folder's path as `comparison_key` folds it; another scheme's
+/// URI as `toString` writes it (authority and a drive letter lowercased, fragment kept), path case kept, as no file
+/// system provider here says its paths ignore case. The two never equal each other: a path does not start with
+/// `<scheme>:`.
+pub fn folder_key(folder: &WorkspaceFolder) -> String {
+    match folder.local_path() {
+        Some(path) => comparison_key(path),
+        None => folder.uri().to_string(false),
+    }
+}
+
 /// `toWorkspaceFolders` keeping each folder's entry (`IWorkspaceFolder.raw`).
 fn stored_folders(configured: &[Value], workspace_file: &Path) -> Vec<(WorkspaceFolder, Value)> {
     let relative_to = workspace_file.parent().unwrap_or(Path::new("/"));
     let mut folders: Vec<(WorkspaceFolder, Value)> = Vec::new();
     for configured in configured {
         let name = configured["name"].as_str().filter(|name| !name.is_empty());
-        let path = match (configured["path"].as_str(), configured["uri"].as_str()) {
+        let folder = match (configured["path"].as_str(), configured["uri"].as_str()) {
             (Some(""), _) => None,
-            (Some(path), _) => Some(resolve(relative_to, path)),
-            (None, Some(uri)) if uri.starts_with("file://") => uri.strip_prefix("file://").map(|rest| PathBuf::from(percent_decode(&rest[rest.find('/').unwrap_or(rest.len())..]))),
-            (None, Some(uri)) => {
-                let Ok(uri) = Uri::parse(uri) else { continue };
-                if folders.iter().any(|(folder, _)| folder.uri() == &uri) {
-                    continue;
-                }
+            (Some(path), _) => Some(local_folder(resolve(relative_to, path), name)),
+            (None, Some(uri)) if uri.starts_with("file://") => uri.strip_prefix("file://").map(|rest| local_folder(PathBuf::from(percent_decode(&rest[rest.find('/').unwrap_or(rest.len())..])), name)),
+            // `URI.parse`, its path made absolute.
+            (None, Some(uri)) => Uri::parse(uri).and_then(|uri| match uri.path.starts_with('/') {
+                true => Ok(uri),
+                false => uri.with(|uri| uri.path = format!("/{}", uri.path)),
+            }).ok().map(|uri| {
                 let name = name.map(str::to_owned).unwrap_or_else(|| uri.basename_or_authority().to_owned());
-                folders.push((WorkspaceFolder::new(uri, name), configured.clone()));
-                continue;
-            }
+                WorkspaceFolder::new(uri, name)
+            }),
             (None, None) => None,
         };
-        let Some(path) = path else { continue };
-        if folders.iter().any(|(folder, _)| comparison_key(folder.fs_path()) == comparison_key(&path)) {
+        let Some(folder) = folder else { continue };
+        if folders.iter().any(|(other, _)| folder_key(other) == folder_key(&folder)) {
             continue;
         }
-        let name = name.map(str::to_owned).unwrap_or_else(|| path.file_name().map_or_else(|| path.to_string_lossy(), |name| name.to_string_lossy()).into_owned());
-        folders.push((WorkspaceFolder::file(path, name), configured.clone()));
+        folders.push((folder, configured.clone()));
     }
     folders
 }
@@ -208,17 +244,17 @@ fn stored_folders(configured: &[Value], workspace_file: &Path) -> Vec<(Workspace
 /// configurationService.ts `doUpdateFolders` on the workspace file's `folders`: the entries of the folders left
 /// after `to_remove`, then `to_add` (folder and name) at `index` or the end, skipping folders already there and
 /// paths that are not folders. `None` when nothing changed.
-pub fn updated_folders(configured: &[Value], workspace_file: &Path, to_add: &[(WorkspaceFolder, Option<String>)], to_remove: &[PathBuf], index: Option<usize>) -> Option<Vec<Value>> {
+pub fn updated_folders(configured: &[Value], workspace_file: &Path, to_add: &[(WorkspaceFolder, Option<String>)], to_remove: &[WorkspaceFolder], index: Option<usize>) -> Option<Vec<Value>> {
     let current = stored_folders(configured, workspace_file);
-    let removed = |path: &Path| to_remove.iter().any(|remove| comparison_key(remove) == comparison_key(path));
-    let mut entries: Vec<Value> = current.iter().filter(|(folder, _)| !removed(folder.fs_path())).map(|(_, entry)| entry.clone()).collect();
+    let removed = |folder: &WorkspaceFolder| to_remove.iter().any(|remove| folder_key(remove) == folder_key(folder));
+    let mut entries: Vec<Value> = current.iter().filter(|(folder, _)| !removed(folder)).map(|(_, entry)| entry.clone()).collect();
     let mut changed = entries.len() != current.len();
     let config_folder = workspace_file.parent().unwrap_or(Path::new("/"));
     let kept = to_workspace_folders(&entries, workspace_file);
     let mut added = Vec::new();
     for (folder, name) in to_add {
         let Some(path) = folder.local_path() else {
-            if !kept.iter().any(|kept| kept.uri() == folder.uri()) {
+            if !kept.iter().any(|kept| folder_key(kept) == folder_key(folder)) {
                 added.push(stored_uri_folder(folder.uri(), name.as_deref()));
             }
             continue;
@@ -399,6 +435,68 @@ mod tests {
         assert_eq!(nested.folder_of(Path::new("/src/test/a")).unwrap().fs_path(), Path::new("/src/test"));
     }
 
+    /// `getFolder` keys by scheme: a local path is in the closest `file` folder even under a nearer folder of another
+    /// scheme at its path, and a resource of that scheme in its folder.
+    #[test]
+    fn a_local_path_is_in_the_folder_of_its_scheme() {
+        let local = |path: &str| WorkspaceFolder::file(PathBuf::from(path), String::new());
+        let memfs = |path: &str| WorkspaceFolder::new(Uri::new("memfs", "", path, "", "").unwrap(), String::new());
+        let found = |workspace: &Workspace, scheme: &str, path: &str| workspace.folder_of_resource(scheme, Path::new(path)).map(|folder| folder.uri().to_string(false));
+        let workspace = Workspace { file: None, folders: vec![local("/w"), memfs("/w/sub")], transient: false };
+        assert_eq!(found(&workspace, "file", "/w/sub/x"), Some("file:///w".to_owned()));
+        assert_eq!(found(&workspace, "memfs", "/w/sub/x"), Some("memfs:/w/sub".to_owned()));
+        assert_eq!(found(&workspace, "memfs", "/w/x"), None);
+        let reverse = Workspace { file: None, folders: vec![memfs("/w"), local("/w/sub")], transient: false };
+        assert_eq!(found(&reverse, "file", "/w/x"), None);
+        assert_eq!(found(&reverse, "file", "/W/SUB/x"), Some("file:///w/sub".to_owned()), "a file folder compared as folder_of");
+        assert_eq!(found(&reverse, "memfs", "/w/sub/x"), Some("memfs:/w".to_owned()));
+        assert_eq!(found(&reverse, "memfs", "/W/x"), None, "another scheme's path case kept");
+    }
+
+    /// `extUri.isEqualOrParent(URI.file(path), folder.uri)`: a `file` folder holds the paths below it and itself, a
+    /// folder of another scheme none.
+    #[test]
+    fn only_a_file_folder_holds_a_local_path() {
+        let path = PathBuf::from(Uri::file("/nonexistent/a").fs_path());
+        let local = WorkspaceFolder::file(path.clone(), String::new());
+        assert_eq!([local.holds_file(&path), local.holds_file(&path.join("b")), local.holds_file(path.parent().unwrap())], [true, true, false]);
+        let vfs = WorkspaceFolder::new(Uri::new("vscode-vfs", "github", &Uri::file("/nonexistent/a").path, "", "").unwrap(), String::new());
+        assert!(!vfs.holds_file(&path.join("b")));
+    }
+
+    /// workspaces.ts `toWorkspaceFolders`: duplicates dropped by `getComparisonKey`, which has the scheme in it, so a
+    /// `uri` entry and a `path` entry at one path are two folders; the authority's case is ignored; a relative `uri`
+    /// path is made absolute.
+    #[test]
+    fn a_uri_entry_and_a_path_at_one_path_are_two_folders() {
+        let configured = json!([{ "uri": "vscode-vfs://github/p" }, { "path": "/p" }, { "uri": "vscode-vfs://GitHub/p" }, { "uri": "file:///p" }, { "uri": "memfs:sample" }]);
+        let read = to_workspace_folders(configured.as_array().unwrap(), Path::new("/nonexistent/w.code-workspace"));
+        let read: Vec<(String, &str)> = read.iter().map(|folder| (folder.uri().to_string(false), folder.name.as_str())).collect();
+        assert_eq!(read, [("vscode-vfs://github/p".to_owned(), "p"), ("file:///p".to_owned(), "p"), ("memfs:/sample".to_owned(), "sample")]);
+    }
+
+    /// resources.ts `getComparisonKey` without a provider that ignores path case: the authority lowercased by
+    /// `toString`, the path's case and the fragment kept; a `file` folder keeps its existing key, and a folder of
+    /// another scheme never equals the local folder at its path.
+    #[test]
+    fn a_folder_key_compares_folders_of_another_scheme_by_uri() {
+        let vfs = |uri: &str| folder_key(&WorkspaceFolder::new(Uri::parse(uri).unwrap(), String::new()));
+        assert_eq!(vfs("vscode-vfs://GitHub/a"), vfs("vscode-vfs://github/a"));
+        assert_ne!(vfs("vscode-vfs://github/a#x"), vfs("vscode-vfs://github/a"));
+        assert_ne!(vfs("vscode-vfs://github/A"), vfs("vscode-vfs://github/a"));
+        assert_ne!(vfs("vscode-vfs://github/a"), folder_key(&WorkspaceFolder::file(PathBuf::from("/a"), String::new())));
+        assert_eq!(folder_key(&WorkspaceFolder::file(PathBuf::from("/A/b"), String::new())), comparison_key(Path::new("/A/b")));
+        let file = Path::new("/nonexistent/w.code-workspace");
+        let configured = json!([{ "uri": "vscode-vfs://github/a" }, { "path": "/a" }]);
+        let configured = configured.as_array().unwrap();
+        let vfs_folder = |uri: &str| WorkspaceFolder::new(Uri::parse(uri).unwrap(), String::new());
+        let removed = updated_folders(configured, file, &[], &[vfs_folder("vscode-vfs://GitHub/a")], None);
+        assert_eq!(removed, Some(vec![json!({ "path": "/a" })]), "removing the vfs folder keeps the local one at its path");
+        let removed = updated_folders(configured, file, &[], &[WorkspaceFolder::file(PathBuf::from("/a"), String::new())], None);
+        assert_eq!(removed, Some(vec![json!({ "uri": "vscode-vfs://github/a" })]), "removing the local folder keeps the vfs one at its path");
+        assert_eq!(updated_folders(&configured[..1], file, &[(vfs_folder("vscode-vfs://GitHub/a"), None)], &[], None), None, "the authority's case is ignored");
+    }
+
     #[test]
     fn folders_carry_the_uri_of_their_path() {
         let folder = &Workspace::folder(PathBuf::from("/src/a b")).folders[0];
@@ -463,7 +561,7 @@ mod tests {
         let configured = json!([{ "path": "a" }, { "path": "/nonexistent/b", "name": "B" }, { "path": "a" }]);
         let configured = configured.as_array().unwrap();
         let add = |path: &str, name: Option<&str>| (WorkspaceFolder::file(PathBuf::from(path), String::new()), name.map(str::to_owned));
-        assert_eq!(updated_folders(configured, file, &[], &[PathBuf::from("/nonexistent/B")], None), Some(vec![json!({ "path": "a" })]), "removal compares ignoring case and drops duplicates");
+        assert_eq!(updated_folders(configured, file, &[], &[WorkspaceFolder::file(PathBuf::from("/nonexistent/B"), String::new())], None), Some(vec![json!({ "path": "a" })]), "removal compares ignoring case and drops duplicates");
         assert_eq!(
             updated_folders(configured, file, &[add("/nonexistent/c", Some("C")), add("/nonexistent/src/a", None)], &[], Some(1)),
             Some(vec![json!({ "path": "a" }), json!({ "name": "C", "path": "../c" }), json!({ "path": "/nonexistent/b", "name": "B" })])

@@ -808,7 +808,7 @@ impl Workbench {
     pub(super) fn custom_editor_resource(&self, path: &Path) -> Option<(String, PathBuf)> {
         let resource = &self.webview_panel(path)?.custom.as_ref()?.resource;
         let scheme = resource["scheme"].as_str()?;
-        let has_provider = crate::editor::on_disk(scheme) || scheme == exthost::main_thread_files::DEBUG_MEMORY_SCHEME || self.file_system_providers.contains(scheme);
+        let has_provider = self.has_file_system_provider(scheme) || scheme == exthost::main_thread_files::DEBUG_MEMORY_SCHEME;
         has_provider.then(|| (scheme.to_owned(), PathBuf::from(resource["path"].as_str().unwrap_or_default())))
     }
 

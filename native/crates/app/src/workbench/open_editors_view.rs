@@ -127,7 +127,7 @@ impl Workbench {
         self.open_editors_focused_row = Some(position);
         window.focus(&self.open_editors_focus.clone(), cx);
         let mut context = self.key_context(window);
-        for key in ["resource", "resourceScheme", "resourceFilename", "resourceExtname", "resourceLangId", "hasResource", "isFileSystemResource"] {
+        for key in ["resource", "resourceScheme", "resourceFilename", "resourceExtname", "resourceLangId", "resourceSet", "isFileSystemResource"] {
             context.remove(key);
         }
         context.insert("autoSaveAfterShortDelayContext".into(), json!(self.auto_save_configuration(None).short_delay));
@@ -144,7 +144,7 @@ impl Workbench {
                 context.insert("resourceScheme".into(), json!(scheme));
                 context.insert("resourceFilename".into(), json!(path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default()));
                 context.insert("resourceExtname".into(), json!(path.extension().map(|ext| format!(".{}", ext.to_string_lossy())).unwrap_or_default()));
-                context.insert("hasResource".into(), json!(true));
+                context.insert("resourceSet".into(), json!(true));
                 context.insert("isFileSystemResource".into(), json!(scheme == "file"));
                 vec![editor.document().uri(), json!({ "groupId": group, "editorIndex": index })]
             }

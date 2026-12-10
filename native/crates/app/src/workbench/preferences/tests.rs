@@ -219,6 +219,17 @@ fn pick_workspace_folder_answers_the_accepted_folder_as_the_api_expects(cx: &mut
     run(&workbench, cx, "workbench.action.acceptSelectedQuickOpenItem", vec![]);
     let answer = picked.try_recv().unwrap().expect("answered").unwrap();
     assert_eq!(answer, json!({ "uri": crate::editor::uri_value("file", &dir.join("two")), "name": "two", "index": 1 }));
+
+    // A folder of another scheme answers its own URI, not a `file` URI of its path.
+    let vfs = crate::uri::Uri::new("vscode-vfs", "github", &crate::uri::Uri::file(&dir.join("vfs").to_string_lossy()).path, "", "").unwrap();
+    let workspace = config::workspace::Workspace { file: None, folders: vec![config::workspace::WorkspaceFolder::new(vfs.clone(), "vfs".into())], transient: false };
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().workspace = Some(workspace));
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_workbench.pickWorkspaceFolder", vec![], window, cx));
+    let crate::commands::Outcome::Pending(mut picked) = outcome else { panic!("the pick waits for the quick pick") };
+    cx.run_until_parked();
+    run(&workbench, cx, "workbench.action.acceptSelectedQuickOpenItem", vec![]);
+    let answer = picked.try_recv().unwrap().expect("answered").unwrap();
+    assert_eq!(answer, json!({ "uri": { "$mid": 1, "scheme": "vscode-vfs", "authority": "github", "path": vfs.path, "query": "", "fragment": "" }, "name": "vfs", "index": 0 }));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

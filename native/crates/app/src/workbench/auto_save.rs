@@ -135,7 +135,7 @@ impl Workbench {
             None => Overrides::default(),
         };
         let files = self.settings.lock().unwrap().get_value(Some("files"), &overrides).unwrap_or(Value::Null);
-        let inside_workspace = || model.is_none() || self.workspace().is_some_and(|workspace| workspace.folders.iter().any(|folder| model.unwrap().document().path.starts_with(folder.fs_path())));
+        let inside_workspace = || model.is_none() || self.workspace().is_some_and(|workspace| workspace.folders.iter().any(|folder| folder.holds_file(&model.unwrap().document().path)));
         auto_save_configuration(&files, inside_workspace)
     }
 

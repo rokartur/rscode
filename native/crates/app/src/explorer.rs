@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use config::configuration::Overrides;
 use config::service::Settings;
-use config::workspace::Workspace;
+use config::workspace::{Workspace, WorkspaceFolder};
 use serde_json::{Value, json};
 
 use crate::editor::uri_string;
@@ -438,11 +438,27 @@ impl FileTree {
         files::resolve(&mut files::disk::Disk, &files::Resource::file(local.to_string_lossy())).err().map(|error| error.message)
     }
 
-    /// The resource of `path` under a root of another scheme: the root's URI with the path, `None` on the disk.
+    /// The root holding the item at `path`: the nearest root of any scheme at or above it, the first of several at one
+    /// path (the rows are keyed by path). explorerModel.ts items hang off their own root, so a `file` root below a
+    /// root of another scheme's path (`vscode-vfs://github/` is above every path) holds its own items.
+    pub fn root_of(&self, path: &Path) -> Option<&WorkspaceFolder> {
+        let roots = self.workspace.folders.iter().rev().filter(|folder| path.starts_with(folder.fs_path()));
+        roots.max_by_key(|folder| folder.fs_path().components().count())
+    }
+
+    /// Whether the item at `path` is on the local disk: not at or below a root of another scheme.
+    pub fn is_local(&self, path: &Path) -> bool {
+        self.provider_resource(path).is_none()
+    }
+
+    /// explorerModel.ts `ExplorerItem.resource` under a root of another scheme: the root's URI with the rest of the
+    /// path joined (`joinPath`, query kept); `None` on the disk.
     pub fn provider_resource(&self, path: &Path) -> Option<files::Resource> {
-        let root = self.workspace.folders.iter().filter(|folder| folder.local_path().is_none() && path.starts_with(folder.fs_path())).max_by_key(|folder| folder.fs_path().as_os_str().len())?;
+        let root = self.root_of(path).filter(|root| root.local_path().is_none())?;
         let uri = root.uri();
-        Some(files::Resource { scheme: uri.scheme.clone(), authority: uri.authority.clone(), path: path.to_string_lossy().into_owned(), query: String::new() })
+        let resource = files::Resource { scheme: uri.scheme.clone(), authority: uri.authority.clone(), path: uri.path.clone(), query: uri.query.clone() };
+        let rest = path.strip_prefix(root.fs_path()).expect("below the root");
+        Some(rest.components().fold(resource, |resource, segment| resource.join(&segment.as_os_str().to_string_lossy())))
     }
 
     /// The resource of an Explorer item: its provider's, else the disk's.
@@ -518,8 +534,9 @@ impl FileTree {
     }
 
     /// Where a new or pasted item goes for the item it was invoked on: the folder itself, else its parent.
+    /// A root is a folder (explorerModel.ts roots are `isDirectory`), also one deleted from the disk.
     pub fn folder_for(&self, path: &Path) -> PathBuf {
-        match self.is_folder(path) {
+        match self.is_root(path) || self.is_folder(path) {
             true => path.to_path_buf(),
             false => path.parent().expect("an Explorer item has a parent").to_path_buf(),
         }
@@ -965,6 +982,37 @@ mod tests {
         return std::os::windows::fs::OpenOptionsExt::custom_flags(std::fs::OpenOptions::new().write(true), windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS).open(folder).unwrap();
         #[cfg(not(windows))]
         std::fs::File::open(folder).unwrap()
+    }
+
+    /// explorerModel.ts: an item's resource is `joinPath(root.resource, ...)` from its own root. A `file` root below the
+    /// path of a root of another scheme (`vscode-vfs://github/` is at `/`) holds its items locally, of two roots at one
+    /// path the first holds them (the rows are keyed by path), and the root's URI path and query carry over.
+    #[test]
+    fn an_item_belongs_to_its_nearest_root() {
+        let root = std::env::temp_dir().join(format!("explorer-nearest-root-test-{}", std::process::id()));
+        let item = root.join("a.txt");
+        let folder = config::workspace::WorkspaceFolder::file(root.clone(), "folder".into());
+        let other = |uri: &str| config::workspace::WorkspaceFolder::new(crate::uri::Uri::parse(uri).unwrap(), "other".into());
+        let vfs = config::workspace::WorkspaceFolder::new(crate::vfs(&root), "vfs".into());
+        let tree = |folders: Vec<config::workspace::WorkspaceFolder>| FileTree::new(Workspace { file: Some(root.join("w.code-workspace")), folders, transient: false }, crate::default_settings());
+        let below_slash = tree(vec![other("vscode-vfs://github/"), folder.clone()]);
+        assert_eq!((below_slash.is_local(&item), below_slash.resource(&item)), (true, files::Resource::file(item.to_string_lossy())));
+        assert!(tree(vec![folder.clone(), vfs.clone()]).is_local(&item), "the file root comes first");
+        let vfs_first = tree(vec![vfs.clone(), folder]);
+        assert_eq!((vfs_first.is_local(&item), vfs_first.resource(&item).path), (false, format!("{}/a.txt", vfs.uri().path)));
+        let drive = tree(vec![other("memfs:/c:/proj?q=1")]);
+        let resource = drive.resource(&Path::new("c:/proj").join("a"));
+        assert_eq!((resource.path.as_str(), resource.query.as_str()), ("/c:/proj/a", "q=1"), "joinPath on the root's URI path, its query kept");
+    }
+
+    /// explorerModel.ts roots are `isDirectory`: New File on a root deleted from the disk goes into it, not into its
+    /// parent.
+    #[test]
+    fn new_file_on_a_deleted_root_goes_into_the_root() {
+        let root = std::env::temp_dir().join(format!("explorer-deleted-root-test-{}", std::process::id())).join("gone");
+        let folder = config::workspace::WorkspaceFolder::file(root.clone(), "gone".into());
+        let tree = FileTree::new(Workspace { file: Some(root.with_file_name("w.code-workspace")), folders: vec![folder], transient: false }, crate::default_settings());
+        assert_eq!(tree.folder_for(&root), root);
     }
 
     /// explorerModel.ts `fetchChildren`: a root of a scheme no file system provider serves fails `fileService.resolve`

@@ -75,6 +75,8 @@ fn workspace_stats_wrap_at_sixty_columns_and_fold_the_rest_into_other() {
 
 #[test]
 fn the_report_names_the_app_the_windows_and_the_hosts() {
+    // A folder of another scheme at the local folder's path is never counted on the disk (`formatWorkspaceMetadata`).
+    let vfs = config::workspace::WorkspaceFolder::new(crate::vfs(Path::new("/tmp/w")), "w".into());
     crate::product::load(Path::new(env!("VSCODE_SRC")), false);
     let host = ProcessItem { name: "bun".into(), cmd: "bun bootstrap-exthost.js".into(), pid: 20, ppid: 10, load: 1.4, mem: 50. * 1024. * 1024., children: Vec::new() };
     let shell = ProcessItem { name: "/bin/zsh -l".into(), cmd: "/bin/zsh -l".into(), pid: 21, ppid: 10, load: 0., mem: 0., children: Vec::new() };
@@ -82,13 +84,21 @@ fn the_report_names_the_app_the_windows_and_the_hosts() {
     let info = MainDiagnostics {
         main_pid: 10,
         main_arguments: vec!["/tmp/w".into()],
-        windows: vec![WindowDiagnostics { id: 1, pid: 10, title: "a.ts \u{2014} w".into(), folders: vec![PathBuf::from("/tmp/w")] }],
+        windows: vec![
+            WindowDiagnostics { id: 1, pid: 10, title: "a.ts \u{2014} w".into(), folders: vec![DiagnosticsFolder::Local(PathBuf::from("/tmp/w")), (&vfs).into()] },
+            WindowDiagnostics { id: 2, pid: 10, title: "b".into(), folders: vec![DiagnosticsFolder::Other("vscode-vfs://github/b".into())] },
+        ],
         pid_to_names: vec![(20, "extension-host [1]".into())],
         screen_reader: false,
     };
     let machine = Machine { os_type: "Darwin".into(), arch: "arm64".into(), release: "25.0.0".into(), cpu_model: "Apple M2".into(), cpu_count: 8, cpu_speed: 0, total_memory: 16. * 1024. * 1024. * 1024., free_memory: 4. * 1024. * 1024. * 1024., load_average: [1.6, 1.2, 0.4], vm_hint: 0. };
-    let stats = |_: &Path| WorkspaceStats { file_types: vec![("ts".into(), 2)], file_count: 2, ..WorkspaceStats::default() };
+    let counted = std::cell::RefCell::new(Vec::new());
+    let stats = |folder: &Path| {
+        counted.borrow_mut().push(folder.to_path_buf());
+        WorkspaceStats { file_types: vec![("ts".into(), 2)], file_count: 2, ..WorkspaceStats::default() }
+    };
     let report = format_diagnostics(&info, &machine, Some(&root), &stats);
+    assert_eq!(counted.into_inner(), [PathBuf::from("/tmp/w")], "only the file folder is read");
     let lines: Vec<&str> = report.lines().collect();
     assert!(lines[1].starts_with("Version:          VSRustium 1.148"), "{}", lines[1]);
     assert_eq!(&lines[2..10], [
@@ -102,5 +112,15 @@ fn the_report_names_the_app_the_windows_and_the_hosts() {
         "GPU Status:       ",
     ]);
     assert_eq!(&lines[11..15], ["CPU %\tMem MB\t   PID\tProcess", "    3\t   300\t    10\tvsrustium", "    1\t    50\t    20\textension-host [1]", "    0\t     0\t    21\t   /bin/zsh -l"]);
-    assert_eq!(&lines[16..21], ["Workspace Stats: ", "|  Window (a.ts \u{2014} w)", "|    Folder (w): 2 files", "|      File types: ts(2)", "|      Conf files:"]);
+    let expected = [
+        "Workspace Stats: ",
+        "|  Window (a.ts \u{2014} w)",
+        "|    Folder (vscode-vfs://github/tmp/w): Workspace stats not available.",
+        "|  Window (b)",
+        "|    Folder (vscode-vfs://github/b): Workspace stats not available.",
+        "|    Folder (w): 2 files",
+        "|      File types: ts(2)",
+        "|      Conf files:",
+    ];
+    assert_eq!(&lines[16..24], expected, "every window's other scheme lines first, as upstream awaits only the stats");
 }

@@ -136,7 +136,7 @@ impl Workbench {
         let global_matcher = matcher_for(None);
         move |path: &Path, has_sibling: Option<&dyn Fn(&str) -> bool>| {
             let absolute = path.to_string_lossy();
-            let folder = workspace.as_ref().and_then(|workspace| workspace.folder_of(path).map(|folder| (workspace, folder)));
+            let folder = workspace.as_ref().and_then(|workspace| workspace.folder_of_resource("file", path).map(|folder| (workspace, folder)));
             let ((matcher, has_absolute_path), relative) = match folder {
                 Some((workspace, folder)) => {
                     let index = workspace.folders.iter().position(|candidate| candidate == folder).expect("folder of this workspace");
