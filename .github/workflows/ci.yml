@@ -143,7 +143,7 @@ jobs:
           # app's build.rs renders the Dock icons with Xcode 26's ictool.
           - os: macos
             arch: arm64
-            runner: macos-26
+            runner: [self-hosted, macOS, ARM64, studio]
           # Expected red until M23 Linux closes its test gaps (port/ledger.md).
           - os: linux
             arch: x64
