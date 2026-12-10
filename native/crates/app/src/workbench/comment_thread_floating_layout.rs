@@ -15,6 +15,9 @@ const MIN_COMMENTS_HEIGHT: f32 = 40.;
 const DEFAULT_MIN_WIDTH: f32 = 320.;
 const DEFAULT_MAX_WIDTH: f32 = 560.;
 const DEFAULT_WIDTH_RATIO: f32 = 0.4;
+/// A new comment starts out wider than other widgets, when the editor has room for it, to invite a long comment.
+const NEW_COMMENT_MAX_WIDTH: f32 = 640.;
+const NEW_COMMENT_WIDTH_RATIO: f32 = 0.5;
 /// How many lines next to a widget placed after them may run under it, so a couple of long lines don't keep it from its code.
 const COVERABLE_LINES: usize = 2;
 /// The widest a widget placed after the ends of the lines next to it is shown, so its comments stay readable.
@@ -152,9 +155,11 @@ pub(super) fn centered_top(code_top: f32, code_bottom: f32, height: f32) -> f32 
     ((code_top + code_bottom - height) / 2.).max(0.)
 }
 
-/// `getDefaultFloatingWidgetWidth`: the width a widget starts with in an editor whose code area is this wide.
-pub(super) fn default_floating_widget_width(editor_content_width: f32, available_width: f32) -> f32 {
-    clamp((editor_content_width * DEFAULT_WIDTH_RATIO).round(), DEFAULT_MIN_WIDTH, DEFAULT_MAX_WIDTH).min(available_width)
+/// `getDefaultFloatingWidgetWidth`: the width a widget starts with in an editor whose code area is this wide, wider
+/// for a new comment.
+pub(super) fn default_floating_widget_width(editor_content_width: f32, available_width: f32, is_new_comment: bool) -> f32 {
+    let (ratio, max_width) = if is_new_comment { (NEW_COMMENT_WIDTH_RATIO, NEW_COMMENT_MAX_WIDTH) } else { (DEFAULT_WIDTH_RATIO, DEFAULT_MAX_WIDTH) };
+    clamp((editor_content_width * ratio).round(), DEFAULT_MIN_WIDTH, max_width).min(available_width)
 }
 
 /// `getWidthBesideCode`: the width of a widget right after the end of the code, level with its top (a new comment),
@@ -227,7 +232,7 @@ pub(super) fn reveal_scroll_top(code: Span, widget: Span, scroll_top: f32, viewp
     Some(clamp(code.top - EDGE_MARGIN, widget.bottom + EDGE_MARGIN - viewport_height, widget.top - EDGE_MARGIN).max(0.))
 }
 
-fn rects_intersect(a: Rect, b: Rect) -> bool {
+pub(super) fn rects_intersect(a: Rect, b: Rect) -> bool {
     a.left < b.left + b.width && b.left < a.left + a.width && a.top < b.top + b.height && b.top < a.top + a.height
 }
 
@@ -414,10 +419,11 @@ impl SizeModel {
         SizeRange { min: MIN_WIDTH.max(content.minimum).min(editor_width), max: editor_width }
     }
 
-    /// The preferred width, but no wider than the content fills unless a reply or comment is being written.
+    /// The preferred width, but no wider than the content fills unless a reply or comment is being written; a short
+    /// comment still gets a comfortable width.
     pub fn default_width(&self, content: ContentWidths, preferred_width: f32, is_editing: bool) -> f32 {
         let range = self.width_range(content);
-        clamp(if is_editing { preferred_width } else { preferred_width.min(content.natural) }, range.min, range.max)
+        clamp(if is_editing { preferred_width } else { preferred_width.min(content.natural.max(DEFAULT_MIN_WIDTH)) }, range.min, range.max)
     }
 
     /// Tall enough for the title, reply, actions and some comments; no taller than the content or the editor.

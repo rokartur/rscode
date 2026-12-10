@@ -8,7 +8,7 @@ use gpui::{AnyElement, Context, MouseButton, Window, div, img, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
-use super::comment_thread_widget::{BODY_LINE, ThreadWidget};
+use super::comment_thread_widget::{BODY_LINE, Place, ThreadWidget};
 use super::comments::Thread;
 use super::hover::{HoverContent, HoverOptions};
 use super::markdown_view::MarkdownStyle;
@@ -106,15 +106,25 @@ impl Workbench {
 
     /// `CommentNode`: the author, the comment's label and its title actions, then the body (plain text, rendered
     /// markdown, or the edit form), then the reactions.
+    /// In a floating widget (review.css 1.148.0) the comment fills the widget's width in 12px: the author in semibold
+    /// in a row with the comment's actions, and a reaction picker without reactions among those actions.
     pub(super) fn comment_node(&self, widget: &ThreadWidget, thread: &Thread, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let comment = &thread.comments[index];
         let foreground = self.foreground_or("foreground");
+        let floating = matches!(widget.place, Place::Floating(_));
+        let author_weight = if floating { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::BOLD };
+        let (reactions, picker_only) = self.comment_reactions(widget, comment, cx);
+        let (reactions, picker) = match picker_only && floating {
+            true => (None, reactions),
+            false => (reactions, None),
+        };
         let header = div()
             .h(px(22.))
             .flex()
             .items_center()
-            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_weight(gpui::FontWeight::BOLD).child(comment["userName"].as_str().unwrap_or_default().to_owned()))
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_weight(author_weight).child(comment["userName"].as_str().unwrap_or_default().to_owned()))
             .children(comment["label"].as_str().map(|label| div().mx(px(5.)).px(px(2.)).italic().child(label.to_owned())))
+            .children(picker.map(|picker| div().flex_1().flex().justify_end().child(picker)))
             .child(self.comment_title_actions(widget, thread, comment, window, cx));
         let editing = comment["uniqueIdInThread"].as_u64().is_some_and(|id| self.comment_form(widget.controller, widget.thread, Some(id)).is_some());
         let body = match (&comment["body"], editing) {
@@ -132,7 +142,7 @@ impl Workbench {
         };
         // The edit container replaces the body and its 4px padding.
         let body = div().when(!editing, |body| body.pt(px(4.))).line_height(px(BODY_LINE)).child(body);
-        let details = div().pl(px(20.)).flex_1().min_w_0().overflow_hidden().child(header).child(body);
+        let details = div().when(!floating, |details| details.pl(px(20.))).flex_1().min_w_0().overflow_hidden().child(header).child(body);
         // commentNode.ts `setFocus`: the comment the arrows moved to has the focus outline.
         let focused = self.comments.focused_thread == Some((widget.controller, widget.thread, Some(index))) && self.comments.thread_focus.is_focused(window);
         let context = self.comment_context(widget.controller, thread, comment, window);
@@ -150,10 +160,10 @@ impl Workbench {
             }))
             .pt(px(8.))
             .pb(px(8.))
-            .pl(px(20.))
-            .pr(px(16.))
+            .pl(px(if floating { 12. } else { 20. }))
+            .pr(px(if floating { 12. } else { 16. }))
             .flex()
-            .child(details.children(self.comment_reactions(widget, comment, cx)))
+            .child(details.children(reactions))
             .when(focused, |node| node.child(self.focus_outline()))
             .into_any_element()
     }
@@ -214,7 +224,8 @@ impl Workbench {
     fn comment_edit_form(&self, widget: &ThreadWidget, thread: &Thread, comment: &Value, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let comment_id = comment["uniqueIdInThread"].as_u64().unwrap_or_default();
         let (controller, thread_handle) = (widget.controller, widget.thread);
-        let input = self.comment_editor_box(self.comment_form(controller, thread_handle, Some(comment_id)), None, window, cx);
+        let floating = matches!(widget.place, Place::Floating(_));
+        let input = self.comment_editor_box(self.comment_form(controller, thread_handle, Some(comment_id)), None, floating, window, cx);
         let context = self.comment_context(controller, thread, comment, window);
         let mut buttons = Vec::new();
         for (index, action) in menu_actions(&self.menus, MenuId::CommentActions, &context).into_iter().enumerate() {
@@ -229,14 +240,18 @@ impl Workbench {
     }
 
     /// `createReactionsContainer`: each reaction with a count, its icon or label and the count, active when the user
-    /// reacted; a click toggles it when the controller has a reaction handler.
-    fn comment_reactions(&self, widget: &ThreadWidget, comment: &Value, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// reacted; a click toggles it when the controller has a reaction handler. True with the row when it holds only the
+    /// picker (`.picker-only`), which a floating widget shows among the comment's actions.
+    fn comment_reactions(&self, widget: &ThreadWidget, comment: &Value, cx: &mut Context<Self>) -> (Option<AnyElement>, bool) {
         let handler = self.comments.controllers.iter().any(|controller| controller.handle == widget.controller && controller.reaction_handler);
         let reactions: Vec<Value> = comment["commentReactions"].as_array().into_iter().flatten().filter(|reaction| reaction["count"].as_u64().unwrap_or_default() > 0).cloned().collect();
         if reactions.is_empty() && !handler {
-            return None;
+            return (None, false);
         }
-        let mut row = div().mt(px(8.)).min_h(px(25.)).flex().items_center();
+        let picker_only = reactions.is_empty();
+        // review.css `.picker-only` in a floating widget: the picker has the geometry of the actions beside it.
+        let floating_picker = picker_only && matches!(widget.place, Place::Floating(_));
+        let mut row = div().when(!floating_picker, |row| row.mt(px(8.)).min_h(px(25.))).flex().items_center();
         for (index, reaction) in reactions.into_iter().enumerate() {
             let label = reaction["label"].as_str().unwrap_or_default().to_owned();
             let content = match reaction["iconPath"]["path"].as_str() {
@@ -273,12 +288,13 @@ impl Workbench {
         if handler {
             let (controller, thread, comment) = (widget.controller, widget.thread, comment.clone());
             let picker = self
-                .icon("reactions", 26., 16., self.foreground_or("icon.foreground"))
+                .icon("reactions", if floating_picker { 22. } else { 26. }, 16., self.foreground_or("icon.foreground"))
                 .id(gpui::SharedString::from(format!("comment-reaction-picker-{controller}-{thread}-{}", comment["uniqueIdInThread"])))
                 .debug_selector(|| "comment-reaction-picker".into())
                 .ml(px(ACTION_ITEM_MARGIN))
                 .h(px(16.))
                 .mt(px(3.))
+                .when(floating_picker, |picker| picker.h(px(22.)).mt(px(0.)).rounded(px(4.)).hover(|picker| picker.bg(self.color("toolbar.hoverBackground"))))
                 .cursor_pointer()
                 .child(self.hover_target("comment-reaction-picker-hover", HoverContent::Text("Pick Reactions...".into()), HoverOptions::mouse()))
                 .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
@@ -287,7 +303,7 @@ impl Workbench {
                 }));
             row = row.child(picker);
         }
-        Some(row.into_any_element())
+        (Some(row.into_any_element()), picker_only)
     }
 
     /// `createReactionPicker`: the comment's reactions as `reaction.command.<label>` items that toggle them. The

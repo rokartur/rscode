@@ -243,14 +243,23 @@ fn heights(fixed: f32, comments: f32) -> ContentHeights {
 }
 
 #[test]
-fn size_can_be_as_wide_as_the_editor_and_shows_as_wide_as_its_content_unless_writing() {
+fn size_can_be_as_wide_as_the_editor_and_shows_as_wide_as_its_content_but_not_too_narrow_unless_writing() {
     let model = model();
     assert_eq!(model.width_range(widths(100., 180.)), SizeRange { min: 240., max: 1000. });
     assert_eq!(model.width_range(widths(300., 700.)), SizeRange { min: 300., max: 1000. });
-    assert_eq!(model.default_width(widths(100., 180.), 400., false), 240.);
+    assert_eq!(model.default_width(widths(100., 180.), 400., false), 320.);
+    assert_eq!(model.default_width(widths(100., 180.), 280., false), 280.);
     assert_eq!(model.default_width(widths(300., 700.), 400., false), 400.);
     assert_eq!(model.default_width(widths(100., 180.), 400., true), 400.);
     assert_eq!(model.default_width(widths(300., 1400.), 1200., false), 1000.);
+}
+
+#[test]
+fn default_width_starts_a_new_comment_wider_than_other_widgets_when_the_editor_has_room_for_it() {
+    assert_eq!(default_floating_widget_width(1000., 1000., false), 400.);
+    assert_eq!(default_floating_widget_width(1000., 1000., true), 500.);
+    assert_eq!(default_floating_widget_width(2000., 2000., true), 640.);
+    assert_eq!(default_floating_widget_width(500., 500., true), 320.);
 }
 
 #[test]

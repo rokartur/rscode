@@ -11,10 +11,10 @@ use super::Workbench;
 use super::comment_node::{REACTIONS_ROW, comment_text};
 use super::comment_thread_floating_layout::{
     BesideLines, ContentHeights, ContentWidths, EDGE_MARGIN, Layout, MIN_HEIGHT, Obstacle, OutlineCorner, PlacementRequest, Point, Rect, Size, SizeModel, SizeRange, Span, centered_top, clamp, connector_points,
-    default_floating_widget_width, floating_widget_placement, is_in_the_way_of, placement_beside_lines, reveal_scroll_top, rows_outline, width_beside_code,
+    default_floating_widget_width, floating_widget_placement, is_in_the_way_of, placement_beside_lines, rects_intersect, reveal_scroll_top, rows_outline, width_beside_code,
 };
 use super::list_scroll::ListId;
-use super::comment_thread_widget::{BODY_LINE, COMMENT_CHROME, EDIT_FORM, Place, REPLY_BUTTON_FORM, REPLY_EDITOR_FORM, ThreadWidget, additional_actions, additional_actions_height};
+use super::comment_thread_widget::{BODY_LINE, COMMENT_CHROME, EDIT_FORM, Place, REPLY_EDITOR_FORM, ThreadWidget, additional_actions, floating_additional_actions_height};
 use super::peek_view::UI_FONT;
 use crate::editor::injected_text::InjectionOwner;
 use crate::editor::{OpenEditor, Scroll, VERTICAL_SCROLLBAR_WIDTH, Viewport, column_x};
@@ -36,14 +36,17 @@ const CONNECTOR_GUTTER_BLEED: f32 = OUTLINE_PADDING + 2.;
 const SASH_SIZE: f32 = 4.;
 /// commentsController.ts `_floatingWidgetLayouts`, an `LRUCache` of 500.
 const LAYOUT_CACHE_SIZE: usize = 500;
-/// commentReply.ts: the "Reply..." button's 1px border and 12px padding each side, and `.comment-form` 20px margins.
+/// commentReply.ts: the "Reply..." button's 1px border and 12px padding each side, and review.css's 12px margins of a
+/// floating widget's `.comment-form-container`.
 const REPLY_BUTTON_CHROME: f32 = 2. + 24.;
-const FORM_MARGINS: f32 = 40.;
-/// The head's 20px title margin, 2px actions padding and each 22px action with its 4px margin.
-const HEAD_CHROME: f32 = 20. + 2.;
+const FORM_MARGINS: f32 = 24.;
+/// The reply button's form: 8px above, the 32px button, 12px below.
+const REPLY_BUTTON_FORM: f32 = 8. + 32. + 12.;
+/// The head's 12px title margin, 12px actions padding and each 22px action with its 4px margin.
+const HEAD_CHROME: f32 = 12. + 12.;
 const HEAD_ACTION: f32 = 22. + 4.;
-/// `.review-comment`: 20px padding, the details' 20px padding and 16px on the right.
-const COMMENT_CHROME_WIDTH: f32 = 20. + 20. + 16.;
+/// `.review-comment`: 12px padding each side.
+const COMMENT_CHROME_WIDTH: f32 = 12. + 12.;
 
 /// One floating widget: the `ReviewFloatingWidget` state that lives while its thread is expanded.
 pub(super) struct Floating {
@@ -58,7 +61,8 @@ pub(super) struct Floating {
     comments_height: f32,
     /// Placement still to do: Some(true) where the user last put it, Some(false) placed automatically (double click).
     pending_placement: Option<bool>,
-    pending_reveal: bool,
+    /// A reveal still to do: Some(true) places a widget for code in view within the view (a new comment's).
+    pending_reveal: Option<bool>,
     comments_scroll: ScrollHandle,
 }
 
@@ -73,10 +77,20 @@ impl Floating {
             top: 0.,
             comments_height: 0.,
             pending_placement: Some(true),
-            pending_reveal: reveal,
+            pending_reveal: reveal.then_some(true),
             comments_scroll: ScrollHandle::new(),
         }
     }
+}
+
+/// Where a widget is placed and the size it's placed at (`ISizedFloatingWidgetPlacement`).
+#[derive(Clone, Copy)]
+struct Placed {
+    top: f32,
+    left: f32,
+    centered: bool,
+    width: f32,
+    height: f32,
 }
 
 /// The floating widgets' shared state: the layouts the controller keeps per thread, the widget in front, the gesture.
@@ -425,51 +439,58 @@ impl Item<'_> {
         self.floating.top = self.document_top(&layout, self.floating.height, frame);
     }
 
-    /// `_computeDefaultLayout`, no lower than `max_bottom` when given.
-    fn default_layout(&mut self, obstacles: Vec<Obstacle>, frame: EditorFrame, max_bottom: Option<f32>) -> Layout {
+    /// `_computeDefaultLayout`, no lower than `max_bottom` when given; `None` when the widget can't stay above it
+    /// without covering its code.
+    fn default_layout(&mut self, obstacles: Vec<Obstacle>, frame: EditorFrame, max_bottom: Option<f32>) -> Option<Layout> {
         self.floating.size.reset_growth();
         self.floating.size.capture_editor_size(frame.editor_size());
         let widths = self.content.widths;
         let width_range = self.floating.size.width_range(widths);
-        let preferred_width = default_floating_widget_width(frame.viewport.width, frame.right - 2. * EDGE_MARGIN);
+        let preferred_width = default_floating_widget_width(frame.viewport.width, frame.right - 2. * EDGE_MARGIN, self.content.is_new);
         let default_width = self.floating.size.default_width(widths, preferred_width, self.content.is_editing);
 
         let code = self.geometry.bounding_rect().map(|code| Rect { top: code.top + frame.scroll_top, ..code });
         let area = PlacementRequest { min_left: EDGE_MARGIN, max_right: frame.right, width: 0., height: 0., code, obstacles, scrollable_height: max_bottom.unwrap_or(frame.scrollable_height), beside_code: false, lines_right: None };
         let mut default_size = None;
+        // A new comment goes right after its code when it can, close to where it's written.
         let mut placement = match code {
-            Some(code) if !self.content.is_new => self.place_beside_lines(&area, code, default_width, &mut default_size, width_range),
+            Some(code) if self.content.is_new => {
+                let size = *default_size.get_or_insert_with(|| self.lay_out_at_width(default_width, width_range));
+                self.place_beside_code(&PlacementRequest { width: size.width, height: size.height, ..area.clone() }, code, width_range)
+            }
             _ => None,
         };
-        if placement.is_none() {
-            let size = *default_size.get_or_insert_with(|| self.lay_out_at_width(default_width, width_range));
-            let request = PlacementRequest { width: size.width, height: size.height, ..area.clone() };
-            placement = match code {
-                Some(code) if self.content.is_new => self.place_beside_code(&request, code, width_range),
-                _ => None,
-            };
-            placement = placement.or_else(|| {
-                let placed = floating_widget_placement(&request);
-                Some((placed.top, placed.left, placed.centered, request.width))
-            });
+        if let (None, Some(code)) = (placement, code) {
+            placement = self.place_beside_lines(&area, code, default_width, &mut default_size, width_range);
         }
-        let (top, left, centered, width) = placement.expect("placed above");
-        let offset_top = (!centered).then(|| top - self.code_span().top);
-        Layout { offset_top, left, width, height: None, is_chosen_by_user: false }
+        let placement = placement.unwrap_or_else(|| {
+            let size = *default_size.get_or_insert_with(|| self.lay_out_at_width(default_width, width_range));
+            let placed = floating_widget_placement(&PlacementRequest { width: size.width, height: size.height, ..area.clone() });
+            Placed { top: placed.top, left: placed.left, centered: placed.centered, width: size.width, height: size.height }
+        });
+        if let (Some(_), Some(code)) = (max_bottom, code) {
+            if rects_intersect(Rect { top: placement.top, left: placement.left, width: placement.width, height: placement.height }, code) {
+                return None;
+            }
+        }
+        let offset_top = (!placement.centered).then(|| placement.top - self.code_span().top);
+        Some(Layout { offset_top, left: placement.left, width: placement.width, height: None, is_chosen_by_user: false })
     }
 
-    /// `_placeBesideCode`: a new comment right after its code, level with it, when there is room.
-    fn place_beside_code(&mut self, request: &PlacementRequest, code: Rect, width_range: SizeRange) -> Option<(f32, f32, bool, f32)> {
+    /// `_placeBesideCode`: a new comment right after its code, level with it, when there is room; `None` too when
+    /// other widgets or the end of the area move it off its code's top.
+    fn place_beside_code(&mut self, request: &PlacementRequest, code: Rect, width_range: SizeRange) -> Option<Placed> {
         let obstacles: Vec<Rect> = request.obstacles.iter().map(|obstacle| obstacle.rect).collect();
         let width = width_beside_code(code, request.height, request.width, width_range.min, request.max_right, &obstacles)?;
         let size = self.lay_out_at_width(width, width_range);
         let placed = floating_widget_placement(&PlacementRequest { width: size.width, height: size.height, beside_code: true, ..request.clone() });
-        Some((placed.top, placed.left, placed.centered, size.width))
+        (placed.top == code.top).then_some(Placed { top: placed.top, left: placed.left, centered: placed.centered, width: size.width, height: size.height })
     }
 
-    /// `_placeBesideLines`: an existing comment right after the lines next to its code, as wide as its content
-    /// fills, when there is room; laid out once unless its height decides its width.
-    fn place_beside_lines(&mut self, area: &PlacementRequest, code: Rect, default_width: f32, default_size: &mut Option<Size>, width_range: SizeRange) -> Option<(f32, f32, bool, f32)> {
+    /// `_placeBesideLines`: a comment right after the lines next to its code, as wide as its content fills, when there
+    /// is room; laid out once unless its height decides its width. Moved by other widgets next to lines that leave it
+    /// less room, it's placed right after those instead, once.
+    fn place_beside_lines(&mut self, area: &PlacementRequest, code: Rect, default_width: f32, default_size: &mut Option<Size>, width_range: SizeRange) -> Option<Placed> {
         let max_height = self.floating.size.max_auto_height();
         let natural_width = self.content.widths.natural;
         let centered = |height: f32| centered_top(code.top, code.top + code.height, height);
@@ -497,21 +518,32 @@ impl Item<'_> {
         if size.height > max_height {
             return None;
         }
-        let placed = floating_widget_placement(&PlacementRequest { width: size.width, height: size.height, lines_right: Some(beside.lines_right), ..area.clone() });
-        if !placed.centered {
-            // Other widgets moved it away from its code, next to other lines.
+        let mut lines_right = beside.lines_right;
+        // Placed again only once, so the widgets that move it can't keep moving it.
+        for _ in 0..2 {
+            let placed = floating_widget_placement(&PlacementRequest { width: size.width, height: size.height, lines_right: Some(lines_right), ..area.clone() });
+            let found = Placed { top: placed.top, left: placed.left, centered: placed.centered, width: size.width, height: size.height };
+            if placed.centered {
+                return Some(found);
+            }
+            // Moved away from its code, next to other lines.
             let lines = self.geometry.estimate_line_rects(placed.top, placed.top + size.height);
             let moved = placement(&lines, placed.top, size.height)?;
-            if moved.lines_right > beside.lines_right || moved.width < size.width {
+            if moved.width < size.width {
                 return None;
             }
+            if moved.lines_right <= lines_right {
+                return Some(found);
+            }
+            lines_right = moved.lines_right;
         }
-        Some((placed.top, placed.left, placed.centered, size.width))
+        None
     }
 }
 
 /// `_placeAutomatically` for `items[index]`, around the widgets the user put somewhere or for code not after its own.
-fn place_automatically(items: &mut [Item], index: usize, frame: EditorFrame, layouts: &mut Vec<(String, Layout)>, resource: &str, max_bottom: Option<f32>) {
+/// False when it can't stay above `max_bottom` without covering its code: it stays where it was.
+fn place_automatically(items: &mut [Item], index: usize, frame: EditorFrame, layouts: &mut Vec<(String, Layout)>, resource: &str, max_bottom: Option<f32>) -> bool {
     let code_top = items[index].code_span().top;
     let mut obstacles = Vec::new();
     for (other, item) in items.iter().enumerate() {
@@ -523,15 +555,21 @@ fn place_automatically(items: &mut [Item], index: usize, frame: EditorFrame, lay
         }
     }
     let item = &mut items[index];
-    let layout = item.default_layout(obstacles, frame, max_bottom);
+    let Some(layout) = item.default_layout(obstacles, frame, max_bottom) else {
+        // Measuring laid it out at other sizes than its layout's.
+        item.apply_size(frame);
+        return false;
+    };
     item.floating.layout = Some(layout);
     store_layout(layouts, layout_key(resource, item.key), layout);
     item.apply_size(frame);
     item.update_position(frame);
+    true
 }
 
 /// `_placeAmongOtherWidgets`: places the widget, then again the automatically placed widgets it is now in the way of,
-/// in the order of their code, so the widgets stay in that order. Only the widget itself stays above `max_bottom`.
+/// in the order of their code, so the widgets stay in that order. Only the widget itself stays above `max_bottom`; one
+/// that can't without covering its code stays where it is, and so do the others.
 fn place_among_other_widgets(items: &mut [Item], index: usize, chosen: Option<Layout>, frame: EditorFrame, layouts: &mut Vec<(String, Layout)>, resource: &str, max_bottom: Option<f32>) {
     match chosen {
         Some(layout) => {
@@ -539,7 +577,11 @@ fn place_among_other_widgets(items: &mut [Item], index: usize, chosen: Option<La
             items[index].apply_size(frame);
             items[index].update_position(frame);
         }
-        None => place_automatically(items, index, frame, layouts, resource, max_bottom),
+        None => {
+            if !place_automatically(items, index, frame, layouts, resource, max_bottom) {
+                return;
+            }
+        }
     }
     let Some(placed) = items[index].rect(frame) else { return };
     let mut to_move: Vec<(usize, Obstacle)> = Vec::new();
@@ -582,7 +624,8 @@ impl Workbench {
     /// `_render` and the pending `_show` placements of the floating widgets of the active editor, of a diff's side
     /// without the focus, and of a multi diff editor's file sides.
     pub(super) fn lay_out_floating_comment_widgets(&mut self, window: &Window) {
-        let active = self.editors.active().map(|active| FloatingHost::of(active, self.editors.viewport));
+        // A focused reply's editor is the active one; the widgets stay with the pane's editor.
+        let active = self.editors.pane_editor().map(|active| FloatingHost::of(active, self.pane_editor_viewport()));
         let unfocused = self.diff_unfocused_floating_host();
         for host in [active, unfocused].into_iter().flatten() {
             self.lay_out_floating_widgets_in(&host, window);
@@ -642,29 +685,28 @@ impl Workbench {
             items[index].floating.size.reset_growth();
             items[index].floating.size.capture_editor_size(frame.editor_size());
             place_among_other_widgets(&mut items, index, chosen, frame, layouts, &resource, None);
-            if !std::mem::take(&mut items[index].floating.pending_reveal) {
+            let Some(place_within_view) = items[index].floating.pending_reveal.take() else { continue };
+            // `_revealInEditor`: with its code in view, a widget reaching below the view is placed again within it when
+            // asked (a new comment) or in an editor as tall as its content, which doesn't scroll.
+            let view = frame.view;
+            let code = items[index].code_span();
+            let code_in_view = code.top >= view.top && code.bottom <= view.bottom;
+            let reaches_below = |item: &Item| item.floating.top + item.floating.height > view.bottom - EDGE_MARGIN;
+            if code_in_view && (place_within_view || host.room.is_some()) && !items[index].is_chosen_by_user() && reaches_below(&items[index]) {
+                place_among_other_widgets(&mut items, index, None, frame, layouts, &resource, Some(view.bottom));
+            }
+            if code_in_view && host.room.is_some() {
                 continue;
             }
             let item = &items[index];
-            let (code, widget) = (item.code_span(), Span { top: item.floating.top, bottom: item.floating.top + item.floating.height });
-            match host.room {
-                // `_revealInEditor` of an editor as tall as its content: with its code in view, a widget reaching below
-                // the view is placed again within it; the editor itself doesn't scroll.
-                Some(view) => {
-                    let code_in_view = code.top >= view.top && code.bottom <= view.bottom;
-                    if code_in_view && !item.is_chosen_by_user() && widget.bottom > view.bottom - EDGE_MARGIN {
-                        place_among_other_widgets(&mut items, index, None, frame, layouts, &resource, Some(view.bottom));
-                    }
-                }
-                None => reveal = reveal_scroll_top(code, widget, frame.scroll_top, viewport.height),
-            }
+            reveal = reveal_scroll_top(code, Span { top: item.floating.top, bottom: item.floating.top + item.floating.height }, frame.scroll_top, viewport.height);
         }
         let bottom = items.iter().filter(|item| item.floating.layout.is_some()).map(|item| item.floating.top + item.floating.height + EDGE_MARGIN).fold(0., f32::max);
         drop(items);
         if let Some(top) = reveal {
             // `_revealInEditor`; a diff's original side scrolls with the active editor.
-            let viewport = self.editors.viewport;
-            let editor = self.editors.active_mut().expect("laid out with an active editor");
+            let viewport = self.pane_editor_viewport();
+            let editor = self.editors.pane_editor_mut().expect("laid out with a pane editor");
             let left = editor.scroll.left;
             editor.set_scroll(top, left, viewport);
         }
@@ -674,7 +716,6 @@ impl Workbench {
     /// `measureWidths` and `measureHeights` of the thread's content, from the text widths of its parts.
     fn floating_content(&self, controller: u64, thread_handle: u64, window: &Window) -> Option<Content> {
         let thread = self.comment_thread(controller, thread_handle)?;
-        let reaction_handler = self.comments.controllers.iter().find(|candidate| candidate.handle == controller).is_some_and(|owner| owner.reaction_handler);
         let reply = self.comment_form(controller, thread_handle, None);
         let replying = reply.is_some();
         let mut edited = false;
@@ -715,7 +756,7 @@ impl Workbench {
             };
         }
         let additional_minimum = if additional.is_empty() { 0. } else { FORM_MARGINS + additional_width };
-        let additional_height = if additional.is_empty() { 0. } else { additional_actions_height(thread, replying) };
+        let additional_height = if additional.is_empty() { 0. } else { floating_additional_actions_height(thread) };
 
         let mut body_natural: f32 = 0.;
         let mut comments = Vec::new();
@@ -728,7 +769,8 @@ impl Workbench {
             body_natural = body_natural.max(COMMENT_CHROME_WIDTH + lines.iter().copied().fold(author + label, f32::max));
             let edit = comment["uniqueIdInThread"].as_u64().and_then(|id| self.comment_form(controller, thread_handle, Some(id)));
             edited |= edit.is_some();
-            let reactions = reaction_handler || comment["commentReactions"].as_array().into_iter().flatten().any(|reaction| reaction["count"].as_u64().unwrap_or_default() > 0);
+            // A picker without reactions sits among the comment's actions (`.picker-only`).
+            let reactions = comment["commentReactions"].as_array().into_iter().flatten().any(|reaction| reaction["count"].as_u64().unwrap_or_default() > 0);
             let chrome = COMMENT_CHROME + if reactions { REACTIONS_ROW } else { 0. };
             match edit {
                 Some(form) => comments.push((chrome + EDIT_FORM + self.comment_editor_height(form), Vec::new())),
@@ -746,14 +788,14 @@ impl Workbench {
         let widths = ContentWidths { minimum: frame + head_minimum.max(reply_minimum), natural: frame + head_natural.max(reply_minimum).max(body_natural) };
         let is_new = thread.comments.is_empty();
         let is_editing = replying || edited || (can_reply && is_new);
-        Some(Content { widths, fixed: frame + head + STROKE + form + additional_height, comments, is_editing, is_new })
+        Some(Content { widths, fixed: frame + head + form + additional_height, comments, is_editing, is_new })
     }
 
     /// `reveal` of a floating widget: scrolled into view with its code at the next layout.
     pub(super) fn reveal_floating_comment_widget(&mut self, controller: u64, thread: u64) {
         for widget in self.comments.widgets.iter_mut().filter(|widget| widget.controller == controller && widget.thread == thread) {
             if let Place::Floating(floating) = &mut widget.place {
-                floating.pending_reveal = true;
+                floating.pending_reveal.get_or_insert(false);
             }
         }
     }
@@ -777,8 +819,8 @@ impl Workbench {
 
     /// Where the widgets of editor `model_id` show: the active editor, a diff's original side or a multi diff file side.
     fn floating_host(&self, model_id: u32, window: &Window) -> Option<FloatingHost> {
-        if let Some(active) = self.editors.active().filter(|active| active.model_id == model_id) {
-            return Some(FloatingHost::of(active, self.editors.viewport));
+        if let Some(active) = self.editors.pane_editor().filter(|active| active.model_id == model_id) {
+            return Some(FloatingHost::of(active, self.pane_editor_viewport()));
         }
         if let Some(unfocused) = self.diff_unfocused_floating_host().filter(|host| host.model_id == model_id) {
             return Some(unfocused);
@@ -922,7 +964,7 @@ impl Workbench {
         let corner_inset = CORNER_RADIUS * (1. - std::f32::consts::FRAC_1_SQRT_2);
         let anchor = Point { x: floating.left + corner_inset - origin_x, y: floating.top - host.scroll.top + corner_inset };
         let line = connector_points(&rows, anchor);
-        let active = self.theme.kind.is_high_contrast() || self.focused_comment_form().is_some_and(|form| form.controller == widget.controller && form.thread == widget.thread) && self.comment_editor_focused(window);
+        let active = self.theme.kind.is_high_contrast() || self.focus_in_floating_widget(widget, window);
         let color = self.comment_thread_state_color(thread);
         let (stroke, fill) = if active { (color, color) } else { (Rgba { a: color.a * 0.5, ..color }, Rgba { a: color.a * 0.5, ..color }) };
         let element = canvas(
@@ -965,6 +1007,13 @@ impl Workbench {
         Some(element.into_any_element())
     }
 
+    /// Whether the keyboard is in the widget's reply or edit input or on its comments (the connector's and the frame's
+    /// `:focus-within`).
+    fn focus_in_floating_widget(&self, widget: &ThreadWidget, window: &Window) -> bool {
+        let on_comments = self.comments.focused_thread.is_some_and(|(controller, thread, _)| (controller, thread) == (widget.controller, widget.thread)) && self.comments.thread_focus.is_focused(window);
+        on_comments || self.focused_comment_form().is_some_and(|form| form.controller == widget.controller && form.thread == widget.thread) && self.comment_editor_focused(window)
+    }
+
     fn floating_comment_widget(&self, widget: &ThreadWidget, host: &FloatingHost, content_left: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Place::Floating(floating) = &widget.place else { return None };
         let thread = self.comment_thread(widget.controller, widget.thread)?;
@@ -980,7 +1029,8 @@ impl Workbench {
             .overflow_hidden()
             .cursor(if dragging { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, _, cx| workbench.start_floating_drag(key, event, cx)))
-            .child(self.comment_thread_head(widget, thread, head_height, Some(state_color), true, window, cx));
+            // review.css 1.148.0: the title bar sits on the widget's background.
+            .child(self.comment_thread_head(widget, thread, head_height, None, true, window, cx));
         let comments = div()
             .id("comment-thread-floating-comments")
             .size_full()
@@ -995,8 +1045,6 @@ impl Workbench {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .border_t(px(STROKE))
-            .border_color(state_color)
             .child(comments)
             .when(thread.can_reply != false, |body| body.child(self.comment_reply_form(widget, thread, window, cx)))
             .children(self.comment_thread_additional_actions(widget, thread, window, cx));
@@ -1010,7 +1058,8 @@ impl Workbench {
             .flex()
             .flex_col()
             .border(px(STROKE))
-            .border_color(state_color)
+            // review.css 1.148.0: quiet at rest, the thread's state color while focus is in the widget.
+            .border_color(if self.focus_in_floating_widget(widget, window) { state_color } else { self.theme.color("editorWidget.border").unwrap_or(state_color) })
             .rounded(px(CORNER_RADIUS))
             .bg(self.color("peekViewResult.background"))
             // style.css `--vscode-shadow-lg`.

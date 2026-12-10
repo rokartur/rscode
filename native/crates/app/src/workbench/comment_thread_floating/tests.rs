@@ -78,11 +78,16 @@ fn a_floating_thread_is_placed_by_its_code_and_keeps_where_the_user_moved_it(cx:
     cx.run_until_parked();
     assert_eq!(floating(&workbench, cx).unwrap().0, Some(moved));
 
+    // The widget grows down by as much as its reply's editor.
+    workbench.update_in(cx, |workbench, window, cx| workbench.expand_comment_reply(1, 7, window, cx));
+    cx.run_until_parked();
+    let forms = workbench.read_with(cx, |workbench, _| workbench.comments.forms.len());
+    let (_, replying_top, _, replying_height) = floating(&workbench, cx).unwrap();
+    assert_eq!(forms, 1);
+    assert!(replying_height > height && replying_top == moved_top, "{replying_height} {height}");
+
     // An empty reply goes back to its button when the focus leaves it, here for the text editor.
-    workbench.update_in(cx, |workbench, window, cx| {
-        workbench.watch_comment_reply_blur(window, cx);
-        workbench.expand_comment_reply(1, 7, window, cx);
-    });
+    workbench.update_in(cx, |workbench, window, cx| workbench.watch_comment_reply_blur(window, cx));
     cx.run_until_parked();
     workbench.update_in(cx, |workbench, window, cx| {
         let text_editor = workbench.editors.pane_editor().unwrap().model_id;

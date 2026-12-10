@@ -528,9 +528,10 @@ impl Workbench {
                 cx.stop_propagation();
                 workbench.show_comment_thread_title_context_menu(controller, thread_handle, event.position, window, cx);
             }))
-            .child(div().ml(px(20.)).flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label))
+            // review.css: a floating widget's title is 12px in, in descriptionForeground, its actions 12px from the end.
+            .child(div().ml(px(if floating { 12. } else { 20. })).flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().when(floating, |title| title.text_color(self.foreground_or("descriptionForeground"))).child(label))
             // The actions take their own clicks: a floating widget's title drags from everywhere else.
-            .child(div().flex_none().flex().items_center().pr(px(2.)).children(actions).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+            .child(div().flex_none().flex().items_center().pr(px(if floating { 12. } else { 2. })).children(actions).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
             .into_any_element()
     }
 
@@ -596,30 +597,41 @@ impl Workbench {
         let reply = self.comment_form(controller, thread_handle, None);
         let replying = reply.is_some();
         let prompt = if thread.comments.is_empty() { "Type a new comment" } else { "Reply..." };
-        let form = div().mx(px(20.)).mt(px(8.)).when(!replying, |form| form.mb(px(8.)));
+        let floating = matches!(widget.place, Place::Floating(_));
+        // review.css: a floating widget's reply fills its width, `margin: 8px 12px 12px`.
+        let form = match floating {
+            true => div().mx(px(12.)).mt(px(8.)).when(!replying, |form| form.mb(px(12.))),
+            false => div().mx(px(20.)).mt(px(8.)).when(!replying, |form| form.mb(px(8.))),
+        };
         if !replying {
-            // review.css: `outline-color: var(--vscode-contrastBorder)`, which falls back to the text color without one.
-            let outline = self.theme.color("contrastBorder").unwrap_or(self.foreground_or("editor.foreground"));
+            // review.css: `outline-color: var(--vscode-contrastBorder)`, which falls back to the text color without one;
+            // a floating widget's looks like an input: `input.border`, else none, and the placeholder's color.
+            let (outline, color) = match floating {
+                true => (self.theme.color("input.border").or(self.theme.color("contrastBorder")).unwrap_or(gpui::transparent_black().into()), self.color("editor.placeholder.foreground")),
+                false => (self.theme.color("contrastBorder").unwrap_or(self.foreground_or("editor.foreground")), self.foreground_or("editor.foreground")),
+            };
             let button = div()
                 .id("comment-reply-button")
                 .h(px(32.))
                 .border_1()
                 .border_color(outline)
+                // review.css draws an outline outside the 32px button.
+                .when(floating, |button| button.rounded(px(4.)).h(px(34.)).m(px(-1.)))
                 .px(px(12.))
                 .flex()
                 .items_center()
                 .font_family("Menlo")
                 // review.css asks 600; the reference draws Menlo, which has no semibold, at its regular weight.
-                .font_weight(gpui::FontWeight::MEDIUM)
+                .font_weight(if floating { gpui::FontWeight::NORMAL } else { gpui::FontWeight::MEDIUM })
                 .whitespace_nowrap()
                 .bg(self.color("editorCommentsWidget.replyInputBackground"))
-                .text_color(self.foreground_or("editor.foreground"))
+                .text_color(color)
                 .cursor_text()
                 .on_click(cx.listener(move |workbench, _, window, cx| workbench.expand_comment_reply(controller, thread_handle, window, cx)))
                 .child(prompt);
             return form.child(button).into_any_element();
         }
-        let input = self.comment_editor_box(reply, Some(prompt), window, cx);
+        let input = self.comment_editor_box(reply, Some(prompt), floating, window, cx);
         let context = self.comment_thread_context(controller, thread, window);
         let mut buttons = Vec::new();
         for (index, action) in menu_actions(&self.menus, MenuId::CommentThreadActions, &context).into_iter().enumerate() {
@@ -628,7 +640,12 @@ impl Workbench {
             buttons.push(self.comment_form_button(key, title, enabled, index == 0, move |workbench, window, cx| workbench.run_comment_reply_action(&id, controller, thread_handle, window, cx), cx));
         }
         let editor_actions = self.comment_editor_actions(&context, controller, thread_handle, None, cx);
-        form.child(input).child(div().my(px(10.)).flex().flex_row_reverse().children(buttons.into_iter().rev()).children(editor_actions)).into_any_element()
+        // review.css: a floating widget's form actions are 8px below the input, the form 12px above its end.
+        let actions = match floating {
+            true => div().mt(px(8.)).mb(px(12.)),
+            false => div().my(px(10.)),
+        };
+        form.child(input).child(actions.flex().flex_row_reverse().children(buttons.into_iter().rev()).children(editor_actions)).into_any_element()
     }
 
     /// commentThreadAdditionalActions.ts: a separator and the `comments/commentThread/additionalActions` buttons under
@@ -638,7 +655,12 @@ impl Workbench {
         let context = self.comment_thread_context(widget.controller, thread, window);
         let actions = additional_actions(menu_actions(&self.menus, MenuId::CommentThreadAdditionalActions, &context));
         let key = (widget.controller, widget.thread, widget.model_id);
-        let height = if actions.is_empty() { 0. } else { additional_actions_height(thread, self.comment_form(widget.controller, widget.thread, None).is_some()) };
+        let floating = matches!(widget.place, Place::Floating(_));
+        let height = match (actions.is_empty(), floating) {
+            (true, _) => 0.,
+            (false, true) => floating_additional_actions_height(thread),
+            (false, false) => additional_actions_height(thread, self.comment_form(widget.controller, widget.thread, None).is_some()),
+        };
         if matches!(widget.place, Place::Zone(_)) && self.comments.additional_heights.get(&key).copied().unwrap_or_default() != height {
             let entity = cx.entity().downgrade();
             cx.defer(move |cx| {
@@ -668,9 +690,9 @@ impl Workbench {
         }
         let bar = div()
             .debug_selector(|| "comment-additional-actions".into())
-            .mx(px(20.))
-            .pt(px(height - (1. + 14. + 22. + 10.)))
-            .pb(px(10.))
+            .mx(px(if floating { 12. } else { 20. }))
+            .pt(px(height - (1. + 14. + 22. + if floating { 12. } else { 10. })))
+            .pb(px(if floating { 12. } else { 10. }))
             .child(div().h(px(1.)).bg(self.color("menu.separatorBackground")))
             .child(div().mt(px(14.)).flex().whitespace_nowrap().children(buttons));
         Some(bar.into_any_element())
@@ -792,17 +814,23 @@ impl Workbench {
         content.clamp(MIN_EDITOR_HEIGHT, max)
     }
 
-    pub(super) fn comment_editor_box(&self, form: Option<&Reply>, placeholder: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+    /// In a floating widget it looks like an input: `input.border` (else none) while unfocused, round corners.
+    pub(super) fn comment_editor_box(&self, form: Option<&Reply>, placeholder: Option<&str>, floating: bool, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let editor = form.and_then(|form| self.form_editor(form));
         let focused = editor.is_some_and(|editor| self.editors.zone_editor.is_some_and(|(_, id)| id == editor.model_id)) && self.editor_focus.is_focused(window);
-        let outline = if focused { self.color("focusBorder") } else { self.theme.color("contrastBorder").unwrap_or(self.foreground_or("editor.foreground")) };
+        let outline = match (focused, floating) {
+            (true, _) => self.color("focusBorder"),
+            (false, true) => self.theme.color("input.border").or(self.theme.color("contrastBorder")).unwrap_or(gpui::transparent_black().into()),
+            (false, false) => self.theme.color("contrastBorder").unwrap_or(self.foreground_or("editor.foreground")),
+        };
         let input = div()
             .h(px(form.map_or(MIN_EDITOR_HEIGHT, |form| self.comment_editor_height(form)) + 12.))
             .pl(px(12.))
             // review.css draws a 1px outline outside the 6px padding; this border sits inside, so the bottom gives it back.
             .pt(px(6.))
             .pb(px(4.))
-            .rounded(px(3.))
+            .rounded(px(if floating { 4. } else { 3. }))
+            .when(floating, |input| input.m(px(-1.)).h(px(form.map_or(MIN_EDITOR_HEIGHT, |form| self.comment_editor_height(form)) + 14.)))
             .border_1()
             .border_color(outline)
             .bg(self.color("editorCommentsWidget.replyInputBackground"))
@@ -854,6 +882,13 @@ pub(super) fn additional_actions(actions: Vec<MenuAction>) -> Vec<MenuAction> {
 /// review.css `.comment-additional-actions`: its 10px top margin and the separator's collapse with the reply form's
 /// bottom margin (8px under the "Reply..." button, 10px under the form's buttons); then the 1px separator, 14px, the
 /// 22px small buttons and the 10px bottom margin.
+/// review.css `margin: 0 12px 12px` in a floating widget: the separator's 10px top margin collapses into the reply
+/// form's 12px.
+pub(super) fn floating_additional_actions_height(thread: &Thread) -> f32 {
+    let gap = if thread.can_reply != false { 0. } else { 10. };
+    gap + 1. + 14. + 22. + 12.
+}
+
 pub(super) fn additional_actions_height(thread: &Thread, replying: bool) -> f32 {
     let gap = match (thread.can_reply != false, replying) {
         (false, _) => 10.,
