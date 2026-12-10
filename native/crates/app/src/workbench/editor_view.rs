@@ -1051,7 +1051,11 @@ impl Workbench {
         let workspace = self.workspace();
         // A folder or the home of another scheme never holds the resource: `vscode-debug-memory:/3/memory.bin` is `3 > memory.bin`.
         let local = crate::editor::on_disk(scheme);
-        let folder = workspace.filter(|_| local).and_then(|workspace| workspace.folder_of(path));
+        // `getWorkspaceFolder(uri)`: a folder of a file system provider holds the resources of its scheme.
+        let folder = workspace.and_then(|workspace| workspace.folder_of(path)).filter(|folder| match folder.local_path() {
+            Some(_) => local,
+            None => folder.uri().scheme == scheme,
+        });
         let home = std::env::home_dir().filter(|home| local && folder.is_none() && path.starts_with(home));
         // breadcrumbsModel.ts `_initFilePathInfo`: the path below the workspace folder, else below the user home as
         // `~` (`getUriHome`), else below the root, which has no item.

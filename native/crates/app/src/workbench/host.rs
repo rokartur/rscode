@@ -297,7 +297,7 @@ pub(crate) fn start_open_window(args: Vec<String>, cwd: PathBuf, from_dock: bool
         && let Some(handle) = last_active
     {
         drop(handle.update(cx, |workbench, window, cx| {
-            if let Err(error) = workbench.add_workspace_folders(folders_to_add.into_iter().map(|folder| (folder, None)).collect(), None, window, cx) {
+            if let Err(error) = workbench.add_workspace_folders(folders_to_add.into_iter().map(|folder| super::workspace_editing::file_folder_to_add(folder, None)).collect(), None, window, cx) {
                 workbench.notify_error(error);
             }
             window.activate_window();

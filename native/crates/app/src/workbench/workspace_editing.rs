@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use config::configuration::Overrides;
 use config::registry::Scope;
-use config::workspace::{UNTITLED_WORKSPACE_NAME, Workspace, is_untitled_workspace, rewrite_for_new_location, stored_folder, updated_folders};
+use config::workspace::{UNTITLED_WORKSPACE_NAME, Workspace, WorkspaceFolder, is_untitled_workspace, rewrite_for_new_location, stored_folder, stored_uri_folder, updated_folders};
 use gpui::{AsyncWindowContext, Context, PromptLevel, WeakEntity, Window};
 use serde_json::{Value, json};
 
@@ -22,7 +22,12 @@ use crate::quick_input::{Entry, Item, Kind, QuickInput, path_label};
 use crate::{WindowRequest, open_window_or_log};
 
 /// `IWorkspaceFolderCreationData`: a folder and the name it shows under.
-pub type FolderToAdd = (PathBuf, Option<String>);
+pub type FolderToAdd = (WorkspaceFolder, Option<String>);
+
+/// A `file` folder to add at `path`, its trailing separator removed.
+pub fn file_folder_to_add(path: PathBuf, name: Option<String>) -> FolderToAdd {
+    (WorkspaceFolder::file(without_trailing_separator(path), String::new()), name)
+}
 
 impl Workbench {
     pub(super) fn register_workspace_editing_commands(&mut self) {
@@ -70,9 +75,15 @@ impl Workbench {
         let delete_count = args.get(2).and_then(Value::as_u64).unwrap_or_default() as usize;
         let mut to_add = Vec::new();
         for folder in args.get(3).and_then(Value::as_array).into_iter().flatten() {
-            let path = folder["uri"]["path"].as_str().filter(|_| folder["uri"]["scheme"] == "file");
-            let Some(path) = path else { return Outcome::Ready(Err(crate::commands::error_value("Only file folders can be added to the workspace."))) };
-            to_add.push((PathBuf::from(path), folder["name"].as_str().map(str::to_owned)));
+            let name = folder["name"].as_str().map(str::to_owned);
+            let uri = match crate::uri::Uri::from_json(&folder["uri"]) {
+                Ok(uri) => uri,
+                Err(error) => return Outcome::Ready(Err(crate::commands::error_value(&error))),
+            };
+            to_add.push(match uri.scheme.as_str() {
+                "file" => file_folder_to_add(PathBuf::from(uri.fs_path()), name),
+                _ => (WorkspaceFolder::new(uri, String::new()), name),
+            });
         }
         self.show_status(folders_status_message(extension, to_add.len(), delete_count), Duration::from_secs(10), window, cx);
         Outcome::Ready(self.update_workspace_folders(index, delete_count, to_add, true, window, cx).map(|()| Value::Null).map_err(|error| crate::commands::error_value(&error)))
@@ -83,8 +94,7 @@ impl Workbench {
     pub(crate) fn update_workspace_folders(&mut self, index: usize, delete_count: usize, to_add: Vec<FolderToAdd>, force: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         let folders: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect()).unwrap_or_default();
         let to_delete: Vec<PathBuf> = folders.iter().skip(index).take(delete_count).cloned().collect();
-        let to_add: Vec<FolderToAdd> = to_add.into_iter().map(|(path, name)| (without_trailing_separator(path), name)).collect();
-        let leaving: Vec<PathBuf> = to_delete.iter().filter(|folder| !to_add.iter().any(|(added, _)| same_path(added, folder))).cloned().collect();
+        let leaving: Vec<PathBuf> = to_delete.iter().filter(|folder| !to_add.iter().any(|(added, _)| same_path(added.fs_path(), folder))).cloned().collect();
         if !force && let Some(confirmed) = self.confirm_remove_folders(&leaving, window, cx) {
             cx.spawn_in(window, async move |workbench, cx| {
                 if confirmed.await {
@@ -115,14 +125,14 @@ impl Workbench {
         if self.in_workspace() {
             return self.write_workspace_folders(&to_add, &[], index, window, cx);
         }
-        let current: Vec<FolderToAdd> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.fs_path().to_path_buf(), None)).collect()).unwrap_or_default();
+        let current: Vec<FolderToAdd> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.clone(), None)).collect()).unwrap_or_default();
         let had = current.len();
         let mut folders = current;
         let at = index.unwrap_or(folders.len()).min(folders.len());
         folders.splice(at..at, to_add);
         let mut distinct: Vec<FolderToAdd> = Vec::new();
         for folder in folders {
-            if !distinct.iter().any(|(path, _)| same_path(path, &folder.0)) {
+            if !distinct.iter().any(|(kept, _)| same_folder(kept, &folder.0)) {
                 distinct.push(folder);
             }
         }
@@ -226,6 +236,11 @@ impl Workbench {
         self.text_files.watched_files.clear();
         self.start_file_watcher(cx);
         self.sync_settings_watches();
+        // An added folder of another scheme waits for its provider's activation, then for its settings.
+        if self.host.started {
+            self.host.started = false;
+            self.extension_host_activated(cx);
+        }
         if let Some(window) = window.filter(|_| first_changed && !std::env::args().any(|arg| arg.starts_with("--extensionTestsPath"))) {
             self.restart_extension_host("Changing workspace folders", window, cx);
         }
@@ -261,7 +276,7 @@ impl Workbench {
     fn save_workspace_as(&mut self, target: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.workspace().and_then(|workspace| workspace.file.clone());
         let Some(current) = current else {
-            let folders = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.fs_path().to_path_buf(), None)).collect()).unwrap_or_default();
+            let folders = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.clone(), None)).collect()).unwrap_or_default();
             return self.create_and_enter_workspace(folders, Some(target), window, cx);
         };
         if current == target {
@@ -383,7 +398,7 @@ impl Workbench {
     /// DuplicateWorkspaceInNewWindowAction: an untitled workspace with this window's folders and its workspace
     /// settings (`copyWorkspaceSettings`) opens in a new window.
     fn duplicate_workspace(&mut self, cx: &mut Context<Self>) {
-        let folders: Vec<FolderToAdd> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.fs_path().to_path_buf(), Some(folder.name.clone()))).collect()).unwrap_or_default();
+        let folders: Vec<FolderToAdd> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| (folder.clone(), Some(folder.name.clone()))).collect()).unwrap_or_default();
         let user_data = cx.global::<crate::AppState>().user_data.clone();
         let file = match create_untitled_workspace(&user_data, &folders) {
             Ok(file) => file,
@@ -468,7 +483,7 @@ impl Workbench {
                 return;
             }
             let _ = workbench.update_in(cx, |workbench, window, cx| {
-                let to_add = folders.into_iter().map(|folder| (without_trailing_separator(folder), None)).collect();
+                let to_add = folders.into_iter().map(|folder| file_folder_to_add(folder, None)).collect();
                 if let Err(error) = workbench.add_workspace_folders(to_add, None, window, cx) {
                     workbench.notify_error(error);
                 }
@@ -565,7 +580,13 @@ fn create_untitled_workspace(user_data: &Path, folders: &[FolderToAdd]) -> std::
     let random = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), millis) as u128 % 1000;
     let folder = user_data.join("Workspaces").join((millis + random).to_string());
     std::fs::create_dir_all(&folder)?;
-    let stored: Vec<Value> = folders.iter().map(|(path, name)| stored_folder(path, true, name.as_deref(), &folder)).collect();
+    let stored: Vec<Value> = folders
+        .iter()
+        .map(|(added, name)| match added.local_path() {
+            Some(path) => stored_folder(path, true, name.as_deref(), &folder),
+            None => stored_uri_folder(added.uri(), name.as_deref()),
+        })
+        .collect();
     let mut content = Vec::new();
     let mut serializer = serde_json::Serializer::with_formatter(&mut content, serde_json::ser::PrettyFormatter::with_indent(b"\t"));
     serde::Serialize::serialize(&json!({ "folders": stored }), &mut serializer).map_err(std::io::Error::other)?;
@@ -617,6 +638,14 @@ fn move_backups(user_data: &Path, from: &Path, to: &Path) -> std::io::Result<()>
     }
     std::fs::create_dir_all(to.parent().expect("in Backups"))?;
     std::fs::rename(from, to)
+}
+
+/// `isEqualAuthority` and `isEqual` of two folders: the same scheme and path, a `file` path ignoring case.
+fn same_folder(a: &WorkspaceFolder, b: &WorkspaceFolder) -> bool {
+    match (a.local_path(), b.local_path()) {
+        (Some(a), Some(b)) => same_path(a, b),
+        _ => a.uri() == b.uri(),
+    }
 }
 
 pub(super) fn same_path(a: &Path, b: &Path) -> bool {

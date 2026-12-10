@@ -197,7 +197,7 @@ fn stored_folders(configured: &[Value], workspace_file: &Path) -> Vec<(Workspace
 /// configurationService.ts `doUpdateFolders` on the workspace file's `folders`: the entries of the folders left
 /// after `to_remove`, then `to_add` (folder and name) at `index` or the end, skipping folders already there and
 /// paths that are not folders. `None` when nothing changed.
-pub fn updated_folders(configured: &[Value], workspace_file: &Path, to_add: &[(PathBuf, Option<String>)], to_remove: &[PathBuf], index: Option<usize>) -> Option<Vec<Value>> {
+pub fn updated_folders(configured: &[Value], workspace_file: &Path, to_add: &[(WorkspaceFolder, Option<String>)], to_remove: &[PathBuf], index: Option<usize>) -> Option<Vec<Value>> {
     let current = stored_folders(configured, workspace_file);
     let removed = |path: &Path| to_remove.iter().any(|remove| comparison_key(remove) == comparison_key(path));
     let mut entries: Vec<Value> = current.iter().filter(|(folder, _)| !removed(folder.fs_path())).map(|(_, entry)| entry.clone()).collect();
@@ -205,9 +205,15 @@ pub fn updated_folders(configured: &[Value], workspace_file: &Path, to_add: &[(P
     let config_folder = workspace_file.parent().unwrap_or(Path::new("/"));
     let kept = to_workspace_folders(&entries, workspace_file);
     let mut added = Vec::new();
-    for (path, name) in to_add {
+    for (folder, name) in to_add {
+        let Some(path) = folder.local_path() else {
+            if !kept.iter().any(|kept| kept.uri() == folder.uri()) {
+                added.push(stored_uri_folder(folder.uri(), name.as_deref()));
+            }
+            continue;
+        };
         // A path that cannot be read is added, as the `stat` error is ignored.
-        if kept.iter().any(|folder| comparison_key(folder.fs_path()) == comparison_key(path)) || path.metadata().is_ok_and(|metadata| !metadata.is_dir()) {
+        if kept.iter().filter_map(WorkspaceFolder::local_path).any(|kept| comparison_key(kept) == comparison_key(path)) || path.metadata().is_ok_and(|metadata| !metadata.is_dir()) {
             continue;
         }
         added.push(stored_folder(path, false, name.as_deref(), config_folder));
@@ -235,6 +241,16 @@ pub fn stored_folder(folder: &Path, force_absolute: bool, name: Option<&str>, co
         entry.insert("name".into(), Value::String(name.to_owned()));
     }
     entry.insert("path".into(), Value::String(path));
+    Value::Object(entry)
+}
+
+/// `getStoredWorkspaceFolder` for a folder of another scheme: its URI, unencoded, after the name when given.
+pub fn stored_uri_folder(uri: &Uri, name: Option<&str>) -> Value {
+    let mut entry = serde_json::Map::new();
+    if let Some(name) = name {
+        entry.insert("name".into(), Value::String(name.to_owned()));
+    }
+    entry.insert("uri".into(), Value::String(uri.to_string(true)));
     Value::Object(entry)
 }
 
@@ -433,7 +449,7 @@ mod tests {
         let file = Path::new("/nonexistent/src/test.code-workspace");
         let configured = json!([{ "path": "a" }, { "path": "/nonexistent/b", "name": "B" }, { "path": "a" }]);
         let configured = configured.as_array().unwrap();
-        let add = |path: &str, name: Option<&str>| (PathBuf::from(path), name.map(str::to_owned));
+        let add = |path: &str, name: Option<&str>| (WorkspaceFolder::file(PathBuf::from(path), String::new()), name.map(str::to_owned));
         assert_eq!(updated_folders(configured, file, &[], &[PathBuf::from("/nonexistent/B")], None), Some(vec![json!({ "path": "a" })]), "removal compares ignoring case and drops duplicates");
         assert_eq!(
             updated_folders(configured, file, &[add("/nonexistent/c", Some("C")), add("/nonexistent/src/a", None)], &[], Some(1)),
@@ -441,6 +457,10 @@ mod tests {
         );
         assert_eq!(updated_folders(configured, file, &[add("/nonexistent/src", None)], &[], Some(9)).unwrap().last(), Some(&json!({ "path": "." })));
         assert_eq!(updated_folders(&configured[..2], file, &[add("/nonexistent/src/a", None)], &[], None), None, "a folder already there is not added");
+        let memfs = (WorkspaceFolder::new(Uri::parse("memfs:/").unwrap(), String::new()), Some("MemFS".to_owned()));
+        let added = updated_folders(&configured[..1], file, std::slice::from_ref(&memfs), &[], Some(0));
+        assert_eq!(added, Some(vec![json!({ "name": "MemFS", "uri": "memfs:/" }), json!({ "path": "a" })]), "a folder of another scheme is stored by its URI");
+        assert_eq!(updated_folders(added.as_deref().unwrap(), file, &[memfs], &[], None), None, "and found there again");
     }
 
     #[test]

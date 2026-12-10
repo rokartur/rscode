@@ -2398,9 +2398,9 @@ mod tests {
     }
 
     /// A root of another scheme is read through the host thread's providers when the Explorer draws it; with no
-    /// provider of its scheme it shows the provider's error, and paste leaves the disk alone.
+    /// provider of its scheme it shows the provider's error, until the provider's change event reads it again.
     #[gpui::test]
-    fn a_provider_root_is_read_off_the_main_thread_and_refuses_paste(cx: &mut TestAppContext) {
+    fn a_provider_root_is_read_off_the_main_thread_and_again_on_its_changes(cx: &mut TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
@@ -2420,8 +2420,9 @@ mod tests {
         };
         assert!(root_error_after("other", cx).is_some(), "another scheme's change keeps the listing");
         assert_eq!(root_error_after("memfs", cx), None, "the provider's change forgets the listing");
-        let pasted = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("filesExplorer.paste", Vec::new(), window, cx));
-        assert!(matches!(pasted, crate::commands::Outcome::Ready(Err(_))));
+        // breadcrumbsModel.ts `_initFilePathInfo`: a resource of the folder's scheme is relative to it.
+        let segments = workbench.read_with(cx, |workbench, _| workbench.breadcrumb_file_segments("memfs", Path::new("/sample/.vscode/settings.json")));
+        assert_eq!(segments, (vec![".vscode".to_string(), "settings.json".to_string()], true, false));
     }
 
     #[gpui::test]

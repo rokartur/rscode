@@ -12,6 +12,7 @@ use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
+use crate::workbench::workspace_editing::file_folder_to_add;
 
 /// mainThreadWorkspace.ts `$getWorkspaceFolderLocations`: once the host asks, each folder's one location (itself)
 /// goes to it, now and after each folder change; a new host asks again.
@@ -32,7 +33,7 @@ fn workspace_folder_locations_go_to_the_host_once_it_asks(cx: &mut TestAppContex
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(sender), cx));
     cx.run_until_parked();
     let locations = || messages.try_iter().filter(|message| message.method == "$acceptWorkspaceFolderLocations").map(|message| message.args[0][0].clone()).collect::<Vec<_>>();
-    let add_b = |cx: &mut gpui::VisualTestContext| drop(workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 0, vec![(dir.join("b"), None)], false, window, cx)));
+    let add_b = |cx: &mut gpui::VisualTestContext| drop(workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 0, vec![file_folder_to_add(dir.join("b"), None)], false, window, cx)));
     let ask = |cx: &mut gpui::VisualTestContext| {
         let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadWorkspace", method: "$getWorkspaceFolderLocations".into(), args: Vec::new() };
         drop(workbench.update_in(cx, |workbench, window, cx| workbench.handle_host_request(request, window, cx)));
@@ -75,7 +76,7 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
     _ = messages.try_iter().count();
     let folder_names = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| folder.name.clone()).collect::<Vec<_>>());
 
-    let added = workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 0, vec![(dir.join("b/"), Some("B".into())), (dir.join("a"), None)], false, window, cx));
+    let added = workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 0, vec![file_folder_to_add(dir.join("b/"), Some("B".into())), file_folder_to_add(dir.join("a"), None)], false, window, cx));
     assert_eq!(added, Ok(()));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n\t\"folders\": [\n\t\t{\n\t\t\t\"path\": \"a\"\n\t\t},\n\t\t{\n\t\t\t\"name\": \"B\",\n\t\t\t\"path\": \"b\"\n\t\t}\n\t]\n}");
     assert_eq!(folder_names(cx), ["a", "B"]);
@@ -112,6 +113,34 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
     assert_eq!(icons, [(Some(dir.join("a")), true), (Some(dir.join("c")), true)]);
 }
 
+/// mainThreadWorkspace.ts `$updateWorkspaceFolders` with a folder of a file system provider (the fsprovider sample's
+/// `memfs:/`): the workspace file stores it by its URI and the window has it as a folder of that scheme.
+#[gpui::test]
+fn an_extension_adds_a_folder_of_its_file_system_provider(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("vsrustium-provider-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for folder in ["User", "a"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let file = dir.join("w.code-workspace");
+    std::fs::write(&file, r#"{ "folders": [{ "path": "a" }] }"#).unwrap();
+    let workspace = Workspace::open(file.clone());
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.run_until_parked();
+
+    let args = [json!("vscode.memfs"), json!(0), json!(0), json!([{ "uri": { "$mid": 1, "scheme": "memfs", "path": "/" }, "name": "MemFS" }])];
+    let added = workbench.update_in(cx, |workbench, window, cx| workbench.api_update_workspace_folders(&args, window, cx));
+    assert!(matches!(added, crate::commands::Outcome::Ready(Ok(_))));
+    let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(stored["folders"], json!([{ "name": "MemFS", "uri": "memfs:/" }, { "path": "a" }]));
+    let folders = workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| (folder.name.clone(), folder.uri().scheme.clone())).collect::<Vec<_>>());
+    assert_eq!(folders, [("MemFS".to_string(), "memfs".to_string()), ("a".to_string(), "file".to_string())]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// nativeWorkspaceEditingService.ts `enterWorkspace`: a folder added to a folder window enters an untitled workspace
 /// in the same window, its storage carried over and the extension host restarted; Save Workspace As then enters the
 /// saved file and deletes the untitled one.
@@ -137,7 +166,7 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
     cx.run_until_parked();
     _ = messages.try_iter().count();
 
-    let added = workbench.update_in(cx, |workbench, window, cx| workbench.add_workspace_folders(vec![(dir.join("b"), None)], None, window, cx));
+    let added = workbench.update_in(cx, |workbench, window, cx| workbench.add_workspace_folders(vec![file_folder_to_add(dir.join("b"), None)], None, window, cx));
     assert_eq!(added, Ok(()));
     // The folder change restarts the file watcher, whose thread reports to the test scheduler.
     cx.executor().allow_parking();
@@ -186,7 +215,7 @@ fn a_new_workspace_keeps_the_window_profile(cx: &mut TestAppContext) {
         cx.read(|cx| cx.global::<UserDataProfilesService>().profiles.profile_for_workspace(&workspace).map(|profile| profile.name.clone()))
     };
 
-    handle.update(cx, |workbench, window, cx| workbench.create_and_enter_workspace(vec![(dir.join("a"), None)], None, window, cx)).unwrap();
+    handle.update(cx, |workbench, window, cx| workbench.create_and_enter_workspace(vec![file_folder_to_add(dir.join("a"), None)], None, window, cx)).unwrap();
     // The folder change restarts the file watcher, whose thread reports to the test scheduler.
     cx.executor().allow_parking();
     cx.run_until_parked();

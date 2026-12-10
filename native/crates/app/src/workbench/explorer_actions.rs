@@ -125,7 +125,7 @@ impl Workbench {
             cx.notify();
             Outcome::done()
         });
-        self.commands.register("filesExplorer.paste", |workbench, _, window, cx| workbench.refuse_provider_items().unwrap_or_else(|| workbench.paste_explorer_items(window, cx)));
+        self.commands.register("filesExplorer.paste", |workbench, _, window, cx| workbench.paste_explorer_items(window, cx));
         self.commands.register("copyFilePath", |workbench, args, window, cx| {
             let resources = workbench.multi_selected_resources(&args, window);
             workbench.copy_paths_to_clipboard(false, resources, cx)
@@ -494,19 +494,6 @@ impl Workbench {
         tree_indent(&self.setting("workbench.tree.indent"))
     }
 
-    /// Paste and drop check names and merge folders on the disk: an item under a root of another scheme, or no
-    /// item with such a first root, gets an error instead, so a path of the provider never reaches the disk.
-    // shortcut: upstream pastes and drops through the provider (`IFileService`); give `paste_explorer_items` and `explorer_drop` provider resources when copying inside a provider folder is needed.
-    fn refuse_provider_items(&self) -> Option<Outcome> {
-        let tree = self.folder.as_ref()?;
-        let context = tree.context(true, false);
-        let provider = match context.is_empty() {
-            true => tree.workspace.folders.first().is_some_and(|folder| folder.local_path().is_none()),
-            false => context.iter().any(|path| tree.provider_resource(path).is_some()),
-        };
-        provider.then(|| Outcome::error("Paste and drop are not supported in a folder of a file system provider yet"))
-    }
-
     /// `openExplorerAndCreate`: the new item's row with the name editor, in the focused folder or the focused
     /// file's folder.
     fn new_explorer_item(&mut self, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
@@ -787,7 +774,7 @@ impl Workbench {
         if self.explorer.edit.is_some() {
             return Outcome::done();
         }
-        let Some(element) = tree.context(false, false).into_iter().next().or_else(|| tree.workspace.folders.first().and_then(|folder| folder.local_path()).map(Path::to_path_buf)) else { return Outcome::done() };
+        let Some(element) = tree.context(false, false).into_iter().next().or_else(|| tree.workspace.folders.first().map(|folder| folder.fs_path().to_path_buf())) else { return Outcome::done() };
         let resources = crate::clipboard::distinct_parents(crate::clipboard::read_resources());
         // explorerView.ts's paste listener: Cmd+V also pastes the files another app copied (`clipboardData.files`).
         let native = match resources.is_empty() {
@@ -799,7 +786,9 @@ impl Workbench {
             [file] => (format!("Are you sure you want to paste '{}'?", file_name(file)), None),
             files => (format!("Are you sure you want to paste the following {} items?", files.len()), Some(file_actions::file_names_message(&files.iter().map(|file| file.to_string_lossy().into_owned()).collect::<Vec<_>>()))),
         };
-        let sources = if native.is_empty() { resources } else { native };
+        // Another app's files are on the disk; the Explorer's own are where its tree says.
+        let explorer_items = native.is_empty();
+        let sources = if explorer_items { resources } else { native };
         let cut = tree.cut;
         let naming = self.incremental_naming();
         let mut pairs = Vec::new();
@@ -811,7 +800,12 @@ impl Workbench {
                 true => source.parent().expect("a pasted item has a parent").to_path_buf(),
                 false => tree.folder_for(&element),
             };
-            pairs.push((source, folder));
+            let (source_resource, is_dir) = match explorer_items {
+                true => (tree.resource(&source), tree.is_folder(&source)),
+                false => (resource(&source), source.is_dir()),
+            };
+            let folder_resource = tree.resource(&folder);
+            pairs.push((source, source_resource, is_dir, folder, folder_resource));
         }
         let confirm_undo = self.setting("explorer.confirmUndo");
         cx.spawn_in(window, async move |workbench, cx| {
@@ -820,16 +814,17 @@ impl Workbench {
                 return;
             }
             let mut targets = Vec::new();
-            for (source, folder) in &pairs {
+            for (source, source_resource, is_dir, folder, folder_resource) in &pairs {
                 let name = file_name(source);
                 let target = match naming {
-                    None if folder.join(&name).exists() && !confirm(&workbench, cx, PromptLevel::Warning, format!("A file or folder with the name '{name}' already exists in the destination folder. Do you want to replace it?"), None, "Replace").await => continue,
+                    None if tree_exists(&workbench, cx, &folder.join(&name)) && !confirm(&workbench, cx, PromptLevel::Warning, format!("A file or folder with the name '{name}' already exists in the destination folder. Do you want to replace it?"), None, "Replace").await => continue,
                     None => folder.join(&name),
                     // Moving to the same folder keeps the name.
                     Some(_) if cut => folder.join(&name),
-                    Some(naming) => valid_paste_target(folder, &name, source.is_dir(), naming),
+                    Some(naming) => valid_paste_target(folder, &name, *is_dir, naming, |path| tree_exists(&workbench, cx, path)),
                 };
-                targets.push((source.clone(), target));
+                let target_resource = folder_resource.join(&file_name(&target));
+                targets.push((source_resource.clone(), target, target_resource, *is_dir));
             }
             if targets.is_empty() {
                 return;
@@ -839,12 +834,12 @@ impl Workbench {
             let first = file_name(&targets[0].1);
             let (edits, label, confirm_before_undo) = match cut {
                 true => (
-                    targets.iter().map(|(source, target)| FileEdit::Rename { old: resource(source), new: resource(target), options: options.clone() }).collect(),
+                    targets.iter().map(|(source, _, target, _)| FileEdit::Rename { old: source.clone(), new: target.clone(), options: options.clone() }).collect(),
                     if count > 1 { format!("Move {count} files") } else { format!("Move {first}") },
                     confirm_undo == json!("verbose"),
                 ),
                 false => (
-                    targets.iter().map(|(source, target)| FileEdit::Copy { old: resource(source), new: resource(target), options: FileEditOptions { copy: Some(true), ..options.clone() } }).collect(),
+                    targets.iter().map(|(source, _, target, _)| FileEdit::Copy { old: source.clone(), new: target.clone(), options: FileEditOptions { copy: Some(true), ..options.clone() } }).collect(),
                     if count > 1 { format!("Paste {count} files") } else { format!("Paste {first}") },
                     confirm_undo != json!("light"),
                 ),
@@ -859,8 +854,8 @@ impl Workbench {
                 if result.is_ok() {
                     let target = targets[0].1.clone();
                     workbench.select_explorer_item(&target, window, cx);
-                    if count == 1 && target.is_file() {
-                        workbench.open_file(target, true, window, cx);
+                    if count == 1 && !targets[0].3 {
+                        workbench.open_explorer_file(target, true, window, cx);
                         workbench.select_explorer_item(&targets[0].1, window, cx);
                     }
                 }
@@ -1092,9 +1087,8 @@ impl Workbench {
         let copy = window.modifiers().alt;
         let distinct: Vec<PathBuf> = items.paths.iter().filter(|stat| !items.paths.iter().any(|other| other != *stat && stat.starts_with(other))).cloned().collect();
         let (roots, sources): (Vec<PathBuf>, Vec<PathBuf>) = distinct.iter().cloned().partition(|stat| tree.is_root(stat));
-        if sources.iter().chain(&target).any(|path| tree.provider_resource(path).is_some()) {
-            return self.notify_error("Paste and drop are not supported in a folder of a file system provider yet");
-        }
+        let source_items: Vec<(Resource, bool)> = sources.iter().map(|source| (tree.resource(source), tree.is_folder(source))).collect();
+        let target_resource = target.as_deref().map(|target| tree.resource(target));
         let accepted = match sources.is_empty() {
             true => root_drop.is_some(),
             false => target.is_some(),
@@ -1124,28 +1118,30 @@ impl Workbench {
                     notify_error(&workbench, cx, error).await;
                 }
             }
-            let Some(target) = target.filter(|_| !sources.is_empty()) else { return };
+            let (Some(target), Some(target_resource)) = (target.filter(|_| !sources.is_empty()), target_resource) else { return };
             let suffix = label_suffix(&sources);
             let result = match copy {
                 true => {
                     let mut edits = Vec::new();
                     let mut targets = Vec::new();
-                    for source in &sources {
+                    for (source, (source_resource, is_dir)) in sources.iter().zip(&source_items) {
                         let name = file_name(source);
                         let new = match naming {
-                            None if target.join(&name).exists() && !confirm(&workbench, cx, PromptLevel::Warning, overwrite_message(&name), Some("This action is irreversible!".into()), "Replace").await => continue,
+                            None if tree_exists(&workbench, cx, &target.join(&name)) && !confirm(&workbench, cx, PromptLevel::Warning, overwrite_message(&name), Some("This action is irreversible!".into()), "Replace").await => continue,
                             None => target.join(&name),
-                            Some(naming) => valid_paste_target(&target, &name, source.is_dir(), naming),
+                            Some(naming) => valid_paste_target(&target, &name, *is_dir, naming, |path| tree_exists(&workbench, cx, path)),
                         };
                         let options = FileEditOptions { copy: Some(true), overwrite: Some(naming.is_none()), ..FileEditOptions::default() };
-                        edits.push(FileEdit::Copy { old: resource(source), new: resource(&new), options });
-                        targets.push(new);
+                        edits.push(FileEdit::Copy { old: source_resource.clone(), new: target_resource.join(&file_name(&new)), options });
+                        if !is_dir {
+                            targets.push(new);
+                        }
                     }
                     let result = apply_bulk_edit(&workbench, cx, edits, format!("Copy {suffix}"), confirm_undo != json!("light")).await;
                     if result.is_ok() {
                         let _ = workbench.update_in(cx, |workbench, window, cx| {
-                            for target in targets.into_iter().filter(|target| target.is_file()) {
-                                workbench.open_file(target, true, window, cx);
+                            for target in targets {
+                                workbench.open_explorer_file(target, true, window, cx);
                             }
                         });
                     }
@@ -1153,10 +1149,12 @@ impl Workbench {
                 }
                 false => {
                     let moves: Vec<(PathBuf, PathBuf)> = sources.iter().map(|source| (source.clone(), target.join(file_name(source)))).collect();
-                    let existing: Vec<String> = moves.iter().filter(|(_, new)| new.exists()).map(|(_, new)| file_name(new)).collect();
+                    let existing: Vec<String> = moves.iter().filter(|(_, new)| tree_exists(&workbench, cx, new)).map(|(_, new)| file_name(new)).collect();
                     // FILE_MOVE_CONFLICT: a folder that exists asks to merge or replace, anything else to replace.
                     let overwrite = !existing.is_empty();
-                    let can_merge = moves.iter().any(|(old, new)| new.exists() && can_merge_folders(old, new));
+                    // shortcut: folders merge on the disk only; a provider folder that exists is replaced, upstream merges it too.
+                    let on_disk = target_resource.scheme == "file" && source_items.iter().all(|(source, _)| source.scheme == "file");
+                    let can_merge = on_disk && moves.iter().any(|(old, new)| new.exists() && can_merge_folders(old, new));
                     if can_merge {
                         match confirm_merge_or_replace(&workbench, cx, &existing).await {
                             FolderConflict::Cancel => return,
@@ -1182,7 +1180,7 @@ impl Workbench {
                         }
                     }
                     let options = FileEditOptions { overwrite: Some(overwrite), ..FileEditOptions::default() };
-                    let edits = moves.iter().map(|(old, new)| FileEdit::Rename { old: resource(old), new: resource(new), options: options.clone() }).collect();
+                    let edits = moves.iter().zip(&source_items).map(|((_, new), (old, _))| FileEdit::Rename { old: old.clone(), new: target_resource.join(&file_name(new)), options: options.clone() }).collect();
                     apply_bulk_edit(&workbench, cx, edits, format!("Move {suffix}"), confirm_undo == json!("verbose")).await
                 }
             };
@@ -1206,7 +1204,8 @@ impl Workbench {
                 target_index = Some(index);
             }
             let is_moved = roots.iter().any(|root| root == folder.fs_path());
-            let data = (folder.fs_path().to_path_buf(), Some(folder.name));
+            let name = folder.name.clone();
+            let data = (folder, Some(name));
             match is_moved {
                 true => {
                     source_indices.push(index);
@@ -1259,13 +1258,12 @@ impl Workbench {
         let Some(target) = self.explorer.drop_target.take() else { return };
         let Some(tree) = self.folder.as_ref() else { return };
         cx.notify();
-        if tree.provider_resource(&target).is_some() {
-            return self.notify_error("Paste and drop are not supported in a folder of a file system provider yet");
-        }
         window.activate_window();
         let folders: Vec<PathBuf> = paths.paths().iter().filter(|path| path.is_dir()).cloned().collect();
         let ask_about_folders = !folders.is_empty() && tree.is_root(&target);
         let resources = paths.paths().to_vec();
+        let target_resource = tree.resource(&target);
+        let provider_names = (target_resource.scheme != "file").then(|| tree.child_names(&target));
         let confirm_undo = self.setting("explorer.confirmUndo");
         let auto_open = self.setting("explorer.autoOpenDroppedFile") == json!(true);
         cx.spawn_in(window, async move |workbench, cx| {
@@ -1281,7 +1279,7 @@ impl Workbench {
                 match prompt(&workbench, cx, PromptLevel::Info, message, &[add, copy, "Cancel"]).await {
                     Some(0) => {
                         let _ = workbench.update_in(cx, |workbench, window, cx| {
-                            let to_add = folders.into_iter().map(|folder| (folder, None)).collect();
+                            let to_add = folders.into_iter().map(|folder| super::workspace_editing::file_folder_to_add(folder, None)).collect();
                             if let Err(error) = workbench.add_workspace_folders(to_add, None, window, cx) {
                                 workbench.notify_error(error);
                             }
@@ -1292,7 +1290,7 @@ impl Workbench {
                     _ => return,
                 }
             }
-            if let Err(error) = import_resources(&workbench, cx, &target, resources, confirm_undo != json!("light"), auto_open).await {
+            if let Err(error) = import_resources(&workbench, cx, (&target, &target_resource, provider_names), resources, confirm_undo != json!("light"), auto_open).await {
                 notify_error(&workbench, cx, error).await;
             }
         })
@@ -1520,8 +1518,13 @@ async fn prompt(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, 
 /// `ExternalFileImport.importResources`: a dropped item missing on disk is counted, one whose name `target` already
 /// has (in any case, the disk is not PathCaseSensitive) asks to replace it, and the rest copy in as one undoable
 /// edit. A single dropped file opens pinned with `explorer.autoOpenDroppedFile`.
-async fn import_resources(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, target: &Path, resources: Vec<PathBuf>, confirm_before_undo: bool, auto_open: bool) -> Result<(), String> {
-    let target_names: std::collections::HashSet<String> = std::fs::read_dir(target).map_err(|error| error.to_string())?.flatten().map(|child| child.file_name().to_string_lossy().to_lowercase()).collect();
+/// `target` is the folder's path, its resource and, in a provider folder, the names its provider last listed.
+async fn import_resources(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, target: (&Path, &Resource, Option<Vec<String>>), resources: Vec<PathBuf>, confirm_before_undo: bool, auto_open: bool) -> Result<(), String> {
+    let (target, target_resource, provider_names) = target;
+    let target_names: std::collections::HashSet<String> = match provider_names {
+        Some(names) => names.iter().map(|name| name.to_lowercase()).collect(),
+        None => std::fs::read_dir(target).map_err(|error| error.to_string())?.flatten().map(|child| child.file_name().to_string_lossy().to_lowercase()).collect(),
+    };
     let mut inaccessible = 0;
     let mut imported = Vec::new();
     for resource in resources {
@@ -1531,7 +1534,8 @@ async fn import_resources(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindo
         }
         let name = file_name(&resource);
         if target_names.contains(&name.to_lowercase()) {
-            if can_merge_folders(&resource, &target.join(&name)) {
+            // shortcut: folders merge on the disk only; a provider folder that exists is replaced, upstream merges it too.
+            if target_resource.scheme == "file" && can_merge_folders(&resource, &target.join(&name)) {
                 match confirm_merge_or_replace(workbench, cx, std::slice::from_ref(&name)).await {
                     FolderConflict::Cancel => continue,
                     choice => imported.push((resource, choice == FolderConflict::Merge)),
@@ -1563,16 +1567,16 @@ async fn import_resources(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindo
     for (old, merge) in &imported {
         match merge {
             true => edits.extend(merge_file_edits(std::slice::from_ref(old), target, true)),
-            false => edits.push(FileEdit::Copy { old: resource(old), new: resource(&target.join(file_name(old))), options: options.clone() }),
+            false => edits.push(FileEdit::Copy { old: resource(old), new: target_resource.join(&file_name(old)), options: options.clone() }),
         }
     }
     apply_bulk_edit(workbench, cx, edits, label, confirm_before_undo).await?;
     if let [(old, false)] = imported.as_slice()
         && auto_open
-        && target.join(file_name(old)).is_file()
+        && old.is_file()
     {
         let target = target.join(file_name(old));
-        let _ = workbench.update_in(cx, |workbench, window, cx| workbench.open_file(target, true, window, cx));
+        let _ = workbench.update_in(cx, |workbench, window, cx| workbench.open_explorer_file(target, true, window, cx));
     }
     Ok(())
 }
@@ -1607,9 +1611,9 @@ pub(super) async fn notify_error(workbench: &WeakEntity<Workbench>, cx: &mut Asy
 }
 
 /// `findValidPasteFileTarget`: the name, incremented until nothing in the folder has it.
-fn valid_paste_target(folder: &Path, name: &str, is_dir: bool, naming: IncrementalNaming) -> PathBuf {
+fn valid_paste_target(folder: &Path, name: &str, is_dir: bool, naming: IncrementalNaming, exists: impl Fn(&Path) -> bool) -> PathBuf {
     let mut name = name.to_string();
-    while folder.join(&name).exists() {
+    while exists(&folder.join(&name)) {
         name = file_actions::increment_file_name(&name, is_dir, naming);
     }
     folder.join(name)
@@ -1626,6 +1630,11 @@ fn file_name(path: &Path) -> String {
 
 fn resource(path: &Path) -> Resource {
     Resource::file(path.to_string_lossy())
+}
+
+/// `FileTree::exists` from a task: a provider item as its provider last listed it, else the disk.
+fn tree_exists(workbench: &WeakEntity<Workbench>, cx: &AsyncWindowContext, path: &Path) -> bool {
+    workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().is_some_and(|tree| tree.exists(path))).unwrap_or(false)
 }
 
 /// How clicks act on list rows; the defaults are Cmd for multi-selection and single clicks to open and expand.

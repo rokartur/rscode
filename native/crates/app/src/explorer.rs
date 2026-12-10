@@ -455,14 +455,33 @@ impl FileTree {
         self.children(folder).into_iter().map(|child| child.name).collect()
     }
 
+    /// The name, path and kind of each item in `folder`, excluded ones too: from the disk, or as its provider last
+    /// listed them, asking for a read when it never did.
+    pub fn listed_items(&self, folder: &Path) -> Vec<(String, PathBuf, bool)> {
+        self.children(folder).into_iter().map(|child| (child.name, child.path, child.is_dir)).collect()
+    }
+
     /// Whether an item is a folder: as its provider last listed it, else on the disk.
     pub fn is_folder(&self, path: &Path) -> bool {
-        if self.provider_resource(path).is_none() {
-            return path.is_dir();
+        match self.provider_resource(path) {
+            None => path.is_dir(),
+            Some(_) => self.is_root(path) || self.provider_listed(path).is_some_and(|is_dir| is_dir),
         }
-        let is_root = self.workspace.folders.iter().any(|folder| folder.fs_path() == path);
-        let listed = path.parent().and_then(|parent| self.provider_children.borrow().get(parent).cloned().flatten()?.ok());
-        is_root || listed.is_some_and(|children| children.iter().any(|child| child.path == path && child.is_dir))
+    }
+
+    /// Whether an item exists: as its provider last listed it, else on the disk.
+    pub fn exists(&self, path: &Path) -> bool {
+        match self.provider_resource(path) {
+            None => path.exists(),
+            Some(_) => self.is_root(path) || self.provider_listed(path).is_some(),
+        }
+    }
+
+    /// Whether the provider's last listing of the parent has `path` as a folder; `None` when it does not list it.
+    fn provider_listed(&self, path: &Path) -> Option<bool> {
+        let listings = self.provider_children.borrow();
+        let Some(Some(Ok(children))) = listings.get(path.parent()?) else { return None };
+        children.iter().find(|child| child.path == path).map(|child| child.is_dir)
     }
 
     /// The provider folders the rows wanted and nobody reads yet; each is read once until `set_provider_children`.
@@ -982,6 +1001,7 @@ mod tests {
         assert_eq!((tree.resource(&src).scheme.as_str(), tree.resource(&src).authority.as_str()), ("vscode-vfs", "github"));
         assert_eq!(tree.resource(&root.join("folder/a.txt")).scheme, "file");
         assert!(tree.is_folder(&src) && !tree.is_folder(&root.join("vfs/b.md")));
+        assert!(tree.exists(&root.join("vfs/b.md")) && !tree.exists(&root.join("vfs/a.txt")), "as listed, not the disk");
         assert_eq!(tree.folder_for(&root.join("vfs/b.md")), root.join("vfs"));
         assert_eq!(tree.child_names(&root.join("vfs")), ["src", "b.md"], "not the disk's a.txt");
         tree.take_provider_reads();

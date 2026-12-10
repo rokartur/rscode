@@ -3,7 +3,7 @@
 //! revealed and focused. Opening a file or a symbol closes the picker; losing the focus closes it unpicked.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{AnyElement, Bounds, ClickEvent, Context, FocusHandle, MouseButton, PathBuilder, Pixels, ScrollHandle, Subscription, Window, anchored, canvas, deferred, div, point, prelude::*, px};
 use serde_json::json;
@@ -69,7 +69,8 @@ impl Workbench {
             }
             BreadcrumbElement::Folder(scheme, path, false) | BreadcrumbElement::File(scheme, path) => {
                 let key = path.to_string_lossy().into_owned();
-                let source = if crate::editor::on_disk(&scheme) { Source::Files(path.parent().map(PathBuf::from)) } else { Source::Unlisted };
+                let listed = crate::editor::on_disk(&scheme) || self.folder.as_ref().and_then(|tree| tree.provider_resource(&path)).is_some_and(|resource| resource.scheme == scheme);
+                let source = if listed { Source::Files(path.parent().map(PathBuf::from)) } else { Source::Unlisted };
                 (source, HashSet::new(), Some(key))
             }
             BreadcrumbElement::Symbol(id) => {
@@ -115,9 +116,8 @@ impl Workbench {
                             let key = folder.fs_path().to_string_lossy().into_owned();
                             let expanded = picker.expanded.contains(&key);
                             rows.push(Row { key, depth: 0, expanded: Some(expanded), target: Target::Folder(folder.fs_path().to_path_buf(), true) });
-                            // A folder of another scheme is read by its file system provider, not from the disk.
-                            if let Some(local) = folder.local_path().filter(|_| expanded) {
-                                self.push_picker_files(&mut rows, local.to_path_buf(), 1, &picker.expanded);
+                            if expanded {
+                                self.push_picker_files(&mut rows, folder.fs_path().to_path_buf(), 1, &picker.expanded);
                             }
                         }
                     }
@@ -163,14 +163,16 @@ impl Workbench {
     }
 
     /// `FileDataSource.getChildren` in `FileSorter` order: folders first, then by name; `FileFilter` hides the
-    /// `files.exclude` default names.
+    /// `files.exclude` default names. A folder of a file system provider lists what the Explorer's tree read of it.
     fn push_picker_files<'a>(&self, rows: &mut Vec<Row<'a>>, folder: PathBuf, depth: usize, expanded: &HashSet<String>) {
-        let Ok(entries) = std::fs::read_dir(&folder) else { return };
-        let mut children: Vec<(String, PathBuf, bool)> = entries
-            .flatten()
-            .map(|entry| (entry.file_name().to_string_lossy().into_owned(), entry.path(), entry.path().is_dir()))
-            .filter(|(name, _, _)| !crate::explorer::EXCLUDED_NAMES.contains(&name.as_str()))
-            .collect();
+        let mut children: Vec<(String, PathBuf, bool)> = match self.folder.as_ref().filter(|tree| tree.provider_resource(&folder).is_some()) {
+            Some(tree) => tree.listed_items(&folder),
+            None => {
+                let Ok(entries) = std::fs::read_dir(&folder) else { return };
+                entries.flatten().map(|entry| (entry.file_name().to_string_lossy().into_owned(), entry.path(), entry.path().is_dir())).collect()
+            }
+        };
+        children.retain(|(name, _, _)| !crate::explorer::EXCLUDED_NAMES.contains(&name.as_str()));
         children.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| crate::explorer::compare_file_names(&a.0, &b.0)));
         for (_, path, is_dir) in children {
             let key = path.to_string_lossy().into_owned();
@@ -254,6 +256,14 @@ impl Workbench {
         true
     }
 
+    /// A picked file's resource: its file system provider's under a folder of one, else the disk's.
+    fn breadcrumbs_file_resource(&self, path: &Path) -> serde_json::Value {
+        match self.folder.as_ref().and_then(|tree| tree.provider_resource(path)) {
+            Some(resource) => json!({ "$mid": 1, "scheme": resource.scheme, "authority": resource.authority, "path": resource.path }),
+            None => crate::editor::uri_value("file", path),
+        }
+    }
+
     /// `breadcrumbs.revealFocusedFromTreeAside` and a modified click: the focused row opens, pinned, to the side.
     pub(super) fn open_breadcrumbs_picker_row(&mut self, side_by_side: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(picker) = self.breadcrumbs.picker.as_ref().filter(|picker| picker.focus.is_focused(window)) else { return };
@@ -270,7 +280,7 @@ impl Workbench {
             Source::Files(_) | Source::Unlisted => None,
         };
         let opened = match &self.breadcrumbs_picker_rows(picker)[index].target {
-            Target::File(path) => Some((crate::editor::uri_value("file", path), None)),
+            Target::File(path) => Some((self.breadcrumbs_file_resource(path), None)),
             Target::Symbol(element) => Some((outline_resource.expect("a symbol of the outline picker"), Some((element.id.clone(), element.symbol.selection_range.start)))),
             Target::Folder(..) | Target::Group(_) => None,
         };
@@ -290,8 +300,10 @@ impl Workbench {
         match symbol {
             Some((id, _)) => self.reveal_outline_symbol(&id, false, window, cx),
             None => {
-                let Ok(("file", path)) = crate::workbench::host_requests::uri_parts(&resource) else { return };
-                self.open_file_in_active_group("file", path, pinned, window, cx);
+                match crate::workbench::host_requests::uri_parts(&resource) {
+                    Ok(("file", path)) => self.open_file_in_active_group("file", path, pinned, window, cx),
+                    _ => drop(self.try_show_text_document(&resource, &json!({ "pinned": pinned }), window, cx)),
+                }
             }
         }
     }
@@ -362,6 +374,7 @@ impl Workbench {
         }
         .max(0.);
         let rows = self.breadcrumbs_picker_rows(picker);
+        self.read_provider_folders(cx);
         let tree_height = (max_height - 2. * ARROW_SIZE).min(rows.len() as f32 * ROW_HEIGHT);
         let background = self.color("breadcrumbPicker.background");
         let tree_focused = picker.focus.is_focused(window);

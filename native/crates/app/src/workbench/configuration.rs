@@ -107,7 +107,6 @@ impl Workbench {
 
     /// `FolderConfiguration` of each folder of another scheme: its settings, tasks, launch and mcp files read
     /// through its provider on the host thread, applied as one change. A file the provider cannot read is absent.
-    // shortcut: a folder of another scheme added to the window later is not read until its provider changes.
     pub fn read_provider_folder_settings(&mut self, cx: &mut Context<Self>) {
         if !self.host.started {
             return;

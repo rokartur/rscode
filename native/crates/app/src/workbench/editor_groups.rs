@@ -1237,7 +1237,7 @@ impl Workbench {
     pub(super) fn drop_external_paths(&mut self, paths: Vec<PathBuf>, target: u32, window: &mut Window, cx: &mut Context<Self>) {
         let workspaces: Vec<&PathBuf> = paths.iter().filter(|path| path.is_dir() || path.extension().is_some_and(|extension| extension == "code-workspace")).collect();
         if !workspaces.is_empty() {
-            let folders: Vec<super::workspace_editing::FolderToAdd> = workspaces.iter().filter(|path| path.is_dir()).map(|path| ((*path).clone(), None)).collect();
+            let folders: Vec<super::workspace_editing::FolderToAdd> = workspaces.iter().filter(|path| path.is_dir()).map(|path| super::workspace_editing::file_folder_to_add((*path).clone(), None)).collect();
             // Upstream's `isTemporaryWorkspace` branch is left out: the port has no `tmp:` workspaces.
             if workspaces.len() > folders.len() || folders.len() == 1 {
                 for path in workspaces {
