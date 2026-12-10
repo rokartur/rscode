@@ -19,6 +19,16 @@ const MARKDOWN_DOCUMENT_COMMAND: &str = "workbench.action.files.newMarkdownDocum
 /// newTabButtonActions.ts `MARKDOWN_EDITOR_ID`.
 const MARKDOWN_EDITOR_ID: &str = "vscode.markdown.editor";
 
+/// Where the `+` sits: after the last tab, `gap` (the last wrapped tab's gutter) after it, in the pinned tabs' own
+/// bar, or alone on the last row of wrapped tabs, its start `inset` from the row's (multiEditorTabsControl.ts
+/// `updateWrappedAddTabAlignment`).
+#[derive(Clone, Copy)]
+pub(super) enum AddTabPlace {
+    AfterLastTab { gap: f32 },
+    UpperBar,
+    OwnRow { inset: f32 },
+}
+
 impl Workbench {
     pub(super) fn register_add_tab_commands(&mut self) {
         self.commands.register(UNTITLED_FILE_COMMAND, |workbench, args, window, cx| {
@@ -50,7 +60,7 @@ impl Workbench {
     }
 
     /// The `+` after the last tab, while `MenuId.EditorTabsBarAddTab` has entries (`workbench.editor.newTabButton`).
-    pub(super) fn add_tab_button(&self, group: u32, upper: bool, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn add_tab_button(&self, group: u32, place: AddTabPlace, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let context = self.key_context(window);
         if menu_actions(&self.menus, MenuId::EditorTabsBarAddTab, &context).is_empty() {
             return None;
@@ -60,10 +70,14 @@ impl Workbench {
         let foreground = self.color("icon.foreground");
         let open = self.context_menu.as_ref().is_some_and(|menu| menu.add_tab_button.is_some() && menu.args.first().is_some_and(|arg| arg["groupId"] == json!(group)));
         // multieditortabscontrol.css `.tabs-bar-add-tab .action-label`: 4px on each side; connectedEditorTabs.css: 2px,
-        // the start pulled over the last tab's shoulder (minus the shoulder radius) outside the upper bar.
-        let (margin_left, margin_right) = match (self.connected_editor_tabs(), upper) {
-            (true, false) => (2. - super::editor_view::tab_scroll::CONNECTED_TAB_RADIUS, 2.),
-            (true, true) => (2., 2.),
+        // the start pulled over the last tab's shoulder (minus the shoulder radius) outside the upper bar. On a row of
+        // its own the start takes the inset and the end gives it back (tabs.css `.controls-only-row`).
+        let shoulder = super::editor_view::tab_scroll::CONNECTED_TAB_RADIUS;
+        let (margin_left, margin_right) = match (self.connected_editor_tabs(), place) {
+            (true, AddTabPlace::AfterLastTab { .. }) => (2. - shoulder, 2.),
+            (true, AddTabPlace::UpperBar) => (2., 2.),
+            (true, AddTabPlace::OwnRow { inset }) => (inset, 4. - shoulder - inset),
+            (false, AddTabPlace::OwnRow { inset }) => (inset, 8. - inset),
             (false, _) => (4., 4.),
         };
         let button = self
@@ -84,7 +98,32 @@ impl Workbench {
         // The wrapped layout reads its width with the margins, as `--last-tab-add-tab-width` holds them.
         let wrap_width = self.tab_wrap(group).add_tab_width;
         let measure = canvas(move |bounds, _, _| wrap_width.set(f32::from(bounds.size.width) + margin_left + margin_right), |_, _, _, _| {}).absolute().size_full();
-        Some(gpui::div().id(("add-tab-container", group as usize)).relative().flex_none().h_full().flex().items_center().cursor_pointer().ml(px(margin_left)).mr(px(margin_right)).child(button).child(measure).on_drop(cx.listener(move |workbench, dragged: &super::editor_groups::DraggedTab, window, cx| workbench.drop_tab_at_end(dragged, group, window, cx))))
+        // multieditortabscontrol.css `.tab.drop-target-left::after`: a tab dragged over the button marks the last tab's
+        // end, drawn over the button (tabs.css gives the last tab z-index 10 above the sticky button's 9).
+        let drop_group = gpui::SharedString::from(format!("add-tab-drop-{group}"));
+        let border = self.theme.color("tab.dragAndDropBorder").unwrap_or(self.foreground_or("tab.activeForeground"));
+        let gap = match place {
+            AddTabPlace::AfterLastTab { gap } => gap,
+            _ => 0.,
+        };
+        let indicator = gpui::div().absolute().top_0().h_full().w(px(2.)).left(px(-margin_left - gap)).bg(border).opacity(0.).group_drag_over::<super::editor_groups::DraggedTab>(drop_group.clone(), |style| style.opacity(1.));
+        Some(
+            gpui::div()
+                .id(("add-tab-container", group as usize))
+                .group(drop_group)
+                .relative()
+                .flex_none()
+                .h_full()
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .ml(px(margin_left + gap))
+                .mr(px(margin_right))
+                .child(button)
+                .child(measure)
+                .child(indicator)
+                .on_drop(cx.listener(move |workbench, dragged: &super::editor_groups::DraggedTab, window, cx| workbench.drop_tab_at_end(dragged, group, window, cx))),
+        )
     }
 
     /// editorAddTabControl.ts `getActions` with `recentFirst` (the workbench's part): the entry picked last comes first,

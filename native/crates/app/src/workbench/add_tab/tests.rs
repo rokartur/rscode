@@ -87,11 +87,13 @@ fn a_second_press_on_the_add_tab_button_picks_the_first_entry_and_the_picked_one
 #[gpui::test]
 fn a_tab_dropped_on_the_add_tab_button_goes_last(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("add-tab-drop", &["a.txt", "b.txt", "c.txt"], cx);
-    workbench.update_in(cx, |workbench, window, cx| {
-        let group = workbench.editors.id;
-        let dragged = workbench.dragged_tab(group, 0, cx);
-        workbench.drop_tab_at_end(&dragged, group, window, cx);
-    });
+    turn_on_new_tab_button(&dir, &workbench, cx);
+    let tab = cx.debug_bounds("tab-name-0").expect("the first tab").center();
+    let button = cx.debug_bounds("add-tab").expect("the add tab button").center();
+    cx.simulate_mouse_down(tab, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(tab + gpui::point(gpui::px(20.), gpui::px(0.)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(button, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(button, MouseButton::Left, Modifiers::none());
     cx.run_until_parked();
     let names: Vec<String> = titles(&workbench, cx).iter().map(|path| path.rsplit('/').next().unwrap().to_string()).collect();
     assert_eq!(names, ["b.txt", "c.txt", "a.txt"]);
