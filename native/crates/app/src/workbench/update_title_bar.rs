@@ -25,6 +25,8 @@ pub(super) const TOOLBAR: &str = "title-update";
 const WIDTH: f32 = 300.;
 const PADDING: f32 = 6.;
 const GAP: f32 = 12.;
+/// `.product-info`: the gap between the logo and the details.
+const LOGO_GAP: f32 = 12.;
 const LINE: f32 = 19.;
 
 #[derive(Default)]
@@ -260,7 +262,7 @@ impl Workbench {
         let product = crate::product::display_version();
         let commit = crate::product::get("commit").as_str().unwrap_or_default().to_owned();
         let update = update_of(&self.update_state);
-        // `.product-details` takes the row's width left of the logo, and its rows wrap at a space there as in the browser.
+        // `.product-details` takes the row's width beside the logo, and its rows wrap at a space there as in the browser.
         let mut details = div().flex_1().min_w_0().flex().flex_col().justify_center().child(div().mb(px(4.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(foreground).child(crate::product::name_long().to_owned()));
         let mut details_height = LINE + 4.;
         if !product.is_empty() {
@@ -278,7 +280,7 @@ impl Workbench {
             details = details.child(div().child(format!("Released {date}")));
             details_height += LINE;
         }
-        tooltip = tooltip.child(div().flex().gap(px(12.)).child(div().id("update-tooltip-logo").flex_none().size(px(48.)).p(px(5.)).role(gpui::Role::Image).aria_label(crate::product::name_long().to_owned()).child(img(self.app_logo.clone()).size_full())).child(details));
+        tooltip = tooltip.child(div().flex().gap(px(LOGO_GAP)).child(div().id("update-tooltip-logo").flex_none().size(px(48.)).p(px(5.)).role(gpui::Role::Image).aria_label(crate::product::name_long().to_owned()).child(img(self.app_logo.clone()).size_full())).child(details));
         height += GAP + details_height.max(48.);
 
         if let Some(progress) = content.progress {
@@ -473,7 +475,7 @@ fn version_label(prefix: &str, version: &str, commit: &str) -> (String, String) 
 
 /// The lines a version row wraps to beside the logo, its gap and the copy button, for the hover's placement.
 fn version_row_lines(label: &str, window: &Window) -> f32 {
-    (text_width(label, false, window) / (WIDTH - 2. * PADDING - 48. - GAP - 4. - 16.)).ceil().max(1.)
+    (text_width(label, false, window) / (WIDTH - 2. * PADDING - 48. - LOGO_GAP - 4. - 16.)).ceil().max(1.)
 }
 
 /// updateUtils.ts `computeProgressPercent`.
