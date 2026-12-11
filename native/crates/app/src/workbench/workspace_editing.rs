@@ -253,7 +253,7 @@ impl Workbench {
         // An added folder of another scheme waits for its provider's activation, then for its settings.
         if self.host.started {
             self.host.started = false;
-            self.extension_host_activated(cx);
+            self.extension_host_activated(self.extension_host_starts, cx);
         }
         if let Some(window) = window.filter(|_| first_changed && !std::env::args().any(|arg| arg.starts_with("--extensionTestsPath"))) {
             self.restart_extension_host("Changing workspace folders", window, cx);

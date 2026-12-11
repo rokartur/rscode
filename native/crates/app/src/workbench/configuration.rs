@@ -139,15 +139,19 @@ impl Workbench {
         }
     }
 
-    /// The host ran its eager activations: the folders of another scheme can be read through their providers once
+    /// The host of `start` ran its eager activations: the folders of another scheme can be read through their providers once
     /// their `onFileSystem` extensions activated (fileService.ts `activateProvider`). They activate from here, since
     /// a file job on the host thread holds the workbench's answers an activation can wait on.
-    pub(crate) fn extension_host_activated(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn extension_host_activated(&mut self, start: u32, cx: &mut Context<Self>) {
         let schemes: BTreeSet<String> = self.workspace().into_iter().flat_map(|workspace| &workspace.folders).filter(|folder| folder.local_path().is_none()).map(|folder| folder.uri().scheme.clone()).collect();
         let activations: Vec<_> = schemes.iter().map(|scheme| self.host.activate_by_event(&format!("onFileSystem:{scheme}"))).collect();
         cx.spawn(async move |workbench, cx| {
             futures::future::join_all(activations).await;
             let _ = workbench.update(cx, |workbench, cx| {
+                // The activations of a host replaced or stopped by now leave `started` to the next host.
+                if !workbench.is_current_host(start) {
+                    return;
+                }
                 workbench.host.started = true;
                 workbench.read_provider_folder_settings(cx);
                 cx.notify();
