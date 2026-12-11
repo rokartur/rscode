@@ -741,11 +741,16 @@ fn a_local_path_is_never_inside_a_folder_of_another_scheme(cx: &mut TestAppConte
     // fileActions.contribution.ts REVEAL_ACTIVE_FILE_IN_OS keeps a `file` editor only: with a vfs or a user data
     // editor active, the first folder. A vfs document in the vfs folder is inside the workspace (`getWorkspaceFolder`).
     let reveal_with_active = |scheme: &str, cx: &mut gpui::VisualTestContext| {
+        // A vscode-vfs model's path leads with its `//github` authority (`uri_parts`).
+        let path = match scheme {
+            "vscode-vfs" => crate::workbench::host_requests::uri_parts(&crate::vfs(&vfs.join("x")).to_json()).unwrap().1,
+            _ => vfs.join("x"),
+        };
         workbench.update_in(cx, |workbench, _, _| {
-            let mut document = TextDocument::untitled(&vfs.join("x"), "", None, &workbench.languages, &workbench.settings.lock().unwrap());
+            let mut document = TextDocument::untitled(&path, "", None, &workbench.languages, &workbench.settings.lock().unwrap());
             document.scheme = scheme.into();
             workbench.editors.open(document, false);
-            let out_of_workspace = workbench.auto_save_configuration(workbench.editors.model(scheme, &vfs.join("x"))).out_of_workspace;
+            let out_of_workspace = workbench.auto_save_configuration(workbench.editors.model(scheme, &path)).out_of_workspace;
             (workbench.paths_to_reveal(workbench.active_file_to_reveal()), out_of_workspace)
         })
     };
