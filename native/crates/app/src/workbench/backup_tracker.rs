@@ -165,7 +165,7 @@ impl Workbench {
                 continue;
             }
             let scheme = backup.resource.scheme.clone();
-            let model_path = PathBuf::from(&backup.resource.path);
+            let Ok((_, model_path)) = super::host_requests::uri_parts(&backup.resource.to_json()) else { continue };
             match self.editors.model(&scheme, &model_path) {
                 Some(model) if model.is_dirty() => continue,
                 Some(_) => {}

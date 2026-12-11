@@ -72,7 +72,7 @@ fn workbench_diff_opens_a_diff_editor_of_two_files(cx: &mut TestAppContext) {
     assert_eq!(tab["input"]["original"]["path"], a["path"]);
     assert_eq!(tab["input"]["modified"]["path"], b["path"]);
     assert_eq!(tab["label"], "DIFF");
-    let (a_uri, b_uri) = (format!("file://{}", dir.join("a.txt").display()), format!("file://{}", dir.join("b.txt").display()));
+    let (a_uri, b_uri) = (crate::editor::uri_string("file", &dir.join("a.txt")), crate::editor::uri_string("file", &dir.join("b.txt")));
     assert_eq!(tab["id"], format!("0~default-workbench.editors.diffEditorInput-{b_uri}-{a_uri} "));
 
     // The same sides activate the open diff editor; another label is not another editor.

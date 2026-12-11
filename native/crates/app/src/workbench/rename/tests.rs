@@ -162,9 +162,9 @@ fn an_edit_in_the_editor_cancels_the_input(cx: &mut TestAppContext) {
 fn cmd_enter_previews_the_edit_and_apply_runs_its_file_and_text_edits(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open(cx, false);
     let uri = document_uri(&workbench, cx);
-    let dir = Path::new(uri["path"].as_str().unwrap()).parent().unwrap().to_path_buf();
+    let dir = Path::new(&crate::uri::json_fs_path(&uri)).parent().unwrap().to_path_buf();
     std::fs::write(dir.join("main.txt"), "").unwrap();
-    let file_uri = |name: &str| json!({ "$mid": 1, "scheme": "file", "path": dir.join(name).to_str().unwrap() });
+    let file_uri = |name: &str| exthost::scan::file_uri(&dir.join(name));
     run(&workbench, cx, "editor.action.rename");
     workbench.update(cx, |workbench, _| workbench.rename.widget.as_mut().unwrap().input.set_value("start".into()));
     run(&workbench, cx, "acceptRenameInputWithPreview");

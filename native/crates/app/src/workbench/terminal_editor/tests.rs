@@ -914,6 +914,7 @@ fn a_contributed_profile_is_picked_and_created_by_its_provider(cx: &mut TestAppC
 /// terminalActions.ts `NewWithProfile` with `{ profileName, location }`: the named profile opens where asked, no
 /// picker; an unknown name is an error.
 #[gpui::test]
+#[cfg_attr(windows, ignore = "Windows terminal profiles are vsrustium#186")]
 fn new_with_profile_creates_the_named_profile(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();

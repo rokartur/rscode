@@ -41,7 +41,15 @@ jobs:
         working-directory: native
       # Every failing test in one run, not only the first failing binary's.
       - id: test
-        run: cargo test -p app -p exthost --locked --no-fail-fast
+        # fsPath lowercases the drive letter (uri.ts uriToFsPath) and the tests compare URIs built from temp paths:
+        # a temp folder already in that form, and without the runner profile's 8.3 short name (RUNNER~1).
+        shell: pwsh
+        run: |
+          $tmp = $env:RUNNER_TEMP.Substring(0, 1).ToLower() + $env:RUNNER_TEMP.Substring(1) + '\tests'
+          New-Item -ItemType Directory -Force $tmp | Out-Null
+          $env:TMP = $tmp
+          $env:TEMP = $tmp
+          cargo test -p app -p exthost --locked --no-fail-fast
         working-directory: native
       # The checks below run after a red test run too: one run shows every failure.
       - name: smoke
@@ -74,9 +82,9 @@ jobs:
           release=$(jq -r .release port/product.json)
           display=${version%%-*}.$release${version#"${version%%-*}"}
           # -D, not /D: Git Bash turns an argument that starts with / into a Windows path.
-          iscc -Q "-DSourceDir=$(cygpath -w native/target/VSRustium-win32-${{ matrix.arch }})" "-DOutputDir=$(cygpath -w native/target)" \
+          iscc -Q "-DSourceDir=$(cygpath -aw native/target/VSRustium-win32-${{ matrix.arch }})" "-DOutputDir=$(cygpath -aw native/target)" \
             "-DArch=${{ matrix.arch }}" "-DVersion=$display" "-DRawVersion=${version%%-*}.$release" "-DNameLong=VSRustium" \
-            "-DNameShort=VSRustium" "-DApplicationName=vsrustium" "-DRepoDir=$(cygpath -w .)" "-DUpstream=$(cygpath -w upstream)" \
+            "-DNameShort=VSRustium" "-DApplicationName=vsrustium" "-DRepoDir=$(cygpath -aw .)" "-DUpstream=$(cygpath -aw upstream)" \
             port/tools/windows/code.iss
       # The installed CLI from a new shell's PATH (the user PATH the setup wrote), then the uninstall.
       - name: install the user setup

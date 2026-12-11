@@ -40,7 +40,11 @@ fn keys_the_layout_cannot_type_are_errors_and_odd_spellings_info() {
     // German: no key types `;` on its own, the semicolon is Shift+Comma.
     let german = json!({ "Comma": { "value": ",", "withShift": ";", "withAltGr": "", "withShiftAltGr": "" } });
     // `;` is Shift+Comma there, so the key string is not what the layout shows (`isWYSIWYG` false).
-    let shift_meta_comma = if crate::keybindings::OS == crate::keybindings::Os::Linux { "Shift+Super+," } else { "⇧⌘," };
+    let shift_meta_comma = match crate::keybindings::OS {
+        crate::keybindings::Os::Linux => "Shift+Super+,",
+        crate::keybindings::Os::Windows => "Shift+Windows+,",
+        crate::keybindings::Os::Macintosh => "⇧⌘,",
+    };
     assert_eq!(key_mark("cmd+;", &german), Some((false, format!("**{shift_meta_comma}** for your current keyboard layout."))));
     assert_eq!(key_mark("cmd+[", &german).map(|(error, _)| error), Some(true));
     assert_eq!(key_mark("cmd+oem_1", &us).map(|(error, _)| error), Some(false), "abnt_ and oem_ names are always info");

@@ -42,7 +42,12 @@ thread_local! {
 /// WebView2 calls back on the thread that made it, GPUI's main thread, which unit tests do not run on; the runtime
 /// ships with Windows 10 and 11 but can be missing on an older or stripped install.
 pub fn supported() -> bool {
-    SUPPORTED.with(|supported| *supported.get_or_init(|| std::thread::current().name() == Some("main") && runtime_installed()))
+    SUPPORTED.with(|supported| {
+        *supported.get_or_init(|| {
+            eprintln!("[webview] trace: supported on thread {:?}", std::thread::current().name());
+            std::thread::current().name() == Some("main") && runtime_installed()
+        })
+    })
 }
 
 fn runtime_installed() -> bool {
@@ -168,6 +173,7 @@ impl Native {
     /// Runs `script` in the host page; before WebView2 made the webview there is no page to run it in, as on macOS
     /// before the host page loaded.
     pub(super) fn evaluate(&self, script: &str) {
+        eprintln!("[webview] trace: evaluate, webview {}: {}", self.host.webview.borrow().is_some(), script.chars().take(80).collect::<String>());
         if let Some(webview) = &*self.host.webview.borrow() {
             // SAFETY: a live webview on its thread.
             let _ = unsafe { webview.ExecuteScript(&HSTRING::from(script), None::<&ICoreWebView2ExecuteScriptCompletedHandler>) };
@@ -192,9 +198,12 @@ impl Drop for Native {
 /// Makes the environment, then the controller in `host`, then loads `url` once the bridge script is in place.
 fn create(host: Rc<Host>, resources: Rc<Resources>, url: String) {
     let folder = data_folder();
+    // shortcut: WebView2 smoke diagnostics, remove once the webview smoke passes on the Windows runners.
+    eprintln!("[webview] trace: create {url} in {folder}");
     let created = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, environment| {
         result.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))?;
         let environment = environment.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+        eprintln!("[webview] trace: environment, closed {}", host.closed.get());
         if host.closed.get() {
             return Ok(());
         }
@@ -203,6 +212,7 @@ fn create(host: Rc<Host>, resources: Rc<Resources>, url: String) {
         let made = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
             result.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))?;
             let controller = controller.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
+            eprintln!("[webview] trace: controller");
             attach(&host, &controller_environment, controller, resources, url).inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
         }));
         // SAFETY: the host window is alive: `closed` is not set.
@@ -268,7 +278,9 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
                 if args.TryGetWebMessageAsString(&mut text).is_err() {
                     return Ok(());
                 }
-                resources.receive(&take_pwstr(text));
+                let text = take_pwstr(text);
+                eprintln!("[webview] trace: message {}", text.chars().take(80).collect::<String>());
+                resources.receive(&text);
                 Ok(())
             })),
             &mut token,
@@ -290,6 +302,7 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
                 let Some(args) = args else { return Ok(()) };
                 let mut success = windows::core::BOOL::default();
                 args.IsSuccess(&mut success)?;
+                eprintln!("[webview] trace: navigation completed, success {}", success.as_bool());
                 if !success.as_bool() {
                     let mut status = Default::default();
                     args.WebErrorStatus(&mut status)?;
@@ -303,6 +316,7 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
         let loading = webview.clone();
         let added = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, _| {
             result?;
+            eprintln!("[webview] trace: navigate");
             loading.Navigate(&HSTRING::from(url)).inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
         }));
         webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(bridge_script()), &added)?;
@@ -330,7 +344,9 @@ unsafe fn answer(environment: &ICoreWebView2Environment, resources: &Resources, 
         let request = args.Request()?;
         let mut uri = PWSTR::null();
         request.Uri(&mut uri)?;
-        let Some((host, path, query)) = https_url_parts(&take_pwstr(uri)) else { return Ok(()) };
+        let uri = take_pwstr(uri);
+        eprintln!("[webview] trace: request {uri}");
+        let Some((host, path, query)) = https_url_parts(&uri) else { return Ok(()) };
         // Another host the filter's `*` matched gets no response and goes to the network.
         if !is_subdomain(&host, HOST_SITE) && !is_subdomain(&host, RESOURCE_AUTHORITY) {
             return Ok(());
@@ -340,7 +356,8 @@ unsafe fn answer(environment: &ICoreWebView2Environment, resources: &Resources, 
         let deferral = args.GetDeferral()?;
         let environment = environment.clone();
         resources.serve(&host, &path, &query, range, move |response| {
-            let _ = respond(&environment, &args, response);
+            eprintln!("[webview] trace: response {}", response.0);
+            let _ = respond(&environment, &args, response).inspect_err(|error| eprintln!("[webview] WebView2: {error}"));
             let _ = deferral.Complete();
         });
         Ok(())

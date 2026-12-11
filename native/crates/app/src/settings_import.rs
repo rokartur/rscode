@@ -181,7 +181,7 @@ pub fn extension_folder(folder: &Path, id: &str) -> Option<PathBuf> {
         let entry = entries.iter().find(|entry| entry["identifier"]["id"].as_str().is_some_and(|other| other.eq_ignore_ascii_case(id)))?;
         return match entry["relativeLocation"].as_str() {
             Some(relative) => Some(folder.join(relative)),
-            None => entry["location"]["path"].as_str().map(PathBuf::from),
+            None => entry["location"]["path"].is_string().then(|| PathBuf::from(crate::uri::json_fs_path(&entry["location"]))),
         };
     }
     let children = std::fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path());

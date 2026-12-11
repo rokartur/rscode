@@ -123,9 +123,9 @@ impl TestItem {
     }
 
     /// The `file` path of the item's uri.
-    pub fn path(&self) -> Option<&str> {
+    pub fn path(&self) -> Option<String> {
         let uri = &self.item["uri"];
-        (uri["scheme"] == "file").then(|| uri["path"].as_str()).flatten()
+        (uri["scheme"] == "file" && uri["path"].is_string()).then(|| crate::uri::json_fs_path(uri))
     }
 
     /// The 1-based start line of the item's range.
@@ -237,7 +237,7 @@ impl TestCollection {
 
     /// The tests of a file whose range is known, with their 1-based start line.
     pub fn tests_in_file<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a TestItem> {
-        self.items.values().filter(move |item| item.path() == Some(path) && item.start_line().is_some())
+        self.items.values().filter(move |item| item.path().as_deref() == Some(path) && item.start_line().is_some())
     }
 }
 

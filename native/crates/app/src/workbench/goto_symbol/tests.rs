@@ -49,7 +49,7 @@ pub(in crate::workbench) fn answer(receiver: &Receiver<HostMessage>, method: &st
 }
 
 pub(in crate::workbench) fn link(dir: &Path, line: usize, start: usize, end: usize) -> Value {
-    json!({ "uri": { "scheme": "file", "path": dir.join("a.txt").to_string_lossy() }, "range": { "startLineNumber": line, "startColumn": start, "endLineNumber": line, "endColumn": end } })
+    json!({ "uri": exthost::scan::file_uri(&dir.join("a.txt")), "range": { "startLineNumber": line, "startColumn": start, "endLineNumber": line, "endColumn": end } })
 }
 
 pub(in crate::workbench) fn run(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, command: &str) {

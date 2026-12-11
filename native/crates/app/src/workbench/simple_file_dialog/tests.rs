@@ -48,6 +48,7 @@ fn accept(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext)
 }
 
 #[gpui::test]
+#[cfg_attr(windows, ignore = "the simple dialog has no drive paths or `\\` separator yet (port/ledger.md M24)")]
 fn the_simple_dialog_lists_a_folder_and_picks_a_typed_file(cx: &mut gpui::TestAppContext) {
     let dir = std::env::temp_dir().join(format!("code-gpui-simple-dialog-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

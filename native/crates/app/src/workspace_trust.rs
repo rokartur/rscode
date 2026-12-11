@@ -415,6 +415,10 @@ fn comparison_key(path: &Path) -> String {
         true => path.into_owned(),
         false => path.to_lowercase(),
     };
+    // A path from a `/`-separated name and one from an `fsPath` name one folder on Windows.
+    if cfg!(windows) {
+        key = key.replace('/', "\\");
+    }
     if !key.ends_with(['/', MAIN_SEPARATOR]) {
         key.push(MAIN_SEPARATOR);
     }

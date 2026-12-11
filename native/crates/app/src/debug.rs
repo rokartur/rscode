@@ -837,7 +837,7 @@ pub fn configuration_folder(uri: &Value) -> Option<std::path::PathBuf> {
 /// `URI.parse` of a file URI string; other schemes keep the text after the scheme as their path.
 pub fn uri_from_string(uri: &str) -> Value {
     match crate::editor_history::file_path(uri) {
-        Some(path) => json!({ "$mid": 1, "scheme": "file", "authority": "", "path": path.to_string_lossy(), "query": "", "fragment": "" }),
+        Some(path) => exthost::scan::file_uri(std::path::Path::new(&path)),
         None => {
             let (scheme, path) = uri.split_once(':').unwrap_or(("file", uri));
             json!({ "$mid": 1, "scheme": scheme, "authority": "", "path": path, "query": "", "fragment": "" })

@@ -32,7 +32,7 @@ fn set_style(workbench: &gpui::Entity<Workbench>, style: &str, cx: &mut VisualTe
 fn a_floating_thread_is_placed_by_its_code_and_keeps_where_the_user_moved_it(cx: &mut TestAppContext) {
     let text: String = (1..=60).map(|line| format!("line {line}\n")).collect();
     let (workbench, cx, _, dir) = open(cx, "comment-thread-floating", &text);
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
@@ -108,7 +108,7 @@ fn a_floating_thread_shows_on_a_diffs_original_side(cx: &mut TestAppContext) {
     let text: String = (1..=60).map(|line| format!("line {line}\n")).collect();
     let (workbench, cx, _, dir) = open(cx, "comment-thread-floating-original", &text);
     std::fs::write(dir.join("b.txt"), text.replace("line 20\n", "line twenty\n")).unwrap();
-    let uri = |name: &str| json!({ "scheme": "file", "path": dir.join(name).to_string_lossy() });
+    let uri = |name: &str| exthost::scan::file_uri(&dir.join(name));
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![uri("a.txt"), uri("b.txt")], window, cx)));
     cx.run_until_parked();
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
@@ -149,7 +149,7 @@ fn a_multi_diff_file_makes_room_for_its_floating_thread(cx: &mut TestAppContext)
     let (workbench, cx, _, dir) = open(cx, "comment-thread-floating-multi", &text);
     workbench.update(cx, |workbench, _| workbench.pin_editor_font());
     std::fs::write(dir.join("b.txt"), text.replace("line 20\n", "line twenty\n")).unwrap();
-    let uri = |name: &str| json!({ "scheme": "file", "path": dir.join(name).to_string_lossy() });
+    let uri = |name: &str| exthost::scan::file_uri(&dir.join(name));
     let options = json!({ "multiDiffSourceUri": { "scheme": "scm-history-item", "path": "/repo/1..2" }, "title": "Changes", "resources": [{ "originalUri": uri("a.txt"), "modifiedUri": uri("b.txt") }] });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
     cx.run_until_parked();

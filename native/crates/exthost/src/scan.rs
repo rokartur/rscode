@@ -76,6 +76,10 @@ pub fn extension_identifier(id: &str) -> Value {
 
 /// `UriComponents` of a file path, marked as a URI for revival on the other side.
 pub fn file_uri(path: &Path) -> Value {
+    // `C:\x` is no URI path: `URI.file` makes it `/C:/x`.
+    if cfg!(windows) {
+        return config::uri::Uri::file(&path.to_string_lossy()).to_json();
+    }
     json!({ "$mid": 1, "scheme": "file", "authority": "", "path": path.to_string_lossy(), "query": "", "fragment": "" })
 }
 

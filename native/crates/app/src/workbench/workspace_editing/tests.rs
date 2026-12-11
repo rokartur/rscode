@@ -245,7 +245,8 @@ fn changing_the_folders_of(name: &str, window_on: impl Fn(&Path) -> Workspace, c
     });
     let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file.expect("the window entered a workspace")).unwrap()).unwrap();
     let paths = stored["folders"].as_array().unwrap().iter().map(|folder| folder["path"].as_str().unwrap().to_owned()).collect();
-    std::fs::remove_dir_all(&dir).unwrap();
+    // Windows keeps a folder the live workbench watches from being removed.
+    let _ = std::fs::remove_dir_all(&dir);
     (dir, names, paths)
 }
 
