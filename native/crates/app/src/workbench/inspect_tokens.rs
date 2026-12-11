@@ -1,6 +1,6 @@
 //! inspectEditorTokens.ts: Developer: Inspect Editor Tokens and Scopes, the `token-inspect-widget` below the
-//! cursor with the semantic and TextMate tokens there, their decoded metadata, the TextMate scopes and the rules
-//! that color them.
+//! cursor with the semantic, TextMate and tree-sitter tokens there, their decoded metadata, the scopes and the
+//! rules that color them.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -49,12 +49,12 @@ struct SemanticRequest {
     enabled: bool,
     /// `None` while the provider has not answered ("Loading..."); then its tokens and the TextMate token at the
     /// position, both taken when it answered as `_compute` does.
-    answer: Option<(Option<SemanticTokens>, Option<TextMateToken>)>,
+    answer: Option<(Option<SemanticTokens>, Option<ScopedToken>)>,
     _task: Task<()>,
 }
 
 type SemanticTokens = (Vec<u32>, SemanticTokensLegend);
-type TextMateToken = (std::ops::Range<usize>, Rc<textmate::ScopeStack>, StandardTokenType);
+type ScopedToken = (std::ops::Range<usize>, Rc<textmate::ScopeStack>, StandardTokenType);
 
 #[derive(Debug, PartialEq)]
 struct TokenInspection {
@@ -146,7 +146,7 @@ impl Workbench {
                         let document = editor.document();
                         let line = &document.lines[position.line];
                         let offset = line.char_indices().nth(position.column).map_or(line.len(), |(offset, _)| offset);
-                        let textmate = document.tokens.token_at(&document.lines, position.line, offset);
+                        let textmate = textmate_token_at(&document, &workbench.languages, position.line, offset);
                         drop(document);
                         let request = workbench.inspect_tokens.semantic.as_mut().expect("a running request is the current one");
                         request.answer = Some((tokens, textmate));
@@ -306,11 +306,14 @@ fn text_width(text: &str, window: &Window) -> f32 {
     f32::from(window.text_system().shape_line(text.to_string().into(), px(FONT_SIZE), &[run], None).width)
 }
 
-/// `_compute`: the semantic token at `position` from `semantic` and the TextMate token there; none without either.
-fn inspect(document: &TextDocument, position: Position, theme: &Theme, semantic: Option<&SemanticTokens>, textmate: Option<TextMateToken>) -> Option<TokenInspection> {
+/// `_compute`: the semantic token at `position` from `semantic`, the TextMate token there and the tree-sitter one;
+/// none without any. The text, language, standard type and colors are the semantic token's, else those of the token
+/// the document is colored with: the tree-sitter token while tree-sitter colors it, else the TextMate token.
+fn inspect(document: &TextDocument, position: Position, theme: &Theme, semantic: Option<&SemanticTokens>, textmate: Option<ScopedToken>) -> Option<TokenInspection> {
     let line = &document.lines[position.line];
     let semantic = semantic.and_then(|tokens| semantic_token_at(tokens, line, position, &theme.semantic, &document.language_id));
-    if semantic.is_none() && textmate.is_none() {
+    let tree_sitter = tree_sitter_token_at(document, position);
+    if semantic.is_none() && textmate.is_none() && tree_sitter.is_none() {
         return None;
     }
     let semantic_metadata = semantic.as_ref().map(|info| Decoded {
@@ -321,59 +324,126 @@ fn inspect(document: &TextDocument, position: Position, theme: &Theme, semantic:
         underline: info.style.underline == Some(true),
         strikethrough: info.style.strikethrough == Some(true),
     });
-    let textmate_text = textmate.as_ref().map(|(range, _, _)| render_token_text(&line[range.clone()]));
-    let (text, length) = match (&semantic, &textmate) {
+    let token_text = |range: &std::ops::Range<usize>| render_token_text(&line[range.clone()]);
+    let colored = tree_sitter.as_ref().and_then(|token| token.token.as_ref()).or(textmate.as_ref());
+    let (text, length) = match (&semantic, colored) {
         (Some(info), _) if !info.text.is_empty() => (render_token_text(&info.text), info.length),
-        (_, Some((range, _, _))) => (textmate_text.clone().expect("a TextMate token"), line[range.clone()].encode_utf16().count()),
+        (_, Some((range, _, _))) => (token_text(range), line[range.clone()].encode_utf16().count()),
         _ => (String::new(), 0),
     };
-
-    let mut textmate_metadata = None;
-    let mut language = String::new();
-    let mut token_type = StandardTokenType::Other;
-    if let Some((_, scopes, standard_type)) = &textmate {
-        let style = theme.tokens.style(scopes);
-        let color_map = theme.tokens.color_map();
-        language = scopes.language.as_deref().unwrap_or(&document.language_id).to_string();
-        token_type = *standard_type;
-        textmate_metadata = Some(Decoded {
-            foreground: Some(color_map[style.foreground].clone()),
-            background: Some(color_map[style.background].clone()),
-            bold: style.font_style & textmate::BOLD != 0,
-            italic: style.font_style & textmate::ITALIC != 0,
-            underline: style.font_style & textmate::UNDERLINE != 0,
-            strikethrough: style.font_style & textmate::STRIKETHROUGH != 0,
-        });
-    }
+    let (language, token_type, colored_metadata) = match colored {
+        Some((_, scopes, token_type)) => (scopes.language.as_deref().unwrap_or(&document.language_id).to_string(), *token_type, Some(decoded_style(theme, scopes))),
+        None => (String::new(), StandardTokenType::Other, None),
+    };
     let mut metadata = vec![("language".to_string(), Value_::text(language)), ("standard token type".to_string(), Value_::text(token_type_name(token_type)))];
-    metadata.extend(format_metadata(semantic_metadata.as_ref(), textmate_metadata.as_ref()));
+    metadata.extend(format_metadata(semantic_metadata.as_ref(), colored_metadata.as_ref()));
     let mut tables = vec![metadata];
 
+    let semantic_foreground = semantic_metadata.and_then(|metadata| metadata.foreground);
     if let Some(info) = &semantic {
         tables.push(semantic_rows(info, &theme.semantic));
     }
-    if let Some((_, scopes, _)) = &textmate {
+    if let Some((range, scopes, _)) = &textmate {
         let mut rows = Vec::new();
-        let textmate_text = textmate_text.expect("a TextMate token");
+        let textmate_text = token_text(range);
         if textmate_text != text {
             let length = textmate_text.encode_utf16().count();
             rows.push(("textmate token".to_string(), Value_::text(format!("{textmate_text} ({length})"))));
         }
-        let names = scopes.names();
-        rows.push(("textmate scopes".to_string(), Value_::Scopes(names.iter().rev().map(|name| name.to_string()).collect())));
-        let semantic_foreground = semantic_metadata.and_then(|metadata| metadata.foreground);
-        let textmate_foreground = textmate_metadata.and_then(|metadata| metadata.foreground);
-        match find_matching_theme_rule(theme.tokens.rules(), &names) {
-            Some((selector, settings)) if semantic_foreground != textmate_foreground => {
-                rows.push(("foreground".to_string(), Value_::ThemeRule { selector, settings, struck: semantic_foreground.is_some() }));
-            }
-            Some(_) => {}
-            None if semantic_foreground.is_none() => rows.push(("foreground".to_string(), Value_::text("No theme selector"))),
-            None => {}
+        rows.extend(scope_rows("textmate scopes", scopes, theme, semantic_foreground.as_deref()));
+        tables.push(rows);
+    }
+    if let Some(token) = tree_sitter {
+        let mut rows = vec![(format!("tree-sitter token {}", token.id), Value_::text(token.text)), ("tree-sitter tree".to_string(), Value_::Scopes(token.tree))];
+        if let Some((_, scopes, _)) = &token.token {
+            rows.extend(scope_rows("tree-sitter scopes", scopes, theme, semantic_foreground.as_deref()));
         }
         tables.push(rows);
     }
     Some(TokenInspection { text, length, tables })
+}
+
+/// `TokenMetadata.decode` of the style the theme gives `scopes`.
+fn decoded_style(theme: &Theme, scopes: &Rc<textmate::ScopeStack>) -> Decoded {
+    let style = theme.tokens.style(scopes);
+    let color_map = theme.tokens.color_map();
+    Decoded {
+        foreground: Some(color_map[style.foreground].clone()),
+        background: Some(color_map[style.background].clone()),
+        bold: style.font_style & textmate::BOLD != 0,
+        italic: style.font_style & textmate::ITALIC != 0,
+        underline: style.font_style & textmate::UNDERLINE != 0,
+        strikethrough: style.font_style & textmate::STRIKETHROUGH != 0,
+    }
+}
+
+/// The scopes innermost first under `key`, then the `foreground` row: the theme rule `findMatchingThemeRule` picks,
+/// struck through when the semantic token's color wins and left out when that color is the same; "No theme
+/// selector" when no rule matches and the semantic token sets no color.
+fn scope_rows(key: &str, scopes: &Rc<textmate::ScopeStack>, theme: &Theme, semantic_foreground: Option<&str>) -> Vec<(String, Value_)> {
+    let names = scopes.names();
+    let mut rows = vec![(key.to_string(), Value_::Scopes(names.iter().rev().map(|name| name.to_string()).collect()))];
+    let foreground = decoded_style(theme, scopes).foreground;
+    match find_matching_theme_rule(theme.tokens.rules(), &names) {
+        Some((selector, settings)) if semantic_foreground != foreground.as_deref() => {
+            rows.push(("foreground".to_string(), Value_::ThemeRule { selector, settings, struck: semantic_foreground.is_some() }));
+        }
+        Some(_) => {}
+        None if semantic_foreground.is_none() => rows.push(("foreground".to_string(), Value_::text("No theme selector"))),
+        None => {}
+    }
+    rows
+}
+
+/// `_getTokensAtPosition` with `createTokenizer` of the document's language: the TextMate grammar the document is
+/// tokenized with, else the language's, also while tree-sitter tokenizes it.
+pub(super) fn textmate_token_at(document: &TextDocument, languages: &crate::languages::Languages, line: usize, offset: usize) -> Option<ScopedToken> {
+    let grammar = document.tokens.textmate_grammar().cloned().or_else(|| languages.grammars.grammar(&document.language_id))?;
+    crate::syntax::token_at(&grammar, &document.lines, line, offset)
+}
+
+/// The deepest tree-sitter node at a position with its ancestors' types, and the token there.
+struct TreeSitterToken {
+    id: usize,
+    text: String,
+    /// The node's type, then each ancestor's up to the root's child.
+    tree: Vec<String>,
+    /// The token the document is colored with, its scopes the capture names as TextMate scopes.
+    token: Option<ScopedToken>,
+}
+
+/// `_getTreeSitterTokenAtPosition` with `_walkTreeforPosition` over the document's tree, as `getInjectionTrees`
+/// gives no injected tree; none before the tree of the model's version.
+fn tree_sitter_token_at(document: &TextDocument, position: Position) -> Option<TreeSitterToken> {
+    use treesitter::TextSource;
+    let parsed = document.tokens.tree_sitter_tree()?;
+    let text = crate::syntax::tree_sitter::LinesText::new(&document.lines);
+    let line = &document.lines[position.line];
+    let column = line.char_indices().nth(position.column).map_or(line.len(), |(offset, _)| offset);
+    let offset = text.offset_at(treesitter::tree_sitter::Point::new(position.line, column));
+    let mut cursor = parsed.tree().walk();
+    cursor.goto_first_child();
+    let mut found = None;
+    loop {
+        let node = cursor.node();
+        let contains = node.start_byte() <= offset && offset < node.end_byte();
+        if contains {
+            found = Some(node);
+        }
+        if !(if contains { cursor.goto_first_child() } else { cursor.goto_next_sibling() }) {
+            break;
+        }
+    }
+    let node = found?;
+    let mut tree = Vec::new();
+    let mut ancestor = node;
+    while let Some(parent) = ancestor.parent() {
+        tree.push(ancestor.kind().to_string());
+        ancestor = parent;
+    }
+    let token = document.tokens.stored_token_at(&document.lines, position.line, column);
+    let text = text.text_in_range(node.start_byte(), node.end_byte());
+    Some(TreeSitterToken { id: node.id(), text, tree, token })
 }
 
 /// `_getSemanticTokenAtPosition`: the token of `tokens` holding `position` on `line`, styled by `theme` with the
@@ -571,7 +641,7 @@ fn make_opaque(color: gpui::Rgba, background: gpui::Rgba) -> gpui::Rgba {
 
 /// TMHelper.ts `findMatchingThemeRule` with `onlyColorRules` false: from the innermost scope out, the most specific
 /// selector matching the scope under its parents, a later rule winning a tie; its raw selector and settings JSON.
-fn find_matching_theme_rule(rules: &[Value], scopes: &[&str]) -> Option<(String, String)> {
+pub(crate) fn find_matching_theme_rule(rules: &[Value], scopes: &[&str]) -> Option<(String, String)> {
     for index in (0..scopes.len()).rev() {
         if let Some((selector, settings)) = matching_rule(rules, scopes[index], &scopes[..index]) {
             return Some((selector.to_string(), settings_json(settings)));

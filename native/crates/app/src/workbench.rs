@@ -257,7 +257,7 @@ pub(crate) mod text_model_resolver;
 mod control_characters;
 mod editor_placeholder;
 mod large_file;
-mod inspect_tokens;
+pub(crate) mod inspect_tokens;
 mod gutter_mouse;
 mod word_wrap;
 mod smooth_scrolling;

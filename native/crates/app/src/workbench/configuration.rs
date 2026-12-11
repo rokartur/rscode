@@ -223,6 +223,9 @@ impl Workbench {
             self.host.send_color_theme(self.theme.kind);
             self.host.send_syntax_highlighting_theme_changed();
         }
+        if affects(change, crate::languages::PREFER_TREE_SITTER) {
+            self.refresh_tokenizations(cx);
+        }
         // webviewElement.ts restyles on `onDidChangeReducedMotion`.
         if affects(change, "workbench.editor.enablePreview") {
             self.editors.set_previews_disabled(self.setting("workbench.editor.enablePreview") == false);
@@ -334,6 +337,22 @@ impl Workbench {
             };
             model.set_indentation(indentation);
         }
+    }
+
+    /// tokenizationTextModelPart.ts `_useTreeSitter` changed: each model whose `editor.experimental.preferTreeSitter`
+    /// value turned gets the other backend.
+    pub(crate) fn refresh_tokenizations(&mut self, cx: &mut Context<Self>) {
+        let settings = self.settings.lock().unwrap();
+        for editor in self.editors.all_editors() {
+            let mut model = editor.model.borrow_mut();
+            let document = &mut model.document;
+            let tree_sitter = !document.too_large_for_tokenization && crate::languages::tree_sitter_grammar(&document.language_id, &settings).is_some();
+            if tree_sitter != document.tokens.is_tree_sitter() {
+                document.tokens = self.languages.tokenization(&document.language_id, &settings, document.too_large_for_tokenization, &document.lines);
+            }
+        }
+        drop(settings);
+        cx.notify();
     }
 }
 
