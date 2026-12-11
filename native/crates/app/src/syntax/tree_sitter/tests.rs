@@ -153,6 +153,71 @@ let 😀 = 1;
     assert_eq!(line_tokens(&editor.document()), line_tokens(&fresh));
 }
 
+const VALUE_OF_FOO: Position = Position { line: 1, column: 12 };
+
+/// A document whose `foo` takes `entity.name.function.ts` from the kind of its value, with no semicolon: no node
+/// below the root strictly holds a change of the value.
+fn a_constant_between_statements(languages: &Languages, settings: &Settings) -> EditorGroup {
+    let mut group = EditorGroup::default();
+    group.open(typescript(languages, settings, "let a = 0\nconst foo = 1\nlet b = 0\n"), false);
+    run_jobs(&group.active_mut().unwrap().document());
+    group
+}
+
+fn assert_tokens_of_a_fresh_parse(editor: &OpenEditor, languages: &Languages, settings: &Settings, step: &str) {
+    run_jobs(&editor.document());
+    let fresh = typescript(languages, settings, &editor.document().lines.join("\n"));
+    run_jobs(&fresh);
+    assert_eq!(line_tokens(&editor.document()), line_tokens(&fresh), "after {step}");
+}
+
+/// A capture that depends on a sibling: typing an arrow function as the value changes the scopes of the name.
+#[test]
+fn typing_an_arrow_function_value_retokenizes_its_name() {
+    let languages = Languages::new(&extensions());
+    let settings = settings("arrow-typed", PREFER_TREE_SITTER);
+    let mut group = a_constant_between_statements(&languages, &settings);
+    let editor = group.active_mut().unwrap();
+    editor.move_to(VALUE_OF_FOO, false);
+    for (typed, character) in ["x", " ", "=", ">", " "].into_iter().enumerate() {
+        editor.type_text(character).unwrap();
+        assert_tokens_of_a_fresh_parse(editor, &languages, &settings, &format!("{:?}", &"x => "[..=typed]));
+    }
+    assert!(scoped_tokens(&editor.document(), 1).iter().any(|token| token.2.iter().any(|scope| scope == "entity.name.function.ts")), "`foo` names a function");
+}
+
+#[test]
+fn replacing_a_value_by_an_arrow_function_retokenizes_its_name() {
+    let languages = Languages::new(&extensions());
+    let settings = settings("arrow-replaced", PREFER_TREE_SITTER);
+    let mut group = a_constant_between_statements(&languages, &settings);
+    let editor = group.active_mut().unwrap();
+    select(editor, VALUE_OF_FOO, Position::new(1, 13));
+    editor.type_text("() => 1").unwrap();
+    assert_tokens_of_a_fresh_parse(editor, &languages, &settings, "the replace");
+}
+
+#[test]
+fn undoing_an_arrow_function_value_retokenizes_its_name() {
+    let languages = Languages::new(&extensions());
+    let settings = settings("arrow-undone", PREFER_TREE_SITTER);
+    let mut group = a_constant_between_statements(&languages, &settings);
+    let editor = group.active_mut().unwrap();
+    select(editor, VALUE_OF_FOO, Position::new(1, 13));
+    editor.type_text("() => 1").unwrap();
+    // The undo starts from the tokens of a fresh parse, `foo` a function: a name the replace left stale would
+    // hide one the undo leaves stale.
+    {
+        let mut document = editor.document_mut();
+        let document = &mut *document;
+        document.tokens.force_retokenize(&document.lines);
+    }
+    assert_tokens_of_a_fresh_parse(editor, &languages, &settings, "the forced tokenization");
+    editor.undo().unwrap();
+    assert_eq!(editor.document().lines[1], "const foo = 1");
+    assert_tokens_of_a_fresh_parse(editor, &languages, &settings, "the undo");
+}
+
 /// A result made for a version the model has left is dropped; the next steps parse the current text.
 #[test]
 fn a_result_of_an_older_version_is_dropped() {

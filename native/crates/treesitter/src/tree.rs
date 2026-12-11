@@ -191,9 +191,10 @@ fn clip_to_changed_nodes(
         .collect()
 }
 
-/// The bytes of the nodes whose content a changed region of the tree touches: the deepest named node around it, or,
-/// where the region spans several children of the root or lies between two, those children or the gap between
-/// them, so a change in one top-level node never takes in the whole document.
+/// The bytes of the root's children a changed region of the tree touches, or the gap between two where it touches
+/// none. It stops at the root's children: a capture can depend on a sibling inside its top-level node (the name of
+/// a `const` on the kind of its value), and no highlights pattern spans two of them. Under an error root it is the
+/// whole document: there the tokens are the root's own children, and regex.scm's look-behind pattern spans two.
 fn changed_node_span(tree: &Tree, region: &Range<usize>) -> Range<usize> {
     let touches = |node: &tree_sitter::Node| {
         if region.is_empty() {
@@ -203,40 +204,24 @@ fn changed_node_span(tree: &Tree, region: &Range<usize>) -> Range<usize> {
         }
     };
     let root = tree.root_node();
-    let mut node = root;
-    let mut named = root;
-    loop {
-        let mut cursor = node.walk();
-        let mut gap = 0..usize::MAX;
-        let mut touched = Vec::new();
-        for child in node.children(&mut cursor) {
-            if touches(&child) {
-                touched.push(child);
-            } else if child.end_byte() <= region.start {
-                gap.start = child.end_byte();
-            } else {
-                gap.end = child.start_byte();
-                break;
-            }
-        }
-        match touched[..] {
-            [child] if child.start_byte() <= region.start && child.end_byte() >= region.end => {
-                if child.is_named() {
-                    named = child;
-                }
-                if child.child_count() == 0 {
-                    return named.byte_range();
-                }
-                node = child;
-            }
-            [] if node.id() == root.id() => return gap,
-            [first, ..] if node.id() == root.id() => {
-                let last = touched[touched.len() - 1];
-                return first.start_byte().min(region.start)..last.end_byte().max(region.end);
-            }
-            _ => return named.byte_range(),
+    if root.is_error() {
+        return 0..usize::MAX;
+    }
+    let mut cursor = root.walk();
+    let mut gap = 0..usize::MAX;
+    let mut span: Option<Range<usize>> = None;
+    for child in root.children(&mut cursor) {
+        if touches(&child) {
+            let start = span.map_or(child.start_byte().min(region.start), |span| span.start);
+            span = Some(start..child.end_byte().max(region.end));
+        } else if child.end_byte() <= region.start {
+            gap.start = child.end_byte();
+        } else {
+            gap.end = child.start_byte();
+            break;
         }
     }
+    span.unwrap_or(gap)
 }
 
 fn merge_regions(mut regions: Vec<Range<usize>>) -> Vec<Range<usize>> {

@@ -206,6 +206,8 @@ fn three_changes_come_back_to_back() {
     let change = update(&tree, &v4, 4);
     assert_eq!(change.version_id, 4);
     assert_eq!(change.ranges.len(), 1);
+    // Upstream asserts 0 to 32, the whole document: the port keeps the gap between the two classes (port/notes.md,
+    // "Changed ranges over the whole tree").
     assert_eq!(change.ranges[0].new_range_start_offset, 19);
     assert_eq!(change.ranges[0].new_range_end_offset, 21);
     assert_eq!(change.ranges[0].new_range.start.row, 3);
@@ -240,6 +242,19 @@ fn an_edit_changes_only_its_statement() {
         "{:?}",
         update.ranges
     );
+}
+
+/// `(?<` then `=` under an error root: regex.scm's look-behind pattern spans the two, both children of the root.
+#[test]
+fn a_change_under_an_error_root_is_the_whole_document() {
+    let v1 = TextBuffer::new("(?<");
+    let tree = parsed(vscode_grammar("regex", 4), &v1);
+    let (v2, change) = replace(&v1, 3, 0, "=");
+    tree.handle_content_change(&[change], 2);
+    let update = update(&tree, &v2, 2);
+    let ranges: Vec<_> =
+        update.ranges.iter().map(|range| (range.new_range_start_offset, range.new_range_end_offset)).collect();
+    assert_eq!(ranges, [(0, 4)]);
 }
 
 #[test]
