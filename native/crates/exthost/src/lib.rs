@@ -281,7 +281,9 @@ impl ExtensionHost {
         let writer = Arc::new(Mutex::new(WriterState { stream: stream.try_clone().unwrap(), outgoing_id: 0, incoming_id: 0 }));
         let Inbox { sender, receiver: incoming } = inbox;
         spawn_reader(stream, writer.clone(), sender);
-        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        // Windows has no sleep command: ping waits a second between its 61 echoes.
+        let child = if cfg!(windows) { Command::new("ping").args(["-n", "61", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn() } else { Command::new("sleep").arg("60").spawn() };
+        let child = child.unwrap();
         (ExtensionHost { child, writer, incoming, socket_path: PathBuf::new() }, peer)
     }
 }

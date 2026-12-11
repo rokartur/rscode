@@ -79,7 +79,7 @@ impl Stream {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn pair() -> Result<(Stream, Stream)> {
         let name = random_ipc_handle();
         let mut listener = Listener::bind(Path::new(&name))?;

@@ -113,7 +113,6 @@ runs:
         fi
         rm -rf upstream
         git clone --branch 1.148.0 --depth 1 https://github.com/microsoft/vscode upstream
-        port/tools/fetch-builtin-extensions
         cd upstream
         VSCODE_SKIP_NODE_VERSION_CHECK=1 npx -y pnpm@12.16.0 install
         npx -y pnpm@12.16.0 run compile
@@ -126,5 +125,8 @@ runs:
       with:
         path: upstream
         key: ${{ steps.upstream.outputs.cache-primary-key }}
+    # After the cache too: it fetches only what port/product.json lists at another version, which the cache key leaves out.
+    - shell: bash
+      run: port/tools/fetch-builtin-extensions
     - shell: bash
       run: bun port/tools/build-exthost
