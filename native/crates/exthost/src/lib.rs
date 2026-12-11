@@ -80,7 +80,8 @@ impl Runtime {
             Runtime::Bun => "bun",
             Runtime::Node => "node",
         };
-        let bundled = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(name))).filter(|path| path.is_file());
+        let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        let bundled = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(file))).filter(|path| path.is_file());
         bundled.unwrap_or_else(|| PathBuf::from(name))
     }
 

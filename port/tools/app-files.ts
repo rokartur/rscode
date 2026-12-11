@@ -31,6 +31,8 @@ export async function buildProduct() {
 
 // Copies the app files into `app`; `platform-arch` (VS Code's target platform name) picks ripgrep's binary.
 // Returns the .pnpm entries copied (entry id -> source folder), for rebuildNativeModule.
+// On win32 the packages are real folders in a hoisted node_modules (copyHoisted): a zip and an Inno Setup installer
+// keep no symbolic links.
 export async function copyAppFiles(app: string, extensionsDir: string, platform: string, arch: string) {
 	cpSync(join(vscodeSrc, 'package.json'), join(app, 'package.json'));
 	cpSync(join(root, 'out-exthost/bootstrap-exthost.js'), join(app, 'out-exthost/bootstrap-exthost.js'));
@@ -43,6 +45,23 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	// built-in or the host needs is linked from its node_modules folder to that entry.
 	const copiedEntries = new Map<string, string>();
 	const visited = new Set<string>();
+	// build/lib/copilot.ts: ripgrep-universal ships the target's binary only.
+	const otherPlatform = new RegExp(`[/\\\\]@vscode[/\\\\]ripgrep-universal[/\\\\]bin[/\\\\](?!${platform}-${arch}([/\\\\]|$))`);
+	// build/.moduleignore: of a native module's build only build/Release/*.node ships, not node-gyp's object files.
+	const gypIntermediates = /[/\\]build[/\\]Release[/\\](obj\.target|\.deps)([/\\]|$)/;
+	const shipped = (source: string) => !otherPlatform.test(source) && !gypIntermediates.test(source);
+	// The packages `names` resolved from `source` and their dependencies, reachable from `root`'s node_modules;
+	// returns name -> copied path.
+	const install = (source: string, names: string[], root: string) => {
+		if (platform === 'win32') {
+			return copyHoisted(source, names.filter(name => !inertPackages.includes(name)), root, shipped);
+		}
+		const copied = copyDependencies(source, names);
+		for (const [name, path] of copied) {
+			link(path, join(root, 'node_modules', name));
+		}
+		return copied;
+	};
 	const copyPackage = (realPath: string) => {
 		const marker = '/node_modules/.pnpm/';
 		const at = realPath.indexOf(marker);
@@ -53,11 +72,7 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 		if (!copiedEntries.has(entryId)) {
 			const source = realPath.slice(0, at + marker.length) + entryId;
 			copiedEntries.set(entryId, source);
-			// build/lib/copilot.ts: ripgrep-universal ships the target's binary only.
-			const otherPlatform = new RegExp(`/@vscode/ripgrep-universal/bin/(?!${platform}-${arch}(/|$))`);
-			// build/.moduleignore: of a native module's build only build/Release/*.node ships, not node-gyp's object files.
-			const gypIntermediates = /\/build\/Release\/(obj\.target|\.deps)(\/|$)/;
-			cpSync(source, join(app, 'node_modules/.pnpm', entryId), { recursive: true, verbatimSymlinks: true, filter: source => !otherPlatform.test(source) && !gypIntermediates.test(source) });
+			cpSync(source, join(app, 'node_modules/.pnpm', entryId), { recursive: true, verbatimSymlinks: true, filter: shipped });
 		}
 		return join(app, 'node_modules/.pnpm', realPath.slice(at + marker.length));
 	};
@@ -89,12 +104,10 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 		const manifest = JSON.parse(readFileSync(join(target, 'package.json'), 'utf8'));
 		const code = [...new Bun.Glob('**/*.{js,cjs,mjs}').scanSync(target)].map(file => readFileSync(join(target, file), 'utf8')).join('\n');
 		const loaded = (name: string) => new RegExp(`(require(\\.resolve)?\\(|import\\(|from )\\s*['"]${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}['"/]`).test(code);
-		for (const [name, path] of copyDependencies(source, Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies, ...manifest.devDependencies }).filter(name => loaded(name) && !isBuiltin(name)))) {
-			link(path, join(target, 'node_modules', name));
-		}
+		install(source, Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies, ...manifest.devDependencies }).filter(name => loaded(name) && !isBuiltin(name)), target);
 	};
 
-	const skipped = /(^|\/)(src|test|tests|node_modules|\.vscode)(\/|$)|\.(ts|map)$/;
+	const skipped = /(^|[/\\])(src|test|tests|node_modules|\.vscode)([/\\]|$)|\.(ts|map)$/;
 	for (const extension of shippedBuiltins(extensionsDir)) {
 		const target = join(app, 'extensions', basename(extension));
 		cpSync(extension, target, { recursive: true, filter: source => !skipped.test(relative(extension, source)) });
@@ -110,21 +123,16 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 		await Bun.$`patch -s -p1 -d ${app} -i ${join(root, patch)}`;
 	}
 	// typescript-language-features runs the TypeScript the build puts in extensions/node_modules (typescript.tsdk default).
-	for (const [name, path] of copyDependencies(extensionsDir, ['typescript'])) {
-		link(path, join(app, 'extensions/node_modules', name));
-	}
+	install(extensionsDir, ['typescript'], join(app, 'extensions'));
 	// The extension host bundle keeps its packages external; codicons and ripgrep are read by the workbench and search,
 	// vscode-languagedetection by the language detection worker.
 	const hostPackages = ['@vscode/proxy-agent', '@vscode/ripgrep-universal', '@vscode/spdlog', 'http-proxy-agent', 'https-proxy-agent', 'kerberos', 'minimist', 'undici', 'vscode-regexpp', '@vscode/codicons', '@vscode/vscode-languagedetection'];
-	for (const [name, path] of copyDependencies(vscodeSrc, hostPackages)) {
-		link(path, join(app, 'node_modules', name));
-	}
+	install(vscodeSrc, hostPackages, app);
 	// The encoding guess worker (encoding_guess/worker.mjs, embedded in the binary) loads these from the app's
 	// node_modules; upstream's notices come from its build, so their licenses are appended to the shipped copy.
 	const guessPackages = ['jschardet', '@vscode/iconv-lite-umd'];
 	let notices = readFileSync(join(vscodeSrc, 'ThirdPartyNotices.txt'), 'utf8');
-	for (const [name, path] of copyDependencies(vscodeSrc, guessPackages)) {
-		link(path, join(app, 'node_modules', name));
+	for (const [name, path] of install(vscodeSrc, guessPackages, app)) {
 		const manifest = JSON.parse(readFileSync(join(path, 'package.json'), 'utf8'));
 		const license = readFileSync(join(path, 'LICENSE'), 'utf8').trim();
 		notices += `\n\n---------------------------------------------------------\n\n${name} ${manifest.version}\n${manifest.homepage ?? manifest.repository?.url ?? ''}\n\n${license}\n\n---------------------------------------------------------\n`;
@@ -211,6 +219,51 @@ export async function writeFeedEntries(archive: string, product: { version: stri
 		writeFileSync(join(dir, feed), JSON.stringify(entry, null, '\t'));
 	}
 	console.log(`update: ${archive} (${sha256hash}), ${feeds.join(', ')} for ${prerelease ? 'a pre-release' : 'a release'} tagged ${tag}`);
+}
+
+// Copies the packages `names` resolved from `source` and their dependencies, transitively, as real folders under
+// `root`, laid out as npm's hoisted node_modules: a package goes to `root`'s node_modules unless the walk up from its
+// dependent meets another copy of its name first, then into the dependent's own node_modules. Returns name -> path.
+export function copyHoisted(source: string, names: string[], root: string, filter: (source: string) => boolean = () => true) {
+	const placed = new Map<string, string>();
+	const place = (name: string, from: string, dependent: string) => {
+		const found = resolvePackage(name, from);
+		if (!found) {
+			return undefined;
+		}
+		let target = join(root, 'node_modules', name);
+		for (let dir = dependent; ; dir = dirname(dir)) {
+			const holder = placed.get(join(dir, 'node_modules', name));
+			if (holder === found) {
+				return join(dir, 'node_modules', name);
+			}
+			if (holder !== undefined) {
+				target = join(dependent, 'node_modules', name);
+				break;
+			}
+			if (dir === root) {
+				break;
+			}
+		}
+		cpSync(found, target, { recursive: true, dereference: true, filter });
+		placed.set(target, found);
+		const manifest = JSON.parse(readFileSync(join(found, 'package.json'), 'utf8'));
+		// pnpm links a package's peers beside it as well.
+		for (const dependency of Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies, ...manifest.peerDependencies })) {
+			if (!inertPackages.includes(dependency)) {
+				place(dependency, found, target);
+			}
+		}
+		return target;
+	};
+	const copied = new Map<string, string>();
+	for (const name of names) {
+		const path = place(name, source, root);
+		if (path) {
+			copied.set(name, path);
+		}
+	}
+	return copied;
 }
 
 function resolvePackage(name: string, from: string): string | undefined {

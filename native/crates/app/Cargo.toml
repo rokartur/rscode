@@ -98,6 +98,7 @@ x11rb = { version = "0.13", features = ["allow-unsafe-code", "xkb", "xtest"] }
 xkbcommon = { version = "0.8", features = ["x11"] }
 
 [build-dependencies]
+embed-resource = "3"
 regex = "1"
 serde_json.workspace = true
 
