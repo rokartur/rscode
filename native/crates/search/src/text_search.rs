@@ -63,7 +63,7 @@ pub fn search(query: &Query, rg: &Path, cancellation: &Cancellation, on_file_mat
                 TextSearchResult::Match { relative_path, .. } | TextSearchResult::Context { relative_path, .. } => relative_path.clone(),
             };
             if !tester.included_in_query(folder, &relative_path) {
-                return true;
+                        return true;
             }
             let mut result = result;
             if let TextSearchResult::Match { ranges, .. } = &mut result {
@@ -602,6 +602,9 @@ impl RipgrepParser {
         let data = &message["data"];
         // `URI.joinPath(rootFolder, path)` drops the `./` ripgrep puts before each path when it searches `.`.
         let path = bytes_or_text(&data["path"]);
+        // ripgrep's JSON paths keep Windows' `\` whatever `--path-separator` says.
+        #[cfg(windows)]
+        let path = path.replace('\\', "/");
         let relative_path = path.strip_prefix("./").unwrap_or(&path).to_string();
         match message["type"].as_str() {
             Some("match") => vec![self.create_text_search_match(data, relative_path)],

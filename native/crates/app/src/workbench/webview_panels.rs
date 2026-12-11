@@ -132,7 +132,7 @@ impl Workbench {
             }
             "$setIconPath" => {
                 if let Some(panel) = self.webview_panel_mut(&handle) {
-                    let file = |uri: &Value| (uri["scheme"] == "file").then(|| PathBuf::from(uri["path"].as_str().unwrap_or_default()));
+                    let file = |uri: &Value| (uri["scheme"] == "file").then(|| PathBuf::from(crate::uri::json_fs_path(uri)));
                     let icon = arg(1);
                     panel.icon = file(&icon["light"]).zip(file(&icon["dark"]));
                     cx.notify();
@@ -288,7 +288,7 @@ impl Workbench {
                 canvas(
                     move |bounds, window, cx| {
                         if let Some(view) = &view {
-                            webview::place(view, window, bounds);
+                            webview::place(view, window, bounds, cx);
                         }
                         if let Some(shown) = &shown {
                             shown.set_background(background, cx);
@@ -414,7 +414,7 @@ impl Workbench {
         let mut panel = WebviewPanel::new(handle, WEBVIEW_PANEL_SCHEME.into(), path, view_type, title, &extension, options.clone(), options["retainContextWhenHidden"] == true, None);
         panel.find_enabled = options["enableFindWidget"] == true;
         panel.state = value["state"].clone();
-        let file = |uri: &Value| (uri["scheme"] == "file").then(|| PathBuf::from(uri["path"].as_str().unwrap_or_default()));
+        let file = |uri: &Value| (uri["scheme"] == "file").then(|| PathBuf::from(crate::uri::json_fs_path(uri)));
         panel.icon = file(&value["iconPath"]["light"]).zip(file(&value["iconPath"]["dark"]));
         panel.revive = true;
         self.webview_panels.panels.push(panel);
@@ -561,7 +561,7 @@ impl Workbench {
                 // Deferred: the keystroke interceptors update the workbench, which this handler is updating.
                 if let Some(keystroke) = keystroke(&data).filter(|_| !element || prevented_by_host_page(&data)) {
                     window.defer(cx, move |window, cx| {
-                        window.dispatch_keystroke(keystroke, cx);
+                        webview::dispatch_page_keystroke(window, keystroke, cx);
                     });
                 }
             }
@@ -1036,7 +1036,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A custom dialog covers the webviews: their native views would draw over its modal block (vsrustium#135).
+    /// A custom dialog covers the webviews: their native views would draw over its modal block (rscode#135).
     #[gpui::test]
     fn a_custom_dialog_covers_the_webviews(cx: &mut gpui::TestAppContext) {
         use super::super::dialog_view::{CustomDialog, DialogButton};

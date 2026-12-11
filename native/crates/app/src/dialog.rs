@@ -74,7 +74,7 @@ pub fn show_message_box_with_checkbox(window: &Window, in_tests: InTests, level:
     #[cfg(target_os = "macos")]
     let ns_window = app_kit_window(window);
     #[cfg(target_os = "linux")]
-    let x_window = crate::webview::supported().then(|| crate::webview::gpui_x_window(window));
+    let x_window = crate::webview::gpui_x_window(window);
     #[cfg(target_os = "windows")]
     let owner = windows::owner(window);
     #[cfg(target_os = "linux")]

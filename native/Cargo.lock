@@ -212,6 +212,7 @@ dependencies = [
  "config",
  "core-foundation 0.10.1",
  "diff",
+ "embed-resource",
  "exthost",
  "files",
  "futures",
@@ -250,6 +251,8 @@ dependencies = [
  "webkit2gtk",
  "webview2-com",
  "windows 0.61.3",
+ "windows-core 0.61.2",
+ "windows-registry",
  "windows-sys 0.61.2",
  "wuff",
  "x11",
@@ -2720,7 +2723,6 @@ dependencies = [
 [[package]]
 name = "gpui_linux"
 version = "0.1.0"
-source = "git+https://github.com/longbridge/gpui-fast?rev=f0a91cf952678e4d205da1ec189b6d134e975bcd#f0a91cf952678e4d205da1ec189b6d134e975bcd"
 dependencies = [
  "accesskit",
  "accesskit_unix",

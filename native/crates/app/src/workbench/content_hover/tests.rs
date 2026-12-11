@@ -35,7 +35,7 @@ fn the_mouse_over_another_groups_editor_shows_its_hover(cx: &mut TestAppContext)
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-hover-group-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-hover-group-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     // `nonBasicASCII` highlights the `é`: the unicode highlighter's hover part explains it.
@@ -85,7 +85,7 @@ fn open<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>,
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-hover-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-hover-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     let file = dir.join("a.txt");
@@ -700,5 +700,60 @@ fn the_hover_takes_the_editor_font(cx: &mut TestAppContext) {
     show_markdown(&workbench, cx, "word\n\n```\ncode\n```");
     // A paragraph and a code line, each 30px high at 20px for 18px at 12px.
     assert_eq!(height(&workbench, cx) - default, 2. * 12.);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn execute_hover_provider(workbench: &gpui::Entity<Workbench>, dir: &Path, command: &str, cx: &mut gpui::VisualTestContext) -> crate::commands::Outcome {
+    let uri = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, vec![uri, json!({ "lineNumber": 1, "column": 2 })], window, cx));
+    cx.run_until_parked();
+    outcome
+}
+
+/// getHover.ts `_executeHoverProvider`: every provider of the model is asked at once, without a context, and the
+/// hovers with a range and contents (`isValid`, empty markdown included) come back in the order they answer.
+#[gpui::test]
+fn execute_hover_provider_gives_the_valid_hovers_in_the_order_they_answer(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open(cx, "execute");
+    workbench.update(cx, |workbench, _| {
+        for handle in [3, 4, 5, 6] {
+            workbench.language_features.register("$registerHoverProvider", vec![json!(handle), json!("*")]);
+        }
+    });
+    let outcome = execute_hover_provider(&workbench, &dir, "_executeHoverProvider", cx);
+    let mut asked: std::collections::BTreeMap<u64, _> = messages.try_iter().filter(|message| message.method == "$provideHover").map(|message| (message.args[0].as_u64().unwrap(), message)).collect();
+    assert_eq!(asked.keys().copied().collect::<Vec<_>>(), [3, 4, 5, 6]);
+    assert!(asked.values().all(|message| message.args[2] == json!({ "lineNumber": 1, "column": 2 }) && message.args[3].is_null()));
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 });
+    let hover = |text: &str| json!({ "contents": [{ "value": text }], "range": range });
+    let mut answer = |handle: u64, hover: Value| {
+        let _ = asked.remove(&handle).unwrap().reply.expect("a call").send(Ok(hover));
+    };
+    answer(4, hover("four"));
+    cx.run_until_parked();
+    answer(5, json!({ "contents": [{ "value": "no range" }] }));
+    answer(6, json!({ "contents": [], "range": range }));
+    answer(3, hover(""));
+    cx.run_until_parked();
+    let crate::commands::Outcome::Pending(mut result) = outcome else { panic!("the answer comes later") };
+    assert_eq!(result.try_recv().unwrap().unwrap().unwrap(), json!([hover("four"), hover("")]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// languageFeatureRegistry.ts `ordered(model, recursive)`: an exclusive provider answers `_executeHoverProvider`
+/// alone and is left out of `_executeHoverProvider_recursive`.
+#[gpui::test]
+fn the_recursive_hover_command_leaves_out_an_exclusive_provider(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open(cx, "execute-recursive");
+    workbench.update(cx, |workbench, _| {
+        workbench.language_features.register("$registerHoverProvider", vec![json!(3), json!("*")]);
+        workbench.language_features.register("$registerHoverProvider", vec![json!(4), json!([{ "language": "plaintext", "exclusive": true }])]);
+    });
+    let mut asked = |command: &str| {
+        drop(execute_hover_provider(&workbench, &dir, command, cx));
+        messages.try_iter().filter(|message| message.method == "$provideHover").map(|message| message.args[0].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(asked("_executeHoverProvider"), [json!(4)]);
+    assert_eq!(asked("_executeHoverProvider_recursive"), [json!(3)]);
     std::fs::remove_dir_all(dir).unwrap();
 }

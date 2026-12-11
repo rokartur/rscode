@@ -473,7 +473,7 @@ mod tests {
             let entry = Entry::Command { id: "port.stage".into(), precondition: None, toggled: None, alt: None };
             workbench.menus.push(MenuItem { menu: MenuId::DiffEditorSelectionToolbar, entry, title: "Port Stage".into(), group: "primary".into(), order: 10., when: None });
         });
-        let uri = |path: &std::path::Path| json!({ "scheme": "file", "path": path.to_string_lossy() });
+        let uri = |path: &std::path::Path| exthost::scan::file_uri(&path);
         workbench.update_in(cx, |workbench, window, cx| {
             drop(workbench.execute_command("selectForCompare", vec![uri(&a)], window, cx));
             drop(workbench.execute_command("compareFiles", vec![uri(&b)], window, cx));

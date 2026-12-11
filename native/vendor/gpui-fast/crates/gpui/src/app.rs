@@ -2043,6 +2043,19 @@ impl App {
         self.platform.write_to_primary(item)
     }
 
+    /// Writes `data` to the clipboard under the MIME type `format`: alone, or beside the text the app wrote last when
+    /// `beside_text` (Chromium's custom formats and `text/html`). Only available on Linux.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn write_clipboard_format(&self, format: &str, data: Vec<u8>, beside_text: bool) {
+        self.platform.write_clipboard_format(format, data, beside_text)
+    }
+
+    /// Reads the clipboard's data under the MIME type `format`. Only available on Linux.
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub fn read_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
+        self.platform.read_clipboard_format(format)
+    }
+
     /// Reads data from macOS's "Find" pasteboard.
     ///
     /// Used to share the current search string between apps.
@@ -2354,13 +2367,13 @@ impl App {
                         })
                         .unwrap();
                     }
-                    // VSRustium: a frame that notified views while drawing asks for the next one (`Window::draw`).
+                    // RSCode: a frame that notified views while drawing asks for the next one (`Window::draw`).
                     if drawn_dirty_again {
                         continue;
                     }
                 }
 
-                // VSRustium: checked here, before the test runs on, since a change the test makes without a notify
+                // RSCode: checked here, before the test runs on, since a change the test makes without a notify
                 // after the frame would show in the full render alone, a stale frame in either mode.
                 #[cfg(any(test, feature = "test-support"))]
                 if self.pending_effects.is_empty() && matches!(self.mode, GpuiMode::Test { .. }) {

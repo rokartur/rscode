@@ -78,7 +78,7 @@ fn an_extension_development_window_does_not_change_the_association() {
 #[test]
 fn a_folder_of_another_scheme_is_associated_by_its_uri() {
     use config::workspace::WorkspaceFolder;
-    let path = std::env::temp_dir().join("vsrustium-profile-vfs");
+    let path = std::env::temp_dir().join("rscode-profile-vfs");
     let vfs = crate::uri::Uri::new("vscode-vfs", "github", &crate::uri::Uri::file(&path.to_string_lossy()).path, "", "").unwrap();
     let id = |folder: WorkspaceFolder| workspace_id(&Workspace { file: None, folders: vec![folder], transient: false });
     assert_eq!(id(WorkspaceFolder::new(vfs.clone(), "vfs".into())), WorkspaceId::Uri(vfs.to_string(false)));

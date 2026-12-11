@@ -431,7 +431,7 @@ impl Workbench {
     pub(super) fn show_explorer_context_menu(&mut self, stat: Option<&Path>, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let tree = self.folder.as_mut().expect("the Explorer shows with a folder");
         tree.context_menu_select(stat);
-        tree.file_copied = crate::clipboard::has_resources();
+        tree.file_copied = crate::clipboard::has_resources(cx);
         // explorerView.ts `onContextMenu`: a root's resource is its folder's `uri`, not a `file` URI of its path. Rows are
         // keyed by path, so a row at a root's path counts as that root.
         let uri = |path: &Path| match tree.workspace.folders.iter().find(|folder| folder.fs_path() == path) {
@@ -777,7 +777,7 @@ impl Workbench {
         let Some(tree) = self.folder.as_mut() else { return };
         for edit in undo.operations.iter().flatten() {
             if let FileEdit::Rename { old, new, .. } = edit {
-                tree.move_item(Path::new(&new.path), Path::new(&old.path));
+                tree.move_item(&files::disk::fs_path(new), &files::disk::fs_path(old));
             }
         }
     }
@@ -813,7 +813,7 @@ impl Workbench {
         let Some(tree) = self.folder.as_mut() else { return Outcome::done() };
         let stats = tree.context(true, false);
         if !stats.is_empty() {
-            crate::clipboard::write_resources(&stats);
+            crate::clipboard::write_resources(&stats, cx);
             tree.clipboard = stats;
             tree.cut = cut;
             tree.file_copied = true;
@@ -831,7 +831,7 @@ impl Workbench {
             return Outcome::done();
         }
         let Some(element) = tree.context(false, false).into_iter().next().or_else(|| tree.workspace.folders.first().map(|folder| folder.fs_path().to_path_buf())) else { return Outcome::done() };
-        let resources = crate::clipboard::distinct_parents(crate::clipboard::read_resources());
+        let resources = crate::clipboard::distinct_parents(crate::clipboard::read_resources(cx));
         // explorerView.ts's paste listener: Cmd+V also pastes the files another app copied (`clipboardData.files`).
         let native = match resources.is_empty() {
             true => super::paste_edits::clipboard_contents(cx).map(|(_, _, files)| files).unwrap_or_default(),

@@ -89,7 +89,7 @@ fn dont_save_reverts_and_shuts_down(cx: &mut TestAppContext) {
     assert!(!a_is_dirty(&workbench, cx, &dir));
 }
 
-/// vsrustium#131: the quit runs in the window that asked for it, whose state is still saved as the last active one.
+/// rscode#131: the quit runs in the window that asked for it, whose state is still saved as the last active one.
 #[gpui::test]
 fn quitting_the_only_window_saves_it_as_the_last_active_window(cx: &mut TestAppContext) {
     let dir = quit_the_only_window(open(cx, r#"{ "files.hotExit": "off" }"#));

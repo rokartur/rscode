@@ -133,13 +133,19 @@ impl LanguageFeatures {
     /// first, then extension providers before built-in ones, then the newest; an exclusive selector that matches
     /// takes the model alone.
     pub fn ordered(&self, method: &str, candidate: &Candidate) -> Vec<&Registration> {
-        self.scored(method, candidate).into_iter().map(|(_, registration)| registration).collect()
+        self.scored(method, candidate, false).into_iter().map(|(_, registration)| registration).collect()
+    }
+
+    /// `ordered(model, true)`: `ordered` with every exclusive selector left out, for a provider that asks the
+    /// others.
+    pub fn ordered_recursive(&self, method: &str, candidate: &Candidate) -> Vec<&Registration> {
+        self.scored(method, candidate, true).into_iter().map(|(_, registration)| registration).collect()
     }
 
     /// `orderedGroups`: `ordered` split into runs of equal score.
     pub fn ordered_groups(&self, method: &str, candidate: &Candidate) -> Vec<Vec<&Registration>> {
         let mut groups: Vec<(u32, Vec<&Registration>)> = Vec::new();
-        for (value, registration) in self.scored(method, candidate) {
+        for (value, registration) in self.scored(method, candidate, false) {
             match groups.last_mut() {
                 Some((last, group)) if *last == value => group.push(registration),
                 _ => groups.push((value, vec![registration])),
@@ -148,11 +154,14 @@ impl LanguageFeatures {
         groups.into_iter().map(|(_, group)| group).collect()
     }
 
-    fn scored(&self, method: &str, candidate: &Candidate) -> Vec<(u32, &Registration)> {
+    fn scored(&self, method: &str, candidate: &Candidate, skip_exclusive: bool) -> Vec<(u32, &Registration)> {
         let mut scored: Vec<(u32, &Registration)> = Vec::new();
         for registration in self.registrations.iter().filter(|registration| registration.method == method) {
             let value = score(&registration.selector, candidate.uri, candidate.language, true);
             if value > 0 && is_exclusive(&registration.selector) {
+                if skip_exclusive {
+                    continue;
+                }
                 return vec![(value, registration)];
             }
             if value > 0 {

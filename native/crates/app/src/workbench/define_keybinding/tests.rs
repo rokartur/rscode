@@ -40,7 +40,11 @@ fn keys_the_layout_cannot_type_are_errors_and_odd_spellings_info() {
     // German: no key types `;` on its own, the semicolon is Shift+Comma.
     let german = json!({ "Comma": { "value": ",", "withShift": ";", "withAltGr": "", "withShiftAltGr": "" } });
     // `;` is Shift+Comma there, so the key string is not what the layout shows (`isWYSIWYG` false).
-    let shift_meta_comma = if crate::keybindings::OS == crate::keybindings::Os::Linux { "Shift+Super+," } else { "⇧⌘," };
+    let shift_meta_comma = match crate::keybindings::OS {
+        crate::keybindings::Os::Linux => "Shift+Super+,",
+        crate::keybindings::Os::Windows => "Shift+Windows+,",
+        crate::keybindings::Os::Macintosh => "⇧⌘,",
+    };
     assert_eq!(key_mark("cmd+;", &german), Some((false, format!("**{shift_meta_comma}** for your current keyboard layout."))));
     assert_eq!(key_mark("cmd+[", &german).map(|(error, _)| error), Some(true));
     assert_eq!(key_mark("cmd+oem_1", &us).map(|(error, _)| error), Some(false), "abnt_ and oem_ names are always info");
@@ -92,6 +96,7 @@ fn keybindings_workbench<'a>(cx: &'a mut TestAppContext, name: &str, text: &str)
 
 /// keybindingsEditorContribution.ts `_createDecoration`: the mark's `hoverMessage` shows in the editor hover.
 #[gpui::test]
+#[cfg_attr(windows, ignore = "no keyboard layout data on Windows yet, so no mapper marks the key (rscode#197)")]
 fn the_editor_hover_shows_the_message_of_a_marked_key(cx: &mut TestAppContext) {
     let (workbench, cx, dir, file) = keybindings_workbench(cx, "keybinding-mark-hover", "[{ \"key\": \"cmd+nokey\" }]");
     workbench.update_in(cx, |workbench, window, cx| workbench.open_disk_resource(files::user_data::SCHEME, file.clone(), true, window, cx));

@@ -67,6 +67,25 @@ fn an_ad_hoc_signed_app_verifies_no_update() {
 }
 
 #[test]
+fn a_vsrustium_install_accepts_only_its_rscode_successor_from_the_same_team() {
+    let requirement = r#"identifier "com.rokartur.vsrustium" and anchor apple generic and certificate leaf[subject.OU] = TEAM"#;
+    let renamed = accepted_identity("com.rokartur.vsrustium", requirement, "com.rokartur.rscode");
+    assert_eq!(renamed, ("com.rokartur.rscode".to_owned(), r#"identifier "com.rokartur.rscode" and anchor apple generic and certificate leaf[subject.OU] = TEAM"#.to_owned()));
+    let same = ("com.rokartur.vsrustium".to_owned(), requirement.to_owned());
+    assert_eq!(accepted_identity("com.rokartur.vsrustium", requirement, "com.rokartur.vsrustium"), same);
+    assert_eq!(accepted_identity("com.rokartur.vsrustium", requirement, "com.example.other"), same);
+    let rscode = r#"identifier "com.rokartur.rscode" and anchor apple generic"#;
+    assert_eq!(accepted_identity("com.rokartur.rscode", rscode, "com.rokartur.vsrustium"), ("com.rokartur.rscode".to_owned(), rscode.to_owned()));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn the_relaunched_executable_is_the_updated_bundles() {
+    let app = bundle(&scratch("executable"), "com.rokartur.vsrustium");
+    assert_eq!(bundle_executable(&app).unwrap(), app.join("Contents/MacOS/vsrustium"));
+}
+
+#[test]
 fn the_sha256_matches_shasum() {
     let dir = scratch("sha");
     std::fs::write(dir.join("file"), b"abc").unwrap();

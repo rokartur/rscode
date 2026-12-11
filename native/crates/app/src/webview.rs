@@ -20,7 +20,7 @@ mod macos;
 #[cfg(target_os = "linux")]
 use linux::Native;
 #[cfg(target_os = "linux")]
-pub use linux::{ClipView, Retained, View, gpui_x_window, pump_gtk, place, supported};
+pub use linux::{ClipView, Retained, View, dispatch_page_keystroke, gpui_x_window, pump_gtk, place, supported};
 #[cfg(target_os = "macos")]
 use macos::Native;
 #[cfg(target_os = "macos")]
@@ -31,6 +31,12 @@ mod windows;
 use windows::Native;
 #[cfg(target_os = "windows")]
 pub use windows::{ClipView, Retained, View, place, supported};
+
+/// A key the host page left unhandled (`did-keydown`), dispatched in GPUI.
+#[cfg(not(target_os = "linux"))]
+pub fn dispatch_page_keystroke(window: &mut gpui::Window, keystroke: gpui::Keystroke, cx: &mut gpui::App) {
+    window.dispatch_keystroke(keystroke, cx);
+}
 
 /// common/webview.ts `webviewRootResourceAuthority`.
 const RESOURCE_AUTHORITY: &str = "vscode-resource.vscode-cdn.net";
@@ -263,6 +269,18 @@ impl Resources {
         let read = ResourceRead { resource, respond };
         let _ = self.events.unbounded_send(WebviewEvent { id: self.id.clone(), channel: "load-resource".into(), data: Value::Null, read: Some(read) });
         true
+    }
+}
+
+/// The standard reason phrase of a status `Resources::serve` answers with; 405 is the Linux proxy's other answer.
+#[cfg(not(target_os = "macos"))]
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        206 => "Partial Content",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        _ => "Method Not Allowed",
     }
 }
 
@@ -851,7 +869,7 @@ mod tests {
 
     #[test]
     fn serves_only_files_inside_pre_dir_and_the_roots() {
-        let dir = std::env::temp_dir().join(format!("vsrustium-webview-serve-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rscode-webview-serve-{}", std::process::id()));
         let (pre_dir, root, outside) = (dir.join("pre"), dir.join("root"), dir.join("outside"));
         for folder in [&pre_dir, &root, &outside] {
             std::fs::create_dir_all(folder).unwrap();

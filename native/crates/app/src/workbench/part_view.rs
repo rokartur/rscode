@@ -57,10 +57,10 @@ impl Workbench {
     }
 
     /// The hover targets of every view but the shown part views, which keep theirs while cached.
-    pub(super) fn forget_painted_hover_targets(&self) {
+    pub(super) fn forget_painted_hover_targets(&self, window: &Window) {
         let shown = |part: CachedPart| match part {
             CachedPart::Grid(part) => self.is_part_visible(part),
-            CachedPart::TitleBar => true,
+            CachedPart::TitleBar => self.shows_custom_title_bar(window),
             CachedPart::StatusBar => self.is_status_bar_visible(),
         };
         let cached: Vec<EntityId> = self.part_views.iter().filter(|(part, _)| shown(**part)).map(|(_, view)| view.entity_id()).collect();
