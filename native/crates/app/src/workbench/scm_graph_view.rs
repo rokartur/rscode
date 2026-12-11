@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
 use super::scm_view::ROW_HEIGHT;
-use super::view_panes::{PaneContainer, SCM_HISTORY_VIEW, ViewPane};
+use super::view_panes::{SCM_HISTORY_VIEW, ViewPane};
 use crate::scm::Provider;
 use crate::scm_history::{
     ColorId, HISTORY_ITEM_BASE_REF_COLOR, HISTORY_ITEM_REF_COLOR, HISTORY_ITEM_REMOTE_REF_COLOR, HistoryItem, HistoryItemKind, HistoryItemRef, HistoryItemViewModel, SCM_INCOMING_HISTORY_ITEM_ID,
@@ -85,7 +85,8 @@ pub(super) struct GraphPath {
 
 impl Workbench {
     /// Reloads the graph when the active repository or its current history item refs change (the
-    /// `historyItemRef`/`historyItemRemoteRef`/`historyItemBaseRef` autorun of `SCMHistoryViewPane`).
+    /// `historyItemRef`/`historyItemRemoteRef`/`historyItemBaseRef` autorun of `SCMHistoryViewPane`), only while the
+    /// Graph's body shows (`onDidChangeBodyVisibility`): its `git log --topo-order` walks the whole history.
     pub(super) fn update_scm_graph(&mut self, cx: &mut Context<Self>) {
         let Some(provider) = self.active_scm_provider().filter(|provider| provider.has_history_provider) else {
             if self.scm_graph.loaded_for.is_some() {
@@ -93,7 +94,7 @@ impl Workbench {
             }
             return;
         };
-        if !self.view_pane_expanded(PaneContainer::Scm, SCM_HISTORY_VIEW) {
+        if !self.is_view_visible(SCM_HISTORY_VIEW) {
             return;
         }
         let loaded_for = (provider.handle, [provider.history_item_ref.clone(), provider.history_item_remote_ref.clone(), provider.history_item_base_ref.clone()]);
