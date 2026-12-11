@@ -1,15 +1,21 @@
 //! The wasm side of tree-sitter: one wasmtime engine for the process, created on first use, with its compiled
-//! modules cached on disk; grammars load into it, and every parser gets a store of its own.
+//! modules cached on disk; grammars load into it, and every parser gets a store of its own, kept for the next parse
+//! of any tree once its parse is done.
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use tree_sitter::wasmtime::{Cache, CacheConfig, Config, Engine};
 use tree_sitter::{Language, LanguageError, Parser, QueryError, WasmError, WasmStore};
 
 static MODULE_CACHE_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
 static ENGINE: OnceLock<Engine> = OnceLock::new();
+/// Upstream's parsers share one wasm instance; here each has a store of about 1.4 MB that takes 0.5 ms to make
+/// (5.5 ms without the module cache), so the trees share parsers instead of holding one each.
+static IDLE_PARSERS: Mutex<Vec<Parser>> = Mutex::new(Vec::new());
+/// More than the parses that run at once, which a background thread each runs.
+const MAX_IDLE_PARSERS: usize = 4;
 
 #[derive(Debug)]
 pub enum Error {
@@ -79,9 +85,27 @@ pub fn load_language(name: &str, wasm: &[u8]) -> Result<Language, Error> {
     Ok(store.load_language(name, wasm)?)
 }
 
-/// A parser with its own wasm store, so it can run wasm languages on any one thread at a time.
-pub fn create_parser() -> Result<Parser, Error> {
-    let mut parser = Parser::new();
-    parser.set_wasm_store(WasmStore::new(engine())?)?;
+/// A parser of `language` with a wasm store of its own, an idle one when there is one; `release_parser` keeps it
+/// for the next parse.
+pub(crate) fn take_parser(language: &Language) -> Result<Parser, Error> {
+    let idle = IDLE_PARSERS.lock().unwrap_or_else(PoisonError::into_inner).pop();
+    let mut parser = match idle {
+        Some(parser) => parser,
+        None => {
+            let mut parser = Parser::new();
+            parser.set_wasm_store(WasmStore::new(engine())?)?;
+            parser
+        }
+    };
+    parser.set_language(language)?;
     Ok(parser)
+}
+
+/// A parser done with its parse, its state cleared for the next one.
+pub(crate) fn release_parser(mut parser: Parser) {
+    parser.reset();
+    let mut idle = IDLE_PARSERS.lock().unwrap_or_else(PoisonError::into_inner);
+    if idle.len() < MAX_IDLE_PARSERS {
+        idle.push(parser);
+    }
 }

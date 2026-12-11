@@ -9,13 +9,13 @@ use std::ops::{ControlFlow, Range};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tree_sitter::{InputEdit, ParseOptions, Parser, Point, Tree, TreeCursor};
+use tree_sitter::{InputEdit, Language, ParseOptions, Point, Tree, TreeCursor};
 
 use crate::cursor_utils::{
     OutOfSync, get_closest_previous_nodes, goto_nth_child, goto_parent,
     next_sibling_or_parent_sibling,
 };
-use crate::engine::{Error, create_parser};
+use crate::engine::{Error, release_parser, take_parser};
 use crate::grammar::Grammar;
 use crate::text::{TextBuffer, TextSource};
 use crate::tokens::{
@@ -258,7 +258,6 @@ struct TreeState {
     edited_regions: Vec<Range<usize>>,
     last_fully_parsed: Option<Tree>,
     last_fully_parsed_with_edits: Option<Tree>,
-    parser: Parser,
     tree: Option<Tree>,
 }
 
@@ -279,8 +278,7 @@ impl TreeSitterTree {
     /// A tree for a model at `version_id`; `parse` makes its first tree. Upstream's included ranges are left out:
     /// its one constructor passes none (`treeSitterSyntaxTokenBackend.ts`).
     pub fn new(grammar: Arc<Grammar>, version_id: u64) -> Result<Self, Error> {
-        let mut parser = create_parser()?;
-        parser.set_language(grammar.language())?;
+        release_parser(take_parser(grammar.language())?);
         Ok(TreeSitterTree {
             grammar,
             latest_version: AtomicU64::new(version_id),
@@ -290,7 +288,6 @@ impl TreeSitterTree {
                 edited_regions: Vec::new(),
                 last_fully_parsed: None,
                 last_fully_parsed_with_edits: None,
-                parser,
                 tree: None,
             }),
         })
@@ -344,7 +341,7 @@ impl TreeSitterTree {
             _ => None,
         };
 
-        let Some(completed) = state.parse_and_update_tree(text, version_id, &self.latest_version)? else {
+        let Some(completed) = state.parse_and_update_tree(self.grammar.language(), text, version_id, &self.latest_version)? else {
             return Ok(None);
         };
         state.tree = Some(completed.clone());
@@ -375,12 +372,13 @@ impl TreeSitterTree {
         }))
     }
 
-    /// `createParsedTreeSync`: a throwaway tree of `source` from a parser made for the call and dropped after it,
-    /// as upstream deletes its own (port/notes.md "Tree-sitter core" has the cost).
+    /// `createParsedTreeSync`: a throwaway tree of `source`; upstream makes a parser for the call and deletes it,
+    /// this one borrows an idle parser.
     fn create_parsed_tree_sync(&self, source: &str) -> Option<Tree> {
-        let mut parser = create_parser().ok()?;
-        parser.set_language(self.grammar.language()).ok()?;
-        parser.parse(source, None)
+        let mut parser = take_parser(self.grammar.language()).ok()?;
+        let tree = parser.parse(source, None);
+        release_parser(parser);
+        tree
     }
 
     /// `_forceParseAndTokenizeContent`: tokens for `content`, the text from line `start_row` on, from a
@@ -480,6 +478,7 @@ impl TreeState {
     /// so the next one starts from the edited tree and not from where this one stopped.
     fn parse_and_update_tree(
         &mut self,
+        language: &Language,
         text: &dyn TextSource,
         version_id: u64,
         latest_version: &AtomicU64,
@@ -492,15 +491,16 @@ impl TreeState {
                 ControlFlow::Break(())
             }
         };
-        let tree = self.parser.parse_with_options(
+        let mut parser = take_parser(language).map_err(|_| ParseFailed)?;
+        let tree = parser.parse_with_options(
             &mut |offset, _| text.chunk_at(offset),
             self.tree.as_ref(),
             Some(ParseOptions::new().progress_callback(&mut progress)),
         );
+        release_parser(parser);
         if let Some(tree) = tree.filter(|_| is_latest()) {
             return Ok(Some(tree));
         }
-        self.parser.reset();
         if is_latest() { Err(ParseFailed) } else { Ok(None) }
     }
 

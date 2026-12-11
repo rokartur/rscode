@@ -9,6 +9,12 @@ fn t(start_offset_inclusive: usize, length: usize, token: u32) -> TokenUpdate {
 }
 
 #[test]
+fn a_node_is_16_bytes_and_a_list_64() {
+    assert_eq!(std::mem::size_of::<Node>(), 16);
+    assert_eq!(std::mem::size_of::<ListNode>(), 64);
+}
+
+#[test]
 fn constructs_with_empty_model() {
     let store = TokenStore::new(11);
     assert_eq!(store.root().length(), 11);
@@ -62,10 +68,12 @@ fn creates_deep_tree_structure() {
         TokenQuality::Accurate,
     );
 
+    // Upstream's append-built tree is 2 x 2 x 2; the bottom-up build fills lists of 3.
     let root = store.root();
-    assert_eq!(root.children().len(), 2);
-    assert_eq!(root.children()[0].children().len(), 2);
-    assert_eq!(root.children()[0].children()[0].children().len(), 2);
+    assert_eq!(root.height(), 2);
+    assert_eq!(root.children().len(), 3);
+    assert_eq!(root.children()[0].children().len(), 3);
+    assert_eq!(root.children()[2].children().len(), 2);
 }
 
 #[test]

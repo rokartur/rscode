@@ -15,7 +15,7 @@ mod token_store;
 mod tokens;
 mod tree;
 
-pub use engine::{Error, create_parser, load_language, set_module_cache_directory};
+pub use engine::{Error, load_language, set_module_cache_directory};
 pub use grammar::{Grammar, GrammarOptions};
 pub use text::{TextBuffer, TextSource};
 pub use token_store::{OffsetRange, TokenQuality, TokenUpdate};

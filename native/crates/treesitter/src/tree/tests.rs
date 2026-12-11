@@ -161,9 +161,9 @@ fn grammars_load() {
     for name in ["css", "ini", "regex", "typescript"] {
         let language = vscode_language(name);
         assert!(language.node_kind_count() > 0, "{name}");
-        let mut parser = create_parser().expect("parser");
-        parser.set_language(&language).expect("language");
+        let mut parser = take_parser(&language).expect("parser");
         assert!(parser.parse("a", None).is_some(), "{name}");
+        release_parser(parser);
     }
 }
 
@@ -171,10 +171,10 @@ fn grammars_load() {
 fn language_outlives_the_store_that_loaded_it() {
     let language = vscode_language("ini");
     for _ in 0..2 {
-        let mut parser = create_parser().expect("parser");
-        parser.set_language(&language).expect("language");
+        let mut parser = take_parser(&language).expect("parser");
         let tree = parser.parse("[section]\nkey=value\n", None).expect("tree");
         assert!(!tree.root_node().has_error());
+        release_parser(parser);
     }
 }
 
