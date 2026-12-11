@@ -508,6 +508,10 @@ impl TreeSitterBackend {
         let end_line = start_line + removed.matches('\n').count();
         let new_line_count = inserted.matches('\n').count() + 1;
         self.offsets.splice(start_line, end_line, lines[start_line..start_line + new_line_count].iter().map(String::len));
+        // A failed backend runs no step again: nothing would drain the edits queued below.
+        if self.error.is_some() {
+            return;
+        }
     }
 
     /// `AttachedViewHandler`: the lines in view, which the guess and the chunks start with. Lines that come into
@@ -628,6 +632,8 @@ impl TreeSitterBackend {
                     tree.handle_content_change(std::slice::from_ref(change), *version);
                 }
                 self.tree = Some(tree);
+                self.pending.clear();
+                self.shifts.clear();
                 if let Some(guess) = guess.filter(|_| current) {
                     accepted.rows.extend(self.apply_guess(guess, result.version));
                 }

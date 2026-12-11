@@ -259,6 +259,29 @@ fn lines_are_accurate_until_an_edit_waits_for_its_parse() {
     assert!(editor.document().tokens.has_accurate_tokens_for_line(&editor.document().lines, 1));
 }
 
+/// A backend that failed runs no step again, so nothing would drain an edit it queued: it queues none, and its
+/// line starts and version follow the text.
+#[test]
+fn a_failed_backend_queues_no_edits() {
+    let settings = settings("failed", PREFER_TREE_SITTER);
+    let grammar = crate::languages::tree_sitter_grammar("typescript", &settings).unwrap();
+    let mut lines = vec!["let a = 1;".to_string(), "let b = 2;".to_string()];
+    let mut backend = TreeSitterBackend::new(grammar, &lines);
+    let mut edit = |backend: &mut TreeSitterBackend| {
+        lines[0].insert(0, 'x');
+        backend.accept_edit(&lines, 0, 0, "", "x");
+    };
+    edit(&mut backend);
+    assert_eq!((backend.pending.len(), backend.shifts.len()), (1, 1), "an edit waits for the first step");
+    backend.accept(TreeSitterResult { id: backend.id, version: 1, outcome: Outcome::Failed("the grammar did not load".into()) });
+    for _ in 0..100 {
+        edit(&mut backend);
+    }
+    assert_eq!((backend.pending.len(), backend.shifts.len()), (0, 0));
+    assert!(backend.next_job().is_none());
+    assert_eq!((backend.version, backend.offsets.start(1), backend.text_length), (102, 112, 122));
+}
+
 /// A result of a backend swapped out ends its loop and changes nothing.
 #[test]
 fn a_result_of_a_swapped_out_backend_ends_its_loop() {
