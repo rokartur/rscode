@@ -363,13 +363,10 @@ fn first_colored_lines(c: &mut Criterion<BenchMeasurement>, fixture: &Fixture) {
     });
     report.print("  ");
     let report = MetricReport::new();
-    group.bench_function("typescript/tree-sitter, grammar not loaded", |b| {
-        report.iter(b, || {
-            let grammar = typescript_grammar();
-            let document = TreeSitterDocument::open(&grammar, &fixture.typescript_text);
-            assert!(document.colored_tokens(&fixture.theme) > 0);
-            document
-        })
+    // The load alone: a document per new `Language` would pile up its instances in the pooled parsers' stores, where
+    // the app loads each grammar once.
+    group.bench_function("typescript/tree-sitter, grammar load", |b| {
+        report.iter(b, typescript_grammar)
     });
     report.print("  ");
     group.finish();
