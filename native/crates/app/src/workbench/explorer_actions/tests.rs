@@ -171,7 +171,7 @@ fn files_dropped_from_finder_copy_into_the_folder_under_the_pointer(cx: &mut Tes
 /// as is, and the emptied source folders are deleted.
 #[test]
 fn merge_folders_moves_into_the_existing_folder_and_deletes_the_emptied_sources() {
-    let dir = std::env::temp_dir().join(format!("vsrustium-merge-folders-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-merge-folders-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for folder in ["src/f/deep", "dst/f/deep", "elsewhere"] {
         std::fs::create_dir_all(dir.join(folder)).unwrap();

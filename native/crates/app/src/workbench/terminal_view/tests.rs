@@ -213,7 +213,7 @@ fn in_tab_focus_mode_tab_leaves_the_terminal(cx: &mut gpui::TestAppContext) {
     assert!(!terminal_focused(cx));
 }
 
-/// vsrustium#87, #125: hovering a tab row (with a second terminal open) panicked with "must call prepaint before paint"
+/// rscode#87, #125: hovering a tab row (with a second terminal open) panicked with "must call prepaint before paint"
 /// when gpui's `group_hover` turned the row's hidden actions to flex between prepaint and paint.
 #[gpui::test]
 fn hovering_the_tab_rows_shows_only_the_hovered_rows_actions(cx: &mut gpui::TestAppContext) {

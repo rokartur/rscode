@@ -27,7 +27,7 @@ impl HotKeys {
     /// Makes the window on this thread, GPUI's main one; call it once, the window lives as long as the process.
     pub fn new(presses: UnboundedSender<u32>) -> HotKeys {
         PRESSES.set(presses).expect("HotKeys::new runs once");
-        let class = w!("VSRustiumGlobalShortcuts");
+        let class = w!("RSCodeGlobalShortcuts");
         // SAFETY: the class is registered once with a static window procedure; the window has no other state.
         let window = unsafe {
             let instance = GetModuleHandleW(std::ptr::null());

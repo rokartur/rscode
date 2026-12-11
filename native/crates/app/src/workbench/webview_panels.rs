@@ -1036,7 +1036,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A custom dialog covers the webviews: their native views would draw over its modal block (vsrustium#135).
+    /// A custom dialog covers the webviews: their native views would draw over its modal block (rscode#135).
     #[gpui::test]
     fn a_custom_dialog_covers_the_webviews(cx: &mut gpui::TestAppContext) {
         use super::super::dialog_view::{CustomDialog, DialogButton};
