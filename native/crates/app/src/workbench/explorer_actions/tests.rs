@@ -1290,7 +1290,7 @@ fn a_vfs_root_has_the_resource_keys_of_its_uri(cx: &mut TestAppContext) {
     assert_eq!(keys(cx), [json!(uri.to_string(false)), json!("vscode-vfs"), json!("vfs"), json!(parent), json!(uri.path), json!(""), json!(false), json!(false), json!(false)]);
     workbench.update(cx, |workbench, _| workbench.file_system_providers.insert("vscode-vfs".into()));
     assert_eq!(keys(cx)[6], json!(true), "with its provider registered");
-    let revealed = workbench.update_in(cx, |workbench, window, _| workbench.paths_to_reveal(workbench.multi_selected(&[], window)));
+    let revealed = workbench.update_in(cx, |workbench, window, _| workbench.paths_to_reveal(workbench.selected_resources(&[], true, window)));
     assert_eq!(revealed, Vec::<PathBuf>::new(), "Reveal in Finder of the selected vfs root reveals no local path");
     run(&workbench, "copyFilePath", cx);
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(vfs.to_string_lossy().into_owned()), "Copy Path copies a provider item's label too");
@@ -1302,7 +1302,7 @@ fn a_vfs_root_has_the_resource_keys_of_its_uri(cx: &mut TestAppContext) {
         window.blur(cx);
         cx.notify();
     });
-    let revealed = workbench.update_in(cx, |workbench, window, _| workbench.multi_selected(&[], window));
+    let revealed = workbench.update_in(cx, |workbench, window, _| workbench.selected_resources(&[], true, window));
     assert_eq!(revealed, Some(Vec::new()), "the active vfs editor reveals no local path");
     // A folder the provider listed, with nothing at its path on the disk.
     workbench.update(cx, |workbench, _| workbench.folder.as_ref().unwrap().set_provider_children(vfs.clone(), Ok(vec![("d".into(), files::DIRECTORY)])));

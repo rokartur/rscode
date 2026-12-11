@@ -135,7 +135,15 @@ impl Workbench {
             None => Overrides::default(),
         };
         let files = self.settings.lock().unwrap().get_value(Some("files"), &overrides).unwrap_or(Value::Null);
-        let inside_workspace = || model.is_none() || self.workspace().is_some_and(|workspace| workspace.folders.iter().any(|folder| folder.holds_file(&model.unwrap().document().path)));
+        // configurationService.ts `isInsideWorkspace` is `getWorkspaceFolder(resource)`: a folder of the resource's scheme.
+        let inside_workspace = || {
+            let Some(model) = model else { return true };
+            let document = model.document();
+            self.workspace().is_some_and(|workspace| match document.scheme.as_str() {
+                "file" => workspace.folders.iter().any(|folder| folder.holds_file(&document.path)),
+                scheme => workspace.folder_of_resource(scheme, &document.path).is_some(),
+            })
+        };
         auto_save_configuration(&files, inside_workspace)
     }
 

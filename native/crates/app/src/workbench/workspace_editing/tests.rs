@@ -9,6 +9,7 @@ use gpui::TestAppContext;
 use serde_json::json;
 
 use crate::commands::Outcome;
+use crate::editor::TextDocument;
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::terminal::ShellLaunchConfig;
@@ -367,7 +368,7 @@ fn removing_roots_takes_the_focused_selection_and_never_an_editor_that_is_not_th
     cx.run_until_parked();
     assert_eq!(roots(&workbench, cx), Vec::<String>::new(), "a file in a folder is not a root");
     workbench.update_in(cx, |workbench, _, _| {
-        let document = crate::editor::TextDocument::untitled(&dir.join("folder"), "", None, &workbench.languages, &workbench.settings.lock().unwrap());
+        let document = TextDocument::untitled(&dir.join("folder"), "", None, &workbench.languages, &workbench.settings.lock().unwrap());
         workbench.editors.open(document, false);
     });
     assert_eq!(roots(&workbench, cx), Vec::<String>::new(), "an untitled model at a root's path is not that root");
@@ -403,7 +404,7 @@ fn disk_readers_leave_out_a_folder_of_another_scheme(cx: &mut TestAppContext) {
     let vfs = workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders[0].clone());
     let selected = workbench.update_in(cx, |workbench, window, _| {
         let args = [vfs.uri().to_json()];
-        (workbench.paths_to_reveal(workbench.multi_selected(&args, window)), workbench.selected_roots(&args, window))
+        (workbench.paths_to_reveal(workbench.selected_resources(&args, true, window)), workbench.selected_roots(&args, window))
     });
     assert_eq!(selected, (Vec::new(), vec![vfs]), "Reveal in Finder never reveals the local folder at the vfs folder's path");
     let task_folders: Vec<_> = workbench.update(cx, |workbench, _| workbench.configured_tasks().into_iter().map(|task| task.workspace_folder).collect());
@@ -735,17 +736,21 @@ fn a_local_path_is_never_inside_a_folder_of_another_scheme(cx: &mut TestAppConte
     };
     // fileCommands.ts `revealResourcesInOS`: the first folder only when nothing is selected.
     let args = [crate::vfs(&vfs).to_json()];
-    let revealed = workbench.update_in(cx, |workbench, window, _| (workbench.paths_to_reveal(workbench.multi_selected(&args, window)), workbench.paths_to_reveal(None)));
+    let revealed = workbench.update_in(cx, |workbench, window, _| (workbench.paths_to_reveal(workbench.selected_resources(&args, true, window)), workbench.paths_to_reveal(None)));
     assert_eq!(revealed, (Vec::new(), vec![folder.clone()]), "a vfs resource is no local path to reveal");
-    // fileActions.contribution.ts REVEAL_ACTIVE_FILE_IN_OS keeps a `file` editor only: with a vfs editor active,
-    // the first folder.
-    let revealed = workbench.update_in(cx, |workbench, _, _| {
-        let mut document = crate::editor::TextDocument::untitled(&vfs.join("x"), "", None, &workbench.languages, &workbench.settings.lock().unwrap());
-        document.scheme = "vscode-vfs".into();
-        workbench.editors.open(document, false);
-        workbench.paths_to_reveal(workbench.active_file_to_reveal())
-    });
-    assert_eq!(revealed, [folder.clone()], "Reveal Active File in Finder of a vfs editor reveals the first folder");
+    // fileActions.contribution.ts REVEAL_ACTIVE_FILE_IN_OS keeps a `file` editor only: with a vfs or a user data
+    // editor active, the first folder. A vfs document in the vfs folder is inside the workspace (`getWorkspaceFolder`).
+    let reveal_with_active = |scheme: &str, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, _, _| {
+            let mut document = TextDocument::untitled(&vfs.join("x"), "", None, &workbench.languages, &workbench.settings.lock().unwrap());
+            document.scheme = scheme.into();
+            workbench.editors.open(document, false);
+            let out_of_workspace = workbench.auto_save_configuration(workbench.editors.model(scheme, &vfs.join("x"))).out_of_workspace;
+            (workbench.paths_to_reveal(workbench.active_file_to_reveal()), out_of_workspace)
+        })
+    };
+    assert_eq!(reveal_with_active("vscode-vfs", cx), (vec![folder.clone()], false), "Reveal Active File in Finder of a vfs editor reveals the first folder");
+    assert_eq!(reveal_with_active(files::user_data::SCHEME, cx).0, [folder.clone()], "a user data editor is no `file` editor either");
     assert_eq!(link(&folder.join("sub"), cx), [folder.join("sub")], "a link to a file folder's folder reveals it");
     assert_eq!(link(&vfs.join("sub"), cx), [folder.join("sub")], "the vfs folder's path is no folder of the workspace");
     std::fs::remove_dir_all(dir).unwrap();

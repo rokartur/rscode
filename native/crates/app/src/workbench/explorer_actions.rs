@@ -141,7 +141,7 @@ impl Workbench {
             workbench.copy_paths_to_clipboard(false, resources, cx)
         });
         self.commands.register("revealFileInOS", |workbench, args, window, cx| {
-            let resources = workbench.multi_selected(&args, window);
+            let resources = workbench.selected_resources(&args, true, window);
             workbench.reveal_in_os(resources, cx)
         });
         self.commands.register("workbench.action.files.revealActiveFileInWindows", |workbench, _, _, cx| {
@@ -249,21 +249,16 @@ impl Workbench {
         Outcome::done()
     }
 
-    /// files.ts `getMultiSelectedResources` as local paths; see `multi_selected`.
+    /// files.ts `getMultiSelectedResources` as local paths; see `selected_resources`.
     pub(super) fn multi_selected_resources(&self, args: &[Value], window: &Window) -> Vec<PathBuf> {
-        self.multi_selected(args, window).unwrap_or_default()
-    }
-
-    /// files.ts `getMultiSelectedResources` for callers that act on local paths (reveal, terminal, compare, find in
-    /// folder): a resource no disk path stands for (`toLocalFileUri`: `file` and `vscode-userdata`, `editor::on_disk`)
-    /// is left out, and a selection of only such items is empty, not `None`.
-    pub(super) fn multi_selected(&self, args: &[Value], window: &Window) -> Option<Vec<PathBuf>> {
-        self.selected_resources(args, true, window)
+        self.selected_resources(args, true, window).unwrap_or_default()
     }
 
     /// files.ts `getMultiSelectedResources`: the Explorer's context while it has focus, else the command's
-    /// resource, else the active editor's; `None` without any. With `local_only`, the resources on the disk only.
-    fn selected_resources(&self, args: &[Value], local_only: bool, window: &Window) -> Option<Vec<PathBuf>> {
+    /// resource, else the active editor's; `None` without any. With `local_only`, for callers that act on local paths
+    /// (reveal, terminal, compare, find in folder): a resource no disk path stands for (`toLocalFileUri`: `file` and
+    /// `vscode-userdata`, `editor::on_disk`) is left out, and a selection of only such items is empty, not `None`.
+    pub(super) fn selected_resources(&self, args: &[Value], local_only: bool, window: &Window) -> Option<Vec<PathBuf>> {
         if let Some(tree) = self.folder.as_ref().filter(|_| self.explorer.focus.is_focused(window)) {
             let context = tree.context(true, true);
             if !context.is_empty() {
@@ -381,6 +376,7 @@ impl Workbench {
         context.insert("explorerResourceIsRoot".into(), json!(is_root));
         context.insert("explorerResourceIsFolder".into(), json!(is_root || tree.is_folder(&stat)));
         // explorerView.ts `setContextKeys`: the ids of the editors that can open the focused resource.
+        // As `file`: Open With of a focused item opens its `file` side (`resource_for_command`), so the ids match its picker.
         if let Some(focused) = &tree.focused {
             let ids: Vec<String> = self.resource_editors("file", focused, false).into_iter().map(|(id, ..)| id).collect();
             context.insert("explorerResourceAvailableEditorIds".into(), json!(ids.join(",")));
