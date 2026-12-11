@@ -14,7 +14,7 @@ Find the row of the code you are about to change and read its file before the fi
 | `app/src/workbench.rs`, `app/src/workbench`: layout, parts, views, editor groups, keys, commands, context keys, menus, lists | [workbench.md](workbench.md) |
 | `app/src/editor.rs`, `app/src/editor`, `app/src/syntax.rs`, `textmate`, `diff`: the model, cursors, edits, tokens, the editor view | [editor.md](editor.md) |
 | `exthost/src`, `app/src/host_sync.rs`, `app/src/main_thread_commands.rs`, `port/patches`: the host process, the protocol, a `MainThread*` method | [extension-host.md](extension-host.md) |
-| `exthost/src/extension_management.rs`, `exthost/src/stores/vscode.rs`, `exthost/src/scan.rs`: scan, install, gallery, signatures, built-ins | [extensions.md](extensions.md) |
+| `exthost/src/extension_management.rs`, `exthost/src/stores/`, `exthost/src/scan.rs`, `app/src/workbench/manage_stores.rs`: scan, install, stores, signatures, built-ins | [extensions.md](extensions.md) |
 | `app/src/terminal.rs`, `app/src/terminal`, `ghostty_vt`: the pty, the screen, shell integration | [terminal.md](terminal.md) |
 | `app/src/webview.rs`, `app/src/webview`: the native web view, its messages and resources | [webviews.md](webviews.md) |
 | `files`, `search`, `app/src/explorer.rs`: disk access, watchers, globs, ripgrep | [files-and-search.md](files-and-search.md) |
@@ -67,6 +67,7 @@ Before you write a helper, look for its home here. Each row is the one place the
 | Stored UI state | `storage/src/lib.rs::Storage`, under upstream's key and scope |
 | Localized string | `app/src/nls.rs::localize_in` |
 | Call the extension host | `app/src/host_sync.rs::HostSync` ([extension-host.md](extension-host.md)) |
+| Search, look up or download an extension | `exthost/src/stores/mod.rs::Stores`, never one store's client ([extensions.md](extensions.md), "Stores") |
 | Edit text and tell the host | `app/src/editor/edit.rs::execute_edits`, then `app/src/workbench/model_events.rs::model_content_changed` |
 | Screen reader announcement, sound signal | `app/src/workbench/accessibility.rs::aria_alert`, `app/src/workbench/accessibility.rs::aria_status`, `app/src/workbench/accessibility.rs::play_signal` |
 | File operation with upstream's checks and errors | `files/src/lib.rs::FileSystem` ([files-and-search.md](files-and-search.md)) |

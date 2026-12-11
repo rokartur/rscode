@@ -24,6 +24,8 @@
 
 VS Code 1.148.0 rebuilt as a native app in Rust on [GPUI](https://www.gpui.rs). The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. Same look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. Not a fork: this repository holds the port only, and VS Code is a plain checkout of its release tag that the build reads and never edits.
 
+Extensions come from Open VSX, and more VS Code galleries can be added as stores.
+
 Builds for macOS and Linux; Windows is in progress.
 
 ## Benchmark
