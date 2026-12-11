@@ -46,17 +46,17 @@ fn the_manage_menu_lists_the_extension_context_menu(cx: &mut TestAppContext) {
                 { "command": "c.report", "group": "4_port", "when": "extension == test.configured && extensionStatus == installed" },
                 { "command": "c.other", "group": "4_port", "when": "extension == test.other" }
             ] }
-        } }),
+        } }).into(),
     };
     let configured = Extension {
-        local: Some(ScannedExtension { id: "test.configured".into(), location: app_root.clone(), description: json!({ "contributes": { "configuration": {} } }) }),
+        local: Some(ScannedExtension { id: "test.configured".into(), location: app_root.clone(), description: json!({ "contributes": { "configuration": {} } }).into() }),
         gallery: None,
         state: ExtensionState::Installed,
         enablement: EnablementState::EnabledGlobally,
         running: true,
         restart_required: false,
     };
-    let builtin = Extension { local: Some(ScannedExtension { id: "vscode.emmet".into(), location: app_root.clone(), description: json!({ "isBuiltin": true }) }), ..configured.clone() };
+    let builtin = Extension { local: Some(ScannedExtension { id: "vscode.emmet".into(), location: app_root.clone(), description: json!({ "isBuiltin": true }).into() }), ..configured.clone() };
     workbench.update(cx, |workbench, _| {
         workbench.menus.extend(crate::menus::extension_menus(&[contributor]));
         workbench.extensions_viewlet.installed = vec![configured.local.clone().unwrap(), builtin.local.clone().unwrap()];
@@ -74,9 +74,9 @@ fn the_manage_menu_lists_the_extension_context_menu(cx: &mut TestAppContext) {
     let context = ["---", "Copy", "Copy Extension ID", "---", "Settings", "Apply Extension to all Profiles"];
     assert_eq!(menu(&configured), [&enablement[..], &["Auto Update", "Auto Update (Publisher) (disabled)", "---", "Install Specific Version... (disabled)", "Uninstall"], &context[..], &["---", "Report Extension"]].concat());
     assert_eq!(menu(&builtin), [&enablement[..], &["Install Specific Version... (disabled)", "Uninstall (disabled)", "---", "Copy", "Copy Extension ID"]].concat());
-    let language_pack = Extension { local: Some(ScannedExtension { id: "test.pack".into(), location: app_root.clone(), description: json!({ "contributes": { "localizations": [{ "languageId": "de" }] } }) }), ..configured.clone() };
+    let language_pack = Extension { local: Some(ScannedExtension { id: "test.pack".into(), location: app_root.clone(), description: json!({ "contributes": { "localizations": [{ "languageId": "de" }] } }).into() }), ..configured.clone() };
     assert!(!menu(&language_pack).contains(&"Apply Extension to all Profiles".to_owned()), "a language pack is always application scoped");
-    let scoped = Extension { local: Some(ScannedExtension { id: "test.scoped".into(), location: app_root.clone(), description: json!({ "isApplicationScoped": true }) }), ..configured.clone() };
+    let scoped = Extension { local: Some(ScannedExtension { id: "test.scoped".into(), location: app_root.clone(), description: json!({ "isApplicationScoped": true }).into() }), ..configured.clone() };
     let actions = workbench.update_in(cx, |workbench, window, _| workbench.manage_extension_actions(&scoped, false, window));
     assert!(actions.iter().any(|action| matches!(action, MenuAction::Command { id, checked: true, .. } if id == "workbench.extensions.action.toggleApplyToAllProfiles")));
 }
@@ -157,7 +157,7 @@ fn the_manage_menu_installs_a_version_and_toggles_an_ignored_recommendation(cx: 
 
     let gallery = exthost::stores::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), has_pre_release_version: true, ..Default::default() };
     let switch = |pre_release: bool, cx: &mut gpui::VisualTestContext| {
-        let local = ScannedExtension { id: "pub.ext".into(), location: app_root.clone(), description: json!({ "preRelease": pre_release }) };
+        let local = ScannedExtension { id: "pub.ext".into(), location: app_root.clone(), description: json!({ "preRelease": pre_release }).into() };
         let installed = Extension { local: Some(local), gallery: Some(gallery.clone()), state: ExtensionState::Installed, ..extension.clone() };
         let actions = workbench.update_in(cx, |workbench, window, _| workbench.manage_extension_actions(&installed, false, window));
         actions.into_iter().filter_map(|action| match action {
@@ -182,7 +182,7 @@ fn an_activated_extensions_row_shows_its_activation_time(cx: &mut TestAppContext
         workbench
     });
     cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
-    let local = ScannedExtension { id: "test.timed".into(), location: app_root.clone(), description: json!({ "name": "timed", "displayName": "Timed" }) };
+    let local = ScannedExtension { id: "test.timed".into(), location: app_root.clone(), description: json!({ "name": "timed", "displayName": "Timed" }).into() };
     workbench.update(cx, |workbench, _| workbench.extensions_viewlet.installed = vec![local]);
     crate::perf::extension_activated(&[json!({ "value": "test.timed" }), json!(30), json!(3), json!(5), json!({ "startup": false, "activationEvent": "*" })]);
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.search", vec![json!("@installed")], window, cx)));
@@ -204,7 +204,7 @@ fn the_manage_menu_auto_updates_a_publisher_and_toggles_a_workspace_recommendati
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(folder.clone()));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(folder), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
-    let local = ScannedExtension { id: "pub.ext".into(), location: app_root.clone(), description: json!({ "publisher": "Pub" }) };
+    let local = ScannedExtension { id: "pub.ext".into(), location: app_root.clone(), description: json!({ "publisher": "Pub" }).into() };
     workbench.update(cx, |workbench, _| {
         workbench.extensions_viewlet.installed = vec![local];
         workbench.update_setting("extensions.autoUpdate", json!("off"));

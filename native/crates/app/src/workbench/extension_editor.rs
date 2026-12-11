@@ -260,7 +260,7 @@ impl Workbench {
         let content = match editor.tab {
             Tab::Details => self.extension_details(editor, &extension, cx),
             Tab::Changelog => self.extension_markdown_area(editor.webview.as_ref().map(|(_, webview)| webview), &editor.changelog, "No Changelog available."),
-            Tab::Features => self.extension_features(editor, &extension, manifest.as_ref(), cx),
+            Tab::Features => self.extension_features(editor, &extension, manifest.as_deref(), cx),
         };
         div()
             .flex_1()
@@ -817,7 +817,7 @@ mod tests {
         assert_eq!(not_available(&row).as_deref(), Some("Not available in VSRustium: Context Servers, Slash Commands"));
         let manifest = json!({ "authors": ["Jane Doe <jane@example.com>"], "grammars": { "toml": {} } });
         let description = json!({ "name": "toml", "publisher": "zed", "version": "1.0.0", "zedManifest": manifest });
-        let local = exthost::scan::ScannedExtension { id: "zed.toml".into(), location: PathBuf::new(), description };
+        let local = exthost::scan::ScannedExtension { id: "zed.toml".into(), location: PathBuf::new(), description: description.into() };
         let installed = Extension { local: Some(local), gallery: None, state: crate::extensions_model::ExtensionState::Installed, ..row };
         assert_eq!(authors(&installed).as_deref(), Some("Jane Doe"));
         assert_eq!(not_available(&installed), None);
@@ -827,7 +827,7 @@ mod tests {
     #[test]
     fn the_source_row_names_a_vsix_or_local_install_and_no_store_install() {
         let installed = |description: Value| {
-            let local = exthost::scan::ScannedExtension { id: "pub.sample".into(), location: PathBuf::new(), description };
+            let local = exthost::scan::ScannedExtension { id: "pub.sample".into(), location: PathBuf::new(), description: description.into() };
             Extension { local: Some(local), gallery: None, state: crate::extensions_model::ExtensionState::Installed, enablement: crate::extension_enablement::EnablementState::EnabledGlobally, running: false, restart_required: false }
         };
         let zed = installed(json!({ "name": "toml", "publisher": "zed", "version": "1.1.0", "store": "Zed Extensions", "__metadata": { "installedTimestamp": 1 } }));

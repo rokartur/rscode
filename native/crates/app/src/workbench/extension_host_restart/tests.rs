@@ -30,7 +30,7 @@ fn a_changed_default_does_not_ask_to_restart(cx: &mut TestAppContext) {
     };
     render(cx);
     let description = json!({ "contributes": { "configurationDefaults": { "accessibility.verbosity.debug": false } } });
-    workbench.update(cx, |workbench, cx| workbench.set_running_extensions_after_restart(vec![ScannedExtension { id: "pub.defaults".into(), location: dir.clone(), description }], cx));
+    workbench.update(cx, |workbench, cx| workbench.set_running_extensions_after_restart(vec![ScannedExtension { id: "pub.defaults".into(), location: dir.clone(), description: description.into() }], cx));
     render(cx);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("accessibility.verbosity.debug")), json!(false));
     assert!(workbench.read_with(cx, |workbench, _| workbench.dialogs.is_empty()), "a new default does not ask");
@@ -51,7 +51,7 @@ fn a_host_restart_gives_the_extensions_the_proposals_its_window_allows(cx: &mut 
         let stable = Environment { is_built: true, is_extension_development: false, quality: Some("stable"), enabled_proposed_api: None };
         workbench.proposed_api = ProposedApi::new(&stable, &json!({ "vscode.sample": ["activeComment"] }));
         let description = json!({ "identifier": { "value": "vscode.sample" }, "isBuiltin": true, "enabledApiProposals": ["activeComment", "agentEditorComments"] });
-        workbench.extensions_viewlet.builtins = vec![ScannedExtension { id: "vscode.sample".into(), location: dir.clone(), description }];
+        workbench.extensions_viewlet.builtins = vec![ScannedExtension { id: "vscode.sample".into(), location: dir.clone(), description: description.into() }];
         workbench.extensions_to_run()
     });
     assert_eq!(running[0].description["enabledApiProposals"], json!(["activeComment"]));

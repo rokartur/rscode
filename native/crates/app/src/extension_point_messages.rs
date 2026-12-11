@@ -305,7 +305,7 @@ mod tests {
     use super::*;
 
     fn extension(id: &str, contributes: Value) -> ScannedExtension {
-        ScannedExtension { id: id.into(), location: "/ext/schemas".into(), description: json!({ "contributes": contributes }) }
+        ScannedExtension { id: id.into(), location: "/ext/schemas".into(), description: json!({ "contributes": contributes }).into() }
     }
 
     #[test]
@@ -411,7 +411,7 @@ mod tests {
     #[test]
     fn invalid_notebook_contributions_are_extension_messages() {
         let mut preloads = extension("test.notebook-preloads", json!({ "notebookPreload": [{ "type": "a" }, { "entrypoint": "p.js" }, { "entrypoint": "p.js", "type": "a" }] }));
-        preloads.description["enabledApiProposals"] = json!(["contribNotebookStaticPreloads"]);
+        std::sync::Arc::make_mut(&mut preloads.description)["enabledApiProposals"] = json!(["contribNotebookStaticPreloads"]);
         report(&[
             extension("test.notebooks-first", json!({ "notebooks": [{ "type": "nb" }] })),
             extension("test.notebooks", json!({

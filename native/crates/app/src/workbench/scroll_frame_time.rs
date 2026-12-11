@@ -34,7 +34,7 @@ fn fixture(name: &str, user_settings: &str) -> Fixture {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let extensions = exthost::scan::scan_builtin_extensions(&app_root.join("extensions")).unwrap();
     let theme = load_theme(&extensions, "Dark Modern").unwrap();
-    let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &extension.description)).collect();
+    let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
     let dir = std::env::temp_dir().join(format!("code-gpui-scroll-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let folder = dir.join("folder");

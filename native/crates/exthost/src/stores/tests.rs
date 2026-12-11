@@ -15,7 +15,7 @@ fn installed(id: &str, store: Option<&str>) -> ScannedExtension {
     if let Some(store) = store {
         description[STORE_KEY] = json!(store);
     }
-    ScannedExtension { id: id.into(), location: PathBuf::new(), description }
+    ScannedExtension { id: id.into(), location: PathBuf::new(), description: description.into() }
 }
 
 fn names<'a>(stores: impl Iterator<Item = &'a Store>) -> Vec<&'a str> {

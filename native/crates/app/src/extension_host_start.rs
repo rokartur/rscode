@@ -242,6 +242,8 @@ fn run_extension_host(
     perf::mark("code/willStartExtensionHost");
     session.start(&extensions, workspace.as_ref().map(|workspace| workspace_data(&init, workspace)))?;
     perf::mark("code/didStartExtensionHost");
+    // A copy of every manifest (3 MB for the built-ins); the loop below runs for the window's life.
+    drop(init);
     // No timeout: a host paused in a debugger answers once it runs on.
     let reply = session.request("ExtHostExtensionService", "$test_latency", vec![Arg::Json(json!(7))], None)?;
     let _ = status.unbounded_send(format!("main -> host: $test_latency(7) = {reply:?}"));

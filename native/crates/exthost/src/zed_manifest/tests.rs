@@ -132,9 +132,9 @@ fn a_package_contributes_what_its_files_hold() {
 fn a_language_named_like_a_vscode_language_takes_its_id_and_keeps_its_configuration() {
     let folder = package("resolve");
     let zed = crate::scan::scan_extension(&folder, false).unwrap();
-    let shell = crate::scan::ScannedExtension { id: "vscode.shellscript".into(), location: "/x".into(), description: json!({ "contributes": { "languages": [{ "id": "shellscript", "aliases": ["Shell Script", "shell"] }] } }) };
+    let shell = crate::scan::ScannedExtension { id: "vscode.shellscript".into(), location: "/x".into(), description: json!({ "contributes": { "languages": [{ "id": "shellscript", "aliases": ["Shell Script", "shell"] }] } }).into() };
     let mut extensions = vec![zed];
-    resolve_language_ids(&mut extensions, std::slice::from_ref(&shell));
+    assert_eq!(resolve_language_ids(&mut extensions, std::slice::from_ref(&shell)), [0]);
     let resolved = extensions[0].description.clone();
     let shell_language = &resolved["contributes"]["languages"][1];
     assert_eq!(shell_language["id"], "shellscript");
@@ -142,9 +142,10 @@ fn a_language_named_like_a_vscode_language_takes_its_id_and_keeps_its_configurat
     assert!(shell_language.get("aliases").is_none(), "the VS Code language keeps its name");
     assert_eq!(resolved["contributes"]["debuggers"][0]["languages"], json!(["shellscript"]));
     assert_eq!(resolved["contributes"]["configurationDefaults"], json!({ "[inline]": { "editor.insertSpaces": false, "editor.wordWrap": "on" } }), "the VS Code language keeps its defaults");
-    resolve_language_ids(&mut extensions, std::slice::from_ref(&shell));
-    assert_eq!(extensions[0].description, resolved, "resolving again changes nothing");
-    resolve_language_ids(&mut extensions, &[]);
+    assert!(resolve_language_ids(&mut extensions, std::slice::from_ref(&shell)).is_empty());
+    assert!(std::sync::Arc::ptr_eq(&extensions[0].description, &resolved), "resolving again changes nothing and keeps the shared description");
+    assert_eq!(resolve_language_ids(&mut extensions, &[]), [0]);
+    assert_eq!(resolved["contributes"]["languages"][1]["id"], "shellscript", "a changed description is a copy of its own");
     assert_eq!(extensions[0].description["contributes"]["languages"][1]["aliases"], json!(["Shell Script"]), "without the VS Code language it is a language of its own again");
     std::fs::remove_dir_all(folder).unwrap();
 }

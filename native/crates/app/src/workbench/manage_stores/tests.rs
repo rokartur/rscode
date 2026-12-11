@@ -171,7 +171,7 @@ fn manage_stores_enables_the_checked_stores_and_the_views_follow(cx: &mut gpui::
 #[gpui::test]
 fn removing_a_store_with_installed_extensions_asks_first(cx: &mut gpui::TestAppContext) {
     let (fixture, workbench, cx) = workbench_on_stores("remove", both(gallery(), zed()), cx);
-    let installed = exthost::scan::ScannedExtension { id: "zed.toml".into(), location: fixture.dir.clone(), description: json!({ "name": "toml", "publisher": "zed", "version": "1.0.0", "store": "Zed Extensions" }) };
+    let installed = exthost::scan::ScannedExtension { id: "zed.toml".into(), location: fixture.dir.clone(), description: json!({ "name": "toml", "publisher": "zed", "version": "1.0.0", "store": "Zed Extensions" }).into() };
     workbench.update(cx, |workbench, _| workbench.extensions = vec![installed]);
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(MANAGE_STORES, Vec::new(), window, cx)));
     cx.run_until_parked();
@@ -262,7 +262,7 @@ fn a_row_installs_from_its_store_after_trusting_the_github_owner(cx: &mut gpui::
 #[gpui::test]
 fn an_installed_extension_installs_only_from_its_enabled_store(cx: &mut gpui::TestAppContext) {
     let (fixture, workbench, cx) = workbench_on_stores("recorded-store", two_zed_stores(), cx);
-    let installed = |store: &str| exthost::scan::ScannedExtension { id: "zed.toml".into(), location: fixture.dir.clone(), description: json!({ "name": "toml", "publisher": "zed", "version": "0.9.0", "store": store }) };
+    let installed = |store: &str| exthost::scan::ScannedExtension { id: "zed.toml".into(), location: fixture.dir.clone(), description: json!({ "name": "toml", "publisher": "zed", "version": "0.9.0", "store": store }).into() };
     workbench.update(cx, |workbench, _| {
         workbench.trust_publishers(&[("github.com/zed-extensions".into(), "zed-extensions".into())]);
         workbench.extensions = vec![installed("Mirror")];

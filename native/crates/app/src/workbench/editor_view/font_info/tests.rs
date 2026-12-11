@@ -14,11 +14,23 @@ fn the_line_height_follows_the_font_size_like_upstream() {
     assert_eq!(zoomed.line_height, 19.);
 }
 
-/// A CSS `font-family` list: its families in order, quotes and blanks dropped, `monospace` the port's editor font.
+/// A CSS `font-family` list: its families in order, quotes and blanks dropped, a case-insensitive `monospace`
+/// expanded to the platform's monospace families.
 #[test]
 fn a_font_family_list_is_split_like_css() {
-    let families: Vec<_> = font_family_candidates(" 'JetBrains Mono', \"Fira Code\",, monospace ").collect();
-    assert_eq!(families, ["JetBrains Mono", "Fira Code", EDITOR_FONT]);
+    let families: Vec<_> = font_family_candidates(" 'JetBrains Mono', \"Fira Code\",, MonoSpace ", MONOSPACE_FAMILIES).collect();
+    assert_eq!(families[..2], ["JetBrains Mono", "Fira Code"]);
+    assert_eq!(families[2..], *MONOSPACE_FAMILIES);
+}
+
+/// vsrustium#269: Linux's default `'Droid Sans Mono', monospace` without Droid Sans Mono resolved to Menlo, which
+/// Linux lacks, so the editor drew in GPUI's proportional fallback. Runs the Linux families on every OS.
+#[test]
+fn monospace_takes_the_first_installed_family_else_menlo() {
+    let liberation_only = |name: &str| name == "Liberation Mono";
+    assert_eq!(first_installed("'Droid Sans Mono', monospace", LINUX_MONOSPACE_FAMILIES, liberation_only), "Liberation Mono");
+    assert_eq!(first_installed("'No Such Font'", LINUX_MONOSPACE_FAMILIES, liberation_only), "Liberation Mono", "every list ends in monospace");
+    assert_eq!(first_installed("'No Such Font', monospace", LINUX_MONOSPACE_FAMILIES, |_| false), EDITOR_FONT);
 }
 
 /// textEditor.ts `updateEditorConfiguration`: the code editor measures and draws with the user's `editor.fontSize`,
@@ -47,8 +59,9 @@ fn the_code_editor_draws_with_the_configured_font(cx: &mut gpui::TestAppContext)
     let golden = if cfg!(target_os = "macos") { 20. } else { 18. };
     workbench.update_in(cx, |workbench, window, _| {
         let metrics = workbench.editor_metrics(workbench.editors.active().unwrap(), window);
-        assert_eq!((metrics.font_family, metrics.font_size, metrics.line_height), (EDITOR_FONT, 13.5, 24.));
-        assert_eq!(workbench.global_editor_font(window), EditorFont { family: EDITOR_FONT, size: 13.5, line_height: golden });
+        assert_eq!((metrics.font_size, metrics.line_height), (13.5, 24.));
+        assert!(MONOSPACE_FAMILIES.contains(&metrics.font_family) || metrics.font_family == EDITOR_FONT, "{}", metrics.font_family);
+        assert_eq!(workbench.global_editor_font(window), EditorFont { family: metrics.font_family, size: 13.5, line_height: golden });
         assert_eq!(workbench.global_editor_font_info().line_height, golden);
     });
     std::fs::remove_dir_all(dir).unwrap();

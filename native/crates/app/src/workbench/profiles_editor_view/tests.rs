@@ -65,7 +65,7 @@ fn preview_opens_a_window_on_a_transient_profile_that_goes_with_it(cx: &mut Test
 /// a VSIX install is left out.
 #[test]
 fn a_profile_exports_the_extensions_of_every_store() {
-    let scanned = |id: &str, description: serde_json::Value| exthost::scan::ScannedExtension { id: id.into(), location: Default::default(), description };
+    let scanned = |id: &str, description: serde_json::Value| exthost::scan::ScannedExtension { id: id.into(), location: Default::default(), description: description.into() };
     assert_eq!(profile_extension(&scanned("Red.Yaml", json!({ "displayName": "YAML", "uuid": "u-1" }))), Some(json!({ "identifier": { "id": "red.yaml", "uuid": "u-1" }, "displayName": "YAML" })));
     assert_eq!(profile_extension(&scanned("zed.toml", json!({ "displayName": "TOML", "store": "Zed Extensions" }))), Some(json!({ "identifier": { "id": "zed.toml" }, "displayName": "TOML" })));
     assert_eq!(profile_extension(&scanned("a.vsix", json!({ "displayName": "VSIX" }))), None);

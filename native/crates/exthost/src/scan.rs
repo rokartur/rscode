@@ -3,6 +3,7 @@
 //! (`zed_manifest::scan`).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
 
@@ -10,7 +11,8 @@ use serde_json::{Map, Value, json};
 pub struct ScannedExtension {
     pub id: String,
     pub location: PathBuf,
-    pub description: Value,
+    /// Shared by every copy of the extension list (workbench, extensions view, host session): 3 MB for the built-ins.
+    pub description: Arc<Value>,
 }
 
 impl ScannedExtension {
@@ -71,7 +73,7 @@ pub fn scan_extension(folder: &Path, is_builtin: bool) -> anyhow::Result<Scanned
         object.insert("enabledApiProposals".into(), Value::Array(names));
     }
 
-    Ok(ScannedExtension { id, location: folder.to_path_buf(), description: manifest })
+    Ok(ScannedExtension { id, location: folder.to_path_buf(), description: manifest.into() })
 }
 
 /// `ExtensionIdentifier` as it serializes: `{ value, _lower }`.

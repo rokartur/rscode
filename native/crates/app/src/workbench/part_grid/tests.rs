@@ -444,7 +444,7 @@ fn the_source_control_and_extensions_items_badge_their_counts(cx: &mut TestAppCo
         drop(workbench.handle_scm_request("$registerSourceControl", &register, window, cx));
         drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "count": 3 })], window, cx));
         let location = std::path::PathBuf::from("/pub.a");
-        workbench.extensions_viewlet.installed = vec![exthost::scan::ScannedExtension { id: "pub.a".into(), location, description: json!({ "name": "a", "isBuiltin": false }) }];
+        workbench.extensions_viewlet.installed = vec![exthost::scan::ScannedExtension { id: "pub.a".into(), location, description: json!({ "name": "a", "isBuiltin": false }).into() }];
     });
     assert!(badges("workbench.view.scm", window_cx).contains(&Badge::Number(3)));
     assert!(badges("workbench.view.extensions", window_cx).contains(&Badge::Number(1)));

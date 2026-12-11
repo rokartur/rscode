@@ -721,7 +721,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
         std::fs::write(&file, "\tx  \n\ty\n").unwrap();
-        let rust = ScannedExtension { id: "port.rust".into(), location: dir.clone(), description: json!({ "contributes": { "languages": [{ "id": "rust", "aliases": ["Rust"], "extensions": [".rs"] }] } }) };
+        let rust = ScannedExtension { id: "port.rust".into(), location: dir.clone(), description: json!({ "contributes": { "languages": [{ "id": "rust", "aliases": ["Rust"], "extensions": [".rs"] }] } }).into() };
         let (sender, receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[rust]), crate::default_settings(), HostSync::new(sender), cx);

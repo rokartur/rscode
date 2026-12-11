@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path};
+use std::sync::Arc;
 
 use anyhow::Context;
 use serde_json::{Map, Value, json};
@@ -142,14 +143,14 @@ pub(super) fn contributes(folder: &Path, manifest: &Value, title: &str, descript
         properties.sort_keys();
         contributes.insert("configuration".into(), json!({ "properties": properties, "title": title }));
     }
-    description["contributes"] = Value::Object(contributes);
     if !defaults.is_empty() {
         description[DEFAULTS_KEY] = Value::Object(defaults);
     }
+    resolve(&mut contributes, &description[DEFAULTS_KEY], &HashMap::new());
+    description["contributes"] = Value::Object(contributes);
     if !messages.is_empty() {
         description[MESSAGES_KEY] = Value::Array(messages);
     }
-    resolve(description, &HashMap::new());
 }
 
 /// The `provides` kinds of what the scan found.
@@ -382,10 +383,15 @@ pub fn language_configuration(config: &Value) -> Value {
     configuration
 }
 
+/// The fields of `contributes` that `resolve_language_ids` writes.
+const RESOLVED_FIELDS: [&str; 5] = ["configurationDefaults", "debuggers", "grammars", "languages", "snippets"];
+
 /// Gives the languages of the Zed packages among `extensions` their ids: a language whose name is the id or an
 /// alias of a VS Code language (`others` and `extensions`, case-insensitively) takes that id, any other Zed's
 /// `lsp_id`. The grammars, snippet files, debuggers and language defaults follow. Running it again gives the same.
-pub fn resolve_language_ids(extensions: &mut [ScannedExtension], others: &[ScannedExtension]) {
+/// Returns the indices of the extensions whose description changed: only those get a description of their own, the
+/// others keep sharing theirs with the other extension lists.
+pub fn resolve_language_ids(extensions: &mut [ScannedExtension], others: &[ScannedExtension]) -> Vec<usize> {
     let is_zed = |extension: &ScannedExtension| extension.description[MANIFEST_KEY].is_object();
     let mut known: HashMap<String, String> = HashMap::new();
     for extension in others.iter().chain(extensions.iter()).filter(|extension| !is_zed(extension)) {
@@ -397,15 +403,32 @@ pub fn resolve_language_ids(extensions: &mut [ScannedExtension], others: &[Scann
             }
         }
     }
-    for extension in extensions.iter_mut().filter(|extension| is_zed(extension)) {
-        resolve(&mut extension.description, &known);
+    let mut changed = Vec::new();
+    for (index, extension) in extensions.iter_mut().enumerate().filter(|(_, extension)| is_zed(extension)) {
+        let contributes = &extension.description["contributes"];
+        let mut resolved: Map<String, Value> = RESOLVED_FIELDS.iter().filter_map(|field| Some(((*field).to_owned(), contributes.get(*field)?.clone()))).collect();
+        resolve(&mut resolved, &extension.description[DEFAULTS_KEY], &known);
+        if RESOLVED_FIELDS.iter().all(|field| resolved.get(*field) == contributes.get(*field)) {
+            continue;
+        }
+        let Some(contributes) = Arc::make_mut(&mut extension.description)["contributes"].as_object_mut() else { continue };
+        for field in RESOLVED_FIELDS {
+            match resolved.remove(field) {
+                Some(value) => contributes.insert(field.to_owned(), value),
+                None => contributes.remove(field),
+            };
+        }
+        changed.push(index);
     }
+    changed
 }
 
-fn resolve(description: &mut Value, known: &HashMap<String, String>) {
+/// `resolve_language_ids` on the `RESOLVED_FIELDS` of one Zed package's `contributes`, `defaults` its language
+/// defaults by language name.
+fn resolve(contributes: &mut Map<String, Value>, defaults: &Value, known: &HashMap<String, String>) {
     let mut ids: HashMap<String, String> = HashMap::new();
     let mut mapped: HashSet<String> = HashSet::new();
-    for language in description["contributes"]["languages"].as_array_mut().into_iter().flatten() {
+    for language in contributes.get_mut("languages").and_then(Value::as_array_mut).into_iter().flatten() {
         let Some(name) = language[NAME_KEY].as_str().map(str::to_owned) else { continue };
         let Some(entry) = language.as_object_mut() else { continue };
         let existing = known.get(&name.to_lowercase());
@@ -426,31 +449,29 @@ fn resolve(description: &mut Value, known: &HashMap<String, String>) {
         ids.insert(name.to_lowercase(), id);
     }
     let id_of = |name: &str| ids.get(&name.to_lowercase()).or_else(|| known.get(&name.to_lowercase())).cloned().unwrap_or_else(|| language_id(name));
-    let contributes = &mut description["contributes"];
-    for grammar in contributes["grammars"].as_array_mut().into_iter().flatten() {
+    for grammar in contributes.get_mut("grammars").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(name) = grammar[NAME_KEY].as_str() {
             let id = id_of(name);
             grammar["scopeName"] = json!(format!("source.{id}"));
             grammar["language"] = json!(id);
         }
     }
-    for snippet in contributes["snippets"].as_array_mut().into_iter().flatten() {
+    for snippet in contributes.get_mut("snippets").and_then(Value::as_array_mut).into_iter().flatten() {
         if let Some(name) = snippet[NAME_KEY].as_str() {
             snippet["language"] = json!(id_of(name));
         }
     }
-    for debugger in contributes["debuggers"].as_array_mut().into_iter().flatten() {
+    for debugger in contributes.get_mut("debuggers").and_then(Value::as_array_mut).into_iter().flatten() {
         let languages: Vec<String> = debugger[LANGUAGE_NAMES_KEY].as_array().into_iter().flatten().filter_map(Value::as_str).map(&id_of).collect();
         debugger["languages"] = json!(languages);
     }
-    let defaults: BTreeMap<String, Value> = description[DEFAULTS_KEY]
+    let defaults: BTreeMap<String, Value> = defaults
         .as_object()
         .into_iter()
         .flatten()
         .filter(|(name, _)| !mapped.contains(*name))
         .map(|(name, editor)| (format!("[{}]", id_of(name)), editor.clone()))
         .collect();
-    let Some(contributes) = description["contributes"].as_object_mut() else { return };
     match defaults.is_empty() {
         true => contributes.remove("configurationDefaults"),
         false => contributes.insert("configurationDefaults".into(), json!(defaults)),

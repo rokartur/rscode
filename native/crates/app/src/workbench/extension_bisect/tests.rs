@@ -100,7 +100,7 @@ fn bisect_finds_the_extension_and_keeps_it_disabled(cx: &mut TestAppContext) {
             counted.set(counted.get() + 1);
             Outcome::done()
         });
-        let extension = |id: &str, builtin: bool| ScannedExtension { id: id.into(), location: format!("/{id}").into(), description: json!({ "name": id, "isBuiltin": builtin }) };
+        let extension = |id: &str, builtin: bool| ScannedExtension { id: id.into(), location: format!("/{id}").into(), description: json!({ "name": id, "isBuiltin": builtin }).into() };
         workbench.extensions_viewlet.installed = vec![extension("pub.a", false), extension("pub.b", false), extension("pub.c", false), extension("vscode.builtin", true)];
     });
     let run = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, id: &str, args: Vec<serde_json::Value>| {

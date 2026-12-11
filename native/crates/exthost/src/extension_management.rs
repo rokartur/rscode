@@ -3,6 +3,7 @@
 //! tasks of a VSIX (`InstallExtensionInProfileTask`, `UninstallExtensionInProfileTask`).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
@@ -343,7 +344,7 @@ impl UserExtensions {
     /// A user extension as `toExtensionDescription` makes it, after `validateExtensionManifest`.
     fn scan_valid(&self, location: &Path, profile_metadata: &Value) -> anyhow::Result<ScannedExtension> {
         let mut extension = scan_extension(location, false)?;
-        let description = extension.description.as_object_mut().expect("package.json is an object");
+        let description = Arc::make_mut(&mut extension.description).as_object_mut().expect("package.json is an object");
         let mut metadata = description.remove("__metadata").unwrap_or(json!({}));
         if let (Some(metadata), Some(profile)) = (metadata.as_object_mut(), profile_metadata.as_object()) {
             metadata.extend(profile.clone());
@@ -351,7 +352,7 @@ impl UserExtensions {
         if let Err(error) = validate_extension_manifest(&self.product_version, None, &extension.description, false) {
             bail!("{error}");
         }
-        let description = &mut extension.description;
+        let description = Arc::make_mut(&mut extension.description);
         if let Some(uuid) = metadata["id"].as_str() {
             description["uuid"] = json!(uuid);
             description["identifier"]["uuid"] = json!(uuid);
@@ -512,15 +513,13 @@ impl WindowExtensions {
         let to_add: Vec<ScannedExtension> = to_add.into_iter().cloned().collect();
         self.running.retain(|extension| !to_remove.contains(&extension.id.to_lowercase()));
         let kept = self.running.len();
-        let zed_contributes: Vec<(usize, Value)> = self.running.iter().enumerate().filter(|(_, extension)| extension.description[zed_manifest::MANIFEST_KEY].is_object()).map(|(index, extension)| (index, extension.description["contributes"].clone())).collect();
         self.running.extend(to_add);
-        zed_manifest::resolve_language_ids(&mut self.running, &[]);
-        let remapped: Vec<usize> = zed_contributes.into_iter().filter(|(index, contributes)| self.running[*index].description["contributes"] != *contributes).map(|(index, _)| index).collect();
+        let remapped: Vec<usize> = zed_manifest::resolve_language_ids(&mut self.running, &[]).into_iter().filter(|index| *index < kept).collect();
         to_remove.extend(remapped.iter().map(|index| self.running[*index].id.to_lowercase()));
         let to_add: Vec<&ScannedExtension> = remapped.iter().map(|index| &self.running[*index]).chain(&self.running[kept..]).collect();
         let mut schema_event = None;
         if let Some(configuration) = &session.configuration {
-            let described: Vec<(&str, &Value)> = self.running.iter().map(|extension| (extension.id.as_str(), &extension.description)).collect();
+            let described: Vec<(&str, &Value)> = self.running.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
             let mut settings = configuration.settings.lock().unwrap();
             let schemas_before = schema_contents(&settings);
             let change = settings.set_registry(Registry::with_extensions(&described));
