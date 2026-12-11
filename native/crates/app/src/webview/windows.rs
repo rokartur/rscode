@@ -15,10 +15,10 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 pub use std::rc::Rc as Retained;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_COLOR, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL, CreateCoreWebView2EnvironmentWithOptions,
-    GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2, ICoreWebView2_22, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
+    GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2, ICoreWebView2_4, ICoreWebView2_22, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
     ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2Settings3, ICoreWebView2WebResourceRequestedEventArgs,
 };
-use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, DevToolsProtocolEventReceivedEventHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr};
+use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, CreateCoreWebView2ControllerCompletedHandler, ContentLoadingEventHandler, CreateCoreWebView2EnvironmentCompletedHandler, DevToolsProtocolEventReceivedEventHandler, DownloadStartingEventHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr};
 use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, RGN_OR, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -326,6 +326,20 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
             &mut token,
         )?;
         // shortcut: WebView2 smoke diagnostics (the page's console and exceptions), remove once the webview smoke passes on the Windows runners.
+        webview.add_ContentLoading(
+            &ContentLoadingEventHandler::create(Box::new(|_, _| {
+                eprintln!("[webview] trace: content loading");
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        webview.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
+            &DownloadStartingEventHandler::create(Box::new(|_, _| {
+                eprintln!("[webview] trace: download starting");
+                Ok(())
+            })),
+            &mut token,
+        )?;
         for (domain, event) in [("Log", "Log.entryAdded"), ("Runtime", "Runtime.exceptionThrown"), ("Runtime", "Runtime.consoleAPICalled")] {
             webview.CallDevToolsProtocolMethod(&HSTRING::from(format!("{domain}.enable")), w!("{}"), None::<&ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>)?;
             webview.GetDevToolsProtocolEventReceiver(&HSTRING::from(event))?.add_DevToolsProtocolEventReceived(
@@ -393,7 +407,8 @@ unsafe fn answer(environment: &ICoreWebView2Environment, resources: &Resources, 
 
 /// A response without a reason phrase, as service-worker.js's `new Response(body, { status, headers })`.
 fn respond(environment: &ICoreWebView2Environment, args: &ICoreWebView2WebResourceRequestedEventArgs, (status, headers, body): Response) -> windows::core::Result<()> {
-    let headers: String = headers.iter().map(|(key, value)| format!("{key}: {value}\r\n")).collect();
+    // One header per `\n`, as WebView2's samples and wry join them.
+    let headers: String = headers.iter().map(|(key, value)| format!("{key}: {value}\n")).collect();
     // SAFETY: the event's objects on WebView2's thread; the stream copies `body`.
     unsafe {
         let stream = SHCreateMemStream(Some(&body));

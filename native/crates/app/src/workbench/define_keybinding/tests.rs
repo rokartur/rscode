@@ -96,10 +96,10 @@ fn keybindings_workbench<'a>(cx: &'a mut TestAppContext, name: &str, text: &str)
 
 /// keybindingsEditorContribution.ts `_createDecoration`: the mark's `hoverMessage` shows in the editor hover.
 #[gpui::test]
+#[cfg_attr(windows, ignore = "no keyboard layout data on Windows yet, so no mapper marks the key (vsrustium#197)")]
 fn the_editor_hover_shows_the_message_of_a_marked_key(cx: &mut TestAppContext) {
     let (workbench, cx, dir, file) = keybindings_workbench(cx, "keybinding-mark-hover", "[{ \"key\": \"cmd+nokey\" }]");
     workbench.update_in(cx, |workbench, window, cx| workbench.open_disk_resource(files::user_data::SCHEME, file.clone(), true, window, cx));
-    cx.run_until_parked();
     cx.executor().advance_clock(super::MARKS_DELAY);
     cx.run_until_parked();
     workbench.update(cx, |workbench, cx| {
@@ -108,10 +108,7 @@ fn the_editor_hover_shows_the_message_of_a_marked_key(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let values = workbench.read_with(cx, |workbench, _| {
-        let marks = &workbench.keybinding_marks;
-        let editor = workbench.editors.active().unwrap();
-        let state = format!("model {:?} of {}, {} marks, user file {}", marks.model_id, editor.model_id, marks.marks.len(), workbench.is_user_keybindings(editor));
-        let shown = workbench.content_hover.shown.as_ref().unwrap_or_else(|| panic!("the hover shows: {state}"));
+        let shown = workbench.content_hover.shown.as_ref().expect("the hover shows");
         let contents = shown.parts.iter().map(|part| match &part.content {
             crate::workbench::content_hover::PartContent::Markdown(contents) => contents[0]["value"].clone(),
             _ => Value::Null,

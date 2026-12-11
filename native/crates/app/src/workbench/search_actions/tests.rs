@@ -93,6 +93,11 @@ fn only_open_editors_searches_a_file_open_in_another_group(cx: &mut TestAppConte
     crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
     run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "triggerSearch": true, "onlyOpenEditors": true })], cx);
     let message = message(&workbench, cx);
+    // shortcut: Windows diagnostics, remove once the test passes on the windows runner.
+    let config = crate::search_editor::SearchConfiguration { query: "alpha".into(), only_open_editors: true, ..Default::default() };
+    let tabs: Vec<_> = workbench.read_with(cx, |workbench, _| workbench.editors.all_tabs().map(|tab| (tab.document().scheme.clone(), tab.document().path.clone())).collect());
+    let query = workbench.read_with(cx, |workbench, _| format!("{:?}", workbench.text_query(&config)));
+    let message = format!("{message}\ntabs {tabs:?}\nquery {query}");
     assert_eq!(result_files(&workbench, &dir, cx), [("a.txt".to_string(), 2)], "{message}");
     std::fs::remove_dir_all(dir).unwrap();
 }
