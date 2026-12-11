@@ -737,7 +737,7 @@ impl Workbench {
         }
         self.commands.register("workbench.extensions.action.copyExtension", |workbench, args, _, cx| {
             let Some(extension) = args.first().and_then(Value::as_str).and_then(|id| workbench.find_extension(id)) else { return Outcome::done() };
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text(&extension)));
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text(&workbench.stores, &extension)));
             Outcome::done()
         });
         self.commands.register("workbench.extensions.action.copyExtensionId", |_, args, _, cx| {
@@ -747,9 +747,9 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("workbench.extensions.action.copyLink", |workbench, args, _, cx| {
-            let link = args.first().and_then(Value::as_str).and_then(|id| workbench.find_extension(id)).and_then(|extension| extension.gallery.map(|gallery| gallery.detail_link));
-            if let Some(link) = link {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
+            let extension = args.first().and_then(Value::as_str).and_then(|id| workbench.find_extension(id));
+            if let Some(link) = extension.as_ref().and_then(gallery_link) {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(link.to_owned()));
             }
             Outcome::done()
         });
@@ -1640,8 +1640,13 @@ pub fn iso_millis(date: &str) -> Option<f64> {
     Some(days as f64 * 86_400_000. + hours * 3_600_000. + minutes * 60_000. + seconds * 1000.)
 }
 
-/// `CopyExtensionAction`: name, id, description, version, publisher and the gallery link.
-fn copy_text(extension: &Extension) -> String {
+/// `extension.url`: the page of a gallery extension in its store; none when the store has no item URL.
+fn gallery_link(extension: &Extension) -> Option<&str> {
+    extension.gallery.as_ref().map(|gallery| gallery.detail_link.as_str()).filter(|link| !link.is_empty())
+}
+
+/// `CopyExtensionAction`: name, id, description, version, publisher and, when it has one, the link of its store's page.
+fn copy_text(stores: &exthost::stores::Stores, extension: &Extension) -> String {
     let mut lines = vec![
         format!("Name: {}", extension.display_name()),
         format!("Id: {}", extension.identifier().id),
@@ -1649,8 +1654,10 @@ fn copy_text(extension: &Extension) -> String {
         format!("Version: {}", extension.version()),
         format!("Publisher: {}", extension.publisher_display_name()),
     ];
-    if let Some(gallery) = &extension.gallery {
-        lines.push(format!("Open VSX Link: {}", gallery.detail_link));
+    if let Some(link) = gallery_link(extension) {
+        let store = extension.store().unwrap_or_default();
+        let store = stores.get(store).map_or(store, |store| store.name.as_str());
+        lines.push(format!("{store} Link: {link}"));
     }
     lines.join("\n")
 }
