@@ -35,7 +35,8 @@ The margins come from the spread of the samples in `port/results/benchmark.md`. 
 |---|---|---|
 | Typing in a 50,000-line TypeScript file | Under 16 ms per edit at p95 | `app/src/syntax.rs::typing_latency_on_a_large_file` |
 | Comment and trim whitespace on that file | Under 16 ms | the same test |
-| Scroll frame: Explorer, editor (plain and with extension decorations on every line), Extensions, Settings | Under 8 ms at the median and at p95 | `app/src/workbench/scroll_frame_time.rs` |
+| The same with VS Code's tree-sitter grammar | Under 16 ms of main thread per edit at p95; the background's parse and chunks reported apart | `app/src/syntax.rs::typing_latency_on_a_large_file_with_tree_sitter` |
+| Scroll frame: Explorer, editor (plain, with extension decorations on every line, and tokenized by tree-sitter), Extensions, Settings | Under 8 ms at the median and at p95 | `app/src/workbench/scroll_frame_time.rs` |
 | A change inside one part draws only that part | Render counts | `app/src/workbench/part_view/tests.rs` |
 
 16 ms is one frame at 60 Hz. 8 ms is one frame at 120 Hz. The gate values are constants in the tests, so the test is the one place to change them.
@@ -64,6 +65,25 @@ A hot path is code that runs for each frame, each key or each scroll event: `ren
 
 Each rule has a regression behind it. `port/notes.md` ("Benchmarks", "Scheduling differences") has the cases: 14 regexes compiled per row made a settings scroll frame take 37 ms. A folder read on each `key_context` call made an Explorer frame take 36 ms where 13 ms was possible. A notify of the `Workbench` for an inlay hint answer drew every part on 78 of 87 scroll frames.
 
+## Tokenization
+
+Tokenization is the hot path a large file makes heavy. TextMate tokenizes the lines in view on the frame and the rest in 1 ms slices between frames (`Tokenization::tokenize_in_background`). Tree-sitter parses and tokenizes on the background executor, one step at a time, the chunk in view first ([tree-sitter.md](tree-sitter.md), "In the app"); the main thread only takes each result into the offset store and reads changed lines into the per-line view in the same 1 ms slices. A frame pairs brackets over the lines in view and at most `BRACKET_TOKENIZE_LINES` more.
+
+### Tokenization benchmark
+
+`cd native && cargo gc bench -p treesitter --bench tokenization -- '<group>'` (`native/crates/treesitter/benches/tokenization.rs`, Criterion with gpui-fast's `bench_metrics`) drives both engines through the crates as the app does, on the 52,193-line TypeScript file of the typing gate with VS Code's TextMate and tree-sitter grammars and Dark Modern. `TOKENIZATION_MEMORY=textmate` or `=tree-sitter` prints the memory after the whole file instead. Studio, release (median):
+
+| | TextMate | Tree-sitter |
+|---|---|---|
+| First 50 lines colored, grammar loaded (`first colored lines`) | 2.52 ms | 1.73 ms |
+| Loading the grammar (TextMate: with the first lines) | 24.6 ms | 63.3 ms |
+| Whole file tokenized (`whole file`) | 4.98 s | 0.70 s |
+| A keystroke at line 25,000 tokenized again (`keystroke at line 25000`) | 11.1 µs, 1 line | 19.0 ms, 2 chunks |
+| Resident memory after the whole file | +89,600 KiB | +98,864 KiB |
+| Rust heap held | +23,990 KiB | +22,721 KiB |
+
+The tree-sitter work is off the main thread; TextMate's is on it, in slices. Tree-sitter's grammar load is mostly the highlights query, which the module cache does not keep.
+
 ## How to measure
 
 Measure a release build. The debug profile builds the port's crates without optimization (`native/Cargo.toml`), so a debug build is much slower and points at the wrong places.
@@ -81,7 +101,7 @@ The machine is shared, and its load changes a time by about 30%. Check the load 
 | Gate | Command | Fails when |
 |---|---|---|
 | Whole-app budgets | `port/tools/bench > run.tsv`, then `bun port/tools/bench-check.ts run.tsv` | A median is over its budget by more than its margin |
-| Typing | `cargo gc test --release -p app -- --ignored typing_latency_on_a_large_file --nocapture` | p95 per edit is 16 ms or more |
+| Typing | `cargo gc test --release -p app -- --ignored typing_latency_on_a_large_file --nocapture` (also runs the tree-sitter variant) | p95 per edit is 16 ms or more, on the main thread for tree-sitter |
 | Scroll frames | `cargo gc test --release -p app -- --ignored scroll_frame_time --nocapture --test-threads=1` | A median or p95 is 8 ms or more. The same filter runs `app/src/workbench/scroll_frame_time.rs::terminal_typing_frame_time`: p95 per frame is 16 ms or more |
 | Render counts | `port/tools/cargo-test part_view` | A part draws that did not change |
 | Quick Open | `cargo gc test --release -p app -- --ignored quick_open_keystroke_time --nocapture` | Scoring 100,000 files takes 150 ms or more per keystroke |
