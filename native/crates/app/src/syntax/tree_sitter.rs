@@ -268,6 +268,8 @@ pub struct TreeSitterJob {
     version: u64,
     viewport: Option<(usize, usize)>,
     work: Work,
+    /// The tree the last parse replaced: freeing it takes 2 to 3 ms on a 52,000-line file, so a job does it.
+    retired: Option<Arc<ParsedTree>>,
 }
 
 enum Work {
@@ -316,7 +318,8 @@ fn lock(mirror: &Mutex<MirrorText>) -> std::sync::MutexGuard<'_, MirrorText> {
 
 impl TreeSitterJob {
     pub fn run(self) -> TreeSitterResult {
-        let TreeSitterJob { id, mirror, version, viewport, work } = self;
+        let TreeSitterJob { id, mirror, version, viewport, work, retired } = self;
+        drop(retired);
         let mut mirror = lock(&mirror);
         let outcome = match work {
             Work::Start { edits, grammar } => {
@@ -404,6 +407,8 @@ pub struct TreeSitterBackend {
     started: bool,
     /// The last parse taken, and the version it is of.
     parsed: Option<(u64, Arc<ParsedTree>)>,
+    /// The tree `parsed` replaced, until the next job takes it.
+    retired: Option<Arc<ParsedTree>>,
     chunks: Vec<RangeWithOffsets>,
     /// The version whose stale ranges were tokenized again: once per version.
     refreshed: Option<u64>,
@@ -447,6 +452,7 @@ impl TreeSitterBackend {
             tree: None,
             started: false,
             parsed: None,
+            retired: None,
             chunks: Vec::new(),
             refreshed: None,
             pending: Vec::new(),
@@ -499,12 +505,6 @@ impl TreeSitterBackend {
         self.version += 1;
         self.text_length = self.text_length + inserted.len() - removed.len();
         self.tokens.handle_content_changed(std::slice::from_ref(&change), self.version, self.text_length);
-        if let Some(tree) = &self.tree {
-            tree.handle_content_change(std::slice::from_ref(&change), self.version);
-        }
-        self.shifts.push((self.version, Shift { offset: range_offset, removed: removed.len(), inserted: inserted.len() }));
-        self.pending.push((self.version, change));
-        self.chunks.clear();
         let end_line = start_line + removed.matches('\n').count();
         let new_line_count = inserted.matches('\n').count() + 1;
         self.offsets.splice(start_line, end_line, lines[start_line..start_line + new_line_count].iter().map(String::len));
@@ -512,6 +512,12 @@ impl TreeSitterBackend {
         if self.error.is_some() {
             return;
         }
+        if let Some(tree) = &self.tree {
+            tree.handle_content_change(std::slice::from_ref(&change), self.version);
+        }
+        self.shifts.push((self.version, Shift { offset: range_offset, removed: removed.len(), inserted: inserted.len() }));
+        self.pending.push((self.version, change));
+        self.chunks.clear();
     }
 
     /// `AttachedViewHandler`: the lines in view, which the guess and the chunks start with. Lines that come into
@@ -574,7 +580,7 @@ impl TreeSitterBackend {
 
     /// The next step of the loop, none when every token is accurate or a step runs; none ends the loop.
     pub fn next_job(&mut self) -> Option<TreeSitterJob> {
-        let job = self.next_work().map(|work| TreeSitterJob { id: self.id, mirror: self.mirror.clone(), version: self.version, viewport: self.viewport, work });
+        let job = self.next_work().map(|work| TreeSitterJob { id: self.id, mirror: self.mirror.clone(), version: self.version, viewport: self.viewport, work, retired: self.retired.take() });
         self.running = job.is_some();
         job
     }
@@ -626,14 +632,14 @@ impl TreeSitterBackend {
             Outcome::Failed(error) => {
                 eprintln!("[tree-sitter] {}: {error}", self.grammar.language_id);
                 self.error = Some(error);
+                self.pending.clear();
+                self.shifts.clear();
             }
             Outcome::Started(tree, guess) => {
                 for (version, change) in &self.pending {
                     tree.handle_content_change(std::slice::from_ref(change), *version);
                 }
                 self.tree = Some(tree);
-                self.pending.clear();
-                self.shifts.clear();
                 if let Some(guess) = guess.filter(|_| current) {
                     accepted.rows.extend(self.apply_guess(guess, result.version));
                 }
@@ -650,7 +656,7 @@ impl TreeSitterBackend {
                     self.tokens.mark_for_refresh(start, end);
                 }
                 if current {
-                    self.parsed = Some((update.version_id, update.tree));
+                    self.retired = self.parsed.replace((update.version_id, update.tree)).map(|(_, tree)| tree);
                     accepted.rows.extend(chunk.map(|chunk| self.apply_chunk(chunk, result.version)));
                     self.chunks = rest;
                 }

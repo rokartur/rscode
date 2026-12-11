@@ -224,7 +224,7 @@ fn changed_node_span(tree: &Tree, region: &Range<usize>) -> Range<usize> {
     span.unwrap_or(gap)
 }
 
-fn merge_regions(mut regions: Vec<Range<usize>>) -> Vec<Range<usize>> {
+pub(crate) fn merge_regions(mut regions: Vec<Range<usize>>) -> Vec<Range<usize>> {
     regions.sort_unstable_by_key(|region| (region.start, region.end));
     let mut merged: Vec<Range<usize>> = Vec::with_capacity(regions.len());
     for region in regions {

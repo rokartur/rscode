@@ -535,14 +535,6 @@ impl TokenStore {
         has_any
     }
 
-    pub fn range_needs_refresh(
-        &self,
-        start_offset_inclusive: usize,
-        end_offset_exclusive: usize,
-    ) -> bool {
-        !self.range_has_tokens(start_offset_inclusive, end_offset_exclusive, TokenQuality::Accurate)
-    }
-
     /// The ranges of the leaves that are not accurate, neighbors merged; subtrees whose leaves all are accurate
     /// are not visited.
     pub fn get_needs_refresh(&self) -> Vec<OffsetRange> {

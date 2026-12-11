@@ -1,12 +1,14 @@
 //! From captures to tokens, and the token bookkeeping of one model: the parts of treeSitterTokenizationImpl.ts
 //! that need no theme and no text model. Offsets are UTF-8 bytes of the document.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use tree_sitter::Point;
 
 use crate::text::TextSource;
 use crate::token_store::{OffsetRange, TokenQuality, TokenStore, TokenUpdate};
+use crate::tree::merge_regions;
 
 /// `TREESITTER_BASE_SCOPES`: the scope of text no capture covers, per language id.
 pub const TREESITTER_BASE_SCOPES: [(&str, &str); 4] = [
@@ -509,6 +511,9 @@ pub struct TokensUpdate {
 #[derive(Clone, Debug)]
 pub struct TreeSitterTokens {
     token_store: TokenStore,
+    /// The ranges marked for refresh that no update has replaced since, sorted and apart. Their tokens count as
+    /// `TokenQuality::None` whatever the store holds, where upstream writes that on each leaf of the range.
+    stale: Vec<Range<usize>>,
     accurate_version: u64,
     guess_version: u64,
 }
@@ -527,6 +532,7 @@ impl TreeSitterTokens {
         );
         TreeSitterTokens {
             token_store,
+            stale: Vec::new(),
             accurate_version: version_id,
             guess_version: version_id,
         }
@@ -565,14 +571,15 @@ impl TreeSitterTokens {
                         token: 0,
                     },
                 };
-                self.token_store.update(
+                self.update_store(
                     old_token.map_or(0, |token| token.length),
                     &[new_token],
                     TokenQuality::EditGuess,
                 );
             } else if inserted_length < change.range_length {
-                self.token_store
-                    .delete(change.range_length - inserted_length, change.range_offset);
+                let deleted = change.range_length - inserted_length;
+                self.replace_stale(change.range_offset, deleted, 0);
+                self.token_store.delete(deleted, change.range_offset);
             }
         }
     }
@@ -592,22 +599,49 @@ impl TreeSitterTokens {
                 }
                 _ => update.old_range_length.unwrap_or(0),
             };
-            self.token_store
-                .update(old_range_length, &update.new_tokens, token_quality);
+            self.update_store(old_range_length, &update.new_tokens, token_quality);
         }
     }
 
+    /// `TokenStore::update`, whose tokens are of their own quality and so leave the stale ranges.
+    fn update_store(&mut self, length: usize, tokens: &[TokenUpdate], token_quality: TokenQuality) {
+        if let (Some(first), Some(last)) = (tokens.first(), tokens.last()) {
+            let start = first.start_offset_inclusive;
+            self.replace_stale(start, length, last.start_offset_inclusive + last.length - start);
+        }
+        self.token_store.update(length, tokens, token_quality);
+    }
+
+    /// The stale ranges after the `removed` bytes at `offset` became `inserted` bytes that are not stale.
+    fn replace_stale(&mut self, offset: usize, removed: usize, inserted: usize) {
+        let end = offset + removed;
+        let mut stale = Vec::with_capacity(self.stale.len() + 1);
+        for range in std::mem::take(&mut self.stale) {
+            if range.start < offset {
+                stale.push(range.start..range.end.min(offset));
+            }
+            if range.end > end {
+                stale.push(range.start.max(end) - removed + inserted..range.end - removed + inserted);
+            }
+        }
+        self.stale = stale;
+    }
+
+    /// `_markForRefresh`. The range joins a short list instead of a walk over its leaves on the thread that draws
+    /// (port/notes.md "Tree-sitter core"); an empty one marks the leaf around it, as upstream.
     pub fn mark_for_refresh(&mut self, start_offset: usize, end_offset: usize) {
-        self.token_store.mark_for_refresh(start_offset, end_offset);
+        if start_offset == end_offset {
+            return self.token_store.mark_for_refresh(start_offset, end_offset);
+        }
+        self.stale.push(start_offset..end_offset);
+        self.stale = merge_regions(std::mem::take(&mut self.stale));
     }
 
     /// `hasTokens`: without a range, or with every guess resolved, always; else whether the range is accurate.
     pub fn has_tokens(&self, accurate_for_range: Option<(usize, usize)>) -> bool {
         match accurate_for_range {
             Some((start_offset, end_offset)) if self.guess_version != self.accurate_version => {
-                !self
-                    .token_store
-                    .range_needs_refresh(start_offset, end_offset)
+                self.range_has_tokens(start_offset, end_offset, TokenQuality::Accurate)
             }
             _ => true,
         }
@@ -620,8 +654,11 @@ impl TreeSitterTokens {
         end_offset: usize,
         minimum_token_quality: TokenQuality,
     ) -> bool {
-        self.token_store
-            .range_has_tokens(start_offset, end_offset, minimum_token_quality)
+        let stale = |range: &Range<usize>| range.start < end_offset && range.end > start_offset;
+        (minimum_token_quality == TokenQuality::None || !self.stale.iter().any(stale))
+            && self
+                .token_store
+                .range_has_tokens(start_offset, end_offset, minimum_token_quality)
     }
 
     /// `getTokens`: the tokens of the line between the offsets as end offset in the line and metadata pairs.
@@ -639,7 +676,18 @@ impl TreeSitterTokens {
     }
 
     pub fn get_needs_refresh(&self) -> Vec<OffsetRange> {
-        self.token_store.get_needs_refresh()
+        let inaccurate = self.token_store.get_needs_refresh();
+        if self.stale.is_empty() {
+            return inaccurate;
+        }
+        let inaccurate = inaccurate.iter().map(|range| range.start_offset..range.end_offset);
+        merge_regions(inaccurate.chain(self.stale.iter().cloned()).collect())
+            .into_iter()
+            .map(|range| OffsetRange {
+                start_offset: range.start,
+                end_offset: range.end,
+            })
+            .collect()
     }
 }
 

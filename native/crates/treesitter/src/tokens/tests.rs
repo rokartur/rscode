@@ -260,3 +260,52 @@ fn edits_guess_tokens_until_the_next_tree() {
                 .all(|change| change.new_range_end_offset <= 9)
     );
 }
+
+fn ranges(tokens: &TreeSitterTokens) -> Vec<(usize, usize)> {
+    let needs_refresh = tokens.get_needs_refresh();
+    needs_refresh.iter().map(|range| (range.start_offset, range.end_offset)).collect()
+}
+
+#[test]
+fn a_range_marked_for_refresh_is_stale_until_tokens_replace_it() {
+    let token = |start_offset_inclusive| TokenUpdate {
+        start_offset_inclusive,
+        length: 4,
+        token: 1,
+    };
+    let accurate = |tokens: &mut TreeSitterTokens, version, new_tokens| {
+        let update = TokensUpdate {
+            old_range_length: None,
+            new_tokens,
+        };
+        tokens.update_tokens_in_store(version, &[update], TokenQuality::Accurate);
+    };
+    let mut tokens = TreeSitterTokens::new(20, 1, 0);
+    accurate(&mut tokens, 1, (0..5).map(|index| token(index * 4)).collect());
+    assert_eq!(ranges(&tokens), []);
+
+    // The range itself, not the three tokens it touches (4 to 16).
+    tokens.mark_for_refresh(5, 14);
+    assert_eq!(ranges(&tokens), [(5, 14)]);
+    assert!(!tokens.range_has_tokens(13, 16, TokenQuality::ViewportGuess));
+    assert!(tokens.range_has_tokens(14, 16, TokenQuality::Accurate));
+    assert!(tokens.range_has_tokens(5, 14, TokenQuality::None));
+
+    // Two bytes typed in the first token: it is an edit guess, and the stale range moves by two.
+    tokens.handle_content_changed(
+        &[ContentChange {
+            range: TextRange::new(Point::new(0, 2), Point::new(0, 2)),
+            range_offset: 2,
+            range_length: 0,
+            text: "xy".to_owned(),
+        }],
+        2,
+        22,
+    );
+    assert_eq!(ranges(&tokens), [(0, 6), (7, 16)]);
+
+    accurate(&mut tokens, 2, vec![token(10)]);
+    assert_eq!(ranges(&tokens), [(0, 6), (7, 10), (14, 16)]);
+    assert!(!tokens.range_has_tokens(8, 9, TokenQuality::Accurate));
+    assert!(tokens.range_has_tokens(10, 14, TokenQuality::Accurate));
+}

@@ -408,3 +408,27 @@ fn a_line_past_the_textmate_limit_has_its_tokens() {
     let tokens = scoped_tokens(&document, 1);
     assert!(tokens.iter().any(|token| token.3 == StandardTokenType::String && token.1 - token.0 == crate::syntax::MAX_TOKENIZATION_LINE_LENGTH), "{:?}", tokens.iter().map(|token| (token.0, token.1, token.3)).collect::<Vec<_>>());
 }
+
+#[test]
+fn the_tree_a_parse_replaces_is_freed_by_the_next_job() {
+    let settings = settings("retired", PREFER_TREE_SITTER);
+    let grammar = crate::languages::tree_sitter_grammar("typescript", &settings).unwrap();
+    let mut lines = vec!["let a = 1;".to_string(), String::new()];
+    let mut backend = TreeSitterBackend::new(grammar, &lines);
+    while let Some(job) = backend.next_job() {
+        let result = job.run();
+        backend.accept(result);
+    }
+    let replaced = Arc::downgrade(&backend.parsed.as_ref().unwrap().1);
+    let mut edit = |backend: &mut TreeSitterBackend| {
+        lines[0].insert(0, 'x');
+        backend.accept_edit(&lines, 0, 0, "", "x");
+        backend.next_job().unwrap()
+    };
+
+    let result = edit(&mut backend).run();
+    backend.accept(result);
+    assert!(replaced.upgrade().is_some(), "taking the result freed the tree");
+    edit(&mut backend).run();
+    assert!(replaced.upgrade().is_none());
+}
