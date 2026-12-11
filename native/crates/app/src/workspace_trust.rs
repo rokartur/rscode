@@ -346,7 +346,7 @@ pub fn disabled_when_untrusted(extension: &ScannedExtension, workspace: Option<&
         return false;
     }
     // `isInsideWorkspace(extension.location)` compares URIs: a local extension is inside `file` folders only.
-    if workspace.is_some_and(|workspace| workspace.folders.iter().filter_map(|folder| folder.local_path()).any(|folder| extension.location.starts_with(folder))) {
+    if workspace.is_some_and(|workspace| workspace.folders.iter().any(|folder| folder.holds_file(&extension.location))) {
         return true;
     }
     let manifest = &extension.description;
