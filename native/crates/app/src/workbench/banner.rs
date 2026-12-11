@@ -80,7 +80,7 @@ impl Workbench {
         // The folder holding BUNDLED_APP (VSRustium.app on macOS); run from the checkout the app is not built.
         let depth = std::path::Path::new(crate::product::BUNDLED_APP).components().count();
         let install_location = self.app_root.ancestors().nth(depth).filter(|_| crate::product::is_bundled(&self.app_root))?;
-        if self.extension_development || !self.workspace()?.folders.iter().any(|folder| folder.fs_path().starts_with(install_location)) {
+        if self.extension_development || !self.workspace()?.folders.iter().any(|folder| folder.local_path().is_some_and(|folder| folder.starts_with(install_location))) {
             return None;
         }
         Some(BannerItem {

@@ -107,7 +107,7 @@ fn parse_int(digits: &str) -> f64 {
 }
 
 /// `path.posix.extname`: the last dot and what follows, `''` for a leading dot or a name of dots.
-fn extname(name: &str) -> &str {
+pub(crate) fn extname(name: &str) -> &str {
     match name.rfind('.') {
         Some(0) | None => "",
         Some(dot) if dot == name.len() - 1 && name[..dot].chars().all(|c| c == '.') => "",

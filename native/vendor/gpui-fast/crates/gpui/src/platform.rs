@@ -2756,7 +2756,8 @@ pub struct WindowOptions {
 
     /// The minimum frame interval while the platform reports Low Power Mode.
     ///
-    /// Defaults to approximately 30 fps. Set to `None` to disable this limit.
+    /// Defaults to approximately 60 fps so scrolling remains smooth in Low Power Mode.
+    /// Set to `None` to disable this limit.
     /// The longest applicable interval wins; mandatory platform presentations bypass all limits.
     pub low_power_frame_interval: Option<Duration>,
 
@@ -2918,7 +2919,7 @@ impl Default for WindowOptions {
             is_movable: true,
             app_owns_titlebar_drag: false,
             inactive_frame_interval: Some(Duration::from_micros(33_333)),
-            low_power_frame_interval: Some(Duration::from_micros(33_333)),
+            low_power_frame_interval: Some(Duration::from_micros(16_667)),
             thermal_frame_interval: Some(Duration::from_micros(16_667)),
             is_resizable: true,
             is_minimizable: true,

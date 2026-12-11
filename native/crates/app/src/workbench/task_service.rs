@@ -647,7 +647,9 @@ impl Workbench {
         let active = self.editors.active().filter(|editor| editor.document().scheme == "file");
         let cursor = active.map(|editor| editor.selections[0].head);
         crate::variables::VariableContext {
-            folder: folder.or_else(|| folders.first().map(|(_, path)| path.clone())),
+            // terminal.sendSequence.contribution.ts `getLastActiveWorkspaceRoot(Schemas.file)`: the default folder is a
+            // `file` folder; a folder of another scheme is not the local directory at its path.
+            folder: folder.or_else(|| self.workspace()?.folders.iter().find_map(|folder| folder.local_path().map(Path::to_path_buf))),
             folders,
             file: active.map(|editor| editor.document().path.clone()),
             line_number: cursor.map(|position| position.line as u32 + 1),
@@ -1133,6 +1135,39 @@ mod tests {
         remove_first(true, cx);
         assert!(workbench.read_with(cx, |workbench, _| workbench.dialogs.is_empty()), "force asks nothing");
         assert_eq!(folders(cx), Vec::<String>::new());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// abstractWorkspaceEditingService.ts `updateFolders` takes the folders to delete (`foldersToDelete`) before it
+    /// awaits the confirmation: a folder an extension inserts meanwhile does not shift which folder goes.
+    #[gpui::test]
+    fn a_folder_change_during_the_remove_confirmation_removes_the_confirmed_folder(cx: &mut gpui::TestAppContext) {
+        use config::workspace::Workspace;
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("vsrustium-remove-folder-meanwhile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for folder in ["User", "a", "b", "n"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        let file = dir.join("w.code-workspace");
+        std::fs::write(&file, r#"{ "folders": [{ "path": "a" }, { "path": "b" }] }"#).unwrap();
+        let workspace = Workspace::open(file);
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let running = ActiveTask { task: Task { id: "watch".into(), label: "watch".into(), workspace_folder: Some(dir.join("b")), ..Task::default() }, key: "watch".into(), terminal: 99, start_id: None, collector: None, waiters: Vec::new(), busy: true, started: true };
+        workbench.update(cx, |workbench, _| {
+            workbench.settings.lock().unwrap().update_value("window.dialogStyle", Some(&json!("custom")), config::service::Target::User, None, &[]).unwrap();
+            workbench.tasks.active.push(running);
+        });
+        workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 1, Vec::new(), false, window, cx)).unwrap();
+        cx.run_until_parked();
+        let inserted = super::super::workspace_editing::file_folder_to_add(dir.join("n"), None);
+        workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(0, 0, vec![inserted], true, window, cx)).unwrap();
+        workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
+        cx.run_until_parked();
+        let folders = workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| folder.name.clone()).collect::<Vec<_>>());
+        assert_eq!(folders, ["n", "a"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

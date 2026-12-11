@@ -259,7 +259,7 @@ impl Workbench {
         if launch.extension_pty {
             return;
         }
-        let folder_index = self.workspace().and_then(|workspace| workspace.folders.iter().position(|folder| launch.cwd.starts_with(folder.fs_path()))).map(|index| index as u64);
+        let folder_index = self.workspace().and_then(|workspace| workspace.folders.iter().position(|folder| folder.holds_file(&launch.cwd))).map(|index| index as u64);
         self.terminal_view.host.environment_collections.apply(&mut launch.env, folder_index);
         let enabled = self.setting("terminal.integrated.shellIntegration.enabled") == true;
         if !enabled || launch.is_feature_terminal {

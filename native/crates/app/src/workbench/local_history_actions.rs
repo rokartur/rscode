@@ -344,7 +344,6 @@ impl Workbench {
                 handle: handle as i64,
                 label: file.file_name().unwrap_or_default().to_string_lossy().into_owned(),
                 description: file.parent().map(|parent| path_label(parent, workspace)),
-                pickable: true,
                 file_icon: Some(file.clone()),
                 ..Item::default()
             })
@@ -382,7 +381,6 @@ impl Workbench {
                 handle: handle as i64,
                 label: format!("$(circle-outline) {}", local_history::source_label(entry.source.as_deref())),
                 description: Some(local_history::date_label(entry.timestamp)),
-                pickable: true,
                 ..Item::default()
             })
         });

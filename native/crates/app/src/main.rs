@@ -497,6 +497,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         workspace: workspace.as_ref(),
         empty_window_trusted: setting("security.workspace.trust.emptyWindow") == Some(json!(true)),
         workspace_storage: &mut storage.workspace.lock().unwrap(),
+        user_data: &user_data,
     });
     let virtual_workspace = workspace.as_ref().filter(|workspace| workspace.is_virtual()).map(|_| setting("extensions.supportVirtualWorkspaces").unwrap_or_default());
     if !workspace_trust.is_trusted() {

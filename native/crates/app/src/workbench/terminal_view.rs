@@ -1431,7 +1431,7 @@ impl Workbench {
         let template = self.setting("terminal.integrated.tabs.description");
         let separator = self.setting("terminal.integrated.tabs.separator");
         let workspace = self.workspace();
-        let launch_folder = workspace.and_then(|workspace| workspace.folders.iter().filter(|folder| instance.launch.cwd.starts_with(folder.fs_path())).max_by_key(|folder| folder.fs_path().as_os_str().len()));
+        let launch_folder = workspace.and_then(|workspace| workspace.folders.iter().filter(|folder| folder.holds_file(&instance.launch.cwd)).max_by_key(|folder| folder.fs_path().as_os_str().len()));
         let workspace_folder = launch_folder.map(|folder| folder.fs_path().to_path_buf()).or_else(|| self.last_active_workspace_root().map(std::path::PathBuf::from));
         let user_home = std::env::var("HOME").unwrap_or_default();
         let input = crate::terminal::label::LabelInput {

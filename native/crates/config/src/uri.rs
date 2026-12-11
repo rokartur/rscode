@@ -81,6 +81,23 @@ impl Uri {
         json!({ "$mid": 1, "scheme": self.scheme, "authority": self.authority, "path": self.path, "query": self.query, "fragment": self.fragment })
     }
 
+    /// `URI.toJSON`: `$mid`, the cached `fsPath` and `external` that are set, then the non-empty parts in its order.
+    pub fn to_upstream_json_cached(&self, fs_path: Option<&str>, external: Option<&str>) -> Value {
+        let mut object = serde_json::Map::new();
+        object.insert("$mid".into(), json!(1));
+        for (key, cached) in [("fsPath", fs_path), ("external", external)] {
+            if let Some(cached) = cached {
+                object.insert(key.into(), json!(cached));
+            }
+        }
+        for (key, part) in [("path", &self.path), ("scheme", &self.scheme), ("authority", &self.authority), ("query", &self.query), ("fragment", &self.fragment)] {
+            if !part.is_empty() {
+                object.insert(key.into(), json!(part));
+            }
+        }
+        Value::Object(object)
+    }
+
     /// `with`: the changed parts, validated again.
     pub fn with(&self, change: impl FnOnce(&mut Uri)) -> Result<Uri, String> {
         let mut changed = self.clone();

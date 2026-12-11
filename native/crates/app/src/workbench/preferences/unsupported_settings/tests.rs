@@ -144,7 +144,7 @@ fn an_untrusted_setting_offers_to_manage_workspace_trust(cx: &mut gpui::TestAppC
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = super::Workbench::new(theme, app_root, Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
         let mut storage = storage::Storage::in_memory();
-        let startup = crate::workspace_trust::Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage };
+        let startup = crate::workspace_trust::Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage, user_data: std::path::Path::new("") };
         workbench.workspace_trust = crate::workspace_trust::WorkspaceTrust::new(std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory())), startup);
         workbench.open_file(dir.join(".vscode/settings.json"), true, window, cx);
         workbench.render_unsupported_settings_markers(cx);

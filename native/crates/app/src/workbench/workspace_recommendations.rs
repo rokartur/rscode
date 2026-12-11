@@ -56,7 +56,7 @@ impl Workbench {
                         .map(|(handle, (folder, _))| {
                             let parent = folder.fs_path().parent().map(|parent| path_label(parent, Some(&workspace))).unwrap_or_default();
                             let description = (parent != folder.name).then_some(parent);
-                            Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description, pickable: true, ..Item::default() })
+                            Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description, ..Item::default() })
                         })
                         .collect();
                     let mut input = QuickInput::new(0, Kind::QuickPick);
@@ -234,10 +234,10 @@ impl Workbench {
             let (file, prefix) = &targets[0];
             return self.notify_recommendation_write(write_recommendation(file, prefix, &id, add), cx);
         }
-        let mut items: Vec<Entry> = folders.iter().enumerate().map(|(handle, (folder, _))| Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description: Some("Workspace Folder".into()), pickable: true, ..Item::default() })).collect();
+        let mut items: Vec<Entry> = folders.iter().enumerate().map(|(handle, (folder, _))| Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description: Some("Workspace Folder".into()), ..Item::default() })).collect();
         if targets.len() > folders.len() {
             items.push(Entry::Separator(None));
-            items.push(Entry::Item(Item { handle: folders.len() as i64, label: "Workspace".into(), pickable: true, ..Item::default() }));
+            items.push(Entry::Item(Item { handle: folders.len() as i64, label: "Workspace".into(), ..Item::default() }));
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(placeholder.into());

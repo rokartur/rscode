@@ -177,7 +177,7 @@ fn keep_scroll_position_keeps_the_list_where_it_is(cx: &mut TestAppContext) {
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
-    let items: Vec<Entry> = (0..1000).map(|handle| Entry::Item(Item { handle, label: format!("item {handle}"), pickable: true, ..Item::default() })).collect();
+    let items: Vec<Entry> = (0..1000).map(|handle| Entry::Item(Item { handle, label: format!("item {handle}"), ..Item::default() })).collect();
     let id = workbench.update_in(cx, |workbench, window, cx| {
         let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
         workbench.show_quick_input(id, window, cx);
@@ -273,9 +273,9 @@ fn a_separator_s_buttons_show_while_an_item_of_its_section_is_active(cx: &mut Te
     let open_file = Button { handle: 0, codicon: Some("go-to-file".into()), tooltip: Some("Open File".into()), ..Button::default() };
     let items = vec![
         Entry::Header(Header { handle: -1, label: "current session".into(), ..Header::default() }),
-        Entry::Item(Item { handle: 0, label: "ls".into(), pickable: true, ..Item::default() }),
+        Entry::Item(Item { handle: 0, label: "ls".into(), ..Item::default() }),
         Entry::Header(Header { handle: -2, label: "zsh history".into(), buttons: vec![open_file], ..Header::default() }),
-        Entry::Item(Item { handle: 1, label: "pwd".into(), pickable: true, ..Item::default() }),
+        Entry::Item(Item { handle: 1, label: "pwd".into(), ..Item::default() }),
     ];
     let id = workbench.update_in(cx, |workbench, window, cx| {
         let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
@@ -306,7 +306,7 @@ fn a_hovered_row_index_past_a_narrowed_list_draws(cx: &mut TestAppContext) {
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
-    let item = |handle: i64| Entry::Item(Item { handle, label: format!("item {handle}"), pickable: true, ..Item::default() });
+    let item = |handle: i64| Entry::Item(Item { handle, label: format!("item {handle}"), ..Item::default() });
     workbench.update_in(cx, |workbench, window, cx| {
         let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
         workbench.show_quick_input(id, window, cx);
@@ -338,7 +338,7 @@ fn an_item_s_tooltip_is_its_row_s_hover_until_the_value_changes(cx: &mut TestApp
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
         workbench
     });
-    let items = vec![Entry::Item(Item { handle: 0, label: "Toggle Tab Key Moves Focus".into(), description: Some("ignored".into()), tooltip: Some("Moves focus around the workbench.".into()), pickable: true, ..Item::default() })];
+    let items = vec![Entry::Item(Item { handle: 0, label: "Toggle Tab Key Moves Focus".into(), description: Some("ignored".into()), tooltip: Some("Moves focus around the workbench.".into()), ..Item::default() })];
     workbench.update_in(cx, |workbench, window, cx| {
         let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
         workbench.show_quick_input(id, window, cx);
@@ -364,7 +364,7 @@ fn an_item_s_tooltip_is_its_row_s_hover_until_the_value_changes(cx: &mut TestApp
     workbench.update_in(cx, |workbench, window, cx| {
         let id = workbench.quick_inputs.add(QuickInput::new(0, Kind::QuickPick), Owner::Session(1));
         workbench.show_quick_input(id, window, cx);
-        workbench.quick_inputs.get_mut(id).unwrap().set_items(vec![Entry::Item(Item { handle: 1, label: "main.rs".into(), description: Some("Moves focus around the workbench.".into()), pickable: true, ..Item::default() })]);
+        workbench.quick_inputs.get_mut(id).unwrap().set_items(vec![Entry::Item(Item { handle: 1, label: "main.rs".into(), description: Some("Moves focus around the workbench.".into()), ..Item::default() })]);
     });
     cx.run_until_parked();
     let description = cx.debug_bounds("quick-input-description").unwrap();
@@ -373,4 +373,35 @@ fn an_item_s_tooltip_is_its_row_s_hover_until_the_value_changes(cx: &mut TestApp
     assert_eq!(item_hover.size.width - cx.debug_bounds("workbench-hover").unwrap().size.width, gpui::px(12.), "the list's 6px scrollable padding");
     cx.simulate_keystrokes("m");
     assert_eq!(shown(cx), None, "hideHoverOnValueChange");
+}
+
+/// quickInput.ts `checkAll: this.canSelectMany && !this._hideCheckAll`: the check-all box shows on a many-select
+/// pick with its input hidden, and only `hideCheckAll` hides it.
+#[gpui::test]
+fn the_check_all_box_shows_with_the_input_hidden_until_hide_check_all(cx: &mut TestAppContext) {
+    use crate::main_thread_quick_open::Owner;
+    use crate::quick_input::{Entry, Item, Kind, QuickInput};
+
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    let id = workbench.update_in(cx, |workbench, window, cx| {
+        let mut input = QuickInput::new(0, Kind::QuickPick);
+        input.can_select_many = true;
+        input.hide_input = true;
+        let id = workbench.quick_inputs.add(input, Owner::Session(1));
+        workbench.show_quick_input(id, window, cx);
+        workbench.quick_inputs.get_mut(id).unwrap().set_items(vec![Entry::Item(Item { handle: 0, label: "ls".into(), ..Item::default() })]);
+        id
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("quick-input-check-all").is_some(), "the input is hidden, check-all is not");
+
+    workbench.update(cx, |workbench, cx| {
+        workbench.quick_inputs.get_mut(id).unwrap().hide_check_all = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("quick-input-check-all").is_none(), "hideCheckAll hides it");
 }

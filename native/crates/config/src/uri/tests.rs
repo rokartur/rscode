@@ -168,3 +168,17 @@ fn file_or_given_keeps_a_path_uri_file_rejects() {
     assert_eq!(Uri::file_or_given("////x"), Uri { scheme: "file".into(), path: "////x".into(), ..Uri::default() });
     assert_eq!(Uri::file_or_given("//server/a"), Uri::file("//server/a"));
 }
+
+#[test]
+fn upstream_json_has_the_mid_then_only_the_non_empty_parts() {
+    // uri.ts `URI.toJSON`: `$mid`, then the parts that are set, in its order.
+    assert_eq!(from("vscode-vfs", "github", "/a", "", "f").to_upstream_json_cached(None, None).to_string(), r##"{"$mid":1,"path":"/a","scheme":"vscode-vfs","authority":"github","fragment":"f"}"##);
+}
+
+#[test]
+fn upstream_json_puts_the_cached_fs_path_and_external_before_the_parts() {
+    // uri.ts `URI.toJSON`: `fsPath` and `external` only when cached, between `$mid` and the parts.
+    let uri = from("file", "", "/a", "", "");
+    assert_eq!(uri.to_upstream_json_cached(Some("/a"), Some("file:///a")).to_string(), r#"{"$mid":1,"fsPath":"/a","external":"file:///a","path":"/a","scheme":"file"}"#);
+    assert_eq!(uri.to_upstream_json_cached(None, Some("file:///a")).to_string(), r#"{"$mid":1,"external":"file:///a","path":"/a","scheme":"file"}"#);
+}

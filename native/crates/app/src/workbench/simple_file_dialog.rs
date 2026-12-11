@@ -141,7 +141,7 @@ impl Workbench {
             true => "Folder path (use Space to select items)".into(),
             false => "Folder path".into(),
         });
-        pick.ok = true;
+        pick.ok = Some(true);
         pick.ok_label = dialog.button_label;
         pick.buttons = vec![state.dot_files_button()];
         pick.title = dialog.title;
@@ -222,7 +222,7 @@ impl Workbench {
         let mut prompt = QuickInput::new(0, Kind::QuickPick);
         prompt.title = Some(message);
         prompt.ignore_focus_out = true;
-        prompt.ok = true;
+        prompt.ok = Some(true);
         prompt.custom_label = Some("Cancel".into());
         prompt.custom_secondary = true;
         prompt.set_value(path_from(&path, false));

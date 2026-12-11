@@ -66,7 +66,7 @@ fn non_basic_ascii_defaults_on_only_in_an_untrusted_workspace(cx: &mut TestAppCo
     let non_basic_ascii = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.unicode_highlighter_options(workbench.editors.active().unwrap()).is_some_and(|options| options.non_basic_ascii));
     assert!(!non_basic_ascii(cx), "trusted: `inUntrustedWorkspace` is off");
     let mut storage = storage::Storage::in_memory();
-    let startup = crate::workspace_trust::Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage };
+    let startup = crate::workspace_trust::Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage, user_data: std::path::Path::new("") };
     let untrusted = crate::workspace_trust::WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
     assert!(!untrusted.is_trusted());
     workbench.update(cx, |workbench, _| workbench.workspace_trust = untrusted);

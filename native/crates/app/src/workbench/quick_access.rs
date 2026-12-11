@@ -368,7 +368,6 @@ impl Workbench {
                 handle: accepts.len() as i64,
                 label: label.into(),
                 description: Some(provider.prefix().into()).filter(|prefix: &String| !prefix.is_empty()),
-                pickable: true,
                 keybinding: keybinding.map(|item| item.keybinding.iter().map(|chord| chord.key_caps()).collect()).unwrap_or_default(),
                 ..Item::default()
             }));
@@ -393,7 +392,6 @@ impl Workbench {
                 handle: accepts.len() as i64,
                 label: label.into(),
                 description: Some(description.into()),
-                pickable: true,
                 keybinding: keybinding.map(|item| item.keybinding.iter().map(|chord| chord.key_caps()).collect()).unwrap_or_default(),
                 ..Item::default()
             }));
@@ -429,7 +427,6 @@ impl Workbench {
                 handle: accepts.len() as i64,
                 label: pick.label.clone(),
                 description: pick.description,
-                pickable: true,
                 buttons,
                 keybinding: keybinding.map(|item| item.keybinding.iter().map(|chord| chord.key_caps()).collect()).unwrap_or_default(),
                 label_highlights: pick.label_highlights,
@@ -439,7 +436,7 @@ impl Workbench {
             accepts.push(Accept::Command { id: pick.id, label: pick.label });
         }
         if accepts.is_empty() && !filter.is_empty() {
-            entries = vec![Entry::Item(Item { handle: 0, label: "No matching commands".into(), pickable: true, ..Item::default() })];
+            entries = vec![Entry::Item(Item { handle: 0, label: "No matching commands".into(), ..Item::default() })];
             accepts = vec![Accept::Nothing];
         }
         (entries, accepts)

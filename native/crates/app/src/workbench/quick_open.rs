@@ -136,7 +136,7 @@ impl Workbench {
         let global_matcher = matcher_for(None);
         move |path: &Path, has_sibling: Option<&dyn Fn(&str) -> bool>| {
             let absolute = path.to_string_lossy();
-            let folder = workspace.as_ref().and_then(|workspace| workspace.folder_of(path).map(|folder| (workspace, folder)));
+            let folder = workspace.as_ref().and_then(|workspace| workspace.folder_of_resource("file", path).map(|folder| (workspace, folder)));
             let ((matcher, has_absolute_path), relative) = match folder {
                 Some((workspace, folder)) => {
                     let index = workspace.folders.iter().position(|candidate| candidate == folder).expect("folder of this workspace");
@@ -220,7 +220,7 @@ impl Workbench {
             }
         }
         if accepts.is_empty() && !original_filter.is_empty() {
-            entries = vec![Entry::Item(Item { handle: 0, label: "No matching results".into(), pickable: true, ..Item::default() })];
+            entries = vec![Entry::Item(Item { handle: 0, label: "No matching results".into(), ..Item::default() })];
             accepts = vec![Accept::Nothing];
         }
         Some((entries, accepts, loading))
@@ -239,7 +239,6 @@ impl Workbench {
             handle,
             label: pick.label.clone(),
             description: Some(pick.description.clone()).filter(|description| !description.is_empty()),
-            pickable: true,
             file_icon: Some(pick.path.clone()),
             buttons,
             label_highlights: pick.label_highlights.clone(),

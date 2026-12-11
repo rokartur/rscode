@@ -168,7 +168,7 @@ fn a_dependency_a_virtual_workspace_disables_is_not_supported_there(cx: &mut Tes
 fn a_dependency_restricted_mode_disables_offers_to_manage_trust(cx: &mut TestAppContext) {
     let (workbench, cx, _) = open(cx, "restricted");
     workbench.update(cx, |workbench, _| {
-        let startup = crate::workspace_trust::Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage::Storage::in_memory() };
+        let startup = crate::workspace_trust::Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage::Storage::in_memory(), user_data: std::path::Path::new("") };
         workbench.workspace_trust = crate::workspace_trust::WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
         workbench.extensions.push(ScannedExtension { id: "pub.ext".into(), location: "/x".into(), description: json!({ "name": "ext", "displayName": "My Ext" }) });
         workbench.extensions_viewlet.installed.push(ScannedExtension { id: "pub.dep".into(), location: "/dep".into(), description: json!({ "name": "dep", "displayName": "The Dep", "main": "./dep.js" }) });

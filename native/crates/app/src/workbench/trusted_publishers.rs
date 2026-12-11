@@ -43,7 +43,7 @@ impl Workbench {
             input.can_select_many = true;
             input.title = Some("Manage Trusted Extension Publishers".into());
             input.placeholder = Some("Choose which publishers to trust".into());
-            input.set_items(items.iter().enumerate().map(|(handle, (publisher, label))| crate::quick_input::Entry::Item(Item { handle: handle as i64, label: label.clone(), description: Some(publisher.clone()), pickable: true, picked: true, ..Item::default() })).collect());
+            input.set_items(items.iter().enumerate().map(|(handle, (publisher, label))| crate::quick_input::Entry::Item(Item { handle: handle as i64, label: label.clone(), description: Some(publisher.clone()), picked: true, ..Item::default() })).collect());
             let picked = workbench.choose(input, window, cx);
             cx.spawn(async move |workbench, cx| {
                 let Ok(Ok(Value::Array(picked))) = picked.await else { return };

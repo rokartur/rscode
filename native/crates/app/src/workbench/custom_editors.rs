@@ -600,13 +600,13 @@ impl Workbench {
                 (false, true) => Some("Default".to_owned()),
                 (false, false) => None,
             };
-            entries.push(Entry::Item(Item { handle: ids.len() as i64, label, description, detail: Some(detail), pickable: true, ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: ids.len() as i64, label, description, detail: Some(detail), ..Item::default() }));
             ids.push(id);
         }
         if !configure_default && path.extension().is_some() {
             entries.push(Entry::Separator(None));
             let label = format!("Configure default editor for '{pattern}'...");
-            entries.push(Entry::Item(Item { handle: ids.len() as i64, label, pickable: true, ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: ids.len() as i64, label, ..Item::default() }));
             ids.push(CONFIGURE_DEFAULT_ID.to_owned());
         }
         let basename = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();

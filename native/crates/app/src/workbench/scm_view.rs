@@ -463,7 +463,7 @@ impl Workbench {
     /// the label.
     pub(super) fn scm_repository_name(&self, provider: &Provider) -> String {
         let Some(root) = provider.root_uri["path"].as_str().map(std::path::Path::new) else { return provider.label.clone() };
-        if let Some(folder) = self.workspace().and_then(|workspace| workspace.folder_of(root)).filter(|folder| folder.fs_path() == root) {
+        if let Some(folder) = self.workspace().and_then(|workspace| workspace.folder_of_resource(provider.root_uri["scheme"].as_str().unwrap_or("file"), root)).filter(|folder| folder.fs_path() == root) {
             return folder.name.clone();
         }
         root.file_name().map_or_else(|| provider.label.clone(), |name| name.to_string_lossy().into_owned())

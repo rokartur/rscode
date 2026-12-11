@@ -452,10 +452,10 @@ impl Settings {
         self.workspace.as_ref().and_then(|workspace| workspace.file.as_deref())
     }
 
-    /// The folder of `resource`, as `IWorkspaceContextService.getWorkspaceFolder` finds it, when it is on the local
-    /// disk: a folder of another scheme has its files behind its file system provider.
+    /// The folder of the local `resource`, as `IWorkspaceContextService.getWorkspaceFolder` finds `URI.file` of it: a
+    /// `file` folder, also under a nearer folder of another scheme at its path.
     fn folder_of(&self, resource: Option<&Path>) -> Option<&Path> {
-        self.workspace.as_ref()?.folder_of(resource?)?.local_path()
+        self.workspace.as_ref()?.folder_of_resource("file", resource?)?.local_path()
     }
 
     /// The settings, tasks, launch and mcp files whose changes `reload_changed_files` reads.
@@ -1307,5 +1307,24 @@ mod tests {
         assert_eq!(read(&fixture.settings, &root.join("folder/a.txt")), Some(json!(false)), "a removed file folder's layer goes");
         fixture.settings.set_workspace_folders(vec![file(&root), vfs(&root)]);
         check(&fixture.settings, "set_workspace_folders");
+    }
+
+    /// `getWorkspaceFolder(URI.file(path))` keys by scheme: a local file under a folder of another scheme nested in a
+    /// `file` folder still takes the `file` folder's settings, and its folder settings are that folder's.
+    #[test]
+    fn a_local_file_under_a_nested_folder_of_another_scheme_takes_its_file_folders_settings() {
+        use crate::workspace::WorkspaceFolder;
+        let workspace = |root: &Path| {
+            let vfs = WorkspaceFolder::new(crate::uri::Uri::new("vscode-vfs", "github", &crate::uri::Uri::file(&root.join("folder/vfs").to_string_lossy()).path, "", "").unwrap(), "vfs".into());
+            Workspace { file: Some(root.join("w.code-workspace")), folders: vec![WorkspaceFolder::file(root.join("folder"), "folder".into()), vfs], transient: false }
+        };
+        let mut fixture = Fixture::with_workspace("nested-vfs-folder", |root| Some(workspace(root)));
+        let root = fixture.root.clone();
+        std::fs::create_dir_all(root.join("folder/.vscode")).unwrap();
+        std::fs::write(root.join("folder/.vscode/settings.json"), r#"{ "files.trimFinalNewlines": true }"#).unwrap();
+        fixture.settings = Settings::load(Registry::with_extensions(&[]), root.join("User"), Some(workspace(&root)));
+        let resource = root.join("folder/vfs/a.txt");
+        assert_eq!(fixture.settings.get_value(Some("files.trimFinalNewlines"), &Overrides { resource: Some(&resource), ..Overrides::default() }), Some(json!(true)));
+        assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&resource)), Some(Ok(root.join("folder/.vscode/settings.json"))));
     }
 }

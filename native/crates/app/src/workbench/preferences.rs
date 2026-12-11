@@ -135,7 +135,12 @@ impl Workbench {
                 .spawn(async move {
                     let index = picked.await.ok().and_then(Result::ok).and_then(|picked| picked.as_u64()).map(|index| index as usize);
                     let folder = index.and_then(|index| Some((index, folders.get(index)?)));
-                    let folder = folder.map_or(Value::Null, |(index, folder)| json!({ "uri": crate::editor::uri_value("file", folder.fs_path()), "name": folder.name, "index": index }));
+                    // workspaceCommands.ts answers `IWorkspaceFolder.uri`: a folder of another scheme its own URI.
+                    let uri = |folder: &config::workspace::WorkspaceFolder| match folder.local_path() {
+                        Some(path) => crate::editor::uri_value("file", path),
+                        None => folder.uri().to_json(),
+                    };
+                    let folder = folder.map_or(Value::Null, |(index, folder)| json!({ "uri": uri(folder), "name": folder.name, "index": index }));
                     let _ = sender.send(Ok(folder));
                 })
                 .detach();
@@ -344,7 +349,7 @@ impl Workbench {
             .map(|(handle, folder)| {
                 let parent = folder.fs_path().parent().map(|parent| path_label(parent, Some(&workspace))).unwrap_or_default();
                 let description = (parent != folder.name).then_some(parent);
-                Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description, pickable: true, ..Item::default() })
+                Entry::Item(Item { handle: handle as i64, label: folder.name.clone(), description, ..Item::default() })
             })
             .collect();
         let mut input = QuickInput::new(0, Kind::QuickPick);

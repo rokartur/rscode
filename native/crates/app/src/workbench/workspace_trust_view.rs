@@ -1,7 +1,10 @@
 //! workspace.contribution.ts `WorkspaceTrustUXHandler`: the Restricted Mode status entry and banner of an untrusted
 //! window, and the Workspaces trust commands.
 
+use std::path::PathBuf;
+
 use exthost::extension_management::Job;
+use exthost::main_thread::serialized_error;
 use exthost::scan::ScannedExtension;
 use futures::channel::oneshot;
 use gpui::{Context, Div, ParentElement, Rgba, Stateful, Window};
@@ -15,7 +18,8 @@ use super::hover::{HoverContent, HoverOptions};
 use crate::commands::Outcome;
 use crate::main_thread_status_bar::StatusEntry;
 use crate::quick_input::path_label;
-use crate::workspace_trust::{BANNER_DISMISSED_KEY, STARTUP_PROMPT_SHOWN_KEY};
+use crate::uri::Uri;
+use crate::workspace_trust::{BANNER_DISMISSED_KEY, STARTUP_PROMPT_SHOWN_KEY, TrustUri};
 
 #[cfg(test)]
 mod tests;
@@ -37,6 +41,13 @@ impl Workbench {
     pub(crate) fn show_trust_modal_on_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.workspace() else { return };
         if !self.workspace_trust.enabled || self.workspace_trust.is_trusted() {
+            return;
+        }
+        // "Don't show modal prompt for virtual workspaces by default": virtualWorkspace.ts `isVirtualWorkspace` (every
+        // folder virtual; the workspace file is a `file` path here, so a window without folders is not), unless a folder
+        // is `http` or `https` (`matchesSomeScheme`, ignoring case).
+        let network = workspace.folders.iter().any(|folder| crate::trusted_domains::is_http(folder.uri()));
+        if workspace.is_virtual() && !network {
             return;
         }
         let prompt = self.setting("security.workspace.trust.startupPrompt");
@@ -140,21 +151,31 @@ impl Workbench {
         Outcome::Pending(receiver)
     }
 
-    /// mainThreadWorkspace.ts `$isResourceTrusted`: `getUriTrustInfo`, which knows `file` folders only.
+    /// mainThreadWorkspace.ts `$isResourceTrusted`: `getUriTrustInfo` of the revived URI, any scheme.
     pub(crate) fn is_resource_trusted(&self, uri: &Value) -> Outcome {
         if !self.workspace_trust.enabled {
             return Outcome::Ready(Ok(json!(true)));
         }
-        Outcome::Ready(uri_parts(uri).map(|(scheme, path)| json!(scheme == "file" && self.workspace_trust.uri_trust_info(&path).0)))
+        // `URI.revive`: a `file` URI's authority is part of its `fsPath` (`//host/..`).
+        let revived = uri_parts(uri).and_then(|_| Uri::from_json(uri).map_err(|error| serialized_error(&error)));
+        Outcome::Ready(revived.map(|uri| json!(self.workspace_trust.is_uri_trusted(&TrustUri::of(&uri)))))
     }
 
-    /// `completeWorkspaceTrustRequest(true)`.
+    /// `completeWorkspaceTrustRequest(true)`; a refused trust cancels the request (`undefined`) and shows the error.
     fn complete_workspace_trust_request(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let empty_window_trusted = self.setting("security.workspace.trust.emptyWindow") == true;
         let changed = self.workspace_trust.set_workspace_trust(true, &mut self.workspace_storage.lock().unwrap(), empty_window_trusted);
-        self.resolve_workspace_trust_requests(json!(true));
-        if changed {
-            self.workspace_trust_changed(window, cx);
+        match changed {
+            Ok(changed) => {
+                self.resolve_workspace_trust_requests(json!(true));
+                if changed {
+                    self.workspace_trust_changed(window, cx);
+                }
+            }
+            Err(error) => {
+                self.resolve_workspace_trust_requests(Value::Null);
+                self.notify_error(error);
+            }
         }
     }
 
@@ -170,15 +191,19 @@ impl Workbench {
     /// `setWorkspaceTrust` from the Workspace Trust editor's Trust and Don't Trust buttons.
     pub(super) fn set_workspace_trust(&mut self, trusted: bool, window: &mut Window, cx: &mut Context<Self>) {
         let empty_window_trusted = self.setting("security.workspace.trust.emptyWindow") == true;
-        if self.workspace_trust.set_workspace_trust(trusted, &mut self.workspace_storage.lock().unwrap(), empty_window_trusted) {
-            self.workspace_trust_changed(window, cx);
+        let changed = self.workspace_trust.set_workspace_trust(trusted, &mut self.workspace_storage.lock().unwrap(), empty_window_trusted);
+        match changed {
+            Ok(true) => self.workspace_trust_changed(window, cx),
+            Ok(false) => {}
+            Err(error) => self.notify_error(error),
         }
     }
 
     /// `setUrisTrust` from the Workspace Trust editor's trusted folders table.
-    pub(super) fn set_trusted_folders(&mut self, paths: &[std::path::PathBuf], trusted: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_trusted_folders(&mut self, paths: &[PathBuf], trusted: bool, window: &mut Window, cx: &mut Context<Self>) {
         let empty_window_trusted = self.setting("security.workspace.trust.emptyWindow") == true;
-        if self.workspace_trust.set_uris_trust(paths, trusted, &mut self.workspace_storage.lock().unwrap(), empty_window_trusted) {
+        let uris: Vec<TrustUri> = paths.iter().cloned().map(TrustUri::File).collect();
+        if self.workspace_trust.set_uris_trust(&uris, trusted, &mut self.workspace_storage.lock().unwrap(), empty_window_trusted) == Ok(true) {
             self.workspace_trust_changed(window, cx);
         }
         cx.notify();

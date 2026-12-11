@@ -25,7 +25,24 @@ pub struct WindowDiagnostics {
     pub id: u64,
     pub pid: u32,
     pub title: String,
-    pub folders: Vec<std::path::PathBuf>,
+    pub folders: Vec<DiagnosticsFolder>,
+}
+
+/// An entry of `folderURIs`: a `file` folder by its path, which `formatWorkspaceMetadata` counts on the disk, or a
+/// folder of another scheme by `uri.toString()`, which it never reads ("Workspace stats not available").
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub enum DiagnosticsFolder {
+    Local(std::path::PathBuf),
+    Other(String),
+}
+
+impl From<&config::workspace::WorkspaceFolder> for DiagnosticsFolder {
+    fn from(folder: &config::workspace::WorkspaceFolder) -> Self {
+        match folder.local_path() {
+            Some(path) => DiagnosticsFolder::Local(path.to_path_buf()),
+            None => DiagnosticsFolder::Other(folder.uri().to_string(false)),
+        }
+    }
 }
 
 /// `WorkspaceStats`: counts sorted by count, highest first.
@@ -243,18 +260,27 @@ fn format_process_item(main_pid: u32, names: &HashMap<u32, String>, output: &mut
 
 fn format_workspace_metadata(info: &MainDiagnostics, stats: &dyn Fn(&Path) -> WorkspaceStats) -> String {
     let mut output = Vec::new();
+    let mut local = Vec::new();
+    // Upstream pushes every window's header and every folder of another scheme's line at once, and each `file`
+    // folder's stats once they resolve (`Promise.all`), so those come after all windows.
     for window in info.windows.iter().filter(|window| !window.folders.is_empty()) {
         output.push(format!("|  Window ({})", window.title));
         for folder in &window.folders {
-            let stats = stats(folder);
-            let count = match stats.max_files_reached {
-                true => format!("more than {} files", stats.file_count),
-                false => format!("{} files", stats.file_count),
-            };
-            let name = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-            output.push(format!("|    Folder ({name}): {count}"));
-            output.push(format_workspace_stats(&stats));
+            match folder {
+                DiagnosticsFolder::Local(folder) => local.push(folder),
+                DiagnosticsFolder::Other(uri) => output.push(format!("|    Folder ({uri}): Workspace stats not available.")),
+            }
         }
+    }
+    for folder in local {
+        let stats = stats(folder);
+        let count = match stats.max_files_reached {
+            true => format!("more than {} files", stats.file_count),
+            false => format!("{} files", stats.file_count),
+        };
+        let name = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        output.push(format!("|    Folder ({name}): {count}"));
+        output.push(format_workspace_stats(&stats));
     }
     output.join("\n")
 }

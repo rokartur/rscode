@@ -1208,9 +1208,9 @@ const IMPORT_URL_HANDLE: i64 = 0;
 fn import_items(value: &str) -> Vec<Entry> {
     let mut items = Vec::new();
     if !value.is_empty() {
-        items.push(Entry::Item(Item { handle: IMPORT_URL_HANDLE, label: value.to_owned(), description: Some("Import from URL".into()), pickable: true, ..Item::default() }));
+        items.push(Entry::Item(Item { handle: IMPORT_URL_HANDLE, label: value.to_owned(), description: Some("Import from URL".into()), ..Item::default() }));
     }
-    items.push(Entry::Item(Item { handle: 1, label: "Select File...".into(), pickable: true, ..Item::default() }));
+    items.push(Entry::Item(Item { handle: 1, label: "Select File...".into(), ..Item::default() }));
     items
 }
 

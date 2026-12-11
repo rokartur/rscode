@@ -199,7 +199,7 @@ fn open_folder_link(workbench: &WeakEntity<Workbench>, uri: &Uri, cx: &mut Async
     let path = PathBuf::from(&uri.path);
     workbench
         .update_in(cx, |workbench, window, cx| {
-            let inside = workbench.workspace().is_some_and(|workspace| workspace.folders.iter().any(|folder| path.starts_with(folder.fs_path())));
+            let inside = workbench.workspace().is_some_and(|workspace| workspace.folders.iter().any(|folder| folder.holds_file(&path)));
             if !inside || !path.is_dir() {
                 return false;
             }
@@ -351,7 +351,7 @@ async fn configure_trusted_domains(workbench: &WeakEntity<Workbench>, trusted: V
     }
     choices.push(("Trust all domains (disables link protection)".into(), Some("*".into())));
     choices.push(("Manage Trusted Domains".into(), None));
-    let items = choices.iter().enumerate().map(|(handle, (label, _))| Entry::Item(Item { handle: handle as i64, label: label.clone(), pickable: true, ..Item::default() })).collect();
+    let items = choices.iter().enumerate().map(|(handle, (label, _))| Entry::Item(Item { handle: handle as i64, label: label.clone(), ..Item::default() })).collect();
     let mut input = QuickInput::new(0, Kind::QuickPick);
     input.set_items(items);
     input.set_active_items(&[0]);
@@ -471,11 +471,11 @@ fn choose_opener(valid: &[(UriOpener, u64)]) -> Choice {
 
 /// `showOpenerPrompt`: the openers, the default browser, and a way to configure the default.
 async fn prompt_for_opener(workbench: &WeakEntity<Workbench>, openers: Vec<UriOpener>, href: &str, source: &Uri, cx: &mut AsyncWindowContext) -> bool {
-    let mut items: Vec<Entry> = openers.iter().enumerate().map(|(handle, opener)| Entry::Item(Item { handle: handle as i64, label: opener.label.clone(), pickable: true, ..Item::default() })).collect();
+    let mut items: Vec<Entry> = openers.iter().enumerate().map(|(handle, opener)| Entry::Item(Item { handle: handle as i64, label: opener.label.clone(), ..Item::default() })).collect();
     let default_handle = openers.len() as i64;
-    items.push(Entry::Item(Item { handle: default_handle, label: "Open in Default Browser".into(), pickable: true, ..Item::default() }));
+    items.push(Entry::Item(Item { handle: default_handle, label: "Open in Default Browser".into(), ..Item::default() }));
     items.push(Entry::Separator(None));
-    items.push(Entry::Item(Item { handle: default_handle + 1, label: "Configure default opener...".into(), pickable: true, ..Item::default() }));
+    items.push(Entry::Item(Item { handle: default_handle + 1, label: "Configure default opener...".into(), ..Item::default() }));
     let mut input = QuickInput::new(0, Kind::QuickPick);
     input.placeholder = Some(format!("How would you like to open: {}", Uri::parse(href).map(|uri| uri.to_string(false)).unwrap_or_else(|_| href.to_owned())));
     input.set_items(items);
@@ -599,7 +599,7 @@ mod tests {
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
             let mut storage = storage::Storage::in_memory();
-            let startup = Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage };
+            let startup = Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage, user_data: std::path::Path::new("") };
             workbench.workspace_trust = WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
             workbench
         });

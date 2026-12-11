@@ -2,14 +2,16 @@
 //! model after `files.autoSaveDelay`, when the editor loses the focus or when the window does.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use config::configuration::Overrides;
+use config::workspace::Workspace;
 use gpui::Context;
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::host_requests::uri_parts;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
 use crate::editor::OpenEditor;
 use crate::markers::{ERROR, ReadOptions};
@@ -83,6 +85,15 @@ pub fn auto_save_configuration(files: &Value, inside_workspace: impl FnOnce() ->
     configuration
 }
 
+/// configurationService.ts `isInsideWorkspace` is `getWorkspaceFolder(resource)`: a folder of the resource's scheme.
+fn in_workspace_folder(workspace: &Workspace, scheme: &str, path: &Path) -> bool {
+    if scheme == "file" {
+        return workspace.folders.iter().any(|folder| folder.holds_file(path));
+    }
+    // A model's path leads with the URI's `//authority` (`uri_parts`), where the folder's `fs_path` drops it.
+    workspace.folders.iter().filter(|folder| folder.uri().scheme == scheme).any(|folder| uri_parts(&folder.uri().to_json()).is_ok_and(|(_, root)| path.starts_with(root)))
+}
+
 /// `getAutoSaveMode`; `has_errors` is asked only for a resource with `autoSaveWhenNoErrors`.
 pub fn auto_save_mode(configuration: &AutoSaveConfiguration, reason: Option<SaveReason>, has_errors: impl FnOnce() -> bool) -> AutoSaveMode {
     let Some(auto_save) = configuration.auto_save else { return AutoSaveMode::Off(Disabled::Settings) };
@@ -135,7 +146,7 @@ impl Workbench {
             None => Overrides::default(),
         };
         let files = self.settings.lock().unwrap().get_value(Some("files"), &overrides).unwrap_or(Value::Null);
-        let inside_workspace = || model.is_none() || self.workspace().is_some_and(|workspace| workspace.folders.iter().any(|folder| model.unwrap().document().path.starts_with(folder.fs_path())));
+        let inside_workspace = || model.is_none_or(|model| self.workspace().is_some_and(|workspace| in_workspace_folder(workspace, &model.document().scheme, &model.document().path)));
         auto_save_configuration(&files, inside_workspace)
     }
 

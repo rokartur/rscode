@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use config::configuration::Overrides;
 use config::registry::Scope;
-use config::workspace::{UNTITLED_WORKSPACE_NAME, Workspace, WorkspaceFolder, is_untitled_workspace, rewrite_for_new_location, stored_folder, stored_uri_folder, updated_folders};
+use config::workspace::{UNTITLED_WORKSPACE_NAME, Workspace, WorkspaceFolder, folder_key, is_untitled_workspace, rewrite_for_new_location, stored_folder, stored_uri_folder, updated_folders};
 use gpui::{AsyncWindowContext, Context, PromptLevel, WeakEntity, Window};
 use serde_json::{Value, json};
 
@@ -29,6 +29,19 @@ pub fn file_folder_to_add(path: PathBuf, name: Option<String>) -> FolderToAdd {
     (WorkspaceFolder::file(without_trailing_separator(path), String::new()), name)
 }
 
+/// A folder of another scheme to add, without a trailing separator (`removeTrailingPathSeparator`, resources.ts
+/// `hasTrailingPathSeparator`): one `/` off a path longer than `/` whose `fsPath` is not a drive root.
+pub fn uri_folder_to_add(uri: crate::uri::Uri, name: Option<String>) -> FolderToAdd {
+    let drive_root = matches!(uri.fs_path().as_bytes(), [letter, b':', b'/' | b'\\'] if letter.is_ascii_alphabetic());
+    let uri = match uri.path.len() > 1 && uri.path.ends_with('/') && !drive_root {
+        true => uri.with(|uri| {
+            uri.path.pop();
+        }).unwrap_or(uri),
+        false => uri,
+    };
+    (WorkspaceFolder::new(uri, String::new()), name)
+}
+
 impl Workbench {
     pub(super) fn register_workspace_editing_commands(&mut self) {
         for id in ["addRootFolder", "workbench.action.addRootFolder"] {
@@ -43,9 +56,7 @@ impl Workbench {
         });
         // fileCommands.ts REMOVE_ROOT_FOLDER_COMMAND_ID: the selected roots, else the picker.
         self.commands.register("removeRootFolder", |workbench, args, window, cx| {
-            let folders: Vec<PathBuf> = workbench.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect()).unwrap_or_default();
-            let selected = workbench.multi_selected_resources(&args, window);
-            let roots: Vec<PathBuf> = selected.into_iter().filter(|path| folders.contains(path)).collect();
+            let roots = workbench.selected_roots(&args, window);
             match roots.is_empty() {
                 true => workbench.pick_and_remove_folder(window, cx),
                 false => workbench.remove_workspace_folders(&roots, false, window, cx),
@@ -82,7 +93,7 @@ impl Workbench {
             };
             to_add.push(match uri.scheme.as_str() {
                 "file" => file_folder_to_add(PathBuf::from(uri.fs_path()), name),
-                _ => (WorkspaceFolder::new(uri, String::new()), name),
+                _ => uri_folder_to_add(uri, name),
             });
         }
         self.show_status(folders_status_message(extension, to_add.len(), delete_count), Duration::from_secs(10), window, cx);
@@ -92,31 +103,36 @@ impl Workbench {
     /// `updateFolders(index, deleteCount, foldersToAdd, { force })`: unless `force`, the folders that leave and are not
     /// added again ask for the remove-folder confirmation first (`getLeavingFolders`).
     pub(crate) fn update_workspace_folders(&mut self, index: usize, delete_count: usize, to_add: Vec<FolderToAdd>, force: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
-        let folders: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect()).unwrap_or_default();
-        let to_delete: Vec<PathBuf> = folders.iter().skip(index).take(delete_count).cloned().collect();
-        let leaving: Vec<PathBuf> = to_delete.iter().filter(|folder| !to_add.iter().any(|(added, _)| same_path(added.fs_path(), folder))).cloned().collect();
+        // The folders to delete are taken before the confirmation awaits: a change meanwhile does not move them.
+        let to_delete: Vec<WorkspaceFolder> = self.workspace().map(|workspace| workspace.folders.iter().skip(index).take(delete_count).cloned().collect()).unwrap_or_default();
+        let leaving: Vec<WorkspaceFolder> = to_delete.iter().filter(|folder| !to_add.iter().any(|(added, _)| same_folder(added, folder))).cloned().collect();
         if !force && let Some(confirmed) = self.confirm_remove_folders(&leaving, window, cx) {
             cx.spawn_in(window, async move |workbench, cx| {
                 if confirmed.await {
-                    let _ = workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(index, delete_count, to_add, true, window, cx).map_err(|error| workbench.notify_error(error)));
+                    let _ = workbench.update_in(cx, |workbench, window, cx| workbench.change_workspace_folders(index, to_add, &to_delete, window, cx).map_err(|error| workbench.notify_error(error)));
                 }
             })
             .detach();
             return Ok(());
         }
+        self.change_workspace_folders(index, to_add, &to_delete, window, cx)
+    }
+
+    /// `updateFolders` once confirmed: `to_delete` removed and `to_add` added at `index`.
+    fn change_workspace_folders(&mut self, index: usize, to_add: Vec<FolderToAdd>, to_delete: &[WorkspaceFolder], window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         match (to_add.is_empty(), to_delete.is_empty()) {
             (true, true) => Ok(()),
             (false, true) => self.add_workspace_folders(to_add, Some(index), window, cx),
             (true, false) => {
-                self.remove_workspace_folders(&to_delete, true, window, cx);
+                self.remove_workspace_folders(to_delete, true, window, cx);
                 Ok(())
             }
-            (false, false) if self.includes_single_folder_workspace(&to_delete) => {
+            (false, false) if self.includes_single_folder_workspace(to_delete) => {
                 self.create_and_enter_workspace(to_add, None, window, cx);
                 Ok(())
             }
             (false, false) if !self.in_workspace() => self.add_workspace_folders(to_add, Some(index), window, cx),
-            (false, false) => self.write_workspace_folders(&to_add, &to_delete, Some(index), window, cx),
+            (false, false) => self.write_workspace_folders(&to_add, to_delete, Some(index), window, cx),
         }
     }
 
@@ -144,7 +160,7 @@ impl Workbench {
     }
 
     /// `removeFolders(folders, { force })`: removing a folder window's folder enters an empty untitled workspace.
-    fn remove_workspace_folders(&mut self, to_remove: &[PathBuf], force: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn remove_workspace_folders(&mut self, to_remove: &[WorkspaceFolder], force: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !force && let Some(confirmed) = self.confirm_remove_folders(to_remove, window, cx) {
             let to_remove = to_remove.to_vec();
             cx.spawn_in(window, async move |workbench, cx| {
@@ -168,9 +184,11 @@ impl Workbench {
 
     /// `confirmRemoveFolders` with the `onWillRemoveFolders` vetoes of abstractTaskService.ts and debugService.ts:
     /// `None` when nothing runs against `folders`; else the "Stop and Remove" confirmation, true once what runs stopped.
-    fn confirm_remove_folders(&mut self, folders: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Task<bool>> {
+    fn confirm_remove_folders(&self, folders: &[WorkspaceFolder], window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::Task<bool>> {
+        // Tasks and debug sessions run in local folders only.
+        let paths: Vec<PathBuf> = folders.iter().filter_map(WorkspaceFolder::local_path).map(Path::to_path_buf).collect();
         let mut reasons: Vec<String> = Vec::new();
-        for reason in self.task_remove_folders_vetoes(folders).into_iter().chain(self.debug_remove_folders_veto(folders)) {
+        for reason in self.task_remove_folders_vetoes(&paths).into_iter().chain(self.debug_remove_folders_veto(&paths)) {
             if !reasons.contains(&reason) {
                 reasons.push(reason);
             }
@@ -178,26 +196,20 @@ impl Workbench {
         if reasons.is_empty() {
             return None;
         }
-        let workspace_folders = self.workspace().map(|workspace| workspace.folders.clone()).unwrap_or_default();
-        let name = |path: &PathBuf| match workspace_folders.iter().find(|folder| same_path(folder.fs_path(), path)) {
-            Some(folder) => folder.name.clone(),
-            None => path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
-        };
-        let names: Vec<String> = folders.iter().map(name).collect();
+        let names: Vec<String> = folders.iter().map(|folder| folder.name.clone()).collect();
         let message = match names.as_slice() {
             [name] => format!("Remove the folder '{name}'?"),
             names => format!("Remove the folders {}?", names.join(", ")),
         };
         let detail = format!("{}\n\nRemoving stops them.", reasons.join("\n"));
         let answer = dialog::show_message_box(window, dialog::InTests::Confirm, PromptLevel::Warning, &message, Some(&detail), &["Stop and Remove", "Cancel"], None, cx);
-        let folders = folders.to_vec();
         Some(cx.spawn_in(window, async move |workbench, cx| {
             if !matches!(answer.await, Ok((0, _))) {
                 return false;
             }
             let Ok(sessions_ended) = workbench.update_in(cx, |workbench, window, cx| {
-                workbench.terminate_tasks_in_folders(&folders, window, cx);
-                workbench.stop_debug_sessions_in_folders(&folders, window, cx)
+                workbench.terminate_tasks_in_folders(&paths, window, cx);
+                workbench.stop_debug_sessions_in_folders(&paths, window, cx)
             }) else {
                 return false;
             };
@@ -208,7 +220,7 @@ impl Workbench {
 
     /// configurationService.ts `doUpdateFolders` and `setFolders`: the workspace file's `folders` written, then the
     /// window follows (`onWorkspaceConfigurationChanged`).
-    fn write_workspace_folders(&mut self, to_add: &[FolderToAdd], to_remove: &[PathBuf], index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
+    fn write_workspace_folders(&mut self, to_add: &[FolderToAdd], to_remove: &[WorkspaceFolder], index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         let file = self.workspace().and_then(|workspace| workspace.file.clone()).expect("called in a workspace");
         let content = std::fs::read_to_string(&file).map_err(|error| error.to_string())?;
         let raw = config::json::parse(&content, &mut Vec::new(), config::json::ParseOptions { allow_trailing_comma: true, allow_empty_content: true, ..Default::default() }).unwrap_or_default();
@@ -227,7 +239,9 @@ impl Workbench {
     pub(super) fn workspace_folders_changed(&mut self, change: &config::model::Change, before: Vec<config::indentation::CreationOptions>, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let Some(workspace) = self.settings.lock().unwrap().workspace.clone() else { return };
         let Some(tree) = self.folder.as_mut() else { return };
-        let first_changed = tree.workspace.folders.first().map(|folder| folder.fs_path()) != workspace.folders.first().map(|folder| folder.fs_path());
+        // relauncher.contribution.ts compares the first folder's URI (`isEqual` of `extUri`: the path's case kept).
+        let uri = |folder: &WorkspaceFolder| folder.uri().to_string(false);
+        let first_changed = tree.workspace.folders.first().map(uri) != workspace.folders.first().map(uri);
         tree.workspace = workspace.clone();
         self.host.send_workspace_data(&workspace);
         self.configuration_changed(change, before, cx);
@@ -328,7 +342,8 @@ impl Workbench {
         std::fs::write(target, rewrite_for_new_location(&content, source, target))?;
         if self.workspace().is_some() && self.workspace_trust.is_trusted() {
             let empty_window_trusted = self.setting("security.workspace.trust.emptyWindow") == true;
-            self.workspace_trust.set_uris_trust(&[target.to_path_buf()], true, &mut self.workspace_storage.lock().unwrap(), empty_window_trusted);
+            let target = crate::workspace_trust::TrustUri::File(target.to_path_buf());
+            let _ = self.workspace_trust.set_uris_trust(&[target], true, &mut self.workspace_storage.lock().unwrap(), empty_window_trusted);
         }
         Ok(())
     }
@@ -509,7 +524,7 @@ impl Workbench {
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(Ok(Value::Number(index))) = picked.await else { return };
             let Some(folder) = index.as_u64().and_then(|index| workspace.folders.get(index as usize)) else { return };
-            let folder = folder.fs_path().to_path_buf();
+            let folder = folder.clone();
             let _ = workbench.update_in(cx, |workbench, window, cx| workbench.remove_workspace_folders(&[folder], false, window, cx));
         })
         .detach();
@@ -520,9 +535,9 @@ impl Workbench {
     }
 
     /// `includesSingleFolderWorkspace`.
-    fn includes_single_folder_workspace(&self, folders: &[PathBuf]) -> bool {
+    fn includes_single_folder_workspace(&self, folders: &[WorkspaceFolder]) -> bool {
         match self.workspace().filter(|workspace| workspace.file.is_none()) {
-            Some(workspace) => folders.iter().any(|folder| same_path(folder, workspace.folders[0].fs_path())),
+            Some(workspace) => folders.iter().any(|folder| same_folder(folder, &workspace.folders[0])),
             None => false,
         }
     }
@@ -640,12 +655,9 @@ fn move_backups(user_data: &Path, from: &Path, to: &Path) -> std::io::Result<()>
     std::fs::rename(from, to)
 }
 
-/// `isEqualAuthority` and `isEqual` of two folders: the same scheme and path, a `file` path ignoring case.
+/// `extUri.isEqual` of two folders: their comparison keys.
 fn same_folder(a: &WorkspaceFolder, b: &WorkspaceFolder) -> bool {
-    match (a.local_path(), b.local_path()) {
-        (Some(a), Some(b)) => same_path(a, b),
-        _ => a.uri() == b.uri(),
-    }
+    folder_key(a) == folder_key(b)
 }
 
 pub(super) fn same_path(a: &Path, b: &Path) -> bool {

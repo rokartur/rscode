@@ -418,7 +418,7 @@ impl Workbench {
             let mut target_platform = found.target_platform;
             if options.len() > 1 {
                 options.sort_by_key(|(_, label)| label.to_lowercase());
-                let items = options.iter().enumerate().map(|(handle, (_, label))| Entry::Item(Item { handle: handle as i64, label: (*label).into(), pickable: true, ..Item::default() })).collect();
+                let items = options.iter().enumerate().map(|(handle, (_, label))| Entry::Item(Item { handle: handle as i64, label: (*label).into(), ..Item::default() })).collect();
                 let mut input = QuickInput::new(0, Kind::QuickPick);
                 input.placeholder = Some("Please select the platform for which you want to download the VSIX".into());
                 input.set_items(items);
@@ -751,7 +751,7 @@ fn version_pick(versions: &[GalleryVersion], current: Option<&str>, placeholder:
         if current == Some(version.version.as_str()) {
             description.push_str(" (current)");
         }
-        items.push(Entry::Item(Item { handle: handle as i64, id: Some(version.version.clone()), label: version.version.clone(), description: Some(description), pickable: true, ..Item::default() }));
+        items.push(Entry::Item(Item { handle: handle as i64, id: Some(version.version.clone()), label: version.version.clone(), description: Some(description), ..Item::default() }));
     }
     let mut input = QuickInput::new(0, Kind::QuickPick);
     input.placeholder = Some(placeholder.into());

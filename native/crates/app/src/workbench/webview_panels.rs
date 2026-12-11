@@ -808,7 +808,7 @@ impl Workbench {
     pub(super) fn custom_editor_resource(&self, path: &Path) -> Option<(String, PathBuf)> {
         let resource = &self.webview_panel(path)?.custom.as_ref()?.resource;
         let scheme = resource["scheme"].as_str()?;
-        let has_provider = crate::editor::on_disk(scheme) || scheme == exthost::main_thread_files::DEBUG_MEMORY_SCHEME || self.file_system_providers.contains(scheme);
+        let has_provider = self.has_file_system_provider(scheme) || scheme == exthost::main_thread_files::DEBUG_MEMORY_SCHEME;
         has_provider.then(|| (scheme.to_owned(), PathBuf::from(resource["path"].as_str().unwrap_or_default())))
     }
 
@@ -1202,7 +1202,7 @@ mod tests {
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
             let mut storage = storage::Storage::in_memory();
-            let startup = Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage };
+            let startup = Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage, user_data: std::path::Path::new("") };
             workbench.workspace_trust = WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
             workbench
         });
