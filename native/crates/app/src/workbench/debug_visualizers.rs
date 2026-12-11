@@ -468,7 +468,7 @@ mod tests {
         let (workbench, cx, host) = stopped_session(cx, json!({}));
         workbench.update_in(cx, |workbench, window, cx| {
             let description = json!({ "contributes": { "debugVisualizers": [{ "id": "v", "when": "variableName == 'x'" }] } });
-            workbench.extensions.push(exthost::scan::ScannedExtension { id: "port.viz".into(), location: "/viz".into(), description });
+            workbench.extensions.push(exthost::scan::ScannedExtension { id: "port.viz".into(), location: "/viz".into(), description: description.into() });
             workbench.debug.scopes = vec![Variable { name: "Local".into(), variables_reference: 4, ..Variable::default() }];
             for (method, args) in [("$registerDebugVisualizer", vec![json!("port.viz"), json!("v")]), ("$registerDebugVisualizerTree", vec![json!(TREE), json!(true)])] {
                 let request = ForwardedRequest { req: 1, proxy: "MainThreadDebugService", method: method.into(), args };

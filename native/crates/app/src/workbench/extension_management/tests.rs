@@ -144,7 +144,7 @@ fn a_gallery_install_brings_its_dependencies_and_pack_first(cx: &mut TestAppCont
 fn install_specific_version_installs_the_picked_version(cx: &mut TestAppContext) {
     let (fixture, workbench, cx) = workbench_on_gallery("another-version", &[("a.yaml", &[], &[])], cx);
     let description = json!({ "name": "yaml", "publisher": "a", "version": "2.1.2026112008", "preRelease": true, "uuid": "uuid-a.yaml" });
-    let installed = exthost::scan::ScannedExtension { id: "a.yaml".into(), location: fixture.dir.clone(), description };
+    let installed = exthost::scan::ScannedExtension { id: "a.yaml".into(), location: fixture.dir.clone(), description: description.into() };
     workbench.update(cx, |workbench, _| {
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), "/nonexistent/User/keybindings.json".into());
         workbench.extensions = vec![installed.clone()];

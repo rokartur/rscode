@@ -64,6 +64,40 @@ fn hidden_window_controls_keep_the_resize_edges(cx: &mut TestAppContext) {
     assert_eq!(frame(r#"{ "window.controlsStyle": "hidden" }"#, Decorations::Client { tiling: Tiling::default() }, cx), (false, true));
 }
 
+/// titlebarPart.ts `createContentArea`: a window that draws its frame shows the app icon, 35px wide, then the custom
+/// menu bar unless `window.menuBarVisibility` hides it; one the desktop decorates shows neither.
+#[gpui::test]
+fn the_app_icon_and_the_custom_menu_bar_show_in_a_window_that_draws_its_frame(cx: &mut TestAppContext) {
+    let shown = |settings_json: &str, decorations: Decorations, cx: &mut TestAppContext| {
+        let (_, cx) = workbench(settings_json, cx);
+        decorate(decorations, cx);
+        (cx.debug_bounds("window-appicon").map(|icon| icon.size.width), cx.debug_bounds("menubar-0").map(|menu| menu.origin.x))
+    };
+    let client = || Decorations::Client { tiling: Tiling::default() };
+    assert_eq!(shown("{}", client(), cx), (Some(gpui::px(35.)), Some(gpui::px(35.))));
+    assert_eq!(shown(r#"{ "window.menuBarVisibility": "hidden" }"#, client(), cx), (Some(gpui::px(35.)), None));
+    assert_eq!(shown(r#"{ "window.titleBarStyle": "native", "window.menuStyle": "custom" }"#, Decorations::Server, cx), (None, Some(gpui::px(0.))));
+}
+
+/// Under the desktop's title bar: window.ts `hasNativeMenu` puts the menu bar in a row of its own above the custom
+/// title bar, which layoutService.ts `shouldShowCustomTitleBar` hides when it is empty or under `never`.
+#[gpui::test]
+fn a_native_title_bar_shows_the_menu_bar_above_the_custom_title_bar_unless_it_is_hidden(cx: &mut TestAppContext) {
+    let shown = |settings_json: &str, cx: &mut TestAppContext| {
+        let (_, cx) = workbench(settings_json, cx);
+        decorate(Decorations::Server, cx);
+        let top = |id: &'static str, cx: &mut gpui::VisualTestContext| cx.debug_bounds(id).map(|bounds| bounds.origin.y);
+        (top("native-menubar", cx), top("titlebar", cx), cx.debug_bounds("window-appicon").is_some())
+    };
+    let native = r#""window.titleBarStyle": "native""#;
+    assert_eq!(shown(&format!("{{ {native} }}"), cx), (Some(gpui::px(0.)), Some(gpui::px(24.)), false));
+    assert_eq!(shown(&format!(r#"{{ {native}, "window.customTitleBarVisibility": "never" }}"#), cx), (Some(gpui::px(0.)), None, false));
+    let empty = r#""window.commandCenter": false, "workbench.layoutControl.enabled": false"#;
+    assert_eq!(shown(&format!("{{ {native}, {empty} }}"), cx), (Some(gpui::px(0.)), None, false));
+    assert_eq!(shown(&format!(r#"{{ {native}, "window.menuBarVisibility": "hidden" }}"#), cx), (None, Some(gpui::px(0.)), false));
+    assert_eq!(shown(&format!(r#"{{ {empty}, "window.customTitleBarVisibility": "never" }}"#), cx).1, Some(gpui::px(0.)), "never counts only under a native title bar");
+}
+
 /// Every resize edge and corner, in `resize_edges` order.
 const RESIZE_EDGES: [&str; 8] = [
     "window-resize-top",
@@ -233,6 +267,26 @@ fn a_title_bar_style_change_without_a_restart_keeps_the_window_controls(cx: &mut
     render(cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.dialogs.is_empty()), "the restart is declined");
     assert!(cx.debug_bounds("window-close").is_none(), "the window keeps its custom title bar's hidden controls");
+}
+
+/// relauncher.contribution.ts asks to restart for `window.controlsStyle` off macOS: declined, the controls stay as
+/// the app started with them.
+#[gpui::test]
+fn a_controls_style_change_applies_after_the_restart(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(r#"{ "window.controlsStyle": "hidden", "window.dialogStyle": "custom" }"#, cx);
+    decorate(Decorations::Client { tiling: Tiling::default() }, cx);
+    let render = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| {
+            window.activate_window();
+            window.refresh();
+        });
+        cx.run_until_parked();
+    };
+    render(cx);
+    workbench.update(cx, |workbench, _| workbench.update_setting("window.controlsStyle", serde_json::json!("custom")));
+    render(cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1, "the change asks to restart");
+    assert!(cx.debug_bounds("window-close").is_none(), "the controls stay hidden until the restart");
 }
 
 /// titlebarPart.ts `updateStyles`: on Linux the controls' hover follows the title bar's background (`.light` when it

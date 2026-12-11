@@ -52,7 +52,7 @@ fn main() -> anyhow::Result<()> {
     let host = ExtensionHost::start(HostOptions { runtime, entry: &entry, extra_env: vec![], extra_args: vec![], inbox }, &init)?;
     let handshake_ms = started.elapsed().as_secs_f64() * 1000.0;
     let mut session = Session::new(host);
-    let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &extension.description)).collect();
+    let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&described), user_data.join("User"), workspace.clone())));
     session.configuration = Some(MainThreadConfiguration::new(settings.clone(), false));
     if let Some(workspace) = &workspace {

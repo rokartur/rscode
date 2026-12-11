@@ -16,7 +16,7 @@ pub fn debuggers(extensions: &[ScannedExtension]) -> Vec<Debugger> {
             crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Error, "Debugger 'type' can not be omitted and must be of type 'string'.".into());
         }
     }
-    let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &extension.description)).collect();
+    let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
     config::debuggers::debuggers(&described)
 }
 
@@ -165,7 +165,7 @@ mod tests {
         let extension = |id: &str, builtin: bool, debuggers: Value| ScannedExtension {
             id: id.into(),
             location: std::path::PathBuf::from("/x"),
-            description: json!({ "isBuiltin": builtin, "contributes": { "debuggers": debuggers } }),
+            description: json!({ "isBuiltin": builtin, "contributes": { "debuggers": debuggers } }).into(),
         };
         let extensions = vec![
             extension("a.main", true, json!([{ "type": "node", "label": "Node.js", "languages": ["javascript"] }])),

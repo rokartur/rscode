@@ -444,6 +444,9 @@ impl Workbench {
                 crate::commands::Outcome::done()
             });
         }
+        for (command, recursive) in [("_executeHoverProvider", false), ("_executeHoverProvider_recursive", true)] {
+            self.commands.register(command, move |workbench, args, _, cx| workbench.execute_hover_provider(&args, recursive, cx));
+        }
         self.commands.register("editor.action.hideHover", |workbench, _, _, cx| {
             workbench.hide_content_hover(cx);
             crate::commands::Outcome::done()
@@ -462,6 +465,35 @@ impl Workbench {
                 crate::commands::Outcome::done()
             });
         }
+    }
+
+    /// getHover.ts `_executeHoverProvider` and `_executeHoverProvider_recursive` (registerModelAndPositionCommand):
+    /// `getHoversPromise` asks every provider of the model at once and gives the valid hovers in the order they
+    /// answer.
+    fn execute_hover_provider(&mut self, args: &[Value], recursive: bool, cx: &mut Context<Self>) -> crate::commands::Outcome {
+        use futures::StreamExt;
+        let illegal = || crate::commands::Outcome::error("Illegal argument");
+        let (Some(uri), Some(position)) = (args.first(), args.get(1)) else { return illegal() };
+        let Ok((scheme, path)) = super::host_requests::uri_parts(uri) else { return illegal() };
+        let Some(editor) = self.editors.model(scheme, &path) else { return illegal() };
+        let uri = editor.document().uri();
+        let candidate = Candidate { uri: &uri, language: &editor.document().language_id };
+        let registrations = if recursive {
+            self.language_features.ordered_recursive("$registerHoverProvider", &candidate)
+        } else {
+            self.language_features.ordered("$registerHoverProvider", &candidate)
+        };
+        let calls: futures::stream::FuturesUnordered<_> = registrations
+            .iter()
+            .map(|registration| self.host.call_cancellable("ExtHostLanguageFeatures", "$provideHover", vec![json!(registration.handle), uri.clone(), position.clone(), Value::Null]))
+            .collect();
+        let (sender, receiver) = oneshot::channel();
+        cx.spawn(async move |_, _| {
+            let hovers: Vec<Value> = calls.filter_map(|answer| async move { answer.ok()?.ok().filter(is_valid_hover) }).collect().await;
+            let _ = sender.send(Ok(Value::Array(hovers)));
+        })
+        .detach();
+        crate::commands::Outcome::Pending(receiver)
     }
 
     /// scrollableElement.ts `setScrollPosition`. GPUI offsets are negative, and its layout clamps them.
@@ -848,11 +880,12 @@ impl Workbench {
         }
     }
 
-    /// One provider's hover: getHover.ts `isValid` keeps only one with a range and contents.
+    /// One provider's hover: getHover.ts `isValid` keeps only one with a range and contents, and
+    /// markdownHoverParticipant.ts `_getMarkdownHovers` one whose markdown is not empty.
     fn hover_provider_answered(&mut self, serial: usize, ordinal: usize, source: ProviderHover, answer: Result<Result<Value, Value>, oneshot::Canceled>, cx: &mut Context<Self>) {
         let Some(anchor) = self.operation(serial).map(|operation| operation.anchor) else { return };
         let part = match (answer, self.hover_editor(anchor.model_id)) {
-            (Ok(Ok(hover)), Some(editor)) if hover["range"].is_object() && !crate::markdown::is_empty(&hover["contents"]) => {
+            (Ok(Ok(hover)), Some(editor)) if is_valid_hover(&hover) && !crate::markdown::is_empty(&hover["contents"]) => {
                 let (start, end) = super::host_requests::range(editor, &hover["range"]);
                 let contents = hover["contents"].as_array().cloned().unwrap_or_default();
                 let source = Some(ProviderHover { hover, ..source });
@@ -1023,6 +1056,11 @@ impl Workbench {
         }
         parts
     }
+}
+
+/// getHover.ts `isValid`: a hover with a range and at least one content, empty or not.
+fn is_valid_hover(hover: &Value) -> bool {
+    hover["range"].is_object() && hover["contents"].as_array().is_some_and(|contents| !contents.is_empty())
 }
 
 /// markerHoverParticipant.ts `computeSync` over contentHoverComputer.ts `_getLineDecorations`: marker

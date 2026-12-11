@@ -30,7 +30,7 @@ fn a_changed_default_does_not_ask_to_restart(cx: &mut TestAppContext) {
     };
     render(cx);
     let description = json!({ "contributes": { "configurationDefaults": { "accessibility.verbosity.debug": false } } });
-    workbench.update(cx, |workbench, cx| workbench.set_running_extensions_after_restart(vec![ScannedExtension { id: "pub.defaults".into(), location: dir.clone(), description }], cx));
+    workbench.update(cx, |workbench, cx| workbench.set_running_extensions_after_restart(vec![ScannedExtension { id: "pub.defaults".into(), location: dir.clone(), description: description.into() }], cx));
     render(cx);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("accessibility.verbosity.debug")), json!(false));
     assert!(workbench.read_with(cx, |workbench, _| workbench.dialogs.is_empty()), "a new default does not ask");
@@ -51,7 +51,7 @@ fn a_host_restart_gives_the_extensions_the_proposals_its_window_allows(cx: &mut 
         let stable = Environment { is_built: true, is_extension_development: false, quality: Some("stable"), enabled_proposed_api: None };
         workbench.proposed_api = ProposedApi::new(&stable, &json!({ "vscode.sample": ["activeComment"] }));
         let description = json!({ "identifier": { "value": "vscode.sample" }, "isBuiltin": true, "enabledApiProposals": ["activeComment", "agentEditorComments"] });
-        workbench.extensions_viewlet.builtins = vec![ScannedExtension { id: "vscode.sample".into(), location: dir.clone(), description }];
+        workbench.extensions_viewlet.builtins = vec![ScannedExtension { id: "vscode.sample".into(), location: dir.clone(), description: description.into() }];
         workbench.extensions_to_run()
     });
     assert_eq!(running[0].description["enabledApiProposals"], json!(["activeComment"]));
@@ -80,6 +80,28 @@ fn a_host_restart_starts_the_host_as_the_window_did(cx: &mut TestAppContext) {
     drop(peer);
     assert_eq!(init["environment"]["globalStorageHome"], exthost::scan::file_uri(&user_data.join("User/globalStorage")));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extension_host_starts), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// mainThreadLanguageFeatures.ts disposes only the host's providers: the editor worker's link and word-based providers
+/// and the output's link provider stay registered when the host stops.
+#[gpui::test]
+fn a_host_stop_keeps_the_workbench_s_own_providers(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("vsrustium-restart-providers-{}", std::process::id()));
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update(cx, |workbench, cx| {
+        workbench.language_features.register("$registerHoverProvider", vec![json!(1), json!("*")]);
+        workbench.stop_extension_host(cx);
+    });
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.language_features.registration(1).is_none(), "the host's provider goes");
+        for handle in [crate::workbench::links::WORKER_LINK_PROVIDER, crate::workbench::links::OUTPUT_LINK_PROVIDER, crate::workbench::suggest_controller::WORD_BASED_PROVIDER] {
+            assert!(workbench.language_features.registration(handle).is_some(), "provider {handle} outlives the extension host");
+        }
+    });
     let _ = std::fs::remove_dir_all(dir);
 }
 

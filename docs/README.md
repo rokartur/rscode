@@ -72,6 +72,7 @@ Before you write a helper, look for its home here. Each row is the one place the
 | File operation with upstream's checks and errors | `files/src/lib.rs::FileSystem` ([files-and-search.md](files-and-search.md)) |
 | Watch a path | `files/src/watcher.rs::Watcher`, its errors to `app/src/workbench/workspace_watcher.rs::watch_errors` |
 | Glob | `files/src/glob.rs::parse` |
+| Write an archive entry beneath a folder, no symbolic link leading out | `exthost/src/inside.rs::folder`, `exthost/src/inside.rs::file` |
 | Parse JSONC, or edit it and keep the comments | `config/src/json.rs::parse`, `config/src/json_edit.rs::set_property` |
 | URI | `config/src/uri.rs::Uri` |
 | Path label relative to the workspace | `app/src/quick_input.rs::path_label` |

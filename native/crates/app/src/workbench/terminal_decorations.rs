@@ -92,7 +92,7 @@ impl Workbench {
             let Some(terminal) = workbench.terminal_view.instance(instance) else { return Outcome::done() };
             let html = terminal.serialize_html((start + 1, 0), (end - 1, usize::MAX), &colors.palette, &family, size);
             cx.write_to_clipboard(ClipboardItem::new_string(command.output.trim_end().to_owned()));
-            crate::clipboard::write_html(&html);
+            crate::clipboard::write_html(&html, cx);
             Outcome::done()
         });
         self.commands.register("workbench.action.terminal.copySelectionAsHtml", |workbench, _, _, cx| {
@@ -103,7 +103,7 @@ impl Workbench {
                 return Outcome::done();
             };
             cx.write_to_clipboard(ClipboardItem::new_string(text));
-            crate::clipboard::write_html(&html);
+            crate::clipboard::write_html(&html, cx);
             Outcome::done()
         });
         self.commands.register("terminal.learnShellIntegration", |workbench, _, window, cx| {

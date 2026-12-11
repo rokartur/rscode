@@ -1306,7 +1306,7 @@ mod tests {
 
     fn extension(builtin: bool, custom_editors: Value) -> ScannedExtension {
         let description = json!({ "isBuiltin": builtin, "displayName": "Hex", "contributes": { "customEditors": custom_editors } });
-        ScannedExtension { id: "pub.hex".into(), location: PathBuf::new(), description }
+        ScannedExtension { id: "pub.hex".into(), location: PathBuf::new(), description: description.into() }
     }
 
     #[test]
@@ -1327,7 +1327,7 @@ mod tests {
     /// notebookServiceImpl.ts `_setupHandler`: a notebook type already contributed is not registered again.
     #[test]
     fn the_first_notebook_contribution_of_a_type_wins() {
-        let notebooks = |name: &str| ScannedExtension { id: name.into(), location: PathBuf::new(), description: json!({ "displayName": name, "contributes": { "notebooks": [{ "type": "nb", "displayName": name }] } }) };
+        let notebooks = |name: &str| ScannedExtension { id: name.into(), location: PathBuf::new(), description: json!({ "displayName": name, "contributes": { "notebooks": [{ "type": "nb", "displayName": name }] } }).into() };
         let contributions = notebook_contributions(&[notebooks("First"), notebooks("Second")]);
         assert_eq!(contributions.iter().map(|contribution| contribution.provider.as_str()).collect::<Vec<_>>(), ["First"]);
     }

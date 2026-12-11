@@ -36,7 +36,7 @@ pub struct Extension {
 
 impl Extension {
     fn manifest(&self) -> Option<&Value> {
-        self.local.as_ref().map(|local| &local.description)
+        self.local.as_ref().map(|local| &*local.description)
     }
 
     fn manifest_str(&self, key: &str) -> Option<&str> {

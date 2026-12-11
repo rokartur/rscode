@@ -97,6 +97,13 @@ impl Workbench {
         self.start_extension_host(window, cx);
     }
 
+    /// The language feature providers of the workbench itself (the editor worker's words and links, the output's
+    /// links), which no extension host owns: they outlive a host's stop.
+    pub(super) fn register_builtin_providers(&mut self) {
+        self.register_link_providers();
+        self.register_word_based_provider();
+    }
+
     pub(super) fn stop_extension_host(&mut self, cx: &mut Context<Self>) {
         self.host.stop_extension_host();
         self.host.folder_locations_requested = false;
@@ -106,6 +113,7 @@ impl Workbench {
         }
         // MainThreadLanguageFeatures, MainThreadSCM, MainThreadWebview*, MainThreadUrls, MainThreadUriOpeners.
         self.language_features = Default::default();
+        self.register_builtin_providers();
         self.folding_providers = Default::default();
         self.scm_extension_host_stopping();
         self.scm.model = Default::default();
@@ -155,7 +163,7 @@ impl Workbench {
     }
 
     fn set_running_extensions_after_restart(&mut self, extensions: Vec<ScannedExtension>, cx: &mut Context<Self>) {
-        let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &extension.description)).collect();
+        let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
         let before = self.model_creation_options();
         let change = self.settings.lock().unwrap().set_registry(config::registry::Registry::with_extensions(&described));
         self.observe_relaunch_settings();

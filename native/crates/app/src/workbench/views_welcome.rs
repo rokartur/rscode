@@ -203,7 +203,7 @@ mod tests {
     use super::*;
 
     fn extension(proposals: Value, welcomes: Value) -> ScannedExtension {
-        ScannedExtension { id: "vscode.git".into(), location: "/x".into(), description: json!({ "enabledApiProposals": proposals, "contributes": { "viewsWelcome": welcomes } }) }
+        ScannedExtension { id: "vscode.git".into(), location: "/x".into(), description: json!({ "enabledApiProposals": proposals, "contributes": { "viewsWelcome": welcomes } }).into() }
     }
 
     fn context(pairs: &[(&str, Value)]) -> HashMap<String, Value> {

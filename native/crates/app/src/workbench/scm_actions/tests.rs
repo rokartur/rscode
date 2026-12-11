@@ -236,6 +236,25 @@ fn an_inline_submenu_opens_with_the_toolbar_arguments(cx: &mut TestAppContext) {
     });
 }
 
+/// scmHistoryViewPane.ts `onDidChangeBodyVisibility`: the Graph asks for history only once Source Control shows, so
+/// a window that opens on the Explorer runs no `git log`.
+#[gpui::test]
+fn the_graph_loads_only_while_source_control_shows(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-graph-hidden", cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    request(&workbench, cx, "$updateSourceControl", vec![json!(0), json!({ "hasHistoryProvider": true })]);
+    workbench.update(cx, |workbench, cx| workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.scm_graph.loaded_for.clone()), None, "the Explorer shows");
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+    });
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.scm_graph.loaded_for.is_some()), "Source Control shows the Graph");
+}
+
 #[gpui::test]
 fn ref_changes_refresh_the_graph_or_mark_it_outdated_when_scrolled(cx: &mut TestAppContext) {
     let (workbench, _receiver, cx) = workbench_in("scm-graph-ref-changes", cx);

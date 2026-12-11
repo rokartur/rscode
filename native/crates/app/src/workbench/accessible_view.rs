@@ -1168,7 +1168,7 @@ mod tests {
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
         let view = json!({ "id": "test.help", "name": "Help", "accessibilityHelpContent": "Refresh the tree<keybinding:test.refresh>." });
-        let extension = |proposals: Value| exthost::scan::ScannedExtension { id: "test.views".into(), location: "/x".into(), description: json!({ "enabledApiProposals": proposals, "contributes": { "views": { "explorer": [view] } } }) };
+        let extension = |proposals: Value| exthost::scan::ScannedExtension { id: "test.views".into(), location: "/x".into(), description: json!({ "enabledApiProposals": proposals, "contributes": { "views": { "explorer": [view] } } }).into() };
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), std::env::temp_dir().join("vsrustium-no-keybindings.json"));
@@ -1221,7 +1221,7 @@ mod tests {
         let description = json!({ "enabledApiProposals": ["contribAccessibilityHelpContent"], "contributes": { "views": { "explorer": [view] } } });
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
-            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "test.views".into(), location: "/x".into(), description }];
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "test.views".into(), location: "/x".into(), description: description.into() }];
             workbench.set_tree_views(&workbench.extensions.clone(), cx);
             workbench
         });

@@ -702,7 +702,7 @@ fn kernel_source_actions_run_from_the_kernel_picker(cx: &mut TestAppContext) {
             "enabledApiProposals": ["notebookKernelSource"],
             "contributes": { "commands": [{ "command": "pub.connect", "title": "Connect to a Server" }], "menus": { "notebook/kernelSource": [{ "command": "pub.connect", "when": "notebookType == 'jupyter-notebook'" }] } }
         });
-        workbench.menus.extend(crate::menus::extension_menus(&[exthost::scan::ScannedExtension { id: "pub.source".into(), location: "/ext".into(), description }]));
+        workbench.menus.extend(crate::menus::extension_menus(&[exthost::scan::ScannedExtension { id: "pub.source".into(), location: "/ext".into(), description: description.into() }]));
         let ran = ran.clone();
         workbench.commands.register("pub.connect", move |_, args, _, _| {
             ran.borrow_mut().push(args);
@@ -801,7 +801,7 @@ fn the_cell_language_picker_changes_the_language_and_the_kind(cx: &mut TestAppCo
         { "id": "markdown", "aliases": ["Markdown"] },
         { "id": "css", "aliases": ["CSS"] },
     ] } });
-    workbench.update(cx, |workbench, _| workbench.languages = Languages::new(&[exthost::scan::ScannedExtension { id: "port.languages".into(), location: "/ext".into(), description: languages }]));
+    workbench.update(cx, |workbench, _| workbench.languages = Languages::new(&[exthost::scan::ScannedExtension { id: "port.languages".into(), location: "/ext".into(), description: languages.into() }]));
     let handle = workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].cells[0].handle);
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("notebook.cell.changeLanguage", vec![json!({ "$mid": 13, "cell": { "handle": handle, "index": 0 } })], window, cx)));
     cx.run_until_parked();
@@ -849,7 +849,7 @@ fn the_output_toolbar_menu_and_its_commands(cx: &mut TestAppContext) {
         { "id": "builtin", "displayName": "Built-in", "mimeTypes": ["text/plain", "application/vnd.code.notebook.stdout"], "entrypoint": "a.js" },
         { "id": "html", "displayName": "HTML", "mimeTypes": ["text/html"], "entrypoint": "b.js" },
     ] } });
-    workbench.update(cx, |workbench, _| workbench.extensions = vec![exthost::scan::ScannedExtension { id: "port.renderers".into(), location: "/ext".into(), description: renderers }]);
+    workbench.update(cx, |workbench, _| workbench.extensions = vec![exthost::scan::ScannedExtension { id: "port.renderers".into(), location: "/ext".into(), description: renderers.into() }]);
     let menu = |index: usize, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, _| {
             let editor = workbench.active_notebook_editor().unwrap();

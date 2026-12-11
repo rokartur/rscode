@@ -171,3 +171,12 @@ fn a_subject_draws_its_icons(cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("codicon-github").is_some());
 }
+
+/// scmHistory.ts `toHistoryItemHoverContent`: without a tooltip the message as text, with one the tooltip as it comes.
+#[test]
+fn a_history_item_hover_is_its_tooltip_else_its_message() {
+    let commit = HistoryItem { message: "Fix the cursor\n\nIt jumped.".into(), ..item("a", &[]) };
+    assert_eq!(history_item_hover(&commit), HoverContent::Text("Fix the cursor\n\nIt jumped.".into()));
+    let tooltip = json!([{ "value": "$(account) **Ana**" }, { "value": "[abc1234](command:git.viewCommit)", "isTrusted": { "enabledCommands": ["git.viewCommit"] } }]);
+    assert_eq!(history_item_hover(&HistoryItem { tooltip: Some(tooltip.clone()), ..commit }), HoverContent::Markdown(tooltip));
+}

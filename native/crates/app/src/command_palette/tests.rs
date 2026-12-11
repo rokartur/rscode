@@ -152,7 +152,7 @@ fn strip_icons_like_icon_labels_test() {
 }
 
 fn extension(description: Value) -> ScannedExtension {
-    ScannedExtension { id: "test.ext".into(), location: "/ext".into(), description }
+    ScannedExtension { id: "test.ext".into(), location: "/ext".into(), description: description.into() }
 }
 
 #[test]
@@ -205,7 +205,7 @@ fn editor_actions_show_when_their_precondition_holds() {
 /// already registered is an info message.
 #[test]
 fn contributed_command_messages() {
-    let first = ScannedExtension { id: "test.first".into(), location: "/first".into(), description: serde_json::json!({ "name": "first", "displayName": "First", "contributes": { "commands": [{ "command": "shared.run", "title": "Run" }] } }) };
+    let first = ScannedExtension { id: "test.first".into(), location: "/first".into(), description: serde_json::json!({ "name": "first", "displayName": "First", "contributes": { "commands": [{ "command": "shared.run", "title": "Run" }] } }).into() };
     let second = ScannedExtension {
         id: "test.commands".into(),
         location: "/commands".into(),
@@ -222,7 +222,7 @@ fn contributed_command_messages() {
             { "command": "shared.run", "title": "Run Again" },
             { "command": "workbench.action.reloadWindow", "title": "Reload" },
             { "command": "c.valid", "title": "Valid", "icon": { "dark": "dark.svg", "light": "light.svg" } }
-        ] } }),
+        ] } }).into(),
     };
     let menu = menu(&[first, second]);
     let messages: Vec<_> = crate::perf::messages("test.commands").into_iter().map(|(severity, message)| format!("{severity:?}: {message}")).collect();

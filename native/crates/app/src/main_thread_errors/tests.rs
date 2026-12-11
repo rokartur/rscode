@@ -86,7 +86,7 @@ fn activation_errors_notify_while_an_extension_is_developed(cx: &mut TestAppCont
     assert!(messages(&workbench, cx).is_empty(), "a built product only logs");
     workbench.update(cx, |workbench, _| {
         workbench.extension_development = true;
-        workbench.extensions.push(ScannedExtension { id: "pub.ext".into(), location: "/x".into(), description: json!({ "name": "ext", "displayName": "My Ext" }) });
+        workbench.extensions.push(ScannedExtension { id: "pub.ext".into(), location: "/x".into(), description: json!({ "name": "ext", "displayName": "My Ext" }).into() });
     });
     observe(&workbench, cx, "MainThreadExtensionService", "$onExtensionActivationError", failed(Value::Null));
     assert_eq!(messages(&workbench, cx), ["activate threw"]);
@@ -103,9 +103,9 @@ fn missing_dependencies_offer_reload_enable_or_install(cx: &mut TestAppContext) 
         })
     };
     let failed = json!([{ "value": "pub.ext" }, { "$isError": true, "message": "missing" }, { "dependency": "pub.dep" }]);
-    let dependency = || ScannedExtension { id: "pub.dep".into(), location: "/dep".into(), description: json!({ "name": "dep", "displayName": "The Dep" }) };
+    let dependency = || ScannedExtension { id: "pub.dep".into(), location: "/dep".into(), description: json!({ "name": "dep", "displayName": "The Dep" }).into() };
     workbench.update(cx, |workbench, _| {
-        workbench.extensions.push(ScannedExtension { id: "pub.ext".into(), location: "/x".into(), description: json!({ "name": "ext", "displayName": "My Ext" }) });
+        workbench.extensions.push(ScannedExtension { id: "pub.ext".into(), location: "/x".into(), description: json!({ "name": "ext", "displayName": "My Ext" }).into() });
         workbench.extensions_viewlet.installed.push(dependency());
     });
     observe(&workbench, cx, "MainThreadExtensionService", "$onExtensionActivationError", failed.clone());
@@ -151,9 +151,9 @@ fn a_dependency_a_virtual_workspace_disables_is_not_supported_there(cx: &mut Tes
         let folder = config::workspace::WorkspaceFolder::new(crate::uri::Uri::parse("memfs:/project").unwrap(), "project".into());
         let workspace = config::workspace::Workspace { file: None, folders: vec![folder], transient: false };
         workbench.folder = Some(crate::explorer::FileTree::new(workspace, workbench.settings.clone()));
-        workbench.extensions.push(ScannedExtension { id: "pub.ext".into(), location: "/x".into(), description: json!({ "name": "ext", "displayName": "My Ext" }) });
+        workbench.extensions.push(ScannedExtension { id: "pub.ext".into(), location: "/x".into(), description: json!({ "name": "ext", "displayName": "My Ext" }).into() });
         let description = json!({ "name": "dep", "displayName": "The Dep", "capabilities": { "virtualWorkspaces": false } });
-        workbench.extensions_viewlet.installed.push(ScannedExtension { id: "pub.dep".into(), location: "/dep".into(), description });
+        workbench.extensions_viewlet.installed.push(ScannedExtension { id: "pub.dep".into(), location: "/dep".into(), description: description.into() });
     });
     let failed = json!([{ "value": "pub.ext" }, { "$isError": true, "message": "missing" }, { "dependency": "pub.dep" }]);
     observe(&workbench, cx, "MainThreadExtensionService", "$onExtensionActivationError", failed);
@@ -170,8 +170,8 @@ fn a_dependency_restricted_mode_disables_offers_to_manage_trust(cx: &mut TestApp
     workbench.update(cx, |workbench, _| {
         let startup = crate::workspace_trust::Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage::Storage::in_memory(), user_data: std::path::Path::new("") };
         workbench.workspace_trust = crate::workspace_trust::WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
-        workbench.extensions.push(ScannedExtension { id: "pub.ext".into(), location: "/x".into(), description: json!({ "name": "ext", "displayName": "My Ext" }) });
-        workbench.extensions_viewlet.installed.push(ScannedExtension { id: "pub.dep".into(), location: "/dep".into(), description: json!({ "name": "dep", "displayName": "The Dep", "main": "./dep.js" }) });
+        workbench.extensions.push(ScannedExtension { id: "pub.ext".into(), location: "/x".into(), description: json!({ "name": "ext", "displayName": "My Ext" }).into() });
+        workbench.extensions_viewlet.installed.push(ScannedExtension { id: "pub.dep".into(), location: "/dep".into(), description: json!({ "name": "dep", "displayName": "The Dep", "main": "./dep.js" }).into() });
     });
     let failed = json!([{ "value": "pub.ext" }, { "$isError": true, "message": "missing" }, { "dependency": "pub.dep" }]);
     observe(&workbench, cx, "MainThreadExtensionService", "$onExtensionActivationError", failed);

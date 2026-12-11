@@ -809,7 +809,7 @@ mod tests {
         workbench.debug.debuggers.push(crate::debug::configuration::Debugger { debug_type: "node".into(), contribution: json!({}), extension_id: "a.node".into() });
         let language = workbench.editors.active().unwrap().document().language_id.clone();
         let description = json!({ "contributes": { "breakpoints": [{ "language": language }] } });
-        workbench.extensions.push(exthost::scan::ScannedExtension { id: "a.node".into(), location: "/node".into(), description });
+        workbench.extensions.push(exthost::scan::ScannedExtension { id: "a.node".into(), location: "/node".into(), description: description.into() });
     }
 
     fn line_menu(workbench: &gpui::Entity<Workbench>, line: usize, cx: &mut gpui::VisualTestContext) -> Vec<crate::menus::MenuAction> {

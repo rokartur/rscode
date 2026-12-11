@@ -444,7 +444,7 @@ fn a_visualized_child_shows_its_tree_in_the_hover(cx: &mut TestAppContext) {
     let tree = "port.viz\0tree";
     workbench.update_in(cx, |workbench, window, cx| {
         let description = json!({ "contributes": { "debugVisualizers": [{ "id": "v", "when": "variableName == 'x'" }] } });
-        workbench.extensions.push(exthost::scan::ScannedExtension { id: "port.viz".into(), location: "/viz".into(), description });
+        workbench.extensions.push(exthost::scan::ScannedExtension { id: "port.viz".into(), location: "/viz".into(), description: description.into() });
         for (method, args) in [("$registerDebugVisualizer", vec![json!("port.viz"), json!("v")]), ("$registerDebugVisualizerTree", vec![json!(tree), json!(false)])] {
             drop(workbench.handle_debug_request(ForwardedRequest { req: 1, proxy: "MainThreadDebugService", method: method.into(), args }, window, cx));
         }

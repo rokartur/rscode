@@ -103,15 +103,29 @@ pub(in crate::workbench) fn bare_font_info(family: &'static str, font_size: f32,
     EditorFont { family, size: font_size * zoom, line_height: (line_height * zoom).trunc() }
 }
 
-/// The CSS `font-family` list's families in order, unquoted; a generic `monospace` is the port's editor font.
-pub(in crate::workbench) fn font_family_candidates(list: &str) -> impl Iterator<Item = &str> {
-    list.split(',').map(|name| name.trim().trim_matches(|quote| quote == '"' || quote == '\'').trim()).filter(|name| !name.is_empty()).map(|name| if name.eq_ignore_ascii_case("monospace") { EDITOR_FONT } else { name })
+/// A generic `monospace`, first installed wins: the Linux and Windows text systems match only installed family
+/// names (vsrustium#269). Chromium's own: fontconfig's `monospace` on Linux, Consolas on Windows.
+const MONOSPACE_FAMILIES: &[&str] = if cfg!(target_os = "linux") {
+    LINUX_MONOSPACE_FAMILIES
+} else if cfg!(target_os = "windows") {
+    &["Consolas", "Courier New"]
+} else {
+    &[EDITOR_FONT]
+};
+const LINUX_MONOSPACE_FAMILIES: &[&str] = &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Droid Sans Mono"];
+
+/// The CSS `font-family` list's families in order, unquoted; the generic name `monospace` expanded to the `monospace` families.
+fn font_family_candidates<'a>(list: &'a str, monospace: &'a [&'a str]) -> impl Iterator<Item = &'a str> {
+    list.split(',').map(|name| name.trim().trim_matches(|quote| quote == '"' || quote == '\'').trim()).filter(|name| !name.is_empty()).flat_map(move |name| {
+        let (expansion, own): (&[&str], _) = if name.eq_ignore_ascii_case("monospace") { (monospace, None) } else { (&[], Some(name)) };
+        expansion.iter().copied().chain(own)
+    })
 }
 
 /// Each `font-family` list resolved (`editor.fontFamily`, `terminal.integrated.fontFamily`), to its family.
 static RESOLVED: LazyLock<Mutex<HashMap<String, &'static str>>> = LazyLock::new(Default::default);
 
-/// The first family of `list` the platform has, as the browser picks it, else the port's editor font. Each list
+/// The first family of `list` the platform has, as the browser picks it, else `first_installed`'s fallback. Each list
 /// is resolved once; a family lives as long as the process, one per installed family at most.
 pub(in crate::workbench) fn resolve_family(list: &str, window: &Window) -> &'static str {
     if let Some(family) = RESOLVED.lock().unwrap().get(list) {
@@ -122,10 +136,17 @@ pub(in crate::workbench) fn resolve_family(list: &str, window: &Window) -> &'sta
         let font_id = text_system.resolve_font(&font(name.to_string()));
         text_system.get_font_for_id(font_id).is_some_and(|font| font.family == name)
     };
-    let family = font_family_candidates(list).find(|name| *name == EDITOR_FONT || installed(name)).unwrap_or(EDITOR_FONT);
+    // Every macOS ships Menlo: no lookup. Elsewhere it is probed like any other family.
+    let family = first_installed(list, MONOSPACE_FAMILIES, |name| (cfg!(target_os = "macos") && name == EDITOR_FONT) || installed(name));
     let family = intern(family);
     RESOLVED.lock().unwrap().insert(list.to_string(), family);
     family
+}
+
+/// The first family of `list` that `installed` accepts, then of `monospace` (a list naming no installed font stays
+/// monospaced, as terminal's `getFont` appends `monospace`), else the port's editor font.
+fn first_installed<'a>(list: &'a str, monospace: &'a [&'a str], installed: impl Fn(&str) -> bool) -> &'a str {
+    font_family_candidates(list, monospace).chain(monospace.iter().copied()).find(|name| installed(name)).unwrap_or(EDITOR_FONT)
 }
 
 fn intern(family: &str) -> &'static str {

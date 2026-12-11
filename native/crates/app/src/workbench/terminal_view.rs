@@ -1522,7 +1522,7 @@ impl Workbench {
     fn paste_clipboard_into_terminal(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let mut text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
         if text.is_empty()
-            && let Some(path) = crate::clipboard::first_file_resource()
+            && let Some(path) = crate::clipboard::first_file_resource(cx)
         {
             text = path.to_string_lossy().into_owned();
         }
@@ -1786,7 +1786,7 @@ impl Workbench {
 
     /// `TerminalConfigurationService.getFont`: `terminal.integrated.fontFamily`, else the editor's font.
     fn terminal_metrics(&mut self, window: &Window) -> CellMetrics {
-        // The list's first installed family, `monospace` (appended by `getFont`) the port's editor font.
+        // `getFont` appends `monospace`: `resolve_family` ends every list in `MONOSPACE_FAMILIES`.
         let family = match self.setting("terminal.integrated.fontFamily") {
             Value::String(family) if !family.is_empty() => family,
             _ => self.global_editor_option(&super::editor_options::FONT_FAMILY),
@@ -1887,10 +1887,13 @@ impl Workbench {
             return self.terminal_right_click(id, row, column, side, event.position, event.modifiers.shift, window, cx);
         }
         // terminal.clipboard.contribution.ts `handleMouseEvent`: `middleClickBehavior: paste` pastes the clipboard; the
-        // default only focuses the terminal (above).
+        // default only focuses the terminal (above). On Linux Chromium then pastes the selection clipboard into xterm.js's
+        // textarea, and xterm.js pastes it without terminalClipboard.ts `shouldPasteTerminalText`.
         if event.button == MouseButton::Middle {
             if self.setting("terminal.integrated.middleClickBehavior") == "paste" {
                 drop(self.paste_clipboard_into_terminal(id, window, cx));
+            } else if let Some(text) = selection_clipboard_text(cx) {
+                self.deliver_paste(id, &text, window, cx);
             } else {
                 // terminalInstance.ts `focus()` tells the host about the active terminal.
                 self.sync_terminals_to_host();
@@ -2119,6 +2122,17 @@ impl Workbench {
                 workbench.create_terminal(None, true, window, cx);
             }
         }))
+    }
+}
+
+/// The Linux selection clipboard's text, `None` when empty; other platforms have no selection clipboard.
+fn selection_clipboard_text(cx: &gpui::App) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    return cx.read_from_primary().and_then(|item| item.text()).filter(|text| !text.is_empty());
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cx;
+        None
     }
 }
 

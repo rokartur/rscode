@@ -436,7 +436,7 @@ fn append_keybinding() {
 #[test]
 fn invalid_contributed_keybindings_are_extension_messages() {
     let description = json!({ "contributes": { "keybindings": [{ "key": "cmd+k" }, { "command": "a.run", "key": "cmd+a", "when": 1 }, { "command": "b.run", "key": "cmd+b" }] } });
-    let extension = exthost::scan::ScannedExtension { id: "test.invalid-keybindings".into(), location: "/x".into(), description };
+    let extension = exthost::scan::ScannedExtension { id: "test.invalid-keybindings".into(), location: "/x".into(), description: description.into() };
     let items = super::default_keybindings(std::slice::from_ref(&extension));
     assert!(items.iter().any(|item| item.command == "b.run") && !items.iter().any(|item| item.command == "a.run"));
     let messages: Vec<String> = crate::perf::messages(&extension.id).into_iter().map(|(_, message)| message).collect();
@@ -549,7 +549,7 @@ fn contributed_keybindings_use_the_platform_key() {
         { "command": "a.run", "key": "ctrl+1", "mac": "cmd+1", "win": "alt+1", "linux": "shift+1" },
         { "command": "b.run", "key": "ctrl+2", "win": "" },
     ] } });
-    let extension = exthost::scan::ScannedExtension { id: "test.platform-keys".into(), location: "/x".into(), description };
+    let extension = exthost::scan::ScannedExtension { id: "test.platform-keys".into(), location: "/x".into(), description: description.into() };
     let key = |os| {
         let items = super::default_keybindings_in(os, std::slice::from_ref(&extension));
         let label = |command: &str| items.iter().find(|item| item.command == command).map(|item| item.keybinding[0].user_settings_label_in(Os::Linux));

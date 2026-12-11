@@ -137,7 +137,7 @@ fn submenus_without_actions_are_left_out() {
 }
 
 fn extension(id: &str, contributes: Value) -> ScannedExtension {
-    ScannedExtension { id: id.into(), location: Default::default(), description: json!({ "name": id, "publisher": "test", "contributes": contributes }) }
+    ScannedExtension { id: id.into(), location: Default::default(), description: json!({ "name": id, "publisher": "test", "contributes": contributes }).into() }
 }
 
 /// menusExtensionPoint.ts: command items take the title and enablement of `contributes.commands`, `group@order`
@@ -199,7 +199,7 @@ fn api_menu_keys_reach_their_menus() {
     for (key, menu) in keys {
         let item = json!({ "command": "k.run", "when": "viewContainer == workbench.view.debug" });
         let mut contributor = extension("k", json!({ "commands": [{ "command": "k.run", "title": "Run" }], "menus": { key: [item] } }));
-        contributor.description["enabledApiProposals"] = json!(["contribSourceControlHistoryItemMenu", "contribViewContainerTitle", "notebookKernelSource"]);
+        std::sync::Arc::make_mut(&mut contributor.description)["enabledApiProposals"] = json!(["contribSourceControlHistoryItemMenu", "contribViewContainerTitle", "notebookKernelSource"]);
         let items = extension_menus(&[contributor]);
         let reached: Vec<_> = items.iter().map(|item| item.menu).collect();
         assert_eq!(reached, [menu], "{key}");
@@ -225,7 +225,7 @@ fn an_invalid_item_drops_its_menu() {
 fn editor_content_needs_its_proposal() {
     let contributes = json!({ "commands": [{ "command": "a.run", "title": "Run" }], "menus": { "editor/content": [{ "command": "a.run" }] } });
     let mut proposed = extension("a", contributes.clone());
-    proposed.description["enabledApiProposals"] = json!(["contribEditorContentMenu"]);
+    std::sync::Arc::make_mut(&mut proposed.description)["enabledApiProposals"] = json!(["contribEditorContentMenu"]);
     let menus = |extension: ScannedExtension| extension_menus(&[extension]).iter().map(|item| item.menu).collect::<Vec<_>>();
     assert_eq!(menus(extension("a", contributes)), Vec::<MenuId>::new());
     assert_eq!(menus(proposed), [MenuId::EditorContent]);
@@ -301,7 +301,7 @@ fn view_container_title_items_must_check_the_debug_container() {
             "menus": { "viewContainer/title": [{ "command": "c.run", "when": "viewContainer == workbench.view.explorer" }, { "command": "c.run", "group": "navigation", "when": "viewContainer == workbench.view.debug" }] }
         }),
     );
-    contributor.description["enabledApiProposals"] = json!(["contribViewContainerTitle"]);
+    std::sync::Arc::make_mut(&mut contributor.description)["enabledApiProposals"] = json!(["contribViewContainerTitle"]);
     let items = extension_menus(&[contributor]);
     let reached: Vec<_> = items.iter().map(|item| (item.menu, item.group.as_str())).collect();
     assert_eq!(reached, [(MenuId::ViewContainerTitle, "navigation")]);
@@ -395,7 +395,7 @@ fn the_debug_toolbar_and_create_configuration_menus_take_contributed_items() {
         "menus": { "debug/toolBar": [{ "command": "x.hotReload", "group": "navigation@65" }], "debug/createConfiguration": [{ "command": "x.create" }] }
     });
     let mut proposed = extension("debug-menus", contributes.clone());
-    proposed.description["enabledApiProposals"] = json!(["contribDebugCreateConfiguration"]);
+    std::sync::Arc::make_mut(&mut proposed.description)["enabledApiProposals"] = json!(["contribDebugCreateConfiguration"]);
     let mut registry = workbench_menus();
     registry.extend(extension_menus(&[proposed]));
     let stopped = HashMap::from([("debugState".to_string(), json!("stopped")), ("terminateDebuggeeSupported".to_string(), json!(true))]);

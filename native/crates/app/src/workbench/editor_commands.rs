@@ -477,7 +477,7 @@ impl Workbench {
         self.prepare_document_paste(&mut metadata, cx);
         cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(copied.text, metadata));
         if let Some(html) = html {
-            crate::clipboard::write_html(&html);
+            crate::clipboard::write_html(&html, cx);
         }
     }
 

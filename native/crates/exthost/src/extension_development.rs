@@ -2,6 +2,7 @@
 //! scanned set and init data names it and its test runner, as upstream's extension development host does.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -61,9 +62,10 @@ impl ExtensionDevelopment {
     /// (`scanExtensionsUnderDevelopment`), so a built-in's copy stays built-in.
     pub fn add_extension(&self, extensions: &mut Vec<ScannedExtension>) -> anyhow::Result<()> {
         let mut extension = scan_extension(&self.extension_path, false)?;
-        extension.description["isUnderDevelopment"] = json!(true);
+        let description = Arc::make_mut(&mut extension.description);
+        description["isUnderDevelopment"] = json!(true);
         if let Some(existing) = extensions.iter().find(|other| other.id.eq_ignore_ascii_case(&extension.id)) {
-            extension.description["isBuiltin"] = existing.description["isBuiltin"].clone();
+            description["isBuiltin"] = existing.description["isBuiltin"].clone();
         }
         extensions.retain(|other| !other.id.eq_ignore_ascii_case(&extension.id));
         extensions.push(extension);

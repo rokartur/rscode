@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::hover::{HoverContent, HoverOptions};
 use super::scm_view::ROW_HEIGHT;
-use super::view_panes::{PaneContainer, SCM_HISTORY_VIEW, ViewPane};
+use super::view_panes::{SCM_HISTORY_VIEW, ViewPane};
 use crate::scm::Provider;
 use crate::scm_history::{
     ColorId, HISTORY_ITEM_BASE_REF_COLOR, HISTORY_ITEM_REF_COLOR, HISTORY_ITEM_REMOTE_REF_COLOR, HistoryItem, HistoryItemKind, HistoryItemRef, HistoryItemViewModel, SCM_INCOMING_HISTORY_ITEM_ID,
@@ -85,7 +85,8 @@ pub(super) struct GraphPath {
 
 impl Workbench {
     /// Reloads the graph when the active repository or its current history item refs change (the
-    /// `historyItemRef`/`historyItemRemoteRef`/`historyItemBaseRef` autorun of `SCMHistoryViewPane`).
+    /// `historyItemRef`/`historyItemRemoteRef`/`historyItemBaseRef` autorun of `SCMHistoryViewPane`), only while the
+    /// Graph's body shows (`onDidChangeBodyVisibility`): its `git log --topo-order` walks the whole history.
     pub(super) fn update_scm_graph(&mut self, cx: &mut Context<Self>) {
         let Some(provider) = self.active_scm_provider().filter(|provider| provider.has_history_provider) else {
             if self.scm_graph.loaded_for.is_some() {
@@ -93,7 +94,7 @@ impl Workbench {
             }
             return;
         };
-        if !self.view_pane_expanded(PaneContainer::Scm, SCM_HISTORY_VIEW) {
+        if !self.is_view_visible(SCM_HISTORY_VIEW) {
             return;
         }
         let loaded_for = (provider.handle, [provider.history_item_ref.clone(), provider.history_item_remote_ref.clone(), provider.history_item_base_ref.clone()]);
@@ -379,6 +380,11 @@ impl Workbench {
             .child(graph_canvas(self.resolve_paths(&paths), Some(circle), SWIMLANE_WIDTH * (lanes + 1) as f32))
             .child(label)
             .child(div().flex_none().ml(px(4.)).flex().gap(px(4.)).children(badges))
+            .child(self.hover_target(
+                gpui::SharedString::from(format!("scm-history-item-hover-{handle}-{}", history_item.id)),
+                history_item_hover(history_item),
+                HoverOptions::history_item(),
+            ))
     }
 
     /// `HistoryItemRenderer._renderBadge`: the ref's color as background, the count, the icon and the name.
@@ -749,6 +755,15 @@ fn graph_discs(view_model: &HistoryItemViewModel) -> Vec<(f32, Option<ColorId>)>
 mod ref_picker;
 
 pub use ref_picker::RefPicker;
+
+/// scmHistory.ts `toHistoryItemHoverContent` without the injected references: the message, or the tooltip the provider
+/// gives (git's hover.ts `getHistoryItemHover`: author, message, short stats, commands, each section trusted by itself).
+fn history_item_hover(item: &HistoryItem) -> HoverContent {
+    match &item.tooltip {
+        Some(tooltip) => HoverContent::Markdown(tooltip.clone()),
+        None => HoverContent::Text(item.message.clone()),
+    }
+}
 
 #[cfg(test)]
 mod tests;

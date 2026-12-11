@@ -19,7 +19,7 @@ fn language_pack(dir: &Path, language: &str) -> ScannedExtension {
             "translations": [{ "id": "vscode", "path": "./translations/main.i18n.json" }, { "id": "vscode.git", "path": "./translations/extensions/vscode.git.i18n.json" }],
         }] },
     });
-    ScannedExtension { id: format!("MS-CEINTL.vscode-language-pack-{language}"), location, description }
+    ScannedExtension { id: format!("MS-CEINTL.vscode-language-pack-{language}"), location, description: description.into() }
 }
 
 #[test]
@@ -40,7 +40,7 @@ fn packs_from_localizations_resolve_the_locale_and_its_prefix() {
 #[test]
 fn invalid_localizations_are_skipped() {
     let mut extension = language_pack(&temp_dir("invalid"), "fr");
-    extension.description["contributes"]["localizations"][0]["translations"] = json!([]);
+    std::sync::Arc::make_mut(&mut extension.description)["contributes"]["localizations"][0]["translations"] = json!([]);
     assert!(language_packs_from(&[extension]).is_empty());
 }
 

@@ -252,7 +252,7 @@ impl Workbench {
         let content = match editor.tab {
             Tab::Details => self.extension_details(editor, &extension, cx),
             Tab::Changelog => self.extension_markdown_area(editor.webview.as_ref().map(|(_, webview)| webview), &editor.changelog, "No Changelog available."),
-            Tab::Features => self.extension_features(editor, &extension, manifest.as_ref(), cx),
+            Tab::Features => self.extension_features(editor, &extension, manifest.as_deref(), cx),
         };
         div()
             .flex_1()
@@ -407,9 +407,9 @@ impl Workbench {
         let view = webview.filter(|_| !self.webview_covered()).map(Webview::view);
         div().flex_1().min_h_0().h_full().child(
             canvas(
-                move |bounds, window, _| {
+                move |bounds, window, cx| {
                     if let Some(view) = &view {
-                        webview::place(view, window, bounds);
+                        webview::place(view, window, bounds, cx);
                     }
                 },
                 |_, _, _, _| {},

@@ -105,7 +105,7 @@ fn markdown_editor_files_offer_their_editors_in_the_breadcrumbs(cx: &mut TestApp
     workbench.update(cx, |workbench, _| {
         let contributes = json!({ "notebooks": [{ "type": "txt-notebook", "displayName": "Text Notebook", "priority": "option", "selector": [{ "filenamePattern": "*.txt" }] }] });
         let description = json!({ "displayName": "Notebooks", "contributes": contributes });
-        workbench.extensions.push(exthost::scan::ScannedExtension { id: "pub.notebooks".into(), location: dir.clone(), description });
+        workbench.extensions.push(exthost::scan::ScannedExtension { id: "pub.notebooks".into(), location: dir.clone(), description: description.into() });
         workbench.store_custom_editors_memento();
         workbench.editor_type_controls.borrow_mut().clear();
     });

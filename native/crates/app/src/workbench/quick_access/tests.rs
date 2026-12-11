@@ -31,7 +31,7 @@ fn command_palette_runs_an_extension_command_and_remembers_it(cx: &mut TestAppCo
     let extension = ScannedExtension {
         id: "port.hello".into(),
         location: dir.clone(),
-        description: json!({ "contributes": { "commands": [{ "command": "port.hello", "title": "Say Hello", "category": "Port" }] } }),
+        description: json!({ "contributes": { "commands": [{ "command": "port.hello", "title": "Say Hello", "category": "Port" }] } }).into(),
     };
     let runs = Rc::new(Cell::new(0));
     let storage = Arc::new(Mutex::new(Storage::in_memory()));

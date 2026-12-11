@@ -2,7 +2,7 @@
 //! the environment, product.json `extensionEnabledApiProposals` and the proposals that exist.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use serde_json::{Value, json};
 
@@ -56,8 +56,18 @@ impl ProposedApi {
     /// `updateEnabledApiProposals`, its errors logged.
     pub fn update_enabled_api_proposals(&self, extensions: &mut [ScannedExtension]) {
         for extension in extensions {
-            for error in self.update(&mut extension.description) {
+            // `update` reads these fields and writes `enabledApiProposals` only: the manifest, shared with the other
+            // extension lists, is copied only for an extension whose proposals change.
+            let description = &extension.description;
+            let mut fields = json!({ "identifier": description["identifier"], "isBuiltin": description["isBuiltin"] });
+            if let Some(proposals) = description.get("enabledApiProposals") {
+                fields["enabledApiProposals"] = proposals.clone();
+            }
+            for error in self.update(&mut fields) {
                 eprintln!("[extensions] {error}");
+            }
+            if fields.get("enabledApiProposals") != description.get("enabledApiProposals") {
+                Arc::make_mut(&mut extension.description)["enabledApiProposals"] = fields["enabledApiProposals"].take();
             }
         }
     }

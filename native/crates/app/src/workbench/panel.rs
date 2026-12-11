@@ -1171,7 +1171,7 @@ mod tests {
         let (workbench, cx, ..) = crate::workbench::goto_symbol::tests::open(cx, "panel-moved-badges", "");
         workbench.update_in(cx, |workbench, window, cx| {
             let location = std::path::PathBuf::from("/pub.a");
-            workbench.extensions_viewlet.installed = vec![exthost::scan::ScannedExtension { id: "pub.a".into(), location, description: json!({ "name": "a", "isBuiltin": false }) }];
+            workbench.extensions_viewlet.installed = vec![exthost::scan::ScannedExtension { id: "pub.a".into(), location, description: json!({ "name": "a", "isBuiltin": false }).into() }];
             let mut result = TestResult::new("r1".into(), json!({}));
             result.add_task(&json!({ "id": "t", "name": "task", "ctrlId": "c" }));
             for id in ["a", "b"] {

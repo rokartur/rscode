@@ -404,6 +404,8 @@ pub struct Workbench {
     /// `window.titleBarStyle` is `native` when the app started: a change applies after a restart (relauncher.rs), so
     /// the windows keep this one until then.
     native_title_bar: bool,
+    /// `window.controlsStyle` is `hidden` when the app started, which applies after a restart too.
+    window_controls_hidden: bool,
     /// The update service's last state (update.ts `UpdateContribution.state`).
     update_state: crate::update::State,
     update_title_bar: update_title_bar::UpdateTitleBar,
@@ -647,7 +649,7 @@ pub struct Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Cursors move and editors switch on many paths; every one of them renders.
-        self.forget_painted_hover_targets();
+        self.forget_painted_hover_targets(window);
         self.close_editor_message_on_cursor_change(cx);
         self.stop_inspect_tokens_on_model_change();
         self.follow_inspect_tokens_cursor(cx);
@@ -707,6 +709,8 @@ impl Render for Workbench {
         // The window title follows the main part's active editor (windowTitle.ts is scoped to the window's part).
         let main_group = self.part_active_group(editor_groups::MAIN_PART).expect("the main part has a group");
         let status_bar = self.is_status_bar_visible().then(|| self.part_view(part_view::CachedPart::StatusBar, cx));
+        let native_menu_bar = self.native_menu_bar(window, cx);
+        let title_bar = self.shows_custom_title_bar(window).then(|| self.part_view(part_view::CachedPart::TitleBar, cx));
         let grid = div()
             .absolute()
             .left(px(inset))
@@ -715,7 +719,8 @@ impl Render for Workbench {
             .h(viewport.height)
             .flex()
             .flex_col()
-            .child(self.part_view(part_view::CachedPart::TitleBar, cx))
+            .children(native_menu_bar)
+            .children(title_bar)
             .children(self.banner_part(window, cx))
             .child(self.middle_section(viewport, window, cx))
             .children(status_bar);
@@ -831,6 +836,7 @@ impl Workbench {
             relauncher: Default::default(),
             title_bar_press: Default::default(),
             native_title_bar: false,
+            window_controls_hidden: false,
             update_state: crate::update::State::Uninitialized,
             update_title_bar: Default::default(),
             user_activity: Default::default(),
@@ -1087,6 +1093,7 @@ impl Workbench {
         workbench.register_content_hover_commands();
         workbench.register_debug_hover_commands();
         workbench.register_hover_commands();
+        workbench.register_builtin_providers();
         workbench.register_suggest();
         workbench.register_settings_suggest_commands();
         workbench.register_parameter_hints();
@@ -1210,6 +1217,7 @@ impl Workbench {
         })
         .detach();
         workbench.native_title_bar = workbench.setting("window.titleBarStyle") == "native";
+        workbench.window_controls_hidden = workbench.setting("window.controlsStyle") == "hidden";
         workbench.customize_theme();
         workbench.editors.set_previews_disabled(workbench.setting("workbench.editor.enablePreview") == false);
         workbench
@@ -1419,7 +1427,7 @@ impl Workbench {
         // its own for both.
         let linux_controls = draws_frame
             && !window.is_fullscreen()
-            && (self.native_title_bar || self.setting("window.controlsStyle") != "hidden");
+            && (self.native_title_bar || !self.window_controls_hidden);
         let layout_control_enabled = self.setting("workbench.layoutControl.enabled") != Value::Bool(false);
         let disabled = self.color("disabledForeground");
         let command_center = div()
@@ -1606,6 +1614,7 @@ impl Workbench {
         // titlebarPart.ts `updateStyles`: an auxiliary title bar keeps `titleBar.border` under the modern UI.
         let border = self.theme.color("titleBar.border").filter(|_| auxiliary);
         div()
+            .debug_selector(|| "titlebar".into())
             .relative()
             .h(px(height))
             .flex_none()
@@ -1613,11 +1622,12 @@ impl Workbench {
             .when_some(border, |bar, border| bar.border_b_1().border_color(border))
             .child(center)
             .child(right)
-            // titlebarPart.ts on Windows: the menu bar at the left, the window controls at the right, and the rest
-            // of the bar Windows' caption, which moves, snaps and maximizes the window.
+            // titlebarPart.ts `createContentArea` off macOS: the app icon and the custom menu bar (`title_bar_left`).
+            .when(OS != Os::Macintosh, |bar| bar.child(self.title_bar_left(auxiliary, foreground, window, cx).absolute().left_0().top_0().h_full().opacity(opacity)))
+            // titlebarPart.ts on Windows: the window controls at the right, and the rest of the bar Windows' caption,
+            // which moves, snaps and maximizes the window.
             .when(OS == Os::Windows, |bar| {
                 bar.window_control_area(gpui::WindowControlArea::Drag)
-                    .children((!auxiliary).then(|| self.custom_menubar(foreground, window, cx)).flatten().map(|menubar| div().absolute().left_0().top_0().h_full().opacity(opacity).child(menubar)))
                     .child(div().absolute().right_0().top_0().h_full().child(self.window_controls(foreground, background, window, cx)))
             })
             .when(linux_controls, |bar| bar.child(div().absolute().right_0().top_0().h_full().opacity(opacity).child(self.window_controls(foreground, background, window, cx))))

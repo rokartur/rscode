@@ -204,7 +204,7 @@ mod tests {
                     ],
                     "notebookPreload": [{ "type": "jupyter-notebook", "entrypoint": "./preload/p.js", "localResourceRoots": ["./media"] }]
                 }
-            }),
+            }).into(),
         };
         let path = |parts: &[&str]| parts.iter().fold(PathBuf::from("/ext"), |path, part| path.join(part)).to_string_lossy().into_owned();
         let shown = |path: &PathBuf| path.to_string_lossy().into_owned();

@@ -29,6 +29,9 @@ use crate::menus::{MenuAction, MenuId, menu_actions, mnemonic_menu_label};
 use crate::recently_opened;
 use crate::update::State;
 
+/// GTK 3 Adwaita's `menubar > menuitem`: a 16px minimum height and 4px of padding above and below.
+const NATIVE_MENU_BAR_HEIGHT: f32 = 24.;
+
 actions!(menubar, [Hide, HideOthers, ShowAll]);
 
 /// A menu item that runs a command.
@@ -226,6 +229,47 @@ impl Workbench {
         super::keyboard::report_failure(outcome, cx);
     }
 
+    /// titlebarPart.ts `.titlebar-left` of a custom title bar on Windows and Linux: the app icon, 35px wide with the
+    /// product icon at 16px (titlebarpart.css `.window-appicon`, none in full screen), then the main window's menu bar.
+    /// The icon drags the window, or with `window.doubleClickIconToClose` closes it on a double click instead.
+    pub(super) fn title_bar_left(&self, auxiliary: bool, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Div {
+        let close_on_double_click = self.setting("window.doubleClickIconToClose") == true;
+        let icon = div()
+            .id("window-appicon")
+            .debug_selector(|| "window-appicon".into())
+            .w(px(35.))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(gpui::img(self.app_logo.clone()).size(px(16.)))
+            .when(close_on_double_click, |icon| {
+                icon.occlude().on_mouse_down(MouseButton::Left, cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if event.click_count == 2 {
+                        drop(workbench.execute_command("workbench.action.closeWindow", Vec::new(), window, cx));
+                    }
+                }))
+            });
+        // titlebarPart.ts: the app icon only under the custom title bar, the menu bar only without the native menu.
+        let native_title_bar = cfg!(target_os = "linux") && self.native_title_bar;
+        div()
+            .flex()
+            .when(!window.is_fullscreen() && !native_title_bar, |left| left.child(icon))
+            .children((!auxiliary && !self.has_native_menu()).then(|| self.custom_menubar(foreground, window, cx)).flatten())
+    }
+
+    /// The menu bar Electron puts under the desktop's title bar on Linux (window.ts `hasNativeMenu`, GTK's menu bar):
+    /// the port's menu bar in a row of its own, as gpui_linux draws no menu bar.
+    pub(super) fn native_menu_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.has_native_menu() || window.is_fullscreen() {
+            return None;
+        }
+        let foreground = self.color("menu.foreground");
+        let menubar = self.custom_menubar(foreground, window, cx)?;
+        Some(div().debug_selector(|| "native-menubar".into()).w_full().h(px(NATIVE_MENU_BAR_HEIGHT)).flex_none().bg(self.color("menu.background")).child(menubar.h_full()))
+    }
+
     /// menubarControl.ts `CustomMenubarControl`, the menu bar titlebarPart.ts puts after the app icon on Windows:
     /// a title per top-level menu, or one `menu` button under `compact`.
     pub(super) fn custom_menubar(&self, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
@@ -239,13 +283,21 @@ impl Workbench {
         let button = |id: SharedString, index: Option<usize>, cx: &mut Context<Self>| {
             let bounds = Rc::new(Cell::new(Bounds::default()));
             div()
+                .debug_selector({
+                    let id = id.to_string();
+                    move || id
+                })
                 .id(id)
                 .h_full()
                 .flex()
                 .items_center()
                 .occlude()
                 .child(output_view::bounds_tracker(bounds.clone()))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| workbench.show_custom_menu(index, bounds.get(), window, cx)))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
+                    // A frameless Linux bar moves the window from a press under it (title_bar_style.rs `drag_region`).
+                    cx.stop_propagation();
+                    workbench.show_custom_menu(index, bounds.get(), window, cx)
+                }))
         };
         let context = self.key_context(window);
         let menubar = div().h_full().flex().text_size(px(13.)).text_color(foreground);

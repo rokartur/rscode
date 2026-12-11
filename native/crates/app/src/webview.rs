@@ -20,7 +20,7 @@ mod macos;
 #[cfg(target_os = "linux")]
 use linux::Native;
 #[cfg(target_os = "linux")]
-pub use linux::{ClipView, Retained, View, gpui_x_window, pump_gtk, place, supported};
+pub use linux::{ClipView, Retained, View, dispatch_page_keystroke, gpui_x_window, pump_gtk, place, supported};
 #[cfg(target_os = "macos")]
 use macos::Native;
 #[cfg(target_os = "macos")]
@@ -31,6 +31,12 @@ mod windows;
 use windows::Native;
 #[cfg(target_os = "windows")]
 pub use windows::{ClipView, Retained, View, place, supported};
+
+/// A key the host page left unhandled (`did-keydown`), dispatched in GPUI.
+#[cfg(not(target_os = "linux"))]
+pub fn dispatch_page_keystroke(window: &mut gpui::Window, keystroke: gpui::Keystroke, cx: &mut gpui::App) {
+    window.dispatch_keystroke(keystroke, cx);
+}
 
 /// common/webview.ts `webviewRootResourceAuthority`.
 const RESOURCE_AUTHORITY: &str = "vscode-resource.vscode-cdn.net";

@@ -144,19 +144,15 @@ jobs:
           - os: macos
             arch: arm64
             runner: [self-hosted, macOS, ARM64, studio]
-          # Expected red until M23 Linux closes its test gaps (port/ledger.md).
           - os: linux
             arch: x64
             runner: ubuntu-24.04
-            expected-red: true
           - os: linux
             arch: arm64
             runner: ubuntu-24.04-arm
-            expected-red: true
           # Windows (M24) is paused: its tests run by hand in windows.yml, and its caches left too little of the 10 GB
           # cache limit for macOS's.
     runs-on: ${{ matrix.runner }}
-    continue-on-error: ${{ matrix.expected-red == true }}
     timeout-minutes: 240
     steps:
       # A self-hosted runner keeps native/target and upstream/ between runs, so it neither cleans them nor restores caches.
