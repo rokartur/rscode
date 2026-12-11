@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
-import { inertPackages, packageDirs, portBuiltins, shippedBuiltins } from './shipped-files.ts';
+import { inertPackages, packageDirs, portBuiltins, shippedBuiltins, treeSitterLanguages } from './shipped-files.ts';
 import { vscodeSrc } from './vscode-src.ts';
 
 const root = join(import.meta.dir, '../..');
@@ -129,6 +129,18 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 		const license = readFileSync(join(path, 'LICENSE'), 'utf8').trim();
 		notices += `\n\n---------------------------------------------------------\n\n${name} ${manifest.version}\n${manifest.homepage ?? manifest.repository?.url ?? ''}\n\n${license}\n\n---------------------------------------------------------\n`;
 	}
+	// VS Code's tree-sitter grammars (app/src/languages/grammars.rs) and their highlights queries where upstream ships
+	// them; the app parses with its own tree-sitter runtime, so not tree-sitter.wasm.
+	const treeSitterWasm = realpathSync(join(vscodeSrc, 'node_modules/@vscode/tree-sitter-wasm'));
+	for (const language of treeSitterLanguages) {
+		const wasm = `wasm/tree-sitter-${language}.wasm`;
+		cpSync(join(treeSitterWasm, wasm), join(app, 'node_modules/@vscode/tree-sitter-wasm', wasm));
+		const highlights = `src/vs/editor/common/languages/highlights/${language}.scm`;
+		cpSync(join(vscodeSrc, highlights), join(app, highlights));
+	}
+	const treeSitterManifest = JSON.parse(readFileSync(join(treeSitterWasm, 'package.json'), 'utf8'));
+	const treeSitterLicense = readFileSync(join(treeSitterWasm, 'LICENSE'), 'utf8').trim();
+	notices += `\n\n---------------------------------------------------------\n\n@vscode/tree-sitter-wasm ${treeSitterManifest.version}\n${treeSitterManifest.homepage ?? treeSitterManifest.repository?.url ?? ''}\n\n${treeSitterLicense}\n\n---------------------------------------------------------\n`;
 	// The files crate embeds iconv-lite's cp950 table (files/src/cp950.json).
 	const cp950License = readFileSync(join(root, 'native/crates/files/src/cp950.LICENSE'), 'utf8').trim();
 	notices += `\n\n---------------------------------------------------------\n\niconv-lite 0.7.2 (cp950 table)\nhttps://github.com/pillarjs/iconv-lite\n\n${cp950License}\n\n---------------------------------------------------------\n`;
