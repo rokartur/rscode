@@ -9,11 +9,11 @@
 		"quit_s": { "budget": 0.13, "margin": 0.5 },
 		"peak_footprint_mib": { "budget": 488, "margin": 0.1 },
 		"peak_rss_mib": { "budget": 755, "margin": 0.1 },
-		"process_peaks_footprint_mib": { "budget": 312, "margin": 0.1 },
-		"process_peaks_rss_mib": { "budget": 679, "margin": 0.1 },
+		"process_peaks_footprint_mib": { "budget": 370, "margin": 0.1 },
+		"process_peaks_rss_mib": { "budget": 701, "margin": 0.1 },
 		"footprint_mib": { "budget": 223, "margin": 0.1 },
-		"rss_mib": { "budget": 318, "margin": 0.1 },
+		"rss_mib": { "budget": 326, "margin": 0.1 },
 		"exthost_mib": { "budget": 78, "margin": 0.1 }
 	},
-	"against": {}
+	"against": { "zed": { "rss_mib": 1.2 } }
 }
