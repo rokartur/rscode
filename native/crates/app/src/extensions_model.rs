@@ -5,7 +5,7 @@
 use std::cmp::Ordering;
 use std::sync::LazyLock;
 
-use exthost::gallery::GalleryExtension;
+use exthost::stores::GalleryExtension;
 use exthost::scan::ScannedExtension;
 use regex::Regex;
 use serde_json::Value;
@@ -158,40 +158,84 @@ impl Extension {
         self.manifest().is_some_and(|manifest| manifest["contributes"]["localizations"].as_array().is_some_and(|items| !items.is_empty()))
     }
 
+    /// The store it comes from: its gallery entry's, else the one its install recorded.
+    pub fn store(&self) -> Option<&str> {
+        match &self.gallery {
+            Some(gallery) => Some(gallery.store.as_str()),
+            None => self.manifest_str(exthost::stores::STORE_KEY),
+        }
+    }
+
     fn matches_name(&self, value: &str) -> bool {
         self.name().to_lowercase().contains(value) || self.display_name().to_lowercase().contains(value)
     }
 }
 
-/// extensionQuery.ts `Query`: the text and the `@sort:` it names.
+/// extensionQuery.ts `Query`: the text, the `@sort:` it names, and the port's `@store:`, the store the results come
+/// from (`@store:"Open VSX"` or `@store:Zed`); empty for every store.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Query {
     pub value: String,
     pub sort_by: String,
+    pub store: String,
 }
 
 static SORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"@sort:(\w+)(-\w*)?").unwrap());
+static STORE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)@store:(?:"([^"]*)"|([^\s"]+))"#).unwrap());
 
 impl Query {
     pub fn new(value: &str, sort_by: &str) -> Query {
-        Query { value: value.trim().to_owned(), sort_by: sort_by.to_owned() }
+        Query { value: value.trim().to_owned(), sort_by: sort_by.to_owned(), store: String::new() }
     }
 
-    /// `Query.parse`: the last `@sort:` wins and leaves the text.
+    /// `Query.parse`: the last `@sort:` and the last `@store:` win and leave the text.
     pub fn parse(value: &str) -> Query {
         let sort_by = SORT.captures_iter(value).last().map(|captures| captures[1].to_owned()).unwrap_or_default();
-        Query::new(&SORT.replace_all(value, ""), &sort_by)
+        let store = STORE.captures_iter(value).last().and_then(|captures| captures.get(1).or(captures.get(2))).map_or("", |store| store.as_str()).trim().to_owned();
+        let value = STORE.replace_all(&SORT.replace_all(value, ""), "").into_owned();
+        Query { store, ..Query::new(&value, &sort_by) }
     }
+}
+
+/// The `@store:` filter of a store, quoted as the Filter menu types it.
+pub fn store_filter(name: &str) -> String {
+    format!("@store:\"{name}\"")
 }
 
 impl std::fmt::Display for Query {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match (self.value.is_empty(), self.sort_by.is_empty()) {
-            (_, true) => write!(formatter, "{}", self.value),
-            (true, false) => write!(formatter, "@sort:{}", self.sort_by),
-            (false, false) => write!(formatter, "{} @sort:{}", self.value, self.sort_by),
+        let mut parts: Vec<String> = Vec::new();
+        if !self.value.is_empty() {
+            parts.push(self.value.clone());
+        }
+        if !self.store.is_empty() {
+            parts.push(store_filter(&self.store));
+        }
+        if !self.sort_by.is_empty() {
+            parts.push(format!("@sort:{}", self.sort_by));
+        }
+        write!(formatter, "{}", parts.join(" "))
+    }
+}
+
+/// One load of a search across stores, each store's page in its own ranking, merged into the list's order: in turns,
+/// a store's first result, then the next store's first, and so on in the setting's order, so every store's best
+/// matches show at the top; when the results are ranked by install count (`@sort:installs`, `@popular`, or an empty
+/// search, which the stores rank so), the turns are then ordered by install count, ties keeping their turn.
+pub fn merge_store_pages(pages: Vec<Vec<GalleryExtension>>, by_install_count: bool) -> Vec<GalleryExtension> {
+    let mut pages: Vec<std::vec::IntoIter<GalleryExtension>> = pages.into_iter().map(Vec::into_iter).collect();
+    let mut merged = Vec::new();
+    loop {
+        let before = merged.len();
+        merged.extend(pages.iter_mut().filter_map(Iterator::next));
+        if merged.len() == before {
+            break;
         }
     }
+    if by_install_count {
+        merged.sort_by(|a, b| b.install_count.partial_cmp(&a.install_count).unwrap_or(Ordering::Equal));
+    }
+    merged
 }
 
 /// `EXTENSION_CATEGORIES`.
@@ -406,9 +450,17 @@ fn strip(value: &str, pattern: &str) -> String {
     SORT.replace_all(&value, "").trim().to_lowercase()
 }
 
-/// `filterLocal`: the installed extensions a local query shows, in its order. `now` is `Date.now()`, `virtual_workspace`
-/// the `extensions.supportVirtualWorkspaces` value in a virtual workspace.
+/// `filterLocal`: the installed extensions a local query shows, in its order, those of the `@store:` store only. `now` is
+/// `Date.now()`, `virtual_workspace` the `extensions.supportVirtualWorkspaces` value in a virtual workspace.
 pub fn filter_local<'a>(local: &'a [Extension], query: &Query, sort_by: Option<SortBy>, now: u64, virtual_workspace: Option<&Value>) -> Vec<&'a Extension> {
+    let mut result = filter_local_of_every_store(local, query, sort_by, now, virtual_workspace);
+    if !query.store.is_empty() {
+        result.retain(|extension| extension.store().is_some_and(|store| store.eq_ignore_ascii_case(&query.store)));
+    }
+    result
+}
+
+fn filter_local_of_every_store<'a>(local: &'a [Extension], query: &Query, sort_by: Option<SortBy>, now: u64, virtual_workspace: Option<&Value>) -> Vec<&'a Extension> {
     let value = query.value.as_str();
     let include_builtin = test(r"(?i)@builtin", value);
     let (text, included, excluded) = parse_categories(value);

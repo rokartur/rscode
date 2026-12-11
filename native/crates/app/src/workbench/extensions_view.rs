@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use exthost::extension_management::{Job, UserExtensions, add_user_extensions};
-use exthost::gallery::{ExtensionInfo, Gallery, GalleryExtension, QueryOptions};
+use exthost::stores::{ExtensionInfo, GalleryExtension, QueryOptions};
 use exthost::scan::ScannedExtension;
 use gpui::{App, Context, FocusHandle, Image, ImageFormat, Task, UniformListScrollHandle, Window};
 use serde_json::{Value, json};
@@ -224,7 +224,55 @@ pub struct Pane {
     pub scroll: UniformListScrollHandle,
     /// The gallery results behind `extensions`, merged again with the installed ones on each change.
     gallery: Option<Vec<GalleryExtension>>,
-    pages_loaded: usize,
+    /// The paging of each store a gallery query asks, in the setting's order.
+    pub stores: Vec<StorePaging>,
+    /// A gallery query with no store enabled: the message offers Manage Stores.
+    pub no_stores: bool,
+    /// The viewlet's number of the last gallery query sent for the view; an answer to any other is dropped.
+    request: usize,
+}
+
+impl Pane {
+    /// A store still has results the list has not loaded.
+    fn has_more(&self) -> bool {
+        self.stores.iter().any(StorePaging::has_more)
+    }
+
+    fn has_store_errors(&self) -> bool {
+        self.stores.iter().any(|store| store.error.is_some())
+    }
+
+    /// The message of a list that shows nothing: none while a store's error row stands in for it.
+    fn empty_message(&self) -> Option<(Severity, String)> {
+        match () {
+            _ if self.no_stores => Some((Severity::Info, NO_STORES.into())),
+            _ if !self.extensions.is_empty() || self.has_store_errors() => None,
+            _ => Some((Severity::Info, "No extensions found.".into())),
+        }
+    }
+}
+
+/// The message of a gallery view while every store is disabled.
+pub const NO_STORES: &str = "No stores are enabled.";
+
+/// One store's share of a gallery view: the pages it answered, the results and total it reported, or its failure.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StorePaging {
+    pub store: String,
+    pub pages_loaded: usize,
+    pub loaded: usize,
+    pub total: usize,
+    pub error: Option<String>,
+}
+
+impl StorePaging {
+    fn new(store: String) -> StorePaging {
+        StorePaging { store, pages_loaded: 0, loaded: 0, total: 0, error: None }
+    }
+
+    fn has_more(&self) -> bool {
+        self.error.is_none() && self.loaded < self.total
+    }
 }
 
 pub struct ExtensionsViewlet {
@@ -259,6 +307,10 @@ pub struct ExtensionsViewlet {
     /// extensionsWatcher.ts: the folder of the profile's `extensions.json`, and the read 100 ms after its last change.
     pub(super) profile_watcher: Option<files::watcher::Watcher>,
     pub(super) profile_change: Option<Task<()>>,
+    /// The gallery queries sent for any view, counted across rebuilds of the views.
+    pub(super) requests: usize,
+    /// The extension a manage menu was opened on, whose Install asks the store of that row: id and store.
+    pub(super) menu_store: Option<(String, String)>,
 }
 
 impl ExtensionsViewlet {
@@ -286,7 +338,21 @@ impl ExtensionsViewlet {
             update_check: None,
             profile_watcher: None,
             profile_change: None,
+            requests: 0,
+            menu_store: None,
         }
+    }
+
+    /// Numbers the next gallery query of the view at `index`, which drops the answers to its earlier ones.
+    fn start_request(&mut self, index: usize) -> usize {
+        self.requests += 1;
+        self.panes[index].request = self.requests;
+        self.requests
+    }
+
+    /// The view a gallery answer is for: the one showing its query whose last query it answers.
+    fn answered_pane(&self, query: &str, request: usize) -> Option<usize> {
+        self.panes.iter().position(|pane| pane.query == query && pane.request == request)
     }
 
     /// `hasInstalledExtensions`: a user extension is installed.
@@ -353,6 +419,7 @@ impl Workbench {
             Ok(user) => add_user_extensions(&mut installed, user.unwrap_or_default()),
             Err(error) => eprintln!("[extensions] scanning the user extensions: {error:#}"),
         }
+        exthost::zed_manifest::resolve_language_ids(&mut installed, &[]);
         viewlet.installed = installed;
         self.sync_language_packs();
         scanned
@@ -532,10 +599,10 @@ impl Workbench {
             workbench.search_extensions("", window, cx);
             Outcome::done()
         });
-        self.commands.register("workbench.extensions.action.refreshExtension", |workbench, _, window, cx| {
+        self.commands.register("workbench.extensions.action.refreshExtension", |workbench, _, _, cx| {
             workbench.rescan_installed_extensions();
             workbench.check_for_updates(cx);
-            workbench.show_extensions_views(true, window, cx);
+            workbench.show_extensions_views(true, cx);
             Outcome::done()
         });
         self.commands.register("workbench.extensions.action.checkForUpdates", |workbench, _, _, cx| {
@@ -576,15 +643,18 @@ impl Workbench {
             let id = args.first().and_then(Value::as_str).unwrap_or_default().to_owned();
             workbench.execute_command("workbench.extensions.uninstallExtension", vec![json!(id)], window, cx)
         });
-        self.commands.register("extensions.install", |workbench, args, window, cx| {
-            let id = args.first().and_then(Value::as_str).unwrap_or_default().to_owned();
-            let pre_release = args.get(1) == Some(&Value::Bool(true));
-            workbench.execute_command("workbench.extensions.installExtension", vec![json!(id), json!({ "installPreReleaseVersion": pre_release })], window, cx)
-        });
-        self.commands.register("extensions.installPreRelease", |workbench, args, window, cx| {
-            let id = args.first().and_then(Value::as_str).unwrap_or_default().to_owned();
-            workbench.execute_command("workbench.extensions.installExtension", vec![json!(id), json!({ "installPreReleaseVersion": true })], window, cx)
-        });
+        for (command, pre_release) in [("extensions.install", None), ("extensions.installPreRelease", Some(true))] {
+            self.commands.register(command, move |workbench, args, _, cx| {
+                let id = args.first().and_then(Value::as_str).unwrap_or_default().to_owned();
+                if id.is_empty() {
+                    return Outcome::error("Extension id required.");
+                }
+                let pre_release = pre_release.unwrap_or(args.get(1) == Some(&Value::Bool(true)));
+                let menu_store = workbench.extensions_viewlet.menu_store.take().filter(|(menu_id, _)| menu_id.eq_ignore_ascii_case(&id)).map(|(_, store)| store);
+                let store = args.get(2).and_then(Value::as_str).map(str::to_owned).or(menu_store).or_else(|| workbench.find_extension(&id)?.store().map(str::to_owned));
+                workbench.install_from_gallery(id, None, pre_release, store, cx)
+            });
+        }
         self.commands.register("extensions.update", |workbench, args, _, cx| {
             let id = args.first().and_then(Value::as_str).unwrap_or_default();
             match workbench.find_extension(id) {
@@ -646,14 +716,15 @@ impl Workbench {
             self.commands.register(command, move |workbench, args, window, cx| {
                 let Some(extension) = args.first().and_then(Value::as_str).and_then(|id| workbench.find_extension(id)) else { return Outcome::done() };
                 let id = extension.identifier().id;
+                let store = extension.store().map(str::to_owned);
                 workbench.open_extension_editor(extension, true, window, cx);
-                workbench.install_from_gallery(id, None, pre_release, cx)
+                workbench.install_from_gallery(id, None, pre_release, store, cx)
             });
         }
         for (command, ignore) in [("workbench.extensions.action.ignoreRecommendation", true), ("workbench.extensions.action.undoIgnoredRecommendation", false)] {
-            self.commands.register(command, move |workbench, args, window, cx| {
+            self.commands.register(command, move |workbench, args, _, cx| {
                 let id = args.first().and_then(Value::as_str).unwrap_or_default();
-                workbench.toggle_global_ignored_recommendation(id, ignore, window, cx);
+                workbench.toggle_global_ignored_recommendation(id, ignore, cx);
                 Outcome::done()
             });
         }
@@ -777,7 +848,7 @@ impl Workbench {
         let first_open = self.extensions_viewlet.panes.is_empty();
         self.show_view_container(VIEWLET_ID, cx);
         if first_open {
-            self.show_extensions_views(false, window, cx);
+            self.show_extensions_views(false, cx);
         }
         window.focus(&self.extensions_viewlet.search_focus.clone(), cx);
         cx.notify();
@@ -789,7 +860,7 @@ impl Workbench {
         self.extensions_viewlet.search.set_value(value.to_owned());
         self.extensions_viewlet.search.select(value.chars().count(), value.chars().count());
         window.focus(&self.extensions_viewlet.search_focus.clone(), cx);
-        self.show_extensions_views(true, window, cx);
+        self.show_extensions_views(true, cx);
     }
 
     /// The search box changed: `triggerSearch` waits 500 ms while the box has text, an empty box shows at once.
@@ -801,16 +872,16 @@ impl Workbench {
             return;
         }
         if self.extensions_viewlet.search.value.trim().is_empty() {
-            return self.show_extensions_views(true, window, cx);
+            return self.show_extensions_views(true, cx);
         }
         self.extensions_viewlet.search_task = Some(cx.spawn_in(window, async move |workbench, cx| {
             cx.background_executor().timer(Duration::from_millis(500)).await;
-            let _ = workbench.update_in(cx, |workbench, window, cx| workbench.show_extensions_views(true, window, cx));
+            let _ = workbench.update(cx, |workbench, cx| workbench.show_extensions_views(true, cx));
         }));
     }
 
     /// `doSearch`: the views of the normalized query, each with its model.
-    pub(super) fn show_extensions_views(&mut self, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn show_extensions_views(&mut self, refresh: bool, cx: &mut Context<Self>) {
         // suggestEnabledInput.ts:197: the search box's `createModel('', null)` is a plaintext model.
         self.host.request_rich_language_features("plaintext");
         let value = model::normalized_query(&self.extensions_viewlet.search.value);
@@ -833,17 +904,34 @@ impl Workbench {
                 expand: None,
                 scroll: UniformListScrollHandle::new(),
                 gallery: None,
-                pages_loaded: 0,
+                stores: Vec::new(),
+                no_stores: false,
+                request: 0,
             })
             .collect();
         for index in 0..self.extensions_viewlet.panes.len() {
-            self.load_pane(index, window, cx);
+            self.load_pane(index, cx);
+        }
+        cx.notify();
+    }
+
+    /// `extensions.stores` changed: every view loads again from the stores now enabled.
+    pub(super) fn reload_extensions_panes(&mut self, cx: &mut Context<Self>) {
+        for index in 0..self.extensions_viewlet.panes.len() {
+            let pane = &mut self.extensions_viewlet.panes[index];
+            pane.extensions.clear();
+            pane.gallery = None;
+            pane.stores.clear();
+            pane.no_stores = false;
+            pane.message = None;
+            pane.total = 0;
+            self.load_pane(index, cx);
         }
         cx.notify();
     }
 
     /// `ExtensionsListView.show(query)`: local queries filter the installed extensions, the others ask the gallery.
-    fn load_pane(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn load_pane(&mut self, index: usize, cx: &mut Context<Self>) {
         let pane = &self.extensions_viewlet.panes[index];
         let query = Query::parse(&pane.query);
         let descriptor = pane.descriptor;
@@ -851,7 +939,7 @@ impl Workbench {
             return;
         }
         if model::is_recommendations_query(&query.value) {
-            return self.load_recommendations_pane(index, window, cx);
+            return self.load_recommendations_pane(index, cx);
         }
         let is_local = model::is_local_extensions_query(&query.value, &query.sort_by);
         if is_local && !query.value.starts_with("@id:") {
@@ -862,10 +950,10 @@ impl Workbench {
             let pane = &mut self.extensions_viewlet.panes[index];
             pane.total = extensions.len();
             pane.extensions = extensions;
-            pane.message = pane.extensions.is_empty().then(|| (Severity::Info, "No extensions found.".to_owned()));
+            pane.message = pane.empty_message();
             return self.extensions_pane_updated(index, true, cx);
         }
-        self.load_gallery_page(index, 1, window, cx);
+        self.load_gallery(index, cx);
     }
 
     /// `updateBody` after a view's model changes, `shown` after its `show`: `updateSize` stores the count of a
@@ -922,61 +1010,47 @@ impl Workbench {
         }
     }
 
-    /// `queryGallery` for one page; `@sort:` and the default install count order as upstream.
-    fn load_gallery_page(&mut self, index: usize, page: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// `queryGallery` across the stores: the first page of every enabled store, or of the `@store:` store; `@id:` looks
+    /// the ids up instead.
+    fn load_gallery(&mut self, index: usize, cx: &mut Context<Self>) {
         let pane = &mut self.extensions_viewlet.panes[index];
         let query = Query::parse(&pane.query);
-        let mut text = query.value.clone();
-        let mut sort_by = match query.sort_by.as_str() {
-            "installs" => Some(exthost::gallery::SortBy::InstallCount),
-            "rating" => Some(exthost::gallery::SortBy::WeightedRating),
-            "name" => Some(exthost::gallery::SortBy::Title),
-            "publishedDate" => Some(exthost::gallery::SortBy::PublishedDate),
-            "updateDate" => Some(exthost::gallery::SortBy::LastUpdatedDate),
-            _ => None,
-        };
-        if model::is_search_popular_query(&text) {
-            text = text.replace("@popular", "");
-            sort_by = sort_by.or(Some(exthost::gallery::SortBy::InstallCount));
+        let stores = if query.store.is_empty() { self.stores.clone() } else { self.stores.only(&query.store) };
+        let names: Vec<String> = stores.enabled().map(|store| store.name.clone()).collect();
+        if names.is_empty() {
+            pane.no_stores = query.store.is_empty();
+            pane.gallery = Some(Vec::new());
+            pane.message = pane.empty_message();
+            return self.extensions_pane_updated(index, true, cx);
         }
-        if model::is_search_recently_published_query(&text) {
-            text = text.replace("@recentlyPublished", "");
-            sort_by = sort_by.or(Some(exthost::gallery::SortBy::PublishedDate));
-        }
+        let (text, _) = gallery_options(&query);
         let ids: Vec<String> = text.split_whitespace().filter_map(|word| word.strip_prefix("@id:")).map(str::to_owned).collect();
+        if ids.is_empty() {
+            pane.stores = names.iter().cloned().map(StorePaging::new).collect();
+            return self.query_stores(index, names.into_iter().map(|name| (name, 1)).collect(), cx);
+        }
         pane.loading = true;
-        let options = QueryOptions { text: text.trim().chars().take(350).collect(), page_size: Some(PAGE_SIZE), page_number: page, sort_by, sort_order: None, include_pre_release: !crate::product::is_stable() };
-        let pre_release = options.include_pre_release;
         let pane_query = pane.query.clone();
+        let request = self.extensions_viewlet.start_request(index);
+        let pre_release = !crate::product::is_stable();
         let fetch = cx.background_executor().spawn(async move {
-            let gallery = Gallery::open_vsx(&crate::VERSION);
-            if !ids.is_empty() {
-                let infos: Vec<ExtensionInfo> = ids.iter().map(|id| ExtensionInfo { id: id.clone(), uuid: None, version: None, pre_release }).collect();
-                return gallery.get_extensions(&infos, false).map(|found| {
-                    let total = found.len();
-                    (found, total)
-                });
-            }
-            gallery.query(&options)
+            let infos: Vec<ExtensionInfo> = ids.iter().map(|id| ExtensionInfo { id: id.clone(), uuid: None, version: None, pre_release }).collect();
+            stores.get_extensions(&infos, false)
         });
-        cx.spawn_in(window, async move |workbench, cx| {
+        cx.spawn(async move |workbench, cx| {
             let result = fetch.await;
             let _ = workbench.update(cx, |workbench, cx| {
                 let local = workbench.local_extensions();
-                let Some(index) = workbench.extensions_viewlet.panes.iter().position(|pane| pane.query == pane_query) else { return };
-                let merged: Vec<Extension> = match &result {
-                    Ok((found, _)) => found.iter().map(|gallery| workbench.gallery_extension(gallery, &local)).collect(),
-                    Err(_) => Vec::new(),
-                };
+                let Some(index) = workbench.extensions_viewlet.answered_pane(&pane_query, request) else { return };
+                let merged: Vec<Extension> = result.as_ref().map(|found| found.iter().map(|gallery| workbench.gallery_extension(gallery, &local)).collect()).unwrap_or_default();
                 let pane = &mut workbench.extensions_viewlet.panes[index];
                 pane.loading = false;
                 match result {
-                    Ok((found, total)) => {
-                        pane.total = total;
-                        pane.gallery.get_or_insert_with(Vec::new).extend(found);
-                        pane.extensions.extend(merged);
-                        pane.pages_loaded = page;
-                        pane.message = pane.extensions.is_empty().then(|| (Severity::Info, "No extensions found.".to_owned()));
+                    Ok(found) => {
+                        pane.total = found.len();
+                        pane.gallery = Some(found);
+                        pane.extensions = merged;
+                        pane.message = pane.empty_message();
                     }
                     // extensionsViews.ts `getMessage`: a failed gallery request reads as offline.
                     Err(error) => {
@@ -984,21 +1058,85 @@ impl Workbench {
                         pane.message = Some((Severity::Warning, "Unable to search the Marketplace when offline, please check your network connection.".into()));
                     }
                 }
-                workbench.extensions_pane_updated(index, page == 1, cx);
+                workbench.extensions_pane_updated(index, true, cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// The pager: the next gallery page once the list scrolls near its end.
-    pub(super) fn load_next_extensions_page(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// The next page of each named store at once, merged after what the view lists (`model::merge_store_pages`); a
+    /// store that fails keeps its error for its row, the others' results still show.
+    fn query_stores(&mut self, index: usize, pages: Vec<(String, usize)>, cx: &mut Context<Self>) {
+        let stores = self.stores.clone();
+        let pane = &mut self.extensions_viewlet.panes[index];
+        let query = Query::parse(&pane.query);
+        let (_, options) = gallery_options(&query);
+        let by_install_count = ranks_by_install_count(&options);
+        pane.loading = true;
+        let pane_query = pane.query.clone();
+        let first = pages.iter().all(|(_, page)| *page == 1) && pane.gallery.is_none();
+        let request = self.extensions_viewlet.start_request(index);
+        let fetch = cx.background_executor().spawn(async move { stores.search_pages(&pages, &options).into_iter().zip(pages).collect::<Vec<_>>() });
+        cx.spawn(async move |workbench, cx| {
+            let answers = fetch.await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                let local = workbench.local_extensions();
+                let Some(index) = workbench.extensions_viewlet.answered_pane(&pane_query, request) else { return };
+                let pane = &mut workbench.extensions_viewlet.panes[index];
+                let mut found = Vec::new();
+                for (answer, (_, page)) in answers {
+                    let Some(paging) = pane.stores.iter_mut().find(|paging| paging.store == answer.store) else { continue };
+                    match answer.result {
+                        Ok((extensions, total)) => {
+                            paging.pages_loaded = page;
+                            paging.loaded += extensions.len();
+                            paging.total = total;
+                            paging.error = None;
+                            found.push(extensions);
+                        }
+                        Err(error) => {
+                            eprintln!("[extensions] store query failed: {}: {error}", answer.store);
+                            paging.error = Some(error);
+                        }
+                    }
+                }
+                let found = model::merge_store_pages(found, by_install_count);
+                let merged: Vec<Extension> = found.iter().map(|gallery| workbench.gallery_extension(gallery, &local)).collect();
+                let pane = &mut workbench.extensions_viewlet.panes[index];
+                pane.loading = false;
+                pane.total = pane.stores.iter().filter(|paging| paging.error.is_none()).map(|paging| paging.total).sum();
+                pane.gallery.get_or_insert_with(Vec::new).extend(found);
+                pane.extensions.extend(merged);
+                pane.message = pane.empty_message();
+                workbench.extensions_pane_updated(index, first, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The pager: the next page of every store with more results once the list scrolls near its end.
+    pub(super) fn load_next_extensions_page(&mut self, index: usize, cx: &mut Context<Self>) {
         let pane = &self.extensions_viewlet.panes[index];
-        if pane.loading || pane.gallery.is_none() || pane.extensions.len() >= pane.total {
+        if pane.loading || pane.gallery.is_none() || !pane.has_more() {
             return;
         }
-        let next = pane.pages_loaded + 1;
-        self.load_gallery_page(index, next, window, cx);
+        let pages = pane.stores.iter().filter(|paging| paging.has_more()).map(|paging| (paging.store.clone(), paging.pages_loaded + 1)).collect();
+        self.query_stores(index, pages, cx);
+    }
+
+    /// The Retry of a store's error row: that store alone is asked again for the page it failed.
+    pub(super) fn retry_store(&mut self, index: usize, store: &str, cx: &mut Context<Self>) {
+        let Some(pane) = self.extensions_viewlet.panes.get_mut(index) else { return };
+        let Some(paging) = pane.stores.iter_mut().find(|paging| paging.store == store && paging.error.is_some()) else { return };
+        if pane.loading {
+            return;
+        }
+        paging.error = None;
+        let page = paging.pages_loaded + 1;
+        self.query_stores(index, vec![(store.to_owned(), page)], cx);
+        cx.notify();
     }
 
     /// `queryRecommendations`: the ids a recommendations query shows, in order. Code - OSS's product.json has no
@@ -1029,7 +1167,7 @@ impl Workbench {
 
     /// extensionIgnoredRecommendationsService.ts `toggleGlobalIgnoredRecommendation`, then the recommendation views
     /// load again (`onDidChangeRecommendations`).
-    fn toggle_global_ignored_recommendation(&mut self, id: &str, ignore: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_global_ignored_recommendation(&mut self, id: &str, ignore: bool, cx: &mut Context<Self>) {
         let id = id.to_lowercase();
         let mut storage = self.profile_storage.lock().unwrap();
         let mut ignored = recommendations::parse_ignored(storage.get(recommendations::IGNORED_RECOMMENDATIONS_KEY));
@@ -1044,7 +1182,7 @@ impl Workbench {
         drop(storage);
         for index in 0..self.extensions_viewlet.panes.len() {
             if model::is_recommendations_query(&Query::parse(&self.extensions_viewlet.panes[index].query).value) {
-                self.load_recommendations_pane(index, window, cx);
+                self.load_recommendations_pane(index, cx);
             }
         }
         cx.notify();
@@ -1059,8 +1197,8 @@ impl Workbench {
         configs
     }
 
-    /// The recommendation views: the recommended ids looked up on Open VSX, in the recommendations' order.
-    fn load_recommendations_pane(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// The recommendation views: the recommended ids looked up in the stores, in the recommendations' order.
+    fn load_recommendations_pane(&mut self, index: usize, cx: &mut Context<Self>) {
         let query = self.extensions_viewlet.panes[index].query.clone();
         let ids = self.recommendations_for(&query);
         if ids.is_empty() {
@@ -1070,18 +1208,20 @@ impl Workbench {
         let pane = &mut self.extensions_viewlet.panes[index];
         pane.loading = true;
         let pane_query = pane.query.clone();
+        let request = self.extensions_viewlet.start_request(index);
         let pre_release = !crate::product::is_stable();
+        let stores = self.stores.clone();
         let fetch = cx.background_executor().spawn(async move {
             let infos: Vec<ExtensionInfo> = ids.iter().map(|id| ExtensionInfo { id: id.clone(), uuid: None, version: None, pre_release }).collect();
-            let found = Gallery::open_vsx(&crate::VERSION).get_extensions(&infos, true)?;
+            let found = stores.get_extensions(&infos, true)?;
             // The view lists them in the recommendations' order.
             Ok::<_, anyhow::Error>(ids.iter().filter_map(|id| found.iter().find(|extension| extension.id.eq_ignore_ascii_case(id)).cloned()).collect::<Vec<_>>())
         });
-        cx.spawn_in(window, async move |workbench, cx| {
+        cx.spawn(async move |workbench, cx| {
             let result = fetch.await;
             let _ = workbench.update(cx, |workbench, cx| {
                 let local = workbench.local_extensions();
-                let Some(index) = workbench.extensions_viewlet.panes.iter().position(|pane| pane.query == pane_query) else { return };
+                let Some(index) = workbench.extensions_viewlet.answered_pane(&pane_query, request) else { return };
                 let found = result.unwrap_or_else(|error| {
                     eprintln!("[extensions] recommendations query failed: {error:#}");
                     Vec::new()
@@ -1124,8 +1264,8 @@ impl Workbench {
             };
             let pane = &mut self.extensions_viewlet.panes[index];
             pane.total = pane.total.max(extensions.len());
-            pane.message = extensions.is_empty().then(|| (Severity::Info, "No extensions found.".to_owned()));
             pane.extensions = extensions;
+            pane.message = pane.empty_message();
             self.extensions_pane_updated(index, false, cx);
         }
         self.refresh_extension_editors();
@@ -1206,7 +1346,7 @@ impl Workbench {
     pub(super) fn update_extension(&mut self, extension: &Extension, cx: &mut Context<Self>) -> Outcome {
         let pre_release = extension.pre_release();
         let id = extension.identifier().id;
-        self.install_from_gallery(id, None, pre_release, cx)
+        self.install_from_gallery(id, None, pre_release, None, cx)
     }
 
     /// `eventuallyCheckForUpdates`: now, then every 12 hours while `extensions.autoCheckUpdates` is on.
@@ -1223,29 +1363,19 @@ impl Workbench {
         }));
     }
 
-    /// `checkForUpdates`: the gallery's latest compatible version of each installed user extension; then
+    /// `checkForUpdates`: the latest compatible version of each installed user extension in its store; then
     /// `autoUpdateExtensions` when `extensions.autoUpdate` is on.
     pub(super) fn check_for_updates(&mut self, cx: &mut Context<Self>) {
         drop(self.check_for_updates_task(cx));
     }
 
     fn check_for_updates_task(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        let infos: Vec<ExtensionInfo> = self
-            .extensions_viewlet
-            .installed
-            .iter()
-            .filter(|extension| extension.description["isBuiltin"] != true)
-            .map(|extension| ExtensionInfo {
-                id: extension.id.clone(),
-                uuid: extension.description["uuid"].as_str().map(str::to_owned),
-                version: None,
-                pre_release: extension.description["preRelease"] == true,
-            })
-            .collect();
-        if infos.is_empty() {
+        let installed: Vec<ScannedExtension> = self.extensions_viewlet.installed.iter().filter(|extension| extension.description["isBuiltin"] != true).cloned().collect();
+        if installed.is_empty() {
             return Task::ready(());
         }
-        let fetch = cx.background_executor().spawn(async move { Gallery::open_vsx(&crate::VERSION).get_extensions(&infos, true) });
+        let stores = self.stores.clone();
+        let fetch = cx.background_executor().spawn(async move { stores.updates(&installed) });
         cx.spawn(async move |workbench, cx| {
             let found = match fetch.await {
                 Ok(found) => found,
@@ -1432,6 +1562,38 @@ impl Workbench {
         drop(settings);
         cx.notify();
         Outcome::done()
+    }
+}
+
+/// `queryGallery`'s options of a query, but its page: `@sort:` and the install count order of `@popular` as upstream,
+/// with the query text as the stores get it.
+fn gallery_options(query: &Query) -> (String, QueryOptions) {
+    let mut text = query.value.clone();
+    let mut sort_by = match query.sort_by.as_str() {
+        "installs" => Some(exthost::stores::SortBy::InstallCount),
+        "rating" => Some(exthost::stores::SortBy::WeightedRating),
+        "name" => Some(exthost::stores::SortBy::Title),
+        "publishedDate" => Some(exthost::stores::SortBy::PublishedDate),
+        "updateDate" => Some(exthost::stores::SortBy::LastUpdatedDate),
+        _ => None,
+    };
+    if model::is_search_popular_query(&text) {
+        text = text.replace("@popular", "");
+        sort_by = sort_by.or(Some(exthost::stores::SortBy::InstallCount));
+    }
+    if model::is_search_recently_published_query(&text) {
+        text = text.replace("@recentlyPublished", "");
+        sort_by = sort_by.or(Some(exthost::stores::SortBy::PublishedDate));
+    }
+    let options = QueryOptions { text: text.trim().chars().take(350).collect(), page_size: Some(PAGE_SIZE), page_number: 1, sort_by, sort_order: None, include_pre_release: !crate::product::is_stable() };
+    (text, options)
+}
+
+/// The merged pages of the stores rank by install count for that sort and, without a sort, for a query without text.
+fn ranks_by_install_count(options: &QueryOptions) -> bool {
+    match options.sort_by {
+        Some(sort_by) => sort_by == exthost::stores::SortBy::InstallCount,
+        None => options.text.is_empty(),
     }
 }
 

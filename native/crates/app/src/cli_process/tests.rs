@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use exthost::scan::{ScannedExtension, scan_extension};
+use exthost::stores::test_support::{closed_url, serve_zed, zed_package, zed_row};
 
 struct Fixture {
     root: PathBuf,
@@ -65,9 +66,41 @@ fn install_source_alone_runs_in_the_cli_process() {
 fn signature_verification_follows_the_user_setting() {
     let fixture = Fixture::new("verify-signature");
     let settings = fixture.root.join("settings.json");
-    assert!(super::verify_signature(&settings), "on without a settings file");
+    let verify = |settings: &std::path::Path| super::verify_signature(&super::default_profile_settings(settings));
+    assert!(verify(&settings), "on without a settings file");
     std::fs::write(&settings, "{\n  // off for a private gallery\n  \"extensions.verifySignature\": false,\n}").unwrap();
-    assert!(!super::verify_signature(&settings));
+    assert!(!verify(&settings));
     std::fs::write(&settings, "{ \"extensions.verifySignature\": \"no\" }").unwrap();
-    assert!(super::verify_signature(&settings), "a value that is not a boolean keeps it on");
+    assert!(verify(&settings), "a value that is not a boolean keeps it on");
+}
+
+/// `zed.<id>` installs from the zed stores, a bare `publisher.name` asks only the vscode stores, and the list,
+/// update and uninstall commands take Zed extensions as any other.
+#[test]
+fn zed_extensions_install_update_and_uninstall_from_the_command_line() {
+    let fixture = Fixture::new("zed");
+    let rows = vec![zed_row("toml", "1.0.0", &["grammars"], Some("0.7.0")), zed_row("toml", "1.1.0", &["grammars"], Some("0.7.0"))];
+    let packages = vec![(("toml".into(), "1.0.0".into()), zed_package("toml", "1.0.0")), (("toml".into(), "1.1.0".into()), zed_package("toml", "1.1.0"))];
+    let (zed, requests) = serve_zed(rows, packages);
+    let stores = serde_json::json!([{ "name": "Open VSX", "type": "vscode", "url": closed_url() }, { "name": "Zed", "type": "zed", "url": zed }]);
+    std::fs::create_dir_all(fixture.root.join("User")).unwrap();
+    std::fs::write(fixture.root.join("User/settings.json"), serde_json::json!({ "extensions.stores": stores }).to_string()).unwrap();
+
+    let installed = fixture.run(&["--install-extension", "zed.toml@1.0.0"], &[]).unwrap();
+    assert_eq!(installed, "Installing extensions...\nInstalling extension 'zed.toml' v1.0.0...\nExtension 'zed.toml' v1.0.0 was successfully installed.\n");
+    assert!(fixture.root.join("extensions/zed.toml-1.0.0/extension.toml").is_file());
+    assert_eq!(fixture.run(&["--list-extensions", "--show-versions"], &[]).unwrap(), "zed.toml@1.0.0\n");
+    let updated = fixture.run(&["--update-extensions"], &[]).unwrap();
+    assert!(updated.ends_with("Extension 'zed.toml' v1.1.0 was successfully updated.\n"), "{updated}");
+
+    assert!(fixture.run(&["--install-extension", "zed-industries.toml"], &[]).is_err());
+    assert!(requests.lock().unwrap().iter().all(|request| !request.contains("zed-industries")), "a bare id never reaches a zed store");
+
+    let disabled = serde_json::json!([{ "name": "Open VSX", "type": "vscode", "url": closed_url() }, { "enabled": false, "name": "Zed", "type": "zed", "url": zed }]);
+    std::fs::write(fixture.root.join("User/settings.json"), serde_json::json!({ "extensions.stores": disabled }).to_string()).unwrap();
+    let refused = fixture.run(&["--install-extension", "zed.toml", "--force"], &[]).unwrap_err();
+    assert_eq!(refused.to_string(), "Failed Installing Extensions: zed.toml", "the refusal itself goes to stderr");
+
+    fixture.run(&["--uninstall-extension", "zed.toml"], &[]).unwrap();
+    assert_eq!(fixture.run(&["--list-extensions"], &[]).unwrap(), "");
 }

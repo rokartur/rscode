@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use gpui::TestAppContext;
 use serde_json::json;
 
-use super::{copied_template, copy_flags, name_index};
+use super::{copied_template, copy_flags, name_index, profile_extension};
 use crate::WindowRequest;
 use crate::user_data_profile::UserDataProfilesService;
 use crate::workbench::Workbench;
@@ -59,4 +59,14 @@ fn preview_opens_a_window_on_a_transient_profile_that_goes_with_it(cx: &mut Test
     assert_eq!(profile_names(main, cx), ["Default"]);
     let previewed = main.read_with(cx, |workbench, _| workbench.user_data_profiles.editor.new_profile.as_ref().unwrap().preview.clone()).unwrap();
     assert!(previewed.is_none(), "Create after the window closed makes a new profile");
+}
+
+/// A profile exports the extensions installed from a store: by uuid, or by id alone for a Zed store's, which have none;
+/// a VSIX install is left out.
+#[test]
+fn a_profile_exports_the_extensions_of_every_store() {
+    let scanned = |id: &str, description: serde_json::Value| exthost::scan::ScannedExtension { id: id.into(), location: Default::default(), description: description.into() };
+    assert_eq!(profile_extension(&scanned("Red.Yaml", json!({ "displayName": "YAML", "uuid": "u-1" }))), Some(json!({ "identifier": { "id": "red.yaml", "uuid": "u-1" }, "displayName": "YAML" })));
+    assert_eq!(profile_extension(&scanned("zed.toml", json!({ "displayName": "TOML", "store": "Zed Extensions" }))), Some(json!({ "identifier": { "id": "zed.toml" }, "displayName": "TOML" })));
+    assert_eq!(profile_extension(&scanned("a.vsix", json!({ "displayName": "VSIX" }))), None);
 }

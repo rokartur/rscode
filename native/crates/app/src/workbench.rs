@@ -253,11 +253,12 @@ mod quick_input_view;
 mod text_file_editor_tracker;
 mod text_files;
 mod trusted_publishers;
+pub(crate) mod manage_stores;
 pub(crate) mod text_model_resolver;
 mod control_characters;
 mod editor_placeholder;
 mod large_file;
-mod inspect_tokens;
+pub(crate) mod inspect_tokens;
 mod gutter_mouse;
 mod word_wrap;
 mod smooth_scrolling;
@@ -295,6 +296,7 @@ mod workspace_editing;
 mod workspace_trust_editor;
 mod workspace_trust_view;
 mod workspace_watcher;
+mod zed_code;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -355,8 +357,8 @@ pub struct Workbench {
     pub(crate) extension_commands: HashMap<String, crate::commands::Registration>,
     /// Extension tests run: dialogs answer their default without showing (abstractFileDialogService.ts skipDialogs).
     pub skip_dialogs: bool,
-    /// product.json `extensionsGallery.serviceUrl` of the installs; tests point it at a local gallery.
-    pub(crate) gallery_url: String,
+    /// The extension stores of `extensions.stores`.
+    pub(crate) stores: exthost::stores::Stores,
     pub host_colors: themes::HostColorScheme,
     /// The Dock icon last set for `window.appIcon`; `None` is the bundle's, what the app starts with.
     pub app_icon: Option<&'static [u8]>,
@@ -611,6 +613,7 @@ pub struct Workbench {
     /// The panes of moved views, built with `&mut self` before a container draws them.
     moved_view_panes: std::cell::RefCell<Vec<view_panes::ViewPane>>,
     pub workspace_trust: crate::workspace_trust::WorkspaceTrust,
+    pub(crate) zed_code: zed_code::ZedCode,
     /// fileCommands.ts `globalResourceToCompare`, set by Select for Compare (`resourceSelectedForCompare`).
     resource_to_compare: Option<crate::diff_editor::Side>,
     /// fileActions.ts `CompareWithClipboardAction.SCHEME_COUNTER`.
@@ -801,7 +804,7 @@ impl Workbench {
             commands: Commands::default(),
             extension_commands: HashMap::new(),
             skip_dialogs: false,
-            gallery_url: exthost::gallery::SERVICE_URL.into(),
+            stores: exthost::stores::Stores::default(),
             host_colors: themes::host_color_scheme(cx),
             app_icon: None,
             app_logo: themes::logo_image("default", false),
@@ -992,6 +995,7 @@ impl Workbench {
             generated_panes: HashMap::new(),
             moved_view_panes: Default::default(),
             workspace_trust: Default::default(),
+            zed_code: Default::default(),
             resource_to_compare: None,
             clipboard_compare_count: 0,
             shared_storage: Arc::new(Mutex::new(Storage::in_memory())),
@@ -1087,6 +1091,7 @@ impl Workbench {
         workbench.register_content_hover_commands();
         workbench.register_debug_hover_commands();
         workbench.register_hover_commands();
+        workbench.register_builtin_providers();
         workbench.register_suggest();
         workbench.register_settings_suggest_commands();
         workbench.register_parameter_hints();
@@ -1118,6 +1123,7 @@ impl Workbench {
         workbench.register_definition_link_commands();
         workbench.register_document_highlight_commands();
         workbench.register_document_symbol_commands();
+        workbench.register_zed_extension_commands();
         workbench.register_references_peek_commands();
         workbench.register_hierarchy_commands();
         workbench.register_define_keybinding_command();
@@ -1140,6 +1146,7 @@ impl Workbench {
         workbench.user_activity(cx);
         workbench.register_extension_management_commands();
         workbench.register_trusted_publisher_commands();
+        workbench.register_manage_stores_commands();
         workbench.register_extension_host_commands();
         workbench.register_user_data_profile_commands();
         workbench.register_profiles_editor_commands();
@@ -1210,6 +1217,8 @@ impl Workbench {
         })
         .detach();
         workbench.native_title_bar = workbench.setting("window.titleBarStyle") == "native";
+        workbench.stores = workbench.configured_stores();
+        workbench.register_store_searches(&exthost::stores::Stores::default());
         workbench.customize_theme();
         workbench.editors.set_previews_disabled(workbench.setting("workbench.editor.enablePreview") == false);
         workbench

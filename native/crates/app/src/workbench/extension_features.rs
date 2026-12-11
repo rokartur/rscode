@@ -15,8 +15,9 @@ use crate::notifications::Severity;
 /// `runtimeStatusFeature`: listed first, before the sorted registered features.
 pub(super) const RUNTIME_STATUS: (&str, &str) = ("runtimeStatus", "Runtime Status");
 
-/// The registered features' ids and labels; the chat, language model and MCP ones are removed with AI.
-const FEATURES: [(&str, &str); 17] = [
+/// The registered features' ids and labels; the chat, language model and MCP ones are removed with AI, and a Zed
+/// package's language servers are the port's own.
+const FEATURES: [(&str, &str); 18] = [
     ("jsonValidation", "JSON Validation"),
     ("debuggers", "Debuggers"),
     ("enabledApiProposals", "API Proposals"),
@@ -34,7 +35,11 @@ const FEATURES: [(&str, &str); 17] = [
     ("authentication", "Authentication"),
     ("notebooks", "Notebooks"),
     ("notebookRenderer", "Notebook Renderers"),
+    (LANGUAGE_SERVERS, "Language Servers"),
 ];
+
+/// The language servers of a Zed package (`exthost::zed_manifest::MANIFEST_KEY`), with the languages each serves.
+const LANGUAGE_SERVERS: &str = "zedLanguageServers";
 
 /// `IRowData`: a cell of a feature table.
 #[derive(Debug, PartialEq)]
@@ -69,6 +74,7 @@ fn should_render(manifest: &Value, feature: &str) -> bool {
         "activationEvents" => truthy(&manifest["activationEvents"]),
         "enabledApiProposals" => [&manifest["originalEnabledApiProposals"], &manifest["enabledApiProposals"]].iter().any(|proposals| proposals.as_array().is_some_and(|proposals| !proposals.is_empty())),
         "themes" => ["themes", "iconThemes", "productIconThemes"].iter().any(|key| truthy(&contributes[key])),
+        LANGUAGE_SERVERS => manifest[exthost::zed_manifest::MANIFEST_KEY]["language_servers"].as_object().is_some_and(|servers| !servers.is_empty()),
         _ => truthy(&contributes[feature]),
     }
 }
@@ -165,6 +171,20 @@ pub(super) fn feature_data(manifest: &Value, feature: &str) -> FeatureData {
         "notebookRenderer" => {
             let mime_types = |item: &Value| items(&item["mimeTypes"]).into_iter().map(|mime| mime.as_str().unwrap_or_default()).collect::<Vec<_>>().join(",");
             sorted_table(&contributes["notebookRenderer"], "displayName", vec!["Name", "Mimetypes"], &[field("displayName"), Box::new(mime_types)])
+        }
+        LANGUAGE_SERVERS => {
+            let servers = manifest[exthost::zed_manifest::MANIFEST_KEY]["language_servers"].as_object().cloned().unwrap_or_default();
+            let rows = servers
+                .iter()
+                .map(|(id, server)| {
+                    let mut languages: Vec<&str> = items(&server["languages"]).into_iter().filter_map(Value::as_str).collect();
+                    if let Some(language) = server["language"].as_str().filter(|language| !languages.contains(language)) {
+                        languages.insert(0, language);
+                    }
+                    vec![Cell::Text(id.clone()), Cell::Text(languages.join(", "))]
+                })
+                .collect();
+            table(vec!["ID", "Languages"], rows)
         }
         _ => table(Vec::new(), Vec::new()),
     }

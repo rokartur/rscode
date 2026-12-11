@@ -4,7 +4,7 @@
 //! and the top and bottom bars that show 20 more lines on click or follow a drag.
 
 use gpui::{Context, CursorStyle, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, canvas, div, prelude::*, px};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::commands::Outcome;
@@ -80,7 +80,7 @@ impl Workbench {
         if input.symbols_version == Some(version) {
             return;
         }
-        let outline = self.outline_symbols(modified);
+        let outline = self.outline_symbols(modified, cx);
         self.editors.diffs.get_mut(&id).expect("found above").symbols_version = Some(version);
         cx.spawn(async move |workbench, cx| {
             let symbols = outline.await;
@@ -95,21 +95,27 @@ impl Workbench {
     }
 
     /// The outline of `model`: every document symbol provider's symbols, flattened.
-    pub(super) fn outline_symbols(&self, model: &crate::editor::OpenEditor) -> impl std::future::Future<Output = Vec<OutlineSymbol>> + 'static {
+    pub(super) fn outline_symbols(&self, model: &crate::editor::OpenEditor, cx: &mut Context<Self>) -> impl std::future::Future<Output = Vec<OutlineSymbol>> + 'static {
+        use crate::workbench::document_symbols::{SymbolCall, TREE_SITTER_OUTLINE_PROVIDER, symbol_dto};
         let uri = model.document().uri();
-        let language = model.document().language_id.clone();
-        let candidate = crate::language_features::Candidate { uri: &uri, language: &language };
-        let calls: Vec<_> = self
-            .language_features
-            .ordered("$registerDocumentSymbolProvider", &candidate)
-            .iter()
-            .map(|registration| self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentSymbols", vec![json!(registration.handle), uri.clone(), json!({})]))
+        let calls: Vec<SymbolCall> = self
+            .document_symbol_providers(model)
+            .into_iter()
+            .map(|(handle, _)| match handle {
+                TREE_SITTER_OUTLINE_PROVIDER => SymbolCall::TreeSitter(self.tree_sitter_document_symbols(model, cx)),
+                _ => SymbolCall::Host(self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentSymbols", vec![json!(handle), uri.clone(), json!({})])),
+            })
             .collect();
         async move {
             let mut symbols = Vec::new();
             for call in calls {
-                if let Ok(Ok(answer)) = call.await {
-                    flatten_symbols(&answer, &mut symbols);
+                match call {
+                    SymbolCall::TreeSitter(task) => flatten_symbols(&Value::Array(task.await.iter().map(symbol_dto).collect()), &mut symbols),
+                    SymbolCall::Host(call) => {
+                        if let Ok(Ok(answer)) = call.await {
+                            flatten_symbols(&answer, &mut symbols);
+                        }
+                    }
                 }
             }
             symbols

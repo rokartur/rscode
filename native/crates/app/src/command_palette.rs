@@ -264,6 +264,8 @@ pub fn menu(extensions: &[ScannedExtension]) -> Vec<MenuItem> {
         let category = Some(crate::product::name_short().to_owned());
         items.push(MenuItem { id: "update.showCurrentReleaseNotes".into(), title: "Show Release Notes".into(), category, description: None, when: None, precondition: None, source: None });
     }
+    items.push(MenuItem { id: crate::workbench::manage_stores::MANAGE_STORES.into(), title: "Manage Stores...".into(), category: Some("Extensions".into()), description: None, when: None, precondition: None, source: None });
+    items.push(MenuItem { id: crate::workbench::editor_status::CHANGE_GRAMMAR.into(), title: "Change Grammar...".into(), category: None, description: None, when: Expr::deserialize("!notebookEditorFocused"), precondition: Expr::deserialize("!notebookEditorFocused"), source: None });
     // terminal.clipboard.contribution.ts `terminalAvailableWhenClause`, the precondition and so the f1 item's `when`.
     #[cfg(target_os = "linux")]
     let available = "terminalHasBeenCreated || terminalProcessSupported";

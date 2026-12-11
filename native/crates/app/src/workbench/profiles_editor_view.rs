@@ -485,15 +485,7 @@ impl Workbench {
     fn profile_extensions(&self, profile: &Profile) -> Vec<Value> {
         let Some(user) = self.extensions_viewlet.user.as_ref() else { return Vec::new() };
         let user = exthost::extension_management::UserExtensions { extensions_file: profile.extensions_resource.clone(), ..user.clone_for_profile() };
-        let mut extensions = Vec::new();
-        for extension in user.scan().unwrap_or_default() {
-            let Some(uuid) = extension.description["uuid"].as_str() else { continue };
-            let mut entry = json!({ "identifier": { "id": extension.id.to_lowercase(), "uuid": uuid }, "displayName": extension.description["displayName"] });
-            if extension.description["preRelease"] == true {
-                entry["preRelease"] = json!(true);
-            }
-            extensions.push(entry);
-        }
+        let mut extensions: Vec<Value> = user.scan().unwrap_or_default().iter().filter_map(profile_extension).collect();
         let disabled = self.local_extensions().into_iter().filter(|extension| extension.is_builtin() && !extension.enablement.is_enabled());
         for extension in disabled {
             extensions.push(json!({ "identifier": { "id": extension.identifier().id.to_lowercase() }, "displayName": extension.display_name(), "disabled": true }));
@@ -1222,6 +1214,22 @@ fn import_items(value: &str) -> Vec<Entry> {
     items
 }
 
-/// `DEFAULT_ICON`: a profile without an icon shows the settings gear.
+/// An installed user extension as the profile's `extensions` resource exports it: one from a store, known by its
+/// uuid or, for a store without uuids such as Zed's, by the store its install recorded.
+fn profile_extension(extension: &exthost::scan::ScannedExtension) -> Option<Value> {
+    let uuid = extension.description["uuid"].as_str();
+    if uuid.is_none() && !extension.description[exthost::stores::STORE_KEY].is_string() {
+        return None;
+    }
+    let mut entry = json!({ "identifier": { "id": extension.id.to_lowercase() }, "displayName": extension.description["displayName"] });
+    if let Some(uuid) = uuid {
+        entry["identifier"]["uuid"] = json!(uuid);
+    }
+    if extension.description["preRelease"] == true {
+        entry["preRelease"] = json!(true);
+    }
+    Some(entry)
+}
+
 #[cfg(test)]
 mod tests;

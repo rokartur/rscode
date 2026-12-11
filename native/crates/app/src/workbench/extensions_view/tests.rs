@@ -168,3 +168,14 @@ fn apply_to_all_profiles_toggles_the_pack_and_its_members(cx: &mut gpui::TestApp
     assert_eq!(workbench.read_with(cx, |workbench, _| scoped(workbench)), ["port.de"]);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn merged_store_pages_rank_by_install_count_only_for_that_sort_or_an_empty_query() {
+    let ranks = |value: &str| ranks_by_install_count(&gallery_options(&Query::parse(value)).1);
+    for value in ["", "@popular", "@sort:installs", "@sort:installs toml"] {
+        assert!(ranks(value), "{value}");
+    }
+    for value in ["toml", "@recentlyPublished", "@sort:rating", "@sort:name", "@sort:publishedDate", "@sort:updateDate"] {
+        assert!(!ranks(value), "{value}");
+    }
+}

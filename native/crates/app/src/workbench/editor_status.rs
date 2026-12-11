@@ -23,6 +23,7 @@ use crate::workbench::editor_options::TAB_FOCUS_MODE;
 
 /// `changeEditorIndentation${targetWindowId}` of the main window, whose `vscodeWindowId` is 1.
 pub const CHANGE_INDENTATION: &str = "changeEditorIndentation1";
+pub const CHANGE_GRAMMAR: &str = "workbench.action.editor.changeGrammar";
 const NO_EDITOR: &str = "No text editor active at this time";
 const NOT_WRITABLE: &str = "The active code editor is read-only.";
 
@@ -47,6 +48,8 @@ pub enum StatusPick {
     UserSetting { key: &'static str, value: Value },
     /// An edit of the Paste As pick (workbench/paste_edits.rs).
     PasteEdit(usize),
+    /// The extension whose grammar tokenizes a language, written as its `editor.grammar`.
+    Grammar { language: String, extension_id: String },
     Nothing,
 }
 
@@ -123,6 +126,10 @@ impl Workbench {
                 Some(Value::String(_)) => workbench.accept_status_pick(StatusPick::Language(crate::languages::PLAINTEXT.into()), window, cx),
                 _ => workbench.show_language_picker(window, cx),
             }
+            Outcome::done()
+        });
+        self.commands.register(CHANGE_GRAMMAR, |workbench, _, window, cx| {
+            workbench.show_grammar_picker(window, cx);
             Outcome::done()
         });
         self.commands.register("workbench.action.editor.changeEncoding", |workbench, _, window, cx| {
@@ -237,6 +244,67 @@ impl Workbench {
         input.match_on_description = true;
         drop(document);
         self.show_status_picker(input, rows, window, cx);
+    }
+
+    /// Change Grammar: every grammar of the active editor's language, the one tokenizing it marked current.
+    fn show_grammar_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = self.editors.active() else {
+            return self.show_no_editor_pick(window, cx);
+        };
+        let document = editor.document();
+        let language = document.language_id.clone();
+        let name = self.languages.name(&language).to_string();
+        let current = document.tokens.provider().cloned();
+        drop(document);
+        let rows: Vec<_> = self
+            .languages
+            .grammar_providers
+            .providers(&language)
+            .iter()
+            .rev()
+            .map(|provider| {
+                let is_current = current.as_ref().is_some_and(|current| current.same(provider));
+                let description = format!("{} \u{b7} {}{}", provider.provider_label(), provider.kind_label(), if is_current { " (current)" } else { "" });
+                let item = Item { description: Some(description), language_icon: Some(language.clone()), ..label_item(&name) };
+                (Entry::Item(item), StatusPick::Grammar { language: language.clone(), extension_id: provider.extension_id.clone() }, is_current)
+            })
+            .collect();
+        let active = rows.iter().position(|(_, _, is_current)| *is_current);
+        let mut input = QuickInput::new(0, Kind::QuickPick);
+        input.placeholder = Some(format!("Select Grammar for '{language}'"));
+        input.match_on_description = true;
+        let id = self.show_status_picker(input, rows.into_iter().map(|(entry, pick, _)| (entry, pick)).collect(), window, cx);
+        if let Some(active) = active {
+            self.activate_status_pick(id, active, window, cx);
+        }
+    }
+
+    /// Each model tokenized again whose grammar choice changed: after a grammar setting changed, the grammars were
+    /// registered again or a tree-sitter grammar failed to load. A tree-sitter model that keeps its grammar parses
+    /// its injected languages again when one its injections named has a grammar now.
+    pub(crate) fn refresh_tokenizations(&mut self, cx: &mut Context<Self>) {
+        let settings = self.settings.lock().unwrap();
+        let mut grammar_changed = false;
+        for editor in self.editors.all_editors() {
+            let mut model = editor.model.borrow_mut();
+            let document = &mut model.document;
+            let resolved = self.languages.grammar_providers.resolve(&document.language_id, &settings, Some(&document.path)).filter(|_| !document.too_large_for_tokenization);
+            let unchanged = match (resolved, document.tokens.provider()) {
+                (Some(resolved), Some(current)) => resolved.same(current),
+                (resolved, current) => resolved.is_none() && current.is_none(),
+            };
+            if unchanged {
+                document.tokens.injection_languages_changed();
+            } else {
+                document.tokens = self.languages.tokenization(&document.language_id, &settings, Some(&document.path), document.too_large_for_tokenization, &document.lines);
+                grammar_changed = true;
+            }
+        }
+        drop(settings);
+        if grammar_changed {
+            self.language_providers_changed(super::document_symbols::REGISTER, cx);
+        }
+        cx.notify();
     }
 
     /// `configureFileAssociation`: the languages, the one the file name maps to described.
@@ -435,6 +503,17 @@ impl Workbench {
                 }
                 drop(settings);
                 cx.notify();
+            }
+            StatusPick::Grammar { language, extension_id } => {
+                let mut settings = self.settings.lock().unwrap();
+                match settings.update_value(crate::languages::GRAMMAR_SETTING, Some(&Value::String(extension_id)), Target::User, None, &[language]) {
+                    Ok(change) if !change.is_empty() => self.host.send_configuration_change(&settings, &change),
+                    Ok(_) => {}
+                    Err(error) => eprintln!("writing {}: {error}", crate::languages::GRAMMAR_SETTING),
+                }
+                drop(settings);
+                self.refresh_tokenizations(cx);
+                self.refresh_language_status(cx);
             }
             StatusPick::Nothing => {}
         }

@@ -98,6 +98,24 @@ _Avoid_: native code, bindings, shim
 Code that runs for each frame, each key or each scroll event.
 _Avoid_: critical path, performance-sensitive code
 
+### Extensions
+
+**Store**:
+A source the Extensions view searches and installs extensions from, listed in `extensions.stores`: a VS Code gallery such as Open VSX, or Zed's extension registry. An installed extension updates only from its own store.
+_Avoid_: marketplace, gallery (one kind of store), registry, source
+
+**Zed package**:
+A Zed extension's folder, with `extension.toml` and no `package.json`, which the scan reads into the same description as a VS Code extension's.
+_Avoid_: Zed plugin, converted extension
+
+**Bridge extension**:
+The port's built-in `vsrustium.zed-support`, which runs the language servers and debug adapters of Zed extensions in the extension host.
+_Avoid_: Zed host, Zed LSP client, shim
+
+**Grammar provider**:
+The extension a language's grammar comes from, TextMate or tree-sitter; `editor.grammar` names it per language.
+_Avoid_: highlighter, grammar source
+
 ### Checking a change
 
 **Studio**:

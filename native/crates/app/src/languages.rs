@@ -14,6 +14,9 @@ use crate::editor::auto_indent::LanguageRules;
 use crate::editor::folding::FoldingMarkers;
 use crate::theme::strip_jsonc;
 
+mod grammars;
+pub use grammars::{GRAMMAR_SETTING, GrammarKind, GrammarProvider, Grammars, InjectionLanguages, PREFER_TREE_SITTER, TreeSitterGrammar, TreeSitterRegistration, decode_language_id, set_app_root};
+
 pub const PLAINTEXT: &str = "plaintext";
 pub const BINARY_TEXT_FILE_MODE: &str = "code-text-binary";
 
@@ -51,6 +54,8 @@ pub struct Languages {
     /// `firstLine` patterns in registration order, anchored at the line start (languagesRegistry.ts).
     first_lines: Vec<(String, onig::Regex)>,
     pub grammars: textmate::Registry,
+    /// Every grammar of each language, TextMate and tree-sitter, and the choice among them.
+    pub grammar_providers: Grammars,
     pub brackets: HashMap<String, LanguageBrackets>,
     rules: HashMap<String, LanguageRules>,
     /// Each language's configuration file, the priority 0 entry of languageConfigurationRegistry.ts.
@@ -62,7 +67,10 @@ pub struct Languages {
 
 impl Languages {
     pub fn new(extensions: &[ScannedExtension]) -> Self {
-        let mut languages = Languages { associations: Vec::new(), ids: Vec::new(), names: HashMap::new(), lowercase_names: HashMap::new(), off_side: HashMap::new(), folding_markers: HashMap::new(), block_comments: HashMap::new(), line_comments: HashMap::new(), first_lines: Vec::new(), grammars: textmate::Registry::default(), brackets: HashMap::new(), rules: HashMap::new(), file_configurations: HashMap::new(), api_configurations: Vec::new() };
+        let mut languages = Languages { associations: Vec::new(), ids: Vec::new(), names: HashMap::new(), lowercase_names: HashMap::new(), off_side: HashMap::new(), folding_markers: HashMap::new(), block_comments: HashMap::new(), line_comments: HashMap::new(), first_lines: Vec::new(), grammars: textmate::Registry::default(), grammar_providers: Grammars::default(), brackets: HashMap::new(), rules: HashMap::new(), file_configurations: HashMap::new(), api_configurations: Vec::new() };
+        for registration in Grammars::vscode_tree_sitter() {
+            languages.register_tree_sitter_grammar(registration, true, "");
+        }
         languages.register(&serde_json::json!({ "id": PLAINTEXT, "extensions": [".txt"], "aliases": ["Plain Text", "text"] }), None);
         // files.contribution.ts: BINARY_TEXT_FILE_MODE, the language of a binary file opened as text anyway.
         languages.register(&serde_json::json!({ "id": BINARY_TEXT_FILE_MODE, "aliases": ["Binary"], "mimetypes": ["text/x-code-binary"] }), None);
@@ -76,13 +84,23 @@ impl Languages {
             for language in contributed {
                 match language_reject(language) {
                     Some(reject) => error(reject),
-                    None => languages.register(language, Some(&extension.location)),
+                    None => languages.register(language, Some(extension)),
                 }
             }
         }
         for extension in extensions {
             for grammar in extension.description["contributes"]["grammars"].as_array().into_iter().flatten() {
                 let report = |severity, message| crate::perf::extension_point_message(&extension.id, severity, message);
+                if grammar.get(exthost::zed_manifest::TREE_SITTER_KEY).is_some() {
+                    match languages.zed_grammar(extension, grammar) {
+                        Ok(registration) => {
+                            let display_name = extension.description["displayName"].as_str().unwrap_or_default();
+                            languages.grammar_providers.register_tree_sitter(registration, false, display_name);
+                        }
+                        Err(error) => report(crate::notifications::Severity::Error, error),
+                    }
+                    continue;
+                }
                 match languages.validate_grammar(&extension.location, grammar) {
                     Err(error) => report(crate::notifications::Severity::Error, error),
                     Ok(warning) => {
@@ -90,11 +108,67 @@ impl Languages {
                             report(crate::notifications::Severity::Warning, warning);
                         }
                         languages.grammars.register(&extension.location, grammar);
+                        if let (Some(language), Some(scope_name)) = (grammar["language"].as_str(), grammar["scopeName"].as_str()) {
+                            let display_name = extension.description["displayName"].as_str().unwrap_or_default();
+                            languages.grammar_providers.register_textmate(language, scope_name, &extension.id, extension.description["isBuiltin"] == true, display_name);
+                        }
                     }
                 }
             }
         }
+        languages.index_tree_sitter_grammars();
         languages
+    }
+
+    /// A tree-sitter grammar for a language, after every grammar registered before it.
+    pub fn register_tree_sitter_grammar(&mut self, registration: TreeSitterRegistration, builtin: bool, display_name: &str) {
+        self.grammar_providers.register_tree_sitter(registration, builtin, display_name);
+        self.index_tree_sitter_grammars();
+    }
+
+    /// The injection index from the languages and tree-sitter grammars registered so far, whichever came first: a
+    /// language by its file extensions and file names, overridden by the ids and aliases of every language.
+    fn index_tree_sitter_grammars(&self) {
+        let mut names: HashMap<String, String> = HashMap::new();
+        for association in &self.associations {
+            let extension = association.extension_lowercase.as_deref().map(|extension| extension.trim_start_matches('.'));
+            for name in extension.into_iter().chain(association.filename_lowercase.as_deref()) {
+                names.insert(name.to_string(), association.id.clone());
+            }
+        }
+        names.extend(self.ids.iter().map(|id| (id.to_lowercase(), id.clone())));
+        names.extend(self.lowercase_names.iter().map(|(name, id)| (name.clone(), id.clone())));
+        self.grammar_providers.publish_injection_index(names);
+    }
+
+    /// The tokenization of a document in `language_id` by the grammar `Grammars::resolve` picks, none for a document
+    /// too large to tokenize.
+    pub fn tokenization(&self, language_id: &str, settings: &config::service::Settings, resource: Option<&Path>, too_large: bool, lines: &[String]) -> crate::syntax::Tokenization {
+        let provider = self.grammar_providers.resolve(language_id, settings, resource).filter(|_| !too_large);
+        let Some(provider) = provider else { return crate::syntax::Tokenization::new(None) };
+        match &provider.kind {
+            GrammarKind::TextMate { scope_name } => crate::syntax::Tokenization::new(self.grammars.grammar_with_scope(language_id, scope_name)).with_provider(provider.clone()),
+            GrammarKind::TreeSitter(grammar) => crate::syntax::Tokenization::tree_sitter(grammar.clone(), self.grammar_providers.injections().clone(), lines).with_provider(provider.clone()),
+        }
+    }
+
+    /// A Zed package's tree-sitter grammar (`exthost::zed_manifest::TREE_SITTER_KEY`) for a registered language, its
+    /// captures named as Zed names them, the text outside every capture in `source.<language>`.
+    fn zed_grammar(&self, extension: &ScannedExtension, grammar: &Value) -> Result<TreeSitterRegistration, String> {
+        let language = grammar["language"].as_str().filter(|language| self.is_registered(language)).ok_or_else(|| format!("Unknown language in `contributes.grammars.language`. Provided value: {}", crate::contextkey::js_string(grammar.get("language"))))?;
+        let tree_sitter = &grammar[exthost::zed_manifest::TREE_SITTER_KEY];
+        let path = |key: &str| tree_sitter[key].as_str().map(|path| extension.location.join(path));
+        Ok(TreeSitterRegistration {
+            base_scope: grammar["scopeName"].as_str().map(str::to_owned),
+            capture_names: treesitter::CaptureNames::Zed,
+            extension_id: extension.id.clone(),
+            grammar: tree_sitter["grammar"].as_str().unwrap_or_default().to_owned(),
+            highlights: path("highlights").ok_or("A tree-sitter grammar needs `highlights`.")?,
+            injections: path("injections"),
+            language_id: language.to_owned(),
+            outline: path("outline"),
+            wasm: extension.location.join(grammar["path"].as_str().unwrap_or_default()),
+        })
     }
 
     /// textMateTokenizationFeatureImpl.ts `validateGrammarExtensionPoint`: the error that rejects the grammar, or
@@ -127,8 +201,9 @@ impl Languages {
         }))
     }
 
-    fn register(&mut self, language: &Value, location: Option<&Path>) {
+    fn register(&mut self, language: &Value, extension: Option<&ScannedExtension>) {
         let Some(id) = language["id"].as_str() else { return };
+        let location = extension.map(|extension| extension.location.as_path());
         let strings = |key: &str| language[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
         let association = |filename: Option<String>, extension: Option<String>, filepattern| Association {
             id: id.into(),
@@ -181,6 +256,15 @@ impl Languages {
                 .unwrap_or_default();
             self.configure(id, &config);
             self.file_configurations.insert(id.into(), config);
+        }
+        if let (Some(extension), Some(configuration), false) = (extension, language[exthost::zed_manifest::CONFIGURATION_KEY].as_str(), language[exthost::zed_manifest::MAPPED_KEY] == true) {
+            match exthost::zed_manifest::read_language_configuration(&extension.location.join(configuration)) {
+                Ok(config) => {
+                    self.configure(id, &config);
+                    self.file_configurations.insert(id.into(), config);
+                }
+                Err(error) => crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Error, format!("{configuration}: {error:#}")),
+            }
         }
     }
 

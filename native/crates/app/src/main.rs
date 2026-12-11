@@ -141,6 +141,7 @@ mod workbench;
 mod workspace_trust;
 #[cfg(target_os = "linux")]
 mod x11;
+mod zed_theme;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -202,6 +203,9 @@ fn main() -> anyhow::Result<()> {
         config::registry::use_stable_quality();
     }
     encoding_guess::set_app_root(&app_root);
+    languages::set_app_root(&app_root);
+    treesitter::set_module_cache_directory(user_data.join("CachedData/tree-sitter"));
+    zed_extensions::set_cache_directory(user_data.join("CachedData/zed-extensions"));
     // code.sh runs the binary with `ELECTRON_RUN_AS_NODE=1` for cli.js.
     if std::env::var_os("ELECTRON_RUN_AS_NODE").is_some() {
         std::process::exit(cli::main(args, &user_data, &working_dir, &app_root));
@@ -421,12 +425,18 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         let profile = service.resolve(workspace.as_ref(), cli_profile.name.as_deref(), cli_profile.temp, development.is_some());
         (profile, service.profiles.default_profile().clone(), service.profiles.profiles_home.clone())
     });
-    let user_extensions = UserExtensions { extensions_file: profile.current.extensions_resource.clone(), profiles_home: Some(profiles_home), ..UserExtensions::new(user_extensions_folder, &VERSION) };
+    let user_extensions = UserExtensions {
+        extensions_file: profile.current.extensions_resource.clone(),
+        global_storage: Some(user_data.join("User/globalStorage")),
+        profiles_home: Some(profiles_home),
+        ..UserExtensions::new(user_extensions_folder, &VERSION)
+    };
     let mut extensions = builtins.clone();
     add_user_extensions(&mut extensions, user_extensions.scan()?);
     if let Some(development) = &development {
         development.add_extension(&mut extensions)?;
     }
+    exthost::zed_manifest::resolve_language_ids(&mut extensions, &[]);
     let proposed_api = exthost::proposed_api::ProposedApi::new(
         &exthost::proposed_api::Environment {
             is_built: product::is_bundled(&app_root),

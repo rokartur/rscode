@@ -359,3 +359,51 @@ fn the_wiggle_eases_each_keyframe() {
     assert!((turn - 0.04 * eased).abs() < 1e-6 && (scale - (1. + 0.1 * eased)).abs() < 1e-6, "{turn} {scale}");
     assert_eq!(wiggle_frame(0.3), (-0.04, 1.2));
 }
+
+/// Change Grammar lists the language's grammars, the current one marked; a pick writes the language's
+/// `editor.grammar` to the user settings and the document is tokenized again by the grammar picked, which the
+/// language status names.
+#[gpui::test]
+fn change_grammar_writes_the_setting_and_retokenizes(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let extensions = exthost::scan::scan_builtin_extensions(&app_root.join("extensions")).unwrap();
+    let theme = load_theme(&extensions, "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-change-grammar-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let file = dir.join("a.ts");
+    std::fs::write(&file, "class A {}\n").unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&extensions), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        workbench.open_file(file.clone(), true, window, cx);
+        workbench
+    });
+    cx.run_until_parked();
+    let grammar = |cx: &mut gpui::VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            let document = workbench.editors.active().unwrap().document();
+            let status = workbench.language_statuses().into_iter().find(|status| status.id == "grammar").map(|status| (status.label, status.detail, status.command.map(|command| command["id"].clone())));
+            (document.tokens.provider().map(|provider| provider.extension_id.clone()), document.tokens.has_accurate_tokens_for_line(&document.lines, 0), status)
+        })
+    };
+    let status = |detail: &str| Some(("Grammar".to_string(), detail.to_string(), Some(json!(crate::workbench::editor_status::CHANGE_GRAMMAR))));
+    assert_eq!(grammar(cx), (Some("vscode.typescript".into()), true, status("built-in \u{b7} TextMate")));
+
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(crate::workbench::editor_status::CHANGE_GRAMMAR, vec![], window, cx)));
+    cx.run_until_parked();
+    let picker = workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().unwrap();
+        let rows = input.order.iter().map(|row| &input.rows[*row].item).map(|item| (item.label.clone(), item.description.clone().unwrap_or_default())).collect::<Vec<_>>();
+        (input.placeholder.clone(), rows)
+    });
+    let rows = [("TypeScript".to_string(), "built-in \u{b7} TextMate (current)".to_string()), ("TypeScript".to_string(), "built-in \u{b7} tree-sitter".to_string())];
+    assert_eq!(picker, (Some("Select Grammar for 'typescript'".to_string()), rows.to_vec()));
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+
+    let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("User/settings.json")).unwrap()).unwrap();
+    assert_eq!(written["[typescript]"], json!({ "editor.grammar": "vscode.tree-sitter-wasm" }));
+    assert_eq!(grammar(cx), (Some("vscode.tree-sitter-wasm".into()), true, status("built-in \u{b7} tree-sitter")), "the background parsed the document");
+    std::fs::remove_dir_all(dir).unwrap();
+}

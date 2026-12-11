@@ -359,6 +359,25 @@ impl Workbench {
             }
             Outcome::Ready(Ok(json!({ "tokenizeTime": started.elapsed().as_secs_f64() * 1000. })))
         });
+        // themes.test.contribution.ts, which vscode-colorize-tests compares with colorize-tree-sitter-results.
+        self.commands.register("_workbench.captureTreeSitterSyntaxTokens", |workbench, args, _, _| {
+            let path = match args.first().and_then(|uri| uri["path"].as_str()) {
+                Some(path) => Some(PathBuf::from(path)),
+                None => workbench.editors.active().map(|editor| editor.document().path.clone()),
+            };
+            let Some(path) = path else { return Outcome::done() };
+            let content = match std::fs::read_to_string(&path) {
+                Ok(content) => content,
+                Err(error) => return Outcome::error(format!("{}: {error}", path.display())),
+            };
+            let language = workbench.languages.language_of(&path, content.split(['\r', '\n']).next().unwrap_or_default()).to_string();
+            let themes = crate::theme::default_themes(&workbench.extensions);
+            let settings = workbench.settings.lock().unwrap();
+            match crate::syntax::tree_sitter::capture_syntax_tokens(&workbench.languages, &settings, &path, &language, &content, &themes) {
+                Ok(tokens) => Outcome::Ready(Ok(Value::Array(tokens))),
+                Err(error) => Outcome::error(error),
+            }
+        });
         self.commands.register("editor.action.forceRetokenize", |workbench, _, _, cx| {
             let Some(editor) = workbench.editors.active_mut() else { return Outcome::done() };
             let started = std::time::Instant::now();

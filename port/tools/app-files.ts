@@ -6,7 +6,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
 import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
-import { inertPackages, packageDirs, portBuiltins, shippedBuiltins } from './shipped-files.ts';
+import { fetchedBuiltins, inertPackages, ownBuiltins, packageDirs, shippedBuiltins, treeSitterLanguages } from './shipped-files.ts';
 import { vscodeSrc } from './vscode-src.ts';
 
 const root = join(import.meta.dir, '../..');
@@ -95,7 +95,7 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	};
 
 	const skipped = /(^|\/)(src|test|tests|node_modules|\.vscode)(\/|$)|\.(ts|map)$/;
-	for (const extension of shippedBuiltins(extensionsDir)) {
+	for (const extension of [...shippedBuiltins(extensionsDir), ...ownBuiltins()]) {
 		const target = join(app, 'extensions', basename(extension));
 		cpSync(extension, target, { recursive: true, filter: source => !skipped.test(relative(extension, source)) });
 		for (const dir of packageDirs(target)) {
@@ -103,7 +103,7 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 		}
 	}
 	// The Open VSX ones ship their bundled node_modules.
-	for (const extension of portBuiltins(`${platform}-${arch}`)) {
+	for (const extension of fetchedBuiltins(`${platform}-${arch}`)) {
 		cpSync(extension, join(app, 'extensions', basename(extension)), { recursive: true, filter: source => !/\.(ts|map)$/.test(source) });
 	}
 	for (const patch of new Bun.Glob('port/patches/extensions-*.patch').scanSync(root)) {
@@ -129,6 +129,22 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 		const license = readFileSync(join(path, 'LICENSE'), 'utf8').trim();
 		notices += `\n\n---------------------------------------------------------\n\n${name} ${manifest.version}\n${manifest.homepage ?? manifest.repository?.url ?? ''}\n\n${license}\n\n---------------------------------------------------------\n`;
 	}
+	// VS Code's tree-sitter grammars (app/src/languages/grammars.rs) where upstream ships them, without the grammars and
+	// the web runtime the app does not load, and their queries.
+	const treeSitterWasm = realpathSync(join(vscodeSrc, 'node_modules/@vscode/tree-sitter-wasm'));
+	for (const language of treeSitterLanguages) {
+		const wasm = `wasm/tree-sitter-${language}.wasm`;
+		cpSync(join(treeSitterWasm, wasm), join(app, 'node_modules/@vscode/tree-sitter-wasm', wasm));
+		for (const kind of ['highlights', 'injections']) {
+			const query = `src/vs/editor/common/languages/${kind}/${language}.scm`;
+			if (existsSync(join(vscodeSrc, query))) {
+				cpSync(join(vscodeSrc, query), join(app, query));
+			}
+		}
+	}
+	const treeSitterManifest = JSON.parse(readFileSync(join(treeSitterWasm, 'package.json'), 'utf8'));
+	const treeSitterLicense = readFileSync(join(treeSitterWasm, 'LICENSE'), 'utf8').trim();
+	notices += `\n\n---------------------------------------------------------\n\n@vscode/tree-sitter-wasm ${treeSitterManifest.version}\n${treeSitterManifest.homepage ?? treeSitterManifest.repository?.url ?? ''}\n\n${treeSitterLicense}\n\n---------------------------------------------------------\n`;
 	// The files crate embeds iconv-lite's cp950 table (files/src/cp950.json).
 	const cp950License = readFileSync(join(root, 'native/crates/files/src/cp950.LICENSE'), 'utf8').trim();
 	notices += `\n\n---------------------------------------------------------\n\niconv-lite 0.7.2 (cp950 table)\nhttps://github.com/pillarjs/iconv-lite\n\n${cp950License}\n\n---------------------------------------------------------\n`;

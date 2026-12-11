@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use exthost::gallery::{ExtensionInfo, Gallery, GalleryExtension};
+use exthost::stores::{ExtensionInfo, GalleryExtension};
 use exthost::session::ForwardedRequest;
 use gpui::Context;
 use serde_json::{Value, json};
@@ -47,7 +47,7 @@ impl Workbench {
     pub(crate) fn register_activation_error_commands(&mut self) {
         self.commands.register(INSTALL_AND_RELOAD, |workbench, args, window, cx| {
             let Some(id) = args.first().and_then(Value::as_str) else { return Outcome::error("Extension id required.") };
-            let Outcome::Pending(installed) = workbench.install_from_gallery(id.to_owned(), None, false, cx) else { return Outcome::done() };
+            let Outcome::Pending(installed) = workbench.install_from_gallery(id.to_owned(), None, false, None, cx) else { return Outcome::done() };
             // A failed install already notified its error.
             cx.spawn_in(window, async move |workbench, cx| {
                 if let Ok(Ok(_)) = installed.await {
@@ -115,10 +115,11 @@ impl Workbench {
         self.notify(notification);
     }
 
-    /// `_handleMissingNotInstalledDependency`: the Open VSX lookup runs off the UI thread; a failed lookup finds nothing.
+    /// `_handleMissingNotInstalledDependency`: the store lookup runs off the UI thread; a failed lookup finds nothing.
     fn missing_not_installed_dependency(&mut self, name: String, dependency: String, cx: &mut Context<Self>) {
         let info = ExtensionInfo { id: dependency.clone(), uuid: None, version: None, pre_release: false };
-        let lookup = cx.background_executor().spawn(async move { Gallery::open_vsx(&crate::VERSION).get_extensions(&[info], false).ok().and_then(|found| found.into_iter().next()) });
+        let stores = self.stores.clone();
+        let lookup = cx.background_executor().spawn(async move { stores.get_extensions(&[info], false).ok().and_then(|found| found.into_iter().next()) });
         cx.spawn(async move |workbench, cx| {
             let found = lookup.await;
             let _ = workbench.update(cx, |workbench, cx| {

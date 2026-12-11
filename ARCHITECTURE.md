@@ -35,24 +35,26 @@ Extensions start more processes (git, language servers). Those are children of t
 
 ### Crates
 
-`native/` is one Cargo workspace (`native/Cargo.toml`) with the crates of `native/crates`. The dependencies point one way: `app` uses all, `exthost` uses `config`, `files`, `search` and `storage`, `search` uses `files`, `files` uses `config`.
+`native/` is one Cargo workspace (`native/Cargo.toml`) with the crates of `native/crates`. The dependencies point one way: `app` uses every crate but `pixeldiff`, a tool of its own; `exthost` uses `config`, `files`, `search` and `storage`, `zed_extensions` uses `exthost`, `search` uses `files`, `files` uses `config`.
 
 | Crate | Owns | Upstream |
 |---|---|---|
 | `app` | The binary: the workbench, the editor, the terminal, the webviews, the platform glue. | `src/vs/workbench`, `src/vs/editor`, `src/vs/code`, parts of `src/vs/platform` |
-| `exthost` | The parent side of the extension host: process start, framing, RPC, the session, the MainThread calls that need no window, extension scan, install and gallery, HTTP requests. | `src/vs/workbench/services/extensions`, `src/vs/workbench/api/browser`, `src/vs/platform/extensionManagement` |
+| `exthost` | The parent side of the extension host: process start, framing, RPC, the session, the MainThread calls that need no window, extension scan, install and the extension stores, HTTP requests. | `src/vs/workbench/services/extensions`, `src/vs/workbench/api/browser`, `src/vs/platform/extensionManagement` |
 | `config` | Settings: the registry, the layers and their merge, JSON with comments, JSON edits, variables, workspaces, URIs. | `src/vs/platform/configuration`, `src/vs/base/common/json.ts`, `src/vs/base/common/uri.ts` |
 | `files` | The file service over providers, the disk, text encodings, globs, the file watcher, file operations with undo. | `src/vs/platform/files`, `src/vs/base/common/glob.ts` |
 | `search` | File and text search over ripgrep, and the query builder. | `src/vs/workbench/services/search` |
 | `storage` | SQLite key-value storage, `storage.json` state, user data profiles. | `src/vs/base/parts/storage`, `src/vs/platform/state`, `src/vs/platform/userDataProfile` |
 | `textmate` | TextMate grammars and tokenization on Oniguruma, token colors. | the `vscode-textmate` package |
 | `diff` | The line and character diff. | `src/vs/editor/common/diff` |
+| `treesitter` | Tree-sitter grammars on wasm, incremental parse trees, injections, tree-sitter tokens and their token store, Zed's capture names as TextMate scopes. | `src/vs/editor/common/model/tokens/treeSitter` |
+| `zed_extensions` | Zed extensions' code: `extension.wasm` on wasmtime against Zed's extension API in every version Zed hosts, one instance and thread per extension, the host functions (downloads into the work directory, GitHub releases, HTTP, processes, Bun as Node, settings). | none, Zed's `extension_api` WIT files |
 | `ghostty_vt` | The terminal screen: libghostty-vt behind the types the terminal draws from. | none, it takes the place of xterm.js |
 | `pixeldiff` | Screenshot comparison for the port's tools. | none |
 
 **Invariant:** only `app` depends on GPUI. The other crates are plain data and I/O, so their tests need no window and run in milliseconds.
 
-**Invariant:** `config`, `diff`, `files`, `ghostty_vt`, `pixeldiff`, `search`, `storage` and `textmate` contain no `unsafe` code. `#![forbid(unsafe_code)]` at each crate root enforces it. See [docs/memory-safety.md](docs/memory-safety.md).
+**Invariant:** `config`, `diff`, `files`, `ghostty_vt`, `pixeldiff`, `search`, `storage`, `textmate`, `treesitter` and `zed_extensions` contain no `unsafe` code. `#![forbid(unsafe_code)]` at each crate root enforces it. See [docs/memory-safety.md](docs/memory-safety.md).
 
 GPUI comes from gpui-fast, a Zed GPUI fork with Retained Mode (a frame redraws only the views that called `cx.notify()`), pinned by commit in `native/Cargo.toml`. The GPUI crates the port changes are copies in `native/vendor/gpui-fast` (`native/vendor/README.md`). Retained Mode keeps a view's last frame until it notifies, so a change to what a view draws must notify it; a value measured in paint and read by the next render draws again through `part_view::redraw_after_frame` (`port/notes.md`, "GPUI on gpui-fast"). Do not edit `native/vendor` for a feature: a change there is a change to the framework, and `git log -p native/vendor` must show only such changes.
 
@@ -129,6 +131,8 @@ The host is upstream's extension host code, bundled by `port/tools/build-exthost
 **Invariant:** the order of messages to the host is the order in which the workbench made them. Do not send to the host from a second place.
 
 **Invariant:** the port sends no telemetry, and the host gets telemetry level off (`exthost/src/session.rs::start`).
+
+Zed extensions' code does not run in the extension host: `app/src/workbench/zed_code.rs` gives each running Zed extension with an `extension.wasm` an instance of `zed_extensions/src/extension.rs::Extension`, which runs it on a thread of its own, and answers the `_zed.*` commands with which the bridge extension asks it for language server commands, options and debug adapters ([docs/zed-extensions.md](docs/zed-extensions.md), "The wasm host"). The servers and adapters themselves then run under the extension host like any other.
 
 ## State and persistence
 

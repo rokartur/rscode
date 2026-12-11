@@ -1690,7 +1690,7 @@ impl Workbench {
             let Some(model) = file.modified.as_ref().and_then(|side| self.editors.model(&side.scheme, &side.path)) else { continue };
             let version = model.text_model().version_id;
             if file.symbols_version != Some(version) {
-                requests.push((index, version, self.outline_symbols(model)));
+                requests.push((index, version, self.outline_symbols(model, cx)));
             }
         }
         for (index, version, outline) in requests {

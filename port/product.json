@@ -426,6 +426,18 @@
 			"contribEditorContentMenu"
 		]
 	},
+	"extensionStores": [
+		{
+			"name": "Open VSX",
+			"type": "vscode",
+			"url": "https://open-vsx.org/vscode/gallery"
+		},
+		{
+			"name": "Zed Extensions",
+			"type": "zed",
+			"url": "https://api.zed.dev"
+		}
+	],
 	"portBuiltInExtensions": [
 		{
 			"name": "tombi-toml.tombi",

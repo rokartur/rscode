@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use exthost::gallery::{Gallery, GalleryExtension, QueryOptions};
+use exthost::stores::{GalleryExtension, QueryOptions, StoreKind};
 use exthost::language_packs;
 use gpui::{Context, PromptLevel, Window};
 use serde_json::Value;
@@ -57,7 +57,7 @@ impl Workbench {
         }
     }
 
-    /// `ConfigureDisplayLanguageAction.run`: the installed languages, then those Open VSX offers.
+    /// `ConfigureDisplayLanguageAction.run`: the installed languages, then those the vscode stores offer.
     fn configure_display_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let installed = installed_languages(&language_packs::read_language_packs(&self.user_data()));
         let mut input = QuickInput::new(0, Kind::QuickPick);
@@ -68,12 +68,14 @@ impl Workbench {
         let id = self.quick_inputs.add(input, Owner::DisplayLanguage(installed.clone()));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
+        let stores = self.stores.of_kind(StoreKind::VsCode);
         let fetch = cx.background_executor().spawn(async move {
             let options = QueryOptions { text: "category:\"language packs\"".into(), page_size: Some(20), page_number: 1, sort_by: None, sort_order: None, include_pre_release: false };
-            Gallery::open_vsx(&crate::VERSION).query(&options)
+            let pages = stores.search(&options);
+            pages.into_iter().filter_map(|page| page.result.ok()).flat_map(|(found, _)| found).collect::<Vec<GalleryExtension>>()
         });
         cx.spawn_in(window, async move |workbench, cx| {
-            let available = fetch.await.map(|(found, _)| available_languages(&found)).unwrap_or_default();
+            let available = available_languages(&fetch.await);
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 let Some(Owner::DisplayLanguage(items)) = workbench.quick_inputs.owner_mut(id) else { return };
                 let new: Vec<LanguageItem> = available.into_iter().filter(|language| !items.iter().any(|installed| installed.locale == language.locale)).collect();
@@ -128,7 +130,7 @@ impl Workbench {
         let mut progress = Notification::new(Severity::Info, format!("Installing {} language support...", item.label));
         progress.progress = Some(Progress { infinite: true, ..Progress::default() });
         let key = self.notify(progress);
-        let installed = self.install_from_gallery(gallery.id.clone(), None, false, cx);
+        let installed = self.install_from_gallery(gallery.id.clone(), None, false, Some(gallery.store.clone()), cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let result = match installed {
                 Outcome::Ready(result) => result,

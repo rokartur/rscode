@@ -130,9 +130,12 @@ impl Workbench {
         settings.get_value(Some(key), &overrides).unwrap_or(Value::Null)
     }
 
-    pub(super) fn register_suggest(&mut self) {
-        // editorWorkerService.ts registers the word based provider for every language ('*').
+    /// editorWorkerService.ts registers the word based provider for every language ('*').
+    pub(super) fn register_word_based_provider(&mut self) {
         self.language_features.register("$registerCompletionsProvider", vec![json!(WORD_BASED_PROVIDER), json!("*"), json!([]), json!(false)]);
+    }
+
+    pub(super) fn register_suggest(&mut self) {
         self.commands.register("editor.action.triggerSuggest", |workbench, _, _, cx| {
             workbench.trigger_suggest(TriggerOptions::new(false), cx);
             Outcome::done()

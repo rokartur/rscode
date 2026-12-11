@@ -169,6 +169,7 @@ impl Workbench {
         let mut statuses: Vec<Status> = self.language_status.registry.ordered(SET, &candidate).into_iter().map(|registration| Status::from_dto(&registration.metadata)).collect();
         statuses.extend(self.formatter_conflict().map(formatter_conflict_status));
         statuses.extend(self.limit_indicator_statuses(editor));
+        statuses.extend(self.grammar_status(editor));
         statuses.sort_by(|a, b| b.severity.cmp(&a.severity).then_with(|| a.source.cmp(&b.source)).then_with(|| a.id.cmp(&b.id)));
         statuses
     }
@@ -423,6 +424,28 @@ impl Workbench {
             });
         }
         statuses
+    }
+
+    /// The grammar tokenizing the editor's language and the extension it comes from, while the language has more than
+    /// one to choose from; Change runs Change Grammar.
+    fn grammar_status(&self, editor: &crate::editor::OpenEditor) -> Option<Status> {
+        let document = editor.document();
+        let provider = document.tokens.provider()?;
+        if self.languages.grammar_providers.providers(&document.language_id).len() < 2 {
+            return None;
+        }
+        let detail = format!("{} \u{b7} {}", provider.provider_label(), provider.kind_label());
+        Some(Status {
+            id: "grammar".into(),
+            name: "Grammar".into(),
+            severity: 0,
+            label: "Grammar".into(),
+            short_label: detail.clone(),
+            detail,
+            busy: false,
+            source: String::new(),
+            command: Some(json!({ "id": super::editor_status::CHANGE_GRAMMAR, "title": "Change" })),
+        })
     }
 }
 

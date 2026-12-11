@@ -5,7 +5,7 @@ Extensions run in VS Code's own extension host, unchanged. The port is the other
 ## The host process
 
 - The code is upstream's `src/vs/workbench/api/node` tree. `port/tools/build-exthost` copies upstream's `src`, applies `port/patches`, and bundles it into `out-exthost/`. The entry is `bootstrap-exthost.js`, added by `port/patches/src-bootstrap-exthost.patch`.
-- The patches are small and each has one reason. Most make the host run on Bun (`port/patches/src-extHostExtensionService.patch`, `port/patches/src-extensionHostProcess.patch`). `port/patches/src-extHostInertModules.patch` gives extensions inert telemetry modules. `port/patches/src-uncFsGuard.patch` adds the UNC allowlist check that Electron's Node has. `port/notes.md` ("Bun (1.4.5) as the extension host runtime") explains each Bun change.
+- The patches are small and each has one reason. Most make the host run on Bun (`port/patches/src-extHostExtensionService.patch`, `port/patches/src-extensionHostProcess.patch`). `port/patches/src-extHostInertModules.patch` gives extensions inert telemetry modules. `port/patches/src-uncFsGuard.patch` adds the UNC allowlist check that Electron's Node has. `port/patches/src-extHostDebugService.patch` lets the port's `vsrustium.zed-support` register the debug adapter descriptor factories of the debuggers Zed packages define ([zed-extensions.md](zed-extensions.md), "The bridge"). `port/notes.md` ("Bun (1.4.5) as the extension host runtime") explains each Bun change.
 - The runtime is Bun. `--node` starts the same bundle on Node, which is the control when a problem can come from Bun. `exthost/src/lib.rs::Runtime` selects the executable.
 - One host per window. `exthost/src/lib.rs::ExtensionHost` owns the child process. Dropping it sends Terminate and kills the process.
 
@@ -64,7 +64,7 @@ Everything goes into one queue. The session thread sends the queue in order, and
 
 The workbench does not need a running host to know what extensions contribute. `exthost/src/scan.rs` reads each `package.json` into a `ScannedExtension`, and the workbench builds menus, keybindings, settings, languages, grammars, themes and views from that at startup. The host is needed only when extension code must run.
 
-- Install, uninstall and update: `exthost/src/extension_management.rs`, against Open VSX (`exthost/src/gallery.rs`) with signature checks (`exthost/src/sign.rs`).
+- Install, uninstall and update: `exthost/src/extension_management.rs`, against the stores of `extensions.stores` (`exthost/src/stores/`) with signature checks (`exthost/src/sign.rs`) where the store signs ([extensions.md](extensions.md), "Stores").
 - Which extensions run: enablement (`app/src/extension_enablement.rs`), workspace trust (`app/src/workspace_trust.rs`), proposed API (`exthost/src/proposed_api.rs`).
 - Restart: `app/src/workbench/extension_host_restart.rs` ends the host, disposes what it registered, and starts a new session. `app/src/workbench/extension_host_restart.rs::stop_extension_host` names each thing it clears (commands, language features, SCM, webview views, URL handlers, diagnostics). State of the host that it does not name survives the restart, so a feature that keeps host registrations adds its line there.
 
