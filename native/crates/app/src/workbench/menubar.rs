@@ -29,6 +29,9 @@ use crate::menus::{MenuAction, MenuId, menu_actions, mnemonic_menu_label};
 use crate::recently_opened;
 use crate::update::State;
 
+/// GTK 3 Adwaita's `menubar > menuitem`: a 16px minimum height and 4px of padding above and below.
+const NATIVE_MENU_BAR_HEIGHT: f32 = 24.;
+
 actions!(menubar, [Hide, HideOthers, ShowAll]);
 
 /// A menu item that runs a command.
@@ -248,10 +251,23 @@ impl Workbench {
                     }
                 }))
             });
+        // titlebarPart.ts: the app icon only under the custom title bar, the menu bar only without the native menu.
+        let native_title_bar = cfg!(target_os = "linux") && self.native_title_bar;
         div()
             .flex()
-            .when(!window.is_fullscreen(), |left| left.child(icon))
-            .children((!auxiliary).then(|| self.custom_menubar(foreground, window, cx)).flatten())
+            .when(!window.is_fullscreen() && !native_title_bar, |left| left.child(icon))
+            .children((!auxiliary && !self.has_native_menu()).then(|| self.custom_menubar(foreground, window, cx)).flatten())
+    }
+
+    /// The menu bar Electron puts under the desktop's title bar on Linux (window.ts `hasNativeMenu`, GTK's menu bar):
+    /// the port's menu bar in a row of its own, as gpui_linux draws no menu bar.
+    pub(super) fn native_menu_bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.has_native_menu() || window.is_fullscreen() {
+            return None;
+        }
+        let foreground = self.color("menu.foreground");
+        let menubar = self.custom_menubar(foreground, window, cx)?;
+        Some(div().debug_selector(|| "native-menubar".into()).w_full().h(px(NATIVE_MENU_BAR_HEIGHT)).flex_none().bg(self.color("menu.background")).child(menubar.h_full()))
     }
 
     /// menubarControl.ts `CustomMenubarControl`, the menu bar titlebarPart.ts puts after the app icon on Windows:

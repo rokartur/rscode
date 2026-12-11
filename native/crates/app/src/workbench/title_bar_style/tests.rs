@@ -76,7 +76,26 @@ fn the_app_icon_and_the_custom_menu_bar_show_in_a_window_that_draws_its_frame(cx
     let client = || Decorations::Client { tiling: Tiling::default() };
     assert_eq!(shown("{}", client(), cx), (Some(gpui::px(35.)), Some(gpui::px(35.))));
     assert_eq!(shown(r#"{ "window.menuBarVisibility": "hidden" }"#, client(), cx), (Some(gpui::px(35.)), None));
-    assert_eq!(shown(r#"{ "window.titleBarStyle": "native" }"#, Decorations::Server, cx), (None, None));
+    assert_eq!(shown(r#"{ "window.titleBarStyle": "native", "window.menuStyle": "custom" }"#, Decorations::Server, cx), (None, Some(gpui::px(0.))));
+}
+
+/// Under the desktop's title bar: window.ts `hasNativeMenu` puts the menu bar in a row of its own above the custom
+/// title bar, which layoutService.ts `shouldShowCustomTitleBar` hides when it is empty or under `never`.
+#[gpui::test]
+fn a_native_title_bar_shows_the_menu_bar_above_the_custom_title_bar_unless_it_is_hidden(cx: &mut TestAppContext) {
+    let shown = |settings_json: &str, cx: &mut TestAppContext| {
+        let (_, cx) = workbench(settings_json, cx);
+        decorate(Decorations::Server, cx);
+        let top = |id: &'static str, cx: &mut gpui::VisualTestContext| cx.debug_bounds(id).map(|bounds| bounds.origin.y);
+        (top("native-menubar", cx), top("titlebar", cx), cx.debug_bounds("window-appicon").is_some())
+    };
+    let native = r#""window.titleBarStyle": "native""#;
+    assert_eq!(shown(&format!("{{ {native} }}"), cx), (Some(gpui::px(0.)), Some(gpui::px(24.)), false));
+    assert_eq!(shown(&format!(r#"{{ {native}, "window.customTitleBarVisibility": "never" }}"#), cx), (Some(gpui::px(0.)), None, false));
+    let empty = r#""window.commandCenter": false, "workbench.layoutControl.enabled": false"#;
+    assert_eq!(shown(&format!("{{ {native}, {empty} }}"), cx), (Some(gpui::px(0.)), None, false));
+    assert_eq!(shown(&format!(r#"{{ {native}, "window.menuBarVisibility": "hidden" }}"#), cx), (None, Some(gpui::px(0.)), false));
+    assert_eq!(shown(&format!(r#"{{ {empty}, "window.customTitleBarVisibility": "never" }}"#), cx).1, Some(gpui::px(0.)), "never counts only under a native title bar");
 }
 
 /// Every resize edge and corner, in `resize_edges` order.

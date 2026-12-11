@@ -647,7 +647,7 @@ pub struct Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Cursors move and editors switch on many paths; every one of them renders.
-        self.forget_painted_hover_targets();
+        self.forget_painted_hover_targets(window);
         self.close_editor_message_on_cursor_change(cx);
         self.stop_inspect_tokens_on_model_change();
         self.follow_inspect_tokens_cursor(cx);
@@ -707,6 +707,8 @@ impl Render for Workbench {
         // The window title follows the main part's active editor (windowTitle.ts is scoped to the window's part).
         let main_group = self.part_active_group(editor_groups::MAIN_PART).expect("the main part has a group");
         let status_bar = self.is_status_bar_visible().then(|| self.part_view(part_view::CachedPart::StatusBar, cx));
+        let native_menu_bar = self.native_menu_bar(window, cx);
+        let title_bar = self.shows_custom_title_bar(window).then(|| self.part_view(part_view::CachedPart::TitleBar, cx));
         let grid = div()
             .absolute()
             .left(px(inset))
@@ -715,7 +717,8 @@ impl Render for Workbench {
             .h(viewport.height)
             .flex()
             .flex_col()
-            .child(self.part_view(part_view::CachedPart::TitleBar, cx))
+            .children(native_menu_bar)
+            .children(title_bar)
             .children(self.banner_part(window, cx))
             .child(self.middle_section(viewport, window, cx))
             .children(status_bar);
@@ -1606,6 +1609,7 @@ impl Workbench {
         // titlebarPart.ts `updateStyles`: an auxiliary title bar keeps `titleBar.border` under the modern UI.
         let border = self.theme.color("titleBar.border").filter(|_| auxiliary);
         div()
+            .debug_selector(|| "titlebar".into())
             .relative()
             .h(px(height))
             .flex_none()
@@ -1613,9 +1617,8 @@ impl Workbench {
             .when_some(border, |bar, border| bar.border_b_1().border_color(border))
             .child(center)
             .child(right)
-            // titlebarPart.ts `createContentArea` off macOS, unless the title bar is native: the app icon and the custom
-            // menu bar; a Linux window the desktop decorates has neither, gpui_linux draws no menu bar.
-            .when(OS == Os::Windows || draws_frame, |bar| bar.child(self.title_bar_left(auxiliary, foreground, window, cx).absolute().left_0().top_0().h_full().opacity(opacity)))
+            // titlebarPart.ts `createContentArea` off macOS: the app icon and the custom menu bar (`title_bar_left`).
+            .when(OS != Os::Macintosh, |bar| bar.child(self.title_bar_left(auxiliary, foreground, window, cx).absolute().left_0().top_0().h_full().opacity(opacity)))
             // titlebarPart.ts on Windows: the window controls at the right, and the rest of the bar Windows' caption,
             // which moves, snaps and maximizes the window.
             .when(OS == Os::Windows, |bar| {
