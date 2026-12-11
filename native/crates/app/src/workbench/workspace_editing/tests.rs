@@ -118,6 +118,33 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
     assert_eq!(icons, [(Some(dir.join("a")), true), (Some(dir.join("c")), true)]);
 }
 
+/// fileCommands.ts REMOVE_ROOT_FOLDER_COMMAND_ID with a folder's URI, then configurationService.ts `doUpdateFolders`:
+/// both compare with `extUri.isEqual`, so on Linux, whose disk provider is `PathCaseSensitive`, only the folder in the
+/// argument's case leaves; elsewhere both entries are one folder.
+#[gpui::test]
+fn removing_a_root_takes_the_folder_in_the_arguments_path_case_only(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("vsrustium-two-case-roots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for folder in ["User", "Folder", "folder"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let file = dir.join("w.code-workspace");
+    std::fs::write(&file, json!({ "folders": [{ "path": "Folder" }, { "path": "folder" }] }).to_string()).unwrap();
+    let workspace = Workspace::open(file);
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.run_until_parked();
+    let folder_names = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| folder.name.clone()).collect::<Vec<_>>());
+    let (opened, left) = if cfg!(target_os = "linux") { (vec!["Folder", "folder"], vec!["folder"]) } else { (vec!["Folder"], Vec::new()) };
+    assert_eq!(folder_names(cx), opened);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("removeRootFolder", vec![Uri::file(&dir.join("Folder").to_string_lossy()).to_json()], window, cx)));
+    cx.run_until_parked();
+    assert_eq!(folder_names(cx), left);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// mainThreadWorkspace.ts `$updateWorkspaceFolders` with a folder of a file system provider (the fsprovider sample's
 /// `memfs:/`): the workspace file stores it by its URI and the window has it as a folder of that scheme.
 #[gpui::test]

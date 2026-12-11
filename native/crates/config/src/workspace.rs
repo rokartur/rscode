@@ -201,15 +201,21 @@ fn local_folder(path: PathBuf, name: Option<&str>) -> WorkspaceFolder {
     WorkspaceFolder::file(path, name)
 }
 
-/// resources.ts `getComparisonKey` of a folder: a `file` folder's path as `comparison_key` folds it; another scheme's
-/// URI as `toString` writes it (authority and a drive letter lowercased, fragment kept), path case kept, as no file
-/// system provider here says its paths ignore case. The two never equal each other: a path does not start with
+/// `extUri.getComparisonKey` of a folder: a `file` folder's path, its case kept on Linux, where the disk provider is
+/// `PathCaseSensitive` (as `Uri::is_equal_biased_ignore_path_case`), else as `comparison_key` folds it; another
+/// scheme's URI as `toString` writes it (authority and a drive letter lowercased, fragment kept), path case kept, as no
+/// file system provider here says its paths ignore case. The two never equal each other: a path does not start with
 /// `<scheme>:`.
 pub fn folder_key(folder: &WorkspaceFolder) -> String {
     match folder.local_path() {
-        Some(path) => comparison_key(path),
+        Some(path) => local_folder_key(path),
         None => folder.uri().to_string(false),
     }
+}
+
+/// `extUri.getComparisonKey` of a `file` folder's path: its case kept on Linux, else as `comparison_key` folds it.
+pub fn local_folder_key(path: &Path) -> String {
+    if cfg!(target_os = "linux") { format!("{}/", path.to_string_lossy().trim_end_matches('/')) } else { comparison_key(path) }
 }
 
 /// `toWorkspaceFolders` keeping each folder's entry (`IWorkspaceFolder.raw`).
@@ -253,17 +259,15 @@ pub fn updated_folders(configured: &[Value], workspace_file: &Path, to_add: &[(W
     let kept = to_workspace_folders(&entries, workspace_file);
     let mut added = Vec::new();
     for (folder, name) in to_add {
-        let Some(path) = folder.local_path() else {
-            if !kept.iter().any(|kept| folder_key(kept) == folder_key(folder)) {
-                added.push(stored_uri_folder(folder.uri(), name.as_deref()));
-            }
-            continue;
-        };
-        // A path that cannot be read is added, as the `stat` error is ignored.
-        if kept.iter().filter_map(WorkspaceFolder::local_path).any(|kept| comparison_key(kept) == comparison_key(path)) || path.metadata().is_ok_and(|metadata| !metadata.is_dir()) {
+        if kept.iter().any(|kept| folder_key(kept) == folder_key(folder)) {
             continue;
         }
-        added.push(stored_folder(path, false, name.as_deref(), config_folder));
+        match folder.local_path() {
+            None => added.push(stored_uri_folder(folder.uri(), name.as_deref())),
+            // A path that cannot be read is added, as the `stat` error is ignored.
+            Some(path) if path.metadata().is_ok_and(|metadata| !metadata.is_dir()) => {}
+            Some(path) => added.push(stored_folder(path, false, name.as_deref(), config_folder)),
+        }
     }
     if !added.is_empty() {
         changed = true;
@@ -485,7 +489,9 @@ mod tests {
         assert_ne!(vfs("vscode-vfs://github/a#x"), vfs("vscode-vfs://github/a"));
         assert_ne!(vfs("vscode-vfs://github/A"), vfs("vscode-vfs://github/a"));
         assert_ne!(vfs("vscode-vfs://github/a"), folder_key(&WorkspaceFolder::file(PathBuf::from("/a"), String::new())));
-        assert_eq!(folder_key(&WorkspaceFolder::file(PathBuf::from("/A/b"), String::new())), comparison_key(Path::new("/A/b")));
+        let local = |path: &str| folder_key(&WorkspaceFolder::file(PathBuf::from(path), String::new()));
+        assert_eq!(local("/A/b") == local("/a/b"), !cfg!(target_os = "linux"), "a file path's case counts on Linux only");
+        assert_eq!(local("/a/b/"), local("/a/b"));
         let file = Path::new("/nonexistent/w.code-workspace");
         let configured = json!([{ "uri": "vscode-vfs://github/a" }, { "path": "/a" }]);
         let configured = configured.as_array().unwrap();
@@ -561,7 +567,13 @@ mod tests {
         let configured = json!([{ "path": "a" }, { "path": "/nonexistent/b", "name": "B" }, { "path": "a" }]);
         let configured = configured.as_array().unwrap();
         let add = |path: &str, name: Option<&str>| (WorkspaceFolder::file(PathBuf::from(path), String::new()), name.map(str::to_owned));
-        assert_eq!(updated_folders(configured, file, &[], &[WorkspaceFolder::file(PathBuf::from("/nonexistent/B"), String::new())], None), Some(vec![json!({ "path": "a" })]), "removal compares ignoring case and drops duplicates");
+        assert_eq!(updated_folders(configured, file, &[], &[WorkspaceFolder::file(PathBuf::from("/nonexistent/b"), String::new())], None), Some(vec![json!({ "path": "a" })]), "removal drops duplicates");
+        // `extUri.isEqual`: on Linux, whose disk provider is `PathCaseSensitive`, `Folder` and `folder` are two folders.
+        let two_case = json!([{ "path": "/nonexistent/Folder" }, { "path": "/nonexistent/folder" }]);
+        let two_case = two_case.as_array().unwrap();
+        let (left, readded) = if cfg!(target_os = "linux") { (vec![two_case[1].clone()], Some(vec![two_case[0].clone(), json!({ "path": "../folder" })])) } else { (Vec::new(), None) };
+        assert_eq!(updated_folders(two_case, file, &[], &[WorkspaceFolder::file(PathBuf::from("/nonexistent/Folder"), String::new())], None), Some(left), "only the folder in that case leaves");
+        assert_eq!(updated_folders(&two_case[..1], file, &[add("/nonexistent/folder", None)], &[], None), readded, "and the other case is added");
         assert_eq!(
             updated_folders(configured, file, &[add("/nonexistent/c", Some("C")), add("/nonexistent/src/a", None)], &[], Some(1)),
             Some(vec![json!({ "path": "a" }), json!({ "name": "C", "path": "../c" }), json!({ "path": "/nonexistent/b", "name": "B" })])
