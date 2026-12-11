@@ -126,6 +126,7 @@ impl Workbench {
                 row = row.child(self.markdown_text(&format!("{id}-{start}"), &inline_slice(inline, start..index), style, start > 0, cx));
                 start = index;
             }
+            // shortcut: an icon is not part of its link, so `[$(copy)](command:…)` cannot be clicked; upgrade with ledger.md Later "markdown icon links and images".
             while let Some((_, icon)) = icons.next_if(|(at, _)| *at == index) {
                 row = row.child(self.icon(icon, 16., 16., style.foreground));
             }

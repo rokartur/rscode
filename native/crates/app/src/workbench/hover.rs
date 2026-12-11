@@ -58,7 +58,8 @@ pub enum HoverContent {
     Composite { title: &'static str, container: &'static str },
     /// editorTabsControl.ts `getHoverTitle` of a preview editor: the title, then "(_preview_ $(gear))".
     Preview(String),
-    /// An `IMarkdownString` tooltip: `value`, with `isTrusted` and `supportThemeIcons`.
+    /// An `IMarkdownString` tooltip: `value`, with `isTrusted` and `supportThemeIcons`; or an array of them, each
+    /// section trusted by itself (scmHistory.ts `toHistoryItemHoverContent`).
     Markdown(Value),
     /// languageStatus.ts `_combinedEntryTooltip`: one row per status of the current view model.
     LanguageStatus,
@@ -440,7 +441,7 @@ impl Workbench {
     pub(super) fn last_hover_text(&self, window: &Window) -> Option<String> {
         let content = &self.hovers.last.as_ref()?.content;
         Some(match content {
-            HoverContent::Markdown(markdown) => MarkdownString::from_value(markdown).value.split("\n\n").filter(|paragraph| paragraph.trim() != "---").map(|paragraph| linked_text_label(&parse_linked_text(paragraph))).collect(),
+            HoverContent::Markdown(markdown) => markdown_value(markdown).split("\n\n").filter(|paragraph| paragraph.trim() != "---").map(|paragraph| linked_text_label(&parse_linked_text(paragraph))).collect(),
             _ => self.hover_text(content, window),
         })
     }
@@ -585,7 +586,7 @@ impl Workbench {
     fn hover_text(&self, content: &HoverContent, window: &Window) -> String {
         match content {
             HoverContent::Text(text) | HoverContent::Preview(text) | HoverContent::Policy(text) => text.clone(),
-            HoverContent::Markdown(markdown) => MarkdownString::from_value(markdown).value.to_owned(),
+            HoverContent::Markdown(markdown) => markdown_value(markdown),
             HoverContent::Action { title, command } => self.keybindings.resolver.append_keybinding(title, command, &self.key_context(window)),
             HoverContent::Composite { title, container } => self.composite_title(title, container, window),
             HoverContent::LanguageStatus => self.language_status_hover_text(),
@@ -729,7 +730,7 @@ impl Workbench {
     /// hoverWidget.ts: `_markdownRenderer.render` of the contents into `.hover-contents`, at most 500px wide, with the
     /// focused link outlined. A canvas over them records their size for the next frame's layout.
     fn hover_markdown(&self, markdown: &Value, hover: &ShownHover, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut blocks = parse(&MarkdownString::from_value(markdown));
+        let mut blocks = markdown_blocks(markdown);
         if let Some(link) = hover.focused_link {
             for span in link_spans(&mut blocks).into_iter().nth(link).into_iter().flatten() {
                 span.focused = true;
@@ -865,8 +866,37 @@ fn linked_text_label(nodes: &[Node]) -> String {
 /// The hrefs of the hover's markdown links, in tab order.
 fn hover_link_hrefs(shown: &ShownHover) -> Vec<String> {
     let HoverContent::Markdown(markdown) = &shown.target.content else { return Vec::new() };
-    let mut blocks = parse(&MarkdownString::from_value(markdown));
+    let mut blocks = markdown_blocks(markdown);
     link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.clone()).collect()
+}
+
+/// The hover's `IMarkdownString`s: the one, or the non-empty sections of an array.
+fn markdown_sections(markdown: &Value) -> Vec<MarkdownString<'_>> {
+    match markdown {
+        Value::Array(sections) => sections.iter().filter(|section| !crate::markdown::is_empty(section)).map(MarkdownString::from_value).collect(),
+        _ => vec![MarkdownString::from_value(markdown)],
+    }
+}
+
+fn markdown_value(markdown: &Value) -> String {
+    markdown_sections(markdown).iter().map(|section| section.value).collect::<Vec<_>>().join("\n\n")
+}
+
+/// Each section parsed with its own `isTrusted`, its links numbered on from the section before.
+fn markdown_blocks(markdown: &Value) -> Vec<Block> {
+    let mut blocks = Vec::new();
+    let mut links = 0;
+    for section in markdown_sections(markdown) {
+        let mut section_blocks = parse(&section);
+        for spans in link_spans(&mut section_blocks) {
+            links += 1;
+            for span in spans {
+                span.link_index = links;
+            }
+        }
+        blocks.extend(section_blocks);
+    }
+    blocks
 }
 
 /// The spans of each link (`<a>`) in the order markdown_view draws them; the styled parts of one link are adjacent

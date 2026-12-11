@@ -172,51 +172,11 @@ fn a_subject_draws_its_icons(cx: &mut gpui::TestAppContext) {
     assert!(cx.debug_bounds("codicon-github").is_some());
 }
 
-/// hover.ts `getHistoryItemHover`: the author with how long ago and when, the message, the short stats, then the
-/// extension's commands section, which keeps the commands it trusts.
+/// scmHistory.ts `toHistoryItemHoverContent`: without a tooltip the message as text, with one the tooltip as it comes.
 #[test]
-fn a_history_item_hover_shows_the_author_the_message_the_stats_and_the_commands() {
-    let now = 1_800_000_000_000_i64;
-    let two_days_ago = now - 2 * 24 * 3600 * 1000;
-    let trusted = json!({ "enabledCommands": ["git.viewCommit"] });
-    let commit = HistoryItem {
-        subject: "Fix the cursor".into(),
-        message: "Fix the cursor\n\nIt jumped to the start of the line.\n".into(),
-        author: Some("Ana".into()),
-        timestamp: Some(two_days_ago as f64),
-        statistics: Some(HistoryItemStatistics { files: 3, insertions: 12, deletions: 1 }),
-        tooltip: Some(json!([{ "value": "the author section" }, { "value": "[$(git-commit) abc1234](command:git.viewCommit)", "isTrusted": trusted }])),
-        ..item("a", &[])
-    };
-    let date = crate::local_history::date_label(two_days_ago);
-    let hover = history_item_hover(&commit, now);
-    assert_eq!(
-        hover["value"],
-        format!("$(account) **Ana**, $(history) 2 days ago \\({}\\)\n\nFix the cursor\n\nIt jumped to the start of the line\\.\n\n3 files changed, 12 insertions(+), 1 deletion(-)\n\n---\n\n[$(git-commit) abc1234](command:git.viewCommit)", escape_markdown(&date))
-    );
-    assert_eq!((&hover["isTrusted"], &hover["supportThemeIcons"]), (&trusted, &json!(true)));
-    // A tooltip without a commands section trusts nothing.
-    let no_commands = HistoryItem { tooltip: Some(json!([{ "value": "the author section" }])), ..commit.clone() };
-    let hover = history_item_hover(&no_commands, now);
-    assert!(hover["isTrusted"].is_null() && !hover["value"].as_str().unwrap().contains("---"));
-    // Without a tooltip the hover is the message, as scmHistory.ts `toHistoryItemHoverContent`.
-    let plain = HistoryItem { tooltip: None, ..commit };
-    assert_eq!(history_item_hover(&plain, now)["value"], "Fix the cursor\n\nIt jumped to the start of the line\\.");
-    // Text from a commit is shown as written, not read as Markdown.
-    let tricky = HistoryItem { tooltip: None, message: "use *this* and $(rocket) [x](y)".into(), ..item("b", &[]) };
-    assert_eq!(history_item_hover(&tricky, now)["value"], "use \\*this\\* and \\$\\(rocket\\) \\[x\\]\\(y\\)");
-}
-
-/// hover.ts `appendShortStats` and util.ts `fromNow`: singular and plural words, an empty count left out, "now" under 30 seconds.
-#[test]
-fn hover_words_follow_the_git_extension() {
-    let stats = |files, insertions, deletions| short_stats(&HistoryItemStatistics { files, insertions, deletions });
-    assert_eq!(stats(1, 1, 0), "1 file changed, 1 insertion(+)");
-    assert_eq!(stats(2, 0, 4), "2 files changed, 4 deletions(-)");
-    let now = 1_800_000_000_000_i64;
-    assert_eq!(time_ago(now - 10_000, now), "now");
-    assert_eq!(time_ago(now - 3_600_000, now), "1 hour ago");
-    assert_eq!(time_ago(now - 90 * 60_000, now), "1 hour ago", "values are rounded down");
-    assert_eq!(time_ago(now - 45 * 24 * 3600 * 1000, now), "1 month ago");
-    assert_eq!(time_ago(now + 120_000, now), "in 2 minutes");
+fn a_history_item_hover_is_its_tooltip_else_its_message() {
+    let commit = HistoryItem { message: "Fix the cursor\n\nIt jumped.".into(), ..item("a", &[]) };
+    assert_eq!(history_item_hover(&commit), HoverContent::Text("Fix the cursor\n\nIt jumped.".into()));
+    let tooltip = json!([{ "value": "$(account) **Ana**" }, { "value": "[abc1234](command:git.viewCommit)", "isTrusted": { "enabledCommands": ["git.viewCommit"] } }]);
+    assert_eq!(history_item_hover(&HistoryItem { tooltip: Some(tooltip.clone()), ..commit }), HoverContent::Markdown(tooltip));
 }

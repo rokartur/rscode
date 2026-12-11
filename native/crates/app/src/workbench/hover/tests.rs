@@ -979,3 +979,18 @@ fn a_focused_activity_item_draws_the_reference_focus_indicator(cx: &mut TestAppC
     let radii = outline_radii(cx);
     assert_eq!((!radii.is_empty() && radii.iter().all(|radius| *radius == 4.), left_bars(cx)), (true, 0), "the checked Explorer item: a rounded outline {radii:?}");
 }
+
+/// scmHistory.ts `toHistoryItemHoverContent` renders each section by itself: a command link runs only where its own
+/// section trusts it, and the links count on across the sections.
+#[test]
+fn each_markdown_section_keeps_its_own_trust() {
+    let markdown = serde_json::json!([
+        { "value": "[spoof](command:git.viewCommit) [site](https://example.com)" },
+        { "value": "" },
+        { "value": "[abc1234](command:git.viewCommit)", "isTrusted": { "enabledCommands": ["git.viewCommit"] } },
+    ]);
+    let mut blocks = super::markdown_blocks(&markdown);
+    let links: Vec<_> = super::link_spans(&mut blocks).into_iter().map(|spans| (spans[0].link_index, spans[0].link.clone())).collect();
+    assert_eq!(links, [(1, Some("https://example.com".to_owned())), (2, Some("command:git.viewCommit".to_owned()))]);
+    assert_eq!(super::markdown_value(&markdown), "[spoof](command:git.viewCommit) [site](https://example.com)\n\n[abc1234](command:git.viewCommit)");
+}
