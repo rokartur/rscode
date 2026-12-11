@@ -410,19 +410,6 @@ impl Tokenization {
         tokens.iter().find(|token| token.end > offset).or(tokens.last()).map_or(textmate::StandardTokenType::Other, |token| token.token_type)
     }
 
-    /// The token the document is colored with at byte `offset` of line `index` (the last one starting at or before
-    /// it, else the first): its byte range, scopes and standard type; none without tokens.
-    pub fn stored_token_at(&self, lines: &[String], index: usize, offset: usize) -> Option<(Range<usize>, std::rc::Rc<textmate::ScopeStack>, textmate::StandardTokenType)> {
-        if !self.has_grammar() {
-            return None;
-        }
-        self.tokenize_to(lines, index);
-        let tokenized = self.synced(lines);
-        let tokens = &tokenized.tokens[index];
-        let token = tokens.iter().rev().find(|token| token.start <= offset).or(tokens.first())?;
-        Some((token.start..token.end.min(lines[index].len()), token.scopes.clone(), token.token_type))
-    }
-
     /// `getTokenTypeIfInsertingCharacter`: the standard type at byte `offset` of line `index` once `ch` is inserted there,
     /// the line tokenized again from its start state.
     pub fn token_type_if_inserting(&self, lines: &[String], index: usize, offset: usize, ch: char) -> textmate::StandardTokenType {

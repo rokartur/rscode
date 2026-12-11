@@ -307,8 +307,8 @@ fn text_width(text: &str, window: &Window) -> f32 {
 }
 
 /// `_compute`: the semantic token at `position` from `semantic`, the TextMate token there and the tree-sitter one;
-/// none without any. The text, language, standard type and colors are the semantic token's, else those of the token
-/// the document is colored with: the tree-sitter token while tree-sitter colors it, else the TextMate token.
+/// none without any. The text and colors are the semantic token's, else the TextMate token's, and the language and
+/// standard type the TextMate token's, also while tree-sitter colors the document.
 fn inspect(document: &TextDocument, position: Position, theme: &Theme, semantic: Option<&SemanticTokens>, textmate: Option<ScopedToken>) -> Option<TokenInspection> {
     let line = &document.lines[position.line];
     let semantic = semantic.and_then(|tokens| semantic_token_at(tokens, line, position, &theme.semantic, &document.language_id));
@@ -325,18 +325,17 @@ fn inspect(document: &TextDocument, position: Position, theme: &Theme, semantic:
         strikethrough: info.style.strikethrough == Some(true),
     });
     let token_text = |range: &std::ops::Range<usize>| render_token_text(&line[range.clone()]);
-    let colored = tree_sitter.as_ref().and_then(|token| token.token.as_ref()).or(textmate.as_ref());
-    let (text, length) = match (&semantic, colored) {
+    let (text, length) = match (&semantic, &textmate) {
         (Some(info), _) if !info.text.is_empty() => (render_token_text(&info.text), info.length),
         (_, Some((range, _, _))) => (token_text(range), line[range.clone()].encode_utf16().count()),
         _ => (String::new(), 0),
     };
-    let (language, token_type, colored_metadata) = match colored {
+    let (language, token_type, textmate_metadata) = match &textmate {
         Some((_, scopes, token_type)) => (scopes.language.as_deref().unwrap_or(&document.language_id).to_string(), *token_type, Some(decoded_style(theme, scopes))),
         None => (String::new(), StandardTokenType::Other, None),
     };
     let mut metadata = vec![("language".to_string(), Value_::text(language)), ("standard token type".to_string(), Value_::text(token_type_name(token_type)))];
-    metadata.extend(format_metadata(semantic_metadata.as_ref(), colored_metadata.as_ref()));
+    metadata.extend(format_metadata(semantic_metadata.as_ref(), textmate_metadata.as_ref()));
     let mut tables = vec![metadata];
 
     let semantic_foreground = semantic_metadata.and_then(|metadata| metadata.foreground);
@@ -355,8 +354,8 @@ fn inspect(document: &TextDocument, position: Position, theme: &Theme, semantic:
     }
     if let Some(token) = tree_sitter {
         let mut rows = vec![(format!("tree-sitter token {}", token.id), Value_::text(token.text)), ("tree-sitter tree".to_string(), Value_::Scopes(token.tree))];
-        if let Some((_, scopes, _)) = &token.token {
-            rows.extend(scope_rows("tree-sitter scopes", scopes, theme, semantic_foreground.as_deref()));
+        if !token.captures.is_empty() {
+            rows.push(("foreground".to_string(), Value_::text(token.captures.join(" "))));
         }
         tables.push(rows);
     }
@@ -402,14 +401,14 @@ pub(super) fn textmate_token_at(document: &TextDocument, languages: &crate::lang
     crate::syntax::token_at(&grammar, &document.lines, line, offset)
 }
 
-/// The deepest tree-sitter node at a position with its ancestors' types, and the token there.
+/// The deepest tree-sitter node at a position with its ancestors' types, and the captures there.
 struct TreeSitterToken {
     id: usize,
     text: String,
     /// The node's type, then each ancestor's up to the root's child.
     tree: Vec<String>,
-    /// The token the document is colored with, its scopes the capture names as TextMate scopes.
-    token: Option<ScopedToken>,
+    /// `captureAtPosition`: the names of the highlights captures over the position, in query order.
+    captures: Vec<std::sync::Arc<str>>,
 }
 
 /// `_getTreeSitterTokenAtPosition` with `_walkTreeforPosition` over the document's tree, as `getInjectionTrees`
@@ -442,9 +441,11 @@ fn tree_sitter_token_at(document: &TextDocument, position: Position) -> Option<T
         tree.push(ancestor.kind().to_string());
         ancestor = parent;
     }
-    let token = document.tokens.stored_token_at(&document.lines, position.line, column);
+    let point = |column| treesitter::tree_sitter::Point::new(position.line, column);
+    let captures = parsed.captures(&text, treesitter::TextRange::new(point(column), point(column + 1)));
+    let captures = captures.into_iter().map(|capture| capture.name).collect();
     let text = text.text_in_range(node.start_byte(), node.end_byte());
-    Some(TreeSitterToken { id: node.id(), text, tree, token })
+    Some(TreeSitterToken { id: node.id(), text, tree, captures })
 }
 
 /// `_getSemanticTokenAtPosition`: the token of `tokens` holding `position` on `line`, styled by `theme` with the

@@ -152,7 +152,7 @@ fn a_semantic_token_adds_its_table_and_strikes_the_textmate_rule_it_overrides() 
 
 /// `document` with the backend's loop run inline, each step's result taken as the main thread takes it.
 fn tree_sitter_document(languages: &Languages, user_settings: &str, path: &str, language: &str, text: &str) -> TextDocument {
-    let dir = std::env::temp_dir().join(format!("code-gpui-inspect-tree-sitter-{}-{language}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("code-gpui-inspect-tree-sitter-{}{}", std::process::id(), path.replace('/', "-")));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("settings.json"), user_settings).unwrap();
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.clone(), None);
@@ -174,7 +174,7 @@ fn tree_sitter_rows(inspection: &TokenInspection, node_text: &str) -> Vec<(Strin
 }
 
 /// A TypeScript string colored by VS Code's tree-sitter grammar: the TextMate table of the language's grammar, then
-/// the tree-sitter table with the capture's scope and Dark Modern's string rule.
+/// the tree-sitter table with the node, its ancestors and the capture over the position.
 #[test]
 fn a_vscode_tree_sitter_token_shows_its_text_colors_scopes_and_node() {
     let extensions = exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap();
@@ -190,10 +190,26 @@ fn a_vscode_tree_sitter_token_shows_its_text_colors_scopes_and_node() {
     assert_eq!(inspection.tables.len(), 3, "the metadata, TextMate and tree-sitter tables");
     let textmate_scopes = Value_::Scopes(vec!["string.quoted.single.ts".into(), "meta.var.expr.ts".into(), "source.ts".into()]);
     let rule = Value_::ThemeRule { selector: "string".into(), settings: "{\n\t\"foreground\": \"#CE9178\"\n}".into(), struck: false };
-    assert_eq!(inspection.tables[1], [("textmate scopes".to_string(), textmate_scopes), ("foreground".to_string(), rule.clone())]);
-    let scopes = Value_::Scopes(vec!["string.quoted.single.ts".into(), "source.ts".into()]);
+    assert_eq!(inspection.tables[1], [("textmate scopes".to_string(), textmate_scopes), ("foreground".to_string(), rule)]);
     let tree = Value_::Scopes(vec!["string_fragment".into(), "string".into(), "variable_declarator".into(), "lexical_declaration".into()]);
-    assert_eq!(tree_sitter_rows(&inspection, "text"), [("tree-sitter tree".to_string(), tree), ("tree-sitter scopes".to_string(), scopes), ("foreground".to_string(), rule)]);
+    assert_eq!(tree_sitter_rows(&inspection, "text"), [("tree-sitter tree".to_string(), tree), row("foreground", "string.quoted.single.ts")]);
+}
+
+/// inspectEditorTokens.ts `_compute`: the header is the TextMate token's, `//` of a comment that is one tree-sitter
+/// token, and the tree-sitter table ends with the capture names, not a theme rule.
+#[test]
+fn a_tree_sitter_document_keeps_the_textmate_header() {
+    let extensions = exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap();
+    let languages = Languages::new(&extensions);
+    let theme = load_theme(&extensions, "Dark Modern").unwrap();
+    let document = tree_sitter_document(&languages, r#"{ "editor.experimental.preferTreeSitter.typescript": true }"#, "/comment.ts", "typescript", "// x\n");
+    let textmate = textmate_token_at(&document, &languages, 0, 0);
+
+    let inspection = inspect(&document, Position::new(0, 0), &theme, None, textmate).expect("a tree-sitter token");
+    assert_eq!((inspection.text.as_str(), inspection.length), ("//", 2));
+    assert_eq!(&inspection.tables[0][..2], &[row("language", "typescript"), row("standard token type", "Comment")]);
+    let tree = Value_::Scopes(vec!["comment".into()]);
+    assert_eq!(tree_sitter_rows(&inspection, "// x"), [("tree-sitter tree".to_string(), tree), row("foreground", "comment.ts")]);
 }
 
 #[gpui::test]
