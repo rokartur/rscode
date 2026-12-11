@@ -260,8 +260,8 @@ pub(super) mod tests {
         url
     }
 
-    /// A window whose profile lives in a fresh temporary `dir`, installing from `gallery_url`.
-    fn import_window<'a>(name: &str, gallery_url: String, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf) {
+    /// A window whose profile lives in a fresh temporary `dir`, installing from `store_url`.
+    fn import_window<'a>(name: &str, store_url: String, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
@@ -276,7 +276,7 @@ pub(super) mod tests {
             cx.set_global(profiles);
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.set_user_data_profiles(profile, cx);
-            workbench.gallery_url = gallery_url;
+            workbench.stores = exthost::stores::test_support::product_gallery(&store_url, &crate::VERSION);
             workbench
         });
         (workbench, cx, dir)

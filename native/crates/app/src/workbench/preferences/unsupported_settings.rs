@@ -1,6 +1,7 @@
 //! `UnsupportedSettingsRenderer` of workbench/contrib/preferences/browser/preferencesRenderers.ts: hint markers on the
 //! settings of an open settings.json that are unknown or cannot apply in that file.
 
+use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
 
@@ -33,6 +34,8 @@ pub(super) struct ParsedSetting {
     pub(super) range: [usize; 4],
     /// `valueRange`'s start and end.
     pub(super) value_range: [usize; 4],
+    /// The value's byte offsets in the text.
+    pub(super) value_span: Range<usize>,
     pub(super) overrides: Vec<ParsedSetting>,
 }
 
@@ -182,6 +185,9 @@ pub fn unsupported_settings_markers(text: &str, target: Target, in_workspace_fil
             markers.push(unknown_configuration_marker(&setting.range));
             continue;
         };
+        if setting.key == exthost::stores::SETTING {
+            markers.extend(store_problem_markers(text, setting.value_span.clone(), property.schema.get("default")));
+        }
         let tags = property.schema["tags"].as_array();
         let has_tag = |tag: &str| tags.is_some_and(|tags| tags.iter().any(|value| value == tag));
         if has_tag("preview") {
@@ -243,6 +249,26 @@ pub fn unsupported_settings_markers(text: &str, target: Target, in_workspace_fil
     markers
 }
 
+/// Port feature: a warning on each entry of `extensions.stores` that the stores leave out or turn off, with why. `product`
+/// is the setting's default, which the entries merge with.
+fn store_problem_markers(text: &str, value: Range<usize>, product: Option<&Value>) -> Vec<Value> {
+    let source = &text[value.clone()];
+    let options = ParseOptions { allow_trailing_comma: true, ..ParseOptions::default() };
+    let Some(stores) = config::json::parse(source, &mut Vec::new(), options) else { return Vec::new() };
+    let settings = exthost::stores::StoreSettings { product, user: Some(&stores), ..Default::default() };
+    let (_, problems) = exthost::stores::Stores::from_settings(&settings, &crate::VERSION);
+    let tree = parse_tree(source, &mut Vec::new(), options);
+    let Some(root) = tree.root else { return Vec::new() };
+    let entries = &tree.node(root).children;
+    let marker = |problem: &exthost::stores::SettingProblem| {
+        let entry = tree.node(*entries.get(problem.index)?);
+        let (start_line, start_column) = position_at(text, value.start + entry.offset);
+        let (end_line, end_column) = position_at(text, value.start + entry.offset + entry.length);
+        Some(json!({ "severity": WARNING, "startLineNumber": start_line, "startColumn": start_column, "endLineNumber": end_line, "endColumn": end_column, "message": problem.message }))
+    };
+    problems.iter().filter_map(marker).collect()
+}
+
 fn unknown_configuration_marker(range: &[usize; 4]) -> Value {
     hint(range, "Unknown Configuration Setting", true)
 }
@@ -296,7 +322,7 @@ fn properties(tree: &Tree, object: usize, text: &str) -> Vec<ParsedSetting> {
         let (value_line, value_column) = position_at(text, value.offset);
         let (end_line, end_column) = position_at(text, value.offset + value.length);
         let (range, value_range) = ([start_line, start_column, end_line, end_column], [value_line, value_column, end_line, end_column]);
-        settings.push(ParsedSetting { key: name.to_string(), range, value_range, overrides: Vec::new() });
+        settings.push(ParsedSetting { key: name.to_string(), range, value_range, value_span: value.offset..value.offset + value.length, overrides: Vec::new() });
     }
     settings
 }

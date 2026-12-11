@@ -253,6 +253,7 @@ mod quick_input_view;
 mod text_file_editor_tracker;
 mod text_files;
 mod trusted_publishers;
+pub(crate) mod manage_stores;
 pub(crate) mod text_model_resolver;
 mod control_characters;
 mod editor_placeholder;
@@ -355,8 +356,8 @@ pub struct Workbench {
     pub(crate) extension_commands: HashMap<String, crate::commands::Registration>,
     /// Extension tests run: dialogs answer their default without showing (abstractFileDialogService.ts skipDialogs).
     pub skip_dialogs: bool,
-    /// product.json `extensionsGallery.serviceUrl` of the installs; tests point it at a local gallery.
-    pub(crate) gallery_url: String,
+    /// The extension stores of `extensions.stores`.
+    pub(crate) stores: exthost::stores::Stores,
     pub host_colors: themes::HostColorScheme,
     /// The Dock icon last set for `window.appIcon`; `None` is the bundle's, what the app starts with.
     pub app_icon: Option<&'static [u8]>,
@@ -806,7 +807,7 @@ impl Workbench {
             commands: Commands::default(),
             extension_commands: HashMap::new(),
             skip_dialogs: false,
-            gallery_url: exthost::stores::vscode::SERVICE_URL.into(),
+            stores: exthost::stores::Stores::default(),
             host_colors: themes::host_color_scheme(cx),
             app_icon: None,
             app_logo: themes::logo_image("default", false),
@@ -1147,6 +1148,7 @@ impl Workbench {
         workbench.user_activity(cx);
         workbench.register_extension_management_commands();
         workbench.register_trusted_publisher_commands();
+        workbench.register_manage_stores_commands();
         workbench.register_extension_host_commands();
         workbench.register_user_data_profile_commands();
         workbench.register_profiles_editor_commands();
@@ -1218,6 +1220,8 @@ impl Workbench {
         .detach();
         workbench.native_title_bar = workbench.setting("window.titleBarStyle") == "native";
         workbench.window_controls_hidden = workbench.setting("window.controlsStyle") == "hidden";
+        workbench.stores = workbench.configured_stores();
+        workbench.register_store_searches(&exthost::stores::Stores::default());
         workbench.customize_theme();
         workbench.editors.set_previews_disabled(workbench.setting("workbench.editor.enablePreview") == false);
         workbench

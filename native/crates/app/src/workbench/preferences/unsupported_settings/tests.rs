@@ -161,3 +161,11 @@ fn an_untrusted_setting_offers_to_manage_workspace_trust(cx: &mut gpui::TestAppC
     assert_eq!(on_setting[0]["diagnostics"][0]["startLineNumber"], 2);
     assert_eq!(actions(3), json!([]));
 }
+
+#[test]
+fn an_ignored_extension_store_gets_a_warning_on_its_entry() {
+    let text = "{\n\t\"extensions.stores\": [\n\t\t{ \"id\": \"a\", \"type\": \"vscode\", \"url\": \"https://a.example\" },\n\t\t{ \"id\": \"a\", \"type\": \"vscode\", \"url\": \"https://b.example\" },\n\t\t{ \"id\": \"b\", \"type\": \"vscode\", \"url\": \"https://c.example\", \"mirrors\": [] }\n\t]\n}";
+    let markers = unsupported_settings_markers(text, Target::UserLocal, false, true, &Registry::core(), &ConfigurationModel::default(), &ProfileFile::Shared);
+    assert_eq!(summary(&markers), vec![(4, 3, 4, 62, "The store 'a' is listed more than once; only the first entry is used.".into(), false)], "an unknown field is no warning");
+    assert_eq!(markers[0]["severity"], 4, "MarkerSeverity.Warning");
+}

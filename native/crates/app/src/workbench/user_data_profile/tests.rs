@@ -61,11 +61,11 @@ fn profile_windows_open_in_this_process(cx: &mut TestAppContext) {
 #[gpui::test]
 fn template_extensions_ask_for_publisher_trust_once(cx: &mut TestAppContext) {
     profiles_service("template-trust", cx);
-    let gallery_url = crate::workbench::settings_import::tests::two_publisher_gallery();
+    let store_url = crate::workbench::settings_import::tests::two_publisher_gallery();
     let handle = cx.update(|cx| open_window(WindowRequest::default(), cx));
     handle
         .update(cx, |workbench, window, cx| {
-            workbench.gallery_url = gallery_url;
+            workbench.stores = exthost::stores::test_support::product_gallery(&store_url, &crate::VERSION);
             let profile_id = workbench.user_data_profiles.state.as_ref().unwrap().current.id.clone();
             let ids = vec!["redhat.vscode-yaml".to_owned(), "beta.vscode-yaml".to_owned()];
             cx.global_mut::<UserDataProfilesService>().pending_installs.insert(profile_id, ids);

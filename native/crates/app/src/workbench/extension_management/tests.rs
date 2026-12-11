@@ -8,7 +8,7 @@ use config::service::Settings;
 use exthost::extension_management::{Job, UserExtensions};
 use files::watcher::{Change, ChangeType};
 use exthost::stores::test_support::{gallery_entry, serve_gallery};
-use exthost::stores::{vscode::Gallery, extension_key};
+use exthost::stores::GalleryExtension;
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
 
@@ -36,12 +36,12 @@ fn workbench_on_gallery<'a>(name: &str, entries: &[(&str, &[&str], &[&str])], cx
     std::fs::create_dir_all(&user).unwrap();
     std::fs::write(user.join("settings.json"), r#"{ "extensions.verifySignature": false }"#).unwrap();
     let served = entries.iter().map(|(id, dependencies, pack)| (id.to_string(), gallery_entry(id, dependencies, pack))).collect();
-    let gallery = Gallery { service_url: serve_gallery(served), product_version: crate::VERSION.clone() };
+    let stores = exthost::stores::test_support::product_gallery(&serve_gallery(served), &crate::VERSION);
     let downloads = dir.join("data/CachedExtensionVSIXs");
     std::fs::create_dir_all(&downloads).unwrap();
     for (id, _, _) in entries {
-        let extension = gallery.installable_extension(id, None, false).unwrap();
-        std::fs::write(downloads.join(extension_key(&extension).to_lowercase()), b"").unwrap();
+        let extension = stores.installable_extension(id, None, false, None).unwrap();
+        std::fs::write(exthost::stores::download_location(&extension, &downloads).unwrap(), b"").unwrap();
     }
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
@@ -50,7 +50,7 @@ fn workbench_on_gallery<'a>(name: &str, entries: &[(&str, &[&str], &[&str])], cx
     let (sender, messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(sender), cx);
-        workbench.gallery_url = gallery.service_url;
+        workbench.stores = stores;
         workbench.trust_publishers(&[("a".into(), "Red Hat".into())]);
         workbench
     });
@@ -65,10 +65,10 @@ fn install_anyway_installs_an_unsigned_extension(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value("extensions.verifySignature", Some(&json!(true)), config::service::Target::User, None, &[]).unwrap());
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.installUnsigned", vec![json!("a.yaml")], window, cx)));
     cx.run_until_parked();
-    workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery_verifying("a.yaml".into(), None, false, true, cx)));
+    workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery_verifying("a.yaml".into(), None, false, None, true, cx)));
     cx.run_until_parked();
     assert_eq!(sent_jobs(&fixture.messages), Vec::<String>::new(), "refused prompt and the signed install send nothing");
-    workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery_verifying("a.yaml".into(), None, false, false, cx)));
+    workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery_verifying("a.yaml".into(), None, false, None, false, cx)));
     cx.run_until_parked();
     assert_eq!(sent_jobs(&fixture.messages), ["a.yaml"]);
 }
@@ -121,7 +121,7 @@ fn a_vsix_installs_alone_when_the_gallery_fails(cx: &mut TestAppContext) {
     let (fixture, workbench, cx) = workbench_on_gallery("vsix-no-gallery", &[], cx);
     let vsix = write_vsix(&fixture.dir, &["a.dep"], &[]);
     workbench.update(cx, |workbench, cx| {
-        workbench.gallery_url = "http://127.0.0.1:1".into();
+        workbench.stores = exthost::stores::test_support::product_gallery(&exthost::stores::test_support::closed_url(), &crate::VERSION);
         drop(workbench.install_vsixs(vec![vsix], false, cx));
     });
     cx.run_until_parked();
@@ -133,7 +133,7 @@ fn a_vsix_installs_alone_when_the_gallery_fails(cx: &mut TestAppContext) {
 fn a_gallery_install_brings_its_dependencies_and_pack_first(cx: &mut TestAppContext) {
     let entries: &[(&str, &[&str], &[&str])] = &[("a.root", &["a.dep"], &["a.member"]), ("a.dep", &["a.leaf"], &[]), ("a.member", &[], &[]), ("a.leaf", &[], &[])];
     let (fixture, workbench, cx) = workbench_on_gallery("gallery-dependencies", entries, cx);
-    workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery("a.root".into(), None, false, cx)));
+    workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery("a.root".into(), None, false, None, cx)));
     cx.run_until_parked();
     assert_eq!(sent_jobs(&fixture.messages), ["a.dep", "a.leaf", "a.member", "a.root"]);
 }
@@ -238,4 +238,36 @@ fn extensions_installed_by_another_source_start_and_stop(cx: &mut TestAppContext
     cx.executor().advance_clock(Duration::from_millis(200));
     cx.run_until_parked();
     assert_eq!(sent_deltas(&fixture.messages), [(Vec::new(), vec!["a.root".to_owned()])]);
+}
+
+/// The stores follow `extensions.stores`: a duplicate entry is left out, an update found in a store that is no longer
+/// enabled is dropped, and a store switched to `verify: "none"` says so.
+#[gpui::test]
+fn the_stores_follow_the_setting(cx: &mut TestAppContext) {
+    let (_fixture, workbench, cx) = workbench_on_gallery("stores-setting", &[], cx);
+    workbench.update(cx, |workbench, cx| {
+        let ids = |workbench: &Workbench| workbench.stores.enabled().map(|store| store.id.clone()).collect::<Vec<_>>();
+        workbench.stores = workbench.configured_stores();
+        assert_eq!(ids(workbench), ["open-vsx"]);
+        let update = GalleryExtension { id: "a.yaml".into(), store: "open-vsx".into(), ..GalleryExtension::default() };
+        workbench.extensions_viewlet.gallery.insert(update.id.clone(), update);
+        let stores = json!([
+            { "id": "open-vsx", "enabled": false },
+            { "id": "mirror", "type": "vscode", "url": "https://mirror.example" },
+            { "id": "mirror", "type": "vscode", "url": "https://other.example" },
+        ]);
+        let before = workbench.model_creation_options();
+        let change = workbench.settings.lock().unwrap().update_value(exthost::stores::SETTING, Some(&stores), config::service::Target::User, None, &[]).unwrap();
+        workbench.configuration_changed(&change, before, cx);
+        assert_eq!(ids(workbench), ["mirror"]);
+        assert_eq!(workbench.stores.all().len(), 2);
+        assert!(workbench.extensions_viewlet.gallery.is_empty());
+
+        let before = workbench.model_creation_options();
+        let stores = json!([{ "id": "open-vsx", "enabled": false }, { "id": "mirror", "type": "vscode", "url": "https://mirror.example", "verify": "none" }]);
+        let change = workbench.settings.lock().unwrap().update_value(exthost::stores::SETTING, Some(&stores), config::service::Target::User, None, &[]).unwrap();
+        workbench.configuration_changed(&change, before, cx);
+        let messages: Vec<&str> = workbench.notifications.model.items.iter().map(|item| item.message.raw.as_str()).collect();
+        assert_eq!(messages, ["The store 'mirror' no longer checks signatures: its extensions install without a signature check."]);
+    });
 }

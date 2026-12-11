@@ -1,5 +1,6 @@
-//! extensionGalleryService.ts against Open VSX: the extension query, the latest-version resource, the choice of a
-//! compatible version, and the download of a VSIX with its signature archive (extensionDownloader.ts).
+//! extensionGalleryService.ts for a vscode store (Open VSX and compatible galleries): the extension query, the
+//! latest-version resource, the choice of a compatible version, and the download of a VSIX with its signature archive
+//! (extensionDownloader.ts).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -7,16 +8,12 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
-use super::{Asset, CURRENT_TARGET_PLATFORM, ExtensionInfo, GalleryExtension, GalleryVersion, Operation, QueryOptions, SortBy, UNDEFINED, UNIVERSAL, UNKNOWN, extension_key, is_extension_identifier, target_platform_label};
+use super::{Asset, CURRENT_TARGET_PLATFORM, ExtensionInfo, GalleryExtension, GalleryVersion, Operation, QueryOptions, SortBy, Store, UNDEFINED, UNIVERSAL, UNKNOWN, Verify, download_location, is_extension_identifier, is_store_url, target_platform_label};
 use crate::extension_validator::{is_engine_valid, semver_version};
 use crate::request::{Request, Response, request};
 use crate::scan::ScannedExtension;
 use crate::sign::{VerificationCode, verify};
 use crate::zip::Archive;
-
-/// product.json `extensionsGallery`: Code - OSS ships none, VSRustium uses Open VSX as VSCodium does.
-pub const SERVICE_URL: &str = "https://open-vsx.org/vscode/gallery";
-pub const ITEM_URL: &str = "https://open-vsx.org/vscode/item";
 
 const VSIX: &str = "Microsoft.VisualStudio.Services.VSIXPackage";
 const MANIFEST: &str = "Microsoft.VisualStudio.Code.Manifest";
@@ -117,15 +114,16 @@ struct ExtensionsCriteria<'a> {
     versions: &'a [ExtensionInfo],
 }
 
-#[derive(Clone)]
+/// The client of one vscode store: product.json `extensionsGallery.serviceUrl` of upstream.
+#[derive(Clone, Debug)]
 pub struct Gallery {
-    pub service_url: String,
-    pub product_version: String,
+    store: Store,
+    product_version: String,
 }
 
 impl Gallery {
-    pub fn open_vsx(product_version: &str) -> Self {
-        Gallery { service_url: SERVICE_URL.into(), product_version: product_version.into() }
+    pub fn new(store: &Store, product_version: &str) -> Self {
+        Gallery { store: store.clone(), product_version: product_version.into() }
     }
 
     /// `resolveMarketplaceHeaders` without the telemetry ids.
@@ -133,7 +131,10 @@ impl Gallery {
         [("X-Market-Client-Id", format!("VSCode {}", self.product_version)), ("User-Agent", format!("VSCode {} (Code - OSS)", self.product_version))]
     }
 
+    /// A GET of a URL the store sent, which must be a store URL: a package, its signature and its key over http could
+    /// be swapped together on the way.
     fn get(&self, url: &str, accept: &str) -> anyhow::Result<Response> {
+        anyhow::ensure!(is_store_url(url), "The store '{}' sent the URL '{url}', which is not https.", self.store.name);
         let [client, agent] = self.headers();
         let headers = [(client.0, client.1.as_str()), (agent.0, agent.1.as_str()), ("Accept", accept), ("Content-Type", "application/json")];
         request(&Request { url, method: "GET", headers: &headers, body: None, timeout: Duration::from_secs(60) })
@@ -428,7 +429,7 @@ impl Gallery {
             };
             let chosen = self.valid_version(&id, &mut versions, &version_criteria, &all_target_platforms);
             raw["versions"] = Value::Array(versions.clone());
-            let extension = chosen.map(|version| to_extension(&raw, &versions[version], &all_target_platforms));
+            let extension = chosen.map(|version| self.to_extension(&raw, &versions[version], &all_target_platforms));
             if has_all_versions {
                 if let Some(extension) = extension {
                     result.push((index, extension));
@@ -459,13 +460,28 @@ impl Gallery {
         Ok((result.into_iter().map(|(_, extension)| extension).collect(), total))
     }
 
-    /// `queryRawGalleryExtensions`: a 4xx answers no extensions.
-    fn query_raw_gallery_extensions(&self, query: &Query) -> anyhow::Result<(Vec<Value>, usize)> {
+    /// Add Store's probe: whether the URL answers `extensionquery` with a gallery's `results`, and then whether the
+    /// first extension it lists carries a signature (true when it lists none).
+    pub fn probe(&self) -> Option<bool> {
+        let mut query = Query::new(1).with_filter(filter::SEARCH_TEXT, &["a".to_owned()]);
+        query.flags = flag::INCLUDE_VERSIONS | flag::INCLUDE_FILES | flag::INCLUDE_ASSET_URI | flag::INCLUDE_LATEST_VERSION_ONLY;
+        let answer = self.post_query(&query).and_then(|response| response.as_json()).ok()?;
+        let results = answer["results"].as_array()?;
+        let version = &results.first()?["extensions"][0]["versions"][0];
+        Some(version.is_null() || version_asset(version, SIGNATURE).is_some())
+    }
+
+    fn post_query(&self, query: &Query) -> anyhow::Result<Response> {
         let body = query.body().to_string();
         let [client, agent] = self.headers();
         let headers = [(client.0, client.1.as_str()), (agent.0, agent.1.as_str()), ("Content-Type", "application/json"), ("Accept", "application/json;api-version=3.0-preview.1")];
-        let url = format!("{}/extensionquery", self.service_url);
-        let response = request(&Request { url: &url, method: "POST", headers: &headers, body: Some(body.as_bytes()), timeout: Duration::from_secs(60) })?;
+        let url = format!("{}/extensionquery", self.store.url);
+        request(&Request { url: &url, method: "POST", headers: &headers, body: Some(body.as_bytes()), timeout: Duration::from_secs(60) })
+    }
+
+    /// `queryRawGalleryExtensions`: a 4xx answers no extensions.
+    fn query_raw_gallery_extensions(&self, query: &Query) -> anyhow::Result<(Vec<Value>, usize)> {
+        let response = self.post_query(query)?;
         if (400..500).contains(&response.status) {
             return Ok((Vec::new(), 0));
         }
@@ -482,7 +498,7 @@ impl Gallery {
     /// `getLatestGalleryExtension`: `None` when the resource has no fitting version and the query should answer.
     fn latest_gallery_extension(&self, info: &ExtensionInfo, compatible: bool, target_platform: &'static str) -> anyhow::Result<Option<GalleryExtension>> {
         let (publisher, name) = info.id.split_once('.').context("invalid extension id")?;
-        let url = format!("{}/vscode/{publisher}/{name}/latest", self.service_url);
+        let url = format!("{}/vscode/{publisher}/{name}/latest", self.store.url);
         let response = self.get(&url, "application/json;api-version=7.2-preview")?;
         if response.status == 404 {
             return Ok(None);
@@ -521,7 +537,7 @@ impl Gallery {
         let has_pre_release_version = versions.first().is_some_and(is_pre_release_version);
         raw["versions"] = Value::Array(latest.clone());
         Ok(chosen.map(|index| {
-            let mut extension = to_extension(&raw, &latest[index], &all_target_platforms);
+            let mut extension = self.to_extension(&raw, &latest[index], &all_target_platforms);
             extension.has_pre_release_version = has_pre_release_version;
             extension
         }))
@@ -619,18 +635,18 @@ impl Gallery {
         Ok(self.get_asset(asset)?.as_text()?.unwrap_or_default())
     }
 
-    /// `ExtensionsDownloader.download` into `folder` (`CachedExtensionVSIXs`) and the signature check of
-    /// `downloadExtension`. A VSIX that fails the check is deleted.
+    /// `ExtensionsDownloader.download` to the extension's `download_location` in `folder` and the signature check of
+    /// `downloadExtension`, which a store with `verify: "none"` skips. A VSIX that fails the check is deleted.
     pub fn download(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<PathBuf> {
         let (location, code) = self.download_and_verify(extension, operation, folder, verify_signature)?;
-        check_verification(code, extension.private).inspect_err(|_| drop(std::fs::remove_file(&location)))?;
+        let required = self.store.signing().is_some_and(|signing| signing.requires(extension.private));
+        check_verification(code, required).inspect_err(|_| drop(std::fs::remove_file(&location)))?;
         Ok(location)
     }
 
-    /// `None` is "not verified": `extensions.verifySignature` is off.
+    /// `None` is "not verified": `extensions.verifySignature` is off, or the store asks for no signature.
     fn download_and_verify(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<(PathBuf, Option<VerificationCode>)> {
-        std::fs::create_dir_all(folder)?;
-        let location = folder.join(extension_key(extension).to_lowercase());
+        let location = download_location(extension, folder)?;
         let vsix = match std::fs::read(&location) {
             Ok(vsix) => vsix,
             Err(_) => {
@@ -639,7 +655,7 @@ impl Gallery {
                 vsix
             }
         };
-        if !verify_signature {
+        if !verify_signature || self.store.verify == Verify::None {
             return Ok((location, None));
         }
         let (Some(signature), Some(public_key)) = (&extension.signature, &extension.public_key) else {
@@ -688,12 +704,12 @@ impl Gallery {
     }
 }
 
-/// The check in `downloadExtension`: the gallery manifest says `allPublicRepositorySigned`, so anything but
-/// `Success` refuses the install, `NotSigned` too unless the extension is private.
-fn check_verification(code: Option<VerificationCode>, private: bool) -> anyhow::Result<()> {
+/// The check in `downloadExtension`: anything but `Success` refuses the install, `NotSigned` only when the store's
+/// signing capability `required` a signature.
+fn check_verification(code: Option<VerificationCode>, required: bool) -> anyhow::Result<()> {
     match code {
         None | Some(VerificationCode::Success) => Ok(()),
-        Some(VerificationCode::NotSigned) if private => Ok(()),
+        Some(VerificationCode::NotSigned) if !required => Ok(()),
         Some(code) => bail!("Signature verification failed with '{}' error.", code.name()),
     }
 }
@@ -912,54 +928,65 @@ fn strings(value: &Value) -> Vec<String> {
     value.as_array().into_iter().flatten().filter_map(|item| item.as_str().map(str::to_owned)).collect()
 }
 
-/// `toExtension`.
-fn to_extension(raw: &Value, version: &Value, all_target_platforms: &[&'static str]) -> GalleryExtension {
-    let latest = &raw["versions"][0];
-    let publisher = raw["publisher"]["publisherName"].as_str().unwrap_or_default().to_owned();
-    let name = raw["extensionName"].as_str().unwrap_or_default().to_owned();
-    let signature = version_asset(version, SIGNATURE);
-    let public_key = version["files"].as_array().and_then(|files| files.iter().find(|file| file["assetType"] == PUBLIC_KEY)).and_then(|file| file["source"].as_str()).map(str::to_owned);
-    GalleryExtension {
-        id: format!("{publisher}.{name}").to_lowercase(),
-        uuid: raw["extensionId"].as_str().unwrap_or_default().to_owned(),
-        version: version["version"].as_str().unwrap_or_default().to_owned(),
-        display_name: raw["displayName"].as_str().unwrap_or_default().to_owned(),
-        publisher_id: raw["publisher"]["publisherId"].as_str().unwrap_or_default().to_owned(),
-        publisher_display_name: raw["publisher"]["displayName"].as_str().unwrap_or_default().to_owned(),
-        description: raw["shortDescription"].as_str().unwrap_or_default().to_owned(),
-        install_count: statistic(raw, "install"),
-        rating: statistic(raw, "averagerating"),
-        rating_count: statistic(raw, "ratingcount"),
-        categories: strings(&raw["categories"]),
-        tags: strings(&raw["tags"]),
-        release_date: raw["releaseDate"].as_str().unwrap_or_default().to_owned(),
-        last_updated: raw["lastUpdated"].as_str().unwrap_or_default().to_owned(),
-        all_target_platforms: all_target_platforms.to_vec(),
-        target_platform: target_platform_of(version),
-        is_pre_release_version: is_pre_release_version(version),
-        has_pre_release_version: is_pre_release_version(latest),
-        engine: property(version, "Microsoft.VisualStudio.Code.Engine").unwrap_or_default().to_owned(),
-        dependencies: list_property(version, "Microsoft.VisualStudio.Code.ExtensionDependencies", true),
-        extension_pack: list_property(version, "Microsoft.VisualStudio.Code.ExtensionPack", true),
-        localized_languages: list_property(version, "Microsoft.VisualStudio.Code.LocalizedLanguages", false),
-        download: download_asset(version),
-        manifest: version_asset(version, MANIFEST),
-        readme: version_asset(version, "Microsoft.VisualStudio.Services.Content.Details"),
-        changelog: version_asset(version, "Microsoft.VisualStudio.Services.Content.Changelog"),
-        license: version_asset(version, "Microsoft.VisualStudio.Services.Content.License"),
-        icon: version_asset(version, "Microsoft.VisualStudio.Services.Icons.Default"),
-        is_signed: signature.is_some(),
-        signature,
-        public_key,
-        repository: repository(version),
-        preview: raw["flags"].as_str().is_some_and(|flags| flags.contains("preview")),
-        blocked: !raw["blocking"].is_null() || raw["flags"].as_str().is_some_and(|flags| flags.split(',').any(|flag| flag.trim() == "blocked")) || is_blocked(version),
-        private: property(latest, "PrivateMarketplace") == Some("true"),
-        detail_link: format!("{ITEM_URL}?itemName={publisher}.{name}"),
-        publisher_link: None,
-        publisher_domain: raw["publisher"]["domain"].as_str().filter(|domain| !domain.is_empty()).map(|domain| (domain.to_owned(), raw["publisher"]["isDomainVerified"] == true)),
-        publisher,
-        name,
+impl Gallery {
+    /// The gallery's `itemUrl`: Open VSX serves its item pages beside the gallery.
+    fn item_url(&self) -> Option<String> {
+        self.store.url.strip_suffix("/gallery").map(|base| format!("{base}/item"))
+    }
+
+    /// `toExtension`, with the store it came from. Only a managed store is believed about a private extension and a
+    /// verified publisher domain.
+    fn to_extension(&self, raw: &Value, version: &Value, all_target_platforms: &[&'static str]) -> GalleryExtension {
+        let managed = self.store.is_managed();
+        let latest = &raw["versions"][0];
+        let publisher = raw["publisher"]["publisherName"].as_str().unwrap_or_default().to_owned();
+        let name = raw["extensionName"].as_str().unwrap_or_default().to_owned();
+        let signature = version_asset(version, SIGNATURE);
+        let public_key = version["files"].as_array().and_then(|files| files.iter().find(|file| file["assetType"] == PUBLIC_KEY)).and_then(|file| file["source"].as_str()).map(str::to_owned);
+        GalleryExtension {
+            id: format!("{publisher}.{name}").to_lowercase(),
+            uuid: raw["extensionId"].as_str().unwrap_or_default().to_owned(),
+            version: version["version"].as_str().unwrap_or_default().to_owned(),
+            display_name: raw["displayName"].as_str().unwrap_or_default().to_owned(),
+            publisher_id: raw["publisher"]["publisherId"].as_str().unwrap_or_default().to_owned(),
+            publisher_display_name: raw["publisher"]["displayName"].as_str().unwrap_or_default().to_owned(),
+            description: raw["shortDescription"].as_str().unwrap_or_default().to_owned(),
+            install_count: statistic(raw, "install"),
+            rating: statistic(raw, "averagerating"),
+            rating_count: statistic(raw, "ratingcount"),
+            categories: strings(&raw["categories"]),
+            tags: strings(&raw["tags"]),
+            release_date: raw["releaseDate"].as_str().unwrap_or_default().to_owned(),
+            last_updated: raw["lastUpdated"].as_str().unwrap_or_default().to_owned(),
+            all_target_platforms: all_target_platforms.to_vec(),
+            target_platform: target_platform_of(version),
+            is_pre_release_version: is_pre_release_version(version),
+            has_pre_release_version: is_pre_release_version(latest),
+            engine: property(version, "Microsoft.VisualStudio.Code.Engine").unwrap_or_default().to_owned(),
+            dependencies: list_property(version, "Microsoft.VisualStudio.Code.ExtensionDependencies", true),
+            extension_pack: list_property(version, "Microsoft.VisualStudio.Code.ExtensionPack", true),
+            localized_languages: list_property(version, "Microsoft.VisualStudio.Code.LocalizedLanguages", false),
+            download: download_asset(version),
+            manifest: version_asset(version, MANIFEST),
+            readme: version_asset(version, "Microsoft.VisualStudio.Services.Content.Details"),
+            changelog: version_asset(version, "Microsoft.VisualStudio.Services.Content.Changelog"),
+            license: version_asset(version, "Microsoft.VisualStudio.Services.Content.License"),
+            icon: version_asset(version, "Microsoft.VisualStudio.Services.Icons.Default"),
+            is_signed: signature.is_some(),
+            signature,
+            public_key,
+            repository: repository(version),
+            preview: raw["flags"].as_str().is_some_and(|flags| flags.contains("preview")),
+            blocked: !raw["blocking"].is_null() || raw["flags"].as_str().is_some_and(|flags| flags.split(',').any(|flag| flag.trim() == "blocked")) || is_blocked(version),
+            private: managed && property(latest, "PrivateMarketplace") == Some("true"),
+            detail_link: self.item_url().map(|item_url| format!("{item_url}?itemName={publisher}.{name}")).unwrap_or_default(),
+            publisher_link: None,
+            publisher_domain: raw["publisher"]["domain"].as_str().filter(|domain| managed && !domain.is_empty()).map(|domain| (domain.to_owned(), raw["publisher"]["isDomainVerified"] == true)),
+            publisher,
+            name,
+            store: self.store.id.clone(),
+            publisher_authority: self.store.publisher_authority(),
+        }
     }
 }
 

@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use config::registry::Registry;
 
 use crate::extension_validator::{is_engine_valid, semver_version, validate_extension_manifest};
-use crate::stores::GalleryExtension;
+use crate::stores::{GalleryExtension, STORE_KEY, extension_key, is_folder_name};
 use crate::main_thread_configuration::changed_args;
 use crate::scan::{ScannedExtension, file_uri, scan_extension};
 use crate::session::Session;
@@ -111,9 +111,9 @@ impl UserExtensions {
         {
             bail!("Unable to install extension '{id}' as it is not compatible with {} '{}'.", crate::product_name(), self.product_version);
         }
-        let key = gallery.map_or_else(|| format!("{id}-{version}"), crate::stores::extension_key);
+        let key = gallery.map_or_else(|| format!("{id}-{version}"), extension_key);
         // The folder name comes from the VSIX: a `/` or `..` in `name` or `version` would reach outside the folder.
-        if key.contains(['/', '\\']) || key.starts_with('.') || key.contains("..") {
+        if !is_folder_name(&key) {
             bail!("VSIX invalid: '{key}' is not a valid extension folder name.");
         }
         // `installExtensions`: an application scoped extension installs into the default profile, so the one it
@@ -152,6 +152,9 @@ impl UserExtensions {
                 metadata.insert("id".into(), json!(gallery.uuid));
                 metadata.insert("publisherId".into(), json!(gallery.publisher_id));
                 metadata.insert("publisherDisplayName".into(), json!(gallery.publisher_display_name));
+                if !gallery.store.is_empty() {
+                    metadata.insert(STORE_KEY.into(), json!(gallery.store));
+                }
                 metadata.insert("targetPlatform".into(), json!(gallery.target_platform));
                 metadata.insert("updated".into(), json!(existing.is_some()));
                 metadata.insert("private".into(), json!(gallery.private));
@@ -171,8 +174,9 @@ impl UserExtensions {
             }
         }
         let file = if application_scoped { &default_file } else { &self.extensions_file };
-        self.add_to_profile(file, &id, version, &location, Value::Object(metadata))?;
-        self.scan_valid(&location, &Value::Null)
+        let metadata = Value::Object(metadata);
+        self.add_to_profile(file, &id, version, &location, metadata.clone())?;
+        self.scan_valid(&location, &metadata)
     }
 
     /// `UninstallExtensionInProfileTask`, then the folder is marked for removal as no profile has it
@@ -330,6 +334,9 @@ impl UserExtensions {
         }
         if let Some(platform) = metadata["targetPlatform"].as_str() {
             description["targetPlatform"] = json!(platform);
+        }
+        if let Some(store) = metadata[STORE_KEY].as_str() {
+            description[STORE_KEY] = json!(store);
         }
         description["isBuiltin"] = json!(metadata["isBuiltin"] == true);
         description["isUserBuiltin"] = json!(metadata["isBuiltin"] == true);

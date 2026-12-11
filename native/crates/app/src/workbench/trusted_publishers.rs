@@ -1,8 +1,9 @@
 //! The trusted publishers of extensionManagementService.ts: `checkForTrustedPublishers` asks before a gallery install
 //! from a publisher the user has not trusted, `extensions.trustedPublishers` (application storage) keeps the trusted
-//! ones, and `workbench.extensions.action.manageTrustedPublishers` (extensions.contribution.ts) untrusts them.
+//! ones by `GalleryExtension::publisher_trust_key`, and `workbench.extensions.action.manageTrustedPublishers`
+//! (extensions.contribution.ts) untrusts them.
 
-use exthost::stores::{ExtensionInfo, vscode::Gallery, GalleryExtension};
+use exthost::stores::{ExtensionInfo, GalleryExtension, Stores};
 use futures::channel::oneshot;
 use gpui::Context;
 use serde_json::{Map, Value, json};
@@ -18,36 +19,62 @@ const UNVERIFIED_LINK: &str = "https://aka.ms/vscode-verify-publisher";
 /// `CancellationError`'s message: a canceled install shows no error.
 pub(super) const CANCELED: &str = "Canceled";
 
-/// `IPublisherInfo` with the parts of `IGalleryExtension` the dialog shows.
+/// `IPublisherInfo` with the parts of `IGalleryExtension` the dialog shows; `key` is the publisher's trust key.
 #[derive(Clone)]
 pub(super) struct Publisher {
-    publisher: String,
     display_name: String,
-    link: Option<String>,
     domain: Option<(String, bool)>,
+    key: String,
+    link: Option<String>,
 }
 
 impl Publisher {
     fn of(extension: &GalleryExtension) -> Self {
-        Publisher { publisher: extension.publisher.clone(), display_name: extension.publisher_display_name.clone(), link: extension.publisher_link.clone(), domain: extension.publisher_domain.clone() }
+        Publisher {
+            display_name: extension.publisher_display_name.clone(),
+            domain: extension.publisher_domain.clone(),
+            key: extension.publisher_trust_key(),
+            link: extension.publisher_link.clone(),
+        }
     }
+}
+
+/// A row of Manage Trusted Extension Publishers.
+#[derive(Debug, PartialEq)]
+struct TrustedRow {
+    description: String,
+    key: String,
+    label: String,
+}
+
+/// The rows of the trusted publishers by label: the display name, described by the publisher id, or by the authority
+/// of a key that has one (`gallery.example/foo` is `foo`, `gallery.example`).
+fn trusted_rows(trusted: &Map<String, Value>) -> Vec<TrustedRow> {
+    let mut rows: Vec<TrustedRow> = trusted
+        .iter()
+        .map(|(key, info)| {
+            let (authority, publisher) = exthost::stores::split_trust_key(key);
+            let label = info["publisherDisplayName"].as_str().filter(|name| !name.is_empty()).unwrap_or(publisher);
+            TrustedRow { description: authority.unwrap_or(publisher).to_owned(), key: key.clone(), label: label.to_owned() }
+        })
+        .collect();
+    rows.sort_by(|a, b| crate::command_palette::locale_compare(&a.label, &b.label));
+    rows
 }
 
 impl Workbench {
     pub(super) fn register_trusted_publisher_commands(&mut self) {
         self.commands.register("workbench.extensions.action.manageTrustedPublishers", |workbench, _, window, cx| {
-            let trusted = workbench.trusted_publishers();
-            let mut items: Vec<(String, String)> = trusted.iter().map(|(publisher, info)| (publisher.clone(), info["publisherDisplayName"].as_str().unwrap_or_default().to_owned())).collect();
-            items.sort_by(|a, b| crate::command_palette::locale_compare(&a.1, &b.1));
+            let rows = trusted_rows(&workbench.trusted_publishers());
             let mut input = QuickInput::new(0, Kind::QuickPick);
             input.can_select_many = true;
             input.title = Some("Manage Trusted Extension Publishers".into());
             input.placeholder = Some("Choose which publishers to trust".into());
-            input.set_items(items.iter().enumerate().map(|(handle, (publisher, label))| crate::quick_input::Entry::Item(Item { handle: handle as i64, label: label.clone(), description: Some(publisher.clone()), picked: true, ..Item::default() })).collect());
+            input.set_items(rows.iter().enumerate().map(|(handle, row)| crate::quick_input::Entry::Item(Item { handle: handle as i64, label: row.label.clone(), description: Some(row.description.clone()), picked: true, ..Item::default() })).collect());
             let picked = workbench.choose(input, window, cx);
             cx.spawn(async move |workbench, cx| {
                 let Ok(Ok(Value::Array(picked))) = picked.await else { return };
-                let untrusted: Vec<String> = items.iter().enumerate().filter(|(handle, _)| !picked.contains(&json!(handle))).map(|(_, (publisher, _))| publisher.clone()).collect();
+                let untrusted: Vec<String> = rows.iter().enumerate().filter(|(handle, _)| !picked.contains(&json!(handle))).map(|(_, row)| row.key.clone()).collect();
                 let _ = workbench.update(cx, |workbench, _| workbench.untrust_publishers(&untrusted));
             })
             .detach();
@@ -55,8 +82,7 @@ impl Workbench {
         });
     }
 
-    /// `getTrustedPublishersFromStorage`: lower-case publisher to its `IPublisherInfo`; an array (an old format) reads
-    /// as none.
+    /// `getTrustedPublishersFromStorage`: lower-case trust key to its `IPublisherInfo`; an array reads as none.
     fn trusted_publishers(&self) -> Map<String, Value> {
         match self.application_storage.lock().unwrap().get(STORAGE_KEY).and_then(|raw| serde_json::from_str::<Value>(raw).ok()) {
             Some(Value::Object(trusted)) => trusted.into_iter().map(|(publisher, info)| (publisher.to_lowercase(), info)).collect(),
@@ -64,16 +90,16 @@ impl Workbench {
         }
     }
 
-    /// `isPublisherUserTrusted` for each lower-case publisher.
+    /// `isPublisherUserTrusted` for each lower-case trust key.
     pub(super) fn user_trusted_publishers(&self) -> Vec<String> {
         self.trusted_publishers().keys().cloned().collect()
     }
 
-    /// `trustPublishers`.
+    /// `trustPublishers` of (trust key, display name) pairs.
     pub(super) fn trust_publishers(&self, publishers: &[(String, String)]) {
         let mut trusted = self.trusted_publishers();
-        for (publisher, display_name) in publishers {
-            trusted.insert(publisher.to_lowercase(), json!({ "publisher": publisher, "publisherDisplayName": display_name }));
+        for (key, display_name) in publishers {
+            trusted.insert(key.to_lowercase(), json!({ "publisher": key, "publisherDisplayName": display_name }));
         }
         self.application_storage.lock().unwrap().set(STORAGE_KEY, Value::Object(trusted).to_string());
     }
@@ -98,7 +124,7 @@ impl Workbench {
         }
         let mut publishers: Vec<Publisher> = Vec::new();
         for extension in &untrusted {
-            if !publishers.iter().any(|publisher| publisher.publisher == extension.publisher) {
+            if !publishers.iter().any(|publisher| publisher.key == extension.publisher_trust_key()) {
                 publishers.push(Publisher::of(extension));
             }
         }
@@ -124,7 +150,7 @@ impl Workbench {
             let button = answer.await.map_or(2, |result| result.button);
             let trusted = button == 0;
             let _ = workbench.update(cx, |workbench, cx| match button {
-                0 => workbench.trust_publishers(&publishers.iter().map(|publisher| (publisher.publisher.clone(), publisher.display_name.clone())).collect::<Vec<_>>()),
+                0 => workbench.trust_publishers(&publishers.iter().map(|publisher| (publisher.key.clone(), publisher.display_name.clone())).collect::<Vec<_>>()),
                 1 => cx.open_url(LEARN_MORE),
                 _ => {}
             });
@@ -136,12 +162,15 @@ impl Workbench {
 }
 
 /// `getOtherUntrustedPublishers`: the publishers of the extension's pack and dependencies, recursively, that are
-/// neither its own nor trusted, one per display name. Runs in the background: it queries the gallery.
-pub(super) fn other_untrusted_publishers(gallery: &Gallery, extension: &GalleryExtension, trusted: &[String]) -> Vec<Publisher> {
+/// neither its own nor trusted, one per display name. Runs in the background: it queries the extension's store, which
+/// the pack and dependencies install from.
+pub(super) fn other_untrusted_publishers(stores: &Stores, extension: &GalleryExtension, trusted: &[String]) -> Vec<Publisher> {
+    let stores = stores.only(&extension.store);
     let mut ids: Vec<String> = Vec::new();
     for id in extension.extension_pack.iter().chain(&extension.dependencies) {
         let publisher = id.split('.').next().unwrap_or_default().to_lowercase();
-        if publisher != extension.publisher.to_lowercase() && !trusted.contains(&publisher) && !ids.contains(&id.to_lowercase()) {
+        let key = GalleryExtension { publisher: publisher.clone(), publisher_authority: extension.publisher_authority.clone(), ..GalleryExtension::default() }.publisher_trust_key();
+        if publisher != extension.publisher.to_lowercase() && !trusted.contains(&key) && !ids.contains(&id.to_lowercase()) {
             ids.push(id.to_lowercase());
         }
     }
@@ -149,7 +178,7 @@ pub(super) fn other_untrusted_publishers(gallery: &Gallery, extension: &GalleryE
     // `getDependenciesAndPackedExtensionsRecursively`
     while !ids.is_empty() {
         let infos: Vec<ExtensionInfo> = ids.iter().map(|id| ExtensionInfo { id: id.clone(), ..ExtensionInfo::default() }).collect();
-        let extensions = gallery.get_extensions(&infos, false).unwrap_or_default();
+        let extensions = stores.get_extensions(&infos, false).unwrap_or_default();
         ids.clear();
         for extension in extensions {
             for id in extension.extension_pack.iter().chain(&extension.dependencies) {
@@ -177,13 +206,14 @@ pub(super) fn other_untrusted_publishers(gallery: &Gallery, extension: &GalleryE
     publishers
 }
 
-/// `isPublisherTrusted` without allowed extensions: product.json `trustedExtensionPublishers` names the publisher or its
-/// display name, lower-case, or the user trusted it.
+/// `isPublisherTrusted` without allowed extensions, by the publisher's trust key: product.json
+/// `trustedExtensionPublishers` names the key, or the display name of a publisher without an authority, lower-case;
+/// or the user trusted the key.
 fn is_publisher_trusted(extension: &GalleryExtension, product_trusted: &Value, user_trusted: &[String]) -> bool {
     let product_trusted = product_trusted.as_array().map(Vec::as_slice).unwrap_or_default();
-    let publisher = extension.publisher.to_lowercase();
-    let display_name = extension.publisher_display_name.to_lowercase();
-    product_trusted.iter().any(|trusted| *trusted == publisher || *trusted == display_name) || user_trusted.contains(&publisher)
+    let key = extension.publisher_trust_key();
+    let display_name = extension.publisher_authority.is_none().then(|| extension.publisher_display_name.to_lowercase());
+    product_trusted.iter().any(|trusted| *trusted == key || display_name.as_ref().is_some_and(|name| trusted == name)) || user_trusted.contains(&key)
 }
 
 fn title(publishers: &[Publisher]) -> String {
@@ -199,16 +229,16 @@ fn title(publishers: &[Publisher]) -> String {
 fn details(untrusted: &[&GalleryExtension], others: &[Publisher], publishers: &[Publisher]) -> Vec<String> {
     let [extension] = untrusted else {
         let (first, last) = (&publishers[0], &publishers[publishers.len() - 1]);
-        let first = format!("This is the first time you're installing extensions from publishers {} and {}.", publisher_link(first), publisher_link(last));
+        let first = format!("This is the first time you're installing extensions from publishers {} and {}.", registered_publisher(first), registered_publisher(last));
         return publisher_paragraphs(first, publishers);
     };
-    let mut first = format!("The extension {} is published by {}.", extension_link(extension), publisher_link(&Publisher::of(extension)));
+    let mut first = format!("The extension {} is published by {}.", extension_link(extension), registered_publisher(&Publisher::of(extension)));
     if others.is_empty() {
         first.push_str(" This is the first extension you're installing from this publisher.");
     } else {
         let kind = if extension.extension_pack.is_empty() { "dependencies" } else { "extensionPack" };
         let command = format!("command:extension.open?{}", urlencoding(&json!([extension.id, kind]).to_string()));
-        let links: Vec<String> = others.iter().map(publisher_link).collect();
+        let links: Vec<String> = others.iter().map(registered_publisher).collect();
         let named = match links.as_slice() {
             [one] => one.clone(),
             [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
@@ -251,6 +281,14 @@ fn publisher_link(publisher: &Publisher) -> String {
     match publisher.link.as_deref().and_then(gallery_href) {
         Some(link) => format!("[{label}]({link})"),
         None => label,
+    }
+}
+
+/// The publisher's link, followed by where its name is registered when its trust key has an authority.
+fn registered_publisher(publisher: &Publisher) -> String {
+    match exthost::stores::split_trust_key(&publisher.key).0 {
+        Some(authority) => format!("{} on {}", publisher_link(publisher), escape_label(authority)),
+        None => publisher_link(publisher),
     }
 }
 
@@ -380,6 +418,45 @@ mod tests {
         assert!(!is_publisher_trusted(&extension("alpha", "Alpha", None), &product_trusted, &[]));
         assert!(!is_publisher_trusted(&extension("alpha", "Alpha", None), &Value::Null, &[]));
         assert!(is_publisher_trusted(&extension("Alpha", "Alpha", None), &Value::Null, &["alpha".into()]));
+    }
+
+    /// `extension` from a store the user added on `authority`.
+    fn added_store_extension(publisher: &str, authority: &str) -> GalleryExtension {
+        GalleryExtension { publisher_authority: Some(authority.into()), ..extension(publisher, publisher, None) }
+    }
+
+    #[test]
+    fn a_publisher_is_trusted_only_under_its_own_authority() {
+        let open_vsx = extension("Foo", "Foo", None);
+        let added = added_store_extension("Foo", "gallery.example");
+        assert!(is_publisher_trusted(&open_vsx, &Value::Null, &["foo".into()]), "a bare key trusts the product store's publisher");
+        assert!(!is_publisher_trusted(&added, &Value::Null, &["foo".into()]), "the product store's publisher is not the added store's of the same name");
+        assert!(is_publisher_trusted(&added, &Value::Null, &["gallery.example/foo".into()]));
+        assert!(!is_publisher_trusted(&open_vsx, &Value::Null, &["gallery.example/foo".into()]), "the added store's publisher is not the product store's of the same name");
+        assert!(!is_publisher_trusted(&added, &json!(["foo"]), &[]), "product.json names the product store's publishers");
+        assert!(is_publisher_trusted(&added, &json!(["gallery.example/foo"]), &[]));
+    }
+
+    #[test]
+    fn a_publisher_of_an_added_store_is_named_with_where_it_is_registered() {
+        let extension = added_store_extension("foo", "gallery.example");
+        let publishers = [Publisher::of(&extension)];
+        assert_eq!(title(&publishers), "Do you trust the publisher \"foo\"?");
+        assert_eq!(details(&[&extension], &[], &publishers)[0], "The extension [Deutsch Language Pack](https://open-vsx.org/extension/foo/pack) is published by [foo](https://open-vsx.org/namespace/foo) on gallery\\.example. This is the first extension you're installing from this publisher.");
+    }
+
+    #[test]
+    fn trusted_publishers_list_by_display_name_with_the_authority_or_the_id() {
+        let trusted = json!({
+            "gallery.example/foo": { "publisher": "gallery.example/foo", "publisherDisplayName": "foo" },
+            "redhat": { "publisher": "redhat", "publisherDisplayName": "Red Hat" },
+            "gallery.example/bar": { "publisher": "gallery.example/bar" },
+        });
+        let row = |key: &str, label: &str, description: &str| TrustedRow { description: description.into(), key: key.into(), label: label.into() };
+        assert_eq!(
+            trusted_rows(trusted.as_object().unwrap()),
+            [row("gallery.example/bar", "bar", "gallery.example"), row("gallery.example/foo", "foo", "gallery.example"), row("redhat", "Red Hat", "redhat")]
+        );
     }
 
     #[gpui::test]

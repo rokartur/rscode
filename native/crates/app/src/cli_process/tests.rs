@@ -65,9 +65,32 @@ fn install_source_alone_runs_in_the_cli_process() {
 fn signature_verification_follows_the_user_setting() {
     let fixture = Fixture::new("verify-signature");
     let settings = fixture.root.join("settings.json");
-    assert!(super::verify_signature(&settings), "on without a settings file");
+    let verify = |settings: &std::path::Path| super::verify_signature(&super::default_profile_settings(settings));
+    assert!(verify(&settings), "on without a settings file");
     std::fs::write(&settings, "{\n  // off for a private gallery\n  \"extensions.verifySignature\": false,\n}").unwrap();
-    assert!(!super::verify_signature(&settings));
+    assert!(!verify(&settings));
     std::fs::write(&settings, "{ \"extensions.verifySignature\": \"no\" }").unwrap();
-    assert!(super::verify_signature(&settings), "a value that is not a boolean keeps it on");
+    assert!(verify(&settings), "a value that is not a boolean keeps it on");
+}
+
+/// cliProcessMain.ts reads the settings and the policies: the user's stores add to the product's, the
+/// `ExtensionStores` policy replaces and locks them, `ExtensionGalleryServiceUrl` names the one store.
+#[test]
+fn the_command_line_reads_the_stores_of_the_settings_and_the_policies() {
+    let registry = config::registry::Registry::core();
+    let ids = |stores: &exthost::stores::Stores| stores.all().iter().map(|store| store.id.clone()).collect::<Vec<_>>();
+    let settings = serde_json::json!({ "extensions.stores": [{ "id": "mine", "type": "vscode", "url": "https://mine.example" }] });
+    let no_policy = config::model::ConfigurationModel::default();
+    let stores = super::stores_of(&settings, &registry, &no_policy);
+    assert_eq!((ids(&stores), stores.lock()), (vec!["open-vsx".to_owned(), "mine".to_owned()], None));
+
+    let mut policy = config::model::ConfigurationModel::default();
+    policy.set_value("extensions.stores", serde_json::json!([{ "id": "company", "type": "vscode", "url": "https://company.example" }]));
+    let stores = super::stores_of(&settings, &registry, &policy);
+    assert_eq!((ids(&stores), stores.lock()), (vec!["company".to_owned()], Some(exthost::stores::Lock::Policy)));
+
+    let mut policy = config::model::ConfigurationModel::default();
+    policy.set_value("extensions.gallery.serviceUrl", "https://gallery.company.example".into());
+    let stores = super::stores_of(&settings, &registry, &policy);
+    assert_eq!((ids(&stores), stores.lock()), (vec!["gallery-company-example".to_owned()], Some(exthost::stores::Lock::ServiceUrl)));
 }

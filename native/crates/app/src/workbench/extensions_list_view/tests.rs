@@ -16,14 +16,16 @@ use crate::workbench::Workbench;
 fn only_a_stable_build_installs_the_release_version_first() {
     let install = |quality| {
         let _quality = crate::product::test_quality::set(quality);
-        let button = super::install_dropdown("pub.ext".into(), true);
+        let button = super::install_dropdown("pub.ext".into(), true, Some("Open VSX"));
+        assert_eq!(button.args, [json!("pub.ext"), json!(false), json!("Open VSX")], "the button and its dropdown install from the row's store");
         let [MenuAction::Command { id, title, .. }] = button.dropdown.as_slice() else { panic!("one dropdown command") };
-        (button.label, button.args[1].clone(), id.clone(), title.clone())
+        (button.label, button.command, id.clone(), title.clone())
     };
-    assert_eq!(install(Some("stable")), ("Install".into(), json!(false), "extensions.installPreRelease".into(), "Install Pre-Release Version".into()));
+    assert_eq!(install(Some("stable")), ("Install".into(), "extensions.install", "extensions.installPreRelease".into(), "Install Pre-Release Version".into()));
     for quality in [Some("insider"), None] {
-        assert_eq!(install(quality), ("Install Pre-Release".into(), json!(true), "extensions.install".into(), "Install Release Version".into()));
+        assert_eq!(install(quality), ("Install Pre-Release".into(), "extensions.installPreRelease", "extensions.install".into(), "Install Release Version".into()));
     }
+    assert_eq!(super::install_dropdown("pub.ext".into(), false, None).args[2], serde_json::Value::Null, "no store without one");
 }
 
 /// extensionsActions.ts `ManageExtensionAction.getActionGroups`: after enablement, auto update and uninstall come the
@@ -130,7 +132,7 @@ fn the_manage_menu_installs_a_version_and_toggles_an_ignored_recommendation(cx: 
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
-    let gallery = exthost::stores::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), is_signed: true, detail_link: "https://open-vsx.org/extension/pub/ext".into(), ..Default::default() };
+    let gallery = exthost::stores::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), is_signed: true, detail_link: "https://open-vsx.org/extension/pub/ext".into(), store: "open-vsx".into(), ..Default::default() };
     let extension = Extension { local: None, gallery: Some(gallery), state: ExtensionState::Uninstalled, enablement: EnablementState::EnabledGlobally, running: false, restart_required: false };
     let ids = |extension: &Extension, cx: &mut gpui::VisualTestContext| {
         let actions = workbench.update_in(cx, |workbench, window, _| workbench.manage_extension_actions(extension, false, window));
@@ -235,4 +237,15 @@ fn the_manage_menu_auto_updates_a_publisher_and_toggles_a_workspace_recommendati
     run("removeExtensionFromWorkspaceRecommendations", cx);
     assert_eq!(recommendations(), json!([]));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// An unsigned extension asks for Install Anyway only in a store whose `verify` signs its repository.
+#[test]
+fn only_a_signing_store_offers_install_anyway() {
+    let signing = exthost::stores::test_support::vscode_store("signing", "https://signing.example");
+    let unverified = exthost::stores::Store { verify: exthost::stores::Verify::None, ..exthost::stores::test_support::vscode_store("unverified", "https://unverified.example") };
+    let stores = exthost::stores::Stores::new(vec![signing, unverified], &crate::VERSION);
+    let unsigned = |store: &str| exthost::stores::GalleryExtension { is_signed: false, store: store.into(), ..exthost::stores::GalleryExtension::default() };
+    assert!(super::needs_install_anyway(&stores, &unsigned("signing")));
+    assert!(!super::needs_install_anyway(&stores, &unsigned("unverified")));
 }
