@@ -134,10 +134,16 @@ fn a_host_that_never_started_leaves_an_extension_development_window_open(cx: &mu
     // The session thread sends its failure line, then ends: once it has, the status loop has the line.
     let mut ended = workbench.update(cx, |workbench, _| workbench.lifecycle.session_ended.take()).expect("the host's session is watched");
     let deadline = Instant::now() + Duration::from_secs(10);
-    while ended.try_recv() == Ok(None) {
-        assert!(Instant::now() < deadline, "the failed start's session did not end");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let ended = loop {
+        match ended.try_recv() {
+            Ok(None) => {
+                assert!(Instant::now() < deadline, "the failed start's session did not end");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => break result,
+        }
+    };
+    assert_eq!(ended, Ok(Some(())), "the session thread ended without sending its line");
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 1, "the failed start closed the window");
     let _ = std::fs::remove_dir_all(dir);
