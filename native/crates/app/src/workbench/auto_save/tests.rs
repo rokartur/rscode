@@ -35,6 +35,16 @@ fn the_configuration_follows_the_files_settings() {
     assert!(outside.out_of_workspace && !outside.short_delay);
 }
 
+/// `isInsideWorkspace`: a model of a virtual folder's scheme, its path led by the authority, is inside that folder.
+#[test]
+fn a_virtual_document_is_inside_its_own_folder() {
+    let vfs = config::workspace::WorkspaceFolder::new(crate::uri::Uri::parse("vscode-vfs://github/microsoft/vscode").unwrap(), String::new());
+    let workspace = Workspace { file: None, folders: vec![vfs], transient: false };
+    assert!(in_workspace_folder(&workspace, "vscode-vfs", Path::new("//github/microsoft/vscode/README.md")));
+    assert!(!in_workspace_folder(&workspace, "vscode-vfs", Path::new("//gitlab/microsoft/vscode/README.md")));
+    assert!(!in_workspace_folder(&workspace, "file", Path::new("/microsoft/vscode/README.md")));
+}
+
 /// filesConfigurationService.ts `getAutoSaveMode`.
 #[test]
 fn the_mode_checks_the_reason_the_workspace_and_errors() {
