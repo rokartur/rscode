@@ -115,21 +115,23 @@ impl Archive {
         Ok(contents)
     }
 
-    /// zip.ts `extract`: the entries under `source_path/` written into `target`, without that prefix.
+    /// zip.ts `extract`: the entries under `source_path/` written into `target`, without that prefix. Nothing is
+    /// written through a link on the disk that leads out of `target` (`inside`).
     pub fn extract(&self, source_path: &str, target: &Path) -> anyhow::Result<()> {
         let prefix = format!("{source_path}/");
+        std::fs::create_dir_all(target)?;
+        let root = target.canonicalize()?;
         for entry in &self.entries {
             // `zip -r` writes the source folder itself as an entry, which names the target.
             let Some(file_name) = entry.name.strip_prefix(&prefix).filter(|name| !name.is_empty()) else { continue };
             if Path::new(file_name).components().any(|component| !matches!(component, Component::Normal(_) | Component::CurDir)) {
                 bail!("Error extracting {file_name}. Invalid file.");
             }
-            let path = target.join(file_name);
             if file_name.ends_with('/') {
-                std::fs::create_dir_all(&path)?;
+                crate::inside::folder(&root, Path::new(file_name))?;
                 continue;
             }
-            std::fs::create_dir_all(path.parent().expect("a joined file name has a parent"))?;
+            let path = crate::inside::file(&root, Path::new(file_name))?;
             std::fs::write(&path, self.read(entry)?)?;
             #[cfg(unix)]
             std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(entry.mode))?;
@@ -234,8 +236,30 @@ mod tests {
     #[test]
     fn refuses_entries_outside_the_target() {
         let archive = Archive::open(write_stored(&[("extension/../../escape", b"x")])).unwrap();
-        let error = archive.extract("extension", &std::env::temp_dir().join("zip-escape")).unwrap_err();
+        let target = std::env::temp_dir().join(format!("zip-escape-{}", std::process::id()));
+        let error = archive.extract("extension", &target).unwrap_err();
+        std::fs::remove_dir_all(&target).unwrap();
         assert_eq!(error.to_string(), "Error extracting ../../escape. Invalid file.");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writes_nothing_through_a_link_on_the_disk_that_leads_out() {
+        let root = std::env::temp_dir().join(format!("zip-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (target, outside) = (root.join("target"), root.join("outside"));
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, target.join("lib")).unwrap();
+        std::fs::write(outside.join("victim"), "kept").unwrap();
+        std::os::unix::fs::symlink(outside.join("victim"), target.join("server")).unwrap();
+        let archive = Archive::open(write_stored(&[("extension/server", b"replaced"), ("extension/lib/escape", b"x")])).unwrap();
+        let error = archive.extract("extension", &target).unwrap_err().to_string();
+        let canonical = target.canonicalize().unwrap();
+        let written = (std::fs::read_to_string(target.join("server")).unwrap(), std::fs::read_to_string(outside.join("victim")).unwrap(), outside.join("escape").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(error, format!("{} leads outside {}.", canonical.join("lib").display(), canonical.display()));
+        assert_eq!(written, ("replaced".to_owned(), "kept".to_owned(), false));
     }
 
     #[test]
