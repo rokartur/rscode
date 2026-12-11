@@ -545,7 +545,16 @@ impl Workbench {
         let actions = div().flex().gap(px(4.)).child(self.inline_actions(MenuId::ViewTitle, Some(id), &context, Vec::new(), foreground, cx).gap(px(4.))).children(collapse_all).into_any_element();
         // treeView.ts `updateMessage`: `noDataProviderMessage` until the extension registers a provider.
         let no_provider = (!tree.has_provider).then(|| json!("There is no data provider registered that can provide view data."));
-        let message = tree.message.as_ref().filter(|message| *message != "").or(no_provider.as_ref()).map(|message| self.tree_view_message(id, message, &context, cx));
+        let set_message = tree.message.as_ref().filter(|message| *message != "");
+        // treeView.ts `TreeViewPane.shouldShowWelcome`: no provider or an empty tree, and no message set; viewPane.ts
+        // `ViewWelcomeController.render` keeps the tree when no content's `when` holds.
+        let tree_empty = !tree.has_provider || !tree.has_roots;
+        if let Some(welcome) = (tree_empty && set_message.is_none()).then(|| self.view_welcome(id, window, cx)).flatten() {
+            let body = div().id(id).track_focus(&focus).flex().flex_col().child(welcome);
+            let body = self.scrollable(id, None, body, cx).size_full().into_any_element();
+            return super::view_panes::ViewPane { id, title, description: tree.description.clone(), actions: Some(actions), draws_more: false, show_actions: focus.is_focused(window), body };
+        }
+        let message = set_message.or(no_provider.as_ref()).map(|message| self.tree_view_message(id, message, &context, cx));
         let focused = focus.is_focused(window);
         let controller = tree.drag_and_drop.clone();
         let tree_rows = tree.rows();

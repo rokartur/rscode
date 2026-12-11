@@ -601,7 +601,7 @@ impl Workbench {
 }
 
 pub(super) fn label_item(label: &str) -> Item {
-    Item { label: label.to_string(), pickable: true, ..Item::default() }
+    Item { label: label.to_string(), ..Item::default() }
 }
 
 /// `extname(resource) || basename(resource)`.

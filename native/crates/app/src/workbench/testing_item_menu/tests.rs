@@ -23,7 +23,7 @@ fn a_test_rows_context_menu_shows_and_runs_the_test_item_actions(cx: &mut TestAp
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx);
         let mut storage = storage::Storage::in_memory();
-        let startup = Startup { enabled: false, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage };
+        let startup = Startup { enabled: false, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage, user_data: std::path::Path::new("") };
         workbench.workspace_trust = WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
         let uri = json!({ "scheme": "file", "path": "/a.test.js" });
         workbench.testing.collection.apply(&[json!({ "op": 0, "item": { "expand": 0, "item": { "extId": "c", "label": "c", "tags": [] } } }), json!({ "op": 0, "item": { "expand": 0, "item": { "extId": "c\0t", "label": "t", "tags": [], "uri": uri } } })]);
@@ -62,7 +62,7 @@ fn a_hidden_test_leaves_the_tree_and_runs_until_it_is_unhidden(cx: &mut TestAppC
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx);
         let mut storage = storage::Storage::in_memory();
-        let startup = Startup { enabled: false, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage };
+        let startup = Startup { enabled: false, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage, user_data: std::path::Path::new("") };
         workbench.workspace_trust = WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
         let test = |id: &str| json!({ "op": 0, "item": { "expand": 0, "item": { "extId": id, "label": id, "tags": [] } } });
         workbench.testing.collection.apply(&[test("c"), test("c\0t"), test("c\0u")]);
@@ -121,7 +121,7 @@ fn runs_from_the_explorer_exclude_the_tests_the_filter_hides(cx: &mut TestAppCon
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx);
         let mut storage = storage::Storage::in_memory();
-        let startup = Startup { enabled: false, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage };
+        let startup = Startup { enabled: false, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage, user_data: std::path::Path::new("") };
         workbench.workspace_trust = WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
         let test = |id: &str, label: &str| json!({ "op": 0, "item": { "expand": 0, "item": { "extId": id, "label": label, "tags": [] } } });
         workbench.testing.collection.apply(&[test("c", "c"), test("c\0math", "Math"), test("c\0math\0add", "adds"), test("c\0math\0sub", "subtracts"), test("c\0other", "Other")]);

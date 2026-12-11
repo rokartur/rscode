@@ -36,7 +36,7 @@ pub(in crate::workbench) fn workbench_with_tests<'a>(name: &str, tests: &[(&str,
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx);
         let mut storage = storage::Storage::in_memory();
-        let startup = Startup { enabled: false, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage };
+        let startup = Startup { enabled: false, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage, user_data: std::path::Path::new("") };
         workbench.workspace_trust = WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
         workbench.open_file(file.clone(), true, window, cx);
         let uri = workbench.editors.active().unwrap().document().uri();

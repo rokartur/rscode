@@ -290,6 +290,8 @@ impl Workbench {
         let value = value.as_str().unwrap_or("both");
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.hide_input = true;
+        input.hide_check_all = true;
+        input.ok = Some(false);
         input.can_select_many = true;
         input.title = Some("Toggle visibility".into());
         let labels = ["Gutter command decorations", "Overview ruler command decorations"];
@@ -382,6 +384,8 @@ mod tests {
         assert_eq!(duration_string(2000), "2s");
     }
 
+    /// decorationAddon.ts `_showToggleVisibilityQuickPick`: the items are pickable, so checking and unchecking them
+    /// in the shown pick writes the setting on each change of the selection.
     #[gpui::test]
     fn toggle_visibility_writes_the_decorations_setting(cx: &mut gpui::TestAppContext) {
         let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -391,11 +395,17 @@ mod tests {
         std::fs::create_dir_all(&user).unwrap();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
-        workbench.update(cx, |workbench, _| {
-            for (handles, expected) in [(vec![1], "overviewRuler"), (vec![0], "gutter"), (vec![], "never"), (vec![0, 1], "both")] {
-                workbench.decoration_visibility_event(Event::ChangeSelection(handles));
-                assert_eq!(workbench.setting("terminal.integrated.shellIntegration.decorationsEnabled"), json!(expected));
-            }
-        });
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("terminal.toggleVisibility", vec![], window, cx)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("quick-input-ok").is_none(), "the pick hides its OK button");
+        assert!(cx.debug_bounds("quick-input-check-all").is_none(), "the pick hides its check-all box");
+        let (next, previous, toggle) = ("workbench.action.quickOpenSelectNext", "workbench.action.quickOpenSelectPrevious", "workbench.action.quickPickManyToggle");
+        // Both start checked with the gutter item active; the moves check that the focus alone writes nothing.
+        for (command, expected) in [(toggle, "overviewRuler"), (next, "overviewRuler"), (toggle, "never"), (previous, "never"), (toggle, "gutter"), (next, "gutter"), (toggle, "both")] {
+            workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
+            cx.run_until_parked();
+            assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("terminal.integrated.shellIntegration.decorationsEnabled")), json!(expected), "after {command}");
+        }
+        std::fs::remove_dir_all(user).unwrap();
     }
 }

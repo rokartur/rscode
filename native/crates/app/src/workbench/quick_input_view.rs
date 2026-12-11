@@ -671,10 +671,12 @@ impl Workbench {
             // Only the header itself is a drag area, so its children occlude it.
             .cursor_grab()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::quick_input_drag_start))
-            .when(input.can_select_many && !input.hide_input && !input.hide_check_all, |header| {
+            // quickInput.ts `checkAll: this.canSelectMany && !this._hideCheckAll`, shown with the input hidden too.
+            .when(input.can_select_many && !input.hide_check_all, |header| {
                 header.child(
                     self.checkbox(all_checked, checked > 0 && !all_checked)
                         .id("quick-input-check-all")
+                        .debug_selector(|| "quick-input-check-all".into())
                         .occlude()
                         .cursor_pointer()
                         .mt(px(4.))
@@ -686,7 +688,8 @@ impl Workbench {
             .when(!input.hide_input, |header| header.child(self.quick_input_box(input, interactive, window, cx).occlude()))
             // quickInput.css: 5px before the first inline action, 4px between, 2px from the top; actionbar.css pads the label 3px.
             .children(inline.into_iter().enumerate().map(|(i, button)| div().ml(px(if i == 0 { 5. } else { 4. })).mt(px(2.)).occlude().child(self.quick_input_button(button, 22., cx))))
-            .when(input.can_select_many || input.ok, |header| {
+            // quickInput.ts `ok: this.ok === 'default' ? this.canSelectMany : this.ok`.
+            .when(input.ok.unwrap_or(input.can_select_many), |header| {
                 let label = input.ok_label.clone().unwrap_or_else(|| "OK".into());
                 header.child(self.quick_input_action_button("quick-input-ok", label, false).on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
                     workbench.with_current_quick_input(window, cx, QuickInput::accept_from_ui);
@@ -707,6 +710,7 @@ impl Workbench {
         };
         div()
             .id(id)
+            .debug_selector(move || id.into())
             .occlude()
             .cursor_pointer()
             .ml(px(6.))

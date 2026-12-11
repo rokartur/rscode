@@ -9,7 +9,7 @@ fn items(labels: &[&str]) -> Vec<Entry> {
         .enumerate()
         .map(|(handle, label)| match label.strip_prefix("---") {
             Some(separator) => Entry::Separator((!separator.is_empty()).then(|| separator.to_owned())),
-            None => Entry::Item(Item { handle: handle as i64, label: label.to_string(), pickable: true, ..Item::default() }),
+            None => Entry::Item(Item { handle: handle as i64, label: label.to_string(), ..Item::default() }),
         })
         .collect()
 }

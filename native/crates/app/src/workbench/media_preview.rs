@@ -313,7 +313,7 @@ impl Workbench {
     }
 
     fn show_zoom_level_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let entries = ZOOM_LEVEL_PICKS.iter().enumerate().map(|(handle, scale)| Entry::Item(Item { handle: handle as i64, label: zoom_label(*scale), pickable: true, ..Item::default() })).collect();
+        let entries = ZOOM_LEVEL_PICKS.iter().enumerate().map(|(handle, scale)| Entry::Item(Item { handle: handle as i64, label: zoom_label(*scale), ..Item::default() })).collect();
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some("Select zoom level".into());
         input.set_items(entries);

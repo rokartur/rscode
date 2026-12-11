@@ -342,7 +342,8 @@ impl Workbench {
         std::fs::write(target, rewrite_for_new_location(&content, source, target))?;
         if self.workspace().is_some() && self.workspace_trust.is_trusted() {
             let empty_window_trusted = self.setting("security.workspace.trust.emptyWindow") == true;
-            self.workspace_trust.set_uris_trust(&[target.to_path_buf()], true, &mut self.workspace_storage.lock().unwrap(), empty_window_trusted);
+            let target = crate::workspace_trust::TrustUri::File(target.to_path_buf());
+            let _ = self.workspace_trust.set_uris_trust(&[target], true, &mut self.workspace_storage.lock().unwrap(), empty_window_trusted);
         }
         Ok(())
     }

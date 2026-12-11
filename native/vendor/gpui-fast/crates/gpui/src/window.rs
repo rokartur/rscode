@@ -1384,8 +1384,10 @@ impl FramePacer {
             // Correct small dispatch delays without shifting subsequent deadlines,
             // but bound the correction to a quarter interval. Larger delays restart
             // the cadence so recovery cannot produce closely spaced catch-up frames.
+            // An early frame inside the tolerance counts from `now`: a 16,667 us cap over a 16,666.67 us
+            // display period would otherwise move the deadline 0.33 us later per frame and drop one after ~3000.
             self.last_frame = Some(if now.saturating_duration_since(deadline) <= interval / 4 {
-                deadline
+                deadline.min(now)
             } else {
                 now
             });
@@ -9341,8 +9343,8 @@ mod tests {
         for (power_mode, active_interval, thermal_interval) in [
             (
                 crate::PowerMode::LowPower,
-                Some(Duration::from_micros(33_333)),
-                Duration::from_micros(33_333),
+                Some(Duration::from_micros(16_667)),
+                Duration::from_micros(16_667),
             ),
             (
                 crate::PowerMode::Unknown,
@@ -9385,6 +9387,43 @@ mod tests {
                 Some(thermal_interval),
             );
         }
+    }
+
+    #[test]
+    fn low_power_scrolling_accepts_every_60hz_frame() {
+        let options = WindowOptions::default();
+        let interval = super::minimum_frame_interval(
+            true,
+            false,
+            options.inactive_frame_interval,
+            options.low_power_frame_interval,
+            options.thermal_frame_interval,
+            ThermalState::Nominal,
+            crate::PowerMode::LowPower,
+        );
+        let start = super::Instant::now();
+        let mut pacer = super::FramePacer::default();
+        // A minute of frames: the cap is 0.33 us longer than the period, so a drifting deadline defers a frame by ~3000.
+        for frame in 0..3600 {
+            assert!(
+                !pacer.should_defer(start + Duration::from_nanos(1_000_000_000 * frame / 60), interval),
+                "60 Hz frame {frame} was throttled in Low Power Mode",
+            );
+        }
+
+        // An inactive window without sustained input keeps its existing 30 fps limit.
+        assert_eq!(
+            super::minimum_frame_interval(
+                true,
+                true,
+                options.inactive_frame_interval,
+                options.low_power_frame_interval,
+                options.thermal_frame_interval,
+                ThermalState::Nominal,
+                crate::PowerMode::LowPower,
+            ),
+            Some(Duration::from_micros(33_333)),
+        );
     }
 
     #[test]

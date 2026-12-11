@@ -64,7 +64,7 @@ impl Workbench {
         let Some(editor) = self.editors.active_mut() else {
             let input = self.quick_inputs.get_mut(id).expect("the shown picker");
             input.buttons.clear();
-            input.set_items(vec![Entry::Item(Item { handle: 0, label: NO_EDITOR.into(), pickable: true, ..Item::default() })]);
+            input.set_items(vec![Entry::Item(Item { handle: 0, label: NO_EDITOR.into(), ..Item::default() })]);
             return vec![Accept::Nothing];
         };
         let state = self.quick_access.goto_line.get_or_insert_with(|| GotoLineState::new(editor));
@@ -80,7 +80,7 @@ impl Workbench {
             true => vec![Button { handle: OFFSET_BUTTON, codicon: Some("index-zero".into()), tooltip: Some("Toggle Zero-Based Offset".into()), toggle: Some(zero_based), location: Some(3), ..Button::default() }],
             false => Vec::new(),
         };
-        input.set_items(vec![Entry::Item(Item { handle: 0, label: parsed.label, pickable: true, ..Item::default() })]);
+        input.set_items(vec![Entry::Item(Item { handle: 0, label: parsed.label, ..Item::default() })]);
         self.editor_scrolled(cx);
         vec![parsed.position.map_or(Accept::Nothing, Accept::Position)]
     }

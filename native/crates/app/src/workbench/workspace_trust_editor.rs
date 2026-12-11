@@ -342,6 +342,8 @@ impl Workbench {
     /// `WorkspaceTrustedUrisTable`: the trusted `file` folders, each with Edit Path, Open File Picker and Delete Path
     /// on hover or selection, and Add Folder below.
     fn trusted_folders(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        // `trustedUriEntries`' `currentWorkspaceUris`: the folders, then the workspace file (`configuration`, untitled or not);
+        // `isEqualOrParent(workspaceUri, item.uri)` relates a `file` row to the window's `file` URIs only.
         let workspace_uris: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().filter_map(|folder| folder.local_path().map(Path::to_path_buf)).chain(workspace.file.clone()).collect()).unwrap_or_default();
         let entries = trusted_entries(self.workspace_trust.trusted_paths().collect(), &workspace_uris);
         let description = match entries.is_empty() {
@@ -454,7 +456,7 @@ impl Workbench {
             }
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 workbench.set_trusted_folders(&paths, true, window, cx);
-                let added: Vec<PathBuf> = paths.iter().map(|path| workbench.workspace_trust.uri_trust_info(path).1).collect();
+                let added: Vec<PathBuf> = paths.iter().map(|path| workbench.workspace_trust.file_trust_info(path).1).collect();
                 let rows = trusted_entries(workbench.workspace_trust.trusted_paths().collect(), &[]);
                 workbench.trust_editor.selected = rows.into_iter().map(|(row, _)| row).find(|row| added.contains(row));
                 cx.notify();
@@ -598,7 +600,8 @@ fn trusted_entries(mut paths: Vec<PathBuf>, workspace_uris: &[PathBuf]) -> Vec<(
     paths
         .into_iter()
         .map(|path| {
-            let related = workspace_uris.iter().any(|uri| uri.starts_with(&path));
+            // workspaceTrustEditor.ts `isEqualOrParent(workspaceUri, item.uri)`: the trust check's comparison.
+            let related = workspace_uris.iter().any(|uri| crate::workspace_trust::is_equal_or_parent_path(uri, &path));
             (path, related)
         })
         .collect()
@@ -667,4 +670,35 @@ fn trusted_entries_sort_workspace_files_last_and_mark_the_parents_of_the_window(
     let paths = vec![PathBuf::from("/b.code-workspace"), PathBuf::from("/z"), PathBuf::from("/a")];
     let entries = trusted_entries(paths, &[PathBuf::from("/z/project")]);
     assert_eq!(entries, [(PathBuf::from("/a"), false), (PathBuf::from("/z"), true), (PathBuf::from("/b.code-workspace"), false)]);
+    // The trust check's comparison: `..` normalized, path case ignored except on Linux.
+    let entries = trusted_entries(vec![PathBuf::from("/z")], &[PathBuf::from("/a/../z/project")]);
+    assert_eq!(entries, [(PathBuf::from("/z"), true)]);
+    let entries = trusted_entries(vec![PathBuf::from("/z")], &[PathBuf::from("/Z/project")]);
+    assert_eq!(entries, [(PathBuf::from("/z"), !cfg!(target_os = "linux"))]);
+}
+
+/// workspaceTrustEditor.ts `addTrustedUri`: Add Folder trusts the picked folder and selects its row.
+#[cfg(test)]
+#[gpui::test]
+fn add_folder_trusts_the_picked_folder_and_selects_its_row(cx: &mut gpui::TestAppContext) {
+    let (dir, workbench, cx) = trust_editor_window("trust-add-folder", cx);
+    std::fs::create_dir_all(dir.join("new")).unwrap();
+    let folder = dir.join("new").join("").to_string_lossy().into_owned();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        drop(workbench.settings.lock().unwrap().update_value("files.simpleDialog.enable", Some(&serde_json::json!(true)), config::service::Target::User, None, &[]).unwrap());
+        workbench.add_trusted_folders(window, cx);
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.with_current_quick_input(window, cx, |input| input.edit_input(|input_box| input_box.set_value(folder.clone())));
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.acceptSelectedQuickOpenItem", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    let (trusted, selected) = workbench.read_with(cx, |workbench, _| (workbench.workspace_trust.trusted_paths().collect::<Vec<_>>(), workbench.trust_editor.selected.clone()));
+    assert_eq!(trusted, [dir.join("old"), dir.join("new")]);
+    assert_eq!(selected, Some(dir.join("new")));
+    std::fs::remove_dir_all(dir).unwrap();
 }

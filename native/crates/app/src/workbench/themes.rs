@@ -155,7 +155,7 @@ impl Workbench {
         };
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.placeholder = Some(placeholder.into());
-        input.set_items(themes.iter().enumerate().map(|(handle, (_, label))| Entry::Item(Item { handle: handle as i64, label: label.clone(), pickable: true, ..Item::default() })).collect());
+        input.set_items(themes.iter().enumerate().map(|(handle, (_, label))| Entry::Item(Item { handle: handle as i64, label: label.clone(), ..Item::default() })).collect());
         let picks = themes.into_iter().map(|(id, _)| id).collect();
         let picker = ColorThemePicker { theme_type, current, picks, completed: false, preview: None };
         let id = self.quick_inputs.add(input, Owner::ColorThemes(picker));
@@ -436,7 +436,6 @@ fn color_theme_entries(themes: &[ColorThemeEntry]) -> (Vec<Entry>, Vec<String>) 
                 handle: picks.len() as i64,
                 label: theme.label.clone(),
                 description: theme_description(theme),
-                pickable: true,
                 // `manageExtensionIcon` is registered with `Codicon.gear` as its glyph.
                 buttons: vec![Button { handle: 0, codicon: Some("gear".into()), tooltip: Some("Manage Extension".into()), ..Button::default() }],
                 ..Item::default()
@@ -449,7 +448,7 @@ fn color_theme_entries(themes: &[ColorThemeEntry]) -> (Vec<Entry>, Vec<String>) 
 
 /// The `selectIconTheme` picks: the "file icon themes" separator, None, then the themes by label (`toEntries`).
 fn file_icon_theme_entries(themes: &[crate::file_icons::FileIconThemeEntry]) -> (Vec<Entry>, Vec<String>) {
-    let none = Item { handle: 0, label: "None".into(), description: Some("Disable File Icons".into()), pickable: true, ..Item::default() };
+    let none = Item { handle: 0, label: "None".into(), description: Some("Disable File Icons".into()), ..Item::default() };
     let mut entries = vec![Entry::Separator(Some("file icon themes".into())), Entry::Item(none)];
     let mut picks = vec![String::new()];
     let mut sorted: Vec<_> = themes.iter().collect();
@@ -459,7 +458,6 @@ fn file_icon_theme_entries(themes: &[crate::file_icons::FileIconThemeEntry]) -> 
             handle: picks.len() as i64,
             label: theme.label.clone(),
             description: theme.description.clone().or_else(|| (theme.label != theme.id).then(|| theme.id.clone())),
-            pickable: true,
             buttons: vec![Button { handle: 0, codicon: Some("gear".into()), tooltip: Some("Manage Extension".into()), ..Button::default() }],
             ..Item::default()
         }));
@@ -470,7 +468,7 @@ fn file_icon_theme_entries(themes: &[crate::file_icons::FileIconThemeEntry]) -> 
 
 /// The `selectProductIconTheme` picks: the "product icon themes" separator, Default, then the themes by label.
 fn product_icon_theme_entries(themes: &[crate::product_icons::ProductIconThemeEntry]) -> (Vec<Entry>, Vec<String>) {
-    let default = Item { handle: 0, label: "Default".into(), pickable: true, ..Item::default() };
+    let default = Item { handle: 0, label: "Default".into(), ..Item::default() };
     let mut entries = vec![Entry::Separator(Some("product icon themes".into())), Entry::Item(default)];
     let mut picks = vec![crate::product_icons::DEFAULT_PRODUCT_ICON_THEME.to_string()];
     let mut sorted: Vec<_> = themes.iter().collect();
@@ -480,7 +478,6 @@ fn product_icon_theme_entries(themes: &[crate::product_icons::ProductIconThemeEn
             handle: picks.len() as i64,
             label: theme.label.clone(),
             description: theme.description.clone().or_else(|| (theme.label != theme.settings_id).then(|| theme.settings_id.clone())),
-            pickable: true,
             buttons: vec![Button { handle: 0, codicon: Some("gear".into()), tooltip: Some("Manage Extension".into()), ..Button::default() }],
             ..Item::default()
         }));

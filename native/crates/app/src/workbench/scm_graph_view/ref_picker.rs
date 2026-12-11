@@ -90,11 +90,11 @@ pub(super) fn ref_picker_items(mut refs: Vec<HistoryItemRef>, filter: &RefsFilte
     refs.sort_by(|a, b| a.category.as_deref().unwrap_or_default().cmp(b.category.as_deref().unwrap_or_default()));
     let item = |handle: i64, reference: &HistoryItemRef| {
         let icon = reference.icon.as_ref().and_then(|icon| icon["id"].as_str()).map(str::to_string);
-        Entry::Item(Item { handle, label: reference.name.clone(), description: reference.description.clone(), icon, pickable: true, ..Item::default() })
+        Entry::Item(Item { handle, label: reference.name.clone(), description: reference.description.clone(), icon, ..Item::default() })
     };
     let mut entries = vec![
-        Entry::Item(Item { handle: ALL, label: "All".into(), description: Some("All history item references".into()), pickable: true, ..Item::default() }),
-        Entry::Item(Item { handle: AUTO, label: "Auto".into(), description: Some("Current history item reference(s)".into()), pickable: true, ..Item::default() }),
+        Entry::Item(Item { handle: ALL, label: "All".into(), description: Some("All history item references".into()), ..Item::default() }),
+        Entry::Item(Item { handle: AUTO, label: "Auto".into(), description: Some("Current history item reference(s)".into()), ..Item::default() }),
     ];
     let picked = |reference: &HistoryItemRef| matches!(filter, RefsFilter::Refs(ids) if ids.contains(&reference.id));
     let mut selected = match filter {

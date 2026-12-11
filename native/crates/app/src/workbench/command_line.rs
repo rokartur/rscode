@@ -108,6 +108,20 @@ impl CommandLine {
 /// The user data folder whose backups and workspace storage `sanitize_file_path` moves; main.rs sets it.
 pub(crate) static USER_DATA: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+/// path.ts `normalize`: `.` and `..` resolved without the disk; a `..` above the root stays at the root.
+pub(crate) fn normalize_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(normalized.components().next_back(), Some(Component::Normal(_))) => drop(normalized.pop()),
+            Component::ParentDir if normalized.has_root() => {}
+            component => normalized.push(component),
+        }
+    }
+    normalized
+}
+
 /// extpath.ts `sanitizeFilePath`: `candidate` made absolute against `cwd`, normalized (`.` dropped, `..` resolved) and
 /// without trailing separators but the root's. A drive letter alone is its root on Windows. Elsewhere a leading `//`
 /// is one `/` (`posix.normalize`), except while a test emulates Windows' UNC checks, for which it is a UNC root as
@@ -118,15 +132,7 @@ pub(crate) fn sanitize_file_path(candidate: &Path, cwd: &Path) -> PathBuf {
         true => candidate.to_path_buf(),
         false => cwd.join(candidate),
     };
-    let mut sanitized = PathBuf::new();
-    for component in joined.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir if matches!(sanitized.components().next_back(), Some(Component::Normal(_))) => drop(sanitized.pop()),
-            Component::ParentDir if sanitized.has_root() => {}
-            component => sanitized.push(component),
-        }
-    }
+    let mut sanitized = normalize_path(&joined);
     if cfg!(windows) && sanitized.as_os_str().to_string_lossy().ends_with(':') {
         sanitized.push(std::path::MAIN_SEPARATOR_STR);
     }

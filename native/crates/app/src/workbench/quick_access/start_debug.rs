@@ -36,7 +36,7 @@ impl Workbench {
         if self.debug.debuggers.is_empty() {
             // pickerQuickAccess.ts: the `noResultsPick` only for a typed filter.
             if !filter.is_empty() {
-                entries.push(Entry::Item(Item { handle: 0, label: "No matching launch configurations".into(), pickable: true, ..Item::default() }));
+                entries.push(Entry::Item(Item { handle: 0, label: "No matching launch configurations".into(), ..Item::default() }));
                 accepts.push(Accept::Nothing);
             }
             return (entries, accepts);
@@ -67,7 +67,6 @@ impl Workbench {
                 label: name.clone(),
                 description: multi_root.then(|| folder_name(&folder)),
                 label_highlights,
-                pickable: true,
                 buttons: vec![Button { handle: 0, codicon: Some("gear".into()), tooltip: Some("Configure Launch Configuration".into()), ..Button::default() }],
                 ..Item::default()
             };
@@ -96,11 +95,11 @@ impl Workbench {
         for (name, debug_type) in self.recent_dynamic_configurations() {
             let Some(label_highlights) = matches_fuzzy_separate(filter, &name) else { continue };
             let button = Button { handle: 0, codicon: Some("trash".into()), tooltip: Some("Remove Launch Configuration".into()), ..Button::default() };
-            entries.push(Entry::Item(Item { handle: 0, label: name.clone(), label_highlights, pickable: true, buttons: vec![button], ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: 0, label: name.clone(), label_highlights, buttons: vec![button], ..Item::default() }));
             accepts.push(Accept::Debug(DebugPick::RecentDynamic { name, debug_type }));
         }
         for (debug_type, label) in dynamic {
-            entries.push(Entry::Item(Item { handle: 0, label: format!("$(folder) {label}..."), pickable: true, ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: 0, label: format!("$(folder) {label}..."), ..Item::default() }));
             accepts.push(Accept::Debug(DebugPick::Dynamic(debug_type)));
         }
 
@@ -113,7 +112,7 @@ impl Workbench {
                 false => "Add Configuration...".to_owned(),
             };
             let label_highlights = matches_fuzzy_separate(filter, &label).unwrap_or_default();
-            entries.push(Entry::Item(Item { handle: 0, label, description: multi_root.then(|| folder_name(&folder)), label_highlights, pickable: true, ..Item::default() }));
+            entries.push(Entry::Item(Item { handle: 0, label, description: multi_root.then(|| folder_name(&folder)), label_highlights, ..Item::default() }));
             accepts.push(Accept::Debug(DebugPick::AddConfiguration(folder)));
         }
 

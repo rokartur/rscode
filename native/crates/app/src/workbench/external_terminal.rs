@@ -35,7 +35,7 @@ impl Workbench {
         let active_folder = active.as_ref().and_then(|file| file.parent().map(Path::to_path_buf));
         if let Some(workspace) = self.workspace().filter(|workspace| workspace.folders.len() > 1).cloned() {
             let items = workspace.folders.iter().enumerate().map(|(index, folder)| {
-                Entry::Item(Item { handle: index as i64, label: folder.name.clone(), description: Some(path_label(folder.fs_path(), Some(&workspace))), pickable: true, ..Item::default() })
+                Entry::Item(Item { handle: index as i64, label: folder.name.clone(), description: Some(path_label(folder.fs_path(), Some(&workspace))), ..Item::default() })
             });
             let mut input = QuickInput::new(0, Kind::QuickPick);
             input.placeholder = Some("Select workspace folder".into());

@@ -240,7 +240,7 @@ fn language_entries(items: &[LanguageItem], first_handle: usize, separator: &str
             Some(_) => vec![Button { handle: 0, codicon: Some("info".into()), tooltip: Some("More Info".into()), ..Button::default() }],
             None => Vec::new(),
         };
-        entries.push(Entry::Item(Item { handle: (first_handle + index) as i64, label: item.label.clone(), description, buttons, pickable: true, ..Item::default() }));
+        entries.push(Entry::Item(Item { handle: (first_handle + index) as i64, label: item.label.clone(), description, buttons, ..Item::default() }));
     }
     entries
 }

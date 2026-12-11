@@ -85,7 +85,7 @@ pub enum Severity {
     Error,
 }
 
-#[derive(Clone, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Item {
     pub handle: i64,
     /// `IQuickPickItem.id`: what quickPickPin.ts matches pins by when set.
@@ -94,7 +94,7 @@ pub struct Item {
     pub description: Option<String>,
     pub detail: Option<String>,
     pub always_show: bool,
-    /// `pickable !== false`.
+    /// `pickable !== false`: upstream leaves it unset, so `Item::default()` is pickable.
     pub pickable: bool,
     pub picked: bool,
     /// The codicon of `iconPathDto` when it is a theme icon (`expandIconPath`).
@@ -122,6 +122,36 @@ pub struct Item {
     pub icon_color: Option<String>,
     /// `tooltip`: the row's hover, in place of the description's and the detail's.
     pub tooltip: Option<String>,
+}
+
+impl Default for Item {
+    /// quickInput.ts `onDidChangeSelection`: only `pickable === false` refuses a check, so an item is pickable by default.
+    fn default() -> Self {
+        Self {
+            handle: 0,
+            id: None,
+            label: String::new(),
+            description: None,
+            detail: None,
+            always_show: false,
+            pickable: true,
+            picked: false,
+            icon: None,
+            icon_path: None,
+            file_icon: None,
+            folder_icon: false,
+            root_folder_icon: false,
+            language_icon: None,
+            buttons: Vec::new(),
+            keybinding: Vec::new(),
+            label_highlights: Vec::new(),
+            description_highlights: Vec::new(),
+            strikethrough: false,
+            italic: false,
+            icon_color: None,
+            tooltip: None,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -186,8 +216,8 @@ pub struct QuickInput {
     pub value_selection: Option<(usize, usize)>,
     pub can_select_many: bool,
     pub can_accept_in_background: bool,
-    /// `ok === true`: the OK button shows without `can_select_many` too (`'default'` shows it only with it).
-    pub ok: bool,
+    /// `ok`: `None` is `'default'` (the OK button shows with `can_select_many`), `Some` shows or hides it.
+    pub ok: Option<bool>,
     /// `okLabel`, "OK" when unset.
     pub ok_label: Option<String>,
     /// `customButton` with its `customLabel`; `customButtonSecondary` draws it in the secondary colors.
@@ -252,7 +282,7 @@ impl QuickInput {
             value_selection: None,
             can_select_many: false,
             can_accept_in_background: false,
-            ok: false,
+            ok: None,
             ok_label: None,
             custom_label: None,
             custom_secondary: false,

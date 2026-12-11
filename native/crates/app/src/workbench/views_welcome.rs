@@ -1,5 +1,5 @@
 //! viewsWelcomeContribution.ts and viewPane.ts `ViewWelcomeController`: the welcome content of the Explorer's
-//! empty view and the Source Control view, registered by the workbench and by `contributes.viewsWelcome`.
+//! empty view, the Source Control view and empty extension tree views, registered by the workbench and by `contributes.viewsWelcome`.
 
 use std::collections::HashMap;
 use std::ops::Range;
