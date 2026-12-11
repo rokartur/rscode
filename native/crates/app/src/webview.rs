@@ -272,6 +272,18 @@ impl Resources {
     }
 }
 
+/// The standard reason phrase of a status `Resources::serve` answers with; 405 is the Linux proxy's other answer.
+#[cfg(not(target_os = "macos"))]
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        206 => "Partial Content",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        _ => "Method Not Allowed",
+    }
+}
+
 fn is_subdomain(host: &str, site: &str) -> bool {
     host.strip_suffix(site).is_some_and(|rest| rest.ends_with('.'))
 }

@@ -58,12 +58,7 @@ jobs:
         run: APP=native/target/release/vsrustium.exe VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions port/tools/linux/smoke
       - name: webview smoke
         if: ${{ !cancelled() }}
-        run: |
-          # shortcut: diagnostics of the WebView2 runs, drop once the webview smoke passes on both runners.
-          MSYS2_ARG_CONV_EXCL='*' reg query 'HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' /v pv || true
-          MSYS2_ARG_CONV_EXCL='*' reg query 'HKLM\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' /v pv || true
-          powershell -NoProfile -Command 'Start-Sleep 25; Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.SystemInformation]::VirtualScreen; $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height; [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Left, $b.Top, 0, 0, $i.Size); $i.Save("webview-smoke.png")' &
-          SMOKE_FULL_LOG=1 APP=native/target/release/vsrustium.exe VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions FIXTURE=webview-tests port/tools/linux/smoke
+        run: APP=native/target/release/vsrustium.exe VSCODE_GPUI_EXTENSIONS=$PWD/upstream/extensions FIXTURE=webview-tests port/tools/linux/smoke
       - name: package
         if: ${{ !cancelled() }}
         run: bun port/tools/package-windows
@@ -111,8 +106,3 @@ jobs:
             native/target/VSRustiumUserSetup-${{ matrix.arch }}-*.exe
             native/target/win32-${{ matrix.arch }}*.json
           if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: screenshots-${{ matrix.arch }}
-          path: webview-smoke.png
