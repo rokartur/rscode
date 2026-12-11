@@ -8,7 +8,7 @@ use config::service::Settings;
 use exthost::extension_management::{Job, UserExtensions};
 use files::watcher::{Change, ChangeType};
 use exthost::stores::test_support::{gallery_entry, serve_gallery};
-use exthost::stores::{GalleryExtension, StoreKind, extension_key};
+use exthost::stores::{GalleryExtension, StoreKind};
 use exthost::stores::vscode::Gallery;
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
@@ -42,7 +42,7 @@ fn workbench_on_gallery<'a>(name: &str, entries: &[(&str, &[&str], &[&str])], cx
     std::fs::create_dir_all(&downloads).unwrap();
     for (id, _, _) in entries {
         let extension = gallery.installable_extension(id, None, false).unwrap();
-        std::fs::write(downloads.join(extension_key(&extension).to_lowercase()), b"").unwrap();
+        std::fs::write(exthost::stores::download_location(&extension, &downloads).unwrap(), b"").unwrap();
     }
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();

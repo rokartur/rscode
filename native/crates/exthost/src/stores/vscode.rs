@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
-use super::{Asset, CURRENT_TARGET_PLATFORM, ExtensionInfo, GalleryExtension, GalleryVersion, Operation, QueryOptions, Signing, SortBy, StoreKind, UNDEFINED, UNIVERSAL, UNKNOWN, extension_key, is_extension_identifier, target_platform_label};
+use super::{Asset, CURRENT_TARGET_PLATFORM, ExtensionInfo, GalleryExtension, GalleryVersion, Operation, QueryOptions, Signing, SortBy, StoreKind, UNDEFINED, UNIVERSAL, UNKNOWN, download_location, is_extension_identifier, target_platform_label};
 use crate::extension_validator::{is_engine_valid, semver_version};
 use crate::request::{Request, Response, request};
 use crate::scan::ScannedExtension;
@@ -625,7 +625,7 @@ impl Gallery {
         Ok(self.get_asset(asset)?.as_text()?.unwrap_or_default())
     }
 
-    /// `ExtensionsDownloader.download` into `folder` (`CachedExtensionVSIXs`) and the signature check of
+    /// `ExtensionsDownloader.download` to the extension's `download_location` in `folder` and the signature check of
     /// `downloadExtension`. A VSIX that fails the check is deleted.
     pub fn download(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<PathBuf> {
         let (location, code) = self.download_and_verify(extension, operation, folder, verify_signature)?;
@@ -635,8 +635,7 @@ impl Gallery {
 
     /// `None` is "not verified": `extensions.verifySignature` is off.
     fn download_and_verify(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<(PathBuf, Option<VerificationCode>)> {
-        std::fs::create_dir_all(folder)?;
-        let location = folder.join(extension_key(extension).to_lowercase());
+        let location = download_location(extension, folder)?;
         let vsix = match std::fs::read(&location) {
             Ok(vsix) => vsix,
             Err(_) => {

@@ -156,7 +156,7 @@ fn restricted_mode_runs_no_zed_code(cx: &mut TestAppContext) {
     let (_fixture, workbench, cx) = workbench_with_fixture("restricted", cx);
     workbench.update(cx, |workbench, _| {
         let mut storage = storage::Storage::in_memory();
-        let startup = crate::workspace_trust::Startup { empty_window_trusted: false, enabled: true, workspace: None, workspace_storage: &mut storage };
+        let startup = crate::workspace_trust::Startup { empty_window_trusted: false, enabled: true, workspace: None, workspace_storage: &mut storage, user_data: std::path::Path::new("") };
         workbench.workspace_trust = crate::workspace_trust::WorkspaceTrust::new(Arc::new(Mutex::new(storage::Storage::in_memory())), startup);
         assert!(!workbench.workspace_trust.is_trusted());
     });

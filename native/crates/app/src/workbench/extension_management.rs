@@ -280,7 +280,7 @@ impl Workbench {
                         for other in stores.dependencies_and_packs(Some(&extension.store), &extension.id, &extension.dependencies, &extension.extension_pack, &installed_extensions, pre_release)? {
                             jobs.push(Job::InstallGallery(stores.download(&other, Operation::Install, &downloads, verify_signature)?, Box::new(other)));
                         }
-                        let publisher = (extension.publisher.clone(), extension.publisher_display_name.clone());
+                        let publisher = (extension.publisher_trust_key(), extension.publisher_display_name.clone());
                         jobs.push(Job::InstallGallery(stores.download(&extension, operation, &downloads, verify_signature)?, Box::new(extension)));
                         Ok((jobs, publisher))
                     })

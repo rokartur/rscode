@@ -16,7 +16,7 @@ use crate::main_thread_configuration::changed_args;
 use crate::scan::{ScannedExtension, file_uri, scan_extension};
 use crate::session::Session;
 use crate::settings_file_system::{schema_changes, schema_contents};
-use crate::stores::{GalleryExtension, STORE_KEY, StoreKind, extension_key};
+use crate::stores::{GalleryExtension, STORE_KEY, StoreKind, extension_key, is_folder_name};
 use crate::targz::Package;
 use crate::zed_manifest;
 use crate::zip::Archive;
@@ -131,8 +131,7 @@ impl UserExtensions {
             bail!("Unable to install extension '{id}' as it is not compatible with {} '{}'.", crate::product_name(), self.product_version);
         }
         let key = gallery.map_or_else(|| format!("{id}-{version}"), extension_key);
-        // The folder name comes from the VSIX: a `/` or `..` in `name` or `version` would reach outside the folder.
-        if key.contains(['/', '\\']) || key.starts_with('.') || key.contains("..") {
+        if !is_folder_name(&key) {
             bail!("VSIX invalid: '{key}' is not a valid extension folder name.");
         }
         // `installExtensions`: an application scoped extension installs into the default profile, so the one it

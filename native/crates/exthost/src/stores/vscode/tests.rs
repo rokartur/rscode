@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
+use crate::stores::extension_key;
 use crate::stores::test_support::{VSCODE_YAML, gallery_entry, serve_gallery};
 
 fn open_vsx(product_version: &str) -> Gallery {

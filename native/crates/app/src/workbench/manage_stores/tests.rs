@@ -12,9 +12,11 @@ fn stores() -> Stores {
 }
 
 #[test]
-fn a_store_url_is_an_https_url_no_store_has() {
+fn a_store_url_is_https_or_loopback_http_and_no_store_has() {
     let stores = stores();
     assert_eq!(super::store_url_error(&stores, "http://example.org").as_deref(), Some("Type an https URL."));
+    assert_eq!(super::store_url_error(&stores, "http://127.0.0.1:8080/registry"), None);
+    assert_eq!(super::store_url_error(&stores, "http://localhost:8080"), None);
     assert_eq!(super::store_url_error(&stores, "example.org").as_deref(), Some("Type an https URL."));
     assert_eq!(super::store_url_error(&stores, "https://open-vsx.org/vscode/gallery/").as_deref(), Some("The store 'Open VSX' has this URL."));
     assert_eq!(super::store_url_error(&stores, "https://example.org/registry"), None);
@@ -262,7 +264,7 @@ fn an_installed_extension_installs_only_from_its_enabled_store(cx: &mut gpui::Te
     let (fixture, workbench, cx) = workbench_on_stores("recorded-store", two_zed_stores(), cx);
     let installed = |store: &str| exthost::scan::ScannedExtension { id: "zed.toml".into(), location: fixture.dir.clone(), description: json!({ "name": "toml", "publisher": "zed", "version": "0.9.0", "store": store }) };
     workbench.update(cx, |workbench, _| {
-        workbench.trust_publishers(&[("zed-extensions".into(), "zed-extensions".into())]);
+        workbench.trust_publishers(&[("github.com/zed-extensions".into(), "zed-extensions".into())]);
         workbench.extensions = vec![installed("Mirror")];
     });
     workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery("zed.toml".into(), None, false, Some("Zed Extensions".into()), cx)));
@@ -381,7 +383,7 @@ fn a_view_applies_only_the_answer_to_its_last_query(cx: &mut gpui::TestAppContex
 #[gpui::test]
 fn a_manage_menu_installs_from_the_store_of_its_row(cx: &mut gpui::TestAppContext) {
     let (fixture, workbench, cx) = workbench_on_stores("menu-install", two_zed_stores(), cx);
-    workbench.update(cx, |workbench, _| workbench.trust_publishers(&[("zed-extensions".into(), "zed-extensions".into())]));
+    workbench.update(cx, |workbench, _| workbench.trust_publishers(&[("github.com/zed-extensions".into(), "zed-extensions".into())]));
     search(&workbench, cx, "toml");
     assert_eq!(rows(&workbench, cx).iter().map(|(_, footer)| footer.as_str()).collect::<Vec<_>>(), ["zed-extensions · Zed Extensions", "zed-extensions · Mirror"]);
     workbench.update_in(cx, |workbench, window, cx| {

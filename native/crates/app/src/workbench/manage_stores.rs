@@ -234,13 +234,8 @@ impl Workbench {
 }
 
 /// The host of an `https` URL; None for any other URL.
-fn https_host(url: &str) -> Option<String> {
-    let parsed = url::Url::parse(url).ok().filter(|parsed| parsed.scheme() == "https")?;
-    parsed.host_str().filter(|host| !host.is_empty()).map(str::to_owned)
-}
-
 fn store_url_error(stores: &Stores, url: &str) -> Option<String> {
-    if https_host(url).is_none() {
+    if !exthost::stores::is_store_url(url) {
         return Some("Type an https URL.".into());
     }
     let url = url.trim_end_matches('/');

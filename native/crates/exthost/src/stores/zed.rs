@@ -10,7 +10,7 @@ use anyhow::{Context, bail};
 use serde_json::Value;
 
 use super::vscode::{filter, take_query_filters};
-use super::{Asset, ExtensionInfo, GalleryExtension, GalleryVersion, QueryOptions, SortBy, StoreKind, UNDEFINED, extension_key};
+use super::{Asset, ExtensionInfo, GalleryExtension, GalleryVersion, QueryOptions, SortBy, StoreKind, UNDEFINED, download_location};
 use crate::request::{Request, Response, request};
 use crate::targz::Package;
 use crate::zed_manifest;
@@ -133,11 +133,12 @@ impl ZedStore {
         self.rows(&format!("/extensions?max_schema_version={MAX_SCHEMA_VERSION}&filter=a")).is_ok()
     }
 
-    /// A registry row as a gallery extension; None for an invalid id, a version this host cannot run, or an extension
-    /// that provides only parts the port leaves out, so no search, lookup, update or install reaches it.
+    /// A registry row as a gallery extension; None for an invalid id, a version that is not semver (it names a folder),
+    /// a version this host cannot run, or an extension that provides only parts the port leaves out, so no search,
+    /// lookup, update or install reaches it.
     pub(super) fn to_extension(&self, row: &Value) -> Option<GalleryExtension> {
         let id = row["id"].as_str().filter(|id| zed_manifest::is_id(id))?;
-        let version = row["version"].as_str().filter(|version| !version.is_empty())?;
+        let version = row["version"].as_str().filter(|version| semver_of(version).is_some())?;
         let provides: Vec<String> = row["provides"].as_array().into_iter().flatten().filter_map(|kind| kind.as_str().map(str::to_owned)).collect();
         if !is_compatible(row) || zed_manifest::provides_only_left_out(&provides) {
             return None;
@@ -173,12 +174,10 @@ impl ZedStore {
         })
     }
 
-    /// The package of `extension` in its store's folder of `folder` (`CachedExtensionVSIXs`), so that two stores'
-    /// packages of one id and version stay apart: two attempts, each checked to be a gzip tar with `extension.toml`.
+    /// The package of `extension` at its `download_location` in `folder`: two attempts, each checked to be a gzip tar
+    /// with `extension.toml`.
     pub fn download(&self, extension: &GalleryExtension, folder: &Path) -> anyhow::Result<PathBuf> {
-        let folder = folder.join(cache_folder_name(&extension.store));
-        std::fs::create_dir_all(&folder)?;
-        let location = folder.join(extension_key(extension).to_lowercase());
+        let location = download_location(extension, folder)?;
         if std::fs::read(&location).is_ok_and(|bytes| is_package(&bytes)) {
             return Ok(location);
         }
@@ -220,19 +219,6 @@ fn is_compatible(row: &Value) -> bool {
         Some(version) => semver::Version::parse(version).is_ok_and(|version| (WASM_API_VERSIONS.0..=WASM_API_VERSIONS.1).contains(&version)),
     };
     schema <= MAX_SCHEMA_VERSION && wasm
-}
-
-/// A store name as a folder name: every byte but ASCII letters, digits, `-` and `_` percent-encoded, so no name
-/// leaves the cache or meets another's folder.
-fn cache_folder_name(store: &str) -> String {
-    let mut name = String::new();
-    for byte in store.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' => name.push(byte as char),
-            byte => name.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    name
 }
 
 /// The repository of Zed itself, which holds the extensions Zed's team maintains, each in `extensions/<id>`.

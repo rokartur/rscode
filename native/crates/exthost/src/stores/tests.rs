@@ -59,9 +59,14 @@ fn duplicate_and_invalid_stores_are_ignored_and_reported() {
         { "name": "", "type": "zed", "url": "https://zed.example" },
         { "name": "Local", "type": "zed", "url": "file:///tmp/registry" },
         "Open VSX",
+        { "name": "Plain", "type": "vscode", "url": "http://gallery.example" },
+        { "name": "Loopback", "type": "zed", "url": "http://127.0.0.1:8080" },
+        { "name": "Named Loopback", "type": "zed", "url": "http://LocalHost:8080/registry" },
+        { "name": "IPv6 Loopback", "type": "vscode", "url": "http://[::1]:8080/gallery" },
+        { "name": "Disguised", "type": "zed", "url": "http://localhost@registry.example" },
     ]);
     let (stores, problems) = Stores::from_setting(&setting, VERSION);
-    assert_eq!(names(stores.all().iter()), ["Open VSX"]);
+    assert_eq!(names(stores.all().iter()), ["Open VSX", "Loopback", "Named Loopback", "IPv6 Loopback"]);
     let reported: Vec<(usize, &str)> = problems.iter().map(|problem| (problem.index, problem.message.as_str())).collect();
     assert_eq!(
         reported,
@@ -70,8 +75,10 @@ fn duplicate_and_invalid_stores_are_ignored_and_reported() {
             (2, "The store 'Mirror' has the URL of the store 'Open VSX'; only the first entry is used."),
             (3, "The store 'Wrong' is ignored: its type must be \"vscode\" or \"zed\"."),
             (4, "A store without a name is ignored."),
-            (5, "The store 'Local' is ignored: its URL must start with https:// or http://."),
+            (5, "The store 'Local' is ignored: its URL must start with https://, or with http:// for localhost."),
             (6, "A store without a name is ignored."),
+            (7, "The store 'Plain' is ignored: its URL must start with https://, or with http:// for localhost."),
+            (11, "The store 'Disguised' is ignored: its URL must start with https://, or with http:// for localhost."),
         ]
     );
 }
@@ -85,6 +92,59 @@ fn the_product_stores_are_the_setting_default() {
     let (stores, problems) = Stores::from_setting(&product["extensionStores"], VERSION);
     assert!(problems.is_empty());
     assert_eq!(names(stores.enabled()), ["Open VSX", "Zed Extensions"]);
+}
+
+#[test]
+fn a_store_url_is_https_or_http_on_the_loopback_host() {
+    for url in ["https://open-vsx.org/vscode/gallery", "HTTPS://api.zed.dev", "http://localhost", "http://127.0.0.1:8080/x", "http://[::1]:8080", "http://user@localhost:1"] {
+        assert!(is_store_url(url), "{url}");
+    }
+    for url in ["http://example.org", "http://127.0.0.2", "http://localhost.example.org", "http://localhost@example.org", "http://::1/", "file:///tmp", "https://", "https:// example.org", "example.org", ""] {
+        assert!(!is_store_url(url), "{url}");
+    }
+}
+
+#[test]
+fn publishers_are_trusted_under_the_authority_of_their_store_kind() {
+    let open_vsx = GalleryExtension { publisher: "Foo".into(), store_kind: StoreKind::VsCode, ..GalleryExtension::default() };
+    let zed = GalleryExtension { publisher: "Foo".into(), store_kind: StoreKind::Zed, ..GalleryExtension::default() };
+    assert_eq!(open_vsx.publisher_trust_key(), "foo");
+    assert_eq!(zed.publisher_trust_key(), "github.com/foo");
+}
+
+#[test]
+fn a_version_that_is_not_semver_is_never_listed() {
+    let zed = ZedStore { name: "Zed Extensions".into(), url: "https://api.zed.dev".into(), product_version: VERSION.into() };
+    for version in ["1.0.0\\..\\..\\x", "1.0.0/../../x", "..", "latest", "1.0", ""] {
+        assert!(zed.to_extension(&zed_row("theme", version, &["themes"], None)).is_none(), "{version}");
+    }
+    assert!(zed.to_extension(&zed_row("theme", "1.0.0-beta.1+build", &["themes"], None)).is_some());
+}
+
+#[test]
+fn a_download_never_leaves_its_store_folder() {
+    let root = temp("download-location");
+    let stores = Stores::new(vec![store("Gallery", StoreKind::VsCode, &closed_url()), store("Zed", StoreKind::Zed, &closed_url())], VERSION);
+    for (id, store, kind) in [("a.b", "Gallery", StoreKind::VsCode), ("zed.b", "Zed", StoreKind::Zed)] {
+        for version in ["1.0.0\\..\\..\\x", "1.0.0/../../x", "C:x"] {
+            let hostile = GalleryExtension { id: id.into(), version: version.into(), target_platform: UNDEFINED, store: store.into(), store_kind: kind, ..GalleryExtension::default() };
+            let error = stores.download(&hostile, Operation::Install, &root, false).unwrap_err();
+            assert_eq!(error.to_string(), format!("The store '{store}' sent an invalid extension id or version: '{id}-{}'.", version.to_lowercase()));
+        }
+    }
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "nothing is written for a refused key");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn each_store_downloads_into_a_folder_of_its_own() {
+    let root = temp("download-folders");
+    let extension = |store: &str, store_kind| GalleryExtension { id: "a.b".into(), version: "1.0.0".into(), target_platform: UNIVERSAL, store: store.into(), store_kind, ..GalleryExtension::default() };
+    assert_eq!(download_location(&extension("Open VSX", StoreKind::VsCode), &root).unwrap(), root.join("Open%20VSX/a.b-1.0.0-universal"));
+    assert_eq!(download_location(&extension("Mirror", StoreKind::VsCode), &root).unwrap(), root.join("Mirror/a.b-1.0.0-universal"));
+    assert_eq!(download_location(&extension("../Up", StoreKind::Zed), &root).unwrap(), root.join("%2E%2E%2FUp/a.b-1.0.0-universal"));
+    assert!(root.join("Open%20VSX").is_dir() && root.join("Mirror").is_dir());
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

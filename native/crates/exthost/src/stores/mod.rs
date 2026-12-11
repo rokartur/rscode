@@ -64,6 +64,16 @@ impl StoreKind {
         }
     }
 
+    /// The authority that registers the kind's publisher names, which names the publisher in a trust key: none for a
+    /// vscode store, whose galleries share the Marketplace's namespace of publisher ids as in upstream; `github.com`
+    /// for a zed store, whose publisher is the GitHub owner of the extension's repository.
+    pub fn publisher_authority(self) -> Option<&'static str> {
+        match self {
+            StoreKind::VsCode => None,
+            StoreKind::Zed => Some(GITHUB),
+        }
+    }
+
     /// The gallery manifest's `capabilities.signing`: Open VSX signs every public extension, as the product's gallery
     /// of upstream; Zed's registry signs nothing, so its packages rest on the TLS connection alone.
     pub fn signing(self) -> Option<Signing> {
@@ -170,8 +180,8 @@ impl Stores {
                 problem(format!("The store '{name}' is ignored: its type must be \"vscode\" or \"zed\"."));
                 continue;
             };
-            if !(url.starts_with("https://") || url.starts_with("http://")) {
-                problem(format!("The store '{name}' is ignored: its URL must start with https:// or http://."));
+            if !is_store_url(url) {
+                problem(format!("The store '{name}' is ignored: its URL must start with https://, or with http:// for localhost."));
                 continue;
             }
             if stores.iter().any(|store| store.name.eq_ignore_ascii_case(name)) {
@@ -402,7 +412,7 @@ impl Stores {
         Ok(found)
     }
 
-    /// `ExtensionsDownloader.download` into `folder` with the checks of the extension's store.
+    /// `ExtensionsDownloader.download` into the store's folder of `folder` with the checks of the extension's store.
     pub fn download(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<PathBuf> {
         match extension.store_kind {
             StoreKind::VsCode => Gallery { name: extension.store.clone(), service_url: String::new(), product_version: self.product_version.clone() }.download(extension, operation, folder, verify_signature),
@@ -499,6 +509,37 @@ impl GalleryExtension {
     pub fn display_name_or_id(&self) -> &str {
         if self.display_name.is_empty() { &self.id } else { &self.display_name }
     }
+
+    /// The key of `extensions.trustedPublishers`: the lower-case publisher, after its store kind's publisher authority
+    /// (`github.com/<owner>`), so that one name registered with two authorities is two publishers.
+    pub fn publisher_trust_key(&self) -> String {
+        let publisher = self.publisher.to_lowercase();
+        match self.store_kind.publisher_authority() {
+            Some(authority) => format!("{authority}/{publisher}"),
+            None => publisher,
+        }
+    }
+}
+
+const GITHUB: &str = "github.com";
+
+/// A store URL: https, or http on the loopback host, where no network carries the unsigned packages.
+pub fn is_store_url(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_and_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = match host_and_port.strip_prefix('[') {
+        Some(bracketed) => bracketed.split_once(']').map(|(host, _)| host).unwrap_or_default(),
+        None => host_and_port.split(':').next().unwrap_or_default(),
+    };
+    if host.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    match scheme.to_ascii_lowercase().as_str() {
+        "https" => true,
+        "http" => ["localhost", "127.0.0.1", "::1"].iter().any(|loopback| host.eq_ignore_ascii_case(loopback)),
+        _ => false,
+    }
 }
 
 /// `TargetPlatformToString`.
@@ -574,6 +615,38 @@ pub fn extension_key(extension: &GalleryExtension) -> String {
         UNDEFINED => format!("{}-{}", extension.id, extension.version),
         platform => format!("{}-{}-{platform}", extension.id, extension.version),
     }
+}
+
+/// Where the package of `extension` is kept in `folder` (`CachedExtensionVSIXs`): the store's own folder, so that two
+/// stores' packages of one id and version stay apart, and the extension's key, which the store chose and which is
+/// checked to be one plain file name.
+pub fn download_location(extension: &GalleryExtension, folder: &Path) -> anyhow::Result<PathBuf> {
+    let key = extension_key(extension).to_lowercase();
+    if !is_folder_name(&key) {
+        bail!("The store '{}' sent an invalid extension id or version: '{key}'.", extension.store);
+    }
+    let folder = folder.join(cache_folder_name(&extension.store));
+    std::fs::create_dir_all(&folder)?;
+    Ok(folder.join(key))
+}
+
+/// A name that stays one entry of the folder it is joined to on every platform: not empty, no separator, no drive or
+/// stream `:`, no `..`, no leading `.` (an install in progress).
+pub fn is_folder_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':']) && !name.contains("..")
+}
+
+/// A store name as a folder name: every byte but ASCII letters, digits, `-` and `_` percent-encoded, so no name
+/// leaves the cache or meets another's folder.
+fn cache_folder_name(store: &str) -> String {
+    let mut name = String::new();
+    for byte in store.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' => name.push(byte as char),
+            byte => name.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    name
 }
 
 /// `EXTENSION_IDENTIFIER_REGEX`.
