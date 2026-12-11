@@ -1290,6 +1290,12 @@ fn a_vfs_root_has_the_resource_keys_of_its_uri(cx: &mut TestAppContext) {
     assert_eq!(keys(cx), [json!(uri.to_string(false)), json!("vscode-vfs"), json!("vfs"), json!(parent), json!(uri.path), json!(""), json!(false), json!(false), json!(false)]);
     workbench.update(cx, |workbench, _| workbench.file_system_providers.insert("vscode-vfs".into()));
     assert_eq!(keys(cx)[6], json!(true), "with its provider registered");
+    // What the keys show: the root's menu has no Reveal in Finder or Open in Integrated Terminal (`resourceScheme == 'file'`).
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_explorer_context_menu(None, point(px(0.), px(0.)), window, cx));
+    let expected = ["New File...", "New Folder...", "Open in Images Preview", "---", "Add Folder to Workspace...", "Open Folder Settings", "Remove Folder from Workspace", "---", "Find in Folder...", "---", "Open Timeline", "---", "(Paste)", "---", "Copy Path", "Copy Relative Path"];
+    assert_eq!(menu_titles(&workbench, cx), expected, "a local root's menu less Reveal in Finder and Open in Integrated Terminal");
+    cx.simulate_keystrokes("escape");
+    select(&workbench, &vfs, cx);
     let revealed = workbench.update_in(cx, |workbench, window, _| workbench.paths_to_reveal(workbench.selected_resources(&[], true, window)));
     assert_eq!(revealed, Vec::<PathBuf>::new(), "Reveal in Finder of the selected vfs root reveals no local path");
     run(&workbench, "copyFilePath", cx);
@@ -1309,6 +1315,11 @@ fn a_vfs_root_has_the_resource_keys_of_its_uri(cx: &mut TestAppContext) {
     select(&workbench, &vfs.join("d"), cx);
     let context = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
     assert_eq!((&context["explorerResourceIsFolder"], &context["resource"]), (&json!(true), &json!(format!("{}/d", uri.to_string(false)))));
+    // Not moveable to the trash: Delete Permanently, not Delete.
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_explorer_context_menu(Some(&vfs.join("d")), point(px(0.), px(0.)), window, cx));
+    let folder = ["New File...", "New Folder...", "Open in Images Preview", "---", "Find in Folder...", "---", "Open Timeline", "---", "Cut", "Copy", "(Paste)", "---", "Copy Path", "Copy Relative Path", "---", "Rename...", "Delete Permanently"];
+    assert_eq!(menu_titles(&workbench, cx), folder);
+    cx.simulate_keystrokes("escape");
     select(&workbench, &vfs, cx);
 
     let notified = |cx: &mut VisualTestContext| workbench.update(cx, |workbench, _| workbench.notifications.model.items.drain(..).map(|item| item.message.raw).collect::<Vec<_>>());

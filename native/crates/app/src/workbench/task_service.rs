@@ -526,7 +526,7 @@ impl Workbench {
         // `resolveVariablesFromSet`: the command, args and options of a shell or process task.
         let execution = match custom {
             true => execution,
-            false => match self.resolve_variables(&execution, task.workspace_folder.clone()) {
+            false => match self.resolve_variables(&execution, self.task_folder(&task)) {
                 Ok(resolved) => resolved,
                 Err(message) => {
                     self.notify_error(message);
@@ -594,7 +594,7 @@ impl Workbench {
         }
         let execution_dto = json!({ "id": task.id, "task": task.to_dto() });
         // `resolvedDefinition`: the definition with its variables resolved, as the custom execution callback sees it.
-        let resolved_definition = self.resolve_variables(&task.definition, task.workspace_folder.clone()).unwrap_or_else(|_| task.definition.clone());
+        let resolved_definition = self.resolve_variables(&task.definition, self.task_folder(&task)).unwrap_or_else(|_| task.definition.clone());
         self.host.send("ExtHostTask", "$onDidStartTask", vec![execution_dto.clone(), json!(terminal), resolved_definition, json!(start_id)]);
         let pid = self.terminal_view.instance(terminal).and_then(|instance| instance.pid);
         if let Some(pid) = pid {
@@ -640,6 +640,11 @@ impl Workbench {
         drop(self.run_task(task.clone(), window, cx));
     }
 
+    /// terminalTaskSystem.ts `_executeCommand`: the task's folder, else `folders[0]` of any scheme.
+    fn task_folder(&self, task: &Task) -> Option<PathBuf> {
+        task.workspace_folder.clone().or_else(|| Some(self.workspace()?.folders.first()?.fs_path().to_path_buf()))
+    }
+
     /// What `configurationResolverService.resolveAsync` reads: the folders, `folder` for `${workspaceFolder}`, the
     /// active editor's file and cursor.
     pub(super) fn variable_context(&self, folder: Option<PathBuf>) -> crate::variables::VariableContext {
@@ -647,9 +652,7 @@ impl Workbench {
         let active = self.editors.active().filter(|editor| editor.document().scheme == "file");
         let cursor = active.map(|editor| editor.selections[0].head);
         crate::variables::VariableContext {
-            // terminal.sendSequence.contribution.ts `getLastActiveWorkspaceRoot(Schemas.file)`: the default folder is a
-            // `file` folder; a folder of another scheme is not the local directory at its path.
-            folder: folder.or_else(|| self.workspace()?.folders.iter().find_map(|folder| folder.local_path().map(Path::to_path_buf))),
+            folder,
             folders,
             file: active.map(|editor| editor.document().path.clone()),
             line_number: cursor.map(|position| position.line as u32 + 1),

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use config::configuration::Overrides;
-use config::workspace::{WorkspaceFolder, folder_key};
+use config::workspace::WorkspaceFolder;
 use files::Resource;
 use files::operations::{FileEdit, FileEditOptions, FileUndo};
 use gpui::{AsyncWindowContext, Context, Div, DragMoveEvent, ExternalPaths, FocusHandle, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, PromptLevel, Rgba, ScrollHandle, StyledText, Subscription, Task, WeakEntity, Window, deferred, div, prelude::*, px};
@@ -290,11 +290,11 @@ impl Workbench {
             }
         }
         let argument = args.first().filter(|uri| uri["path"].is_string()).and_then(|uri| Uri::from_json(uri).ok());
-        let is_selected = |folder: &WorkspaceFolder| match &argument {
-            Some(uri) => folder_key(folder) == folder_key(&WorkspaceFolder::new(uri.clone(), String::new())),
-            None => self.editors.active().is_some_and(|editor| editor.document().scheme == "file" && folder.local_path() == Some(editor.document().path.as_path())),
+        let Some(resource) = argument.or_else(|| self.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| Uri::file(&editor.document().path.to_string_lossy()))) else {
+            return Vec::new();
         };
-        folders.into_iter().filter(|folder| is_selected(folder)).collect()
+        // `extUri` ignores path case unless the provider is `PathCaseSensitive`, as the Linux disk is.
+        folders.into_iter().filter(|folder| folder.uri().is_equal_biased_ignore_path_case(&resource)).collect()
     }
 
     /// fileCommands.ts `resourcesToClipboard`: one path per line, with `explorer.copyPathSeparator` or

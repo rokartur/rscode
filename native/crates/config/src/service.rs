@@ -453,9 +453,17 @@ impl Settings {
     }
 
     /// The folder of the local `resource`, as `IWorkspaceContextService.getWorkspaceFolder` finds `URI.file` of it: a
-    /// `file` folder, also under a nearer folder of another scheme at its path.
+    /// `file` folder, also under a nearer folder of another scheme at its path. A folder target passes the folder's own
+    /// path (`{ resource: folder.uri }`): at the path of folders of other schemes only, it is one of them, whose settings
+    /// only its file system provider writes, so `None`. A `file` folder at that path too keeps it, as the folders'
+    /// settings layers are keyed by path.
     fn folder_of(&self, resource: Option<&Path>) -> Option<&Path> {
-        self.workspace.as_ref()?.folder_of_resource("file", resource?)?.local_path()
+        let (workspace, resource) = (self.workspace.as_ref()?, resource?);
+        let mut at_path = workspace.folders.iter().filter(|folder| folder.fs_path() == resource).peekable();
+        if at_path.peek().is_some() && at_path.all(|folder| folder.local_path().is_none()) {
+            return None;
+        }
+        workspace.folder_of_resource("file", resource)?.local_path()
     }
 
     /// The settings, tasks, launch and mcp files whose changes `reload_changed_files` reads.
@@ -1326,5 +1334,16 @@ mod tests {
         let resource = root.join("folder/vfs/a.txt");
         assert_eq!(fixture.settings.get_value(Some("files.trimFinalNewlines"), &Overrides { resource: Some(&resource), ..Overrides::default() }), Some(json!(true)));
         assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&resource)), Some(Ok(root.join("folder/.vscode/settings.json"))));
+        // preferences.contribution.ts `_workbench.action.openFolderSettings` of the vfs folder targets that folder, not the
+        // `file` folder around it.
+        let vfs = root.join("folder/vfs");
+        assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&vfs)), None);
+        let written = fixture.settings.update_value("files.trimFinalNewlines", Some(&json!(false)), Target::WorkspaceFolder, Some(&vfs), &[]);
+        assert_eq!(written.err().as_deref(), Some("Unable to write to Folder Settings because no resource is provided."));
+        // A `file` folder at the vfs folder's path too: the shared path is the `file` folder's.
+        let mut both = workspace(&root);
+        both.folders.push(WorkspaceFolder::file(vfs.clone(), "local".into()));
+        fixture.settings = Settings::load(Registry::with_extensions(&[]), root.join("User"), Some(both));
+        assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&vfs)), Some(Ok(vfs.join(".vscode/settings.json"))));
     }
 }
