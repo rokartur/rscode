@@ -114,7 +114,7 @@ impl MainThreadFiles {
         let mut events = Vec::new();
         while let Ok((session, scheme, changes)) = self.receiver.try_recv() {
             let to_uri = |change: &Change| match scheme {
-                files::user_data::SCHEME => uri(&files::user_data::to_user_data_resource(&Resource::file(change.path.to_string_lossy()))),
+                files::user_data::SCHEME => uri(&files::user_data::to_user_data_resource(&Resource::from_fs_path(&change.path))),
                 _ => file_uri(&change.path),
             };
             let uris = |kind| changes.iter().filter(|change| change.kind == kind).map(to_uri).collect::<Vec<_>>();

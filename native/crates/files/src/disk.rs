@@ -19,7 +19,8 @@ pub struct Disk;
 
 /// `toFileSystemProviderError` of an errno exception, with Node's message (`ENOENT: no such file or directory, stat '/a'`).
 pub(crate) fn io_error(err: std::io::Error, syscall: &str, path: &Path) -> crate::FileError {
-    let (code, name, text) = match err.raw_os_error() {
+    let errno = if cfg!(windows) { windows_errno(&err) } else { err.raw_os_error() };
+    let (code, name, text) = match errno {
         Some(2) => ("ENOENT", FILE_NOT_FOUND, "no such file or directory"),
         Some(21) => ("EISDIR", FILE_IS_A_DIRECTORY, "illegal operation on a directory"),
         Some(20) => ("ENOTDIR", FILE_NOT_A_DIRECTORY, "not a directory"),
@@ -30,6 +31,20 @@ pub(crate) fn io_error(err: std::io::Error, syscall: &str, path: &Path) -> crate
         _ => return provider_error(UNKNOWN, format!("{err}, {syscall} '{}'", path.display())),
     };
     provider_error(name, format!("{code}: {text}, {syscall} '{}'", path.display()))
+}
+
+/// The errno libuv's `uv_translate_sys_error` gives a Win32 error, as the numbers `io_error` matches: a missing
+/// parent (`ERROR_PATH_NOT_FOUND`) is ENOENT too, access denied is EPERM.
+fn windows_errno(err: &std::io::Error) -> Option<i32> {
+    Some(match err.kind() {
+        ErrorKind::NotFound => 2,
+        ErrorKind::IsADirectory => 21,
+        ErrorKind::NotADirectory => 20,
+        ErrorKind::AlreadyExists => 17,
+        ErrorKind::PermissionDenied => 1,
+        ErrorKind::DirectoryNotEmpty => 66,
+        _ => return None,
+    })
 }
 
 /// The resource's path, refused as diskFileSystemProvider.ts `toFileSystemProviderError` reports Node's

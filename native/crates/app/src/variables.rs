@@ -544,7 +544,7 @@ mod tests {
     fn substitute_one_env_variable_using_platform_case_sensitivity() {
         assert_eq!(
             run("${env:key1} - ${env:Key1}", true).unwrap(),
-            "Value for key1 - "
+            if cfg!(windows) { "Value for key1 - Value for key1" } else { "Value for key1 - " }
         );
     }
 
