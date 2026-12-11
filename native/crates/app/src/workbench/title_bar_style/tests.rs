@@ -64,6 +64,21 @@ fn hidden_window_controls_keep_the_resize_edges(cx: &mut TestAppContext) {
     assert_eq!(frame(r#"{ "window.controlsStyle": "hidden" }"#, Decorations::Client { tiling: Tiling::default() }, cx), (false, true));
 }
 
+/// titlebarPart.ts `updateMenubarInstallation`: a window that draws its frame shows the custom menu bar, unless
+/// `window.menuBarVisibility` hides it; one the desktop decorates shows none.
+#[gpui::test]
+fn the_custom_menu_bar_shows_in_a_window_that_draws_its_frame(cx: &mut TestAppContext) {
+    let shown = |settings_json: &str, decorations: Decorations, cx: &mut TestAppContext| {
+        let (_, cx) = workbench(settings_json, cx);
+        decorate(decorations, cx);
+        cx.debug_bounds("menubar-0").is_some()
+    };
+    let client = || Decorations::Client { tiling: Tiling::default() };
+    assert!(shown("{}", client(), cx));
+    assert!(!shown(r#"{ "window.menuBarVisibility": "hidden" }"#, client(), cx));
+    assert!(!shown(r#"{ "window.titleBarStyle": "native" }"#, Decorations::Server, cx));
+}
+
 /// Every resize edge and corner, in `resize_edges` order.
 const RESIZE_EDGES: [&str; 8] = [
     "window-resize-top",

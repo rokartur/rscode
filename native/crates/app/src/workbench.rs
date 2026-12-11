@@ -1613,11 +1613,15 @@ impl Workbench {
             .when_some(border, |bar, border| bar.border_b_1().border_color(border))
             .child(center)
             .child(right)
-            // titlebarPart.ts on Windows: the menu bar at the left, the window controls at the right, and the rest
-            // of the bar Windows' caption, which moves, snaps and maximizes the window.
+            // titlebarPart.ts `updateMenubarInstallation`: the custom menu bar off macOS, unless the title bar is native
+            // (`hasNativeMenu`); a Linux window the desktop decorates has no menu bar, gpui_linux draws none.
+            .when(OS == Os::Windows || draws_frame, |bar| {
+                bar.children((!auxiliary).then(|| self.custom_menubar(foreground, window, cx)).flatten().map(|menubar| div().absolute().left_0().top_0().h_full().opacity(opacity).child(menubar)))
+            })
+            // titlebarPart.ts on Windows: the window controls at the right, and the rest of the bar Windows' caption,
+            // which moves, snaps and maximizes the window.
             .when(OS == Os::Windows, |bar| {
                 bar.window_control_area(gpui::WindowControlArea::Drag)
-                    .children((!auxiliary).then(|| self.custom_menubar(foreground, window, cx)).flatten().map(|menubar| div().absolute().left_0().top_0().h_full().opacity(opacity).child(menubar)))
                     .child(div().absolute().right_0().top_0().h_full().child(self.window_controls(foreground, background, window, cx)))
             })
             .when(linux_controls, |bar| bar.child(div().absolute().right_0().top_0().h_full().opacity(opacity).child(self.window_controls(foreground, background, window, cx))))

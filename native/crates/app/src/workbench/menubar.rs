@@ -239,13 +239,21 @@ impl Workbench {
         let button = |id: SharedString, index: Option<usize>, cx: &mut Context<Self>| {
             let bounds = Rc::new(Cell::new(Bounds::default()));
             div()
+                .debug_selector({
+                    let id = id.to_string();
+                    move || id
+                })
                 .id(id)
                 .h_full()
                 .flex()
                 .items_center()
                 .occlude()
                 .child(output_view::bounds_tracker(bounds.clone()))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| workbench.show_custom_menu(index, bounds.get(), window, cx)))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
+                    // A frameless Linux bar moves the window from a press under it (title_bar_style.rs `drag_region`).
+                    cx.stop_propagation();
+                    workbench.show_custom_menu(index, bounds.get(), window, cx)
+                }))
         };
         let context = self.key_context(window);
         let menubar = div().h_full().flex().text_size(px(13.)).text_color(foreground);
