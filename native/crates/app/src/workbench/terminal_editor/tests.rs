@@ -663,6 +663,22 @@ fn a_default_middle_click_tells_the_host_the_terminal_is_active(cx: &mut TestApp
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// On Linux a `default` middle click pastes the selection clipboard as Chromium does into xterm.js's textarea:
+/// without terminalClipboard.ts `shouldPasteTerminalText`, so its trailing newline and its lines go in as they are.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_default_linux_middle_click_pastes_the_selection_clipboard(cx: &mut TestAppContext) {
+    let (_, cx, dir) = paste_workbench(cx, "paste-middle-selection", "");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("copied".into()));
+    cx.update(|_, cx| cx.write_to_primary(gpui::ClipboardItem::new_string("a\nb\n".into())));
+    let center = cx.update(|window, _| window.bounds().center() - window.bounds().origin);
+    cx.simulate_mouse_down(center, gpui::MouseButton::Middle, gpui::Modifiers::none());
+    cx.simulate_mouse_up(center, gpui::MouseButton::Middle, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(pasted(), "a\rb\r");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The content-width ui-pair: a terminal tab's icon is a `predefined-file-icon`, a 13px glyph 3px into its box.
 #[gpui::test]
 fn a_terminal_editor_tab_draws_its_icon_as_a_predefined_file_icon(cx: &mut TestAppContext) {
