@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use config::json::{ParseOptions, Segment, parse_tree};
 use config::json_edit::{FormattingOptions, apply_edits, set_property};
-use exthost::gallery::{ExtensionInfo, Gallery};
+use exthost::stores::ExtensionInfo;
 use gpui::{Context, Window};
 use serde_json::{Value, json};
 
@@ -78,7 +78,7 @@ impl Workbench {
             let ids: Vec<String> = args.iter().filter_map(Value::as_str).map(str::to_owned).collect();
             workbench.search_extensions("@recommended", window, cx);
             for id in ids {
-                drop(workbench.install_from_gallery(id, None, false, cx));
+                drop(workbench.install_from_gallery(id, None, false, None, cx));
             }
             Outcome::done()
         });
@@ -120,9 +120,10 @@ impl Workbench {
         if ids.is_empty() {
             return;
         }
+        let stores = self.stores.clone();
         let fetch = cx.background_executor().spawn(async move {
             let infos: Vec<ExtensionInfo> = ids.iter().map(|id| ExtensionInfo { id: id.clone(), uuid: None, version: None, pre_release: false }).collect();
-            Gallery::open_vsx(&crate::VERSION).get_extensions(&infos, true)
+            stores.get_extensions(&infos, true)
         });
         cx.spawn(async move |workbench, cx| {
             let found = match fetch.await {
@@ -172,7 +173,7 @@ impl Workbench {
             return;
         }
         for id in ids {
-            drop(self.install_from_gallery(id, None, false, cx));
+            drop(self.install_from_gallery(id, None, false, None, cx));
         }
     }
 

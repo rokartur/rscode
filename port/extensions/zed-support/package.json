@@ -1,0 +1,46 @@
+{
+	"name": "zed-support",
+	"displayName": "Zed Extension Support",
+	"description": "Starts the language servers and debug adapters of Zed extensions.",
+	"version": "1.0.0",
+	"publisher": "vsrustium",
+	"license": "MIT",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Other"
+	],
+	"main": "./extension.js",
+	"contributes": {
+		"commands": [
+			{
+				"category": "Zed",
+				"command": "zedSupport.restartLanguageServer",
+				"title": "Restart Language Server"
+			}
+		],
+		"menus": {
+			"commandPalette": [
+				{
+					"command": "zedSupport.restartLanguageServer",
+					"when": "zedSupport.languageServers"
+				}
+			]
+		}
+	},
+	"activationEvents": [
+		"onDebug",
+		"onStartupFinished"
+	],
+	"capabilities": {
+		"untrustedWorkspaces": {
+			"supported": false,
+			"description": "Zed extensions run no code in Restricted Mode."
+		},
+		"virtualWorkspaces": false
+	},
+	"dependencies": {
+		"vscode-languageclient": "10.1.1"
+	}
+}

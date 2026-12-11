@@ -224,6 +224,9 @@ impl Workbench {
             self.host.send_syntax_highlighting_theme_changed();
         }
         // webviewElement.ts restyles on `onDidChangeReducedMotion`.
+        if affects(change, crate::languages::GRAMMAR_SETTING) || affects(change, crate::languages::PREFER_TREE_SITTER) {
+            self.refresh_tokenizations(cx);
+        }
         if affects(change, "workbench.editor.enablePreview") {
             self.editors.set_previews_disabled(self.setting("workbench.editor.enablePreview") == false);
         }
@@ -241,6 +244,9 @@ impl Workbench {
         }
         if affects(change, "window.appIcon") {
             self.sync_app_icon();
+        }
+        if affects(change, exthost::stores::SETTING) {
+            self.stores_changed(cx);
         }
         if affects(change, "workbench.reduceMotion") {
             self.restyle_webviews();

@@ -238,7 +238,7 @@ fn the_release_channel_picks_the_feed_from_the_next_check(cx: &mut gpui::TestApp
         service.check_for_updates(true, cx);
     });
     cx.run_until_parked();
-    let platform = exthost::gallery::CURRENT_TARGET_PLATFORM;
+    let platform = exthost::stores::CURRENT_TARGET_PLATFORM;
     assert_eq!(paths.try_iter().collect::<Vec<_>>(), [format!("/download/pre-release/{platform}-prerelease.json"), format!("/latest/download/{platform}.json")]);
 }
 
@@ -258,7 +258,7 @@ fn a_metered_connection_defers_the_automatic_check_until_it_is_not_metered(cx: &
     service.update(cx, |service, cx| service.set_metered(false, cx));
     cx.executor().advance_clock(Duration::from_millis(1));
     cx.run_until_parked();
-    assert_eq!(paths.try_iter().collect::<Vec<_>>(), [format!("/latest/download/{}.json", exthost::gallery::CURRENT_TARGET_PLATFORM)]);
+    assert_eq!(paths.try_iter().collect::<Vec<_>>(), [format!("/latest/download/{}.json", exthost::stores::CURRENT_TARGET_PLATFORM)]);
     assert!(events.borrow().contains(&State::CheckingForUpdates { explicit: false }));
 }
 

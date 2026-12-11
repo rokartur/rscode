@@ -2,7 +2,7 @@
 //! from a publisher the user has not trusted, `extensions.trustedPublishers` (application storage) keeps the trusted
 //! ones, and `workbench.extensions.action.manageTrustedPublishers` (extensions.contribution.ts) untrusts them.
 
-use exthost::gallery::{ExtensionInfo, Gallery, GalleryExtension};
+use exthost::stores::{ExtensionInfo, GalleryExtension, Stores};
 use futures::channel::oneshot;
 use gpui::Context;
 use serde_json::{Map, Value, json};
@@ -136,8 +136,8 @@ impl Workbench {
 }
 
 /// `getOtherUntrustedPublishers`: the publishers of the extension's pack and dependencies, recursively, that are
-/// neither its own nor trusted, one per display name. Runs in the background: it queries the gallery.
-pub(super) fn other_untrusted_publishers(gallery: &Gallery, extension: &GalleryExtension, trusted: &[String]) -> Vec<Publisher> {
+/// neither its own nor trusted, one per display name. Runs in the background: it queries the stores.
+pub(super) fn other_untrusted_publishers(stores: &Stores, extension: &GalleryExtension, trusted: &[String]) -> Vec<Publisher> {
     let mut ids: Vec<String> = Vec::new();
     for id in extension.extension_pack.iter().chain(&extension.dependencies) {
         let publisher = id.split('.').next().unwrap_or_default().to_lowercase();
@@ -149,7 +149,7 @@ pub(super) fn other_untrusted_publishers(gallery: &Gallery, extension: &GalleryE
     // `getDependenciesAndPackedExtensionsRecursively`
     while !ids.is_empty() {
         let infos: Vec<ExtensionInfo> = ids.iter().map(|id| ExtensionInfo { id: id.clone(), ..ExtensionInfo::default() }).collect();
-        let extensions = gallery.get_extensions(&infos, false).unwrap_or_default();
+        let extensions = stores.get_extensions(&infos, false).unwrap_or_default();
         ids.clear();
         for extension in extensions {
             for id in extension.extension_pack.iter().chain(&extension.dependencies) {

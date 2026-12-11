@@ -12,6 +12,11 @@ const skippedBuiltins = [...scanSource.matchAll(/(?:REMOVED|TEST)_BUILTINS: \[&s
 const inertSource = readFileSync(join(import.meta.dir, '../patches/src-extHostInertModules.patch'), 'utf8');
 export const inertPackages = [...inertSource.matchAll(/^\+\t\['([^']+)', \{/gm)].map(match => match[1]);
 
+// native/crates/app/src/languages/grammars.rs VSCODE_TREE_SITTER_LANGUAGES, read from the source so they cannot drift:
+// the languages of VS Code's tree-sitter grammars the app loads.
+const grammarsSource = readFileSync(join(import.meta.dir, '../../native/crates/app/src/languages/grammars.rs'), 'utf8');
+export const treeSitterLanguages = [...grammarsSource.match(/VSCODE_TREE_SITTER_LANGUAGES: \[\(&str, bool\); \d+\] = \[([^\n]*)\];/)![1].matchAll(/\("([^"]+)"/g)].map(match => match[1]);
+
 // Not loaded at runtime: sources, maps, docs and tests.
 const skippedFile = /\.(ts|map|md|markdown)$|^(LICENSE|CHANGELOG|README)/i;
 const skippedFolder = new Set(['test', 'tests', '__tests__', 'node_modules', '.vscode', '.github']);
@@ -28,19 +33,27 @@ export function packageDirs(extension: string) {
 	return ['.', ...[...new Bun.Glob('*/package.json').scanSync(extension)].map(dirname)];
 }
 
-/**
- * The port's built-ins (port/notes.md "Built-in extensions"): its own in port/extensions, then port/product.json
- * `portBuiltInExtensions` fetched for `target` (VS Code's target platform name, darwin-arm64) into native/target.
- */
+const root = join(import.meta.dir, '../..');
+
+/** The port's built-ins (port/notes.md "Built-in extensions"): its own, then the fetched ones. */
 export function portBuiltins(target: string): string[] {
-	const root = join(import.meta.dir, '../..');
+	return [...ownBuiltins(), ...fetchedBuiltins(target)];
+}
+
+/** The port's own built-ins, in port/extensions; their packages resolve as upstream's built-ins' do (port/tools/build-exthost links them). */
+export function ownBuiltins(): string[] {
+	return shippedBuiltins(join(root, 'port/extensions'));
+}
+
+/** port/product.json `portBuiltInExtensions`, fetched for `target` (VS Code's target platform name, darwin-arm64) into native/target. */
+export function fetchedBuiltins(target: string): string[] {
 	const fetched = join(root, `native/target/builtInExtensions-${target}`);
 	const fetch = Bun.spawnSync([join(root, 'port/tools/fetch-builtin-extensions'), fetched, target], { stdout: 'inherit', stderr: 'inherit' });
 	if (!fetch.success) {
 		throw new Error(`port/tools/fetch-builtin-extensions exited ${fetch.exitCode}`);
 	}
 	const names: string[] = JSON.parse(readFileSync(join(root, 'port/product.json'), 'utf8')).portBuiltInExtensions.map((extension: { name: string }) => extension.name);
-	return [...shippedBuiltins(join(root, 'port/extensions')), ...names.map(name => join(fetched, name))];
+	return names.map(name => join(fetched, name));
 }
 
 /** Package folders (real paths) each built-in extension and each of its packageDirs resolves through its dependencies, the inert ones left out. */

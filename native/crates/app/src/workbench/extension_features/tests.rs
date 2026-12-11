@@ -151,3 +151,19 @@ fn views_list_every_location_by_id() {
     assert_eq!(headers, ["ID", "Name", "Where"]);
     assert_eq!(rows, [[text("a.view"), text("View"), text("test")], [text("z.tree"), text("Tree"), text("explorer")]]);
 }
+
+#[test]
+fn a_zed_package_lists_what_it_contributes_and_its_language_servers() {
+    let folder = std::env::temp_dir().join(format!("zed-features-{}", std::process::id()));
+    exthost::zed_manifest::test_support::write_package(&folder);
+    let mut extensions = vec![exthost::scan::scan_extension(&folder, false).unwrap()];
+    std::fs::remove_dir_all(&folder).unwrap();
+    exthost::zed_manifest::resolve_language_ids(&mut extensions, &[]);
+    let manifest = &extensions[0].description;
+    let labels: Vec<&str> = features(manifest, false).into_iter().map(|(_, label)| label).collect();
+    assert_eq!(labels, ["Debuggers", "Language Servers", "Programming Languages", "Settings", "Settings Default Overrides", "Themes"]);
+    assert_eq!(rows(feature_data(manifest, "zedLanguageServers")), (vec!["ID", "Languages"], vec![vec![text("taplo"), text("TOML")]]));
+    let (_, languages) = rows(feature_data(manifest, "languages"));
+    let toml = languages.iter().find(|row| row[0] == text("toml")).expect("the TOML language");
+    assert_eq!(toml[3], text("\u{2714}\u{fe0e}"), "the TOML language has a grammar");
+}

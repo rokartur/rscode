@@ -161,3 +161,11 @@ fn an_untrusted_setting_offers_to_manage_workspace_trust(cx: &mut gpui::TestAppC
     assert_eq!(on_setting[0]["diagnostics"][0]["startLineNumber"], 2);
     assert_eq!(actions(3), json!([]));
 }
+
+#[test]
+fn an_ignored_extension_store_gets_a_warning_on_its_entry() {
+    let text = "{\n\t\"extensions.stores\": [\n\t\t{ \"name\": \"A\", \"type\": \"zed\", \"url\": \"https://a.example\" },\n\t\t{ \"name\": \"a\", \"type\": \"zed\", \"url\": \"https://b.example\" }\n\t]\n}";
+    let markers = unsupported_settings_markers(text, Target::UserLocal, false, true, &Registry::core(), &ConfigurationModel::default(), &ProfileFile::Shared);
+    assert_eq!(summary(&markers), vec![(4, 3, 4, 61, "The store 'a' is listed more than once; only the first entry is used.".into(), false)]);
+    assert_eq!(markers[0]["severity"], 4, "MarkerSeverity.Warning");
+}

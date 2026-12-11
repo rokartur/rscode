@@ -49,10 +49,13 @@ pub(super) struct Link {
 }
 
 impl Workbench {
-    pub(super) fn register_links(&mut self) {
+    pub(super) fn register_link_providers(&mut self) {
         self.language_features.register(REGISTER, vec![json!(WORKER_LINK_PROVIDER), json!({ "language": "*", "hasAccessToAllModels": true }), json!(false)]);
         let output_selector = json!([{ "language": crate::output::OUTPUT_LANGUAGE, "scheme": "*" }, { "language": crate::output::LOG_LANGUAGE, "scheme": "*" }]);
         self.language_features.register(REGISTER, vec![json!(OUTPUT_LINK_PROVIDER), output_selector, json!(false)]);
+    }
+
+    pub(super) fn register_links(&mut self) {
         self.commands.register("editor.action.openLink", |workbench, _, window, cx| {
             workbench.open_links_at_selections(window, cx);
             Outcome::done()

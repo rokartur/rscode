@@ -16,14 +16,16 @@ use crate::workbench::Workbench;
 fn only_a_stable_build_installs_the_release_version_first() {
     let install = |quality| {
         let _quality = crate::product::test_quality::set(quality);
-        let button = super::install_dropdown("pub.ext".into(), true);
+        let button = super::install_dropdown("pub.ext".into(), true, Some("Open VSX"));
+        assert_eq!(button.args, [json!("pub.ext"), json!(false), json!("Open VSX")], "the button and its dropdown install from the row's store");
         let [MenuAction::Command { id, title, .. }] = button.dropdown.as_slice() else { panic!("one dropdown command") };
-        (button.label, button.args[1].clone(), id.clone(), title.clone())
+        (button.label, button.command, id.clone(), title.clone())
     };
-    assert_eq!(install(Some("stable")), ("Install".into(), json!(false), "extensions.installPreRelease".into(), "Install Pre-Release Version".into()));
+    assert_eq!(install(Some("stable")), ("Install".into(), "extensions.install", "extensions.installPreRelease".into(), "Install Pre-Release Version".into()));
     for quality in [Some("insider"), None] {
-        assert_eq!(install(quality), ("Install Pre-Release".into(), json!(true), "extensions.install".into(), "Install Release Version".into()));
+        assert_eq!(install(quality), ("Install Pre-Release".into(), "extensions.installPreRelease", "extensions.install".into(), "Install Release Version".into()));
     }
+    assert_eq!(super::install_dropdown("pub.ext".into(), false, None).args[2], serde_json::Value::Null, "no store without one");
 }
 
 /// extensionsActions.ts `ManageExtensionAction.getActionGroups`: after enablement, auto update and uninstall come the
@@ -130,7 +132,7 @@ fn the_manage_menu_installs_a_version_and_toggles_an_ignored_recommendation(cx: 
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
-    let gallery = exthost::gallery::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), is_signed: true, detail_link: "https://open-vsx.org/extension/pub/ext".into(), ..Default::default() };
+    let gallery = exthost::stores::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), is_signed: true, detail_link: "https://open-vsx.org/extension/pub/ext".into(), ..Default::default() };
     let extension = Extension { local: None, gallery: Some(gallery), state: ExtensionState::Uninstalled, enablement: EnablementState::EnabledGlobally, running: false, restart_required: false };
     let ids = |extension: &Extension, cx: &mut gpui::VisualTestContext| {
         let actions = workbench.update_in(cx, |workbench, window, _| workbench.manage_extension_actions(extension, false, window));
@@ -140,11 +142,11 @@ fn the_manage_menu_installs_a_version_and_toggles_an_ignored_recommendation(cx: 
         }).collect::<Vec<_>>()
     };
     assert_eq!(ids(&extension, cx), ["extensions.install", "install.anotherVersion", "copyExtension", "copyExtensionId", "copyLink", "download", "downloadSpecificVersion"]);
-    let unsigned_gallery = exthost::gallery::GalleryExtension { is_signed: false, ..extension.gallery.clone().unwrap() };
+    let unsigned_gallery = exthost::stores::GalleryExtension { is_signed: false, ..extension.gallery.clone().unwrap() };
     let unsigned = Extension { gallery: Some(unsigned_gallery), ..extension.clone() };
     assert_eq!(ids(&unsigned, cx)[..2], ["installUnsigned", "install.anotherVersion"]);
     // extensionsCopyActions.ts 1.148: Copy Link shows when the extension has a url (`extensionHasGalleryLink`).
-    let linkless = Extension { gallery: Some(exthost::gallery::GalleryExtension { detail_link: String::new(), ..extension.gallery.clone().unwrap() }), ..extension.clone() };
+    let linkless = Extension { gallery: Some(exthost::stores::GalleryExtension { detail_link: String::new(), ..extension.gallery.clone().unwrap() }), ..extension.clone() };
     assert!(!ids(&linkless, cx).contains(&"copyLink".to_owned()));
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.ignoreRecommendation", vec![json!("Pub.Ext")], window, cx)));
     let stored = workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get(crate::extension_recommendations::IGNORED_RECOMMENDATIONS_KEY).map(str::to_owned));
@@ -153,7 +155,7 @@ fn the_manage_menu_installs_a_version_and_toggles_an_ignored_recommendation(cx: 
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.undoIgnoredRecommendation", vec![json!("pub.ext")], window, cx)));
     assert!(!ids(&extension, cx).contains(&"undoIgnoredRecommendation".to_owned()));
 
-    let gallery = exthost::gallery::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), has_pre_release_version: true, ..Default::default() };
+    let gallery = exthost::stores::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), has_pre_release_version: true, ..Default::default() };
     let switch = |pre_release: bool, cx: &mut gpui::VisualTestContext| {
         let local = ScannedExtension { id: "pub.ext".into(), location: app_root.clone(), description: json!({ "preRelease": pre_release }) };
         let installed = Extension { local: Some(local), gallery: Some(gallery.clone()), state: ExtensionState::Installed, ..extension.clone() };
@@ -235,4 +237,12 @@ fn the_manage_menu_auto_updates_a_publisher_and_toggles_a_workspace_recommendati
     run("removeExtensionFromWorkspaceRecommendations", cx);
     assert_eq!(recommendations(), json!([]));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A store that signs nothing (Zed's) never asks for Install Anyway; an unsigned extension of a signing gallery does.
+#[test]
+fn only_a_signing_store_offers_install_anyway() {
+    let unsigned = |store_kind| exthost::stores::GalleryExtension { is_signed: false, store_kind, ..exthost::stores::GalleryExtension::default() };
+    assert!(!super::needs_install_anyway(&unsigned(exthost::stores::StoreKind::Zed)));
+    assert!(super::needs_install_anyway(&unsigned(exthost::stores::StoreKind::VsCode)));
 }

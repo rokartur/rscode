@@ -27,8 +27,9 @@ pub struct Registry {
     injections: HashMap<String, Vec<String>>,
     injected_embedded_languages: HashMap<String, Vec<(String, String)>>,
     sources: RefCell<HashMap<String, Option<Rc<RawGrammarSource>>>>,
-    /// vscode-textmate `SyncRegistry._grammars`: one grammar per language, its compiled regexes shared by every document.
-    grammars: RefCell<HashMap<String, Option<Rc<Grammar>>>>,
+    /// vscode-textmate `SyncRegistry._grammars`: one grammar per language and scope, its compiled regexes shared by every
+    /// document.
+    grammars: RefCell<HashMap<(String, String), Option<Rc<Grammar>>>>,
 }
 
 impl Registry {
@@ -99,16 +100,21 @@ impl Registry {
     /// `createGrammar`: the grammar of a language with its contribution's settings; `None` when no
     /// grammar is contributed for it or its file does not load.
     pub fn grammar(&self, language: &str) -> Option<Rc<Grammar>> {
-        if let Some(grammar) = self.grammars.borrow().get(language) {
+        self.grammar_with_scope(language, self.language_to_scope.get(language)?)
+    }
+
+    /// The grammar of `scope_name` for `language`, as `grammar` builds it, whichever grammar the language defaults to.
+    pub fn grammar_with_scope(&self, language: &str, scope_name: &str) -> Option<Rc<Grammar>> {
+        let key = (language.to_string(), scope_name.to_string());
+        if let Some(grammar) = self.grammars.borrow().get(&key) {
             return grammar.clone();
         }
-        let grammar = self.create_grammar(language).map(Rc::new);
-        self.grammars.borrow_mut().insert(language.to_string(), grammar.clone());
+        let grammar = self.create_grammar(language, scope_name).map(Rc::new);
+        self.grammars.borrow_mut().insert(key, grammar.clone());
         grammar
     }
 
-    fn create_grammar(&self, language: &str) -> Option<Grammar> {
-        let scope_name = self.language_to_scope.get(language)?;
+    fn create_grammar(&self, language: &str, scope_name: &str) -> Option<Grammar> {
         let definition = self.definitions.get(scope_name)?;
         let mut embedded_languages = definition.embedded_languages.clone();
         for (scope, embedded) in self.injected_embedded_languages.get(scope_name).into_iter().flatten() {

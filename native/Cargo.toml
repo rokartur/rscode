@@ -30,9 +30,16 @@ unimplemented = "deny"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+# Tree-sitter with its wasm grammar loader on wasmtime; wasmtime stays at the 48.x tree-sitter's C API pins, so Cargo builds one copy.
+tree-sitter = { version = "0.27.2", features = ["wasm"] }
+wasmtime = { version = "48.0.8", default-features = false }
+wasmtime-wasi = { version = "48.0.8", default-features = false }
 # GPUI from gpui-fast, a Zed GPUI fork with Retained Mode (port/notes.md "GPUI on gpui-fast"); each crate used is Apache-2.0 (port/tools/check-licenses).
 gpui = { git = "https://github.com/longbridge/gpui-fast", rev = "f0a91cf952678e4d205da1ec189b6d134e975bcd" }
 gpui_platform = { git = "https://github.com/longbridge/gpui-fast", rev = "f0a91cf952678e4d205da1ec189b6d134e975bcd" }
+# Benchmarks: Criterion with gpui-fast's metrics (.agents/skills/gpui-bench), never with a test-support feature.
+bench_metrics = { git = "https://github.com/longbridge/gpui-fast", rev = "f0a91cf952678e4d205da1ec189b6d134e975bcd" }
+criterion = "0.8.2"
 
 # The GPUI crates the port changes, copied from that commit (vendor/README.md); every gpui-fast crate uses them.
 [patch."https://github.com/longbridge/gpui-fast"]

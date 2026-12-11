@@ -56,6 +56,10 @@ pub enum Owner {
     LocalHistoryRename(crate::local_history::Resource, String),
     /// A workbench `quickInputService.pick` of one item, answered with its handle or null.
     Choose(Reply),
+    /// Extensions: Manage Stores...
+    ManageStores(Vec<String>),
+    /// Manage Stores' Add Store... input box.
+    AddStore(crate::workbench::manage_stores::AddStore),
     /// The folder pick of Configure Recommended Extensions (Workspace Folder).
     ExtensionsFolder(Vec<std::path::PathBuf>),
     /// The simple file dialog of `files.simpleDialog.enable`.
@@ -270,6 +274,8 @@ impl Workbench {
             Owner::LocalHistoryRename(..) => self.rename_local_history_entry_event(id, event, window, cx),
             Owner::Choose(_) => self.choose_event(id, event, window, cx),
             Owner::ExtensionsFolder(_) => self.extensions_folder_pick_event(id, event, window, cx),
+            Owner::ManageStores(_) => self.manage_stores_event(id, event, window, cx),
+            Owner::AddStore(_) => self.add_store_event(id, event, window, cx),
             Owner::SimpleFileDialog(_) => self.simple_file_dialog_event(id, event, window, cx),
             Owner::SimpleFileDialogPrompt(_) => self.simple_file_dialog_prompt_event(id, event, window, cx),
             Owner::DisplayLanguage(_) => self.display_language_pick_event(id, event, window, cx),

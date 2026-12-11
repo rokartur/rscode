@@ -188,7 +188,7 @@ impl TextDocument {
         let indentation = creation_indentation(&lines, settings, path, &language_id);
         let eol = found_eol.unwrap_or_else(|| default_eol(settings, path, &language_id));
         let too_large_for_tokenization = too_large_for_tokenization(text, lines.len(), settings, path, &language_id);
-        let tokens = Tokenization::new(languages.grammars.grammar(&language_id).filter(|_| !too_large_for_tokenization));
+        let tokens = languages.tokenization(&language_id, settings, Some(path), too_large_for_tokenization, &lines);
         TextDocument { scheme: scheme.to_string(), path: path.to_path_buf(), lines, eol, encoding, language_id, indentation, off_side, folding_markers, word_pattern, block_comment, tokens, too_large_for_tokenization, open_error: None }
     }
 
@@ -882,7 +882,7 @@ impl OpenEditor {
             let new = creation_options(&settings.configuration, &document.path, language_id);
             document.language_id = language_id.to_string();
             document.read_language_configuration(languages);
-            document.tokens = Tokenization::new(languages.grammars.grammar(language_id).filter(|_| !document.too_large_for_tokenization));
+            document.tokens = languages.tokenization(language_id, settings, Some(&document.path), document.too_large_for_tokenization, &document.lines);
             match (old == new, new.detect_indentation) {
                 (true, _) => document.indentation,
                 (false, true) => guess_indentation(&document.lines, Indentation { tab_size: new.tab_size, indent_size: None, insert_spaces: new.insert_spaces }),

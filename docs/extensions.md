@@ -1,16 +1,20 @@
-# Extensions: scan, install, gallery, signatures
+# Extensions: scan, install, stores, signatures
 
-How an extension gets on disk and into a window: the folders, the scan, the install path from a gallery query to a running extension, what is verified, and the built-in set. The code is `exthost/src/extension_management.rs`, `exthost/src/gallery.rs`, `exthost/src/sign.rs`, `exthost/src/zip.rs`, `exthost/src/scan.rs` and their callers in `app/src`. The host process, the wire format and how the workbench reads contributions are in [extension-host.md](extension-host.md). Upstream is `src/vs/platform/extensionManagement`; the decisions are in `port/notes.md`, "Milestone 18: extensions, install, update, gallery".
+How an extension gets on disk and into a window: the folders, the scan, the stores, the install path from a store query to a running extension, what is verified, and the built-in set. The code is `exthost/src/extension_management.rs`, `exthost/src/stores/`, `exthost/src/sign.rs`, `exthost/src/zip.rs`, `exthost/src/targz.rs`, `exthost/src/zed_manifest.rs`, `exthost/src/scan.rs` and their callers in `app/src`. The host process, the wire format and how the workbench reads contributions are in [extension-host.md](extension-host.md). Upstream is `src/vs/platform/extensionManagement`; the decisions are in `port/notes.md`, "Milestone 18: extensions, install, update, gallery" and "Extension stores and Zed extensions".
 
 ## What is where
 
 | File | Job |
 |---|---|
-| `exthost/src/scan.rs` | One folder to one `ScannedExtension`: `package.json` with its `%key%` strings replaced. The built-in scan. |
+| `exthost/src/scan.rs` | One folder to one `ScannedExtension`: `package.json` with its `%key%` strings replaced, or a Zed package's `extension.toml`. The built-in scan. |
 | `exthost/src/extension_management.rs` | The user folder (`UserExtensions`), the disk jobs (`Job`), and the step that applies a job to the running host (`WindowExtensions`). |
 | `exthost/src/extension_validator.rs` | `extensionValidator.ts`: `engines.vscode` and the manifest checks. |
 | `exthost/src/zip.rs` | The VSIX reader, a port of `base/node/zip.ts`. |
-| `exthost/src/gallery.rs` | `extensionGalleryService.ts` against Open VSX, and the download of `extensionDownloader.ts`. |
+| `exthost/src/targz.rs` | The reader of a Zed package, a gzip tar. |
+| `exthost/src/zed_manifest.rs` | A Zed package's `extension.toml` as a VS Code extension description. |
+| `exthost/src/stores/mod.rs` | The store registry of `extensions.stores` and the model every store answers in (`GalleryExtension`). |
+| `exthost/src/stores/vscode.rs` | `extensionGalleryService.ts` for a vscode store (Open VSX), and the download of `extensionDownloader.ts`. |
+| `exthost/src/stores/zed.rs` | The client of Zed's extension registry API. |
 | `exthost/src/sign.rs` | The signature check of a downloaded VSIX. |
 | `app/src/workbench/extension_management.rs` | The workbench commands: gallery lookup and download off the main thread, then jobs to the host thread; the watcher of `extensions.json`. |
 | `app/src/workbench/trusted_publishers.rs` | The publisher trust prompt before a gallery install. |
@@ -20,10 +24,11 @@ How an extension gets on disk and into a window: the folders, the scan, the inst
 ## On disk
 
 - Built-in extensions: `<app root>/extensions`, or the folder in `VSCODE_GPUI_EXTENSIONS`, plus the product.json `builtInExtensions` under `<app root>/.build/builtInExtensions` (`app/src/main.rs::scan_system_extensions`). Nothing writes there at run time.
-- User extensions: `<user data>/extensions`, or `--extensions-dir`. One folder per extension, named `<publisher>.<name>-<version>` for a VSIX and `exthost/src/gallery.rs::extension_key` for a gallery install (it adds `-<targetPlatform>`).
+- User extensions: `<user data>/extensions`, or `--extensions-dir`. One folder per extension, named `<publisher>.<name>-<version>` for a VSIX and `exthost/src/stores/mod.rs::extension_key` for a store install (it adds `-<targetPlatform>`; a Zed package has none, so it is `zed.<id>-<version>`).
 - `extensions.json` is the list of what a profile has installed. The default profile's file is in the extensions folder; another profile has its own file and shares the folders. The default profile's file also holds the application scoped extensions of every profile (`port/notes.md`, "Application scope").
 - `.obsolete` lists `<id>-<version>` keys of folders to delete at the next start. A folder that starts with `.` is an install in progress, one that ends in `.vsctmp` a delete in progress. `exthost/src/extension_management.rs::clean_up` removes the `.vsctmp` folders and the folder each `.obsolete` key names, once per process start, before any window. Nothing removes a `.` folder that a killed install left.
-- Gallery downloads: `<user data>/CachedExtensionVSIXs/<key>`.
+- Store downloads, VSIXs and Zed packages alike: `<user data>/CachedExtensionVSIXs/<key>`.
+- A Zed package has no `package.json` to hold `__metadata`, so its folder keeps it in `__metadata.json` (`exthost/src/zed_manifest.rs::METADATA_FILE`). Its work directory is `<user data>/User/globalStorage/zed.<id>`, which `UserExtensions::uninstall` deletes once no profile lists the id.
 
 The layout is upstream's (`extensionsProfileScannerService.ts`, `extensionManagementService.ts` `ExtensionsScanner`), down to the old `location` each entry keeps beside `relativeLocation`.
 
@@ -35,6 +40,8 @@ The layout is upstream's (`extensionsProfileScannerService.ts`, `extensionManage
 
 `exthost/src/scan.rs::scan_extension` reads one `package.json`, applies the display language's messages, and adds the fields of an `IExtensionDescription` (`identifier`, `extensionLocation`, `isBuiltin`). Its result is plain data: the workbench and the host get the same `ScannedExtension`.
 
+A folder with `extension.toml` and no `package.json` is a Zed package. `exthost/src/zed_manifest.rs::description` makes it a description the rest of the scan takes as any other: `zed.<id>` (publisher `zed`), its version, name and description, `engines.vscode` `*`, categories from what it provides, no `main`, what its files contribute in VS Code's `contributes` shape, and the parsed manifest under `zedManifest`; [zed-extensions.md](zed-extensions.md) has the mapping.
+
 The set of a window is built in `app/src/main.rs::open_window`: the built-ins scanned once per process, then `exthost/src/extension_management.rs::add_user_extensions` with the profile's `UserExtensions::scan`. A user extension replaces the built-in with its id unless the built-in is newer, as `dedupExtensions` does.
 
 - A user extension goes through `validate_extension_manifest`, and one that fails is left out with a line on stderr. Built-ins are not validated.
@@ -45,9 +52,9 @@ The set of a window is built in `app/src/main.rs::open_window`: the built-ins sc
 
 ## From a query to a running extension
 
-1. The Extensions view or a command asks `exthost/src/gallery.rs::Gallery`. Every call blocks on HTTP, so every caller in a window runs it on the background executor; the CLI process calls it directly. `installable_extension` picks the version: the engine, the target platform, release or pre-release.
+1. The Extensions view or a command asks the store registry, `exthost/src/stores/mod.rs::Stores` (the section below). Every call blocks on HTTP, so every caller in a window runs it on the background executor; the CLI process calls it directly. `installable_extension` picks the version: the engine, the target platform, release or pre-release.
 2. `app/src/workbench/extension_management.rs::install_from_gallery` asks about an untrusted publisher (`check_trusted_publishers`), before any download.
-3. Still off the main thread, `Gallery::dependencies_and_packs` lists what must come along, and `Gallery::download` fetches and verifies each VSIX. The result is a list of `Job::InstallGallery`, dependencies first.
+3. Still off the main thread, `Stores::dependencies_and_packs` lists what must come along, and `Stores::download` fetches and verifies each package with the checks of its store. The result is a list of `Job::InstallGallery`, dependencies first.
 4. `app/src/workbench/extension_management.rs::run_extension_jobs` sends each job with `app/src/host_sync.rs::run_extensions`. It travels in the same queue as every other message to the host ([extension-host.md](extension-host.md), "Calls the port makes").
 5. On the `exthost-session` thread, `exthost/src/extension_management.rs::WindowExtensions::run` does the disk work, then upstream's `_deltaExtensions`: configuration defaults change first, then `exthost/src/session.rs::delta_extensions` tells the host, which activates the extension if one of its events already fired.
 6. The reply is the list of running extensions. `set_running_extensions` reads languages, menus, keybindings and themes from it again.
@@ -62,28 +69,60 @@ The CLI is a second writer. `app/src/cli_process.rs` calls `UserExtensions` dire
 
 ## What is verified, and when
 
-A VSIX and a gallery response are untrusted input. A VSIX is a zip an attacker can shape; a gallery response decides file names, URLs and the public key. The checks, in the order an install meets them:
+A VSIX, a Zed package and a store response are untrusted input. A VSIX is a zip and a Zed package a gzip tar an attacker can shape; a store response decides file names, URLs and the public key. The checks, in the order an install meets them:
 
 | When | Check | Where |
 |---|---|---|
-| Download | The bytes are a zip with `extension/package.json`, two attempts. | `exthost/src/gallery.rs::download_vsix` |
-| Download | The signature, unless `extensions.verifySignature` is false. Anything but `Success` deletes the file and refuses the install; `NotSigned` passes only for a private extension. | `exthost/src/gallery.rs::check_verification` |
+| Download | The bytes are a zip with `extension/package.json`, two attempts. | `exthost/src/stores/vscode.rs::download_vsix` |
+| Download | A Zed package: the bytes are a gzip tar whose entries pass the extract checks, with `extension.toml`, two attempts. | `exthost/src/stores/zed.rs::ZedStore::download` |
+| Download | The signature of a vscode store's VSIX, unless `extensions.verifySignature` is false. Anything but `Success` deletes the file and refuses the install; `NotSigned` passes only where the store's signing capability does not cover the extension (a private one). A zed store signs nothing. | `exthost/src/stores/vscode.rs::check_verification`, `exthost/src/stores/mod.rs::StoreKind::signing` |
 | Install | The manifest's id and version are the ones the gallery named. | `exthost/src/extension_management.rs::install` |
 | Install | `engines.vscode` accepts this version. | the same function |
 | Install | The folder name built from the manifest has no `/`, `\`, `..` or leading `.`. | the same function |
 | Extract | Each entry stays inside the target; its size and CRC match. Encrypted entries and unknown compression methods are refused. | `exthost/src/zip.rs::open`, `exthost/src/zip.rs::extract`, `exthost/src/zip.rs::read` |
+| Extract | A Zed package: no absolute path, no `..`, no entry beneath a symbolic link, every link's target inside the package without climbing through another link, no hard link or device. All entries are checked before the first write; links are made last. | `exthost/src/targz.rs::Package::open`, `exthost/src/targz.rs::Package::extract` |
 | Scan | `validate_extension_manifest`, at every start. | `exthost/src/extension_management.rs::scan_valid` |
 
 The signature is not upstream's scheme. Upstream checks a PKCS#7 signature chained to Microsoft's certificates with `@vscode/vsce-sign`. Open VSX signs with Ed25519, so `exthost/src/sign.rs::verify` checks that `.signature.sig` signs the VSIX bytes with the version's public key, then that `.signature.manifest` names the size and SHA-256 of the package and of every entry, and answers upstream's `ExtensionSignatureVerificationCode` names.
 
 - The public key's URL comes from the same gallery response as the VSIX's. The signature proves the file is the one Open VSX signed, and no more: the root of trust is the TLS connection to the gallery. There is no pinned key and no certificate chain.
 - A VSIX from disk has no signature. It gets the install and extract checks only, as upstream.
-- Install Anyway, the prompt of Install on a gallery extension that has no signature (`install_unsigned`), runs the same path with verification off (`install_from_gallery_verifying`).
+- Install Anyway, the prompt of Install on a gallery extension that has no signature (`install_unsigned`), runs the same path with verification off (`install_from_gallery_verifying`). It shows only where the store requires a signature (`exthost/src/stores/mod.rs::requires_signature`): never for a Zed extension, which installs without a prompt and rests on the TLS connection to its registry alone.
 - A file already in `CachedExtensionVSIXs` under the right key is used instead of a download. With verification on it is verified again; the zip check of `download_vsix` does not run for it. The port never empties that folder.
 
-**Invariant:** a string from a VSIX or from the gallery is checked before it names a folder or file that an install writes (`install`, `vsix_file_name`, `extract`). The download cache is the exception: `exthost/src/gallery.rs::download_and_verify` joins `extension_key` to the folder with no check. New code that joins such a string to a folder makes the same check.
+**Invariant:** a string from a VSIX or from the gallery is checked before it names a folder or file that an install writes (`install`, `vsix_file_name`, `extract`). The download cache is the exception: `exthost/src/stores/vscode.rs::download_and_verify` and `exthost/src/stores/zed.rs::ZedStore::download` join `extension_key` to the folder with no check (a Zed id is checked to be letters, digits, `-` and `_` when the row is read). New code that joins such a string to a folder makes the same check.
 
-**Invariant:** `zip.rs` takes every length and offset from the archive. Each offset and stored length is checked against the archive's size before it is used, and a forged entry count reserves no more than the archive could hold (`Archive::open`). The uncompressed size is compared after `read` inflates the entry, and nothing caps the inflated bytes. The reader has no `unsafe` code and answers an error, never a panic, for any input.
+**Invariant:** `zip.rs` takes every length and offset from the archive. Each offset and stored length is checked against the archive's size before it is used, and a forged entry count reserves no more than the archive could hold (`Archive::open`). The uncompressed size is compared after `read` inflates the entry, and nothing caps the inflated bytes. The reader has no `unsafe` code and answers an error, never a panic, for any input. `targz.rs` reads the whole archive into memory before it writes; it too has no cap on the inflated bytes.
+
+## Stores
+
+The setting `extensions.stores` (application scope, so a workspace cannot add a store) lists the stores, each `{ name, type, url, enabled }`; its default is product.json `extensionStores`: Open VSX (`vscode`) and Zed Extensions (`zed`, `https://api.zed.dev`). `exthost/src/stores/mod.rs::Stores::from_setting` builds the registry: an entry with another type, no name, a URL that is not http(s), or the name or URL of an earlier entry is left out, and `app/src/workbench/preferences/unsupported_settings.rs::store_problem_markers` puts a warning on it in settings.json. The window rebuilds the registry when the setting changes (`stores_changed`); the CLI reads it from the default profile's settings.
+
+| Question | Answer | Where |
+|---|---|---|
+| Which stores answer a search? | Every enabled store, in parallel; one page per store, with its own error, so one store failing leaves the others standing. | `Stores::search`, `StorePage` |
+| Which store has an id? | `zed.<id>` the zed stores, any other id the vscode stores, in the setting's order; the first that has it answers. | `StoreKind::of_id`, `Stores::get_extensions`, `Stores::installable_extension` |
+| Where does an install come from? | Its store's name is in `metadata.store` of `extensions.json` (`source` stays `gallery`), and the description of the installed extension carries it as `store`. | `UserExtensions::install`, `scan_valid` |
+| Where does an update come from? | The extension's own store while it is enabled; none when it is disabled or gone; the stores of its kind in order for an install that names no store. | `Stores::updates`, `Stores::installed_store` |
+| Which store does an install ask? | An installed extension's own store, refused while that store is disabled or removed; else the store of the row it was installed from; else the stores of its kind in order. The workbench and the CLI ask the same rule. | `Stores::install_store`, `install_from_gallery`, `cli_process.rs::Installer::install_gallery` |
+| What does only a vscode store do? | Dependencies and packs, language packs, Download VSIX, README and changelog assets, signatures. A Zed extension's README is its GitHub repository's `README.md` (`https://raw.githubusercontent.com/<owner>/<repo>/HEAD/README.md`), in Zed's own repository (`zed-industries/zed`) `extensions/<id>/README.md`, else its description. | `zed.rs::readme`, `zed.rs::readme_url`, `Stores::dependencies_and_packs`, `Stores::of_kind`, `Stores::galleries` |
+
+A Zed registry row becomes a `GalleryExtension`: id `zed.<id>`, publisher the GitHub owner of its repository (else its first author), no uuid, the undefined target platform, `provides` and `authors` kept. `exthost/src/stores/zed.rs` lists only what the host can run: `schema_version` 1 at most, a wasm API between 0.0.1 and 0.8.0 or none, and not an extension whose every `provides` kind is one the port leaves out (`zed_manifest::LEFT_OUT`: AI and context servers). The registry has no paging, so the search sorts and pages its up to 1000 rows itself; `category:` maps to a `provides` kind, and a category with no kind, `tag:` and `featured` find nothing.
+
+### In the window
+
+The Extensions view searches every enabled store at once (`extensions_view.rs::load_gallery`, `query_stores`) and merges each load's pages in turns, in the setting's order; ranked by install count (`@sort:installs`, `@popular`, an empty search without a sort: `extensions_view.rs::ranks_by_install_count`) the turns are then sorted by install count (`extensions_model.rs::merge_store_pages`). Only the answer to a view's last query applies (`ExtensionsViewlet::start_request`). Paging is per store (`StorePaging`): the pager asks only the stores with more results, each for its next page. A store that fails adds the line `<Store name>: couldn't connect.` with Retry above the rows (`retry_store` asks that store alone again), and the others still list. With no store enabled a view says `No stores are enabled.` with a Manage Stores link (`NO_STORES`). A change of `extensions.stores` loads the shown views again (`stores_changed`, `reload_extensions_panes`).
+
+| What | How | Where |
+|---|---|---|
+| Row footer | `publisher · Store name`; a Zed row shows its download count, no rating and the default icon. | `extensions_list_view.rs::row_publisher` |
+| `@store:` | `@store:"<name>"` or `@store:Name` narrows a store search to one enabled store (`Stores::only`) and an installed query to the extensions installed from it (`extensions_model.rs::filter_local`); Filter > Store types it (`extensions.actions.searchByStore.<name>`). | `Query::store`, `manage_stores.rs::register_store_searches` |
+| Installs | A row's Install button and dropdown pass its store (`extensions.install` with `[id, preRelease, store]`), the manage menu's Install the store of the row it was opened on (`ExtensionsViewlet::menu_store`); the trusted-publisher dialog names a Zed extension's GitHub owner; Install Anyway never shows for a store that signs nothing. | `install_dropdown`, `trusted_publishers.rs`, `needs_install_anyway` |
+| Extension page | More Info has `Store` (the name, or `removed`), `Identifier` and, for a Zed extension, `Authors` (without emails); the header says `Not available in VSRustium: <Part>, ...` for left-out parts. The README loads off the main thread. | `extension_editor.rs::additional_details`, `not_available`, `load_extension_markdown` |
+| Extensions: Manage Stores... | `workbench.extensions.action.manageStores`, also in the view's `...` menu: a multi-select pick of every store (`name  url`, checked when enabled); accepting writes `enabled` into the user's `extensions.stores`. A row's Remove Store button drops the store, after a dialog when extensions installed from it stay installed and won't update. | `manage_stores.rs::show_manage_stores`, `manage_stores_event`, `remove_store` |
+| Add Store... | The pick's custom button: an https URL, probed in the background (`Stores::probe`: a Zed registry, else a VS Code gallery, else an error in the input), a name defaulting to the URL's host made unique, the dialog `Extensions from '<name>' run with your user rights. Only add stores you trust.` [Add Store] [Cancel], then the store is appended. | `manage_stores.rs::add_store_event`, `probe_store`, `confirm_store` |
+
+**Trap:** the signing capability is fixed per kind (`StoreKind::signing`): a vscode store is taken to sign every public extension, as Open VSX does. An added vscode store that signs nothing refuses every install while `extensions.verifySignature` is on.
 
 ## Built-in extensions
 
@@ -96,10 +135,12 @@ The built-ins are upstream's `extensions/` folder, run as they are. `exthost/src
 ## Check a change
 
 - `port/tools/cargo-test -p exthost extension_management`: the folder layout, profiles, application scope, `.obsolete`.
-- `port/tools/cargo-test -p exthost gallery`: version choice, target platforms, the query, `verification_failures_refuse_the_install`.
+- `port/tools/cargo-test -p exthost stores`: the registry, the Zed client against a local registry, a Zed package's install and uninstall; `stores::vscode`: version choice, target platforms, the query, `verification_failures_refuse_the_install`.
+- `port/tools/cargo-test -p exthost targz` and `port/tools/cargo-test -p exthost zed_manifest`: the package reader's refusals, the description of `extension.toml`.
 - `port/tools/cargo-test -p exthost sign` and `port/tools/cargo-test -p exthost zip`: signatures; `refuses_entries_outside_the_target`, `detects_corruption`.
 - `port/tools/cargo-test -p exthost extension_validator`: upstream's table of `extensionValidator.test.ts`.
 - `port/tools/cargo-test -p app extension_management`: the workbench path against a local gallery server, the watcher (`extensions_installed_by_another_source_start_and_stop`).
-- `port/tools/cargo-test -p app cli_process`: the CLI commands.
+- `port/tools/cargo-test -p app cli_process`: the CLI commands, `zed_extensions_install_update_and_uninstall_from_the_command_line`.
+- `port/tools/cargo-test -p app manage_stores`: the merged search, error rows and Retry, no enabled store, `@store:`, Manage Stores, Remove Store, Add Store, installs from a row's store, a Zed package installed elsewhere starting live.
 - `port/tools/extensions-check` (on the Studio, after `port/tools/build-exthost`): packs the fixture VSIXs and installs and uninstalls them in a running app; `PORT_GALLERY=1` adds an install from Open VSX.
 - `exthost/src/bin/exthost-probe.rs` with `--install-vsix <file> --uninstall <id>`: the same against a host, without a window.

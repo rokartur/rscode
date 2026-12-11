@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use exthost::gallery::{Gallery, GalleryExtension};
+use exthost::stores::GalleryExtension;
 use gpui::{ClickEvent, Context, Div, FontWeight, MouseButton, Window, canvas, div, prelude::*, px};
 use super::markdown_document::{Sanitizer, highlight_markdown_code, render_markdown_document};
 use serde_json::{Value, json};
@@ -72,9 +72,10 @@ impl Workbench {
 
     /// `extension.open` for an id not installed and not in a view: the gallery entry first.
     pub(super) fn open_gallery_extension_editor(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let stores = self.stores.clone();
         let fetch = cx.background_executor().spawn(async move {
-            let info = exthost::gallery::ExtensionInfo { id, uuid: None, version: None, pre_release: false };
-            Gallery::open_vsx(&crate::VERSION).get_extensions(&[info], false)
+            let info = exthost::stores::ExtensionInfo { id, uuid: None, version: None, pre_release: false };
+            stores.get_extensions(&[info], false)
         });
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(found) = fetch.await else { return };
@@ -117,15 +118,22 @@ impl Workbench {
         }
         let Some(extension) = self.editor_extension(editor) else { return };
         let local = extension.local.as_ref().map(|local| local.location.clone());
+        let zed = extension.local.as_ref().filter(|local| local.description[exthost::zed_manifest::MANIFEST_KEY].is_object()).map(|local| {
+            let text = |key: &str| local.description[key].as_str().unwrap_or_default().to_owned();
+            (local.description["repository"]["url"].as_str().map(str::to_owned), text("name"), text("description"))
+        });
         let gallery = extension.gallery.clone();
         let name = if tab == Tab::Details { "readme" } else { "changelog" };
+        let stores = self.stores.clone();
         let fetch = cx.background_executor().spawn(async move {
             if let Some(text) = local.as_deref().and_then(|folder| local_markdown(folder, name)) {
                 return Ok(text);
             }
+            if let (None, Some((repository, id, description)), "readme") = (&gallery, &zed, name) {
+                return Ok(exthost::stores::zed::readme(repository.as_deref(), id, description, &crate::VERSION));
+            }
             let gallery_extension = gallery.ok_or(())?;
-            let gallery = Gallery::open_vsx(&crate::VERSION);
-            let text = if name == "readme" { gallery.get_readme(&gallery_extension) } else { gallery.get_changelog(&gallery_extension) };
+            let text = if name == "readme" { stores.get_readme(&gallery_extension) } else { stores.get_changelog(&gallery_extension) };
             text.map_err(|_| ())
         });
         let path = path.to_owned();
@@ -336,7 +344,8 @@ impl Workbench {
                 MouseButton::Left,
                 cx.listener(move |workbench, event: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    workbench.show_manage_extension_menu(&id, true, event.position, window, cx);
+                    let Some(extension) = workbench.find_extension(&id) else { return };
+                    workbench.show_manage_extension_menu(extension, true, event.position, window, cx);
                 }),
             ));
         }
@@ -357,7 +366,16 @@ impl Workbench {
             .overflow_hidden()
             .text_size(px(14.))
             .child(self.extension_icon(extension, 128.))
-            .child(div().pl(px(12.)).overflow_hidden().child(title).child(subtitle).child(div().mt(px(10.)).child(extension.description().to_owned())).child(actions))
+            .child(
+                div()
+                    .pl(px(12.))
+                    .overflow_hidden()
+                    .child(title)
+                    .child(subtitle)
+                    .child(div().mt(px(10.)).child(extension.description().to_owned()))
+                    .when_some(not_available(extension), |header, line| header.child(div().mt(px(4.)).child(line)))
+                    .child(actions),
+            )
     }
 
     /// The navbar: 36px, the tabs in panel title colors, the checked one underlined.
@@ -439,12 +457,19 @@ impl Workbench {
             if let Some(installed) = extension.installed_timestamp() {
                 entries.push(("Last Updated", from_now(installed as f64), false));
             }
-            let source = local.description["__metadata"]["source"].as_str().unwrap_or_default();
-            if !extension.is_builtin() && source != "gallery" {
-                entries.push(("Source", if source == "vsix" { "VSIX".into() } else { "Local".into() }, false));
+            if let Some(source) = installation_source(extension) {
+                entries.push(("Source", source.into(), false));
             }
             if let Some(size) = local.description["__metadata"]["size"].as_u64() {
                 entries.push(("Size", format_size(size), false));
+            }
+            match self.stores.installed_store(local) {
+                exthost::stores::InstalledStore::None => {}
+                exthost::stores::InstalledStore::Enabled(store) | exthost::stores::InstalledStore::Disabled(store) => entries.push(("Store", store.name.clone(), false)),
+                exthost::stores::InstalledStore::Removed(_) => entries.push(("Store", "removed".into(), false)),
+            }
+            if let Some(authors) = authors(extension) {
+                entries.push(("Authors", authors, false));
             }
             sections.push(rows("Installation", entries));
         }
@@ -453,6 +478,10 @@ impl Workbench {
             if extension.local.is_none() {
                 entries.push(("Identifier", gallery.id.clone(), true));
                 entries.push(("Version", gallery.version.clone(), true));
+                entries.push(("Store", gallery.store.clone(), false));
+                if let Some(authors) = authors(extension) {
+                    entries.push(("Authors", authors, false));
+                }
             }
             if let Some(published) = super::extensions_view::iso_millis(&gallery.release_date) {
                 entries.push(("Published", from_now(published), false));
@@ -578,7 +607,38 @@ impl Workbench {
     }
 }
 
-/// extensionEditor.ts `renderMarkdown`: links to the web and mail only, and command links in a built-in extension's.
+/// extensionEditor.ts `localize('source', "Source")`: `VSIX` or `Local` for an installed extension neither built in
+/// nor from a store. A store install records the source `gallery`, the store's uuid or, for a store without uuids
+/// such as Zed's, the store (`extensions_list_view::is_store_extension`).
+fn installation_source(extension: &Extension) -> Option<&'static str> {
+    let local = extension.local.as_ref().filter(|_| !extension.is_builtin())?;
+    let source = local.description["__metadata"]["source"].as_str().unwrap_or_default();
+    let uuid = local.description["uuid"].as_str().is_some_and(|uuid| !uuid.is_empty());
+    let from_store = source == "gallery" || uuid || local.description[exthost::stores::STORE_KEY].is_string();
+    (!from_store).then_some(if source == "vsix" { "VSIX" } else { "Local" })
+}
+
+/// A Zed extension's authors, without their email addresses.
+fn authors(extension: &Extension) -> Option<String> {
+    let authors: Vec<&str> = match (&extension.gallery, &extension.local) {
+        (Some(gallery), _) => gallery.authors.iter().map(String::as_str).collect(),
+        (None, Some(local)) => local.description[exthost::zed_manifest::MANIFEST_KEY]["authors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect(),
+        (None, None) => Vec::new(),
+    };
+    let names: Vec<&str> = authors.into_iter().map(exthost::stores::zed::author_name).filter(|name| !name.is_empty()).collect();
+    (!names.is_empty()).then(|| names.join(", "))
+}
+
+/// The parts of a Zed extension the port leaves out (port/notes.md "Extension stores and Zed extensions").
+fn not_available(extension: &Extension) -> Option<String> {
+    let parts = match (&extension.gallery, &extension.local) {
+        (Some(gallery), _) => exthost::zed_manifest::left_out_parts(&gallery.provides),
+        (None, Some(local)) => exthost::zed_manifest::left_out_parts(&exthost::zed_manifest::provides(&local.description[exthost::zed_manifest::MANIFEST_KEY])),
+        (None, None) => Vec::new(),
+    };
+    (!parts.is_empty()).then(|| format!("Not available in VSRustium: {}", parts.join(", ")))
+}
+
 const README_SANITIZER: Sanitizer = Sanitizer { link_protocols: Some(&["http", "https", "mailto"]), media_protocols: &["http", "https"], allow_relative_media: false };
 const BUILTIN_README_SANITIZER: Sanitizer = Sanitizer { link_protocols: Some(&["http", "https", "mailto", "command"]), ..README_SANITIZER };
 
@@ -745,5 +805,40 @@ mod tests {
         assert!(ran.borrow().is_empty(), "an installed extension's readme runs no command");
         click(&workbench, true, cx);
         assert_eq!(*ran.borrow(), ["update.showCurrentReleaseNotes"]);
+    }
+
+    /// A Zed extension's page names its authors without their email and the parts the port leaves out, from the store's
+    /// row or, once installed, from its `extension.toml`.
+    #[test]
+    fn a_zed_page_names_its_authors_and_the_parts_left_out() {
+        let gallery = GalleryExtension { authors: vec!["Jane Doe <jane@example.com>".into(), "Max".into()], provides: vec!["grammars".into(), "slash-commands".into(), "context-servers".into()], ..GalleryExtension::default() };
+        let row = Extension { local: None, gallery: Some(gallery), state: crate::extensions_model::ExtensionState::Uninstalled, enablement: crate::extension_enablement::EnablementState::EnabledGlobally, running: false, restart_required: false };
+        assert_eq!(authors(&row).as_deref(), Some("Jane Doe, Max"));
+        assert_eq!(not_available(&row).as_deref(), Some("Not available in VSRustium: Context Servers, Slash Commands"));
+        let manifest = json!({ "authors": ["Jane Doe <jane@example.com>"], "grammars": { "toml": {} } });
+        let description = json!({ "name": "toml", "publisher": "zed", "version": "1.0.0", "zedManifest": manifest });
+        let local = exthost::scan::ScannedExtension { id: "zed.toml".into(), location: PathBuf::new(), description };
+        let installed = Extension { local: Some(local), gallery: None, state: crate::extensions_model::ExtensionState::Installed, ..row };
+        assert_eq!(authors(&installed).as_deref(), Some("Jane Doe"));
+        assert_eq!(not_available(&installed), None);
+    }
+
+    /// A Zed store install records its store and no uuid; its page has no Source row, a VSIX install's says `VSIX`.
+    #[test]
+    fn the_source_row_names_a_vsix_or_local_install_and_no_store_install() {
+        let installed = |description: Value| {
+            let local = exthost::scan::ScannedExtension { id: "pub.sample".into(), location: PathBuf::new(), description };
+            Extension { local: Some(local), gallery: None, state: crate::extensions_model::ExtensionState::Installed, enablement: crate::extension_enablement::EnablementState::EnabledGlobally, running: false, restart_required: false }
+        };
+        let zed = installed(json!({ "name": "toml", "publisher": "zed", "version": "1.1.0", "store": "Zed Extensions", "__metadata": { "installedTimestamp": 1 } }));
+        assert_eq!(installation_source(&zed), None);
+        let open_vsx = installed(json!({ "name": "sample", "publisher": "pub", "version": "1.0.0", "uuid": "a-uuid" }));
+        assert_eq!(installation_source(&open_vsx), None);
+        let vsix = installed(json!({ "name": "sample", "publisher": "pub", "version": "1.0.0", "__metadata": { "source": "vsix" } }));
+        assert_eq!(installation_source(&vsix), Some("VSIX"));
+        let folder = installed(json!({ "name": "sample", "publisher": "pub", "version": "1.0.0" }));
+        assert_eq!(installation_source(&folder), Some("Local"));
+        let builtin = installed(json!({ "name": "sample", "publisher": "pub", "version": "1.0.0", "isBuiltin": true }));
+        assert_eq!(installation_source(&builtin), None);
     }
 }

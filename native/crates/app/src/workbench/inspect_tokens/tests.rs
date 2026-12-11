@@ -82,8 +82,8 @@ fn of_equally_specific_selectors_the_later_rule_wins() {
     assert_eq!(find_matching_theme_rule(&rules, &["comment"]).unwrap().1, "{\n\t\"foreground\": \"#222222\"\n}");
 }
 
-fn textmate_at(document: &TextDocument, position: Position) -> Option<TextMateToken> {
-    document.tokens.token_at(&document.lines, position.line, position.column)
+fn textmate_at(document: &TextDocument, position: Position) -> Option<ScopedToken> {
+    document.tokens.textmate_grammar().and_then(|grammar| crate::syntax::token_at(grammar, &document.lines, position.line, position.column))
 }
 
 /// `_getTokensAtPosition` tokenizes anew, so a line past `editor.maxTokenizationLineLength` has its tokens here.
@@ -148,6 +148,86 @@ fn a_semantic_token_adds_its_table_and_strikes_the_textmate_rule_it_overrides() 
     assert!(selectors.contains(&"variable".to_string()), "{selectors:?}");
     let textmate = inspection.tables[2].iter().find(|(key, _)| key == "foreground").expect("the TextMate rule row");
     assert!(matches!(textmate.1, Value_::ThemeRule { struck: true, .. }), "{textmate:?}");
+}
+
+/// `document` with the backend's loop run inline, each step's result taken as the main thread takes it.
+fn tree_sitter_document(languages: &Languages, user_settings: &str, path: &str, language: &str, text: &str) -> TextDocument {
+    let dir = std::env::temp_dir().join(format!("code-gpui-inspect-tree-sitter-{}-{language}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("settings.json"), user_settings).unwrap();
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.clone(), None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let document = TextDocument::from_text("file", Path::new(path), text, "utf8".into(), Some(language), languages, &settings);
+    assert!(document.tokens.is_tree_sitter());
+    while let Some(job) = document.tokens.next_tree_sitter_job() {
+        document.tokens.accept_tree_sitter_result(&document.lines, job.run());
+    }
+    document
+}
+
+/// The tree-sitter table's rows after its `tree-sitter token <node id>` row, whose id is the node's address.
+fn tree_sitter_rows(inspection: &TokenInspection, node_text: &str) -> Vec<(String, Value_)> {
+    let table = inspection.tables.last().unwrap();
+    assert!(table[0].0.strip_prefix("tree-sitter token ").is_some_and(|id| id.parse::<usize>().is_ok()), "{:?}", table[0]);
+    assert_eq!(table[0].1, Value_::text(node_text));
+    table[1..].to_vec()
+}
+
+/// A key of a TOML document a Zed grammar colors: the token's text, language and Dark Modern's colors, the tree-sitter
+/// node and the capture's TextMate scope with the rule that colors it.
+#[test]
+fn a_zed_tree_sitter_token_shows_its_text_colors_scopes_and_node() {
+    let extensions = exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap();
+    let mut languages = Languages::new(&extensions);
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/zed-toml");
+    let registration = crate::languages::TreeSitterRegistration {
+        base_scope: Some("source.toml".into()),
+        capture_names: treesitter::CaptureNames::Zed,
+        extension_id: "someone.toml".into(),
+        grammar: "toml".into(),
+        highlights: fixture.join("highlights.scm"),
+        injections: None,
+        language_id: "toml".into(),
+        outline: None,
+        wasm: fixture.join("toml.wasm"),
+    };
+    languages.register_tree_sitter_grammar(registration, false, "");
+    let theme = load_theme(&extensions, "Dark Modern").unwrap();
+    let document = tree_sitter_document(&languages, "{}", "/settings.toml", "toml", "[editor]\ntheme = \"Catppuccin Mocha\"\n");
+    let position = Position::new(1, 3);
+
+    let inspection = inspect(&document, position, &theme, None, textmate_at(&document, position)).expect("a tree-sitter token");
+    assert_eq!((inspection.text.as_str(), inspection.length), ("theme", 5));
+    assert_eq!(&inspection.tables[0][..3], &[row("language", "toml"), row("standard token type", "Other"), row("foreground", "#9CDCFE")]);
+    assert_eq!(inspection.tables[0][1..].iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(), ["standard token type", "foreground", "background", "contrast ratio"]);
+    assert_eq!(inspection.tables.len(), 2, "no TextMate grammar for TOML");
+    let scopes = Value_::Scopes(vec!["variable.other.property".into(), "source.toml".into()]);
+    let rule = Value_::ThemeRule { selector: "variable".into(), settings: "{\n\t\"foreground\": \"#9CDCFE\"\n}".into(), struck: false };
+    let tree = Value_::Scopes(vec!["bare_key".into(), "pair".into(), "table".into()]);
+    assert_eq!(tree_sitter_rows(&inspection, "theme"), [("tree-sitter tree".to_string(), tree), ("tree-sitter scopes".to_string(), scopes), ("foreground".to_string(), rule)]);
+}
+
+/// A TypeScript string colored by VS Code's tree-sitter grammar: the TextMate table of the language's grammar, then
+/// the tree-sitter table with the capture's scope and Dark Modern's string rule.
+#[test]
+fn a_vscode_tree_sitter_token_shows_its_text_colors_scopes_and_node() {
+    let extensions = exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap();
+    let languages = Languages::new(&extensions);
+    let theme = load_theme(&extensions, "Dark Modern").unwrap();
+    let document = tree_sitter_document(&languages, r#"{ "editor.experimental.preferTreeSitter.typescript": true }"#, "/file.ts", "typescript", "let a = 'text';\n");
+    let position = Position::new(0, 10);
+    let textmate = textmate_token_at(&document, &languages, 0, 10);
+
+    let inspection = inspect(&document, position, &theme, None, textmate).expect("a tree-sitter token");
+    assert_eq!((inspection.text.as_str(), inspection.length), ("text", 4));
+    assert_eq!(&inspection.tables[0][..3], &[row("language", "typescript"), row("standard token type", "String"), row("foreground", "#CE9178")]);
+    assert_eq!(inspection.tables.len(), 3, "the metadata, TextMate and tree-sitter tables");
+    let textmate_scopes = Value_::Scopes(vec!["string.quoted.single.ts".into(), "meta.var.expr.ts".into(), "source.ts".into()]);
+    let rule = Value_::ThemeRule { selector: "string".into(), settings: "{\n\t\"foreground\": \"#CE9178\"\n}".into(), struck: false };
+    assert_eq!(inspection.tables[1], [("textmate scopes".to_string(), textmate_scopes), ("foreground".to_string(), rule.clone())]);
+    let scopes = Value_::Scopes(vec!["string.quoted.single.ts".into(), "source.ts".into()]);
+    let tree = Value_::Scopes(vec!["string_fragment".into(), "string".into(), "variable_declarator".into(), "lexical_declaration".into()]);
+    assert_eq!(tree_sitter_rows(&inspection, "text"), [("tree-sitter tree".to_string(), tree), ("tree-sitter scopes".to_string(), scopes), ("foreground".to_string(), rule)]);
 }
 
 #[gpui::test]

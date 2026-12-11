@@ -20,7 +20,7 @@ const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.1
 const extensionsDir = process.env.VSCODE_GPUI_EXTENSIONS ?? join(ref, 'extensions');
 const out = process.env.OUT ?? join(root, 'native/target/VSRustium.app');
 const identity = process.env.IDENTITY ?? '-';
-// VS Code's target platform names (darwin-arm64, darwin-x64), as gallery.rs CURRENT_TARGET_PLATFORM and the update feeds.
+// VS Code's target platform names (darwin-arm64, darwin-x64), as stores/mod.rs CURRENT_TARGET_PLATFORM and the update feeds.
 const platform = process.platform;
 const hostArch = process.arch === 'arm64' ? 'arm64' : 'x64';
 const arch = process.env.ARCH ?? hostArch;
@@ -32,7 +32,7 @@ const machOArch = arch === 'x64' ? 'x86_64' : 'arm64';
 // A stale bundle ships extension host code without the current patches (a mirror's out-exthost from an older sync).
 // shortcut: compares with the port's inputs only, not the VS Code tree's src, which is pinned to the release tag.
 const bundleTime = statSync('out-exthost/bootstrap-exthost.js').mtimeMs;
-const exthostInputs = ['port/tools/build-exthost', 'port/product.json', ...new Bun.Glob('port/patches/src-*.patch').scanSync()];
+const exthostInputs = ['port/tools/build-exthost', 'port/product.json', ...new Bun.Glob('port/extensions/*/package.json').scanSync(), ...new Bun.Glob('port/patches/src-*.patch').scanSync()];
 const newerInputs = exthostInputs.filter(input => statSync(input).mtimeMs > bundleTime);
 if (newerInputs.length) {
 	throw new Error(`out-exthost is older than ${newerInputs.join(', ')}: run port/tools/build-exthost`);
