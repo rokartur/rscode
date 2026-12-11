@@ -638,7 +638,7 @@ fn extension_items_follow_the_right_clicked_rows_resource(cx: &mut TestAppContex
         description: serde_json::json!({ "contributes": {
             "commands": [{ "command": "text.preview", "title": "Open Text Preview" }],
             "menus": { "explorer/context": [{ "command": "text.preview", "group": "navigation", "when": "resourceExtname == .txt && resourceFilename == a.txt" }] }
-        } }),
+        } }).into(),
     };
     workbench.update(cx, |workbench, _| workbench.menus.extend(crate::menus::extension_menus(&[extension])));
     let file_row = point(px(120.), px(129.));
@@ -1192,7 +1192,7 @@ fn command_explorer(workspace: Workspace, cx: &mut TestAppContext) -> (gpui::Ent
             description: json!({ "contributes": {
                 "commands": [{ "command": "root.cmd", "title": "Root Command" }],
                 "menus": { "explorer/context": [{ "command": "root.cmd", "group": "navigation@0" }] }
-            } }),
+            } }).into(),
         };
         workbench.menus.extend(crate::menus::extension_menus(&[extension]));
         workbench

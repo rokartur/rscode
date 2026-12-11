@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine;
@@ -41,7 +41,7 @@ pub fn window_logs_path(user_data: &Path) -> PathBuf {
 /// `IExtensionHostInitData` for a desktop window. Telemetry identifiers are placeholders the app replaces with
 /// `MainThreadStorage::telemetry_info`; exthost-probe keeps them.
 pub fn init_data(paths: &SessionPaths, extensions: &[ScannedExtension], version: &str) -> Value {
-    let descriptions: Vec<&Value> = extensions.iter().map(|e| &e.description).collect();
+    let descriptions: Vec<&Value> = extensions.iter().map(|e| &*e.description).collect();
     let ids: Vec<Value> = extensions.iter().map(|e| extension_identifier(&e.id)).collect();
     // ImplicitActivationEvents.createActivationEventsMap: lowercase ids, extensions without events left out.
     let mut activation_events = serde_json::Map::new();
@@ -162,7 +162,7 @@ pub fn workspace_id(workspace: &Workspace) -> String {
 
 /// `IConfigurationInitData` of a session without settings files: the registered defaults and their scopes.
 pub fn configuration_init_data(extensions: &[ScannedExtension]) -> Value {
-    let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &extension.description)).collect();
+    let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
     let registry = Registry::with_extensions(&described);
     let mut configuration = Configuration::default();
     configuration.defaults = registry.default_model();
@@ -198,7 +198,7 @@ pub struct Session {
     unawaited: HashSet<u32>,
     pub log: SessionLog,
     /// `IExtensionDescription`s by lowercase id, for `$getExtension`.
-    extensions: HashMap<String, Value>,
+    extensions: HashMap<String, Arc<Value>>,
     /// `ExtensionDescriptionRegistry` version the host has, raised by each `$deltaExtensions`.
     extensions_version: u64,
     /// `_allRequestedActivateEvents`.
@@ -328,7 +328,7 @@ impl Session {
         }
         self.extensions_version += 1;
         let added: Vec<Value> = to_add.iter().map(|extension| extension_identifier(&extension.id)).collect();
-        let descriptions: Vec<&Value> = to_add.iter().map(|extension| &extension.description).collect();
+        let descriptions: Vec<&Value> = to_add.iter().map(|extension| &*extension.description).collect();
         let delta = json!({
             "versionId": self.extensions_version, "toRemove": removed, "toAdd": descriptions, "addActivationEvents": activation_events,
             "myToRemove": removed, "myToAdd": added,
@@ -780,7 +780,7 @@ impl Session {
             }
             ("MainThreadExtensionService", "$getExtension") => {
                 let id = arg(0).as_str().unwrap_or_default().to_lowercase();
-                return self.extensions.get(&id).cloned().map_or(Reply::Empty, Reply::Json);
+                return self.extensions.get(&id).map_or(Reply::Empty, |description| Reply::Json(Value::clone(description)));
             }
             // The port has no browser: a URI is already what the host can load.
             ("MainThreadExtensionService", "$asBrowserUri") => return Reply::Json(arg(0)),
@@ -970,7 +970,7 @@ mod tests {
         let (host, _peer) = ExtensionHost::silent(crate::Inbox::default());
         let mut session = Session::new(host);
         session.workspace = Some(crate::main_thread_workspace::MainThreadWorkspace::new(folders, settings, Path::new("/app"), crate::Inbox::default().waker()));
-        let extension = ScannedExtension { id: "pub.marker".into(), location: dir.clone(), description: json!({ "main": "./out/extension.js", "activationEvents": ["workspaceContains:marker.json"] }) };
+        let extension = ScannedExtension { id: "pub.marker".into(), location: dir.clone(), description: json!({ "main": "./out/extension.js", "activationEvents": ["workspaceContains:marker.json"] }).into() };
         assert_eq!(session.activation_event_of_added(&extension), None, "the vscode-vfs folder's path is not searched on this disk");
         std::fs::write(local_root.join("marker.json"), "{}").unwrap();
         assert_eq!(session.activation_event_of_added(&extension).as_deref(), Some("workspaceContains:marker.json"));

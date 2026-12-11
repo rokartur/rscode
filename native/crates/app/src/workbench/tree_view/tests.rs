@@ -319,7 +319,7 @@ fn an_empty_tree_without_a_message_shows_its_welcome_content(cx: &mut TestAppCon
 #[test]
 fn invalid_views_and_view_containers_are_extension_messages() {
     use crate::notifications::Severity::{Error, Warning};
-    let extension = |id: &str, contributes: Value| exthost::scan::ScannedExtension { id: id.into(), location: "/x".into(), description: json!({ "contributes": contributes }) };
+    let extension = |id: &str, contributes: Value| exthost::scan::ScannedExtension { id: id.into(), location: "/x".into(), description: json!({ "contributes": contributes }).into() };
     let first = extension("test.view-messages", json!({
         "viewsContainers": {
             "activitybar": [{ "id": "good", "title": "Good", "icon": "$(beaker)" }],

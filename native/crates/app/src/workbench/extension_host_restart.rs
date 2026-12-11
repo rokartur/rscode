@@ -155,7 +155,7 @@ impl Workbench {
     }
 
     fn set_running_extensions_after_restart(&mut self, extensions: Vec<ScannedExtension>, cx: &mut Context<Self>) {
-        let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &extension.description)).collect();
+        let described: Vec<(&str, &Value)> = extensions.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
         let before = self.model_creation_options();
         let change = self.settings.lock().unwrap().set_registry(config::registry::Registry::with_extensions(&described));
         self.observe_relaunch_settings();

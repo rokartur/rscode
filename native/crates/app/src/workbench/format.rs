@@ -134,7 +134,7 @@ impl Workbench {
         for method in [DOCUMENT, RANGE] {
             ids.extend(self.language_features.all(method).map(|registration| registration.extension_id.clone()));
         }
-        let extensions: Vec<(&str, &Value)> = self.extensions.iter().map(|extension| (extension.id.as_str(), &extension.description)).collect();
+        let extensions: Vec<(&str, &Value)> = self.extensions.iter().map(|extension| (extension.id.as_str(), &*extension.description)).collect();
         self.settings.lock().unwrap().registry.list_default_formatters(&extensions, &ids);
     }
 

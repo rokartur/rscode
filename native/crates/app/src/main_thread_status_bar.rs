@@ -242,10 +242,10 @@ mod tests {
     #[test]
     fn static_entries_need_the_proposal() {
         let item = json!({ "id": "myStaticItem", "alignment": "right", "priority": 17, "name": "My Static Item", "text": "Hello $(globe)", "tooltip": "Hover World", "accessibilityInformation": { "label": "Hello World", "role": "button" } });
-        let extension = |proposals: Value| ScannedExtension { id: "vscode.vscode-api-tests".into(), location: "/x".into(), description: json!({ "enabledApiProposals": proposals, "contributes": { "statusBarItems": item } }) };
+        let extension = |proposals: Value| ScannedExtension { id: "vscode.vscode-api-tests".into(), location: "/x".into(), description: json!({ "enabledApiProposals": proposals, "contributes": { "statusBarItems": item } }).into() };
         assert!(static_entry_dtos(&[extension(json!([]))]).is_empty());
         assert!(crate::perf::messages("vscode.vscode-api-tests").contains(&(crate::notifications::Severity::Error, "The statusBarItems is proposed API".to_owned())));
-        let invalid = ScannedExtension { id: "test.invalid-status-item".into(), location: "/x".into(), description: json!({ "enabledApiProposals": ["contribStatusBarItems"], "contributes": { "statusBarItems": [{ "id": "x", "text": "x" }] } }) };
+        let invalid = ScannedExtension { id: "test.invalid-status-item".into(), location: "/x".into(), description: json!({ "enabledApiProposals": ["contribStatusBarItems"], "contributes": { "statusBarItems": [{ "id": "x", "text": "x" }] } }).into() };
         assert!(static_entries(&[invalid]).is_empty());
         assert_eq!(crate::perf::messages("test.invalid-status-item"), [(crate::notifications::Severity::Error, "Invalid status bar item contribution.".to_owned())]);
         assert_eq!(

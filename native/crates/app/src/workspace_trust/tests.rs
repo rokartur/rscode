@@ -169,7 +169,7 @@ fn a_stored_string_entry_trusts_no_folder() {
 #[test]
 fn an_extension_under_development_is_never_disabled_by_trust() {
     let workspace = Workspace::folder(PathBuf::from("/Folder"));
-    let extension = |description: Value| exthost::scan::ScannedExtension { id: "port.tests".into(), location: PathBuf::from("/Folder/tests"), description };
+    let extension = |description: Value| exthost::scan::ScannedExtension { id: "port.tests".into(), location: PathBuf::from("/Folder/tests"), description: description.into() };
     assert!(super::disabled_when_untrusted(&extension(json!({ "main": "./extension.js" })), Some(&workspace), &Value::Null));
     assert!(!super::disabled_when_untrusted(&extension(json!({ "main": "./extension.js", "isUnderDevelopment": true })), Some(&workspace), &Value::Null));
 }

@@ -307,7 +307,7 @@ fn the_line_number_menu_selects_the_line_and_shows_contributed_items(cx: &mut Te
         description: json!({ "contributes": {
             "commands": [{ "command": "lines.copy", "title": "Copy Line Link" }, { "command": "lines.other", "title": "Other Line" }],
             "menus": { "editor/lineNumber/context": [{ "command": "lines.copy", "when": "editorLineNumber == 2" }, { "command": "lines.other", "when": "editorLineNumber == 1" }] }
-        } }),
+        } }).into(),
     };
     workbench.update(cx, |workbench, _| workbench.menus.extend(crate::menus::extension_menus(&[extension])));
     let pointer = point(px(30.), px(100.));
@@ -330,7 +330,7 @@ fn the_floating_menu_shows_contributed_editor_content_items(cx: &mut TestAppCont
         description: json!({ "enabledApiProposals": ["contribEditorContentMenu"], "contributes": {
             "commands": [{ "command": "content.txt", "title": "Text Action" }, { "command": "content.md", "title": "Markdown Action" }],
             "menus": { "editor/content": [{ "command": "content.txt", "when": "resourceExtname == .txt" }, { "command": "content.md", "when": "resourceExtname == .md" }] }
-        } }),
+        } }).into(),
     };
     workbench.update(cx, |workbench, _| workbench.menus.extend(crate::menus::extension_menus(&[extension])));
     let commands = workbench.update_in(cx, |workbench, window, _| {
