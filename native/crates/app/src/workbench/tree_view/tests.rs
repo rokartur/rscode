@@ -284,6 +284,34 @@ fn a_view_without_a_provider_shows_the_no_data_provider_message(cx: &mut TestApp
     assert!(cx.debug_bounds("tree-message-test.tree").is_none());
 }
 
+/// treeView.ts `TreeViewPane.shouldShowWelcome`: an empty tree without a message shows the view's `viewsWelcome`
+/// content in place of the tree and its no-provider message; items or a message hide it.
+#[gpui::test]
+fn an_empty_tree_without_a_message_shows_its_welcome_content(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = workbench_with("welcome", cx);
+    let welcome = json!({ "contributes": { "viewsWelcome": [{ "view": VIEW, "contents": "[$(github) Add Account](command:test.add)" }] } });
+    workbench.update(cx, |workbench, cx| {
+        workbench.extensions = vec![exthost::scan::ScannedExtension { id: "test.trees".into(), location: "/x".into(), description: welcome }];
+        workbench.expand_pane(crate::workbench::view_panes::PaneContainer::Explorer, VIEW, cx);
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("codicon-github").is_some());
+    assert!(cx.debug_bounds("tree-message-test.tree").is_none(), "viewPane.ts hides the pane body's other children");
+
+    request(&workbench, cx, "$registerTreeViewDataProvider", json!([VIEW, {}]));
+    sent(&receiver, cx, &[(Value::Null, json!([[0]]))]);
+    assert!(cx.debug_bounds("codicon-github").is_some(), "a provider whose tree is empty");
+    request(&workbench, cx, "$setMessage", json!([VIEW, "Signed out"]));
+    draw(cx);
+    assert!(cx.debug_bounds("codicon-github").is_none());
+    assert!(cx.debug_bounds("tree-message-test.tree").is_some());
+    request(&workbench, cx, "$setMessage", json!([VIEW, ""]));
+    request(&workbench, cx, "$refresh", json!([VIEW]));
+    sent(&receiver, cx, &[(Value::Null, json!([[0, item("a", None, 0)]]))]);
+    assert!(cx.debug_bounds("codicon-github").is_none());
+    assert!(cx.debug_bounds("tree-row-a").is_some());
+}
+
 /// viewsExtensionPoint.ts `isValidViewsContainer`, `addViews` and `isValidViewDescriptors` collector messages.
 #[test]
 fn invalid_views_and_view_containers_are_extension_messages() {
