@@ -102,12 +102,14 @@ pub fn volume_percent(setting: &Value) -> f64 {
 /// `AccessibilitySignalService.playSound`: one NSSound per file, kept and replayed from the start as the service
 /// keeps its `HTMLAudioElement`s.
 pub struct SoundPlayer {
-    #[cfg_attr(target_os = "windows", expect(dead_code, reason = "no player on Windows yet"))]
     media: PathBuf,
     #[cfg(target_os = "macos")]
     sounds: HashMap<&'static str, Retained<NSSound>>,
     #[cfg(target_os = "linux")]
     players: HashMap<&'static str, std::process::Child>,
+    /// The files MCI opened, each under its own alias.
+    #[cfg(target_os = "windows")]
+    opened: std::collections::HashSet<&'static str>,
 }
 
 impl SoundPlayer {
@@ -118,6 +120,8 @@ impl SoundPlayer {
             sounds: HashMap::new(),
             #[cfg(target_os = "linux")]
             players: HashMap::new(),
+            #[cfg(target_os = "windows")]
+            opened: std::collections::HashSet::new(),
         }
     }
 
@@ -141,9 +145,23 @@ impl SoundPlayer {
         }
     }
 
-    // shortcut: no sound on Windows yet; port/ledger.md M24 row app/src/accessibility_signals.rs:107.
+    /// MCI's `mpegvideo` device decodes mp3 through Media Foundation; `setaudio` takes the volume in 0..1000.
     #[cfg(target_os = "windows")]
-    pub fn play(&mut self, _file_name: &'static str, _volume_percent: f64) {}
+    pub fn play(&mut self, file_name: &'static str, volume_percent: f64) {
+        let alias = file_name.replace(['.', '-'], "_");
+        if !self.opened.contains(file_name) {
+            let path = self.media.join(file_name);
+            if let Err(error) = mci(&format!("open \"{}\" type mpegvideo alias {alias}", path.display())) {
+                eprintln!("Error while playing sound: MCI error {error} ({})", path.display());
+                return;
+            }
+            self.opened.insert(file_name);
+        }
+        let volume = (volume_percent * 10.).round() as u32;
+        if let Err(error) = mci(&format!("setaudio {alias} volume to {volume}")).and_then(|()| mci(&format!("play {alias} from 0"))) {
+            eprintln!("Error while playing sound: MCI error {error} ({file_name})");
+        }
+    }
 
     #[cfg(target_os = "macos")]
     pub fn play(&mut self, file_name: &'static str, volume_percent: f64) {
@@ -161,6 +179,14 @@ impl SoundPlayer {
         sound.setVolume((volume_percent / 100.) as f32);
         sound.play();
     }
+}
+
+#[cfg(target_os = "windows")]
+fn mci(command: &str) -> Result<(), u32> {
+    let command: Vec<u16> = command.encode_utf16().chain([0]).collect();
+    // SAFETY: `command` is a NUL-terminated string alive for the call; no return string or callback window.
+    let error = unsafe { windows_sys::Win32::Media::Multimedia::mciSendStringW(command.as_ptr(), std::ptr::null_mut(), 0, std::ptr::null_mut()) };
+    if error == 0 { Ok(()) } else { Err(error) }
 }
 
 #[cfg(test)]

@@ -43,7 +43,7 @@ fn a_commenting_range_is_reached_at_its_columns_unless_it_holds_the_cursor() {
 #[gpui::test]
 fn dismissing_a_reply_collapses_its_thread(cx: &mut gpui::TestAppContext) {
     let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "comment-dismiss", "one\ntwo\nthree\n");
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
     let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
     let state = |cx: &mut gpui::VisualTestContext| {
@@ -83,7 +83,7 @@ fn cmd_escape_collapses_the_visible_threads(cx: &mut gpui::TestAppContext) {
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
         workbench.skip_dialogs = true;
     });
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let comment = json!([{ "uniqueIdInThread": 1, "body": "One", "userName": "Ann" }]);
     workbench.update_in(cx, |workbench, window, cx| {
         let request = |workbench: &mut Workbench, method: &str, args: Vec<Value>, window: &mut Window, cx: &mut Context<Workbench>| drop(workbench.handle_comments_request(method, &args, window, cx));
@@ -121,7 +121,7 @@ fn cmd_escape_collapses_the_visible_threads(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn dismissing_a_new_template_keeps_it_open(cx: &mut gpui::TestAppContext) {
     let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "comment-template", "one\ntwo\nthree\n");
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let range = json!({ "startLineNumber": 3, "startColumn": 1, "endLineNumber": 3, "endColumn": 1 });
     let state = |cx: &mut gpui::VisualTestContext| {
         workbench.read_with(cx, |workbench, _| {
@@ -151,7 +151,7 @@ fn dismissing_a_new_template_keeps_it_open(cx: &mut gpui::TestAppContext) {
 fn the_reached_thread_takes_the_focus(cx: &mut gpui::TestAppContext) {
     let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "comment-focus", "one\ntwo\nthree\n");
     workbench.update_in(cx, |workbench, _, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json")));
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
     let comments = json!([{ "uniqueIdInThread": 1, "body": "One", "userName": "Ann" }, { "uniqueIdInThread": 2, "body": "Two", "userName": "Bob" }]);
     workbench.update_in(cx, |workbench, window, cx| {

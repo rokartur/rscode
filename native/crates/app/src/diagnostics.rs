@@ -370,20 +370,30 @@ pub fn machine() -> Machine {
     }
 }
 
-/// The running machine, as Node's `os` reports it on Windows.
-// shortcut: only the type, arch and CPU count; port/ledger.md M24 row app/src/diagnostics.rs:308 (GetSystemInfo,
-// GlobalMemoryStatusEx, RtlGetVersion and the processor name from the registry, as libuv win/util.c).
+/// The running machine, as Node's `os` reports it on Windows: libuv win/util.c reads the release
+/// (`major.minor.build`) and the processor's name and MHz from the registry, and the memory from
+/// `GlobalMemoryStatusEx`.
 #[cfg(target_os = "windows")]
 pub fn machine() -> Machine {
+    use windows_registry::LOCAL_MACHINE;
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let version = LOCAL_MACHINE.open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let release = version.as_ref().ok().and_then(|key| Some(format!("{}.{}.{}", key.get_u32("CurrentMajorVersionNumber").ok()?, key.get_u32("CurrentMinorVersionNumber").ok()?, key.get_string("CurrentBuildNumber").ok()?)));
+    let processor = LOCAL_MACHINE.open(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+    // SAFETY: a zeroed MEMORYSTATUSEX of plain integers.
+    let mut memory: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    memory.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: `memory` is a MEMORYSTATUSEX with its length set, alive for the call.
+    unsafe { GlobalMemoryStatusEx(&mut memory) };
     Machine {
         os_type: "Windows_NT".into(),
         arch: node_arch(),
-        release: String::new(),
-        cpu_model: String::new(),
+        release: release.unwrap_or_default(),
+        cpu_model: processor.as_ref().ok().and_then(|key| key.get_string("ProcessorNameString").ok()).unwrap_or_default().trim().to_owned(),
         cpu_count: std::thread::available_parallelism().map_or(0, usize::from),
-        cpu_speed: 0,
-        total_memory: 0.,
-        free_memory: 0.,
+        cpu_speed: processor.as_ref().ok().and_then(|key| key.get_u32("~MHz").ok()).map_or(0, u64::from),
+        total_memory: memory.ullTotalPhys as f64,
+        free_memory: memory.ullAvailPhys as f64,
         load_average: load_average(),
         vm_hint: virtual_machine_hint(),
     }
@@ -433,10 +443,42 @@ fn virtual_machine_hint() -> f64 {
 
 /// Node's `os.networkInterfaces()` flattened: one entry per IPv4 or IPv6 address with its interface's MAC and
 /// whether it is a loopback (`internal`).
-// shortcut: none on Windows yet, so the hint is 0; port/ledger.md M24 row app/src/diagnostics.rs:308 (GetAdaptersAddresses).
+/// libuv win/util.c `uv_interface_addresses`: the unicast addresses of the adapters that are up; a software
+/// loopback is internal.
 #[cfg(target_os = "windows")]
 fn network_interfaces() -> Vec<(String, bool)> {
-    Vec::new()
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH};
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut size = 0u32;
+    // SAFETY: a null list asks for the size, written to `size`.
+    unsafe { GetAdaptersAddresses(u32::from(AF_UNSPEC), flags, std::ptr::null(), std::ptr::null_mut(), &mut size) };
+    // u64 words keep the adapter structs aligned.
+    let mut buffer = vec![0u64; (size as usize).div_ceil(8)];
+    let list = buffer.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+    // SAFETY: `buffer` holds the `size` bytes the first call asked for.
+    if unsafe { GetAdaptersAddresses(u32::from(AF_UNSPEC), flags, std::ptr::null(), list, &mut size) } != 0 {
+        return Vec::new();
+    }
+    let mut addresses = Vec::new();
+    let mut adapter = list.cast_const();
+    // SAFETY: the list and every node it links lie in `buffer`, alive while they are read.
+    while let Some(entry) = unsafe { adapter.as_ref() } {
+        adapter = entry.Next;
+        if entry.OperStatus != IfOperStatusUp {
+            continue;
+        }
+        let length = (entry.PhysicalAddressLength as usize).min(6);
+        let mac = (0..6).map(|index| format!("{:02x}", if index < length { entry.PhysicalAddress[index] } else { 0 })).collect::<Vec<_>>().join(":");
+        let mut unicast = entry.FirstUnicastAddress.cast_const();
+        // SAFETY: as above, the unicast list lies in `buffer`.
+        while let Some(address) = unsafe { unicast.as_ref() } {
+            unicast = address.Next;
+            addresses.push((mac.clone(), entry.IfType == IF_TYPE_SOFTWARE_LOOPBACK));
+        }
+    }
+    addresses
 }
 
 #[cfg(unix)]

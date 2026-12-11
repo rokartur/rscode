@@ -49,12 +49,12 @@ pub fn host_color_scheme(cx: &gpui::App) -> HostColorScheme {
     HostColorScheme { dark, high_contrast: false }
 }
 
-/// Electron on Windows: dark from the system's app theme, which GPUI reads and watches.
-// shortcut: never high contrast yet; port/ledger.md M24 row app/src/workbench/accessibility.rs:531 (SPI_GETHIGHCONTRAST).
+/// Electron on Windows: dark from the system's app theme, which GPUI reads and watches; high contrast from
+/// `SPI_GETHIGHCONTRAST`.
 #[cfg(target_os = "windows")]
 pub fn host_color_scheme(cx: &gpui::App) -> HostColorScheme {
     let dark = matches!(cx.window_appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark);
-    HostColorScheme { dark, high_contrast: false }
+    HostColorScheme { dark, high_contrast: crate::power::high_contrast() }
 }
 
 pub fn logo_image(look: &str, dark: bool) -> std::sync::Arc<gpui::Image> {

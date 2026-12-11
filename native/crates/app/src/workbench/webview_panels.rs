@@ -132,7 +132,7 @@ impl Workbench {
             }
             "$setIconPath" => {
                 if let Some(panel) = self.webview_panel_mut(&handle) {
-                    let file = |uri: &Value| (uri["scheme"] == "file").then(|| PathBuf::from(uri["path"].as_str().unwrap_or_default()));
+                    let file = |uri: &Value| (uri["scheme"] == "file").then(|| PathBuf::from(crate::uri::json_fs_path(uri)));
                     let icon = arg(1);
                     panel.icon = file(&icon["light"]).zip(file(&icon["dark"]));
                     cx.notify();
@@ -414,7 +414,7 @@ impl Workbench {
         let mut panel = WebviewPanel::new(handle, WEBVIEW_PANEL_SCHEME.into(), path, view_type, title, &extension, options.clone(), options["retainContextWhenHidden"] == true, None);
         panel.find_enabled = options["enableFindWidget"] == true;
         panel.state = value["state"].clone();
-        let file = |uri: &Value| (uri["scheme"] == "file").then(|| PathBuf::from(uri["path"].as_str().unwrap_or_default()));
+        let file = |uri: &Value| (uri["scheme"] == "file").then(|| PathBuf::from(crate::uri::json_fs_path(uri)));
         panel.icon = file(&value["iconPath"]["light"]).zip(file(&value["iconPath"]["dark"]));
         panel.revive = true;
         self.webview_panels.panels.push(panel);

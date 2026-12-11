@@ -107,5 +107,5 @@ pub fn changed_args(settings: &Settings, send_scopes: bool, change: &Change) -> 
 
 /// The file path of a `file:` `UriComponents`; other schemes are in no folder.
 fn file_path(uri: &Value) -> Option<PathBuf> {
-    (uri["scheme"] == "file").then(|| uri["path"].as_str().map(PathBuf::from)).flatten()
+    (uri["scheme"] == "file").then(|| PathBuf::from(config::uri::json_fs_path(uri)))
 }

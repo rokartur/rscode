@@ -38,6 +38,17 @@ fn linux_machine_reads_proc() {
     assert!(!machine.release.is_empty());
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_machine_reads_the_registry_memory_and_adapters() {
+    let machine = machine();
+    assert_eq!(machine.os_type, "Windows_NT");
+    assert!(machine.release.starts_with("10.0."), "{}", machine.release);
+    assert!(!machine.cpu_model.is_empty() && machine.cpu_count > 0);
+    assert!(machine.total_memory > machine.free_memory && machine.free_memory > 0.);
+    assert!(network_interfaces().iter().any(|(_, internal)| *internal), "the loopback adapter");
+}
+
 #[test]
 fn workspace_stats_count_types_and_config_files_outside_node_modules_and_git() {
     let root = temp_folder("stats");

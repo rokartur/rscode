@@ -939,8 +939,9 @@ fn new_with_profile_creates_the_named_profile(cx: &mut TestAppContext) {
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.auxiliary_windows.main_window = Some(window.window_handle());
-        let profiles = serde_json::json!({ "Named": { "path": "/bin/cat", "color": "terminal.ansiRed" } });
-        workbench.settings.lock().unwrap().update_value_derived("terminal.integrated.profiles.osx", Some(&profiles)).unwrap();
+        let shell = if cfg!(windows) { format!("{}\\System32\\cmd.exe", std::env::var("windir").unwrap()) } else { "/bin/cat".to_owned() };
+        let profiles = serde_json::json!({ "Named": { "path": shell, "color": "terminal.ansiRed" } });
+        workbench.settings.lock().unwrap().update_value_derived(&crate::terminal::profiles::setting("profiles"), Some(&profiles)).unwrap();
 
         let outcome = workbench.execute_command("workbench.action.terminal.newWithProfile", vec![serde_json::json!({ "profileName": "Missing" })], window, cx);
         assert!(matches!(&outcome, crate::commands::Outcome::Ready(Err(error)) if error.to_string().contains("Could not find terminal profile")));
@@ -949,7 +950,7 @@ fn new_with_profile_creates_the_named_profile(cx: &mut TestAppContext) {
         assert!(workbench.quick_inputs.find_id(|owner| matches!(owner, Owner::Terminal(TerminalInput::Profiles { .. }))).is_none(), "no picker");
         let id = workbench.active_terminal_editor().expect("location editor opens a terminal editor");
         let launch = &workbench.terminal_view.instance(id).unwrap().launch;
-        assert_eq!((launch.executable.as_path(), launch.color.as_deref()), (Path::new("/bin/cat"), Some("terminal.ansiRed")));
+        assert_eq!((launch.executable.as_path(), launch.color.as_deref()), (Path::new(&shell), Some("terminal.ansiRed")));
     });
     let _ = std::fs::remove_dir_all(dir);
 }

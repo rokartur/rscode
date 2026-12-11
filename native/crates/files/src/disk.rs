@@ -2,7 +2,7 @@
 //! `DiskFileSystemProviderClient` / Electron's `shell.trashItem`.
 
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 #[cfg(unix)]
@@ -19,7 +19,8 @@ pub struct Disk;
 
 /// `toFileSystemProviderError` of an errno exception, with Node's message (`ENOENT: no such file or directory, stat '/a'`).
 pub(crate) fn io_error(err: std::io::Error, syscall: &str, path: &Path) -> crate::FileError {
-    let (code, name, text) = match err.raw_os_error() {
+    let errno = if cfg!(windows) { windows_errno(&err) } else { err.raw_os_error() };
+    let (code, name, text) = match errno {
         Some(2) => ("ENOENT", FILE_NOT_FOUND, "no such file or directory"),
         Some(21) => ("EISDIR", FILE_IS_A_DIRECTORY, "illegal operation on a directory"),
         Some(20) => ("ENOTDIR", FILE_NOT_A_DIRECTORY, "not a directory"),
@@ -32,11 +33,26 @@ pub(crate) fn io_error(err: std::io::Error, syscall: &str, path: &Path) -> crate
     provider_error(name, format!("{code}: {text}, {syscall} '{}'", path.display()))
 }
 
+/// The errno libuv's `uv_translate_sys_error` gives a Win32 error, as the numbers `io_error` matches: a missing
+/// parent (`ERROR_PATH_NOT_FOUND`) is ENOENT too, access denied is EPERM.
+fn windows_errno(err: &std::io::Error) -> Option<i32> {
+    Some(match err.kind() {
+        ErrorKind::NotFound => 2,
+        ErrorKind::IsADirectory => 21,
+        ErrorKind::NotADirectory => 20,
+        ErrorKind::AlreadyExists => 17,
+        ErrorKind::PermissionDenied => 1,
+        ErrorKind::DirectoryNotEmpty => 66,
+        _ => return None,
+    })
+}
+
 /// The resource's path, refused as diskFileSystemProvider.ts `toFileSystemProviderError` reports Node's
-/// `ERR_UNC_HOST_NOT_ALLOWED` when its UNC host is not allowed.
-fn path(resource: &Resource) -> Result<&Path> {
-    let path = Path::new(&resource.path);
-    crate::unc::check_unc_access(path).map_err(|err| provider_error(UNKNOWN, crate::unc::provider_message(&err)))?;
+/// `ERR_UNC_HOST_NOT_ALLOWED` when its UNC host is not allowed. On Windows its `fsPath`: an extension's `URI.file`
+/// is `/c:/a` or has an authority, the port's own resources hold the path as opened, and `fsPath` reads both.
+fn path(resource: &Resource) -> Result<PathBuf> {
+    let path = fs_path(resource);
+    crate::unc::check_unc_access(&path).map_err(|err| provider_error(UNKNOWN, crate::unc::provider_message(&err)))?;
     Ok(path)
 }
 
@@ -95,6 +111,14 @@ pub fn write_locked(metadata: &std::fs::Metadata) -> bool {
 }
 
 /// `writeFile`'s checks of the `create` and `overwrite` options.
+/// A `file` resource's path on disk (`path` without the UNC check).
+pub fn fs_path(resource: &Resource) -> PathBuf {
+    match cfg!(windows) {
+        true => PathBuf::from(config::uri::fs_path(&resource.scheme, &resource.authority, &resource.path)),
+        false => PathBuf::from(&resource.path),
+    }
+}
+
 pub(crate) fn validate_write(file: &Path, create: bool, overwrite: bool) -> Result<()> {
     match (file.exists(), overwrite, create) {
         (true, false, _) => Err(provider_error(FILE_EXISTS, "File already exists")),
@@ -229,12 +253,12 @@ impl FileSystem for Disk {
     }
 
     fn stat(&mut self, resource: &Resource) -> Result<Stat> {
-        stat_path(path(resource)?)
+        stat_path(&path(resource)?)
     }
 
     /// Links report their target's type; entries that fail to stat are left out.
     fn read_dir(&mut self, resource: &Resource) -> Result<Vec<(String, u32)>> {
-        let folder = path(resource)?;
+        let folder = &path(resource)?;
         let entries = std::fs::read_dir(folder).map_err(|err| io_error(err, "scandir", folder))?;
         let mut children = Vec::new();
         for entry in entries.flatten() {
@@ -246,7 +270,7 @@ impl FileSystem for Disk {
 
     /// `openFileForRead`: a folder or anything but a regular file or a named pipe is refused.
     fn read_file(&mut self, resource: &Resource, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
-        let file = path(resource)?;
+        let file = &path(resource)?;
         let metadata = std::fs::metadata(file).map_err(|err| io_error(err, "open", file))?;
         if metadata.is_dir() {
             return Err(provider_error(FILE_IS_A_DIRECTORY, "File is a directory"));
@@ -264,7 +288,7 @@ impl FileSystem for Disk {
     }
 
     fn write_file(&mut self, resource: &Resource, content: &[u8], create: bool, overwrite: bool) -> Result<()> {
-        let file = path(resource)?;
+        let file = &path(resource)?;
         validate_write(file, create, overwrite)?;
         #[cfg(unix)]
         if std::fs::metadata(file).is_ok_and(|metadata| std::os::unix::fs::FileTypeExt::is_fifo(&metadata.file_type())) {
@@ -274,14 +298,14 @@ impl FileSystem for Disk {
     }
 
     fn mkdir(&mut self, resource: &Resource) -> Result<()> {
-        let folder = path(resource)?;
+        let folder = &path(resource)?;
         std::fs::create_dir(folder).map_err(|err| io_error(err, "mkdir", folder))
     }
 
     /// `use_trash` moves the item to the Trash as Electron's `shell.trashItem` (NSFileManager `trashItemAtURL`;
     /// on Linux the freedesktop.org trash, as GIO's `g_file_trash` that Electron calls there).
     fn delete(&mut self, resource: &Resource, recursive: bool, use_trash: bool) -> Result<()> {
-        let target = path(resource)?;
+        let target = &path(resource)?;
         if use_trash {
             #[cfg_attr(not(target_os = "macos"), allow(unused_mut, reason = "only macOS sets a delete method"))]
             let mut context = trash::TrashContext::default();
@@ -299,7 +323,7 @@ impl FileSystem for Disk {
     }
 
     fn rename(&mut self, from: &Resource, to: &Resource, overwrite: bool) -> Result<()> {
-        let (from, to) = (path(from)?, path(to)?);
+        let (from, to) = (&path(from)?, &path(to)?);
         if from == to {
             return Ok(());
         }
@@ -308,7 +332,7 @@ impl FileSystem for Disk {
     }
 
     fn copy(&mut self, from: &Resource, to: &Resource, overwrite: bool) -> Result<()> {
-        let (from, to) = (path(from)?, path(to)?);
+        let (from, to) = (&path(from)?, &path(to)?);
         if from == to {
             return Ok(());
         }

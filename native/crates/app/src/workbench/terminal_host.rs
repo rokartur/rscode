@@ -54,7 +54,7 @@ impl Workbench {
             "color": profile.color,
         });
         // `allowAutomationShell` resolves `terminal.integrated.automationProfile.osx`, else the same default.
-        let automation = self.setting("terminal.integrated.automationProfile.osx");
+        let automation = self.setting(&crate::terminal::profiles::setting("automationProfile"));
         let automation = if automation.is_object() { json!({ "profileName": "automationProfile", "path": automation["path"], "args": automation["args"], "isDefault": true }) } else { dto.clone() };
         self.host.send("ExtHostTerminalService", "$acceptDefaultProfile", vec![dto, automation]);
     }

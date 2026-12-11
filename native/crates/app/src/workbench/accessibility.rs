@@ -141,11 +141,8 @@ impl Workbench {
             Some("off") => false,
             #[cfg(target_os = "macos")]
             _ => objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
-            #[cfg(target_os = "linux")]
+            #[cfg(not(target_os = "macos"))]
             _ => crate::power::animations_disabled(),
-            // shortcut: motion never reduced by the OS yet; port/ledger.md M24 row app/src/workbench/accessibility.rs:531.
-            #[cfg(target_os = "windows")]
-            _ => false,
         }
     }
 
@@ -554,10 +551,10 @@ pub(crate) fn screen_reader_running() -> bool {
     SCREEN_READER_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-// shortcut: no screen reader detection on Windows yet; port/ledger.md M24 row app/src/workbench/accessibility.rs:531.
+/// Chromium on Windows: `SPI_GETSCREENREADER`, which Narrator, NVDA and JAWS set while they run.
 #[cfg(target_os = "windows")]
 pub(crate) fn screen_reader_running() -> bool {
-    false
+    crate::power::screen_reader()
 }
 
 #[cfg(target_os = "windows")]

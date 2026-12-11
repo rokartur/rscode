@@ -115,9 +115,11 @@ impl Decorations {
         }
         let mut bubbled = false;
         if include_children {
-            let prefix = format!("{}/", key(path).trim_end_matches('/'));
+            let separators = ['/', std::path::MAIN_SEPARATOR];
+            let folder = key(path);
+            let folder = folder.trim_end_matches(separators);
             for (child, entries) in &self.cache {
-                if !child.starts_with(&prefix) {
+                if !child.strip_prefix(folder).is_some_and(|rest| rest.starts_with(separators)) {
                     continue;
                 }
                 for (handle, entry) in entries {
