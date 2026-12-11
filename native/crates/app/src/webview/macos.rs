@@ -229,7 +229,7 @@ impl Drop for Native {
 }
 
 /// Shows `view` over `bounds`, in GPUI window coordinates.
-pub fn place(view: &NSView, window: &Window, bounds: Bounds<Pixels>) {
+pub fn place(view: &NSView, window: &Window, bounds: Bounds<Pixels>, _cx: &mut App) {
     let parent = gpui_view(window);
     let (x, width, height) = (f64::from(f32::from(bounds.origin.x)), f64::from(f32::from(bounds.size.width)), f64::from(f32::from(bounds.size.height)));
     let top = f64::from(f32::from(bounds.origin.y));
@@ -306,8 +306,8 @@ impl ClipView {
 
     /// Shows the clip over `bounds` in GPUI window coordinates, its webview at `webview` (relative to the clip's
     /// origin, as `hit_rects` are).
-    pub fn place(&self, webview: &WKWebView, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>) {
-        place(self, window, bounds);
+    pub fn place(&self, webview: &WKWebView, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, cx: &mut App) {
+        place(self, window, bounds, cx);
         let frame = ns_rect(webview_frame);
         if webview.frame() != frame {
             webview.setFrame(frame);

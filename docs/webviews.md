@@ -16,7 +16,7 @@ A webview is a native web view of the OS that shows an extension's HTML inside t
 | OS | View | Stands in for the service worker | Message handler |
 |---|---|---|---|
 | macOS | WKWebView, a subview of GPUI's NSView | a `WKURLSchemeHandler` on `https` (`app/src/webview/macos.rs::SchemeHandler`) | `WKScriptMessageHandler` |
-| Linux | WebKitGTK view in a GTK window reparented into GPUI's X11 window | a TLS proxy on loopback, set as the view's https proxy (`app/src/webview/linux.rs::serve`) | script message handler |
+| Linux | WebKitGTK view in a GTK offscreen window that GPUI draws from a dynamic texture, X11 and Wayland alike | a TLS proxy on loopback, set as the view's https proxy (`app/src/webview/linux.rs::serve`) | script message handler |
 | Windows | WebView2 in a child window of GPUI's HWND | a `WebResourceRequested` handler (`app/src/webview/windows.rs::answer`) | `chrome.webview.postMessage` |
 
 Every platform loads upstream's host page, `src/vs/workbench/contrib/webview/browser/pre/index.html`, unchanged, with the query `webviewElement.ts` gives its iframe (`app/src/webview.rs::host_page_url`). The page runs with `disableServiceWorker=true`: the native request handler answers what `service-worker.js` answers upstream. The reason for each seam is in the `//!` header of its file and in `port/notes.md`, "Milestone 17: webviews and notebooks".

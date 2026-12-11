@@ -1,23 +1,28 @@
-//! platform/webview on Linux: a WebKitGTK view in a GTK window reparented into GPUI's X11 window, loading upstream's
-//! host page (src/vs/workbench/contrib/webview/browser/pre/index.html) as macos.rs does. WebKitGTK refuses a scheme
-//! handler on `https`, so a TLS proxy on loopback, set as the view's https proxy, stands in for the service worker:
-//! it answers `https://*.vscode-webview.vscode-cdn.net` and `https://*.vscode-resource.vscode-cdn.net` with a
-//! certificate the view's context trusts for those hosts only, and tunnels every other host. A script message handler
-//! stands in for the window `message` event, as on macOS. GTK runs on GPUI's main thread, iterated by `pump_gtk`.
+//! platform/webview on Linux: a WebKitGTK view in a GTK offscreen window, loading upstream's host page
+//! (src/vs/workbench/contrib/webview/browser/pre/index.html) as macos.rs does. GPUI draws the view's pixels from a
+//! dynamic texture and hands it the pointer and the keys over its box, on X11 and Wayland alike: a Wayland surface cannot
+//! hold another client's (port/notes.md milestone 23, "Webviews"). WebKitGTK refuses a scheme handler on `https`, so a
+//! TLS proxy on loopback, set as the view's https proxy, stands in for the service worker: it answers
+//! `https://*.vscode-webview.vscode-cdn.net` and `https://*.vscode-resource.vscode-cdn.net` with a certificate the
+//! view's context trusts for those hosts only, and tunnels every other host. A script message handler stands in for the
+//! window `message` event, as on macOS. GTK runs on GPUI's main thread, iterated by `pump_gtk`.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::os::unix::fs::MetadataExt;
 use std::pin::Pin;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use async_openssl::SslStream;
 use futures::channel::oneshot;
 use futures::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
-use gpui::{App, Bounds, Pixels, Window};
+use gpui::{
+    AnyWindowHandle, App, Bounds, ContentMask, DevicePixels, DispatchPhase, DynamicTexture, Hitbox, HitboxBehavior, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollDelta, ScrollEvent,
+    Window, canvas, point, prelude::*, px, size,
+};
 use gtk::glib::translate::{FromGlibPtrFull, ToGlibPtr};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -34,36 +39,52 @@ use x11::xlib;
 
 use super::{BRIDGE_SCRIPT, HOST_SITE, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, is_subdomain};
 
-/// The native view of a webview, which `place` shows.
-pub type View = webkit2gtk::WebView;
+/// The view of a webview, which `place` shows.
+pub type View = Rc<Offscreen>;
 
 thread_local! {
     static SUPPORTED: OnceCell<bool> = const { OnceCell::new() };
+    /// Every live view, for `pump_gtk` to upload what GTK painted and to hand keys to the one with the keyboard.
+    static VIEWS: RefCell<Vec<Weak<Offscreen>>> = const { RefCell::new(Vec::new()) };
+    /// Set while a key the page left unhandled goes back through GPUI (`dispatch_page_keystroke`).
+    static PAGE_KEY: Cell<bool> = const { Cell::new(false) };
 }
 
-/// GTK lives on the thread that initialized it: GPUI's main thread on X11, which unit tests do not run on. GPUI on
-/// Wayland has no X window to hold the view.
+/// GTK lives on the thread that initialized it: GPUI's main thread, which unit tests do not run on.
 pub fn supported() -> bool {
-    SUPPORTED.with(|supported| *supported.get_or_init(|| std::thread::current().name() == Some("main") && gpui::guess_compositor() == "X11" && init_gtk()))
+    SUPPORTED.with(|supported| *supported.get_or_init(|| std::thread::current().name() == Some("main") && init_gtk()))
 }
 
-/// `gtk::init` with GDK restricted to X11 (a `GDK_BACKEND` naming another backend then fails init): `set_allowed_backends`
-/// only counts before GTK opens a display, and `embedded_window` needs that display to be X11.
+/// `gtk::init` on GPUI's backend: in GPUI's X11 session GDK is held to X11 before GTK opens a display (a Wayland
+/// desktop with `WAYLAND_DISPLAY` unset still offers GTK `wayland-0`), so message boxes can be transient for GPUI's
+/// window (`gpui_x_window`).
 fn init_gtk() -> bool {
-    if !gtk::is_initialized() {
+    if !gtk::is_initialized() && gpui::guess_compositor() == "X11" {
         gdk::set_allowed_backends("x11");
     }
-    gtk::init().is_ok() && gdk::Display::default().is_some_and(|display| display.is::<gdkx11::X11Display>())
+    gtk::init().is_ok()
 }
 
-/// Runs GTK's pending events from GPUI's loop, which has no glib main context to share.
+/// Runs GTK's pending events from GPUI's loop, which has no glib main context to share, then uploads what the views
+/// painted; the view with the keyboard takes the keys of its window.
 pub fn pump_gtk(cx: &mut App) {
+    cx.intercept_keystrokes(|event, window, cx| {
+        if PAGE_KEY.get() {
+            return;
+        }
+        let Some(view) = live_views().into_iter().find(|view| view.state.borrow().keyboard && view.state.borrow().window == Some(Window::window_handle(window))) else { return };
+        if view.send_key(&event.keystroke) {
+            cx.stop_propagation();
+        }
+    })
+    .detach();
     // shortcut: polls every 8 ms; hand glib's poll fds to GPUI's loop if the wakeups show up in power use.
     cx.spawn(async move |cx| {
         loop {
             if SUPPORTED.with(|supported| supported.get() == Some(&true)) {
                 let context = glib::MainContext::default();
                 while context.iteration(false) {}
+                cx.update(upload_painted);
             }
             cx.background_executor().timer(Duration::from_millis(8)).await;
         }
@@ -71,18 +92,433 @@ pub fn pump_gtk(cx: &mut App) {
     .detach();
 }
 
+/// A key the host page left unhandled (`did-keydown`), dispatched in GPUI without going back to the view.
+pub fn dispatch_page_keystroke(window: &mut Window, keystroke: Keystroke, cx: &mut App) {
+    PAGE_KEY.set(true);
+    window.dispatch_keystroke(keystroke, cx);
+    PAGE_KEY.set(false);
+}
+
+fn live_views() -> Vec<Rc<Offscreen>> {
+    VIEWS.with(|views| {
+        let mut views = views.borrow_mut();
+        views.retain(|view| view.strong_count() > 0);
+        views.iter().filter_map(Weak::upgrade).collect()
+    })
+}
+
+fn upload_painted(cx: &mut App) {
+    for view in live_views() {
+        let Some(handle) = view.state.borrow().window.filter(|_| view.state.borrow().damage.is_some()) else { continue };
+        let _ = handle.update(cx, |_, window, _| view.upload(window));
+    }
+}
+
+/// A WebKitGTK view in a GTK offscreen window, and the texture GPUI draws it from.
+pub struct Offscreen {
+    web: webkit2gtk::WebView,
+    window: gtk::OffscreenWindow,
+    state: RefCell<OffscreenState>,
+}
+
+#[derive(Default)]
+struct OffscreenState {
+    /// The GPUI window the view was last placed in.
+    window: Option<AnyWindowHandle>,
+    /// GPUI's scale over GTK's: GTK pixels per GPUI pixel, the page's zoom.
+    zoom: f64,
+    /// The part of the view GPUI shows, in device pixels from the view's origin, and the texture holding it.
+    shown: Bounds<DevicePixels>,
+    texture: Option<(DynamicTexture, gpui::Size<DevicePixels>)>,
+    /// What GTK painted since the last upload, in device pixels from the view's origin.
+    damage: Option<Bounds<DevicePixels>>,
+    keyboard: bool,
+    hovered: bool,
+    pressed: bool,
+}
+
+impl Drop for Offscreen {
+    fn drop(&mut self) {
+        if let Some((texture, _)) = self.state.get_mut().texture.take() {
+            texture.remove();
+        }
+    }
+}
+
+impl Offscreen {
+    fn new(web: webkit2gtk::WebView) -> Rc<Self> {
+        let window = gtk::OffscreenWindow::new();
+        window.add(&web);
+        let view = Rc::new(Offscreen { web, window, state: RefCell::new(OffscreenState { zoom: 1., ..Default::default() }) });
+        let weak = Rc::downgrade(&view);
+        view.window.connect_damage_event(move |window, event| {
+            let Some(view) = weak.upgrade() else { return false };
+            let scale = window.scale_factor();
+            let area = event.area();
+            let painted = Bounds::new(point(DevicePixels(area.x() * scale), DevicePixels(area.y() * scale)), size(DevicePixels(area.width() * scale), DevicePixels(area.height() * scale)));
+            let mut state = view.state.borrow_mut();
+            state.damage = Some(state.damage.map_or(painted, |damage| damage.union(&painted)));
+            false
+        });
+        view.window.show_all();
+        VIEWS.with(|views| views.borrow_mut().push(Rc::downgrade(&view)));
+        view
+    }
+
+    /// Sizes the view to `frame` and shows its part inside `clip`, all in GPUI window coordinates; the pointer reaches
+    /// the view over `hit_rects` only, never over `hole`, which the view also leaves undrawn.
+    fn show(self: &Rc<Self>, window: &mut Window, frame: Bounds<Pixels>, clip: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, cx: &mut App) {
+        let scale = window.scale_factor();
+        let zoom = f64::from(scale) / f64::from(self.window.scale_factor());
+        let gtk_size = |pixels: Pixels| ((f64::from(f32::from(pixels)) * zoom).round() as i32).max(1);
+        let (width, height) = (gtk_size(frame.size.width), gtk_size(frame.size.height));
+        if self.window.size() != (width, height) {
+            self.web.set_size_request(width, height);
+            self.window.resize(width, height);
+        }
+        let device = |pixels: Pixels| DevicePixels((f32::from(pixels) * scale).round() as i32);
+        let visible = clip.intersect(&frame);
+        let shown = Bounds::new(point(device(visible.origin.x - frame.origin.x), device(visible.origin.y - frame.origin.y)), size(device(visible.size.width), device(visible.size.height)));
+        {
+            let mut state = self.state.borrow_mut();
+            state.window = Some(Window::window_handle(window));
+            if state.zoom != zoom {
+                state.zoom = zoom;
+                self.web.set_zoom_level(zoom);
+            }
+            if state.shown != shown {
+                state.shown = shown;
+                state.damage = Some(shown);
+            }
+        }
+        let pieces = |rects: &[Bounds<Pixels>]| -> Vec<Bounds<Pixels>> { rects.iter().map(|rect| rect.intersect(&visible)).filter(|rect| !rect.is_empty()).flat_map(|rect| subtract(rect, hole)).collect() };
+        let (painted, hit) = (pieces(&[visible]), pieces(&hit_rects));
+        let view = self.clone();
+        let mut element = canvas(
+            move |_, window, _| hit.iter().map(|rect| window.insert_hitbox(*rect, HitboxBehavior::BlockMouse)).collect::<Vec<Hitbox>>(),
+            move |_, hitboxes, window, _| {
+                if let Some((texture, _)) = view.state.borrow().texture {
+                    let shown = view.state.borrow().shown;
+                    let logical = |pixels: DevicePixels| px(pixels.0 as f32 / scale);
+                    let bounds = Bounds::new(frame.origin + point(logical(shown.origin.x), logical(shown.origin.y)), size(logical(shown.size.width), logical(shown.size.height)));
+                    for piece in &painted {
+                        window.with_content_mask(Some(ContentMask { bounds: *piece }), |window| {
+                            let _ = window.paint_dynamic_texture(bounds, texture);
+                        });
+                    }
+                }
+                view.listen(window, frame.origin, Rc::new(hitboxes));
+            },
+        )
+        .w(clip.size.width)
+        .h(clip.size.height)
+        .into_any_element();
+        // A deferred element is drawn laid out, as `gpui::deferred` lays out its child before deferring it.
+        element.layout_as_root(clip.size.into(), window, cx);
+        window.defer_draw(element, clip.origin, 1, None);
+    }
+
+    /// Hands GTK the pointer over the view's hitboxes, and while a button is held, everywhere.
+    fn listen(self: &Rc<Self>, window: &mut Window, origin: gpui::Point<Pixels>, hitboxes: Rc<Vec<Hitbox>>) {
+        let over = |hitboxes: &[Hitbox], window: &Window| hitboxes.iter().any(|hitbox| hitbox.is_hovered(window));
+        let (view, boxes) = (self.clone(), hitboxes.clone());
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            let hovered = over(&boxes, window);
+            let (was_hovered, pressed) = {
+                let mut state = view.state.borrow_mut();
+                (std::mem::replace(&mut state.hovered, hovered), state.pressed)
+            };
+            if hovered || pressed {
+                view.send_pointer(gdk::ffi::GDK_MOTION_NOTIFY, event.position - origin, 0, event.modifiers);
+            } else if was_hovered {
+                view.send_pointer(gdk::ffi::GDK_LEAVE_NOTIFY, event.position - origin, 0, event.modifiers);
+            }
+        });
+        let (view, boxes) = (self.clone(), hitboxes.clone());
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble || !over(&boxes, window) {
+                return;
+            }
+            cx.stop_propagation();
+            view.take_keyboard();
+            view.state.borrow_mut().pressed = true;
+            let button = gdk_button(event.button);
+            view.send_pointer(gdk::ffi::GDK_BUTTON_PRESS, event.position - origin, button, event.modifiers);
+            // GTK follows a second and a third press with its double and triple press events.
+            match event.click_count {
+                2 => view.send_pointer(gdk::ffi::GDK_DOUBLE_BUTTON_PRESS, event.position - origin, button, event.modifiers),
+                3 => view.send_pointer(gdk::ffi::GDK_TRIPLE_BUTTON_PRESS, event.position - origin, button, event.modifiers),
+                _ => {}
+            }
+        });
+        let view = self.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
+            if phase != DispatchPhase::Bubble || !std::mem::take(&mut view.state.borrow_mut().pressed) {
+                return;
+            }
+            view.send_pointer(gdk::ffi::GDK_BUTTON_RELEASE, event.position - origin, gdk_button(event.button), event.modifiers);
+        });
+        let (view, boxes) = (self.clone(), hitboxes);
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble || !over(&boxes, window) {
+                return;
+            }
+            cx.stop_propagation();
+            // GDK's smooth deltas count lines down and right; WebKitGTK scrolls 40 pixels per line.
+            let (x, y) = match event.delta {
+                ScrollDelta::Lines(lines) => (-f64::from(lines.x), -f64::from(lines.y)),
+                ScrollDelta::Pixels(pixels) => (-f64::from(f32::from(pixels.x)) / 40., -f64::from(f32::from(pixels.y)) / 40.),
+            };
+            view.send_scroll(event.position - origin, x, y, event.modifiers);
+        });
+    }
+
+    /// Copies what GTK painted inside the shown part into the texture.
+    fn upload(&self, window: &mut Window) {
+        let mut state = self.state.borrow_mut();
+        let Some(damage) = state.damage.take() else { return };
+        let shown = state.shown;
+        if shown.is_empty() {
+            return;
+        }
+        let rebuild = state.texture.is_none_or(|(_, size)| size != shown.size);
+        let region = if rebuild { shown } else { damage.intersect(&shown) };
+        if region.is_empty() {
+            return;
+        }
+        let Some((bytes, stride)) = self.read(region) else { return };
+        if rebuild {
+            if let Some((texture, _)) = state.texture.take() {
+                window.remove_dynamic_texture(texture);
+            }
+            state.texture = window.create_dynamic_texture(shown.size, &bytes, stride).ok().map(|texture| (texture, shown.size));
+            window.refresh();
+            return;
+        }
+        let (texture, _) = state.texture.expect("not rebuilt");
+        let at = Bounds::new(point(region.origin.x - shown.origin.x, region.origin.y - shown.origin.y), region.size);
+        if window.update_dynamic_texture(texture, at, &bytes, stride).is_err() {
+            // The renderer still holds earlier uploads; this region goes again after the next frame.
+            state.damage = Some(region);
+        }
+    }
+
+    /// The view's pixels in `region` (device pixels) as straight-alpha BGRA rows, and their stride.
+    fn read(&self, region: Bounds<DevicePixels>) -> Option<(Vec<u8>, u32)> {
+        let surface = self.window.surface()?;
+        let mut image = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, region.size.width.0, region.size.height.0).ok()?;
+        {
+            let context = gtk::cairo::Context::new(&image).ok()?;
+            context.translate(-f64::from(region.origin.x.0), -f64::from(region.origin.y.0));
+            let scale = f64::from(self.window.scale_factor());
+            context.scale(scale, scale);
+            context.set_source_surface(&surface, 0., 0.).ok()?;
+            context.set_operator(gtk::cairo::Operator::Source);
+            context.paint().ok()?;
+        }
+        image.flush();
+        let stride = image.stride() as u32;
+        let mut bytes = image.data().ok()?.to_vec();
+        // Cairo's ARGB32 is BGRA in memory, premultiplied; GPUI's sprites take straight alpha.
+        for pixel in bytes.chunks_exact_mut(4) {
+            let alpha = u32::from(pixel[3]);
+            if alpha != 0 && alpha != 255 {
+                for channel in &mut pixel[..3] {
+                    *channel = (u32::from(*channel) * 255 / alpha).min(255) as u8;
+                }
+            }
+        }
+        Some((bytes, stride))
+    }
+
+    fn take_keyboard(&self) {
+        if std::mem::replace(&mut self.state.borrow_mut().keyboard, true) {
+            return;
+        }
+        self.send_focus(true);
+        self.web.grab_focus();
+    }
+
+    fn release_keyboard(&self) {
+        if std::mem::replace(&mut self.state.borrow_mut().keyboard, false) {
+            self.send_focus(false);
+        }
+    }
+
+    fn send_pointer(&self, kind: gdk::ffi::GdkEventType, position: gpui::Point<Pixels>, button: u32, modifiers: gpui::Modifiers) {
+        let Some(target) = self.web.window() else { return };
+        let zoom = self.state.borrow().zoom;
+        let (x, y) = (f64::from(f32::from(position.x)) * zoom, f64::from(f32::from(position.y)) * zoom);
+        // SAFETY: a new event of `kind`, whose union member matches it; the event owns the window reference it is
+        // given and frees it with the event.
+        unsafe {
+            let event = gdk::ffi::gdk_event_new(kind);
+            match kind {
+                gdk::ffi::GDK_MOTION_NOTIFY => {
+                    let motion = &mut (*event).motion;
+                    (motion.window, motion.send_event, motion.x, motion.y, motion.x_root, motion.y_root, motion.state) = (target.to_glib_full(), 1, x, y, x, y, gdk_state(modifiers));
+                }
+                gdk::ffi::GDK_LEAVE_NOTIFY => {
+                    let crossing = &mut (*event).crossing;
+                    (crossing.window, crossing.send_event, crossing.x, crossing.y, crossing.x_root, crossing.y_root) = (target.to_glib_full(), 1, x, y, x, y);
+                }
+                _ => {
+                    let press = &mut (*event).button;
+                    (press.window, press.send_event, press.x, press.y, press.x_root, press.y_root, press.button, press.state) = (target.to_glib_full(), 1, x, y, x, y, button, gdk_state(modifiers));
+                }
+            }
+            dispatch(event, false);
+        }
+    }
+
+    fn send_scroll(&self, position: gpui::Point<Pixels>, delta_x: f64, delta_y: f64, modifiers: gpui::Modifiers) {
+        let Some(target) = self.web.window() else { return };
+        let zoom = self.state.borrow().zoom;
+        let (x, y) = (f64::from(f32::from(position.x)) * zoom, f64::from(f32::from(position.y)) * zoom);
+        // SAFETY: a new scroll event, filled through its union member; it owns the window reference.
+        unsafe {
+            let event = gdk::ffi::gdk_event_new(gdk::ffi::GDK_SCROLL);
+            let scroll = &mut (*event).scroll;
+            (scroll.window, scroll.send_event, scroll.x, scroll.y, scroll.x_root, scroll.y_root, scroll.state) = (target.to_glib_full(), 1, x, y, x, y, gdk_state(modifiers));
+            (scroll.direction, scroll.delta_x, scroll.delta_y) = (gdk::ffi::GDK_SCROLL_SMOOTH, delta_x, delta_y);
+            dispatch(event, false);
+        }
+    }
+
+    /// Focus and key events go to the view's own window: sent to the offscreen toplevel, GTK asks X for the pointer
+    /// of a window X does not have (a BadWindow that GDK's error handler exits on).
+    fn send_focus(&self, focused: bool) {
+        let Some(target) = self.web.window() else { return };
+        // SAFETY: a new focus change event, filled through its union member; it owns the window reference.
+        unsafe {
+            let event = gdk::ffi::gdk_event_new(gdk::ffi::GDK_FOCUS_CHANGE);
+            let focus = &mut (*event).focus_change;
+            (focus.window, focus.send_event, focus.in_) = (target.to_glib_full(), 1, i16::from(focused));
+            dispatch(event, true);
+        }
+    }
+
+    /// Presses and releases `keystroke` in the view; false for a key GTK has no key value for.
+    fn send_key(&self, keystroke: &Keystroke) -> bool {
+        let Some(keyval) = gdk_keyval(keystroke) else { return false };
+        let Some(target) = self.web.window() else { return false };
+        let keymap = gdk::Keymap::for_display(&target.display());
+        let keycode = keymap.and_then(|keymap| keymap.entries_for_keyval(keyval).first().map(|key| key.keycode())).unwrap_or(0);
+        for kind in [gdk::ffi::GDK_KEY_PRESS, gdk::ffi::GDK_KEY_RELEASE] {
+            // SAFETY: a new key event, filled through its union member; it owns the window reference.
+            unsafe {
+                let event = gdk::ffi::gdk_event_new(kind);
+                let key = &mut (*event).key;
+                (key.window, key.send_event, key.keyval, key.hardware_keycode, key.state) = (target.to_glib_full(), 1, keyval, keycode as u16, gdk_state(keystroke.modifiers));
+                dispatch(event, true);
+            }
+        }
+        true
+    }
+}
+
+/// Hands `event` to GTK, with the seat's keyboard or pointer as its device (a headless compositor has no seat), then
+/// frees it.
+///
+/// # Safety
+/// `event` is a new event this call takes.
+unsafe fn dispatch(event: *mut gdk::ffi::GdkEvent, keyboard: bool) {
+    let seat = gdk::Display::default().and_then(|display| display.default_seat());
+    let device = seat.and_then(|seat| if keyboard { seat.keyboard() } else { seat.pointer() });
+    // SAFETY: `event` is the caller's new event; GTK copies what it keeps of it.
+    unsafe {
+        if let Some(device) = device {
+            gdk::ffi::gdk_event_set_device(event, device.to_glib_none().0);
+        }
+        gtk::ffi::gtk_main_do_event(event);
+        gdk::ffi::gdk_event_free(event);
+    }
+}
+
+fn gdk_button(button: MouseButton) -> u32 {
+    match button {
+        MouseButton::Left => 1,
+        MouseButton::Middle => 2,
+        MouseButton::Right => 3,
+        MouseButton::Navigate(gpui::NavigationDirection::Back) => 8,
+        MouseButton::Navigate(gpui::NavigationDirection::Forward) => 9,
+    }
+}
+
+fn gdk_state(modifiers: gpui::Modifiers) -> u32 {
+    let mut state = 0;
+    for (held, mask) in [(modifiers.shift, gdk::ffi::GDK_SHIFT_MASK), (modifiers.control, gdk::ffi::GDK_CONTROL_MASK), (modifiers.alt, gdk::ffi::GDK_MOD1_MASK), (modifiers.platform, gdk::ffi::GDK_SUPER_MASK)] {
+        if held {
+            state |= mask;
+        }
+    }
+    state
+}
+
+/// The GDK key value of `keystroke`: the character it types unless a command modifier is held, else its key's.
+fn gdk_keyval(keystroke: &Keystroke) -> Option<u32> {
+    let modifiers = keystroke.modifiers;
+    let command = modifiers.control || modifiers.alt || modifiers.platform;
+    let mut chars = keystroke.key_char.as_deref().filter(|_| !command).unwrap_or(&keystroke.key).chars();
+    if let (Some(char), None) = (chars.next(), chars.next()) {
+        let char = if modifiers.shift { char.to_ascii_uppercase() } else { char };
+        // SAFETY: a pure lookup.
+        return Some(unsafe { gdk::ffi::gdk_unicode_to_keyval(char as u32) });
+    }
+    let named = match keystroke.key.as_str() {
+        "enter" => "Return",
+        "backspace" => "BackSpace",
+        "tab" => "Tab",
+        "escape" => "Escape",
+        "delete" => "Delete",
+        "insert" => "Insert",
+        "left" => "Left",
+        "right" => "Right",
+        "up" => "Up",
+        "down" => "Down",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "Page_Up",
+        "pagedown" => "Page_Down",
+        "space" => "space",
+        key if key.starts_with('f') && key[1..].parse::<u8>().is_ok() => return keyval_from_name(&key.to_uppercase()),
+        _ => return None,
+    };
+    keyval_from_name(named)
+}
+
+/// `gdk_keyval_from_name`, `None` for GDK_KEY_VoidSymbol.
+fn keyval_from_name(name: &str) -> Option<u32> {
+    let name = std::ffi::CString::new(name).ok()?;
+    // SAFETY: a pure lookup of a NUL-terminated name.
+    let keyval = unsafe { gdk::ffi::gdk_keyval_from_name(name.as_ptr()) };
+    (keyval != 0xff_ffff).then_some(keyval)
+}
+
+/// `rect` without `hole`: up to four rects around it.
+fn subtract(rect: Bounds<Pixels>, hole: Option<Bounds<Pixels>>) -> Vec<Bounds<Pixels>> {
+    let Some(hole) = hole.map(|hole| hole.intersect(&rect)).filter(|hole| !hole.is_empty()) else { return vec![rect] };
+    let (left, top, right, bottom) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    let pieces = [
+        Bounds::from_corners(point(left, top), point(right, hole.top())),
+        Bounds::from_corners(point(left, hole.bottom()), point(right, bottom)),
+        Bounds::from_corners(point(left, hole.top()), point(hole.left(), hole.bottom())),
+        Bounds::from_corners(point(hole.right(), hole.top()), point(right, hole.bottom())),
+    ];
+    pieces.into_iter().filter(|piece| !piece.is_empty()).collect()
+}
+
 pub(super) struct Native {
     view: View,
-    /// The GTK window the view sits in until a `ClipView` takes it.
-    window: gtk::Window,
     content: UserContentManager,
     proxy: gio::SocketService,
-    /// GPUI's X window, which gets the keyboard back.
-    parent: xlib::Window,
 }
 
 impl Native {
-    pub(super) fn new(window: &Window, resources: Rc<Resources>, url: String) -> Self {
+    pub(super) fn new(_window: &Window, resources: Rc<Resources>, url: String) -> Self {
         let context = WebContext::new_ephemeral();
         let (certificate, tls) = proxy_certificate();
         let proxy = gio::SocketService::new();
@@ -109,18 +545,11 @@ impl Native {
         });
         content.add_script(&UserScript::new(BRIDGE_SCRIPT, UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
 
-        let view = webkit2gtk::WebView::builder().web_context(&context).user_content_manager(&content).build();
+        let web = webkit2gtk::WebView::builder().web_context(&context).user_content_manager(&content).build();
         // The page background shows until the host page paints, as the transparent iframe does upstream.
-        view.set_background_color(&gdk::RGBA::new(0., 0., 0., 0.));
-        view.connect_button_press_event(|view, _| {
-            focus_x_window(view);
-            glib::Propagation::Proceed
-        });
-        let parent = gpui_x_window(window);
-        let gtk_window = embedded_window(parent);
-        gtk_window.add(&view);
-        load_with_http_rules(&view, &content, url);
-        Native { view, window: gtk_window, content, proxy, parent }
+        web.set_background_color(&gdk::RGBA::new(0., 0., 0., 0.));
+        load_with_http_rules(&web, &content, url);
+        Native { view: Offscreen::new(web), content, proxy }
     }
 
     pub(super) fn view(&self) -> View {
@@ -128,58 +557,44 @@ impl Native {
     }
 
     pub(super) fn hide(&self) {
-        if !self.view.is_visible() {
-            return;
-        }
         self.release_keyboard();
-        self.view.hide();
-        self.window.hide();
     }
 
     /// WebKitGTK's editing commands in the page, as Ctrl+C runs them, for the reason macos.rs gives.
     pub(super) fn clipboard_command(&self, command: &str) {
-        self.view.execute_editing_command(match command {
+        self.view.web.execute_editing_command(match command {
             "cut" => "Cut",
             "copy" => "Copy",
             _ => "Paste",
         });
     }
 
-    /// Gives the view's X window the keyboard, as a click into it does.
+    /// Gives the view the keyboard, as a click into it does.
     pub(super) fn take_keyboard(&self) {
-        if !self.has_keyboard() {
-            focus_x_window(&self.view);
-        }
+        self.view.take_keyboard();
     }
 
-    /// Gives the keyboard back to GPUI's X window.
+    /// Gives the keyboard back to GPUI.
     pub(super) fn release_keyboard(&self) {
-        if self.has_keyboard() {
-            set_input_focus(self.parent);
-        }
+        self.view.release_keyboard();
     }
 
-    /// Whether the X window holding the view has the keyboard.
     pub(super) fn has_keyboard(&self) -> bool {
-        let Some(holder) = x_window_of(&self.view) else { return false };
-        let (mut focused, mut revert) = (0, 0);
-        // SAFETY: GTK's open X display; the out pointers are locals.
-        unsafe { xlib::XGetInputFocus(x_display(), &mut focused, &mut revert) };
-        focused == holder
+        self.view.state.borrow().keyboard
     }
 
     /// The Web Inspector of the view.
     pub(super) fn open_inspector(&self) {
-        if let Some(settings) = WebViewExt::settings(&self.view) {
+        if let Some(settings) = WebViewExt::settings(&self.view.web) {
             settings.set_enable_developer_extras(true);
         }
-        if let Some(inspector) = self.view.inspector() {
+        if let Some(inspector) = self.view.web.inspector() {
             inspector.show();
         }
     }
 
     pub(super) fn evaluate(&self, script: &str) {
-        self.view.evaluate_javascript(script, None, None, None::<&gio::Cancellable>, |_| {});
+        self.view.web.evaluate_javascript(script, None, None, None::<&gio::Cancellable>, |_| {});
     }
 }
 
@@ -217,157 +632,52 @@ impl Drop for Native {
         self.release_keyboard();
         self.proxy.stop();
         self.proxy.close();
-        // SAFETY: the view and its own window are this webview's; a clip view holding the view drops its reference.
+        // SAFETY: the view and its offscreen window are this webview's; nothing else holds the GTK widgets.
         unsafe {
-            self.view.destroy();
-            self.window.destroy();
+            self.view.web.destroy();
+            self.view.window.destroy();
         }
     }
 }
 
-/// Shows `view` over `bounds`, in GPUI window coordinates.
-pub fn place(view: &View, window: &Window, bounds: Bounds<Pixels>) {
-    let Some(holder) = view.toplevel().and_then(|toplevel| toplevel.downcast::<gtk::Window>().ok()) else { return };
-    move_window(&holder, window, bounds);
-    view.show();
-    holder.show();
+/// Shows `view` over `bounds`, in GPUI window coordinates. Called from prepaint.
+pub fn place(view: &View, window: &mut Window, bounds: Bounds<Pixels>, cx: &mut App) {
+    view.show(window, bounds, bounds, vec![bounds], None, cx);
 }
 
-/// The notebook's back layer webview (backLayerWebView.ts) lies behind the cells upstream; here it floats over GPUI's
-/// layer, so a clip window holds it: it shows the webview inside the notebook list only, and presses reach the
-/// webview over its outputs and markdown previews only, GPUI's cells everywhere else.
-pub struct ClipView {
-    window: gtk::Window,
-    fixed: gtk::Fixed,
-    /// The input shape last set: the hit rects without the hole, in clip coordinates.
-    shape: RefCell<Option<(Vec<gdk::Rectangle>, Option<gdk::Rectangle>)>>,
-}
+/// The notebook's back layer webview (backLayerWebView.ts) lies behind the cells upstream; here GPUI draws it over its
+/// layer inside the notebook list only, and presses reach the webview over its outputs and markdown previews only,
+/// GPUI's cells everywhere else.
+pub struct ClipView;
 
 impl ClipView {
-    pub fn hide(&self) {
-        self.window.hide();
+    pub fn hide(&self) {}
+
+    pub fn remove(&self) {}
+
+    pub fn new(_window: &Window, _webview: &Webview) -> Retained<Self> {
+        Rc::new(ClipView)
     }
 
-    pub fn remove(&self) {
-        // SAFETY: the clip window is this clip view's; the webview it holds keeps its own reference.
-        unsafe { self.window.destroy() };
-    }
-
-    /// A hidden clip window over `window` holding `webview`.
-    pub fn new(window: &Window, webview: &Webview) -> Retained<Self> {
-        let clip = embedded_window(gpui_x_window(window));
-        let fixed = gtk::Fixed::new();
-        clip.add(&fixed);
-        let native = &webview.native;
-        native.window.remove(&native.view);
-        fixed.put(&native.view, 0, 0);
-        native.view.show();
-        fixed.show();
-        Rc::new(ClipView { window: clip, fixed, shape: RefCell::default() })
-    }
-
-    /// Shows the clip over `bounds` in GPUI window coordinates, its webview at `webview` (relative to the clip's
-    /// origin, as `hit_rects` are).
-    pub fn place(&self, webview: &View, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>) {
-        move_window(&self.window, window, bounds);
-        let frame = gtk_rect(&self.window, window, webview_frame);
-        self.fixed.move_(webview, frame.x(), frame.y());
-        webview.set_size_request(frame.width(), frame.height());
-        self.window.show();
-        let rects: Vec<gdk::Rectangle> = hit_rects.into_iter().map(|rect| gtk_rect(&self.window, window, rect)).collect();
-        let hole = hole.map(|hole| gtk_rect(&self.window, window, hole));
-        if self.shape.borrow().as_ref() != Some(&(rects.clone(), hole)) {
-            self.set_shapes(&rects, hole);
-            *self.shape.borrow_mut() = Some((rects, hole));
-        }
-    }
-
-    /// Presses reach the clip over `rects` only, never over `hole` (a GPUI widget over the clip: the notebook find
-    /// widget), which the clip also leaves undrawn.
-    fn set_shapes(&self, rects: &[gdk::Rectangle], hole: Option<gdk::Rectangle>) {
-        let Some(gdk_window) = self.window.window() else { return };
-        let input = gtk::cairo::Region::create();
-        for rect in rects {
-            let _ = input.union_rectangle(&cairo_rect(rect));
-        }
-        let drawn = gtk::cairo::Region::create_rectangle(&gtk::cairo::RectangleInt::new(0, 0, i32::MAX / 2, i32::MAX / 2));
-        if let Some(hole) = hole {
-            let _ = input.subtract_rectangle(&cairo_rect(&hole));
-            let _ = drawn.subtract_rectangle(&cairo_rect(&hole));
-        }
-        gdk_window.input_shape_combine_region(&input, 0, 0);
-        gdk_window.shape_combine_region(Some(&drawn), 0, 0);
+    /// Shows the webview inside `bounds` (GPUI window coordinates), its frame at `webview_frame`, and hit rects and the
+    /// hole relative to the clip's origin. Called from prepaint.
+    pub fn place(&self, webview: &View, window: &mut Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, cx: &mut App) {
+        let absolute = |rect: Bounds<Pixels>| Bounds::new(bounds.origin + rect.origin, rect.size);
+        webview.show(window, absolute(webview_frame), bounds, hit_rects.into_iter().map(absolute).collect(), hole.map(absolute), cx);
     }
 }
 
-fn cairo_rect(rect: &gdk::Rectangle) -> gtk::cairo::RectangleInt {
-    gtk::cairo::RectangleInt::new(rect.x(), rect.y(), rect.width(), rect.height())
-}
-
-/// `bounds` in GPUI's logical pixels as GTK's, which count device pixels over GTK's own scale.
-fn gtk_rect(holder: &gtk::Window, window: &Window, bounds: Bounds<Pixels>) -> gdk::Rectangle {
-    let scale = window.scale_factor() / holder.scale_factor() as f32;
-    let value = |pixels: Pixels| (f32::from(pixels) * scale).round() as i32;
-    gdk::Rectangle::new(value(bounds.origin.x), value(bounds.origin.y), value(bounds.size.width).max(1), value(bounds.size.height).max(1))
-}
-
-fn move_window(holder: &gtk::Window, window: &Window, bounds: Bounds<Pixels>) {
-    let rect = gtk_rect(holder, window, bounds);
-    if holder.position() != (rect.x(), rect.y()) {
-        holder.move_(rect.x(), rect.y());
+/// GPUI's X window, which a GTK message box is transient for; `None` unless GPUI and GTK both run on X11.
+pub fn gpui_x_window(window: &Window) -> Option<xlib::Window> {
+    if !supported() || !gdk::Display::default().is_some_and(|display| display.is::<gdkx11::X11Display>()) {
+        return None;
     }
-    if holder.size() != (rect.width(), rect.height()) {
-        holder.resize(rect.width(), rect.height());
-    }
-}
-
-/// A hidden, undecorated GTK window whose X window is a child of `parent`.
-fn embedded_window(parent: xlib::Window) -> gtk::Window {
-    let window = gtk::Window::new(gtk::WindowType::Popup);
-    window.realize();
-    let display = gdk::Display::default().expect("GTK has a display").downcast::<gdkx11::X11Display>().expect("GTK on X11");
-    let parent = gdkx11::X11Window::foreign_new_for_display(&display, parent);
-    window.window().expect("a realized window").reparent(parent.upcast_ref::<gdk::Window>(), 0, 0);
-    window
-}
-
-pub fn gpui_x_window(window: &Window) -> xlib::Window {
-    let handle = HasWindowHandle::window_handle(window).expect("an open window has a handle");
+    let handle = HasWindowHandle::window_handle(window).ok()?;
     match handle.as_raw() {
-        RawWindowHandle::Xcb(handle) => handle.window.get().into(),
-        RawWindowHandle::Xlib(handle) => handle.window,
-        _ => unreachable!("`supported` holds GPUI to X11"),
+        RawWindowHandle::Xcb(handle) => Some(handle.window.get().into()),
+        RawWindowHandle::Xlib(handle) => Some(handle.window),
+        _ => None,
     }
-}
-
-fn x_window_of(view: &View) -> Option<xlib::Window> {
-    let window = view.toplevel()?.window()?;
-    Some(window.downcast::<gdkx11::X11Window>().ok()?.xid())
-}
-
-fn focus_x_window(view: &View) {
-    if let Some(window) = x_window_of(view) {
-        set_input_focus(window);
-    }
-    view.grab_focus();
-}
-
-fn set_input_focus(window: xlib::Window) {
-    // A window not mapped yet answers BadMatch, which GDK's default X error handler aborts on.
-    gdk::error_trap_push();
-    // SAFETY: GTK's open X display and a window of GPUI or GTK. A reparented window is no toplevel, so no window
-    // manager gives it the focus; X does on this request.
-    unsafe {
-        xlib::XSetInputFocus(x_display(), window, xlib::RevertToParent, xlib::CurrentTime);
-        xlib::XFlush(x_display());
-    }
-    gdk::error_trap_pop_ignored();
-}
-
-fn x_display() -> *mut xlib::Display {
-    let display = gdk::Display::default().expect("GTK has a display").downcast::<gdkx11::X11Display>().expect("GTK on X11");
-    // SAFETY: an X11 display GTK keeps open.
-    unsafe { gdkx11::ffi::gdk_x11_display_get_xdisplay(display.to_glib_none().0) }
 }
 
 /// The proxy's certificate, for the view's context to trust, and the TLS context serving it, made once per process.

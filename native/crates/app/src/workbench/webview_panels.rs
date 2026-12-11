@@ -288,7 +288,7 @@ impl Workbench {
                 canvas(
                     move |bounds, window, cx| {
                         if let Some(view) = &view {
-                            webview::place(view, window, bounds);
+                            webview::place(view, window, bounds, cx);
                         }
                         if let Some(shown) = &shown {
                             shown.set_background(background, cx);
@@ -561,7 +561,7 @@ impl Workbench {
                 // Deferred: the keystroke interceptors update the workbench, which this handler is updating.
                 if let Some(keystroke) = keystroke(&data).filter(|_| !element || prevented_by_host_page(&data)) {
                     window.defer(cx, move |window, cx| {
-                        window.dispatch_keystroke(keystroke, cx);
+                        webview::dispatch_page_keystroke(window, keystroke, cx);
                     });
                 }
             }
