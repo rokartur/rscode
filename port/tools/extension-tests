@@ -2,7 +2,7 @@
 # Runs a built-in extension's integration tests (its out/test, as .vscode-test.js and scripts/test-integration.sh run
 # them on the reference) against rscode and prints mocha's summary.
 # Usage, from the repo root on the Studio: port/tools/extension-tests <extension> [workspace folder]
-# The extension and its compiled tests come from the untouched 1.148.0 reference checkout, copied next to the
+# The extension and its compiled tests come from the untouched 1.150.0 reference checkout, copied next to the
 # reference's test runner as the tests' `../../../../test/integration/electron/testrunner` import expects; the
 # workspace is a new empty folder unless one is given (.vscode-test.js's `<label>out-<n>` temp folders); a relative
 # one is a folder of the extension's copy (markdown-language-features runs in `test-workspace`).
