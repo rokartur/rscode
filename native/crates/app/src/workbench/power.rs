@@ -58,12 +58,14 @@ impl Workbench {
         .detach();
         cx.spawn(async move |workbench, cx| {
             while display.next().await.is_some() {
-                // accessibilityService.ts fires `onDidChangeReducedMotion` for the OS value only while the setting is auto.
+                // accessibilityService.ts fires `onDidChangeReducedMotion` for the OS value only while the setting is auto;
+                // the render picks up a screen reader that attached (accessibility_frame).
                 let updated = workbench.update(cx, |workbench, cx| {
+                    workbench.host_color_scheme_changed(cx);
                     if workbench.setting("workbench.reduceMotion") == json!("auto") {
                         workbench.restyle_webviews();
-                        cx.notify();
                     }
+                    cx.notify();
                 });
                 if updated.is_err() {
                     return;

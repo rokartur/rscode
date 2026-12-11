@@ -371,9 +371,73 @@ const NUMPAD_0: usize = 98;
 const NUMPAD_DIVIDE: usize = 113;
 
 /// The scan code of the key's US position, as `SCAN_CODES` names it (`keya`, `arrowup`).
-#[cfg_attr(windows, expect(dead_code, reason = "shortcut: unused until the Windows system-wide keybindings land, port/ledger.md M24 row app/src/system_wide_keybindings.rs:13"))]
+#[cfg_attr(windows, expect(dead_code, reason = "Windows registers system-wide keys by virtual key, windows_virtual_key"))]
 pub fn us_scan_code(key: usize) -> Option<&'static str> {
     SCAN_CODES.iter().find(|(_, scan_key)| *scan_key == key).map(|(name, _)| *name)
+}
+
+/// The Windows virtual key Electron's accelerator parser gives the key (keyCodes.ts `EVENT_KEY_CODE_MAP`, Chromium's
+/// `KeyboardCode`); none for the numpad keys, which have no accelerator.
+#[cfg(windows)]
+pub fn windows_virtual_key(key: usize) -> Option<u16> {
+    let name = KEY_CODES.get(key)?.0;
+    if let [byte @ (b'0'..=b'9' | b'A'..=b'Z')] = name.as_bytes() {
+        return Some(u16::from(*byte));
+    }
+    if let Some(number) = name.strip_prefix('F').and_then(|number| number.parse::<u16>().ok()) {
+        return (1..=24).contains(&number).then_some(0x6F + number);
+    }
+    Some(match name {
+        "Backspace" => 0x08,
+        "Tab" => 0x09,
+        "Clear" => 0x0C,
+        "Enter" => 0x0D,
+        "PauseBreak" => 0x13,
+        "CapsLock" => 0x14,
+        "Escape" => 0x1B,
+        "Space" => 0x20,
+        "PageUp" => 0x21,
+        "PageDown" => 0x22,
+        "End" => 0x23,
+        "Home" => 0x24,
+        "LeftArrow" => 0x25,
+        "UpArrow" => 0x26,
+        "RightArrow" => 0x27,
+        "DownArrow" => 0x28,
+        "Insert" => 0x2D,
+        "Del" => 0x2E,
+        "ContextMenu" => 0x5D,
+        "NumLock" => 0x90,
+        "ScrollLock" => 0x91,
+        "BrowserBack" => 0xA6,
+        "BrowserForward" => 0xA7,
+        "BrowserSearch" => 0xAA,
+        "BrowserHome" => 0xAC,
+        "AudioVolumeMute" => 0xAD,
+        "AudioVolumeDown" => 0xAE,
+        "AudioVolumeUp" => 0xAF,
+        "MediaTrackNext" => 0xB0,
+        "MediaTrackPrevious" => 0xB1,
+        "MediaStop" => 0xB2,
+        "MediaPlayPause" => 0xB3,
+        "LaunchMail" => 0xB4,
+        "LaunchMediaPlayer" => 0xB5,
+        "LaunchApp2" => 0xB7,
+        ";" => 0xBA,
+        "=" => 0xBB,
+        "," => 0xBC,
+        "-" => 0xBD,
+        "." => 0xBE,
+        "/" => 0xBF,
+        "`" => 0xC0,
+        "[" => 0xDB,
+        "\\" => 0xDC,
+        "]" => 0xDD,
+        "'" => 0xDE,
+        "OEM_8" => 0xDF,
+        "OEM_102" => 0xE2,
+        _ => return None,
+    })
 }
 
 /// `ResolvedKeybindingItem`. An empty `command` unbinds the key; a leading `-` removes a default keybinding.

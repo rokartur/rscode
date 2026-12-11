@@ -203,6 +203,10 @@ fn evaluate_single_variable(
                     "Variable {id} can not be resolved because no environment variable name is given."
                 ));
             };
+            // Windows names variables in any case (variableResolver.ts lowercases them there).
+            if cfg!(windows) {
+                return Ok(context.env.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.clone()).unwrap_or_default());
+            }
             Ok(context.env.get(name).cloned().unwrap_or_default())
         }
         "config" => {
@@ -540,7 +544,7 @@ mod tests {
     fn substitute_one_env_variable_using_platform_case_sensitivity() {
         assert_eq!(
             run("${env:key1} - ${env:Key1}", true).unwrap(),
-            "Value for key1 - "
+            if cfg!(windows) { "Value for key1 - Value for key1" } else { "Value for key1 - " }
         );
     }
 

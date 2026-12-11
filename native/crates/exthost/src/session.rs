@@ -123,10 +123,12 @@ fn folders_data(workspace: &Workspace) -> Value {
 }
 
 /// The `UriComponents` of the folder's `uri`. A `file` folder's path is its fs path as opened (`scan::file_uri`),
-/// what the host got before folders carried a URI; another scheme's components are the URI's.
+/// what the host got before folders carried a URI; another scheme's components are the URI's. On Windows the
+/// `URI.file` components: `URI.revive` adds no leading `/` to `C:\a`, so its `fsPath` would keep the drive's case,
+/// where `URI.file`'s and an extension's own (git's repository root) is `c:\a`.
 pub fn folder_uri(folder: &WorkspaceFolder) -> Value {
     match folder.uri().scheme.as_str() {
-        "file" => file_uri(folder.fs_path()),
+        "file" if !cfg!(windows) => file_uri(folder.fs_path()),
         _ => folder.uri().to_json(),
     }
 }
@@ -136,9 +138,22 @@ pub fn folder_of_data(data: &Value) -> Option<WorkspaceFolder> {
     let uri = &data["uri"];
     let name = data["name"].as_str().unwrap_or_default().to_owned();
     match uri["scheme"].as_str()? {
+        "file" if cfg!(windows) => Some(WorkspaceFolder::file(PathBuf::from(windows_path(uri)?), name)),
         "file" => Some(WorkspaceFolder::file(PathBuf::from(uri["path"].as_str()?), name)),
         _ => Some(WorkspaceFolder::new(Uri::from_json(uri).ok()?, name)),
     }
+}
+
+/// `uriToFsPath(uri, true)` on Windows: the drive letter keeps its case, so a folder comes back at the path it was sent with.
+fn windows_path(uri: &Value) -> Option<String> {
+    let path = uri["path"].as_str()?;
+    let authority = uri["authority"].as_str().unwrap_or_default();
+    let path = match path.strip_prefix('/') {
+        _ if !authority.is_empty() => format!("//{authority}{path}"),
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') && rest.as_bytes()[0].is_ascii_alphabetic() => rest.to_owned(),
+        _ => path.to_owned(),
+    };
+    Some(path.replace('/', "\\"))
 }
 
 /// `getWorkspaceIdentifier` for a workspace file: MD5 of the lowercased path (macOS is not Linux).
@@ -938,7 +953,7 @@ mod tests {
         let data = workspace_data(&init, &workspace);
         assert_eq!(data["folders"][1]["name"], "Second");
         assert_eq!(data["folders"][1]["index"], 1);
-        assert_eq!(data["folders"][0]["uri"], file_uri(&file.parent().unwrap().join("a")));
+        assert_eq!(data["folders"][0]["uri"], folder_uri(&WorkspaceFolder::file(file.parent().unwrap().join("a"), String::new())));
         let folders: Vec<WorkspaceFolder> = data["folders"].as_array().unwrap().iter().filter_map(folder_of_data).collect();
         assert_eq!(folders, workspace.folders, "the folders read back from their data are the workspace's");
         let vfs = WorkspaceFolder::new(Uri::parse("vscode-vfs://github/home/p").unwrap(), "p".into());
@@ -947,10 +962,11 @@ mod tests {
             assert_eq!(data["folders"][0]["uri"], vfs.uri().to_json(), "a folder of another scheme goes with its components");
             assert_eq!(folder_of_data(&data["folders"][0]), Some(vfs.clone()));
         }
-        // `//host/share` is a UNC path to `URI.file` (authority `host`); the host gets the fs path as opened.
+        // `//host/share` is a UNC path to `URI.file` (authority `host`); off Windows the host gets the fs path as opened.
         let unc = WorkspaceFolder::file(PathBuf::from("//host/share/p"), "p".into());
         let data = workspace_data_of(&Workspace { file: None, folders: vec![unc.clone()], transient: false });
-        assert_eq!(data["folders"][0]["uri"], file_uri(Path::new("//host/share/p")), "a file folder goes with its fs path");
+        let sent = if cfg!(windows) { json!({ "$mid": 1, "scheme": "file", "authority": "host", "path": "/share/p", "query": "", "fragment": "" }) } else { file_uri(Path::new("//host/share/p")) };
+        assert_eq!(data["folders"][0]["uri"], sent, "a file folder goes with its fs path, on Windows as URI.file");
         assert_eq!(folder_of_data(&data["folders"][0]), Some(unc), "and reads back as the same file folder");
         std::fs::remove_file(file).unwrap();
     }

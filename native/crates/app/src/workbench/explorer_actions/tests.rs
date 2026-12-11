@@ -1231,7 +1231,7 @@ fn the_context_menu_hands_a_root_its_uri(cx: &mut TestAppContext) {
     let vfs_path = Uri::file(&dir.to_string_lossy()).path;
     let vfs_folder = WorkspaceFolder::new(Uri::new("vscode-vfs", "github", &vfs_path, "", "").unwrap(), "vfs".into());
     let revived = json!({ "$mid": 1, "scheme": "vscode-vfs", "authority": "github", "path": vfs_path, "query": "", "fragment": "" });
-    let local = |path: &Path| json!({ "$mid": 1, "scheme": "file", "authority": "", "path": path.to_string_lossy(), "query": "", "fragment": "" });
+    let local = |path: &Path| exthost::scan::file_uri(path);
     // Rows are 22px from y 96: a single folder that does not resolve shows its root as the one row.
     let (below, first_row) = (point(px(120.), px(500.)), point(px(120.), px(107.)));
 

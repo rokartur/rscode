@@ -1790,6 +1790,7 @@ impl Workbench {
 
     /// scrollableElement.ts `_onDidScroll`: the scrollbars show, and the host hears of new visible lines.
     pub(super) fn editor_scrolled(&mut self, cx: &mut Context<Self>) {
+        self.sync_active_diff_scroll();
         self.sync_locked_scroll();
         self.host.send_visible_ranges(&self.editors);
         self.reveal_scrollbars(cx);

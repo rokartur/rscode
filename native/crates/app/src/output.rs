@@ -351,7 +351,7 @@ pub fn logger_from_json(value: &Value) -> Logger {
     Logger {
         id: text("id").unwrap_or_default(),
         name: text("name"),
-        file: PathBuf::from(value["resource"]["path"].as_str().unwrap_or_default()),
+        file: PathBuf::from(crate::uri::json_fs_path(&value["resource"])),
         hidden: value["hidden"] == true,
         extension_id: text("extensionId"),
         log_level: value["logLevel"].as_u64().map(|level| level as u8),

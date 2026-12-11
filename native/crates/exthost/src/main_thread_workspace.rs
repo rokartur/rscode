@@ -129,8 +129,8 @@ impl MainThreadWorkspace {
         if folder.is_null() {
             return self.file_folders();
         }
-        match (folder["scheme"].as_str(), folder["path"].as_str()) {
-            (Some("file"), Some(path)) => vec![PathBuf::from(path)],
+        match folder["scheme"].as_str() {
+            Some("file") => vec![PathBuf::from(config::uri::json_fs_path(folder))],
             _ => Vec::new(),
         }
     }
@@ -171,7 +171,10 @@ mod tests {
         let local = WorkspaceFolder::file(root.clone(), "local".into());
         let workspace = MainThreadWorkspace::new(vec![vfs, local], settings, Path::new("/app"), crate::Inbox::default().waker());
         assert_eq!(workspace.file_folders(), [root.clone()]);
-        assert_eq!(workspace.search_folders(&Value::Null), [root]);
+        assert_eq!(workspace.search_folders(&Value::Null), [root.clone()]);
+        // An extension names a folder as `UriComponents`; Windows searches it at its `fsPath`, not at `/c:/...`.
+        let named = Uri::file(&root.to_string_lossy()).to_json();
+        assert_eq!(workspace.search_folders(&named), [root]);
     }
 
     /// A workspace whose ripgrep is a script that logs the folder it runs in and lists `marker.json` when the folder

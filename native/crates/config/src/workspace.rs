@@ -221,6 +221,7 @@ fn stored_folders(configured: &[Value], workspace_file: &Path) -> Vec<(Workspace
         let folder = match (configured["path"].as_str(), configured["uri"].as_str()) {
             (Some(""), _) => None,
             (Some(path), _) => Some(local_folder(resolve(relative_to, path), name)),
+            (None, Some(uri)) if uri.starts_with("file://") && cfg!(windows) => Uri::parse(uri).ok().map(|uri| local_folder(PathBuf::from(uri.fs_path()), name)),
             (None, Some(uri)) if uri.starts_with("file://") => uri.strip_prefix("file://").map(|rest| local_folder(PathBuf::from(percent_decode(&rest[rest.find('/').unwrap_or(rest.len())..])), name)),
             // `URI.parse`, its path made absolute.
             (None, Some(uri)) => Uri::parse(uri).and_then(|uri| match uri.path.starts_with('/') {
@@ -336,7 +337,9 @@ fn relative_path(from: &Path, to: &Path) -> String {
 /// Node's `path.resolve(base, path)`: lexical, `..` and `.` removed, symbolic links kept.
 fn resolve(base: &Path, path: &str) -> PathBuf {
     let mut resolved = PathBuf::new();
-    for component in base.join(path).components() {
+    // workspaces.ts `toWorkspaceFolders` takes an absolute path as `URI.file`: `/One` keeps no drive on Windows.
+    let joined = if Path::new(path).has_root() { PathBuf::from(path) } else { base.join(path) };
+    for component in joined.components() {
         match component {
             Component::ParentDir => _ = resolved.pop(),
             Component::CurDir => {}

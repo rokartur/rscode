@@ -26,7 +26,7 @@ fn setup(name: &str) -> Setup {
 }
 
 fn user_data(path: &Path) -> Resource {
-    to_user_data_resource(&Resource::file(path.to_string_lossy()))
+    to_user_data_resource(&Resource::from_fs_path(path))
 }
 
 impl Setup {

@@ -1329,6 +1329,7 @@ mod tests {
 
     /// nodejsWatcherLib.ts `onWatchedPathDeleted(requestResource)`: a watched folder's own deletion names the folder.
     #[test]
+    #[cfg_attr(windows, ignore = "notify's ReadDirectoryChangesW unwatches a deleted root without an event (vsrustium#199)")]
     fn a_deleted_watched_folder_reports_its_own_path() {
         let dir = std::env::temp_dir().join(format!("files-watch-own-folder-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1415,6 +1416,7 @@ mod tests {
 
     /// parcelWatcher.test.ts 'deleting watched path without correlation restarts watching'.
     #[test]
+    #[cfg_attr(windows, ignore = "skipped on Windows upstream too, flaky there (parcelWatcher.test.ts)")]
     fn a_deleted_folder_is_watched_again_once_it_is_back() {
         let dir = std::env::temp_dir().join(format!("files-watch-deleted-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

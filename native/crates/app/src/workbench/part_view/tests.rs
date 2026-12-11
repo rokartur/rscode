@@ -84,7 +84,8 @@ fn the_side_bar_draws_again_on_a_workbench_change_and_its_own_scroll_only(cx: &m
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Explorer).position().y), 50.);
     assert!(part_renders(&workbench, Part::SideBar, cx) > renders, "the scroll draws the side bar");
     assert_eq!(notified.get(), notifications, "the scroll leaves the workbench unnotified");
-    std::fs::remove_dir_all(dir).unwrap();
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// The panel, the secondary side bar, the status bar, the activity bar and the title bar are cached: a scroll of the
@@ -123,7 +124,8 @@ fn the_other_parts_stay_cached_through_a_side_bar_scroll(cx: &mut TestAppContext
     assert!(part_renders(&workbench, Part::ActivityBar, cx) > activity_bar, "a workbench change draws the activity bar");
     assert!(view_renders(&workbench, CachedPart::TitleBar, cx) > title_bar, "a workbench change draws the title bar");
     assert!(part_renders(&workbench, Part::AuxiliaryBar, cx) > auxiliary_bar, "a workbench change draws the secondary side bar");
-    std::fs::remove_dir_all(dir).unwrap();
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A scroll of the main part's editor draws the editor part again and leaves the side bar and the workbench alone.
@@ -154,7 +156,8 @@ fn an_editor_scroll_draws_the_editor_part_alone(cx: &mut TestAppContext) {
     assert!(part_renders(&workbench, Part::Editor, cx) > editor, "the scroll draws the editor part");
     assert_eq!(part_renders(&workbench, Part::SideBar, cx), side_bar, "the side bar stays cached");
     assert_eq!(notified.get(), notifications, "the scroll leaves the workbench unnotified");
-    std::fs::remove_dir_all(dir).unwrap();
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// viewCursors.ts's 500ms blink toggles the focused editor's cursors: the editor part draws again, the others stay.
@@ -189,7 +192,8 @@ fn a_cursor_blink_draws_the_editor_part_alone(cx: &mut TestAppContext) {
     assert!(part_renders(&workbench, Part::Editor, cx) > editor, "the blink draws the editor part");
     assert_eq!(notified.get(), 0, "the blink leaves the workbench unnotified");
     assert_eq!(part_renders(&workbench, Part::SideBar, cx), side_bar, "the side bar stays cached");
-    std::fs::remove_dir_all(dir).unwrap();
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// activityaction.css `.action-item:focus .action-label`: a focused unchecked activity item draws in
@@ -211,5 +215,6 @@ fn a_focused_unchecked_activity_item_draws_in_the_activity_bar_foreground(cx: &m
     });
     draw(cx);
     assert!(part_renders(&workbench, Part::ActivityBar, cx) > renders, "the focus change draws the activity bar");
-    std::fs::remove_dir_all(dir).unwrap();
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
 }

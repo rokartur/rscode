@@ -421,7 +421,7 @@ fn folders_dropped_from_outside_enter_an_untitled_workspace(cx: &mut TestAppCont
     assert_eq!(untitled.len(), 1);
     let content = std::fs::read_to_string(&untitled[0]).unwrap();
     for folder in &folders {
-        assert!(content.contains(&*folder.to_string_lossy()), "{content}");
+        assert!(content.contains(&serde_json::to_string(folder).unwrap()), "{content}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -785,7 +785,7 @@ fn a_marker_decorates_a_model_in_another_group(cx: &mut TestAppContext) {
 fn model_commands_answer_for_a_model_in_another_group(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("other-group-model-commands", &["a.txt"], cx);
     move_active_editor_to_another_group(&workbench, cx);
-    let uri = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let uri = exthost::scan::file_uri(&dir.join("a.txt"));
     let (highlights, symbols) = workbench.update_in(cx, |workbench, window, cx| {
         let highlights = workbench.execute_command("_executeDocumentHighlights", vec![uri.clone(), json!({ "lineNumber": 1, "column": 1 })], window, cx);
         let symbols = workbench.execute_command("_executeDocumentSymbolProvider", vec![uri], window, cx);
@@ -814,7 +814,7 @@ fn a_dirty_file_in_another_group_sets_dirty_working_copies(cx: &mut TestAppConte
 fn selection_ranges_answer_for_a_model_in_another_group(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("other-group-selection-ranges", &["a.txt"], cx);
     move_active_editor_to_another_group(&workbench, cx);
-    let uri = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let uri = exthost::scan::file_uri(&dir.join("a.txt"));
     let answer = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeSelectionRangeProvider", vec![uri, json!([{ "lineNumber": 1, "column": 2 }])], window, cx));
     let crate::commands::Outcome::Ready(Ok(ranges)) = answer else { panic!("answered at once without providers") };
     assert!(!ranges[0].as_array().unwrap().is_empty(), "{ranges}");

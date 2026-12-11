@@ -376,16 +376,21 @@ pub fn js_string(value: &Value) -> String {
     }
 }
 
+/// base/common/path.ts is `win32` on Windows, which also splits at `\`.
+fn is_separator(character: char) -> bool {
+    character == '/' || (cfg!(windows) && character == '\\')
+}
+
 /// Node's `path.posix.basename`.
 fn basename(path: &str) -> &str {
-    let trimmed = path.trim_end_matches('/');
-    trimmed.rsplit('/').next().unwrap_or_default()
+    let trimmed = path.trim_end_matches(is_separator);
+    trimmed.rsplit(is_separator).next().unwrap_or_default()
 }
 
 /// Node's `path.posix.dirname`.
 fn dirname(path: &str) -> &str {
-    let trimmed = path.trim_end_matches('/');
-    match trimmed.rfind('/') {
+    let trimmed = path.trim_end_matches(is_separator);
+    match trimmed.rfind(is_separator) {
         Some(0) => "/",
         Some(index) => &trimmed[..index],
         None if path.starts_with('/') => "/",
@@ -402,12 +407,13 @@ fn extname(path: &str) -> &str {
     }
 }
 
-/// Node's `path.posix.relative` for absolute paths.
+/// Node's `path.posix.relative` for absolute paths; `win32.relative` on Windows ignores case.
 fn relative(from: &str, to: &str) -> String {
-    let from: Vec<&str> = from.split('/').filter(|part| !part.is_empty()).collect();
-    let to: Vec<&str> = to.split('/').filter(|part| !part.is_empty()).collect();
-    let common = from.iter().zip(&to).take_while(|(from, to)| from == to).count();
+    let from: Vec<&str> = from.split(is_separator).filter(|part| !part.is_empty()).collect();
+    let to: Vec<&str> = to.split(is_separator).filter(|part| !part.is_empty()).collect();
+    let same = |(from, to): &(&&str, &&str)| if cfg!(windows) { from.eq_ignore_ascii_case(to) } else { from == to };
+    let common = from.iter().zip(&to).take_while(same).count();
     let mut parts = vec![".."; from.len() - common];
     parts.extend(&to[common..]);
-    parts.join("/")
+    parts.join(std::path::MAIN_SEPARATOR_STR)
 }

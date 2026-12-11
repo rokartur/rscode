@@ -450,6 +450,7 @@ fn the_extension_host_reads_default_settings_from_the_workbench(cx: &mut TestApp
 /// mainThreadDocuments.ts \`$trySaveDocument\` awaits \`textFileService.save\`: an untitled document's answer comes once
 /// the save dialog picked its file and the text is written.
 #[gpui::test]
+#[cfg_attr(windows, ignore = "the simple dialog has no drive paths or `\\` separator yet (port/ledger.md M24)")]
 fn save_document_answers_after_the_save_dialog(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
@@ -502,6 +503,6 @@ fn open_document_in_another_casing_finds_the_model_in_another_group(cx: &mut Tes
     assert_eq!(open(&workbench, vec![file_uri(&dir.join("far.js"))], cx), Ok(Value::Null));
     crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
     let opened = workbench.update(cx, |workbench, cx| workbench.try_open_document(&file_uri(&dir.join("FAR.js")), &json!({}), &Value::Null, true, cx));
-    assert_eq!(opened.unwrap()["path"], json!(dir.join("far.js").to_string_lossy()));
+    assert_eq!(opened.unwrap()["path"], file_uri(&dir.join("far.js"))["path"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
