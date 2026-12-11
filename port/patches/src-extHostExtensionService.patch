@@ -6,7 +6,7 @@ index bda11041450..06690bd0850 100644
  import { ExtHostConsoleForwarder } from './extHostConsoleForwarder.js';
  import { ExtHostDiskFileSystemProvider } from './extHostDiskFileSystemProvider.js';
  import nodeModule from 'node:module';
-+import { readFileSync } from 'node:fs';
++import { readFileSync, realpathSync as fsRealpathSync } from 'node:fs';
 +import { escapeRegExpCharacters } from '../../../base/common/strings.js';
  import { assertType } from '../../../base/common/types.js';
  import { generateUuid } from '../../../base/common/uuid.js';
@@ -97,8 +97,8 @@ index bda11041450..06690bd0850 100644
 +function installBunESMInterceptor(registry: ExtensionDescriptionRegistry, lookup: ImportResolver): IDisposable {
 +	const coveredRoots = new Set<string>();
 +	const newESMRoots = () => {
-+		// Bun matches the resolved path: /var/folders is /private/var/folders on macOS.
-+		const roots = registry.getAllExtensionDescriptions().filter(extension => extension.type === 'module').map(extension => realpathSync(extension.extensionLocation.fsPath)).filter(root => !coveredRoots.has(root));
++		// Bun matches the resolved path: /var/folders is /private/var/folders on macOS, fsPath's c:\ is C:\ on Windows.
++		const roots = registry.getAllExtensionDescriptions().filter(extension => extension.type === 'module').map(extension => fsRealpathSync.native(extension.extensionLocation.fsPath)).filter(root => !coveredRoots.has(root));
 +		roots.forEach(root => coveredRoots.add(root));
 +		return roots.map(escapeRegExpCharacters);
 +	};
