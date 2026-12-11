@@ -149,10 +149,22 @@ fn os_locale() -> String {
     }
 }
 
-// shortcut: en-US until the Windows UI language is read; port/ledger.md M24 row app/src/nls.rs:146 (GetUserPreferredUILanguages).
+/// Chromium's locale on Windows: the first of the user's preferred UI languages (`GetUserPreferredUILanguages`).
 #[cfg(target_os = "windows")]
 fn os_locale() -> String {
-    "en-US".to_owned()
+    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+    let (mut count, mut length) = (0, 0);
+    // SAFETY: a null buffer asks for the length, written to `length`.
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, std::ptr::null_mut(), &mut length) } == 0 {
+        return "en-US".to_owned();
+    }
+    let mut buffer = vec![0u16; length as usize];
+    // SAFETY: `buffer` holds the `length` units the first call asked for.
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, buffer.as_mut_ptr(), &mut length) } == 0 {
+        return "en-US".to_owned();
+    }
+    let first = buffer.split(|&unit| unit == 0).next().unwrap_or_default();
+    if first.is_empty() { "en-US".to_owned() } else { String::from_utf16_lossy(first) }
 }
 
 pub fn process_zh_locale(locale: &str) -> String {

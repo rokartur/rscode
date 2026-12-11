@@ -268,7 +268,7 @@ impl Workbench {
     fn quick_diff_providers(&self, scheme: &str, path: &std::path::Path) -> Vec<Provider> {
         let mut providers = Vec::new();
         for provider in &self.scm.model.providers {
-            let root = provider.root_uri["path"].as_str().map(PathBuf::from);
+            let root = provider.root_uri["path"].is_string().then(|| PathBuf::from(crate::uri::json_fs_path(&provider.root_uri)));
             let features = [(provider.has_quick_diff_provider, QuickDiffKind::Primary, "quickDiffProvider", &provider.quick_diff_label), (provider.has_secondary_quick_diff_provider, QuickDiffKind::Secondary, "secondaryQuickDiffProvider", &provider.secondary_quick_diff_label)];
             for (enabled, kind, suffix, label) in features {
                 if enabled {
@@ -762,12 +762,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("code-gpui-quick-diff-api-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.canonicalize().unwrap().join("a.md");
+        let file = if cfg!(windows) { dir.join("a.md") } else { dir.canonicalize().unwrap().join("a.md") };
         std::fs::write(&file, "one\nTWO").unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx));
-        let uri = json!({ "scheme": "file", "path": file.to_string_lossy() });
+        let uri = exthost::scan::file_uri(&file);
         let original = json!({ "scheme": "ext", "path": file.to_string_lossy() });
         workbench.update_in(cx, |workbench, window, cx| {
             workbench.open_file(file.clone(), true, window, cx);

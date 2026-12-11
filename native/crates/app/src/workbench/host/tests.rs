@@ -22,7 +22,7 @@ fn empty_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, gpui::AnyW
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), std::env::temp_dir().join("vsrustium-switch-window-user"), None)));
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), std::env::temp_dir().join("rscode-switch-window-user"), None)));
     let (workbench, vcx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     vcx.run_until_parked();
     (workbench, vcx.update(|window, _| window.window_handle()))
@@ -172,7 +172,7 @@ fn switch_window_lists_the_windows_and_closes_one_from_its_row(cx: &mut TestAppC
 /// in the window whose folder holds it (`findWindowOnFile`), the nearest folder first, not in the last active window.
 #[gpui::test]
 fn a_file_opens_in_the_window_whose_folder_holds_it(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("vsrustium-window-on-file-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-window-on-file-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("project/sub")).unwrap();
     std::fs::write(dir.join("project/top.txt"), "").unwrap();
@@ -183,7 +183,7 @@ fn a_file_opens_in_the_window_whose_folder_holds_it(cx: &mut TestAppContext) {
     }
     let top = dir.join("PROJECT/top.txt").to_string_lossy().into_owned();
     cx.update(|cx| super::start_open_window(vec![String::new(), top], "/".into(), false, false, cx));
-    cx.update(|cx| crate::workbench::url_handler::open_system_urls(vec![format!("file://{}", dir.join("project/sub/deep.txt").display())], cx));
+    cx.update(|cx| crate::workbench::url_handler::open_system_urls(vec![Uri::file(&dir.join("project/sub/deep.txt").to_string_lossy()).to_string(false)], cx));
     cx.run_until_parked();
     let opened: Vec<(Option<PathBuf>, Option<String>)> = cx.update(|cx| {
         let workbenches = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.entity(cx).ok());
@@ -211,7 +211,7 @@ fn always_on_top_toggles_the_context_key_on_linux(cx: &mut TestAppContext) {
 /// when GPUI's `QuitMode::Default` resolves to `LastWindowClosed` on Linux and Windows.
 #[gpui::test]
 fn relaunching_the_last_window_does_not_quit_the_app(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("vsrustium-relaunch-folder-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-relaunch-folder-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let (workbench, window) = empty_window(cx);
@@ -249,7 +249,7 @@ fn relaunching_the_last_window_does_not_quit_the_app(cx: &mut TestAppContext) {
 
 /// A scratch dir holding `p/sub/deep.txt`, a local folder on `p`, and a `vscode-vfs` folder at the same path.
 fn local_and_vfs(name: &str) -> (PathBuf, config::workspace::Workspace, config::workspace::Workspace) {
-    let dir = std::env::temp_dir().join(format!("vsrustium-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("p/sub")).unwrap();
     std::fs::write(dir.join("p/sub/deep.txt"), "").unwrap();

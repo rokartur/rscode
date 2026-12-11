@@ -23,7 +23,7 @@ fn a_font_family_list_is_split_like_css() {
     assert_eq!(families[2..], *MONOSPACE_FAMILIES);
 }
 
-/// vsrustium#269: Linux's default `'Droid Sans Mono', monospace` without Droid Sans Mono resolved to Menlo, which
+/// rscode#269: Linux's default `'Droid Sans Mono', monospace` without Droid Sans Mono resolved to Menlo, which
 /// Linux lacks, so the editor drew in GPUI's proportional fallback. Runs the Linux families on every OS.
 #[test]
 fn monospace_takes_the_first_installed_family_else_menlo() {

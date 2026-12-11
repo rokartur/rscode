@@ -13,7 +13,7 @@ use crate::workbench::goto_symbol::tests::open;
 fn a_comment_switched_to_editing_runs_the_edit_actions(cx: &mut TestAppContext) {
     let (workbench, cx, _, dir) = open(cx, "comment-node", "one\ntwo\nthree\n");
     workbench.update_in(cx, |workbench, _, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json")));
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
@@ -68,7 +68,7 @@ fn a_reaction_tooltip_names_its_count_or_reactors() {
 #[gpui::test]
 fn reactions_are_action_items_4px_apart(cx: &mut TestAppContext) {
     let (workbench, cx, _, dir) = open(cx, "comment-reaction-row", "one\ntwo\n");
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };

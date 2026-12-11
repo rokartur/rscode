@@ -321,6 +321,17 @@ impl Workbench {
         }
     }
 
+    /// diffEditorViewZones.ts `onDidScrollChange`: a side scrolled by the wheel moves the other one in the same frame,
+    /// as the wheel redraws the editor part only, not the workbench whose render runs `update_diff_editor`.
+    pub(in crate::workbench) fn sync_active_diff_scroll(&mut self) {
+        let Some(id) = self.editors.active_tab().map(|tab| tab.model_id) else { return };
+        let Some(mut input) = self.editors.diffs.remove(&id) else { return };
+        if !input.inline_now {
+            self.sync_diff_scroll(&mut input);
+        }
+        self.editors.diffs.insert(id, input);
+    }
+
     /// diffEditorViewZones.ts: the zones align both sides' lines, so either side's scroll is the other's too.
     fn sync_diff_scroll(&mut self, input: &mut DiffInput) {
         let (Some(original), Some(modified)) = (input.original_editor.as_mut(), self.editors.diff_modified_mut(&mut input.modified_editor, &input.modified)) else { return };

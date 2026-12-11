@@ -45,8 +45,8 @@ pub fn serve_localization(method: &str, args: &[Value]) -> Result<Value, Value> 
             Ok(path.map_or(Value::Null, |path| crate::scan::file_uri(&path)))
         }
         "$fetchBundleContents" => {
-            let path = args.first().and_then(|uri| uri["path"].as_str()).unwrap_or_default();
-            std::fs::read_to_string(path).map(Value::String).map_err(|error| crate::main_thread::serialized_error(&format!("Unable to read file '{path}' ({error})")))
+            let path = args.first().map(config::uri::json_fs_path).unwrap_or_default();
+            std::fs::read_to_string(&path).map(Value::String).map_err(|error| crate::main_thread::serialized_error(&format!("Unable to read file '{path}' ({error})")))
         }
         _ => Ok(Value::Null),
     }

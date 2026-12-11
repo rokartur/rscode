@@ -487,6 +487,19 @@ fn windows_and_linux_aria_electron_and_user_settings_labels() {
     assert_eq!(all[0].user_settings_label_in(Os::Linux), "ctrl+shift+alt+meta+a");
 }
 
+/// The virtual keys RegisterHotKey gets for system-wide keybindings: Chromium's `KeyboardCode` values.
+#[cfg(windows)]
+#[test]
+fn system_wide_keys_register_their_windows_virtual_key() {
+    let virtual_key = |key: &str| super::windows_virtual_key(parse_keybinding(key)[0].key);
+    assert_eq!(virtual_key("a"), Some(0x41));
+    assert_eq!(virtual_key("7"), Some(0x37));
+    assert_eq!(virtual_key("f12"), Some(0x7B));
+    assert_eq!(virtual_key("up"), Some(0x26));
+    assert_eq!(virtual_key(";"), Some(0xBA));
+    assert_eq!(virtual_key("numpad1"), None);
+}
+
 /// The Windows default table (default-win.json, the reference's doc.keybindings.win.json): Ctrl where macOS has Cmd,
 /// and Windows' own rules such as Ctrl+Y for redo.
 #[test]
@@ -527,7 +540,7 @@ fn linux_default_table_binds_ctrl_keys() {
     assert_eq!(resolver.resolve(&context(&[]), &[], chord("ctrl+k")), Resolution::MoreChordsNeeded);
 }
 
-/// platform.ts `OS`: the build's own table and labels (vsrustium#122: Linux had macOS's, with Cmd on Super).
+/// platform.ts `OS`: the build's own table and labels (rscode#122: Linux had macOS's, with Cmd on Super).
 #[test]
 fn the_build_uses_its_own_os() {
     let expected = if cfg!(target_os = "macos") {

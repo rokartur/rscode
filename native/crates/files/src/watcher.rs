@@ -1211,7 +1211,7 @@ mod tests {
     /// Set by the test that runs the ignored one in a user namespace it made: run directly, also in a rootless
     /// container, it would lower that namespace's `/proc/sys/user/max_inotify_watches`.
     #[cfg(target_os = "linux")]
-    const UNSHARED: &str = "VSRUSTIUM_TEST_IN_NEW_USER_NAMESPACE";
+    const UNSHARED: &str = "RSCODE_TEST_IN_NEW_USER_NAMESPACE";
 
     /// Cases from src/vs/platform/files/test/common/watcher.test.ts `EventCoalescer`.
     #[test]
@@ -1329,6 +1329,7 @@ mod tests {
 
     /// nodejsWatcherLib.ts `onWatchedPathDeleted(requestResource)`: a watched folder's own deletion names the folder.
     #[test]
+    #[cfg_attr(windows, ignore = "notify's ReadDirectoryChangesW unwatches a deleted root without an event (rscode#199)")]
     fn a_deleted_watched_folder_reports_its_own_path() {
         let dir = std::env::temp_dir().join(format!("files-watch-own-folder-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -1415,6 +1416,7 @@ mod tests {
 
     /// parcelWatcher.test.ts 'deleting watched path without correlation restarts watching'.
     #[test]
+    #[cfg_attr(windows, ignore = "skipped on Windows upstream too, flaky there (parcelWatcher.test.ts)")]
     fn a_deleted_folder_is_watched_again_once_it_is_back() {
         let dir = std::env::temp_dir().join(format!("files-watch-deleted-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

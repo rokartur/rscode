@@ -366,7 +366,7 @@ impl Workbench {
     /// The root of the `ISCMProvider` argument (`MainThreadSCMProvider` marshalled as `{ $mid: 5, handle }`).
     fn scm_root_of(&self, args: &[Value]) -> Option<PathBuf> {
         let provider = self.scm.model.provider(args.first()?["handle"].as_u64()?)?;
-        provider.root_uri["path"].as_str().map(PathBuf::from)
+        provider.root_uri["path"].is_string().then(|| PathBuf::from(crate::uri::json_fs_path(&provider.root_uri)))
     }
 
     /// `scm.openInTerminal`, then externalTerminalService.ts `MacExternalTerminalService.spawnTerminal`:

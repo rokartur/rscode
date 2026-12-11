@@ -142,10 +142,20 @@ impl Resource {
         Resource { scheme: "file".into(), authority: String::new(), path: path.into(), query: String::new() }
     }
 
+    /// `URI.file` of a path on disk: on Windows `C:\dir` becomes `/C:/dir` and a UNC host the authority.
+    pub fn from_fs_path(path: &std::path::Path) -> Self {
+        let path = path.to_string_lossy();
+        if cfg!(windows) {
+            let uri = config::uri::Uri::file(&path);
+            return Resource { scheme: "file".into(), authority: uri.authority, path: uri.path, query: String::new() };
+        }
+        Resource::file(path)
+    }
+
     /// `resourceForError`: the file system path of a `file` resource, else `toString(true)`.
     pub fn for_error(&self) -> String {
         if self.scheme == "file" {
-            return self.path.clone();
+            return disk::fs_path(self).to_string_lossy().into_owned();
         }
         match self.authority.is_empty() {
             true => format!("{}:{}", self.scheme, self.path),
@@ -528,8 +538,14 @@ mod tests {
         assert_eq!(stat(fs, &dir.join("x/y/z")).unwrap().file_type, DIRECTORY);
         assert_eq!(host_name(write_file(fs, &dir.join("x"), b"").unwrap_err()), FILE_IS_A_DIRECTORY);
         assert!(create_folder(fs, &dir.join("a/b/c.txt")).unwrap_err().message.starts_with("Unable to create folder"));
-        assert_eq!(host_name(create_folder(fs, &dir.join("a/b/c.txt/d")).unwrap_err()), FILE_NOT_A_DIRECTORY);
-        std::fs::remove_dir_all(&dir.path).unwrap();
+        let below_a_file = create_folder(fs, &dir.join("a/b/c.txt/d")).unwrap_err();
+        // Windows reports a path below a file as not found (libuv ENOENT), so mkdirp walks up to the file.
+        if cfg!(windows) {
+            assert!(below_a_file.message.starts_with("Unable to create folder"), "{}", below_a_file.message);
+        } else {
+            assert_eq!(host_name(below_a_file), FILE_NOT_A_DIRECTORY);
+        }
+        std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
 
     #[test]
@@ -537,19 +553,19 @@ mod tests {
         let dir = scratch("errors");
         let fs = &mut Disk;
         let missing = stat(fs, &dir.join("missing")).unwrap_err();
-        assert_eq!(missing.message, format!("ENOENT: no such file or directory, lstat '{}/missing'", dir.path));
+        assert_eq!(missing.message, format!("ENOENT: no such file or directory, lstat '{}'", dir.join("missing").for_error()));
         assert_eq!(host_name(missing), FILE_NOT_FOUND);
         assert_eq!(host_name(read_dir(fs, &dir.join("missing")).unwrap_err()), FILE_NOT_FOUND);
         let unread = read_file(fs, &dir.join("missing")).unwrap_err();
-        assert_eq!(unread.message, format!("Unable to read file '{0}/missing' (Error: Unable to resolve nonexistent file '{0}/missing')", dir.path));
+        assert_eq!(unread.message, format!("Unable to read file '{0}' (Error: Unable to resolve nonexistent file '{0}')", dir.join("missing").for_error()));
         assert_eq!(host_name(unread), FILE_NOT_FOUND);
         assert_eq!(host_name(delete(fs, &dir.join("missing"), false, false).unwrap_err()), FILE_NOT_FOUND);
         assert_eq!(host_name(move_or_copy(fs, &dir.join("missing"), &dir.join("other"), Mode::Move, false).unwrap_err()), FILE_NOT_FOUND);
         write_file(fs, &dir.join("folder/file"), b"").unwrap();
-        assert_eq!(delete(fs, &dir.join("folder"), false, false).unwrap_err().message, format!("Unable to delete non-empty folder '{}/folder'.", dir.path));
+        assert_eq!(delete(fs, &dir.join("folder"), false, false).unwrap_err().message, format!("Unable to delete non-empty folder '{}'.", dir.join("folder").for_error()));
         let enopro = stat(fs, &Resource { scheme: "foo".into(), path: "/bar".into(), ..Resource::file("") }).unwrap_err();
         assert_eq!(enopro.message, "ENOPRO: No file system provider found for resource 'foo:/bar'");
-        std::fs::remove_dir_all(&dir.path).unwrap();
+        std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
 
     #[test]
@@ -568,7 +584,7 @@ mod tests {
         assert_eq!(read_dir(fs, &dir).unwrap().into_iter().filter(|(name, _)| name == "SRC").count(), 1);
         delete(fs, &dir.join("deep"), true, false).unwrap();
         assert!(stat(fs, &dir.join("deep")).is_err());
-        std::fs::remove_dir_all(&dir.path).unwrap();
+        std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
 
     /// diskFileSystemProvider.test.ts named pipes: a write with no reader fails at once, with one it gets the content.
@@ -588,7 +604,7 @@ mod tests {
         let mut read = Vec::new();
         reader.read_to_end(&mut read).unwrap();
         assert_eq!(read, b"hello");
-        std::fs::remove_dir_all(&dir.path).unwrap();
+        std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
 
     /// A named pipe with an idle reader and a non-blocking writer, as diskFileSystemProvider.test.ts opens them, so
@@ -613,7 +629,7 @@ mod tests {
         let pipe = dir.join("named-pipe");
         assert!(std::process::Command::new("mkfifo").arg(&pipe.path).status().unwrap().success());
         assert!(read_file(&mut Disk, &pipe).unwrap_err().message.contains("Named pipe has no data and no writer"));
-        std::fs::remove_dir_all(&dir.path).unwrap();
+        std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
 
     /// diskFileSystemProvider.test.ts: readFile reads named pipes once their writer provides data.
@@ -763,6 +779,6 @@ mod tests {
         // workspace.fs.test "#132981": renaming a missing file reports the provider's FileNotFound.
         let missing = move_or_copy(fs, &mem("/moved/a.txt/b"), &mem("/c"), Mode::Move, false).unwrap_err();
         assert_eq!(host_name(missing), FILE_NOT_FOUND);
-        std::fs::remove_dir_all(&dir.path).unwrap();
+        std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
 }

@@ -199,7 +199,7 @@ impl Workbench {
                         Some(read) => read.await.ok().and_then(Result::ok).and_then(|bytes| codecs::read_media_info(bytes.len() as u64, |position, length| Ok(bytes[position as usize..][..length as usize].to_vec()))),
                         None if resource.scheme != "file" => None,
                         None => {
-                            let path = PathBuf::from(&resource.path);
+                            let path = files::disk::fs_path(&resource);
                             cx.background_executor().spawn(async move { codecs::read_file_media_info(&path) }).await
                         }
                     };
@@ -228,7 +228,7 @@ impl Workbench {
                 post_media_message(panel, json!({ "type": "fullscreen", "expanded": expanded }));
             }
             "open-externally" if can_open_externally(&media.resource) => {
-                let path = PathBuf::from(&media.resource.path);
+                let path = files::disk::fs_path(&media.resource);
                 cx.open_with_system(&path);
             }
             _ => {}

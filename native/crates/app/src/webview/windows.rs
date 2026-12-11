@@ -18,7 +18,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2, ICoreWebView2_22, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
     ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2Settings3, ICoreWebView2WebResourceRequestedEventArgs,
 };
-use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NewWindowRequestedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr};
+use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr};
 use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, RGN_OR, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -30,7 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use super::{BRIDGE_SCRIPT, HOST_SITE, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, https_url_parts, is_subdomain};
+use super::{BRIDGE_SCRIPT, HOST_SITE, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, https_url_parts, is_subdomain, reason};
 
 /// The native view of a webview, which `place` shows.
 pub type View = Rc<Host>;
@@ -51,6 +51,9 @@ fn runtime_installed() -> bool {
     let found = unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version) }.is_ok() && !version.is_null();
     if !version.is_null() {
         take_pwstr(version);
+    }
+    if !found {
+        eprintln!("[webview] WebView2: no WebView2 runtime is installed, webviews stay empty");
     }
     found
 }
@@ -190,7 +193,7 @@ impl Drop for Native {
 fn create(host: Rc<Host>, resources: Rc<Resources>, url: String) {
     let folder = data_folder();
     let created = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, environment| {
-        result?;
+        result.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))?;
         let environment = environment.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
         if host.closed.get() {
             return Ok(());
@@ -198,7 +201,7 @@ fn create(host: Rc<Host>, resources: Rc<Resources>, url: String) {
         let hwnd = host.hwnd;
         let controller_environment = environment.clone();
         let made = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
-            result?;
+            result.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))?;
             let controller = controller.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
             attach(&host, &controller_environment, controller, resources, url).inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
         }));
@@ -247,7 +250,7 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
         let requested_resources = resources.clone();
         webview.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| match args {
-                Some(args) => answer(&requested_environment, &requested_resources, args),
+                Some(args) => answer(&requested_environment, &requested_resources, args).inspect_err(|error| eprintln!("[webview] WebView2: {error}")),
                 None => Ok(()),
             })),
             &mut token,
@@ -281,10 +284,38 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
             &mut token,
         )?;
 
+        // A host page that fails to load posts nothing, so the workbench would wait on it without a word.
+        webview.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut success = windows::core::BOOL::default();
+                args.IsSuccess(&mut success)?;
+                if !success.as_bool() {
+                    let mut status = Default::default();
+                    args.WebErrorStatus(&mut status)?;
+                    eprintln!("[webview] WebView2: navigation failed, COREWEBVIEW2_WEB_ERROR_STATUS {}", status.0);
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        // A crashed or killed browser or renderer process posts nothing either.
+        webview.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = Default::default();
+                args.ProcessFailedKind(&mut kind)?;
+                eprintln!("[webview] WebView2: process failed, COREWEBVIEW2_PROCESS_FAILED_KIND {}", kind.0);
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
         let loading = webview.clone();
         let added = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, _| {
             result?;
-            loading.Navigate(&HSTRING::from(url))
+            loading.Navigate(&HSTRING::from(url)).inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
         }));
         webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(bridge_script()), &added)?;
 
@@ -321,20 +352,22 @@ unsafe fn answer(environment: &ICoreWebView2Environment, resources: &Resources, 
         let deferral = args.GetDeferral()?;
         let environment = environment.clone();
         resources.serve(&host, &path, &query, range, move |response| {
-            let _ = respond(&environment, &args, response);
+            let _ = respond(&environment, &args, response).inspect_err(|error| eprintln!("[webview] WebView2: {error}"));
             let _ = deferral.Complete();
         });
         Ok(())
     }
 }
 
-/// A response without a reason phrase, as service-worker.js's `new Response(body, { status, headers })`.
+/// The response to a WebResourceRequested event. WebView2 never finishes a navigation whose response has an empty
+/// reason phrase, so it gets the status's standard one.
 fn respond(environment: &ICoreWebView2Environment, args: &ICoreWebView2WebResourceRequestedEventArgs, (status, headers, body): Response) -> windows::core::Result<()> {
-    let headers: String = headers.iter().map(|(key, value)| format!("{key}: {value}\r\n")).collect();
+    // One header per `\n`, as WebView2's samples and wry join them.
+    let headers: String = headers.iter().map(|(key, value)| format!("{key}: {value}\n")).collect();
     // SAFETY: the event's objects on WebView2's thread; the stream copies `body`.
     unsafe {
         let stream = SHCreateMemStream(Some(&body));
-        let response = environment.CreateWebResourceResponse(stream.as_ref(), status.into(), w!(""), &HSTRING::from(headers))?;
+        let response = environment.CreateWebResourceResponse(stream.as_ref(), status.into(), &HSTRING::from(reason(status)), &HSTRING::from(headers))?;
         args.SetResponse(&response)
     }
 }
@@ -435,7 +468,7 @@ fn physical(window: &Window, bounds: Bounds<Pixels>) -> RECT {
 /// A hidden child window of `parent`.
 fn child_window(parent: HWND) -> HWND {
     static REGISTER: Once = Once::new();
-    let class = w!("VSRustiumWebviewHost");
+    let class = w!("RSCodeWebviewHost");
     // SAFETY: this module's window class with DefWindowProcW; GPUI's window is alive.
     unsafe {
         let instance = GetModuleHandleW(None).expect("the executable's module").into();

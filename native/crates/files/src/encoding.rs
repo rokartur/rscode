@@ -368,7 +368,7 @@ pub fn configured(settings: &Settings, resource: &Overrides) -> String {
     value.as_ref().and_then(|value| value.as_str()).unwrap_or_default().to_string()
 }
 
-/// `getDefaultEncodingOverrides`: user settings, workspace files and each folder's `.vscode` (and `.vsrustium`) are always UTF-8.
+/// `getDefaultEncodingOverrides`: user settings, workspace files and each folder's `.vscode` (and `.rscode`) are always UTF-8.
 fn is_utf8_override(settings: &Settings, path: Option<&Path>) -> bool {
     let Some(path) = path else { return false };
     let user_home = settings.user_home();
@@ -494,7 +494,7 @@ mod tests {
 
     #[test]
     fn files_encoding_of_the_resource_language_wins() {
-        let user_home = std::env::temp_dir().join(format!("vsrustium-encoding-language-{}", std::process::id()));
+        let user_home = std::env::temp_dir().join(format!("rscode-encoding-language-{}", std::process::id()));
         std::fs::create_dir_all(&user_home).unwrap();
         std::fs::write(user_home.join("settings.json"), r#"{ "files.encoding": "windows1252", "[markdown]": { "files.encoding": "iso88591" } }"#).unwrap();
         let settings = Settings::load(config::registry::Registry::with_extensions(&[]), user_home.clone(), None);
@@ -509,7 +509,7 @@ mod tests {
     /// `getDefaultEncodingOverrides`: a file in a workspace folder's `.vscode` is UTF-8 whatever `files.encoding` says.
     #[test]
     fn a_folder_settings_file_is_utf8() {
-        let dir = std::env::temp_dir().join(format!("vsrustium-encoding-folder-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rscode-encoding-folder-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("User")).unwrap();
         std::fs::write(dir.join("User/settings.json"), r#"{ "files.encoding": "windows1252" }"#).unwrap();
         let settings = Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(config::workspace::Workspace::folder(dir.join("folder"))));

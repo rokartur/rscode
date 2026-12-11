@@ -85,7 +85,10 @@ fn the_title_bar_menus_toggle_the_command_center_and_the_layout_controls(cx: &mu
     } else {
         (r#"[["Ctrl", "P"]]"#, r#"[["Ctrl", "Shift", "P"]]"#, r#"[["Ctrl", "Shift", "O"]]"#)
     };
-    assert_eq!(picker, (String::new(), vec![format!("Go to File||{go_to_file}"), format!("Show and Run Commands|>|{commands}"), format!("Go to Symbol in Editor|@|{symbols}"), "Start Debugging|debug |[]".into(), "More|?|[]".into(), format!("notes.txt|{}|[]", dir.display())]));
+    // labels.ts `normalizeDriveLetter`: `d:\a` shows as `D:\a`.
+    let folder = dir.display().to_string();
+    let folder = if cfg!(windows) { folder[..1].to_uppercase() + &folder[1..] } else { folder };
+    assert_eq!(picker, (String::new(), vec![format!("Go to File||{go_to_file}"), format!("Show and Run Commands|>|{commands}"), format!("Go to Symbol in Editor|@|{symbols}"), "Start Debugging|debug |[]".into(), "More|?|[]".into(), format!("notes.txt|{folder}|[]")]));
     cx.simulate_click(point(px(full_width / 2.), px(20.)), Modifiers::default());
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()), "a press in the quick input over the bar keeps it");
     cx.simulate_keystrokes("down enter");

@@ -1,4 +1,4 @@
-// The files a VSRustium build loads at runtime: the native binary, the extension host bundle and the built-in
+// The files a RSCode build loads at runtime: the native binary, the extension host bundle and the built-in
 // extensions with every package they resolve, transitively. Shared by port/tools/telemetry-source-check and the
 // app packaging (port/tools/package-app), so the check covers exactly what ships.
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
@@ -23,7 +23,7 @@ export function shippedBuiltins(extensionsDir: string): string[] {
 		.sort();
 }
 
-// A built-in's folder and its direct subfolders with a package.json of their own: the language servers' server/ (vsrustium#134).
+// A built-in's folder and its direct subfolders with a package.json of their own: the language servers' server/ (rscode#134).
 export function packageDirs(extension: string) {
 	return ['.', ...[...new Bun.Glob('*/package.json').scanSync(extension)].map(dirname)];
 }
@@ -35,7 +35,8 @@ export function packageDirs(extension: string) {
 export function portBuiltins(target: string): string[] {
 	const root = join(import.meta.dir, '../..');
 	const fetched = join(root, `native/target/builtInExtensions-${target}`);
-	const fetch = Bun.spawnSync([join(root, 'port/tools/fetch-builtin-extensions'), fetched, target], { stdout: 'inherit', stderr: 'inherit' });
+	// Through bash: Windows runs no script by its shebang.
+	const fetch = Bun.spawnSync(['bash', join(root, 'port/tools/fetch-builtin-extensions'), fetched, target], { stdout: 'inherit', stderr: 'inherit' });
 	if (!fetch.success) {
 		throw new Error(`port/tools/fetch-builtin-extensions exited ${fetch.exitCode}`);
 	}

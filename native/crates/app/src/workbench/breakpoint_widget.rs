@@ -733,13 +733,13 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("vsrustium-{}", crate::test_name()));
+        let dir = std::env::temp_dir().join(format!("rscode-{}", crate::test_name()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.js");
         std::fs::write(&file, "x\n".repeat(10)).unwrap();
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         workbench.update_in(cx, |workbench, window, cx| {
-            workbench.debug.model.add_breakpoints(&json!({ "scheme": "file", "path": file.to_string_lossy() }), vec![BreakpointData::at(2)]);
+            workbench.debug.model.add_breakpoints(&exthost::scan::file_uri(&file), vec![BreakpointData::at(2)]);
             let mut session = Session::new("s".into(), 1, json!({ "name": "s", "type": "node", "request": "launch" }), json!({}), None, json!({}));
             session.set_threads(&[json!({ "id": 1, "name": "main" })]);
             let thread = session.thread_mut(1).unwrap();
@@ -763,7 +763,7 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("vsrustium-{}", crate::test_name()));
+        let dir = std::env::temp_dir().join(format!("rscode-{}", crate::test_name()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.js");
         std::fs::write(&file, "let a = f();\n  g();\n").unwrap();
