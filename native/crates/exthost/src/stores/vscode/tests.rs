@@ -236,8 +236,9 @@ fn all_versions_ignore_the_engine_but_not_the_block() {
 /// key over plain http could be swapped together on the way.
 #[test]
 fn a_store_url_for_an_asset_must_be_https() {
+    assert!(local("http://127.0.0.1:1", "1.148.0").get("http://127.0.0.1:1/x.vsix", "*/*").is_err_and(|error| !error.to_string().contains("not https")), "a loopback store may send loopback http");
     let gallery = local("https://gallery.example", "1.148.0");
-    for url in ["http://cdn.example/x.vsix", "file:////host/share/key"] {
+    for url in ["http://cdn.example/x.vsix", "file:////host/share/key", "http://127.0.0.1:9/x.vsix"] {
         let error = gallery.get(url, "*/*").unwrap_err().to_string();
         assert_eq!(error, format!("The store 'local' sent the URL '{url}', which is not https."));
     }

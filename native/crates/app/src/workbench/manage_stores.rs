@@ -240,8 +240,8 @@ impl Workbench {
     /// probe found no signature.
     fn new_store(&self, probe: Probe, url: String, name: String) -> Store {
         let (product, user) = self.store_layers();
-        let host = url::Url::parse(&url).ok().and_then(|parsed| parsed.host_str().map(str::to_owned)).unwrap_or_default();
-        let id = exthost::stores::store_id_from_host(&host, |id| self.stores.get(id).is_some() || is_listed(&product, id) || is_listed(&user, id));
+        let host = exthost::stores::url_authority(&url).map_or("", |(host, _)| host);
+        let id = exthost::stores::store_id_from_host(host, |id| self.stores.get(id).is_some() || is_listed(&product, id) || is_listed(&user, id));
         let verify = if probe.signs { probe.kind.default_verify() } else { exthost::stores::Verify::None };
         Store { id, name, kind: probe.kind, url, enabled: true, verify, origin: exthost::stores::Origin::User }
     }
@@ -289,8 +289,8 @@ fn store_name_error(stores: &Stores, name: &str) -> Option<String> {
 
 /// The URL's host, numbered when a store has that name.
 fn unique_store_name(stores: &Stores, url: &str) -> String {
-    let host = url::Url::parse(url).ok().and_then(|parsed| parsed.host_str().map(str::to_owned)).unwrap_or_default();
-    std::iter::once(host.clone()).chain((2..).map(|number| format!("{host} ({number})"))).find(|name| store_name_error(stores, name).is_none()).expect("an unused name")
+    let host = exthost::stores::url_authority(url).map_or("", |(host, _)| host);
+    std::iter::once(host.to_owned()).chain((2..).map(|number| format!("{host} ({number})"))).find(|name| store_name_error(stores, name).is_none()).expect("an unused name")
 }
 
 fn is_listed(entries: &[Value], id: &str) -> bool {

@@ -134,7 +134,9 @@ impl Gallery {
     /// A GET of a URL the store sent, which must be a store URL: a package, its signature and its key over http could
     /// be swapped together on the way.
     fn get(&self, url: &str, accept: &str) -> anyhow::Result<Response> {
-        anyhow::ensure!(is_store_url(url), "The store '{}' sent the URL '{url}', which is not https.", self.store.name);
+        // http is for a store on this machine: an https store cannot point the app at a local service.
+        let plain = |url: &str| url.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"));
+        anyhow::ensure!(is_store_url(url) && (!plain(url) || plain(&self.store.url)), "The store '{}' sent the URL '{url}', which is not https.", self.store.name);
         let [client, agent] = self.headers();
         let headers = [(client.0, client.1.as_str()), (agent.0, agent.1.as_str()), ("Accept", accept), ("Content-Type", "application/json")];
         request(&Request { url, method: "GET", headers: &headers, body: None, timeout: Duration::from_secs(60) })

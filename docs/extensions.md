@@ -68,7 +68,7 @@ A VSIX and a store response are untrusted input. A VSIX is a zip an attacker can
 
 | When | Check | Where |
 |---|---|---|
-| Lookup | Every asset URL a store answers (VSIX, signature, public key, README, icon) is https, or http on the loopback host. | `exthost/src/stores/vscode.rs::Gallery::get`, `exthost/src/stores/mod.rs::is_store_url` |
+| Lookup | Every asset URL a store answers (VSIX, signature, public key, README, icon) is https, or http on the loopback host for a store whose own URL is; no URL has user info or a `\`. | `exthost/src/stores/vscode.rs::Gallery::get`, `exthost/src/stores/mod.rs::is_store_url` |
 | Download | The cache file's name, the extension's key, is one plain file name: not empty, no `/`, `\`, `:`, `..` or control character, no leading `.`, no trailing `.` or space. | `exthost/src/stores/mod.rs::download_location`, `is_folder_name` |
 | Download | The bytes are a zip with `extension/package.json`, two attempts. | `exthost/src/stores/vscode.rs::download_vsix` |
 | Download | The signature, unless `extensions.verifySignature` is false or the store's `verify` is `none`. Anything but `Success` deletes the file and refuses the install; `NotSigned` passes only for a private extension of a store the product or a policy configured. | `exthost/src/stores/vscode.rs::check_verification`, `exthost/src/stores/mod.rs::Store::signing` |

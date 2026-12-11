@@ -767,14 +767,14 @@ pub fn store_id_from_host(host: &str, taken: impl Fn(&str) -> bool) -> String {
     std::iter::once(base.clone()).chain((2..).map(|number| format!("{base}-{number}"))).find(|id| !taken(id)).expect("an unused id")
 }
 
-/// A URL's scheme, host and authority (host with its port), without user info; None when it has no host.
-fn url_authority(url: &str) -> Option<(&str, &str)> {
+/// A URL's host and its authority (the host with its port, and user info if any); None when it has no host.
+pub fn url_authority(url: &str) -> Option<(&str, &str)> {
     let (_, rest) = url.split_once("://")?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
-    let host = match authority.strip_prefix('[') {
+    let host_and_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = match host_and_port.strip_prefix('[') {
         Some(bracketed) => bracketed.split_once(']').map(|(host, _)| host)?,
-        None => authority.split(':').next().unwrap_or_default(),
+        None => host_and_port.split(':').next().unwrap_or_default(),
     };
     (!host.is_empty()).then_some((host, authority))
 }
@@ -789,11 +789,12 @@ pub fn same_url(a: &str, b: &str) -> bool {
     split(a) == split(b)
 }
 
-/// A store URL: https, or http on the loopback host, where no network carries the packages.
+/// A store URL: https, or http on the loopback host, where no network carries the packages. No user info and no
+/// `\` either: WHATWG parsers read `https://a.example\@b.example` as host `a.example`, this one as `b.example`.
 pub fn is_store_url(url: &str) -> bool {
     let Some((scheme, _)) = url.split_once("://") else { return false };
-    let Some((host, _)) = url_authority(url) else { return false };
-    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    let Some((host, authority)) = url_authority(url) else { return false };
+    if authority.contains('@') || url.chars().any(|c| c == '\\' || c.is_whitespace() || c.is_control()) {
         return false;
     }
     match scheme.to_ascii_lowercase().as_str() {

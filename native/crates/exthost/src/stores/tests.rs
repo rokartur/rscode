@@ -121,10 +121,10 @@ fn the_product_stores_are_the_setting_default() {
 
 #[test]
 fn a_store_url_is_https_or_http_on_the_loopback_host() {
-    for url in ["https://open-vsx.org/vscode/gallery", "HTTPS://gallery.example", "http://localhost", "http://127.0.0.1:8080/x", "http://[::1]:8080", "http://user@localhost:1"] {
+    for url in ["https://open-vsx.org/vscode/gallery", "HTTPS://gallery.example", "http://localhost", "http://127.0.0.1:8080/x", "http://[::1]:8080"] {
         assert!(is_store_url(url), "{url}");
     }
-    for url in ["http://example.org", "http://127.0.0.2", "http://localhost.example.org", "http://localhost@example.org", "http://::1/", "file:///tmp", "https://", "https:// example.org", "example.org", ""] {
+    for url in ["http://example.org", "http://127.0.0.2", "http://localhost.example.org", "http://localhost@example.org", "http://user@localhost:1", "https://user:secret@gallery.example", "https://a.example\\@b.example/x", "http://::1/", "file:///tmp", "https://", "https:// example.org", "example.org", ""] {
         assert!(!is_store_url(url), "{url}");
     }
 }
@@ -353,4 +353,24 @@ fn a_store_the_user_added_is_not_believed_about_its_publishers() {
     assert_eq!((user[0].private, user[0].publisher_domain.clone()), (false, None));
     let policy = Stores::new(vec![Store { origin: Origin::Policy, ..vscode_store("corp", &url) }], VERSION).get_extensions(&[info("a.yaml")], false).unwrap();
     assert_eq!((policy[0].private, policy[0].publisher_domain.clone()), (true, Some(("https://microsoft.com".into(), true))));
+}
+
+/// `extensions.stores` and `extensions.gallery.serviceUrl` are application settings: a workspace or folder value of
+/// either changes nothing, while the same value of the user's does.
+#[test]
+fn a_workspace_cannot_add_a_store_or_replace_the_gallery() {
+    let model = |value: Value| config::model::parse_content(&value.to_string(), None, &config::model::ParseFilter::default()).model;
+    let mirror = json!({ SETTING: [{ "id": "mirror", "type": "vscode", "url": "https://mirror.example" }], SERVICE_URL_SETTING: "https://gallery.company.example" });
+    let mut configuration = config::configuration::Configuration::default();
+    configuration.defaults = model(json!({ SETTING: product(), SERVICE_URL_SETTING: "" }));
+    configuration.workspace = model(mirror.clone());
+    configuration.folders = vec![(PathBuf::from("/folder"), model(mirror.clone()))];
+    configuration.has_workspace = true;
+    configuration.layers_changed();
+    let (stores, _) = Stores::from_configuration(&configuration, VERSION);
+    assert_eq!((ids(stores.all().iter()), stores.lock()), (vec!["open-vsx"], None));
+    configuration.local_user = model(mirror);
+    configuration.layers_changed();
+    let (stores, _) = Stores::from_configuration(&configuration, VERSION);
+    assert_eq!((ids(stores.all().iter()), stores.lock()), (vec!["gallery-company-example"], Some(Lock::ServiceUrl)));
 }
