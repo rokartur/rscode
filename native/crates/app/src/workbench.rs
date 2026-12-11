@@ -1087,6 +1087,7 @@ impl Workbench {
         workbench.register_content_hover_commands();
         workbench.register_debug_hover_commands();
         workbench.register_hover_commands();
+        workbench.register_builtin_providers();
         workbench.register_suggest();
         workbench.register_settings_suggest_commands();
         workbench.register_parameter_hints();

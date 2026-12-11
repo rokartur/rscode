@@ -83,6 +83,28 @@ fn a_host_restart_starts_the_host_as_the_window_did(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// mainThreadLanguageFeatures.ts disposes only the host's providers: the editor worker's link and word-based providers
+/// and the output's link provider stay registered when the host stops.
+#[gpui::test]
+fn a_host_stop_keeps_the_workbench_s_own_providers(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("vsrustium-restart-providers-{}", std::process::id()));
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update(cx, |workbench, cx| {
+        workbench.language_features.register("$registerHoverProvider", vec![json!(1), json!("*")]);
+        workbench.stop_extension_host(cx);
+    });
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.language_features.registration(1).is_none(), "the host's provider goes");
+        for handle in [crate::workbench::links::WORKER_LINK_PROVIDER, crate::workbench::links::OUTPUT_LINK_PROVIDER, crate::workbench::suggest_controller::WORD_BASED_PROVIDER] {
+            assert!(workbench.language_features.registration(handle).is_some(), "provider {handle} outlives the extension host");
+        }
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// abstractExtensionService.ts `_doStopExtensionHostsWithVeto`: a running debug session (debugService.ts `onWillStop`)
 /// vetoes Restart Extension Host; Cancel keeps the host, Restart Anyway stops and starts it.
 #[gpui::test]
