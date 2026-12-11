@@ -96,7 +96,7 @@ fn keybindings_workbench<'a>(cx: &'a mut TestAppContext, name: &str, text: &str)
 
 /// keybindingsEditorContribution.ts `_createDecoration`: the mark's `hoverMessage` shows in the editor hover.
 #[gpui::test]
-#[cfg_attr(windows, ignore = "no keyboard layout data on Windows yet, so no mapper marks the key (vsrustium#197)")]
+#[cfg_attr(windows, ignore = "no keyboard layout data on Windows yet, so no mapper marks the key (rscode#197)")]
 fn the_editor_hover_shows_the_message_of_a_marked_key(cx: &mut TestAppContext) {
     let (workbench, cx, dir, file) = keybindings_workbench(cx, "keybinding-mark-hover", "[{ \"key\": \"cmd+nokey\" }]");
     workbench.update_in(cx, |workbench, window, cx| workbench.open_disk_resource(files::user_data::SCHEME, file.clone(), true, window, cx));

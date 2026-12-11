@@ -172,7 +172,7 @@ struct FormatState {
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "VSRustiumFileDialogFormatHandler"]
+    #[name = "RSCodeFileDialogFormatHandler"]
     #[ivars = FormatState]
     struct FormatHandler;
 

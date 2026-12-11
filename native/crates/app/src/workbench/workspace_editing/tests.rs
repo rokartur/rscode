@@ -25,7 +25,7 @@ use crate::workbench::workspace_editing::{file_folder_to_add, uri_folder_to_add}
 fn workspace_folder_locations_go_to_the_host_once_it_asks(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-folder-locations-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-folder-locations-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for folder in ["User", "a", "b"] {
         std::fs::create_dir_all(dir.join(folder)).unwrap();
@@ -124,7 +124,7 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
 fn an_extension_adds_a_folder_of_its_file_system_provider(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-provider-folder-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-provider-folder-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for folder in ["User", "a"] {
         std::fs::create_dir_all(dir.join(folder)).unwrap();
@@ -161,7 +161,7 @@ fn an_extension_adds_a_folder_of_its_file_system_provider(cx: &mut TestAppContex
 fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-enter-workspace-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-enter-workspace-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for folder in ["user-data/User", "a", "b", "extensions"] {
         std::fs::create_dir_all(dir.join(folder)).unwrap();
@@ -221,7 +221,7 @@ fn replacing_the_single_folder(name: &str, window_on: impl Fn(&Path) -> Workspac
 fn changing_the_folders_of(name: &str, window_on: impl Fn(&Path) -> Workspace, change: impl FnOnce(&Path, &mut Workbench, &mut gpui::Window, &mut gpui::Context<Workbench>) -> Result<(), String>, cx: &mut TestAppContext) -> (std::path::PathBuf, Vec<String>, Vec<String>) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-replace-single-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-replace-single-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for folder in ["user-data/User", "a", "b", "extensions"] {
         std::fs::create_dir_all(dir.join(folder)).unwrap();
@@ -329,7 +329,7 @@ fn workbench_with_a_vfs_folder_and<'a>(name: &str, local: &[&str], cx: &'a mut T
 fn workbench_with_folders<'a>(name: &str, folders: &[&str], user_settings: serde_json::Value, cx: &'a mut TestAppContext) -> (std::path::PathBuf, gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-vfs-folder-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-vfs-folder-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     std::fs::write(dir.join("User/settings.json"), user_settings.to_string()).unwrap();
@@ -770,7 +770,7 @@ fn a_local_path_is_never_inside_a_folder_of_another_scheme(cx: &mut TestAppConte
 fn removing_a_vfs_root_keeps_the_local_folder_at_its_path(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-remove-vfs-root-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-remove-vfs-root-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for folder in ["User", "p", "P", "q"] {
         std::fs::create_dir_all(dir.join(folder)).unwrap();

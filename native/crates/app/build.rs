@@ -1,6 +1,6 @@
 //! The NLS index: every `localize`/`localize2` call of src/vs with literal key and message, as
 //! `module\tkey\tmessage` lines (the message's escapes kept), for the display language (src/nls.rs).
-//! The binary's own Info.plist, for a run outside VSRustium.app (`cargo run`), and the Dock icons; on Windows the
+//! The binary's own Info.plist, for a run outside RSCode.app (`cargo run`), and the Dock icons; on Windows the
 //! executable's icon and version resource.
 
 use std::path::Path;
@@ -58,7 +58,7 @@ fn embed_windows_resources(vscode: &Path) {
     let rc = format!(
         "1 ICON \"{icon}\"\n1 VERSIONINFO\nFILEVERSION {numbers}\nPRODUCTVERSION {numbers}\nBEGIN\n  BLOCK \"StringFileInfo\"\n  BEGIN\n    BLOCK \"040904B0\"\n    BEGIN\n      VALUE \"CompanyName\", \"{name}\"\n      VALUE \"FileDescription\", \"{name}\"\n      VALUE \"FileVersion\", \"{version}\"\n      VALUE \"InternalName\", \"{executable}\"\n      VALUE \"OriginalFilename\", \"{executable}.exe\"\n      VALUE \"ProductName\", \"{name}\"\n      VALUE \"ProductVersion\", \"{version}\"\n    END\n  END\n  BLOCK \"VarFileInfo\"\n  BEGIN\n    VALUE \"Translation\", 0x409, 1200\n  END\nEND\n"
     );
-    let path = Path::new(&std::env::var("OUT_DIR").unwrap()).join("vsrustium.rc");
+    let path = Path::new(&std::env::var("OUT_DIR").unwrap()).join("rscode.rc");
     std::fs::write(&path, rc).unwrap();
     embed_resource::compile(&path, embed_resource::NONE).manifest_optional().unwrap();
 }

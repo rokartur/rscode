@@ -150,14 +150,14 @@ mod tests {
 
     #[test]
     fn the_windows_pipe_is_named_from_the_user_data_hash_as_create_static_ipc_handle() {
-        // Node: createHash('sha256').update('C:\\Users\\Ann\\AppData\\Roaming\\VSRustium').digest('hex').substr(0, 8)
-        let name = windows_pipe_name(Path::new(r"C:\Users\Ann\AppData\Roaming\VSRustium"), "1.147.0");
-        assert_eq!(name, PathBuf::from(r"\\.\pipe\8c531f1c-1.147.0-main-sock"));
+        // Node: createHash('sha256').update('C:\\Users\\Ann\\AppData\\Roaming\\RSCode').digest('hex').substr(0, 8)
+        let name = windows_pipe_name(Path::new(r"C:\Users\Ann\AppData\Roaming\RSCode"), "1.147.0");
+        assert_eq!(name, PathBuf::from(r"\\.\pipe\bce52311-1.147.0-main-sock"));
     }
 
     #[test]
     fn a_second_instance_hands_its_arguments_to_the_first() {
-        let dir = std::env::temp_dir().join(format!("vsrustium-launch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rscode-launch-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = socket_path(&dir);
         assert!(!send_to_running_instance(&socket, &[], &dir), "nothing listens yet");
@@ -168,7 +168,7 @@ mod tests {
             assert!(!socket.exists(), "a stale socket file is removed");
         }
         let mut launches = listen(&socket).unwrap();
-        let args = vec!["vsrustium".to_owned(), "folder".to_owned()];
+        let args = vec!["rscode".to_owned(), "folder".to_owned()];
         assert!(send_to_running_instance(&socket, &args, Path::new("/tmp")));
         let Some(Launch::Open { args: sent, cwd, .. }) = futures::executor::block_on(launches.next()) else { panic!("an open launch") };
         assert_eq!((sent, cwd), (args, PathBuf::from("/tmp")));
@@ -187,7 +187,7 @@ mod tests {
     fn the_main_diagnostics_list_each_window_with_its_folders(cx: &mut gpui::TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let folder = std::env::temp_dir().join(format!("vsrustium-launch-diagnostics-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("rscode-launch-diagnostics-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let workspace = config::workspace::Workspace::folder(folder.clone());
         let (workbench, cx) = cx.add_window_view(|_, cx| crate::workbench::Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
