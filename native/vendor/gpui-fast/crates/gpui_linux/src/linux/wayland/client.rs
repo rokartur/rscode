@@ -1482,6 +1482,22 @@ impl WaylandConnection {
     }
 
     pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) {
+        self.own_clipboard(Some(item), Vec::new());
+    }
+
+    pub(crate) fn write_clipboard_format(&self, format: &str, data: Vec<u8>, beside_text: bool) {
+        let contents = match beside_text {
+            true => self.0.borrow().clipboard.contents().cloned(),
+            false => None,
+        };
+        self.own_clipboard(contents, vec![(format.to_string(), data)]);
+    }
+
+    pub(crate) fn read_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
+        self.0.borrow().clipboard.read_format(format)
+    }
+
+    fn own_clipboard(&self, item: Option<gpui::ClipboardItem>, formats: Vec<(String, Vec<u8>)>) {
         let mut state = self.0.borrow_mut();
         let (Some(data_device_manager), Some(data_device)) = (
             state.globals.data_device_manager.clone(),
@@ -1490,7 +1506,8 @@ impl WaylandConnection {
             return;
         };
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
-            state.clipboard.set(item);
+            let has_text = item.is_some();
+            state.clipboard.set(item, formats);
             let Some(serial) = state.serial_tracker.selection_serial() else {
                 log::warn!(
                     "Skipping Wayland clipboard ownership request because no keyboard or pointer press serial has been received"
@@ -1499,7 +1516,12 @@ impl WaylandConnection {
             };
             let data_source = data_device_manager
                 .create_data_source(&state.globals.qh, DataSourceKind::Clipboard);
-            for mime_type in TEXT_MIME_TYPES {
+            if has_text {
+                for mime_type in TEXT_MIME_TYPES {
+                    data_source.offer(mime_type.to_string());
+                }
+            }
+            for mime_type in state.clipboard.format_mime_types() {
                 data_source.offer(mime_type.to_string());
             }
             data_source.offer(state.clipboard.self_mime());

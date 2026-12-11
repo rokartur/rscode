@@ -994,6 +994,46 @@ impl Clipboard {
         self.inner.write(data, selection, wait)
     }
 
+    /// Owns `selection` with `text` (when there is one) and each of `formats` under its MIME type.
+    pub(crate) fn set_formats(
+        &self,
+        text: Option<String>,
+        formats: Vec<(String, Vec<u8>)>,
+        selection: ClipboardKind,
+        wait: WaitConfig,
+    ) -> Result<()> {
+        let mut data = Vec::with_capacity(formats.len() + 1);
+        if let Some(text) = text {
+            data.push(ClipboardData {
+                bytes: text.into_bytes(),
+                format: self.inner.atoms.UTF8_STRING,
+            });
+        }
+        for (format, bytes) in formats {
+            data.push(ClipboardData {
+                bytes,
+                format: self.format_atom(&format)?,
+            });
+        }
+        self.inner.write(data, selection, wait)
+    }
+
+    /// The data `selection` holds under the MIME type `format`.
+    pub(crate) fn get_format(&self, format: &str, selection: ClipboardKind) -> Result<Vec<u8>> {
+        let atom = self.format_atom(format)?;
+        Ok(self.inner.read(&[atom], selection)?.bytes)
+    }
+
+    fn format_atom(&self, format: &str) -> Result<Atom> {
+        let conn = &self.inner.server.conn;
+        Ok(conn
+            .intern_atom(false, format.as_bytes())
+            .map_err(into_unknown)?
+            .reply()
+            .map_err(into_unknown)?
+            .atom)
+    }
+
     fn image_format_atom(&self, format: ImageFormat) -> Atom {
         match format {
             ImageFormat::Png => self.inner.atoms.PNG__MIME,

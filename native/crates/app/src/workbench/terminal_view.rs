@@ -1522,7 +1522,7 @@ impl Workbench {
     fn paste_clipboard_into_terminal(&mut self, id: u32, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let mut text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
         if text.is_empty()
-            && let Some(path) = crate::clipboard::first_file_resource()
+            && let Some(path) = crate::clipboard::first_file_resource(cx)
         {
             text = path.to_string_lossy().into_owned();
         }

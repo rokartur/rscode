@@ -1181,6 +1181,14 @@ impl Platform for LinuxPlatform {
         self.connection.borrow().read_from_primary()
     }
 
+    fn write_clipboard_format(&self, format: &str, data: Vec<u8>, beside_text: bool) {
+        self.connection.borrow().write_clipboard_format(format, data, beside_text)
+    }
+
+    fn read_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
+        self.connection.borrow().read_clipboard_format(format)
+    }
+
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
         self.connection.borrow().read_from_clipboard()
     }

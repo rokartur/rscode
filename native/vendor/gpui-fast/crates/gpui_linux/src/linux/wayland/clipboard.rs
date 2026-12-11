@@ -28,6 +28,8 @@ pub(crate) struct Clipboard {
 
     // Internal clipboard
     contents: Option<ClipboardItem>,
+    /// Data under other MIME types, offered beside `contents`.
+    formats: Vec<(String, Vec<u8>)>,
     primary_contents: Option<ClipboardItem>,
 
     // External clipboard
@@ -143,6 +145,7 @@ impl Clipboard {
             self_mime: format!("pid/{}", std::process::id()),
 
             contents: None,
+            formats: Vec::new(),
             primary_contents: None,
 
             cached_read: None,
@@ -152,8 +155,17 @@ impl Clipboard {
         }
     }
 
-    pub fn set(&mut self, item: ClipboardItem) {
-        self.contents = Some(item);
+    pub fn set(&mut self, item: Option<ClipboardItem>, formats: Vec<(String, Vec<u8>)>) {
+        self.contents = item;
+        self.formats = formats;
+    }
+
+    pub fn contents(&self) -> Option<&ClipboardItem> {
+        self.contents.as_ref()
+    }
+
+    pub fn format_mime_types(&self) -> impl Iterator<Item = &str> {
+        self.formats.iter().map(|(format, _)| format.as_str())
     }
 
     pub fn set_primary(&mut self, item: ClipboardItem) {
@@ -174,8 +186,10 @@ impl Clipboard {
         self.self_mime.clone()
     }
 
-    pub fn send(&self, _mime_type: String, fd: OwnedFd) {
-        if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
+    pub fn send(&self, mime_type: String, fd: OwnedFd) {
+        if let Some((_, bytes)) = self.formats.iter().find(|(format, _)| *format == mime_type) {
+            self.send_bytes(fd, bytes.clone());
+        } else if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
             self.send_bytes(fd, text.as_bytes().to_owned());
         }
     }
@@ -206,6 +220,17 @@ impl Clipboard {
 
         self.cached_read = Some(item.clone());
         Some(item)
+    }
+
+    pub fn read_format(&self, format: &str) -> Option<Vec<u8>> {
+        let offer = self.current_offer.as_ref()?;
+        if offer.has_mime_type(&self.self_mime) {
+            return self.formats.iter().find(|(own, _)| own == format).map(|(_, bytes)| bytes.clone());
+        }
+        if !offer.has_mime_type(format) {
+            return None;
+        }
+        offer.read_bytes(&self.connection, format)
     }
 
     pub fn read_primary(&mut self) -> Option<ClipboardItem> {

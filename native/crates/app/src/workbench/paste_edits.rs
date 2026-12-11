@@ -215,7 +215,7 @@ impl Workbench {
         };
         let end = selections[0].end();
         self.paste_edits.fallback = Some((text.clone(), metadata.clone()));
-        let resources = if files.is_empty() { crate::clipboard::read_resources() } else { Vec::new() };
+        let resources = if files.is_empty() { crate::clipboard::read_resources(cx) } else { Vec::new() };
         let operation = cx.spawn_in(window, async move |workbench, cx| {
             let mut items = vec![json!([TEXT, { "id": "0", "asString": text }])];
             items.extend(file_items);

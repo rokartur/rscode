@@ -465,12 +465,12 @@ fn paste_takes_a_copied_file_without_text_and_focuses_on_an_empty_clipboard(cx: 
     focus_elsewhere(&workbench, cx);
     run_paste(&workbench, cx);
     assert!(terminal_focused(&workbench, cx), "an empty paste focuses the terminal");
-    crate::clipboard::write_resources(&[dir.join("a b.png")]);
+    workbench.update(cx, |_, cx| crate::clipboard::write_resources(&[dir.join("a b.png")], cx));
     run_paste(&workbench, cx);
     assert_eq!(pasted(), dir.join("a b.png").to_string_lossy());
     // Only the first resource counts: a file after an untitled one is not pasted.
     let file = crate::editor_history::file_uri_string(&dir.join("c.png"));
-    crate::clipboard::write_resource_uris(&["untitled:Untitled-1", &file]);
+    workbench.update(cx, |_, cx| crate::clipboard::write_resource_uris(&["untitled:Untitled-1", &file], cx));
     run_paste(&workbench, cx);
     assert_eq!(pasted(), "");
     std::fs::remove_dir_all(&dir).unwrap();

@@ -1896,6 +1896,36 @@ impl X11Client {
         state.clipboard_item.replace(item);
     }
 
+    pub(crate) fn write_clipboard_format(&self, format: &str, data: Vec<u8>, beside_text: bool) {
+        let mut state = self.0.borrow_mut();
+        let text = match beside_text {
+            true => state.clipboard_item.as_ref().and_then(|item| item.text()),
+            false => None,
+        };
+        state
+            .clipboard
+            .set_formats(
+                text,
+                vec![(format.to_string(), data)],
+                clipboard::ClipboardKind::Clipboard,
+                clipboard::WaitConfig::None,
+            )
+            .context("X11: Failed to write to clipboard (custom format)")
+            .log_with_level(log::Level::Debug);
+        if !beside_text {
+            state.clipboard_item = None;
+        }
+    }
+
+    pub(crate) fn read_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
+        let state = self.0.borrow();
+        state
+            .clipboard
+            .get_format(format, clipboard::ClipboardKind::Clipboard)
+            .context("X11: Failed to read from clipboard (custom format)")
+            .log_with_level(log::Level::Debug)
+    }
+
     pub(crate) fn read_from_primary(&self) -> Option<gpui::ClipboardItem> {
         let state = self.0.borrow_mut();
         state
