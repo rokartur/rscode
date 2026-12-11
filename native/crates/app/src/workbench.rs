@@ -380,6 +380,8 @@ pub struct Workbench {
     pub extension_host_debug: exthost::extension_development::ExtensionHostDebug,
     /// Extension hosts started in this window: the exit of one that a restart replaced is not the window's.
     pub extension_host_starts: u32,
+    /// The start of the host `stop_extension_host` last stopped, whose exit is expected.
+    pub(crate) extension_host_stopped: Option<u32>,
     /// How `open_window` runs this window's hosts; `None` in a workbench a test builds, whose restart starts no host.
     pub(crate) host_launch: Option<crate::extension_host_start::HostLaunch>,
     /// extensionsProposedApi.ts of this window, for the extensions a host restart scans again.
@@ -814,6 +816,7 @@ impl Workbench {
             development: None,
             extension_host_debug: Default::default(),
             extension_host_starts: 0,
+            extension_host_stopped: None,
             host_launch: None,
             proposed_api: exthost::proposed_api::ProposedApi::unbuilt(),
             proxy_auth: proxy_auth::ProxyAuth::default(),
@@ -2410,7 +2413,7 @@ mod tests {
         cx.run_until_parked();
         let unread = workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().root_error(Path::new("/sample")));
         assert_eq!(unread, None, "not read before the host started");
-        workbench.update(cx, |workbench, cx| workbench.extension_host_activated(cx));
+        workbench.update(cx, |workbench, cx| workbench.extension_host_activated(workbench.extension_host_starts, cx));
         cx.run_until_parked();
         let root_error = workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().root_error(Path::new("/sample")));
         assert_eq!(root_error.as_deref(), Some("ENOPRO: No file system provider found for resource 'memfs:/sample'"));

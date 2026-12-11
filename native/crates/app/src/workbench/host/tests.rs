@@ -98,6 +98,77 @@ fn an_extension_development_window_closes_when_its_current_host_exits(cx: &mut T
     assert_eq!(vcx.windows().len(), 0);
 }
 
+/// abstractExtensionService.ts `_doStopExtensionHosts` disposes the host's manager, whose exit then fires nothing: the
+/// exit of a host stopped for a profile switch or a workspace does not close an extension development window.
+#[gpui::test]
+fn the_exit_of_a_stopped_host_leaves_an_extension_development_window_open(cx: &mut TestAppContext) {
+    let (workbench, window) = empty_window(cx);
+    let vcx = &mut VisualTestContext::from_window(window, cx);
+    let start = workbench.update(vcx, |workbench, cx| {
+        workbench.extension_development = true;
+        let start = workbench.extension_host_started(cx);
+        workbench.stop_extension_host(cx);
+        start
+    });
+    workbench.update_in(vcx, |workbench, window, cx| workbench.extension_host_exited(start, window, cx));
+    vcx.run_until_parked();
+    assert_eq!(vcx.windows().len(), 1);
+}
+
+/// `_doStopExtensionHosts` during the host's eager activations: the stopped host does not count as started once the
+/// activations it was asked for end.
+#[gpui::test]
+fn a_host_stopped_during_its_activations_is_not_started(cx: &mut TestAppContext) {
+    let (workbench, window) = empty_window(cx);
+    let vcx = &mut VisualTestContext::from_window(window, cx);
+    workbench.update(vcx, |workbench, cx| {
+        let start = workbench.extension_host_started(cx);
+        workbench.extension_host_activated(start, cx);
+        workbench.stop_extension_host(cx);
+    });
+    vcx.run_until_parked();
+    assert!(!workbench.read_with(vcx, |workbench, _| workbench.host.started), "the stopped host counts as started");
+}
+
+/// `_doStopExtensionHosts` disposed a replaced host's manager: its late activations leave `started` to the new host,
+/// whose own activations set it.
+#[gpui::test]
+fn a_replaced_hosts_activations_leave_the_new_host_unstarted(cx: &mut TestAppContext) {
+    let (workbench, window) = empty_window(cx);
+    let vcx = &mut VisualTestContext::from_window(window, cx);
+    let (replaced, current) = workbench.update(vcx, |workbench, cx| (workbench.extension_host_started(cx), workbench.extension_host_started(cx)));
+    workbench.update(vcx, |workbench, cx| workbench.extension_host_activated(replaced, cx));
+    vcx.run_until_parked();
+    assert!(!workbench.read_with(vcx, |workbench, _| workbench.host.started), "the replaced host's activations started the new host");
+    workbench.update(vcx, |workbench, cx| workbench.extension_host_activated(current, cx));
+    vcx.run_until_parked();
+    assert!(workbench.read_with(vcx, |workbench, _| workbench.host.started), "the new host's activations start it");
+}
+
+/// abstractExtensionService.ts `_onExtensionHostCrashOrExit` -> `_doStopExtensionHosts`: the exit of a window's current
+/// host disposes the commands it registered (MainThreadCommands), in a window that is not for extension development too.
+#[gpui::test]
+fn the_exit_of_the_current_host_disposes_its_commands(cx: &mut TestAppContext) {
+    let (workbench, window) = empty_window(cx);
+    let vcx = &mut VisualTestContext::from_window(window, cx);
+    let start = workbench.update(vcx, |workbench, cx| {
+        let start = workbench.extension_host_started(cx);
+        workbench.extension_host_activated(start, cx);
+        start
+    });
+    workbench.update_in(vcx, |workbench, window, cx| {
+        let register = ForwardedRequest { req: 1, proxy: "MainThreadCommands", method: "$registerCommand".into(), args: vec![json!("ext.cmd")] };
+        drop(workbench.handle_host_request(register, window, cx));
+    });
+    vcx.run_until_parked();
+    assert!(workbench.read_with(vcx, |workbench, _| workbench.commands.get("ext.cmd").is_some() && workbench.host.started));
+    workbench.update_in(vcx, |workbench, window, cx| workbench.extension_host_exited(start, window, cx));
+    vcx.run_until_parked();
+    assert!(workbench.read_with(vcx, |workbench, _| workbench.commands.get("ext.cmd").is_none()), "the exited host's command is gone");
+    assert!(!workbench.read_with(vcx, |workbench, _| workbench.host.started), "the exited host no longer counts as started");
+    assert_eq!(vcx.windows().len(), 1, "the window stays");
+}
+
 /// localProcessExtensionHost.ts `attachSession` and debugService.ts `onAttachSession`: a debugged extension host's
 /// start has the session that launched it attach to its inspector port on a new adapter.
 #[gpui::test]

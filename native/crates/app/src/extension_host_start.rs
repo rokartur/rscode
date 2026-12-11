@@ -109,7 +109,7 @@ impl Workbench {
                         eprintln!("extension host failed: {error:#}");
                         std::process::exit(1);
                     }
-                    let _ = status.unbounded_send(format!("extension host failed: {error:#}"));
+                    let _ = status.unbounded_send(format!("{FAILED_PREFIX}{error:#}"));
                 }
                 let _ = session_ended.send(());
             })
@@ -119,13 +119,15 @@ impl Workbench {
         let (activated_sender, activated) = oneshot::channel();
         let mut activated_sender = Some(activated_sender);
         cx.spawn_in(window, async move |workbench, cx| {
+            let mut handshake_done = false;
             while let Some(line) = status_lines.next().await {
                 eprintln!("{line}");
-                if line == EXITED_LINE {
-                    let _ = workbench.update(cx, |workbench, _| workbench.host.started = false);
+                // A session that fails after the handshake has lost the host as an exit has (its drop kills the process).
+                if line == EXITED_LINE || (handshake_done && line.starts_with(FAILED_PREFIX)) {
                     let _ = workbench.update_in(cx, |workbench, window, cx| workbench.extension_host_exited(start, window, cx));
                 }
                 if line.starts_with(HANDSHAKE_PREFIX) {
+                    handshake_done = true;
                     let _ = workbench.update(cx, |workbench, _| {
                         workbench.host.installed_extensions_registered = true;
                         workbench.store_custom_editors_memento();
@@ -135,7 +137,7 @@ impl Workbench {
                     }
                 }
                 if line.starts_with(ACTIVATED_PREFIX) {
-                    let _ = workbench.update(cx, |workbench, cx| workbench.extension_host_activated(cx));
+                    let _ = workbench.update(cx, |workbench, cx| workbench.extension_host_activated(start, cx));
                 }
                 if line.starts_with(ACTIVATED_PREFIX)
                     && let Some(sender) = activated_sender.take()
@@ -274,6 +276,7 @@ fn run_extension_host(
 const ACTIVATED_PREFIX: &str = "eager extensions activated: ";
 const HANDSHAKE_PREFIX: &str = "handshake done, pid ";
 const EXITED_LINE: &str = "extension host exited";
+const FAILED_PREFIX: &str = "extension host failed: ";
 
 /// workspaceWatcher.ts `watchWorkspace`: each folder with its `files.watcherExclude` patterns set to true. The watch
 /// goes through `IFileService.watch`, which routes by scheme (fileService.ts `withProvider`), so a folder of another

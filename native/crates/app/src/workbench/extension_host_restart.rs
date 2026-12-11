@@ -99,7 +99,10 @@ impl Workbench {
 
     pub(super) fn stop_extension_host(&mut self, cx: &mut Context<Self>) {
         self.host.stop_extension_host();
+        self.host.started = false;
         self.host.folder_locations_requested = false;
+        // `_doStopExtensionHosts` disposes the host's manager, so its exit is no longer heard (`extension_host_exited`).
+        self.extension_host_stopped = Some(self.extension_host_starts);
         // MainThreadCommands: the commands the host registered.
         for (id, registration) in std::mem::take(&mut self.extension_commands) {
             self.commands.dispose(&id, registration);
@@ -191,11 +194,23 @@ impl Workbench {
         self.extension_host_starts
     }
 
-    /// abstractExtensionService.ts `_onExtensionHostCrashOrExit`: the exit of an extension development window's
-    /// current host closes the window (nativeExtensionService.ts `_onExtensionHostExit`). A host a restart replaced
-    /// does not count.
+    /// Whether the host of `start` is the window's running one: neither replaced by a restart nor stopped, whose
+    /// manager upstream disposed with its listeners.
+    pub(crate) fn is_current_host(&self, start: u32) -> bool {
+        start == self.extension_host_starts && self.extension_host_stopped != Some(start)
+    }
+
+    /// abstractExtensionService.ts `_onExtensionHostCrashOrExit` of the current host: `_onExtensionHostCrashed` of a
+    /// local process host and nativeExtensionService.ts `_onExtensionHostExit` both run `_doStopExtensionHosts` first,
+    /// which disposes what the host registered; then an extension development window closes. A host a restart
+    /// replaced or `stop_extension_host` stopped does not count: upstream disposed its manager, which then fires no exit.
+    /// The CLI extension-test branch of `_onExtensionHostExit` (`exit(code)`) is the session thread's own exit.
     pub fn extension_host_exited(&mut self, start: u32, window: &mut Window, cx: &mut Context<Self>) {
-        if start != self.extension_host_starts || !self.extension_development {
+        if !self.is_current_host(start) {
+            return;
+        }
+        self.stop_extension_host(cx);
+        if !self.extension_development {
             return;
         }
         _ = self.execute_command("workbench.action.closeWindow", vec![], window, cx);
