@@ -106,7 +106,7 @@ impl Workbench {
                 let runs_tests = window_state.development.as_ref().is_some_and(|development| development.tests_path.is_some());
                 if let Err(error) = run_extension_host(window_state, main_thread, request_sender, replies, inbox, &status, &window_closed) {
                     if runs_tests {
-                        eprintln!("extension host failed: {error:#}");
+                        eprintln!("{FAILED_PREFIX}{error:#}");
                         let _ = status.unbounded_send(format!("{TESTS_EXIT_PREFIX}1"));
                     } else {
                         let _ = status.unbounded_send(format!("{FAILED_PREFIX}{error:#}"));

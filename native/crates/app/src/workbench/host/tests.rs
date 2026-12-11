@@ -130,8 +130,8 @@ fn a_host_stopped_during_its_activations_is_not_started(cx: &mut TestAppContext)
     assert!(!workbench.read_with(vcx, |workbench, _| workbench.host.started), "the stopped host counts as started");
 }
 
-/// `_doStopExtensionHosts` disposed a replaced host's manager: its late activations leave `started` to the new host,
-/// whose own activations set it.
+/// `_doStopExtensionHosts` disposed a replaced host's manager: its late activations and its late exit leave `started`
+/// to the new host, whose own activations set it.
 #[gpui::test]
 fn a_replaced_hosts_activations_leave_the_new_host_unstarted(cx: &mut TestAppContext) {
     let (workbench, window) = empty_window(cx);
@@ -143,6 +143,9 @@ fn a_replaced_hosts_activations_leave_the_new_host_unstarted(cx: &mut TestAppCon
     workbench.update(vcx, |workbench, cx| workbench.extension_host_activated(current, cx));
     vcx.run_until_parked();
     assert!(workbench.read_with(vcx, |workbench, _| workbench.host.started), "the new host's activations start it");
+    workbench.update_in(vcx, |workbench, window, cx| workbench.extension_host_exited(replaced, window, cx));
+    vcx.run_until_parked();
+    assert!(workbench.read_with(vcx, |workbench, _| workbench.host.started), "the replaced host's late exit stopped the new host");
 }
 
 /// abstractExtensionService.ts `_onExtensionHostCrashOrExit` -> `_doStopExtensionHosts`: the exit of a window's current
