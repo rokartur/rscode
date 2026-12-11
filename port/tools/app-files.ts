@@ -2,7 +2,7 @@
 // package.json, the extension host bundle, the upstream media the workbench reads,
 // the shipped built-in extensions (port/tools/shipped-files.ts, with port/patches/extensions-*.patch applied) with the
 // packages they and the host resolve, the licenses; and the update feed entries of port/notes.md "Update feed".
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative } from 'node:path';
@@ -125,9 +125,7 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	let notices = readFileSync(join(vscodeSrc, 'ThirdPartyNotices.txt'), 'utf8');
 	for (const [name, path] of copyDependencies(vscodeSrc, guessPackages)) {
 		link(path, join(app, 'node_modules', name));
-		const manifest = JSON.parse(readFileSync(join(path, 'package.json'), 'utf8'));
-		const license = readFileSync(join(path, 'LICENSE'), 'utf8').trim();
-		notices += `\n\n---------------------------------------------------------\n\n${name} ${manifest.version}\n${manifest.homepage ?? manifest.repository?.url ?? ''}\n\n${license}\n\n---------------------------------------------------------\n`;
+		notices += packageNotice(name, path);
 	}
 	// VS Code's tree-sitter grammars (app/src/languages/grammars.rs) and their highlights queries where upstream ships
 	// them; the app parses with its own tree-sitter runtime, so not tree-sitter.wasm.
@@ -138,12 +136,12 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 		const highlights = `src/vs/editor/common/languages/highlights/${language}.scm`;
 		cpSync(join(vscodeSrc, highlights), join(app, highlights));
 	}
-	const treeSitterManifest = JSON.parse(readFileSync(join(treeSitterWasm, 'package.json'), 'utf8'));
-	const treeSitterLicense = readFileSync(join(treeSitterWasm, 'LICENSE'), 'utf8').trim();
-	notices += `\n\n---------------------------------------------------------\n\n@vscode/tree-sitter-wasm ${treeSitterManifest.version}\n${treeSitterManifest.homepage ?? treeSitterManifest.repository?.url ?? ''}\n\n${treeSitterLicense}\n\n---------------------------------------------------------\n`;
+	notices += packageNotice('@vscode/tree-sitter-wasm', treeSitterWasm);
+	// The treesitter crate links tree-sitter's C runtime, wasmtime with cranelift and zstd's C library.
+	notices += await crateNotices('treesitter');
 	// The files crate embeds iconv-lite's cp950 table (files/src/cp950.json).
-	const cp950License = readFileSync(join(root, 'native/crates/files/src/cp950.LICENSE'), 'utf8').trim();
-	notices += `\n\n---------------------------------------------------------\n\niconv-lite 0.7.2 (cp950 table)\nhttps://github.com/pillarjs/iconv-lite\n\n${cp950License}\n\n---------------------------------------------------------\n`;
+	const cp950License = readFileSync(join(root, 'native/crates/files/src/cp950.LICENSE'), 'utf8');
+	notices += notice('iconv-lite 0.7.2 (cp950 table)', 'https://github.com/pillarjs/iconv-lite', cp950License);
 	// The terminal links libghostty-vt and the libraries it bundles (native/crates/ghostty_vt).
 	notices += `\n${readFileSync(join(root, 'native/crates/ghostty_vt/NOTICES.txt'), 'utf8')}`;
 	writeFileSync(join(app, 'ThirdPartyNotices.txt'), notices);
@@ -154,6 +152,49 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	const dangling = (await Bun.$`find ${app} -type l ${['!', '-exec', 'test', '-e', '{}', ';', '-print', '-delete']}`.text()).split('\n').filter(Boolean);
 	console.log(`removed ${dangling.length} links to packages that are not shipped`);
 	return copiedEntries;
+}
+
+function notice(title: string, url: string, license: string) {
+	return `\n\n---------------------------------------------------------\n\n${title}\n${url}\n\n${license.trim()}\n\n---------------------------------------------------------\n`;
+}
+
+// An npm package's notice from its package.json and LICENSE.
+function packageNotice(name: string, path: string) {
+	const manifest = JSON.parse(readFileSync(join(path, 'package.json'), 'utf8'));
+	return notice(`${name} ${manifest.version}`, manifest.homepage ?? manifest.repository?.url ?? '', readFileSync(join(path, 'LICENSE'), 'utf8'));
+}
+
+// The license files at the root of each registry crate `crate` links (its normal dependencies, transitively).
+async function crateNotices(crate: string) {
+	type Package = { id: string; name: string; version: string; license: string; repository: string | null; source: string | null; manifest_path: string };
+	type Node = { id: string; deps: { pkg: string; dep_kinds: { kind: string | null }[] }[] };
+	const metadata: { packages: Package[]; resolve: { nodes: Node[] } } = JSON.parse(await Bun.$`cargo metadata --format-version 1 --locked`.cwd(join(root, 'native')).text());
+	const packages = new Map(metadata.packages.map(pkg => [pkg.id, pkg]));
+	const deps = new Map(metadata.resolve.nodes.map(node => [node.id, node.deps]));
+	const linked = new Set<string>();
+	const pending = [metadata.packages.find(pkg => pkg.name === crate)!.id];
+	while (pending.length > 0) {
+		const id = pending.pop()!;
+		if (linked.has(id)) continue;
+		linked.add(id);
+		for (const dep of deps.get(id)!) {
+			if (dep.dep_kinds.some(kind => kind.kind === null)) pending.push(dep.pkg);
+		}
+	}
+	const crates = [...linked].map(id => packages.get(id)!).filter(pkg => pkg.source !== null);
+	// wasmtime's and cranelift's crates share one license text: each text once, under the crates that carry it.
+	const cratesOfText = new Map<string, string[]>();
+	for (const pkg of crates.sort((a, b) => a.name.localeCompare(b.name))) {
+		const dir = dirname(pkg.manifest_path);
+		const licenses = readdirSync(dir).filter(file => /^(LICEN[CS]E|COPYING|NOTICE)/i.test(file)).sort();
+		const text = licenses.map(file => readFileSync(join(dir, file), 'utf8').trim()).join('\n\n') || pkg.license;
+		cratesOfText.set(text, [...(cratesOfText.get(text) ?? []), `${pkg.name} ${pkg.version} (${pkg.license}) ${pkg.repository ?? ''}`]);
+	}
+	let notices = '';
+	for (const [text, titles] of cratesOfText) {
+		notices += notice(titles.join('\n'), '', text);
+	}
+	return notices;
 }
 
 // node-gyp rebuild of a copied package's native module `file` (under `app`) for the target, in a scratch copy of its
