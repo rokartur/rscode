@@ -318,7 +318,7 @@ fn no_parent_folder_trust_for_a_workspace_file_without_folders() {
 
 #[test]
 fn an_untrusted_folder_of_another_scheme_does_not_disable_a_local_extension_at_its_path() {
-    let extension = exthost::scan::ScannedExtension { id: "port.tests".into(), location: PathBuf::from("/Folder/tests"), description: json!({ "main": "./extension.js", "capabilities": { "untrustedWorkspaces": { "supported": true } } }) };
+    let extension = exthost::scan::ScannedExtension { id: "port.tests".into(), location: PathBuf::from("/Folder/tests"), description: json!({ "main": "./extension.js", "capabilities": { "untrustedWorkspaces": { "supported": true } } }).into() };
     assert!(!super::disabled_when_untrusted(&extension, Some(&window_on(&["vscode-vfs://github/Folder"])), &Value::Null));
     assert!(super::disabled_when_untrusted(&extension, Some(&Workspace::folder(PathBuf::from("/Folder"))), &Value::Null));
 }

@@ -291,7 +291,7 @@ fn an_empty_tree_without_a_message_shows_its_welcome_content(cx: &mut TestAppCon
     let (workbench, cx, receiver) = workbench_with("welcome", cx);
     let welcome = json!({ "contributes": { "viewsWelcome": [{ "view": VIEW, "contents": "[$(github) Add Account](command:test.add)" }] } });
     workbench.update(cx, |workbench, cx| {
-        workbench.extensions = vec![exthost::scan::ScannedExtension { id: "test.trees".into(), location: "/x".into(), description: welcome }];
+        workbench.extensions = vec![exthost::scan::ScannedExtension { id: "test.trees".into(), location: "/x".into(), description: welcome.into() }];
         workbench.expand_pane(crate::workbench::view_panes::PaneContainer::Explorer, VIEW, cx);
     });
     draw(cx);
