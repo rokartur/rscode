@@ -404,6 +404,8 @@ pub struct Workbench {
     /// `window.titleBarStyle` is `native` when the app started: a change applies after a restart (relauncher.rs), so
     /// the windows keep this one until then.
     native_title_bar: bool,
+    /// `window.controlsStyle` is `hidden` when the app started, which applies after a restart too.
+    window_controls_hidden: bool,
     /// The update service's last state (update.ts `UpdateContribution.state`).
     update_state: crate::update::State,
     update_title_bar: update_title_bar::UpdateTitleBar,
@@ -834,6 +836,7 @@ impl Workbench {
             relauncher: Default::default(),
             title_bar_press: Default::default(),
             native_title_bar: false,
+            window_controls_hidden: false,
             update_state: crate::update::State::Uninitialized,
             update_title_bar: Default::default(),
             user_activity: Default::default(),
@@ -1213,6 +1216,7 @@ impl Workbench {
         })
         .detach();
         workbench.native_title_bar = workbench.setting("window.titleBarStyle") == "native";
+        workbench.window_controls_hidden = workbench.setting("window.controlsStyle") == "hidden";
         workbench.customize_theme();
         workbench.editors.set_previews_disabled(workbench.setting("workbench.editor.enablePreview") == false);
         workbench
@@ -1422,7 +1426,7 @@ impl Workbench {
         // its own for both.
         let linux_controls = draws_frame
             && !window.is_fullscreen()
-            && (self.native_title_bar || self.setting("window.controlsStyle") != "hidden");
+            && (self.native_title_bar || !self.window_controls_hidden);
         let layout_control_enabled = self.setting("workbench.layoutControl.enabled") != Value::Bool(false);
         let disabled = self.color("disabledForeground");
         let command_center = div()

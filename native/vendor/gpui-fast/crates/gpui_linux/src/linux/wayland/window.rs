@@ -2518,10 +2518,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
         .compositor
         .create_region(&state.globals.qh, ());
 
-    // Client decorations include transparent shadows and antialiased corners,
-    // so don't promise the compositor an opaque region.
+    // Client decorations with an inset include transparent shadows and antialiased corners,
+    // so don't promise the compositor an opaque region; without one they are square and opaque.
     if state.background_appearance == WindowBackgroundAppearance::Opaque
-        && state.decorations == WindowDecorations::Server
+        && state.inset() == px(0.0)
     {
         region.add(
             area.origin.x,

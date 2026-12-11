@@ -269,6 +269,26 @@ fn a_title_bar_style_change_without_a_restart_keeps_the_window_controls(cx: &mut
     assert!(cx.debug_bounds("window-close").is_none(), "the window keeps its custom title bar's hidden controls");
 }
 
+/// relauncher.contribution.ts asks to restart for `window.controlsStyle` off macOS: declined, the controls stay as
+/// the app started with them.
+#[gpui::test]
+fn a_controls_style_change_applies_after_the_restart(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(r#"{ "window.controlsStyle": "hidden", "window.dialogStyle": "custom" }"#, cx);
+    decorate(Decorations::Client { tiling: Tiling::default() }, cx);
+    let render = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, _| {
+            window.activate_window();
+            window.refresh();
+        });
+        cx.run_until_parked();
+    };
+    render(cx);
+    workbench.update(cx, |workbench, _| workbench.update_setting("window.controlsStyle", serde_json::json!("custom")));
+    render(cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1, "the change asks to restart");
+    assert!(cx.debug_bounds("window-close").is_none(), "the controls stay hidden until the restart");
+}
+
 /// titlebarPart.ts `updateStyles`: on Linux the controls' hover follows the title bar's background (`.light` when it
 /// `isLighter`), not the theme's kind.
 #[gpui::test]
