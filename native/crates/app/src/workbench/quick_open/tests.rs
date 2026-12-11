@@ -150,7 +150,8 @@ fn quick_open_lists_history_and_files_and_opens_at_the_line(cx: &mut TestAppCont
     assert_eq!(selection, Selection::caret(Position::new(1, 2)));
     assert!(!preview, "Quick Open opens pinned without workbench.editor.enablePreviewFromQuickOpen");
     let stored = storage.lock().unwrap().get("history.entries").map(str::to_owned).unwrap();
-    assert!(stored.starts_with(&format!(r#"[{{"editor":{{"resource":"file://{}/src/main.ts""#, folder.display())), "{stored}");
+    let main_uri = crate::uri::Uri::file(&folder.join("src").join("main.ts").to_string_lossy()).to_string(false);
+    assert!(stored.starts_with(&format!(r#"[{{"editor":{{"resource":"{main_uri}""#)), "{stored}");
 
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-p"));
     cx.run_until_parked();

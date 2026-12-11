@@ -40,6 +40,6 @@ perl -e 'alarm 300; exec @ARGV' "$APP" "$dir/workspace" --user-data-dir "$dir/us
   --extensionDevelopmentPath="$tests" --extensionTestsPath="$tests/tests" >"$dir/log" 2>&1
 code=$?
 grep -E "^handshake done|^(ok|FAILED) " "$dir/log"
-[[ $code == 0 ]] || tail -40 "$dir/log"
+[[ $code == 0 ]] || if [[ -n ${SMOKE_FULL_LOG:-} ]]; then cat "$dir/log"; else tail -40 "$dir/log"; fi
 echo "linux smoke: exit $code"
 exit $code

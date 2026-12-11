@@ -16,9 +16,9 @@ pub use std::rc::Rc as Retained;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_COLOR, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL, CreateCoreWebView2EnvironmentWithOptions,
     GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2, ICoreWebView2_22, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
-    ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2Settings3, ICoreWebView2WebResourceRequestedEventArgs,
+    ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2Settings3, ICoreWebView2WebResourceRequestedEventArgs,
 };
-use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr};
+use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, DevToolsProtocolEventReceivedEventHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr};
 use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, RGN_OR, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -183,6 +183,7 @@ impl Native {
 
 impl Drop for Native {
     fn drop(&mut self) {
+        eprintln!("[webview] trace: drop");
         self.release_keyboard();
         self.host.closed.set(true);
         self.host.webview.take();
@@ -312,6 +313,32 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
             })),
             &mut token,
         )?;
+
+        // A crashed or killed browser or renderer process posts nothing either.
+        webview.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = Default::default();
+                args.ProcessFailedKind(&mut kind)?;
+                eprintln!("[webview] WebView2: process failed, COREWEBVIEW2_PROCESS_FAILED_KIND {}", kind.0);
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        // shortcut: WebView2 smoke diagnostics (the page's console and exceptions), remove once the webview smoke passes on the Windows runners.
+        for (domain, event) in [("Log", "Log.entryAdded"), ("Runtime", "Runtime.exceptionThrown"), ("Runtime", "Runtime.consoleAPICalled")] {
+            webview.CallDevToolsProtocolMethod(&HSTRING::from(format!("{domain}.enable")), w!("{}"), None::<&ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>)?;
+            webview.GetDevToolsProtocolEventReceiver(&HSTRING::from(event))?.add_DevToolsProtocolEventReceived(
+                &DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut json = PWSTR::null();
+                    args.ParameterObjectAsJson(&mut json)?;
+                    eprintln!("[webview] trace: {event} {}", take_pwstr(json).chars().take(600).collect::<String>());
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
 
         let loading = webview.clone();
         let added = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, _| {

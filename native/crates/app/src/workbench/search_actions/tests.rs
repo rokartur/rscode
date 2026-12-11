@@ -92,7 +92,8 @@ fn only_open_editors_searches_a_file_open_in_another_group(cx: &mut TestAppConte
     cx.run_until_parked();
     crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
     run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "triggerSearch": true, "onlyOpenEditors": true })], cx);
-    assert_eq!(result_files(&workbench, &dir, cx), [("a.txt".to_string(), 2)]);
+    let message = message(&workbench, cx);
+    assert_eq!(result_files(&workbench, &dir, cx), [("a.txt".to_string(), 2)], "{message}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

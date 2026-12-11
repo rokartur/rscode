@@ -458,12 +458,12 @@ fn the_original_side_draws_its_removed_lines_and_scrolls_both_sides(cx: &mut Tes
     let area = cx.debug_bounds(selector).expect("the original side draws as a code editor");
     cx.simulate_event(ScrollEvent { position: area.center(), delta: ScrollDelta::Pixels(point(px(0.), px(-200.))), ..Default::default() });
     cx.run_until_parked();
-    let (original_top, modified_top) = workbench.read_with(cx, |workbench, _| {
+    let (original_top, modified_top, synced_top) = workbench.read_with(cx, |workbench, _| {
         let diff = workbench.editors.active_diff().unwrap();
-        (diff.original_editor.as_ref().unwrap().scroll.top, diff.modified_editor.as_ref().unwrap().scroll.top)
+        (diff.original_editor.as_ref().unwrap().scroll.top, diff.modified_editor.as_ref().unwrap().scroll.top, diff.synced_scroll.top)
     });
     assert!(original_top > 0., "the wheel scrolled the original side");
-    assert_eq!(modified_top, original_top, "the modified side follows");
+    assert_eq!(modified_top, original_top, "the modified side follows (synced at {synced_top})");
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().name(), "b.txt", "the wheel leaves the focus"));
     std::fs::remove_dir_all(dir).unwrap();
 }
