@@ -27,9 +27,9 @@ pub fn sources(home: &Path) -> Vec<Source> {
     // shortcut: ignores XDG_CONFIG_HOME, read it when a user moves ~/.config.
     #[cfg(target_os = "linux")]
     let support = home.join(".config");
-    // shortcut: the default %APPDATA%, not FOLDERID_RoamingAppData; read it when a user moves AppData.
+    // %APPDATA% is FOLDERID_RoamingAppData, moved folder included, set at logon.
     #[cfg(target_os = "windows")]
-    let support = home.join("AppData").join("Roaming");
+    let support = std::env::var_os("APPDATA").map_or_else(|| home.join("AppData").join("Roaming"), PathBuf::from);
     sources_in(home, &support)
 }
 

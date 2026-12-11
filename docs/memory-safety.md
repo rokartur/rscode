@@ -36,10 +36,11 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 
 | File | Calls | Relies on |
 |---|---|---|
+| `app/src/accessibility_signals.rs` | MCI `mciSendStringW` | A NUL-terminated command alive for the call, no return buffer. |
 | `app/src/app_icon.rs` | AppKit: the Dock icon | Main thread. |
 | `app/src/cli.rs` | Win32 console: attach, handles, screen buffer | NUL-terminated strings and local structs that live for the call. |
 | `app/src/clipboard.rs` | AppKit pasteboard name constants | The constants are set before `main`. |
-| `app/src/diagnostics.rs` | libc `getloadavg`, `getifaddrs` | Fixed-size buffers. The interface list is read before `freeifaddrs`. |
+| `app/src/diagnostics.rs` | libc `getloadavg`, `getifaddrs`; `GlobalMemoryStatusEx`, `GetAdaptersAddresses` | Fixed-size buffers. The interface list is read before `freeifaddrs`; the adapter list lies in a buffer of the size the first call asked for, read while it lives. |
 | `app/src/dialog.rs` | The `NSView` behind a GPUI window handle | The view lives as long as the window. |
 | `app/src/dialog/linux.rs` | GTK dialog destroy, an X display query | The dialog and the display are the port's own and are not used after. |
 | `app/src/dialog/windows.rs` | `TaskDialogIndirect` | Strings and the button array outlive the modal call. |
@@ -47,14 +48,16 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/file_dialog/windows.rs` | COM file dialogs | Main thread, where GPUI initialized COM. Shell strings are freed once. |
 | `app/src/keyboard_layout/macos.rs` | Text Input Sources, `UCKeyTranslate` | The input source is released once. Layout data lives while its source does. |
 | `app/src/launch.rs` | `AllowSetForegroundWindow` | A process id, no pointers. |
+| `app/src/nls.rs` | `GetUserPreferredUILanguages` | The buffer has the length the first call asked for. |
 | `app/src/main.rs` | `std::env::set_var` at startup | No other thread reads the environment yet: only the `launch` thread exists, and it reads none. See [Known weak points](#known-weak-points). |
-| `app/src/metered_connection.rs` | Network.framework path monitor | The monitor is never released. It copies the handler block. |
+| `app/src/metered_connection.rs` | Network.framework path monitor; `INetworkCostManager` through COM | The monitor is never released. It copies the handler block. The cost manager and its event sink live on their own STA thread, which runs their message loop. |
 | `app/src/policy/macos.rs` | CFPreferences, FSEvents | CF objects are released once. The callback box is leaked for the life of the app. |
 | `app/src/power/macos.rs` | IOKit power, notifications, `notify_register_dispatch` | Copy-rule objects go into owning wrappers. Blocks are copied by the centers. |
-| `app/src/power/windows.rs` | Power requests | The request handle is closed once. |
-| `app/src/ps.rs` | Toolhelp process snapshot, `OpenProcess` | Each handle is closed once. Entry structs have their size set. |
+| `app/src/power/windows.rs` | Power requests, idle and battery queries, the input desktop, `SystemParametersInfoW`, a hidden window for power and session events | The request and desktop handles are closed once. Each query writes a struct with its size set or one BOOL. The window and its thread live as long as the app. |
+| `app/src/ps.rs` | Toolhelp process snapshot, `OpenProcess`, `NtQueryInformationProcess`, memory and CPU times | Each handle is closed once. Entry structs have their size set. The command line is read from a buffer of the length the first call asked for. |
 | `app/src/shell_env.rs` | `pre_exec` with `setsid` | Only async-signal-safe calls between fork and exec. |
 | `app/src/system_wide_keybindings/macos.rs` | Carbon hot keys | The sender box is leaked for the life of the app. A hot key is unregistered once. |
+| `app/src/system_wide_keybindings/windows.rs` | `RegisterHotKey` on a message-only window | The window is made once on the main thread and lives as long as the app. A hot key is unregistered once. |
 | `app/src/terminal/profiles.rs` | `getpwuid_r` | The buffer belongs to the caller, so the call is safe on any thread. |
 | `app/src/terminal/pty.rs` | `openpty`, termios, `ioctl`, `kill`, `proc_pidinfo`, `pre_exec` | The fds are owned once. Kernel structs are valid when zeroed. Only async-signal-safe calls between fork and exec. |
 | `app/src/terminal/pty/conpty.rs` | ConPTY, pipes, `CreateProcessW` | Each handle is closed once. The attribute list outlives the process start. |

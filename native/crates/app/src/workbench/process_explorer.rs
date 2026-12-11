@@ -308,7 +308,7 @@ impl ProcessExplorer {
         #[cfg(target_os = "linux")]
         // SAFETY: sysconf takes a name constant; no pointers pass.
         let total_memory = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) as f64 * libc::sysconf(libc::_SC_PAGESIZE) as f64 };
-        // ps::list_processes on Windows reads no memory yet.
+        // ps::list_processes reads each process's working set in bytes on Windows.
         #[cfg(target_os = "windows")]
         let total_memory = 0.;
         // `update`: `ps` runs off the main thread, the next run 1 s after the last one ended.
