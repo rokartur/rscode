@@ -114,7 +114,7 @@ const MONOSPACE_FAMILIES: &[&str] = if cfg!(target_os = "linux") {
 };
 const LINUX_MONOSPACE_FAMILIES: &[&str] = &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Droid Sans Mono"];
 
-/// The CSS `font-family` list's families in order, unquoted; the generic name `monospace` expanded to `monospace`.
+/// The CSS `font-family` list's families in order, unquoted; the generic name `monospace` expanded to the `monospace` families.
 fn font_family_candidates<'a>(list: &'a str, monospace: &'a [&'a str]) -> impl Iterator<Item = &'a str> {
     list.split(',').map(|name| name.trim().trim_matches(|quote| quote == '"' || quote == '\'').trim()).filter(|name| !name.is_empty()).flat_map(move |name| {
         let (expansion, own): (&[&str], _) = if name.eq_ignore_ascii_case("monospace") { (monospace, None) } else { (&[], Some(name)) };
