@@ -51,7 +51,7 @@ fn local(name: &str, manifest: Value, builtin: bool, installed: u64, running: bo
     for (key, value) in manifest.as_object().unwrap() {
         description[key] = value.clone();
     }
-    let local = ScannedExtension { id: format!("pub.{name}"), location: Default::default(), description };
+    let local = ScannedExtension { id: format!("pub.{name}"), location: Default::default(), description: description.into() };
     let enablement = if running { EnablementState::EnabledGlobally } else { EnablementState::DisabledGlobally };
     Extension { local: Some(local), gallery: None, state: ExtensionState::Installed, enablement, running, restart_required: false }
 }

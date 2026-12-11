@@ -1786,7 +1786,7 @@ mod tests {
         ] }] } });
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
-            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest }];
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest.into() }];
             workbench
         });
         cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#tour")), window, cx)));
@@ -1804,7 +1804,7 @@ mod tests {
         ] }] } });
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
-            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest }];
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest.into() }];
             workbench
         });
         cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#tour")), window, cx)));
@@ -1883,7 +1883,7 @@ mod tests {
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let workspace = Some(config::workspace::Workspace::folder(folder.clone()));
             let mut workbench = Workbench::new(theme, app_root, workspace, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
-            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest }];
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest.into() }];
             workbench
         });
         cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#docs")), window, cx)));
@@ -1902,7 +1902,7 @@ mod tests {
         let manifest = json!({ "contributes": { "walkthroughs": [{ "id": "tour", "title": "Tour", "description": "", "steps": [step] }] } });
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
-            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest }];
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest.into() }];
             workbench
         });
         cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#tour")), window, cx)));
@@ -1922,7 +1922,7 @@ mod tests {
         let manifest = json!({ "contributes": { "walkthroughs": [{ "id": "tour", "title": "Tour", "description": "", "steps": [step] }] } });
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
-            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest }];
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest.into() }];
             workbench
         });
         cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#tour")), window, cx)));

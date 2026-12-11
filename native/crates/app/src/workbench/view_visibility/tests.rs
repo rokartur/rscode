@@ -92,7 +92,7 @@ fn the_debug_container_more_actions_list_its_view_container_title_items(cx: &mut
                 { "command": "c.more", "group": "1_port", "when": "viewContainer == workbench.view.debug" },
                 { "command": "c.explorer", "group": "1_port", "when": "viewContainer == workbench.view.debug && viewContainer == workbench.view.explorer" }
             ] }
-        } }),
+        } }).into(),
     };
     workbench.update(cx, |workbench, _| workbench.menus.extend(crate::menus::extension_menus(&[extension])));
     workbench.update(cx, |workbench, cx| workbench.show_debug_view(cx));

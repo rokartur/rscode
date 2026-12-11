@@ -496,7 +496,7 @@ mod tests {
     /// and its language stays unregistered.
     #[test]
     fn invalid_contributed_languages_are_extension_messages() {
-        let extension = |id: &str, languages: Value| ScannedExtension { id: id.into(), location: "/x".into(), description: serde_json::json!({ "contributes": { "languages": languages } }) };
+        let extension = |id: &str, languages: Value| ScannedExtension { id: id.into(), location: "/x".into(), description: serde_json::json!({ "contributes": { "languages": languages } }).into() };
         let extensions = [extension("test.languages-object", serde_json::json!({ "id": "a" })), extension("test.languages-invalid", serde_json::json!([{ "id": "b", "extensions": ".b" }, { "id": "c", "icon": "c.svg" }, { "id": "d" }]))];
         let languages = Languages::new(&extensions);
         assert!(languages.ids.iter().any(|id| id == "d") && !languages.ids.iter().any(|id| ["a", "b", "c"].contains(&id.as_str())));
@@ -519,7 +519,7 @@ mod tests {
             { "scopeName": "source.b", "path": "b.json", "tokenTypes": "string" },
             { "language": "g", "scopeName": "source.g", "path": "../g.json" },
         ]);
-        let extension = ScannedExtension { id: "test.grammars-invalid".into(), location: "/x/ext".into(), description: serde_json::json!({ "contributes": { "languages": [{ "id": "g" }], "grammars": grammars } }) };
+        let extension = ScannedExtension { id: "test.grammars-invalid".into(), location: "/x/ext".into(), description: serde_json::json!({ "contributes": { "languages": [{ "id": "g" }], "grammars": grammars } }).into() };
         let languages = Languages::new(&[extension]);
         assert_eq!(languages.grammars.scope_name("g"), Some("source.g"));
         let messages = crate::perf::messages("test.grammars-invalid").into_iter().map(|(_, message)| message).collect::<Vec<_>>();

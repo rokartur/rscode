@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-// The medians of port/results/benchmark.md, which port/budgets.json holds as the budgets.
-const held = { window_s: 0.66, ready_s: 2.89, cpu_s: 2.42, idle_pct: 0.5, exthost_mib: 78, quit_s: 0.13, peak_footprint_mib: 488, peak_rss_mib: 755, footprint_mib: 223, load: 3 };
+// The medians port/budgets.json holds as the budgets: port/results/benchmark.md, and port/notes.md "Zed gate, peak memory" for rss_mib and process_peaks_*.
+const held = { window_s: 0.66, ready_s: 2.89, cpu_s: 2.42, idle_pct: 0.5, exthost_mib: 78, quit_s: 0.13, peak_footprint_mib: 488, peak_rss_mib: 755, process_peaks_footprint_mib: 370, process_peaks_rss_mib: 701, footprint_mib: 223, rss_mib: 326, load: 3 };
 
 function check(runs: Record<string, Record<string, number>>, ...args: string[]) {
 	const dir = mkdtempSync(join(tmpdir(), 'bench-check-test-'));

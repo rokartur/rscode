@@ -591,7 +591,7 @@ impl HostSync {
 
     /// Reads the activation events of the extensions the host runs.
     pub fn set_running_extensions(&mut self, extensions: &[ScannedExtension]) {
-        self.activation_events = extensions.iter().flat_map(|extension| exthost::activation_events::read_activation_events(&extension.id, &extension.description)).collect();
+        self.activation_events = extensions.iter().flat_map(|extension| exthost::activation_events::read_activation_events(&extension.id, &*extension.description)).collect();
     }
 
     /// `ExtensionHostManager.activateByEvent`: one request per event; a repeat shares the first one's answer.

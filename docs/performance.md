@@ -4,7 +4,7 @@
 
 The goal: the fastest code editor there is, with every feature of VS Code 1.148.0. Fastest means ahead on every benchmark we can run (startup, input latency, frame time, scroll, open a large file, search, terminal throughput, quit) and the lowest memory (RSS, peak footprint, footprint at idle), against Zed and against every smaller native editor we can measure. A feature is never cut to win a number: the port stays 1:1, and the work goes into making the feature cheap.
 
-The targets are two editors today. VS Code 1.148.0 is the floor: the port must not be worse on a budget, and one budget is ([idle CPU](#whole-app-measured-from-outside)). Zed is the bar for a native editor: the port must be ahead of it, and level is a gap. The port is behind Zed on peak memory and RSS ([Zed](#zed)). Another editor joins as a reference through `port/tools/bench`, the way Zed did.
+The targets are two editors today. VS Code 1.148.0 is the floor: the port must not be worse on a budget, and one budget is ([idle CPU](#whole-app-measured-from-outside)). Zed is the bar for a native editor: the port must be ahead of it, and level is a gap. RSS at 90 s may be up to 1.2 times Zed's, for the extension host process Zed does not have ([Zed](#zed)). Another editor joins as a reference through `port/tools/bench`, the way Zed did.
 
 ## Budgets
 
@@ -21,7 +21,10 @@ The targets are two editors today. VS Code 1.148.0 is the floor: the port must n
 | Quit (`quit_s`) | 0.13 s | 50% | 0.23 s |
 | Peak footprint, all processes (`peak_footprint_mib`) | 488 MiB | 10% | 1042 MiB |
 | Peak RSS, all processes (`peak_rss_mib`) | 755 MiB | 10% | 1753 MiB |
+| Sum of each process's peak footprint (`process_peaks_footprint_mib`) | 370 MiB | 10% | not measured |
+| Sum of each process's peak RSS (`process_peaks_rss_mib`) | 701 MiB | 10% | not measured |
 | Footprint at 90 s (`footprint_mib`) | 223 MiB | 10% | 584 MiB |
+| RSS at 90 s (`rss_mib`) | 326 MiB | 10% | not measured |
 | Of that, the extension host (`exthost_mib`) | 78 MiB | 10% | 108 MiB |
 
 The margins come from the spread of the samples in `port/results/benchmark.md`. Times vary with the load of the machine, memory does not. The medians come from a machine with a load of 22 to 62, so a quiet machine has room under the time budgets. Idle CPU is the one budget where VS Code is ahead.
@@ -43,7 +46,7 @@ Terminal throughput, time to open a large file and search time have no number an
 
 ### Zed
 
-Zed 1.30.2 is installed on the Studio (`/Applications/Zed.app`), and `port/tools/bench` runs it with its own arguments through `port/tools/bench-zed`. The first run, with the numbers, the definitions for Zed and the command, is in `port/notes.md` ("Benchmarks", Zed comparison). In that run the port is level with Zed on footprint at 90 s and idle CPU, ahead on CPU until ready and quit, and behind on peak footprint (489 against 378 MiB) and RSS (752 against 560 MiB peak, 363 against 270 MiB at 90 s).
+Zed 1.30.2 is installed on the Studio (`/Applications/Zed.app`), and `port/tools/bench` runs it with its own arguments through `port/tools/bench-zed`. The first run, with the numbers, the definitions for Zed and the command, is in `port/notes.md` ("Benchmarks", Zed comparison). The latest run (`port/notes.md`, "Zed gate, peak memory") is ahead of Zed or within the margin on every metric but RSS at 90 s (326 against 271 MiB): the extension host is a second process (bun, about 135 MiB RSS) that Zed does not have. Artur, 2026-12-11: `against.zed.rss_mib` is 1.2 for that process, so RSS at 90 s may be up to 1.2 times Zed's. The budgets of the `process_peaks_*` and `rss_mib` rows come from its second run; the other rows from `port/results/benchmark.md`.
 
 `bun port/tools/bench-check.ts <run.tsv> vsrustium zed` fails where the port is behind Zed in one run. The `against` object of `port/budgets.json` holds a ratio per reference and metric for a difference that is a decision. Frame times need a second method, because the headless tests of the port do not run Zed: the same scroll input in both windows and a sample of the main thread of each.
 

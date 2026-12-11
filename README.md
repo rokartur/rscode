@@ -15,6 +15,8 @@
   &nbsp;·&nbsp;
   <a href="#coverage">Coverage</a>
   &nbsp;·&nbsp;
+  <a href="#translation">Translation</a>
+  &nbsp;·&nbsp;
   <a href="#build">Build</a>
 </p>
 
@@ -85,6 +87,28 @@ pie showData
 <!-- coverage:end -->
 
 Left out on purpose: AI features, Microsoft services, telemetry, remote and tunnels, by decision ([port/notes.md](port/notes.md)), and upstream's test infrastructure and the Electron process, IPC and DOM layers the native app replaces.
+
+## Translation
+
+<!-- translation:start -->
+**1500 of 3114 UI strings of the port go through the display language (48%).** The port takes its translations from the language packs of the 13 languages VS Code 1.150.0 ships, the latest on Open VSX. The rest of the UI shows English in every language. A UI string is a string the port shows that equals one of upstream's `localize` messages.
+
+| Language | Pack | Translated |
+|---|---|---|
+| 中文(繁體) (zh-tw) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| 中文(简体) (zh-cn) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| 日本語 (ja) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| 한국어 (ko) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| Deutsch (de) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| français (fr) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| español (es) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| русский (ru) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| italiano (it) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| português (Brasil) (pt-br) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| Türkçe (tr) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| čeština (cs) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| polski (pl) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+<!-- translation:end -->
 
 ## Cost
 

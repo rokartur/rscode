@@ -25,7 +25,7 @@ fn the_actions_hint_offers_the_last_picked_editor_first_and_escape_closes_it(cx:
     workbench.update(cx, |workbench, _| {
         let app_root = workbench.app_root.clone();
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("keybindings-unused.json"));
-        workbench.extensions.push(ScannedExtension { id: "ms-vscode.hexeditor".into(), location: std::path::PathBuf::new(), description: hex });
+        workbench.extensions.push(ScannedExtension { id: "ms-vscode.hexeditor".into(), location: std::path::PathBuf::new(), description: hex.into() });
         workbench.update_setting(ACTIONS_SETTING, json!(true));
     });
     run(&workbench, cx, "workbench.action.files.newUntitledFile");
@@ -42,7 +42,7 @@ fn the_actions_hint_offers_the_last_picked_editor_first_and_escape_closes_it(cx:
 
     // The untitled plain text file matches `*.txt` (`getResourceForPatternMatching`).
     let markdown = json!({ "displayName": "Markdown", "contributes": { "customEditors": [{ "viewType": MARKDOWN_EDITOR, "displayName": "Markdown Editor", "priority": "option", "selector": [{ "filenamePattern": "*.md" }, { "filenamePattern": "*.txt" }] }] } });
-    workbench.update(cx, |workbench, _| workbench.extensions.push(ScannedExtension { id: "vscode.markdown-language-features".into(), location: std::path::PathBuf::new(), description: markdown }));
+    workbench.update(cx, |workbench, _| workbench.extensions.push(ScannedExtension { id: "vscode.markdown-language-features".into(), location: std::path::PathBuf::new(), description: markdown.into() }));
     assert_eq!(shown(cx).0, ["Select a Language", "---", "Open in Markdown Editor"]);
     workbench.update(cx, |workbench, _| workbench.profile_storage.lock().unwrap().set(LAST_UNTITLED_EDITOR, "hexEditor.hexedit".into()));
     let (rows, _) = shown(cx);

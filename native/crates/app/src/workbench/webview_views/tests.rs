@@ -26,7 +26,7 @@ fn a_webview_view_shows_in_its_own_container_while_its_when_holds(cx: &mut TestA
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let view = json!({ "type": "webview", "id": "test.web", "name": "Web", "when": "test.show" });
-    let extension = exthost::scan::ScannedExtension { id: "test.views".into(), location: "/x".into(), description: json!({ "contributes": { "views": { "scm": [view] } } }) };
+    let extension = exthost::scan::ScannedExtension { id: "test.views".into(), location: "/x".into(), description: json!({ "contributes": { "views": { "scm": [view] } } }).into() };
     let (sender, receiver) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(sender), cx);

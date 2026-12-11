@@ -879,7 +879,7 @@ fn a_contributed_profile_is_picked_and_created_by_its_provider(cx: &mut TestAppC
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.auxiliary_windows.main_window = Some(window.window_handle());
         let description = serde_json::json!({ "contributes": { "terminal": { "profiles": profiles } } });
-        workbench.extensions.push(exthost::scan::ScannedExtension { id: "Pub.ext".into(), location: app_root.clone(), description });
+        workbench.extensions.push(exthost::scan::ScannedExtension { id: "Pub.ext".into(), location: app_root.clone(), description: description.into() });
         let register = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTerminalService", method: "$registerProfileProvider".into(), args: vec![serde_json::json!("ext.shell"), serde_json::json!("Pub.ext")] };
         drop(workbench.handle_terminal_request(register, window, cx));
         workbench.execute_command("workbench.action.terminal.newWithProfile", Vec::new(), window, cx);

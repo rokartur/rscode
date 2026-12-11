@@ -187,7 +187,7 @@ fn dependencies_and_packs_come_along_recursively() {
     let entries = [("a.dep", vec!["a.leaf"], vec![]), ("a.member", vec![], vec!["a.dep"]), ("a.installed", vec![], vec![]), ("a.leaf", vec![], vec![])];
     let entries = entries.into_iter().map(|(id, dependencies, pack)| (id.to_owned(), gallery_entry(id, &dependencies, &pack))).collect();
     let gallery = Gallery { service_url: serve_gallery(entries), product_version: "1.147.0".into() };
-    let installed = [ScannedExtension { id: "a.installed".into(), location: PathBuf::new(), description: json!({}) }];
+    let installed = [ScannedExtension { id: "a.installed".into(), location: PathBuf::new(), description: json!({}).into() }];
     let found = gallery.dependencies_and_packs("a.root", &["a.dep".into()], &["a.member".into(), "a.installed".into()], &installed, false).unwrap();
     let ids: Vec<&str> = found.iter().map(|extension| extension.id.as_str()).collect();
     assert_eq!(ids, ["a.dep", "a.leaf", "a.member"]);

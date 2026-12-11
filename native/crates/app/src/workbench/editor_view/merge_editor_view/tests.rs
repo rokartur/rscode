@@ -364,7 +364,7 @@ fn complete_merge_is_gits_floating_button_over_a_conflicted_result(cx: &mut Test
         description: json!({ "enabledApiProposals": ["contribEditorContentMenu"], "contributes": {
             "commands": [{ "command": "git.acceptMerge", "title": "Complete Merge" }],
             "menus": { "editor/content": [{ "command": "git.acceptMerge", "when": "isMergeResultEditor && mergeEditorBaseUri =~ /^(git|file):/ && mergeEditorResultUri in git.mergeChanges" }] }
-        } }),
+        } }).into(),
     };
     workbench.update(cx, |workbench, _| workbench.menus.extend(crate::menus::extension_menus(&[git])));
     let actions = |cx: &mut VisualTestContext| {
