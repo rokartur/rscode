@@ -661,13 +661,15 @@ fn same_folder(a: &WorkspaceFolder, b: &WorkspaceFolder) -> bool {
 }
 
 pub(super) fn same_path(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().to_lowercase().trim_end_matches('/') == b.to_string_lossy().to_lowercase().trim_end_matches('/')
+    let separators = ['/', std::path::MAIN_SEPARATOR];
+    a.to_string_lossy().to_lowercase().trim_end_matches(separators) == b.to_string_lossy().to_lowercase().trim_end_matches(separators)
 }
 
 /// `removeTrailingPathSeparator`.
 fn without_trailing_separator(path: PathBuf) -> PathBuf {
-    match path.to_string_lossy().trim_end_matches('/') {
-        "" => path,
+    match path.to_string_lossy().trim_end_matches(['/', std::path::MAIN_SEPARATOR]) {
+        // A root (`/`, `c:\`) keeps its separator, as `isRootOrDriveLetter`.
+        trimmed if trimmed.is_empty() || trimmed.ends_with(':') => path,
         trimmed => PathBuf::from(trimmed),
     }
 }

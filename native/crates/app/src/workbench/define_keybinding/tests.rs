@@ -99,6 +99,7 @@ fn keybindings_workbench<'a>(cx: &'a mut TestAppContext, name: &str, text: &str)
 fn the_editor_hover_shows_the_message_of_a_marked_key(cx: &mut TestAppContext) {
     let (workbench, cx, dir, file) = keybindings_workbench(cx, "keybinding-mark-hover", "[{ \"key\": \"cmd+nokey\" }]");
     workbench.update_in(cx, |workbench, window, cx| workbench.open_disk_resource(files::user_data::SCHEME, file.clone(), true, window, cx));
+    cx.run_until_parked();
     cx.executor().advance_clock(super::MARKS_DELAY);
     cx.run_until_parked();
     workbench.update(cx, |workbench, cx| {

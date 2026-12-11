@@ -485,7 +485,7 @@ fn a_file_side_is_a_code_editor_that_takes_the_press_typing_and_find(cx: &mut Te
     cx.run_until_parked();
     assert_eq!(tabs(cx)[1], (dir.join("b.txt"), false), "textFileEditorTracker opens the dirty file pinned");
     let opened: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$acceptTabOperation" && message.args[0]["kind"] == 0).map(|message| message.args[0]["tabDto"]["input"]["uri"]["path"].clone()).collect();
-    assert_eq!(opened, [json!(dir.join("b.txt"))], "the host sees the opened tab, so TypeScript validates the file");
+    assert_eq!(opened, [file_uri(&dir.join("b.txt"))["path"].clone()], "the host sees the opened tab, so TypeScript validates the file");
     let active = workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().is_some());
     assert!(active, "the dirty file's editor opens inactive");
     let run = |command: &str, cx: &mut VisualTestContext| drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, vec![], window, cx)));
@@ -715,7 +715,8 @@ fn view_as_tree_orders_the_diffs_folders_first_and_collapses_a_folder(cx: &mut T
     assert_eq!(order(cx), ["e.txt", "d.txt", "a.txt", "c.txt"]);
     assert_eq!(workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["multiDiffEditorFileListViewMode"].clone()), json!("tree"));
     // The rows: lib, e.txt, src/deep (compressed), d.txt, a.txt, c.txt; collapsing lib hides e.txt.
-    let deep_top = |cx: &mut VisualTestContext| cx.debug_bounds("multi-diff-file-list-folder-src/deep").expect("the compressed folder draws").top();
+    let deep: &'static str = format!("multi-diff-file-list-folder-{}", Path::new("src").join("deep").display()).leak();
+    let deep_top = |cx: &mut VisualTestContext| cx.debug_bounds(deep).expect("the compressed folder draws").top();
     let lib = cx.debug_bounds("multi-diff-file-list-folder-lib").expect("the folder draws");
     assert_eq!(deep_top(cx) - lib.top(), px(44.));
     cx.simulate_click(lib.center(), gpui::Modifiers::none());

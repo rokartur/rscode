@@ -354,7 +354,8 @@ fn switching_the_color_theme_moves_nothing(cx: &mut TestAppContext) {
         }
     }
     assert!(moves.is_empty(), "{}", moves.join("\n"));
-    std::fs::remove_dir_all(dir).unwrap();
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 // Third-party themes define borders no built-in one does. Upstream lays out only these when defined:
@@ -380,5 +381,6 @@ fn defining_a_border_color_moves_nothing(cx: &mut TestAppContext) {
         }
     }
     assert!(moves.is_empty(), "{}", moves.join("\n"));
-    std::fs::remove_dir_all(dir).unwrap();
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
 }

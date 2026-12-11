@@ -47,7 +47,8 @@ fn f6_walks_the_visible_parts(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| workbench.focus_group(workbench.editors.id, window, cx));
     assert_eq!(walk("f6 f6 shift-f6 shift-f6", cx), [Some(Panel), Some(StatusBar), Some(Panel), Some(Editor)]);
     assert_eq!(walk("shift-f6 shift-f6", cx), [Some(SideBar), Some(ActivityBar)]);
-    std::fs::remove_dir_all(dir).unwrap();
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// The browser's Tab order is the DOM order of the parts (workbench.ts `renderWorkbench`): title bar, activity bar,
@@ -102,5 +103,6 @@ fn tab_walks_the_parts_in_the_dom_order(cx: &mut TestAppContext) {
     // The editor group's title stops come first: its tab and actions sit before the text.
     let back = ["Some(Editor)", "Some(SideBar)", "Some(ActivityBar)", "title bar", "Some(StatusBar)", "Some(Panel)", "Some(Editor)"];
     assert_eq!(walk("shift-tab", cx), back, "Shift+Tab from the editor");
-    std::fs::remove_dir_all(dir).unwrap();
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
 }

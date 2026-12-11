@@ -94,6 +94,7 @@ fn run_to_exit(instance: &mut TerminalInstance, mut receiver: futures::channel::
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "ConPTY repaints from the top without conptyInheritCursor, vsrustium#27 ledger gap")]
 fn a_reused_terminal_runs_the_next_process_below_the_last_one_and_keeps_its_name() {
     let launch = |sh_script: &str, cmd_script: &str| ShellLaunchConfig { name: Some("first".into()), ..shell(sh_script, cmd_script) };
     let colors = dark_colors();

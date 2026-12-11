@@ -121,7 +121,8 @@ fn an_answer_redraws_the_side_bar_alone(cx: &mut TestAppContext) {
 fn problems_decorate_the_file_before_other_providers_and_bubble_to_its_folder(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = Path::new("/w");
+    let dir = std::path::PathBuf::from(crate::uri::fs_path("file", "", "/w"));
+    let file_path = dir.join("src").join("a.ts");
     let (sender, _receiver) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
     let marker = |severity: u64| json!({ "severity": severity, "message": "m", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
@@ -129,17 +130,17 @@ fn problems_decorate_the_file_before_other_providers_and_bubble_to_its_folder(cx
     workbench.update(cx, |workbench, cx| {
         let mut decorations = workbench.decorations.borrow_mut();
         decorations.register(7);
-        decorations.set(7, "/w/src/a.ts", crate::decorations::DecorationData::from_reply(&json!([false, "Modified", "M", { "id": "gitDecoration.modifiedResourceForeground" }])));
+        decorations.set(7, &file_path.to_string_lossy(), crate::decorations::DecorationData::from_reply(&json!([false, "Modified", "M", { "id": "gitDecoration.modifiedResourceForeground" }])));
         drop(decorations);
         workbench.change_many_markers("ts", &json!([[uri, [marker(4), marker(8)]]]), cx);
     });
-    let file = workbench.read_with(cx, |workbench, _| workbench.file_decoration(&dir.join("src/a.ts"), false)).unwrap();
+    let file = workbench.read_with(cx, |workbench, _| workbench.file_decoration(&file_path, false)).unwrap();
     assert_eq!((file.letter.as_deref(), file.color.as_deref(), file.tooltip.as_deref()), (Some("2, M"), Some("list.errorForeground"), Some("2 problems in this file \u{2022} Modified")));
     let folder = workbench.read_with(cx, |workbench, _| workbench.file_decoration(&dir.join("src"), true)).unwrap();
     assert!(folder.bubbled);
 
     workbench.update(cx, |workbench, cx| workbench.change_many_markers("ts", &json!([[uri, [marker(1)]]]), cx));
-    let file = workbench.read_with(cx, |workbench, _| workbench.file_decoration(&dir.join("src/a.ts"), false)).unwrap();
+    let file = workbench.read_with(cx, |workbench, _| workbench.file_decoration(&file_path, false)).unwrap();
     assert_eq!(file.letter.as_deref(), Some("M"), "hints and infos do not decorate");
 }
 

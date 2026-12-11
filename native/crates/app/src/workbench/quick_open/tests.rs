@@ -103,7 +103,8 @@ fn quick_open_lists_history_and_files_and_opens_at_the_line(cx: &mut TestAppCont
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
     let storage = Arc::new(Mutex::new(Storage::in_memory()));
-    let guide = format!(r#"[{{"editor":{{"resource":"file://{}/docs/guide.md"}}}}]"#, folder.display());
+    let guide_uri = crate::uri::Uri::file(&folder.join("docs").join("guide.md").to_string_lossy()).to_string(false);
+    let guide = serde_json::json!([{ "editor": { "resource": guide_uri } }]).to_string();
     storage.lock().unwrap().set("history.entries", guide);
     let workspace = storage.clone();
     let (workbench, cx) = cx.add_window_view(|_, cx| {

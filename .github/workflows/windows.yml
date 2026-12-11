@@ -32,9 +32,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
     steps:
-      # The runners check out with CRLF, which port/patches/*.patch and the tests' fixtures do not expect;
+      # The runners check out with CRLF, which port/patches/*.patch and the tests' fixtures do not expect, and upstream's
+      # `* text=auto` follows core.eol: a CRLF pre/index.html misses its CSP script hash and no webview loads;
       # node_modules paths pass MAX_PATH.
-      - run: git config --global core.autocrlf false && git config --global core.longpaths true
+      - run: git config --global core.autocrlf false && git config --global core.eol lf && git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
       - run: cargo build --release -p app --locked

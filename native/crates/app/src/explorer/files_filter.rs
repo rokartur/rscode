@@ -109,11 +109,11 @@ impl FilesFilter {
     }
 }
 
-/// explorerFileFilter.ts matches ignore files against `resource.path`, `/`-separated on Windows too.
+/// explorerFileFilter.ts matches ignore files against `resource.path`, `/c:/a` on Windows.
 fn uri_path(path: &Path) -> String {
     let path = path.to_string_lossy();
     match cfg!(windows) {
-        true => path.replace('\\', "/"),
+        true => crate::uri::Uri::file(&path).path,
         false => path.into_owned(),
     }
 }

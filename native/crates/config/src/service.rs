@@ -928,6 +928,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn user_settings_are_written_atomically_and_folder_settings_in_place() {
         use std::os::unix::fs::MetadataExt;
         let mut fixture = Fixture::new("atomic", true);
