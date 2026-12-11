@@ -340,7 +340,7 @@ fn respond(environment: &ICoreWebView2Environment, args: &ICoreWebView2WebResour
 }
 
 /// Shows `view` over `bounds`, in GPUI window coordinates.
-pub fn place(view: &View, window: &Window, bounds: Bounds<Pixels>) {
+pub fn place(view: &View, window: &Window, bounds: Bounds<Pixels>, _cx: &mut gpui::App) {
     view.move_to(physical(window, bounds));
     view.set_visible(true);
 }
@@ -388,7 +388,7 @@ impl ClipView {
 
     /// Shows the clip over `bounds` in GPUI window coordinates, its webview at `webview` (relative to the clip's
     /// origin, as `hit_rects` are).
-    pub fn place(&self, webview: &View, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>) {
+    pub fn place(&self, webview: &View, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, _cx: &mut gpui::App) {
         let frame = physical(window, bounds);
         // SAFETY: the clip window is this clip view's.
         unsafe {

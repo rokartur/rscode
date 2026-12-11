@@ -12,22 +12,22 @@ The targets are two editors today. VS Code 1.148.0 is the floor: the port must n
 
 `port/tools/bench` starts the packaged release app on the VS Code checkout (21,627 files) and measures from outside the process. The budgets are the medians of `port/results/benchmark.md`, kept in `port/budgets.json` with a noise margin per metric.
 
-| Metric | Budget | Margin | VS Code 1.148.0 |
+| Metric | Budget | Margin | VS Code 1.150.0 |
 |---|---|---|---|
-| Window with the folder (`window_s`) | 0.66 s | 30% | 0.67 s |
-| Ready, CPU settled (`ready_s`) | 2.89 s | 30% | 5.13 s |
-| CPU time until ready (`cpu_s`) | 2.42 s | 25% | 7.75 s |
-| Idle CPU, 60 to 90 s after launch (`idle_pct`) | 0.5% of a core | 50% | 0.2% |
-| Quit (`quit_s`) | 0.13 s | 50% | 0.23 s |
-| Peak footprint, all processes (`peak_footprint_mib`) | 488 MiB | 10% | 1042 MiB |
-| Peak RSS, all processes (`peak_rss_mib`) | 755 MiB | 10% | 1753 MiB |
-| Sum of each process's peak footprint (`process_peaks_footprint_mib`) | 370 MiB | 10% | not measured |
-| Sum of each process's peak RSS (`process_peaks_rss_mib`) | 701 MiB | 10% | not measured |
-| Footprint at 90 s (`footprint_mib`) | 223 MiB | 10% | 584 MiB |
-| RSS at 90 s (`rss_mib`) | 326 MiB | 10% | not measured |
-| Of that, the extension host (`exthost_mib`) | 78 MiB | 10% | 108 MiB |
+| Window with the folder (`window_s`) | 0.66 s | 30% | 1.10 s |
+| Ready, CPU settled (`ready_s`) | 2.89 s | 30% | 12.57 s |
+| CPU time until ready (`cpu_s`) | 2.42 s | 25% | 9.99 s |
+| Idle CPU, 60 to 90 s after launch (`idle_pct`) | 0.5% of a core | 50% | 0.3% |
+| Quit (`quit_s`) | 0.13 s | 50% | 0.98 s |
+| Peak footprint, all processes (`peak_footprint_mib`) | 228 MiB | 10% | 1153 MiB |
+| Peak RSS, all processes (`peak_rss_mib`) | 343 MiB | 10% | 1956 MiB |
+| Sum of each process's peak footprint (`process_peaks_footprint_mib`) | 370 MiB | 10% | 1506 MiB |
+| Sum of each process's peak RSS (`process_peaks_rss_mib`) | 701 MiB | 10% | 2501 MiB |
+| Footprint at 90 s (`footprint_mib`) | 207 MiB | 10% | 747 MiB |
+| RSS at 90 s (`rss_mib`) | 326 MiB | 10% | 1375 MiB |
+| Of that, the extension host (`exthost_mib`) | 78 MiB | 10% | 113 MiB |
 
-The margins come from the spread of the samples in `port/results/benchmark.md`. Times vary with the load of the machine, memory does not. The medians come from a machine with a load of 22 to 62, so a quiet machine has room under the time budgets. Idle CPU is the one budget where VS Code is ahead.
+The margins come from the spread of the samples in `port/results/benchmark.md`. Times vary with the load of the machine, memory does not. The time budgets come from the run against VS Code 1.148.0 (7f83fce8753, a load of 22 to 62, in the git history of `port/results/benchmark.md`), so a quiet machine has room under them; its times stay, as the later runs at a load of 7 to 24 gave no lower result. The memory budgets are the highest median of the four runs of the same code on 2026-12-11 (`port/results/benchmark.md` and `port/notes.md` "Zed gate, peak memory"): the medians moved between runs by more than the 10% margin (peak footprint 199 to 228 MiB, footprint at 90 s 176 to 207, RSS at 90 s 270 to 326, bimodal by about 130 MiB within a run), so the lowest median as the budget would fail the others.
 
 ### Frame times, measured inside tests
 
@@ -46,7 +46,7 @@ Terminal throughput, time to open a large file and search time have no number an
 
 ### Zed
 
-Zed 1.30.2 is installed on the Studio (`/Applications/Zed.app`), and `port/tools/bench` runs it with its own arguments through `port/tools/bench-zed`. The first run, with the numbers, the definitions for Zed and the command, is in `port/notes.md` ("Benchmarks", Zed comparison). The latest run (`port/notes.md`, "Zed gate, peak memory") is ahead of Zed or within the margin on every metric but RSS at 90 s (326 against 271 MiB): the extension host is a second process (bun, about 135 MiB RSS) that Zed does not have. Artur, 2026-12-11: `against.zed.rss_mib` is 1.2 for that process, so RSS at 90 s may be up to 1.2 times Zed's. The budgets of the `process_peaks_*` and `rss_mib` rows come from its second run; the other rows from `port/results/benchmark.md`.
+Zed is installed on the Studio (`/Applications/Zed.app`), and `port/tools/bench` runs it with its own arguments through `port/tools/bench-zed`. The first run, with the numbers, the definitions for Zed and the command, is in `port/notes.md` ("Benchmarks", Zed comparison). The latest run (`port/notes.md`, "Zed gate, peak memory") is ahead of Zed or within the margin on every metric but RSS at 90 s (326 against 271 MiB): the extension host is a second process (bun, about 135 MiB RSS) that Zed does not have. Artur, 2026-12-11: `against.zed.rss_mib` is 1.2 for that process, so RSS at 90 s may be up to 1.2 times Zed's. The run of 2026-12-11 with Zed 1.32.0 (`port/results/benchmark.md`) is ahead on every metric but RSS at 90 s (270 against 143 MiB at the medians), which is bimodal in both apps (VSRustium 128 to 320, Zed 141 to 270), so its medians fall on either side.
 
 `bun port/tools/bench-check.ts <run.tsv> vsrustium zed` fails where the port is behind Zed in one run. The `against` object of `port/budgets.json` holds a ratio per reference and metric for a difference that is a decision. Frame times need a second method, because the headless tests of the port do not run Zed: the same scroll input in both windows and a sample of the main thread of each.
 

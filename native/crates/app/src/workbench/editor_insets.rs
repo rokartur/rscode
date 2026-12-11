@@ -167,10 +167,10 @@ impl Workbench {
             let Some(visible) = visible_part(top, zone.height, viewport.height) else { continue };
             let zone_height = zone.height;
             let place = canvas(
-                move |bounds, window, _| {
+                move |bounds, window, cx| {
                     let frame = Bounds { origin: point(px(0.), px(top - visible.start)), size: size(bounds.size.width, px(zone_height)) };
                     let whole_clip = Bounds { origin: point(px(0.), px(0.)), size: bounds.size };
-                    clip.place(&view, window, bounds, frame, vec![whole_clip], None);
+                    clip.place(&view, window, bounds, frame, vec![whole_clip], None, cx);
                     #[cfg(target_os = "macos")]
                     view.setHidden(false);
                 },

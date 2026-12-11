@@ -407,9 +407,9 @@ impl Workbench {
         let view = webview.filter(|_| !self.webview_covered()).map(Webview::view);
         div().flex_1().min_h_0().h_full().child(
             canvas(
-                move |bounds, window, _| {
+                move |bounds, window, cx| {
                     if let Some(view) = &view {
-                        webview::place(view, window, bounds);
+                        webview::place(view, window, bounds, cx);
                     }
                 },
                 |_, _, _, _| {},

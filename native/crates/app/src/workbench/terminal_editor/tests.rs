@@ -465,12 +465,12 @@ fn paste_takes_a_copied_file_without_text_and_focuses_on_an_empty_clipboard(cx: 
     focus_elsewhere(&workbench, cx);
     run_paste(&workbench, cx);
     assert!(terminal_focused(&workbench, cx), "an empty paste focuses the terminal");
-    crate::clipboard::write_resources(&[dir.join("a b.png")]);
+    workbench.update(cx, |_, cx| crate::clipboard::write_resources(&[dir.join("a b.png")], cx));
     run_paste(&workbench, cx);
     assert_eq!(pasted(), dir.join("a b.png").to_string_lossy());
     // Only the first resource counts: a file after an untitled one is not pasted.
     let file = crate::editor_history::file_uri_string(&dir.join("c.png"));
-    crate::clipboard::write_resource_uris(&["untitled:Untitled-1", &file]);
+    workbench.update(cx, |_, cx| crate::clipboard::write_resource_uris(&["untitled:Untitled-1", &file], cx));
     run_paste(&workbench, cx);
     assert_eq!(pasted(), "");
     std::fs::remove_dir_all(&dir).unwrap();
@@ -660,6 +660,22 @@ fn a_default_middle_click_tells_the_host_the_terminal_is_active(cx: &mut TestApp
     cx.run_until_parked();
     assert_eq!(active_terminal_changes(), [serde_json::json!(editor)]);
     assert_eq!(pasted(), "", "`default` does not paste");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// On Linux a `default` middle click pastes the selection clipboard as Chromium does into xterm.js's textarea:
+/// without terminalClipboard.ts `shouldPasteTerminalText`, so its trailing newline and its lines go in as they are.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_default_linux_middle_click_pastes_the_selection_clipboard(cx: &mut TestAppContext) {
+    let (_, cx, dir) = paste_workbench(cx, "paste-middle-selection", "");
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("copied".into()));
+    cx.update(|_, cx| cx.write_to_primary(gpui::ClipboardItem::new_string("a\nb\n".into())));
+    let center = cx.update(|window, _| window.bounds().center() - window.bounds().origin);
+    cx.simulate_mouse_down(center, gpui::MouseButton::Middle, gpui::Modifiers::none());
+    cx.simulate_mouse_up(center, gpui::MouseButton::Middle, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(pasted(), "a\rb\r");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

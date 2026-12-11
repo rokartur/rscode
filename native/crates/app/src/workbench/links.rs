@@ -21,7 +21,7 @@ const REGISTER: &str = "$registerDocumentLinkProvider";
 /// The editor worker's link provider (`editorWorkerService.ts` registers `computeLinks` for every model).
 pub(super) const WORKER_LINK_PROVIDER: u64 = u64::MAX - 3;
 /// outputLinkProvider.ts registers its worker's `$computeLinks` for the Output and log languages.
-const OUTPUT_LINK_PROVIDER: u64 = u64::MAX - 4;
+pub(super) const OUTPUT_LINK_PROVIDER: u64 = u64::MAX - 4;
 /// `languageFeatureDebounceService.for(linkProvider, 'Links', { min: 1000, max: 4000 })`.
 const DEBOUNCE: Duration = Duration::from_millis(1000);
 
@@ -49,10 +49,13 @@ pub(super) struct Link {
 }
 
 impl Workbench {
-    pub(super) fn register_links(&mut self) {
+    pub(super) fn register_link_providers(&mut self) {
         self.language_features.register(REGISTER, vec![json!(WORKER_LINK_PROVIDER), json!({ "language": "*", "hasAccessToAllModels": true }), json!(false)]);
         let output_selector = json!([{ "language": crate::output::OUTPUT_LANGUAGE, "scheme": "*" }, { "language": crate::output::LOG_LANGUAGE, "scheme": "*" }]);
         self.language_features.register(REGISTER, vec![json!(OUTPUT_LINK_PROVIDER), output_selector, json!(false)]);
+    }
+
+    pub(super) fn register_links(&mut self) {
         self.commands.register("editor.action.openLink", |workbench, _, window, cx| {
             workbench.open_links_at_selections(window, cx);
             Outcome::done()

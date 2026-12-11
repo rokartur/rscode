@@ -435,7 +435,7 @@ impl Workbench {
                 // Deferred: the keystroke interceptors update the workbench, which this handler is updating.
                 if let Some(keystroke) = super::webview_panels::keystroke(data) {
                     window.defer(cx, move |window, cx| {
-                        window.dispatch_keystroke(keystroke, cx);
+                        crate::webview::dispatch_page_keystroke(window, keystroke, cx);
                     });
                 }
             }
@@ -1242,7 +1242,7 @@ impl Workbench {
                         let frame = Bounds::new(point(px(0.), px(-scroll_top)), size(bounds.size.width, px(content_height.max(f32::from(bounds.size.height) + scroll_top))));
                         // The cells end 16px left of the list's right edge: the 10px ruler and scrollbar there stay uncovered.
                         let clip_bounds = Bounds::new(bounds.origin, size(bounds.size.width - px(overview_ruler::RULER_WIDTH), bounds.size.height));
-                        clip.place(view, window, clip_bounds, frame, hit_rects.clone(), find_hole);
+                        clip.place(view, window, clip_bounds, frame, hit_rects.clone(), find_hole, cx);
                     },
                     |_, _, _, _| {},
                 )

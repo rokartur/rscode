@@ -166,7 +166,7 @@ fn pasted_files_reach_the_providers_as_file_items(cx: &mut TestAppContext) {
 
     let metadata = json!({ "supportsCopy": false, "supportsPaste": true, "pasteMimeTypes": ["text/uri-list"], "providedPasteEditKinds": ["markdown.link"] });
     workbench.update(cx, |workbench, _| workbench.language_features.register(REGISTER, vec![json!(6), json!("*"), metadata]));
-    crate::clipboard::write_resources(std::slice::from_ref(&image));
+    workbench.update(cx, |_, cx| crate::clipboard::write_resources(std::slice::from_ref(&image), cx));
     cx.write_to_clipboard(ClipboardItem::new_string("shot.png".into()));
     run(&workbench, cx, "editor.action.clipboardPasteAction");
     let calls: Vec<_> = receiver.try_iter().filter(|message| message.method == "$providePasteEdits").collect();

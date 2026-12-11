@@ -107,9 +107,10 @@ impl Workbench {
                 if let Err(error) = run_extension_host(window_state, main_thread, request_sender, replies, inbox, &status, &window_closed) {
                     if runs_tests {
                         eprintln!("extension host failed: {error:#}");
-                        std::process::exit(1);
+                        let _ = status.unbounded_send(format!("{TESTS_EXIT_PREFIX}1"));
+                    } else {
+                        let _ = status.unbounded_send(format!("{FAILED_PREFIX}{error:#}"));
                     }
-                    let _ = status.unbounded_send(format!("{FAILED_PREFIX}{error:#}"));
                 }
                 let _ = session_ended.send(());
             })
@@ -121,6 +122,11 @@ impl Workbench {
         cx.spawn_in(window, async move |workbench, cx| {
             let mut handshake_done = false;
             while let Some(line) = status_lines.next().await {
+                // A test run ends the app from the main thread: exit() elsewhere ran the atexit handlers and the X11,
+                // GTK and Vulkan destructors under the main thread's loop, a SIGSEGV now and then (issue 181).
+                if let Some(code) = line.strip_prefix(TESTS_EXIT_PREFIX) {
+                    std::process::exit(code.parse().expect("an exit code"));
+                }
                 eprintln!("{line}");
                 // A session that fails after the handshake has lost the host as an exit has (its drop kills the process).
                 if line == EXITED_LINE || (handshake_done && line.starts_with(FAILED_PREFIX)) {
@@ -267,7 +273,8 @@ fn run_extension_host(
     }
     if let Some(code) = session.extension_tests_exit_code() {
         drop(session);
-        std::process::exit(code);
+        let _ = status.unbounded_send(format!("{TESTS_EXIT_PREFIX}{code}"));
+        return Ok(());
     }
     let _ = status.unbounded_send(EXITED_LINE.into());
     Ok(())
@@ -277,6 +284,7 @@ const ACTIVATED_PREFIX: &str = "eager extensions activated: ";
 const HANDSHAKE_PREFIX: &str = "handshake done, pid ";
 const EXITED_LINE: &str = "extension host exited";
 const FAILED_PREFIX: &str = "extension host failed: ";
+const TESTS_EXIT_PREFIX: &str = "extension tests exit ";
 
 /// workspaceWatcher.ts `watchWorkspace`: each folder with its `files.watcherExclude` patterns set to true. The watch
 /// goes through `IFileService.watch`, which routes by scheme (fileService.ts `withProvider`), so a folder of another

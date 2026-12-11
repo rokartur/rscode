@@ -2,7 +2,8 @@
 # Runs the release build on a git repository copy of port/fixtures/workspace with
 # port/fixtures/extensions/linux-smoke-tests in it (git and emmet activate, an edit saves to disk): under Xvfb on Linux
 # (port/tools/linux-build port/tools/linux/smoke), in a window on macOS. APP overrides the binary; FIXTURE=webview-tests
-# runs that fixture instead, as port/tools/webview-check does on macOS. CI's smoke job runs it on the dev build.
+# runs that fixture instead, as port/tools/webview-check does on macOS; WAYLAND=1 runs it in a headless sway instead
+# of Xvfb. CI's smoke job runs it on the dev build.
 set -uo pipefail
 REF=$(cd upstream && pwd -P)
 # A packaged app (APP=<folder>/vsrustium) runs its own resources/app/extensions; the dev build the reference's.
@@ -12,7 +13,25 @@ if [[ -z ${APP:-} ]]; then
 fi
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
-if [[ $(uname) == Linux ]]; then
+if [[ $(uname) == Linux && -n ${WAYLAND:-} ]]; then
+  # WAYLAND=1: a headless sway instead of Xvfb, and no DISPLAY, so GPUI and GTK both take Wayland. sway, not Weston:
+  # GPUI needs a wl_seat, which Weston's headless backend has none of.
+  trap 'kill %1; rm -rf "$dir"' EXIT
+  export XDG_RUNTIME_DIR=$dir/runtime WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+  mkdir -m 700 "$XDG_RUNTIME_DIR"
+  unset DISPLAY
+  printf 'output HEADLESS-1 resolution 1600x1000\n' >"$dir/sway.conf"
+  sway -c "$dir/sway.conf" >"$dir/sway.log" 2>&1 &
+  for _ in $(seq 600); do compgen -G "$XDG_RUNTIME_DIR/wayland-*.lock" >/dev/null && break; sleep 0.1; done
+  socket=$(compgen -G "$XDG_RUNTIME_DIR/wayland-*.lock" | head -1)
+  if [[ -z $socket ]]; then
+    cat "$dir/sway.log"
+    echo "linux smoke: sway gave no socket in 60 s"
+    exit 1
+  fi
+  socket=${socket%.lock}
+  export WAYLAND_DISPLAY=${socket##*/}
+elif [[ $(uname) == Linux ]]; then
   trap 'kill %1; rm -rf "$dir"' EXIT
   # -displayfd picks a free display and writes its number once Xvfb accepts clients; the app exits with
   # "Failed to initialize X11 client" when it starts before that.

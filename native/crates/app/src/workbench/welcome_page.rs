@@ -1329,9 +1329,9 @@ impl Workbench {
         let view = self.welcome.media.as_ref().filter(|_| !self.webview_covered()).map(|media| media.webview.view());
         div().size_full().child(
             canvas(
-                move |bounds, window, _| {
+                move |bounds, window, cx| {
                     if let Some(view) = &view {
-                        webview::place(view, window, bounds);
+                        webview::place(view, window, bounds, cx);
                     }
                 },
                 |_, _, _, _| {},

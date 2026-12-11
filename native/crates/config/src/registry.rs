@@ -145,6 +145,9 @@ impl Registry {
         if cfg!(windows) {
             settings.extend(windows_settings());
         }
+        if !cfg!(target_os = "macos") {
+            settings.extend(windows_and_linux_settings());
+        }
         for (key, schema) in settings {
             let scope = Scope::from_number(&schema["scope"]).unwrap_or(Scope::Window);
             let restricted = schema["restricted"].as_bool().unwrap_or(false);
@@ -542,6 +545,25 @@ fn windows_settings() -> Map<String, Value> {
     settings
 }
 
+/// electron-browser/desktop.contribution.ts: `window.controlsStyle` is `included: !isMacintosh`, so the macOS dump in
+/// core-settings.json has none.
+fn windows_and_linux_settings() -> Map<String, Value> {
+    let Value::Object(settings) = json!({
+        "window.controlsStyle": {
+            "type": "string",
+            "enum": ["native", "custom", "hidden"],
+            "default": "native",
+            "scope": 1,
+            "description": "Adjust the appearance of the window controls to be native by the OS, custom drawn or hidden. Changes require a full restart to apply.",
+            "section": { "id": "window", "title": "Window", "order": 8 },
+            "restricted": false,
+        },
+    }) else {
+        unreachable!("an object literal")
+    };
+    settings
+}
+
 /// `getDefaultValue(type)`.
 fn js_truthy(value: &Value) -> bool {
     match value {
@@ -572,6 +594,12 @@ fn default_for_type(type_: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_controls_style_is_registered_off_macos() {
+        let registry = Registry::with_extensions(&[]);
+        assert_eq!(registry.properties.contains_key("window.controlsStyle"), !cfg!(target_os = "macos"));
+    }
 
     #[test]
     fn the_unc_settings_are_registered_only_on_windows_and_restrict_by_default() {
