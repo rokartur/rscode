@@ -5,7 +5,7 @@
 use std::cmp::Ordering;
 use std::sync::LazyLock;
 
-use exthost::gallery::GalleryExtension;
+use exthost::stores::GalleryExtension;
 use exthost::scan::ScannedExtension;
 use regex::Regex;
 use serde_json::Value;

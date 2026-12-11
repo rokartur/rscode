@@ -236,7 +236,7 @@ pub(super) mod tests {
     /// A gallery on localhost that answers every query with `redhat.vscode-yaml` and `beta.vscode-yaml`, of the
     /// untrusted publishers "Red Hat" and "Beta".
     pub(in crate::workbench) fn two_publisher_gallery() -> String {
-        let yaml: Value = serde_json::from_str(include_str!("../../../exthost/src/gallery/vscode-yaml-latest.json")).unwrap();
+        let yaml: Value = serde_json::from_str(exthost::stores::test_support::VSCODE_YAML).unwrap();
         let mut other = yaml.clone();
         other["publisher"]["publisherName"] = "beta".into();
         other["publisher"]["displayName"] = "Beta".into();

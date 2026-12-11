@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use config::json::{ParseOptions, Segment, parse_tree};
 use config::json_edit::{FormattingOptions, apply_edits, set_property};
-use exthost::gallery::{ExtensionInfo, Gallery};
+use exthost::stores::{ExtensionInfo, vscode::Gallery};
 use gpui::{Context, Window};
 use serde_json::{Value, json};
 

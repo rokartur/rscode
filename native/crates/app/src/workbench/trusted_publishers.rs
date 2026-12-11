@@ -2,7 +2,7 @@
 //! from a publisher the user has not trusted, `extensions.trustedPublishers` (application storage) keeps the trusted
 //! ones, and `workbench.extensions.action.manageTrustedPublishers` (extensions.contribution.ts) untrusts them.
 
-use exthost::gallery::{ExtensionInfo, Gallery, GalleryExtension};
+use exthost::stores::{ExtensionInfo, vscode::Gallery, GalleryExtension};
 use futures::channel::oneshot;
 use gpui::Context;
 use serde_json::{Map, Value, json};

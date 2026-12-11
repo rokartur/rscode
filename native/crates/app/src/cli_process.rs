@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::bail;
 use exthost::extension_management::{UserExtensions, gallery_extension_id};
 use exthost::extension_validator::semver_version;
-use exthost::gallery::{ExtensionInfo, Gallery, Operation};
+use exthost::stores::{ExtensionInfo, vscode::Gallery, Operation};
 use exthost::scan::ScannedExtension;
 
 use crate::argv::{ParsedArgs, Value};

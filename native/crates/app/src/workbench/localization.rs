@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use exthost::gallery::{Gallery, GalleryExtension, QueryOptions};
+use exthost::stores::{vscode::Gallery, GalleryExtension, QueryOptions};
 use exthost::language_packs;
 use gpui::{Context, PromptLevel, Window};
 use serde_json::Value;

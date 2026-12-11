@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::*;
-use super::test_support::{VSCODE_YAML, gallery_entry, serve_gallery};
+use crate::stores::test_support::{VSCODE_YAML, gallery_entry, serve_gallery};
 
 fn version(number: &str, platform: Option<&str>) -> Value {
     json!({ "version": number, "targetPlatform": platform })

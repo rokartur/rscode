@@ -7,8 +7,8 @@ use config::registry::Registry;
 use config::service::Settings;
 use exthost::extension_management::{Job, UserExtensions};
 use files::watcher::{Change, ChangeType};
-use exthost::gallery::test_support::{gallery_entry, serve_gallery};
-use exthost::gallery::{Gallery, extension_key};
+use exthost::stores::test_support::{gallery_entry, serve_gallery};
+use exthost::stores::{vscode::Gallery, extension_key};
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
 
@@ -77,9 +77,9 @@ fn install_anyway_installs_an_unsigned_extension(cx: &mut TestAppContext) {
 #[test]
 fn a_vsix_name_rejects_a_path_from_the_gallery() {
     use super::vsix_file_name;
-    assert_eq!(vsix_file_name("a.yaml", "2.0.0", exthost::gallery::UNDEFINED).unwrap(), "a.yaml-2.0.0.vsix");
+    assert_eq!(vsix_file_name("a.yaml", "2.0.0", exthost::stores::UNDEFINED).unwrap(), "a.yaml-2.0.0.vsix");
     for (id, version) in [("..", "1.0.0"), ("a/../../b", "1.0.0"), ("a.b", "..\\x"), ("", "1.0.0"), ("a.b", "")] {
-        assert!(vsix_file_name(id, version, exthost::gallery::UNDEFINED).is_err(), "{id} {version}");
+        assert!(vsix_file_name(id, version, exthost::stores::UNDEFINED).is_err(), "{id} {version}");
     }
 }
 

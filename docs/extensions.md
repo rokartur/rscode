@@ -1,6 +1,6 @@
 # Extensions: scan, install, gallery, signatures
 
-How an extension gets on disk and into a window: the folders, the scan, the install path from a gallery query to a running extension, what is verified, and the built-in set. The code is `exthost/src/extension_management.rs`, `exthost/src/gallery.rs`, `exthost/src/sign.rs`, `exthost/src/zip.rs`, `exthost/src/scan.rs` and their callers in `app/src`. The host process, the wire format and how the workbench reads contributions are in [extension-host.md](extension-host.md). Upstream is `src/vs/platform/extensionManagement`; the decisions are in `port/notes.md`, "Milestone 18: extensions, install, update, gallery".
+How an extension gets on disk and into a window: the folders, the scan, the install path from a gallery query to a running extension, what is verified, and the built-in set. The code is `exthost/src/extension_management.rs`, `exthost/src/stores/vscode.rs`, `exthost/src/sign.rs`, `exthost/src/zip.rs`, `exthost/src/scan.rs` and their callers in `app/src`. The host process, the wire format and how the workbench reads contributions are in [extension-host.md](extension-host.md). Upstream is `src/vs/platform/extensionManagement`; the decisions are in `port/notes.md`, "Milestone 18: extensions, install, update, gallery".
 
 ## What is where
 
@@ -10,7 +10,7 @@ How an extension gets on disk and into a window: the folders, the scan, the inst
 | `exthost/src/extension_management.rs` | The user folder (`UserExtensions`), the disk jobs (`Job`), and the step that applies a job to the running host (`WindowExtensions`). |
 | `exthost/src/extension_validator.rs` | `extensionValidator.ts`: `engines.vscode` and the manifest checks. |
 | `exthost/src/zip.rs` | The VSIX reader, a port of `base/node/zip.ts`. |
-| `exthost/src/gallery.rs` | `extensionGalleryService.ts` against Open VSX, and the download of `extensionDownloader.ts`. |
+| `exthost/src/stores/vscode.rs` | `extensionGalleryService.ts` against Open VSX, and the download of `extensionDownloader.ts`. |
 | `exthost/src/sign.rs` | The signature check of a downloaded VSIX. |
 | `app/src/workbench/extension_management.rs` | The workbench commands: gallery lookup and download off the main thread, then jobs to the host thread; the watcher of `extensions.json`. |
 | `app/src/workbench/trusted_publishers.rs` | The publisher trust prompt before a gallery install. |
@@ -20,7 +20,7 @@ How an extension gets on disk and into a window: the folders, the scan, the inst
 ## On disk
 
 - Built-in extensions: `<app root>/extensions`, or the folder in `VSCODE_GPUI_EXTENSIONS`, plus the product.json `builtInExtensions` under `<app root>/.build/builtInExtensions` (`app/src/main.rs::scan_system_extensions`). Nothing writes there at run time.
-- User extensions: `<user data>/extensions`, or `--extensions-dir`. One folder per extension, named `<publisher>.<name>-<version>` for a VSIX and `exthost/src/gallery.rs::extension_key` for a gallery install (it adds `-<targetPlatform>`).
+- User extensions: `<user data>/extensions`, or `--extensions-dir`. One folder per extension, named `<publisher>.<name>-<version>` for a VSIX and `exthost/src/stores/mod.rs::extension_key` for a gallery install (it adds `-<targetPlatform>`).
 - `extensions.json` is the list of what a profile has installed. The default profile's file is in the extensions folder; another profile has its own file and shares the folders. The default profile's file also holds the application scoped extensions of every profile (`port/notes.md`, "Application scope").
 - `.obsolete` lists `<id>-<version>` keys of folders to delete at the next start. A folder that starts with `.` is an install in progress, one that ends in `.vsctmp` a delete in progress. `exthost/src/extension_management.rs::clean_up` removes the `.vsctmp` folders and the folder each `.obsolete` key names, once per process start, before any window. Nothing removes a `.` folder that a killed install left.
 - Gallery downloads: `<user data>/CachedExtensionVSIXs/<key>`.
@@ -45,7 +45,7 @@ The set of a window is built in `app/src/main.rs::open_window`: the built-ins sc
 
 ## From a query to a running extension
 
-1. The Extensions view or a command asks `exthost/src/gallery.rs::Gallery`. Every call blocks on HTTP, so every caller in a window runs it on the background executor; the CLI process calls it directly. `installable_extension` picks the version: the engine, the target platform, release or pre-release.
+1. The Extensions view or a command asks `exthost/src/stores/vscode.rs::Gallery`. Every call blocks on HTTP, so every caller in a window runs it on the background executor; the CLI process calls it directly. `installable_extension` picks the version: the engine, the target platform, release or pre-release.
 2. `app/src/workbench/extension_management.rs::install_from_gallery` asks about an untrusted publisher (`check_trusted_publishers`), before any download.
 3. Still off the main thread, `Gallery::dependencies_and_packs` lists what must come along, and `Gallery::download` fetches and verifies each VSIX. The result is a list of `Job::InstallGallery`, dependencies first.
 4. `app/src/workbench/extension_management.rs::run_extension_jobs` sends each job with `app/src/host_sync.rs::run_extensions`. It travels in the same queue as every other message to the host ([extension-host.md](extension-host.md), "Calls the port makes").
@@ -66,8 +66,8 @@ A VSIX and a gallery response are untrusted input. A VSIX is a zip an attacker c
 
 | When | Check | Where |
 |---|---|---|
-| Download | The bytes are a zip with `extension/package.json`, two attempts. | `exthost/src/gallery.rs::download_vsix` |
-| Download | The signature, unless `extensions.verifySignature` is false. Anything but `Success` deletes the file and refuses the install; `NotSigned` passes only for a private extension. | `exthost/src/gallery.rs::check_verification` |
+| Download | The bytes are a zip with `extension/package.json`, two attempts. | `exthost/src/stores/vscode.rs::download_vsix` |
+| Download | The signature, unless `extensions.verifySignature` is false. Anything but `Success` deletes the file and refuses the install; `NotSigned` passes only for a private extension. | `exthost/src/stores/vscode.rs::check_verification` |
 | Install | The manifest's id and version are the ones the gallery named. | `exthost/src/extension_management.rs::install` |
 | Install | `engines.vscode` accepts this version. | the same function |
 | Install | The folder name built from the manifest has no `/`, `\`, `..` or leading `.`. | the same function |
@@ -81,7 +81,7 @@ The signature is not upstream's scheme. Upstream checks a PKCS#7 signature chain
 - Install Anyway, the prompt of Install on a gallery extension that has no signature (`install_unsigned`), runs the same path with verification off (`install_from_gallery_verifying`).
 - A file already in `CachedExtensionVSIXs` under the right key is used instead of a download. With verification on it is verified again; the zip check of `download_vsix` does not run for it. The port never empties that folder.
 
-**Invariant:** a string from a VSIX or from the gallery is checked before it names a folder or file that an install writes (`install`, `vsix_file_name`, `extract`). The download cache is the exception: `exthost/src/gallery.rs::download_and_verify` joins `extension_key` to the folder with no check. New code that joins such a string to a folder makes the same check.
+**Invariant:** a string from a VSIX or from the gallery is checked before it names a folder or file that an install writes (`install`, `vsix_file_name`, `extract`). The download cache is the exception: `exthost/src/stores/vscode.rs::download_and_verify` joins `extension_key` to the folder with no check. New code that joins such a string to a folder makes the same check.
 
 **Invariant:** `zip.rs` takes every length and offset from the archive. Each offset and stored length is checked against the archive's size before it is used, and a forged entry count reserves no more than the archive could hold (`Archive::open`). The uncompressed size is compared after `read` inflates the entry, and nothing caps the inflated bytes. The reader has no `unsafe` code and answers an error, never a panic, for any input.
 

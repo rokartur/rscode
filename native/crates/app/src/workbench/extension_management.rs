@@ -10,7 +10,7 @@ use futures::StreamExt;
 use futures::channel::mpsc;
 use exthost::extension_management::Job;
 use anyhow::Context as _;
-use exthost::gallery::{ExtensionInfo, Gallery, GalleryVersion, Operation};
+use exthost::stores::{ExtensionInfo, vscode::Gallery, GalleryVersion, Operation};
 use exthost::scan::ScannedExtension;
 use futures::channel::oneshot;
 use gpui::{Context, PromptLevel, Task, Window};
@@ -369,15 +369,15 @@ impl Workbench {
                     found.into_iter().next().with_context(|| format!("Extension '{}' not found.", info.id))
                 })
             };
-            let found = match lookup(exthost::gallery::CURRENT_TARGET_PLATFORM).await {
+            let found = match lookup(exthost::stores::CURRENT_TARGET_PLATFORM).await {
                 Ok(found) => found,
                 Err(error) => return workbench.update(cx, |workbench, cx| notify_failure(workbench, format!("{error:#}"), cx)),
             };
             let platforms = version.as_ref().map_or(&found.all_target_platforms, |version| &version.target_platforms);
             let mut options: Vec<(&'static str, &str)> = Vec::new();
             for &platform in platforms {
-                if platform != exthost::gallery::UNKNOWN && platform != exthost::gallery::UNIVERSAL {
-                    options.push((platform, if platform == exthost::gallery::UNDEFINED { "All Platforms" } else { exthost::gallery::target_platform_label(platform) }));
+                if platform != exthost::stores::UNKNOWN && platform != exthost::stores::UNIVERSAL {
+                    options.push((platform, if platform == exthost::stores::UNDEFINED { "All Platforms" } else { exthost::stores::target_platform_label(platform) }));
                 }
             }
             let mut target_platform = found.target_platform;
@@ -734,7 +734,7 @@ fn vsix_file_name(id: &str, version: &str, target_platform: &str) -> anyhow::Res
         }
     }
     let suffix = match target_platform {
-        exthost::gallery::UNDEFINED | exthost::gallery::UNIVERSAL | exthost::gallery::UNKNOWN => String::new(),
+        exthost::stores::UNDEFINED | exthost::stores::UNIVERSAL | exthost::stores::UNKNOWN => String::new(),
         platform => format!("-{platform}"),
     };
     Ok(format!("{id}-{version}{suffix}.vsix"))

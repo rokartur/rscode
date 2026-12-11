@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use config::registry::Registry;
 
 use crate::extension_validator::{is_engine_valid, semver_version, validate_extension_manifest};
-use crate::gallery::GalleryExtension;
+use crate::stores::GalleryExtension;
 use crate::main_thread_configuration::changed_args;
 use crate::scan::{ScannedExtension, file_uri, scan_extension};
 use crate::session::Session;
@@ -111,7 +111,7 @@ impl UserExtensions {
         {
             bail!("Unable to install extension '{id}' as it is not compatible with {} '{}'.", crate::product_name(), self.product_version);
         }
-        let key = gallery.map_or_else(|| format!("{id}-{version}"), crate::gallery::extension_key);
+        let key = gallery.map_or_else(|| format!("{id}-{version}"), crate::stores::extension_key);
         // The folder name comes from the VSIX: a `/` or `..` in `name` or `version` would reach outside the folder.
         if key.contains(['/', '\\']) || key.starts_with('.') || key.contains("..") {
             bail!("VSIX invalid: '{key}' is not a valid extension folder name.");

@@ -806,7 +806,7 @@ impl Workbench {
             commands: Commands::default(),
             extension_commands: HashMap::new(),
             skip_dialogs: false,
-            gallery_url: exthost::gallery::SERVICE_URL.into(),
+            gallery_url: exthost::stores::vscode::SERVICE_URL.into(),
             host_colors: themes::host_color_scheme(cx),
             app_icon: None,
             app_logo: themes::logo_image("default", false),

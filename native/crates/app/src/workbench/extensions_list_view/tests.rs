@@ -130,7 +130,7 @@ fn the_manage_menu_installs_a_version_and_toggles_an_ignored_recommendation(cx: 
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
-    let gallery = exthost::gallery::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), is_signed: true, detail_link: "https://open-vsx.org/extension/pub/ext".into(), ..Default::default() };
+    let gallery = exthost::stores::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), is_signed: true, detail_link: "https://open-vsx.org/extension/pub/ext".into(), ..Default::default() };
     let extension = Extension { local: None, gallery: Some(gallery), state: ExtensionState::Uninstalled, enablement: EnablementState::EnabledGlobally, running: false, restart_required: false };
     let ids = |extension: &Extension, cx: &mut gpui::VisualTestContext| {
         let actions = workbench.update_in(cx, |workbench, window, _| workbench.manage_extension_actions(extension, false, window));
@@ -140,11 +140,11 @@ fn the_manage_menu_installs_a_version_and_toggles_an_ignored_recommendation(cx: 
         }).collect::<Vec<_>>()
     };
     assert_eq!(ids(&extension, cx), ["extensions.install", "install.anotherVersion", "copyExtension", "copyExtensionId", "copyLink", "download", "downloadSpecificVersion"]);
-    let unsigned_gallery = exthost::gallery::GalleryExtension { is_signed: false, ..extension.gallery.clone().unwrap() };
+    let unsigned_gallery = exthost::stores::GalleryExtension { is_signed: false, ..extension.gallery.clone().unwrap() };
     let unsigned = Extension { gallery: Some(unsigned_gallery), ..extension.clone() };
     assert_eq!(ids(&unsigned, cx)[..2], ["installUnsigned", "install.anotherVersion"]);
     // extensionsCopyActions.ts 1.148: Copy Link shows when the extension has a url (`extensionHasGalleryLink`).
-    let linkless = Extension { gallery: Some(exthost::gallery::GalleryExtension { detail_link: String::new(), ..extension.gallery.clone().unwrap() }), ..extension.clone() };
+    let linkless = Extension { gallery: Some(exthost::stores::GalleryExtension { detail_link: String::new(), ..extension.gallery.clone().unwrap() }), ..extension.clone() };
     assert!(!ids(&linkless, cx).contains(&"copyLink".to_owned()));
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.ignoreRecommendation", vec![json!("Pub.Ext")], window, cx)));
     let stored = workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get(crate::extension_recommendations::IGNORED_RECOMMENDATIONS_KEY).map(str::to_owned));
@@ -153,7 +153,7 @@ fn the_manage_menu_installs_a_version_and_toggles_an_ignored_recommendation(cx: 
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.undoIgnoredRecommendation", vec![json!("pub.ext")], window, cx)));
     assert!(!ids(&extension, cx).contains(&"undoIgnoredRecommendation".to_owned()));
 
-    let gallery = exthost::gallery::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), has_pre_release_version: true, ..Default::default() };
+    let gallery = exthost::stores::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), has_pre_release_version: true, ..Default::default() };
     let switch = |pre_release: bool, cx: &mut gpui::VisualTestContext| {
         let local = ScannedExtension { id: "pub.ext".into(), location: app_root.clone(), description: json!({ "preRelease": pre_release }).into() };
         let installed = Extension { local: Some(local), gallery: Some(gallery.clone()), state: ExtensionState::Installed, ..extension.clone() };

@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use exthost::gallery::{Gallery, GalleryExtension};
+use exthost::stores::{vscode::Gallery, GalleryExtension};
 use gpui::{ClickEvent, Context, Div, FontWeight, MouseButton, Window, canvas, div, prelude::*, px};
 use super::markdown_document::{Sanitizer, highlight_markdown_code, render_markdown_document};
 use serde_json::{Value, json};
@@ -73,7 +73,7 @@ impl Workbench {
     /// `extension.open` for an id not installed and not in a view: the gallery entry first.
     pub(super) fn open_gallery_extension_editor(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let fetch = cx.background_executor().spawn(async move {
-            let info = exthost::gallery::ExtensionInfo { id, uuid: None, version: None, pre_release: false };
+            let info = exthost::stores::ExtensionInfo { id, uuid: None, version: None, pre_release: false };
             Gallery::open_vsx(&crate::VERSION).get_extensions(&[info], false)
         });
         cx.spawn_in(window, async move |workbench, cx| {

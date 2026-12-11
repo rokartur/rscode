@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use exthost::extension_management::{Job, UserExtensions, add_user_extensions};
-use exthost::gallery::{ExtensionInfo, Gallery, GalleryExtension, QueryOptions};
+use exthost::stores::{ExtensionInfo, vscode::Gallery, GalleryExtension, QueryOptions};
 use exthost::scan::ScannedExtension;
 use gpui::{App, Context, FocusHandle, Image, ImageFormat, Task, UniformListScrollHandle, Window};
 use serde_json::{Value, json};
@@ -928,20 +928,20 @@ impl Workbench {
         let query = Query::parse(&pane.query);
         let mut text = query.value.clone();
         let mut sort_by = match query.sort_by.as_str() {
-            "installs" => Some(exthost::gallery::SortBy::InstallCount),
-            "rating" => Some(exthost::gallery::SortBy::WeightedRating),
-            "name" => Some(exthost::gallery::SortBy::Title),
-            "publishedDate" => Some(exthost::gallery::SortBy::PublishedDate),
-            "updateDate" => Some(exthost::gallery::SortBy::LastUpdatedDate),
+            "installs" => Some(exthost::stores::SortBy::InstallCount),
+            "rating" => Some(exthost::stores::SortBy::WeightedRating),
+            "name" => Some(exthost::stores::SortBy::Title),
+            "publishedDate" => Some(exthost::stores::SortBy::PublishedDate),
+            "updateDate" => Some(exthost::stores::SortBy::LastUpdatedDate),
             _ => None,
         };
         if model::is_search_popular_query(&text) {
             text = text.replace("@popular", "");
-            sort_by = sort_by.or(Some(exthost::gallery::SortBy::InstallCount));
+            sort_by = sort_by.or(Some(exthost::stores::SortBy::InstallCount));
         }
         if model::is_search_recently_published_query(&text) {
             text = text.replace("@recentlyPublished", "");
-            sort_by = sort_by.or(Some(exthost::gallery::SortBy::PublishedDate));
+            sort_by = sort_by.or(Some(exthost::stores::SortBy::PublishedDate));
         }
         let ids: Vec<String> = text.split_whitespace().filter_map(|word| word.strip_prefix("@id:")).map(str::to_owned).collect();
         pane.loading = true;

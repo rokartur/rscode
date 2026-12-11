@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use exthost::gallery::{ExtensionInfo, Gallery, GalleryExtension};
+use exthost::stores::{ExtensionInfo, vscode::Gallery, GalleryExtension};
 use exthost::session::ForwardedRequest;
 use gpui::Context;
 use serde_json::{Value, json};

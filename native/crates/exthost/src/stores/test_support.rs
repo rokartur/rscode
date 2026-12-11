@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 /// Open VSX's answer to `/vscode/redhat/vscode-yaml/latest`: a pre-release 2.1.2026112008 and the release 2.0.0.
-pub const VSCODE_YAML: &str = include_str!("vscode-yaml-latest.json");
+pub const VSCODE_YAML: &str = include_str!("vscode/vscode-yaml-latest.json");
 
 /// vscode-yaml republished as `id` with these `extensionDependencies` and `extensionPack` in every version.
 pub fn gallery_entry(id: &str, dependencies: &[&str], pack: &[&str]) -> Value {
