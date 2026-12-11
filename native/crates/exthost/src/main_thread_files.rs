@@ -114,7 +114,7 @@ impl MainThreadFiles {
         let mut events = Vec::new();
         while let Ok((session, scheme, changes)) = self.receiver.try_recv() {
             let to_uri = |change: &Change| match scheme {
-                files::user_data::SCHEME => uri(&files::user_data::to_user_data_resource(&Resource::file(change.path.to_string_lossy()))),
+                files::user_data::SCHEME => uri(&files::user_data::to_user_data_resource(&Resource::from_fs_path(&change.path))),
                 _ => file_uri(&change.path),
             };
             let uris = |kind| changes.iter().filter(|change| change.kind == kind).map(to_uri).collect::<Vec<_>>();
@@ -257,7 +257,7 @@ fn watch(fs: &mut Providers, watch_session: u64, uri: &Value, options: &Value, c
         fs.session.notify("ExtHostFileSystem", "$watch", vec![json!(handle), json!(watch_session), uri.clone(), options]);
         return;
     }
-    let path = PathBuf::from(&resource.path);
+    let path = files::disk::fs_path(&resource);
     let excludes: Vec<String> = options["excludes"].as_array().into_iter().flatten().filter_map(|pattern| pattern.as_str().map(str::to_owned)).collect();
     let main_thread = files(fs.session);
     // FileUserDataProvider.watch: the disk changes reach the watcher as `vscode-userdata` changes.

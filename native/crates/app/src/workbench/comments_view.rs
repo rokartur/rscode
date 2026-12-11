@@ -701,7 +701,7 @@ mod tests {
     #[gpui::test]
     fn the_thread_menu_replies_to_the_thread(cx: &mut gpui::TestAppContext) {
         let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "comments-reply", "one\ntwo\n");
-        let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+        let resource = exthost::scan::file_uri(&dir.join("a.txt"));
         let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
         let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
         let menu = |cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.comments_thread_menu_actions(1, 7, window).0);
@@ -725,7 +725,7 @@ mod tests {
     fn the_filter_keeps_its_history_and_escape_clears_it(cx: &mut gpui::TestAppContext) {
         let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "comments-filter-history", "one\n");
         workbench.update_in(cx, |workbench, _, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json")));
-        let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+        let resource = exthost::scan::file_uri(&dir.join("a.txt"));
         let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
         let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
         workbench.update_in(cx, |workbench, window, cx| {

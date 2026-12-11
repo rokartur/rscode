@@ -284,7 +284,7 @@ fn a_command_line_path_is_sanitized() {
 /// `doResolveFilePath` sanitizes a command line path before the disk check, so a file to create has its sanitized path.
 #[test]
 fn a_command_line_file_to_create_is_sanitized() {
-    let cwd = std::env::temp_dir().join(format!("vsrustium-cli-create-{}", std::process::id()));
+    let cwd = std::env::temp_dir().join(format!("rscode-cli-create-{}", std::process::id()));
     let paths = ["new/../n.txt", "n.txt/"].map(|arg| command_line(&[arg], &cwd).files.open[0].path.clone().into_os_string());
     assert_eq!(paths, [cwd.join("n.txt").into_os_string(), cwd.join("n.txt").into_os_string()]);
 }

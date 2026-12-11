@@ -75,13 +75,14 @@ pub enum Runtime {
 }
 
 impl Runtime {
-    /// The runtime next to the running executable (VSRustium.app ships bun in Contents/MacOS), else the one on PATH.
+    /// The runtime next to the running executable (RSCode.app ships bun in Contents/MacOS), else the one on PATH.
     pub fn executable(self) -> PathBuf {
         let name = match self {
             Runtime::Bun => "bun",
             Runtime::Node => "node",
         };
-        let bundled = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(name))).filter(|path| path.is_file());
+        let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        let bundled = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(file))).filter(|path| path.is_file());
         bundled.unwrap_or_else(|| PathBuf::from(name))
     }
 
@@ -281,7 +282,9 @@ impl ExtensionHost {
         let writer = Arc::new(Mutex::new(WriterState { stream: stream.try_clone().unwrap(), outgoing_id: 0, incoming_id: 0 }));
         let Inbox { sender, receiver: incoming } = inbox;
         spawn_reader(stream, writer.clone(), sender);
-        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        // Windows has no sleep command: ping waits a second between its 61 echoes.
+        let child = if cfg!(windows) { Command::new("ping").args(["-n", "61", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn() } else { Command::new("sleep").arg("60").spawn() };
+        let child = child.unwrap();
         (ExtensionHost { child, writer, incoming, socket_path: PathBuf::new() }, peer)
     }
 }

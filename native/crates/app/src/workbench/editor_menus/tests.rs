@@ -501,7 +501,7 @@ fn a_drag_into_the_vertical_scrollbar_without_the_minimap_scrolls_right(cx: &mut
 fn a_drag_below_a_comment_reply_editor_scrolls_it(cx: &mut TestAppContext) {
     let text: String = (1..=60).map(|line| format!("line {line}\n")).collect();
     let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "drag-scroll-embedded", &text);
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let request = |method: &str, args: Vec<serde_json::Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };

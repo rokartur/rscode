@@ -104,7 +104,7 @@ pub(in crate::workbench) fn bare_font_info(family: &'static str, font_size: f32,
 }
 
 /// A generic `monospace`, first installed wins: the Linux and Windows text systems match only installed family
-/// names (vsrustium#269). Chromium's own: fontconfig's `monospace` on Linux, Consolas on Windows.
+/// names (rscode#269). Chromium's own: fontconfig's `monospace` on Linux, Consolas on Windows.
 const MONOSPACE_FAMILIES: &[&str] = if cfg!(target_os = "linux") {
     LINUX_MONOSPACE_FAMILIES
 } else if cfg!(target_os = "windows") {

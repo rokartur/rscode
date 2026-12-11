@@ -95,7 +95,7 @@ fn a_tab_dropped_on_the_add_tab_button_goes_last(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(button, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(button, MouseButton::Left, Modifiers::none());
     cx.run_until_parked();
-    let names: Vec<String> = titles(&workbench, cx).iter().map(|path| path.rsplit('/').next().unwrap().to_string()).collect();
+    let names: Vec<String> = titles(&workbench, cx).iter().map(|path| path.rsplit(['/', std::path::MAIN_SEPARATOR]).next().unwrap().to_string()).collect();
     assert_eq!(names, ["b.txt", "c.txt", "a.txt"]);
     std::fs::remove_dir_all(dir).unwrap();
 }

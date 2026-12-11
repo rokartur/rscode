@@ -1790,6 +1790,7 @@ impl Workbench {
 
     /// scrollableElement.ts `_onDidScroll`: the scrollbars show, and the host hears of new visible lines.
     pub(super) fn editor_scrolled(&mut self, cx: &mut Context<Self>) {
+        self.sync_active_diff_scroll();
         self.sync_locked_scroll();
         self.host.send_visible_ranges(&self.editors);
         self.reveal_scrollbars(cx);
@@ -3710,7 +3711,7 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("vsrustium-editor-view-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rscode-editor-view-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("User")).unwrap();
         std::fs::write(dir.join("User/settings.json"), user_settings).unwrap();

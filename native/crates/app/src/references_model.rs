@@ -52,6 +52,10 @@ pub fn uri_key(uri: &Value) -> Option<String> {
     if scheme.is_empty() {
         return None;
     }
+    // A document's `uri_string`, so a location finds its open model (`/d:/a` is `file:///d%3A/a` there).
+    if scheme == "file" && part("authority").is_empty() {
+        return Some(crate::editor::uri_string(scheme, std::path::Path::new(&crate::uri::json_fs_path(uri))));
+    }
     let mut key = format!("{scheme}:");
     if !part("authority").is_empty() || scheme == "file" {
         key.push_str("//");

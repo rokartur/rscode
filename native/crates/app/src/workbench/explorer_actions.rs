@@ -777,7 +777,7 @@ impl Workbench {
         let Some(tree) = self.folder.as_mut() else { return };
         for edit in undo.operations.iter().flatten() {
             if let FileEdit::Rename { old, new, .. } = edit {
-                tree.move_item(Path::new(&new.path), Path::new(&old.path));
+                tree.move_item(&files::disk::fs_path(new), &files::disk::fs_path(old));
             }
         }
     }

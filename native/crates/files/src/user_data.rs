@@ -27,7 +27,7 @@ impl FileUserDataProvider {
     /// and extensions files. The default profile keeps the first three in the user home and its extensions.json in
     /// the extensions folder; every other profile keeps all four in `profiles/<id>` (userDataProfile.ts `profilesHome`).
     pub fn enforce_atomic_write_file(&self, resource: &Resource) -> bool {
-        let path = Path::new(&resource.path);
+        let path = disk::fs_path(&to_file_system_resource(resource));
         let (Some(name), Some(location)) = (path.file_name().and_then(|name| name.to_str()), path.parent()) else { return false };
         let key = |path: &Path| path.to_string_lossy().to_lowercase();
         let in_default_profile = key(location) == key(&self.user_home) && ["settings.json", "keybindings.json", "tasks.json"].contains(&name);
@@ -49,7 +49,7 @@ impl FileUserDataProvider {
     /// `handleFileChanges`: the disk changes at or below a watched user data resource, as user data changes.
     pub fn handle_file_changes(&self, changes: &[Change]) -> Vec<Change> {
         let below_watched = |change: &Change| {
-            let resource = to_user_data_resource(&Resource::file(change.path.to_string_lossy()));
+            let resource = to_user_data_resource(&Resource::from_fs_path(&change.path));
             self.watched.iter().any(|watched| resource.is_equal_or_below(watched, true))
         };
         changes.iter().filter(|change| below_watched(change)).cloned().collect()
@@ -90,9 +90,9 @@ impl FileSystem for FileUserDataProvider {
         if !self.enforce_atomic_write_file(resource) {
             return Disk.write_file(&file, content, create, overwrite);
         }
-        let path = Path::new(&file.path);
-        disk::validate_write(path, create, overwrite)?;
-        config::service::write_user_data_file(path, content).map_err(|err| disk::io_error(err, "open", path))
+        let path = disk::fs_path(&file);
+        disk::validate_write(&path, create, overwrite)?;
+        config::service::write_user_data_file(&path, content).map_err(|err| disk::io_error(err, "open", &path))
     }
 
     fn mkdir(&mut self, resource: &Resource) -> Result<()> {

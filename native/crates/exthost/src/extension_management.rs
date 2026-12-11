@@ -305,7 +305,7 @@ impl UserExtensions {
     fn entry_location(&self, entry: &Value) -> PathBuf {
         match entry["relativeLocation"].as_str() {
             Some(relative) if !relative.is_empty() => self.folder.join(relative),
-            _ => PathBuf::from(entry["location"]["path"].as_str().unwrap_or_default()),
+            _ => PathBuf::from(config::uri::json_fs_path(&entry["location"])),
         }
     }
 

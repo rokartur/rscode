@@ -63,6 +63,9 @@ pub struct Finished {
 /// kills ripgrep. With `count_symlink_loops` (a run with `--follow`), too many reported loops kill it too.
 pub fn run(rg: &Path, args: &[String], cwd: &Path, cancellation: &Cancellation, count_symlink_loops: bool, on_line: &mut dyn FnMut(&str) -> bool) -> std::io::Result<Finished> {
     let mut command = Command::new(rg);
+    // The search results and queries here are `/`-separated, as on macOS and Linux.
+    #[cfg(windows)]
+    command.args(["--path-separator", "/"]);
     command.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // CREATE_NO_WINDOW: rg.exe is a console program, each search would flash a console window on Windows.
     #[cfg(windows)]

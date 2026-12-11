@@ -1,10 +1,10 @@
-//! terminalProfiles.ts `detectAvailableProfiles` for macOS and terminalProfileResolverService.ts
+//! terminalProfiles.ts `detectAvailableProfiles` for macOS and Windows and terminalProfileResolverService.ts
 //! `getDefaultProfile`: the shells a terminal can launch and the one a new terminal uses.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Profile {
@@ -35,12 +35,17 @@ pub fn detect(configured: &Value, shells_file: &str, env_path: Option<&str>) -> 
         let count = counts.entry(base.clone()).or_default();
         *count += 1;
         let name = if *count > 1 { format!("{base} ({count})") } else { base };
-        entries.push((name, serde_json::json!({ "path": line, "isAutoDetected": true })));
+        entries.push((name, json!({ "path": line, "isAutoDetected": true })));
     }
-    // applyConfigProfilesToMap: null or a profile without a path removes it; a new one keeps the old icon.
+    apply_config_profiles(&mut entries, configured);
+    entries.into_iter().filter_map(|(name, value)| validate(name, &value, env_path)).collect()
+}
+
+/// `applyConfigProfilesToMap`: null or a profile without a path or source removes it; a new one keeps the old icon.
+fn apply_config_profiles(entries: &mut Vec<(String, Value)>, configured: &Value) {
     for (name, value) in configured.as_object().into_iter().flatten() {
         let position = entries.iter().position(|(known, _)| known == name);
-        if !value.is_object() || value.get("path").is_none() {
+        if !value.is_object() || (value.get("path").is_none() && value.get("source").is_none()) {
             if let Some(position) = position {
                 entries.remove(position);
             }
@@ -57,7 +62,146 @@ pub fn detect(configured: &Value, shells_file: &str, env_path: Option<&str>) -> 
             None => entries.push((name.clone(), value)),
         }
     }
-    entries.into_iter().filter_map(|(name, value)| validate(name, &value, env_path)).collect()
+}
+
+/// The setting `name` of this platform: `terminal.integrated.<name>.windows` on Windows, else `.osx`.
+pub fn setting(name: &str) -> String {
+    format!("terminal.integrated.{name}.{}", if cfg!(windows) { "windows" } else { "osx" })
+}
+
+/// `detectAvailableWindowsProfiles`: PowerShell, Windows PowerShell, Git Bash, Command Prompt, Cygwin and MSYS2,
+/// then `terminal.integrated.profiles.windows` over them; a `source` profile takes the paths and arguments of
+/// `initializeWindowsProfiles`, and `${env:NAME}` in a path is resolved.
+pub fn detect_windows(configured: &Value, env: &HashMap<String, String>) -> Vec<Profile> {
+    let system32 = system32(env);
+    let home_drive = env_var(env, "HOMEDRIVE");
+    let mut entries = vec![
+        ("PowerShell".to_owned(), json!({ "source": "PowerShell", "icon": "terminal-powershell", "isAutoDetected": true })),
+        ("Windows PowerShell".to_owned(), json!({ "path": format!("{system32}\\WindowsPowerShell\\v1.0\\powershell.exe"), "icon": "terminal-powershell", "isAutoDetected": true })),
+        ("Git Bash".to_owned(), json!({ "source": "Git Bash", "icon": "terminal-git-bash", "isAutoDetected": true })),
+        ("Command Prompt".to_owned(), json!({ "path": format!("{system32}\\cmd.exe"), "icon": "terminal-cmd", "isAutoDetected": true })),
+        ("Cygwin".to_owned(), json!({ "path": [format!("{home_drive}\\cygwin64\\bin\\bash.exe"), format!("{home_drive}\\cygwin\\bin\\bash.exe")], "args": ["--login"], "isAutoDetected": true })),
+        // CHERE_INVOKING keeps the working directory.
+        ("bash (MSYS2)".to_owned(), json!({ "path": [format!("{home_drive}\\msys64\\usr\\bin\\bash.exe")], "args": ["--login", "-i"], "env": { "CHERE_INVOKING": "1" }, "icon": "terminal-bash", "isAutoDetected": true })),
+    ];
+    apply_config_profiles(&mut entries, configured);
+    let env_path = env_var(env, "PATH");
+    let env_path = Some(env_path.as_str());
+    let context = crate::variables::VariableContext { env: env.clone(), ..Default::default() };
+    let mut profiles = Vec::new();
+    for (name, mut value) in entries {
+        match value["source"].as_str() {
+            Some("PowerShell") => {
+                value["path"] = json!(powershell_paths(env));
+                if value["icon"].is_null() {
+                    value["icon"] = json!("terminal-powershell");
+                }
+            }
+            Some("Git Bash") => {
+                value["path"] = json!(git_bash_paths(env, env_path));
+                if value["args"].is_null() {
+                    value["args"] = json!(["--login", "-i"]);
+                }
+            }
+            Some(_) => continue,
+            None => {}
+        }
+        let paths: Vec<Value> = match &value["path"] {
+            Value::String(path) => vec![json!(path)],
+            Value::Array(paths) => paths.clone(),
+            _ => continue,
+        };
+        let resolved: Vec<String> = paths.iter().filter_map(Value::as_str).map(|path| crate::variables::resolve(path, &context, &|_| None).unwrap_or_else(|_| path.to_owned())).collect();
+        value["path"] = json!(resolved);
+        profiles.extend(validate(name, &value, env_path));
+    }
+    profiles
+}
+
+/// A variable of `env`, by its name in any case as Windows reads it; empty when unset.
+fn env_var(env: &HashMap<String, String>, name: &str) -> String {
+    env.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.clone()).unwrap_or_default()
+}
+
+/// `system32Path`: Sysnative for a 32-bit process on 64-bit Windows, where PSReadline needs the 64-bit System32.
+fn system32(env: &HashMap<String, String>) -> String {
+    let folder = if env_var(env, "PROCESSOR_ARCHITEW6432").is_empty() { "System32" } else { "Sysnative" };
+    format!("{}\\{folder}", env_var(env, "windir"))
+}
+
+/// powershell.ts `enumeratePowerShellInstallations`: the PowerShells that exist, PowerShell 7 before preview
+/// builds and Windows PowerShell last.
+fn powershell_paths(env: &HashMap<String, String>) -> Vec<String> {
+    let program_files = env_var(env, "ProgramFiles");
+    // `getProgramFilesPath({ useAlternateBitness })`: only an x64 process has a 32-bit Program Files beside it.
+    let alternate = if cfg!(target_arch = "x86_64") { env_var(env, "ProgramFiles(x86)") } else { String::new() };
+    let home = env_var(env, "USERPROFILE");
+    let candidates = [
+        newest_pwsh(&program_files, false),
+        newest_pwsh(&alternate, false),
+        msix_pwsh(env, "Microsoft.PowerShell_"),
+        Some(format!("{home}\\.dotnet\\tools\\pwsh.exe")),
+        newest_pwsh(&program_files, true),
+        msix_pwsh(env, "Microsoft.PowerShellPreview_"),
+        newest_pwsh(&alternate, true),
+        Some(format!("{home}\\scoop\\apps\\pwsh\\current\\pwsh.exe")),
+        Some(format!("{}\\WindowsPowerShell\\v1.0\\powershell.exe", system32(env))),
+    ];
+    candidates.into_iter().flatten().filter(|path| Path::new(path).symlink_metadata().is_ok()).collect()
+}
+
+/// `findPSCoreWindowsInstallation`: `<Program Files>\PowerShell\<n>\pwsh.exe` of the highest `n`, or of `n-preview`.
+fn newest_pwsh(program_files: &str, preview: bool) -> Option<String> {
+    if program_files.is_empty() {
+        return None;
+    }
+    let base = Path::new(program_files).join("PowerShell");
+    let mut newest: Option<(u32, PathBuf)> = None;
+    for entry in std::fs::read_dir(&base).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let version = if preview { name.strip_suffix("-preview") } else { Some(name.as_str()) };
+        let Some(version) = version.filter(|version| !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_digit())) else { continue };
+        let Ok(version) = version.parse::<u32>() else { continue };
+        let exe = base.join(&name).join("pwsh.exe");
+        if newest.as_ref().is_none_or(|(seen, _)| version > *seen) && exe.is_file() {
+            newest = Some((version, exe));
+        }
+    }
+    newest.map(|(_, exe)| exe.to_string_lossy().into_owned())
+}
+
+/// `findPSCoreMsix`: the Store install's app execution alias under `%LOCALAPPDATA%\Microsoft\WindowsApps`.
+fn msix_pwsh(env: &HashMap<String, String>, prefix: &str) -> Option<String> {
+    let local_app_data = env_var(env, "LOCALAPPDATA");
+    if local_app_data.is_empty() {
+        return None;
+    }
+    let apps = Path::new(&local_app_data).join("Microsoft").join("WindowsApps");
+    let folder = std::fs::read_dir(&apps).ok()?.flatten().find(|entry| entry.file_name().to_string_lossy().starts_with(prefix))?;
+    Some(folder.path().join("pwsh.exe").to_string_lossy().into_owned())
+}
+
+/// `getGitBashPaths`: the install above `git.exe` on PATH, then the usual install folders and scoop.
+fn git_bash_paths(env: &HashMap<String, String>, env_path: Option<&str>) -> Vec<String> {
+    let mut git_dirs: Vec<String> = Vec::new();
+    // git.exe is `<install>\cmd\git.exe`.
+    if let Some(install) = find_executable("git.exe", env_path).as_deref().and_then(Path::parent).and_then(Path::parent).and_then(Path::parent) {
+        git_dirs.push(install.to_string_lossy().into_owned());
+    }
+    let local_program = format!("{}\\Program", env_var(env, "LocalAppData"));
+    for dir in [env_var(env, "ProgramW6432"), env_var(env, "ProgramFiles"), env_var(env, "ProgramFiles(X86)"), local_program] {
+        if !dir.is_empty() && !git_dirs.contains(&dir) {
+            git_dirs.push(dir);
+        }
+    }
+    let mut paths = Vec::new();
+    for dir in &git_dirs {
+        paths.extend([format!("{dir}\\Git\\bin\\bash.exe"), format!("{dir}\\Git\\usr\\bin\\bash.exe"), format!("{dir}\\usr\\bin\\bash.exe")]);
+    }
+    let home = env_var(env, "UserProfile");
+    paths.push(format!("{home}\\scoop\\apps\\git\\current\\bin\\bash.exe"));
+    paths.push(format!("{home}\\scoop\\apps\\git-with-openssh\\current\\bin\\bash.exe"));
+    paths
 }
 
 /// `getValidatedProfile` and `validateProfilePaths`: the first of the profile's paths that exists, a bare name
@@ -125,7 +269,8 @@ pub fn default_profile(profiles: &[Profile], default_name: Option<&str>, system_
     if let Some(profile) = profiles.iter().find(|profile| stem(&profile.path) == shell_stem) {
         return profile.clone();
     }
-    let login = shell_stem.as_deref().is_some_and(|stem| stem.contains("zsh") || stem.contains("bash"));
+    // Only macOS launches a login shell by default; this port runs the macOS path on Linux too.
+    let login = !cfg!(windows) && shell_stem.as_deref().is_some_and(|stem| stem.contains("zsh") || stem.contains("bash"));
     Profile {
         name: "Generated".into(),
         path: PathBuf::from(system_shell),
@@ -139,8 +284,12 @@ pub fn default_profile(profiles: &[Profile], default_name: Option<&str>, system_
     }
 }
 
-/// shell.ts `getSystemShellUnixLike`: $SHELL, else the user's login shell, else `sh`; `/bin/false` means `/bin/bash`.
+/// shell.ts `getSystemShell`: on Windows the first PowerShell found (`getSystemShellWindows`); elsewhere $SHELL,
+/// else the user's login shell, else `sh`, with `/bin/false` meaning `/bin/bash` (`getSystemShellUnixLike`).
 pub fn system_shell(env: &HashMap<String, String>) -> String {
+    if cfg!(windows) {
+        return powershell_paths(env).into_iter().next().unwrap_or_else(|| "powershell.exe".into());
+    }
     let shell = env.get("SHELL").cloned().filter(|shell| !shell.is_empty()).or_else(login_shell).unwrap_or_else(|| "sh".into());
     if shell == "/bin/false" { "/bin/bash".into() } else { shell }
 }
@@ -167,9 +316,8 @@ pub(crate) fn login_shell() -> Option<String> {
     Some(unsafe { std::ffi::CStr::from_ptr(entry.pw_shell) }.to_string_lossy().into_owned())
 }
 
-// shortcut: no PowerShell detection yet (shell.ts `getSystemShellWindows`), so $SHELL or sh; port/ledger.md M24 row app/src/terminal/profiles.rs:133.
 #[cfg(windows)]
-fn login_shell() -> Option<String> {
+pub(crate) fn login_shell() -> Option<String> {
     None
 }
 
@@ -203,7 +351,38 @@ mod tests {
         let generated = default_profile(&profiles, None, "/opt/bin/bash");
         assert_eq!((generated.name.as_str(), generated.args.clone()), ("custom", vec![]));
         let generated = default_profile(&[], None, "/bin/bash");
-        assert_eq!((generated.name.as_str(), generated.args), ("Generated", vec!["--login".to_owned()]));
+        let login = if cfg!(windows) { vec![] } else { vec!["--login".to_owned()] };
+        assert_eq!((generated.name.as_str(), generated.args), ("Generated", login));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// terminalProfiles.test.ts `detectAvailableProfiles` on Windows: the newest PowerShell 7 first, Git Bash from
+    /// Program Files, `${env:windir}` in a configured path, null removing a profile.
+    #[cfg(windows)]
+    #[test]
+    fn windows_profiles_find_powershell_git_bash_and_cmd() {
+        let root = std::env::temp_dir().join(format!("code-gpui-windows-profiles-{}", std::process::id()));
+        let program_files = root.join("Program Files");
+        let files = ["Windows\\System32\\cmd.exe", "Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "Program Files\\PowerShell\\6\\pwsh.exe", "Program Files\\PowerShell\\7\\pwsh.exe", "Program Files\\Git\\bin\\bash.exe"];
+        for file in files {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        let env = HashMap::from([("windir".to_owned(), root.join("Windows").display().to_string()), ("ProgramFiles".to_owned(), program_files.display().to_string())]);
+        let configured = json!({ "Command Prompt": { "path": "${env:WINDIR}\\System32\\cmd.exe", "args": ["/k"] }, "Cygwin": null });
+        let profiles = detect_windows(&configured, &env);
+        let found: Vec<_> = profiles.iter().map(|profile| (profile.name.as_str(), profile.path.strip_prefix(&root).unwrap().display().to_string(), profile.args.clone())).collect();
+        assert_eq!(
+            found,
+            [
+                ("PowerShell", "Program Files\\PowerShell\\7\\pwsh.exe".to_owned(), vec![]),
+                ("Windows PowerShell", "Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe".to_owned(), vec![]),
+                ("Git Bash", "Program Files\\Git\\bin\\bash.exe".to_owned(), vec!["--login".to_owned(), "-i".to_owned()]),
+                ("Command Prompt", "Windows\\System32\\cmd.exe".to_owned(), vec!["/k".to_owned()]),
+            ]
+        );
+        assert_eq!(system_shell(&env), profiles[0].path.display().to_string());
+        assert_eq!(default_profile(&profiles, None, &system_shell(&env)).name, "PowerShell");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

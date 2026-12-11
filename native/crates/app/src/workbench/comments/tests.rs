@@ -8,7 +8,7 @@ use crate::workbench::goto_symbol::tests::{open, run};
 #[gpui::test]
 fn threads_follow_the_host_and_reveal_their_range(cx: &mut TestAppContext) {
     let (workbench, cx, _, dir) = open(cx, "comments", "one\ntwo\nthree\n");
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let request = |method: &str, args: Vec<serde_json::Value>, cx: &mut gpui::VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
@@ -41,7 +41,7 @@ fn threads_follow_the_host_and_reveal_their_range(cx: &mut TestAppContext) {
 #[gpui::test]
 fn rows_sit_in_the_pane_s_inset_with_the_tree_s_indent_and_guides(cx: &mut TestAppContext) {
     let (workbench, cx, _, dir) = open(cx, "comments-rows", "one\ntwo\n");
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let request = |method: &str, args: Vec<serde_json::Value>, cx: &mut gpui::VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };

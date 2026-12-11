@@ -18,7 +18,7 @@ fn diffs_build_the_tree_and_remove_subtrees() {
     collection.apply(&[json!({ "op": 3, "itemId": "ctrl\0a" })]);
     assert!(!collection.items.contains_key("ctrl\0a\0x"));
     assert_eq!(collection.children_of("ctrl"), ["ctrl\0b".to_owned()]);
-    assert_eq!(collection.tests_in_file("/w/a.test.js").count(), 2);
+    assert_eq!(collection.tests_in_file(&crate::uri::fs_path("file", "", "/w/a.test.js")).count(), 2);
 }
 
 /// testingExplorerView.ts `TreeSorter` by location: start line in one file, then sortText or label by `compareFileNames`.

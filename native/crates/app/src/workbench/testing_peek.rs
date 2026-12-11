@@ -64,7 +64,7 @@ impl Workbench {
 
     /// `showPeekFromUri` with `selectionRevealType: NearTopIfOutsideViewport`, then `TestResultsPeek.setModel`.
     fn show_testing_peek(&mut self, subject: InspectSubject, location: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = location["uri"]["path"].as_str().map(std::path::PathBuf::from) else { return };
+        let Some(path) = location["uri"]["path"].is_string().then(|| std::path::PathBuf::from(crate::uri::json_fs_path(&location["uri"]))) else { return };
         let range = &location["range"];
         let at = |key: &str| range[key].as_u64().unwrap_or(1) as usize;
         self.close_testing_peek(window, cx);

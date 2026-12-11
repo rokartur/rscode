@@ -394,7 +394,7 @@ impl Workbench {
     }
 
 
-    /// tasks.json of each folder through the configuration service (`.vscode/` and `.vsrustium/`), then
+    /// tasks.json of each folder through the configuration service (`.vscode/` and `.rscode/`), then
     /// `_computeUserTasks`: the profile's tasks.json in the first folder, or the user home in an empty window.
     pub(super) fn configured_tasks(&mut self) -> Vec<Task> {
         let folders: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().filter_map(|folder| folder.local_path()).map(Path::to_path_buf).collect()).unwrap_or_default();
@@ -1090,7 +1090,7 @@ mod tests {
         use config::workspace::Workspace;
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("vsrustium-remove-folder-veto-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rscode-remove-folder-veto-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for folder in ["User", "a", "b"] {
             std::fs::create_dir_all(dir.join(folder)).unwrap();
@@ -1145,7 +1145,7 @@ mod tests {
         use config::workspace::Workspace;
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("vsrustium-remove-folder-meanwhile-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rscode-remove-folder-meanwhile-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for folder in ["User", "a", "b", "n"] {
             std::fs::create_dir_all(dir.join(folder)).unwrap();

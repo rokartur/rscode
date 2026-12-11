@@ -54,13 +54,13 @@ enum Editable {
     WorkspaceFolder,
 }
 
-/// Port decision, not upstream: a folder's configuration is read from both, `.vsrustium` winning per key.
-pub const FOLDER_CONFIG_DIRS: [&str; 2] = [".vscode", ".vsrustium"];
+/// Port decision, not upstream: a folder's configuration is read from each, the later winning per key. `.vsrustium`
+/// is the folder of the port's name before RSCode.
+pub const FOLDER_CONFIG_DIRS: [&str; 3] = [".vscode", ".vsrustium", ".rscode"];
 
-/// Where UI writes a folder's configuration: `.vsrustium` when that folder exists, else `.vscode`.
+/// Where UI writes a folder's configuration: `.rscode` when that folder exists, else `.vsrustium`, else `.vscode`.
 pub fn folder_config_dir(folder: &Path) -> PathBuf {
-    let preferred = folder.join(".vsrustium");
-    if preferred.is_dir() { preferred } else { folder.join(".vscode") }
+    [".rscode", ".vsrustium"].map(|dir| folder.join(dir)).into_iter().find(|dir| dir.is_dir()).unwrap_or_else(|| folder.join(".vscode"))
 }
 
 /// `TASKS_DEFAULT`: what configurationEditing.ts writes into a new tasks.json before editing it.
@@ -928,6 +928,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn user_settings_are_written_atomically_and_folder_settings_in_place() {
         use std::os::unix::fs::MetadataExt;
         let mut fixture = Fixture::new("atomic", true);
@@ -1016,23 +1017,39 @@ mod tests {
     }
 
     #[test]
-    fn vsrustium_wins_over_vscode_and_takes_writes_when_present() {
-        let mut fixture = Fixture::new("vsrustium", true);
+    fn rscode_wins_over_vscode_and_takes_writes_when_present() {
+        let mut fixture = Fixture::new("rscode", true);
         let (test, two) = (Some("configurationEditing.service.testSetting"), Some("configurationEditing.service.testSettingTwo"));
         write_file(&fixture.folder("settings.json"), r#"{ "configurationEditing.service.testSetting": "vscode", "configurationEditing.service.testSettingTwo": "vscode" }"#);
         fixture.settings.reload_changed_files().unwrap();
         fixture.write("configurationEditing.service.testSetting", Some(json!("written")), Target::Workspace).unwrap();
-        assert_eq!(parsed(&fixture.folder("settings.json"))["configurationEditing.service.testSetting"], "written", "without .vsrustium writes go to .vscode");
+        assert_eq!(parsed(&fixture.folder("settings.json"))["configurationEditing.service.testSetting"], "written", "without .rscode writes go to .vscode");
 
-        let vsrustium = fixture.root.join("folder/.vsrustium/settings.json");
-        write_file(&vsrustium, r#"{ "configurationEditing.service.testSetting": "vsrustium" }"#);
-        fixture.settings.reload_changed_files().expect("the .vsrustium file is watched");
-        assert_eq!(fixture.settings.get_value(test, &Overrides::default()), Some(json!("vsrustium")));
+        let rscode = fixture.root.join("folder/.rscode/settings.json");
+        write_file(&rscode, r#"{ "configurationEditing.service.testSetting": "rscode" }"#);
+        fixture.settings.reload_changed_files().expect("the .rscode file is watched");
+        assert_eq!(fixture.settings.get_value(test, &Overrides::default()), Some(json!("rscode")));
         assert_eq!(fixture.settings.get_value(two, &Overrides::default()), Some(json!("vscode")));
 
         fixture.write("configurationEditing.service.testSettingTwo", Some(json!("written")), Target::Workspace).unwrap();
-        assert_eq!(parsed(&vsrustium)["configurationEditing.service.testSettingTwo"], "written");
+        assert_eq!(parsed(&rscode)["configurationEditing.service.testSettingTwo"], "written");
         assert_eq!(fixture.settings.get_value(two, &Overrides::default()), Some(json!("written")));
+    }
+
+    #[test]
+    fn a_vsrustium_folder_is_read_and_written_until_an_rscode_folder_exists() {
+        let mut fixture = Fixture::new("vsrustium", true);
+        let test = Some("configurationEditing.service.testSetting");
+        let legacy = fixture.root.join("folder/.vsrustium/settings.json");
+        write_file(&legacy, r#"{ "configurationEditing.service.testSetting": "vsrustium" }"#);
+        fixture.settings.reload_changed_files().expect("the .vsrustium file is watched");
+        assert_eq!(fixture.settings.get_value(test, &Overrides::default()), Some(json!("vsrustium")));
+        fixture.write("configurationEditing.service.testSettingTwo", Some(json!("written")), Target::Workspace).unwrap();
+        assert_eq!(parsed(&legacy)["configurationEditing.service.testSettingTwo"], "written");
+
+        write_file(&fixture.root.join("folder/.rscode/settings.json"), r#"{ "configurationEditing.service.testSetting": "rscode" }"#);
+        fixture.settings.reload_changed_files().unwrap();
+        assert_eq!(fixture.settings.get_value(test, &Overrides::default()), Some(json!("rscode")));
     }
 
     #[test]

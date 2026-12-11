@@ -37,7 +37,7 @@ use webkit2gtk::{
 };
 use x11::xlib;
 
-use super::{BRIDGE_SCRIPT, HOST_SITE, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, is_subdomain};
+use super::{BRIDGE_SCRIPT, HOST_SITE, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, is_subdomain, reason};
 
 /// The view of a webview, which `place` shows.
 pub type View = Rc<Offscreen>;
@@ -615,7 +615,7 @@ fn load_with_http_rules(view: &webkit2gtk::WebView, content: &UserContentManager
         }
         view.load_uri(&url);
     }
-    let path = glib::user_cache_dir().join("vsrustium").join("webview-content-filters");
+    let path = glib::user_cache_dir().join("rscode").join("webview-content-filters");
     let rules = glib::Bytes::from_static(HTTP_LOOPBACK_ONLY_RULES.as_bytes());
     let data = Box::into_raw(Box::new((view.clone(), content.clone(), url)));
     // SAFETY: webkit_user_content_filter_store_save (WebKitGTK 2.24+) holds the store until `saved` runs.
@@ -802,16 +802,6 @@ async fn answer(state: &ProxyState, host: &str, head: &Head) -> Response {
     });
     // The workbench dropped the read without an answer.
     receiver.await.unwrap_or((404, Vec::new(), Vec::new()))
-}
-
-fn reason(status: u16) -> &'static str {
-    match status {
-        200 => "OK",
-        206 => "Partial Content",
-        401 => "Unauthorized",
-        404 => "Not Found",
-        _ => "Method Not Allowed",
-    }
 }
 
 /// Whether /proc/net/tcp shows the connection from `client` to the proxy on 127.0.0.1:`proxy_port` owned by `uid`.

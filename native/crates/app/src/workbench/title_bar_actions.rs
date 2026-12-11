@@ -133,7 +133,8 @@ impl Workbench {
 /// The paths and labels of `provideCustomTitleContextMenu`, by segment count from 1: the label of a folder item is
 /// the name of the folder holding the path it reveals, so the file's folder item reveals the file itself.
 fn reveal_path_items(file: &Path) -> Vec<(PathBuf, String)> {
-    let file = file.to_string_lossy();
+    // window.ts splits the resource's `path`, `/c:/a` on Windows.
+    let file = crate::uri::Uri::file(&file.to_string_lossy()).path;
     let segments: Vec<&str> = file.split('/').collect();
     let mut items = Vec::new();
     for count in 1..=segments.len() {
@@ -142,6 +143,7 @@ fn reveal_path_items(file: &Path) -> Vec<(PathBuf, String)> {
         let path = PathBuf::from(segments[..path_offset].join("/"));
         let named = if is_file { Some(path.as_path()) } else { path.parent() };
         let label = named.and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let path = PathBuf::from(crate::uri::Uri::file(&path.to_string_lossy()).fs_path());
         items.push((path, if label.is_empty() { "/".into() } else { label }));
     }
     items
