@@ -310,6 +310,9 @@ fn an_empty_tree_without_a_message_shows_its_welcome_content(cx: &mut TestAppCon
     sent(&receiver, cx, &[(Value::Null, json!([[0, item("a", None, 0)]]))]);
     assert!(cx.debug_bounds("codicon-github").is_none());
     assert!(cx.debug_bounds("tree-row-a").is_some());
+    request(&workbench, cx, "$refresh", json!([VIEW]));
+    draw(cx);
+    assert!(cx.debug_bounds("codicon-github").is_none(), "a refresh keeps the tree until the new roots arrive");
 }
 
 /// viewsExtensionPoint.ts `isValidViewsContainer`, `addViews` and `isValidViewDescriptors` collector messages.

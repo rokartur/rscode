@@ -548,7 +548,7 @@ impl Workbench {
         let set_message = tree.message.as_ref().filter(|message| *message != "");
         // treeView.ts `TreeViewPane.shouldShowWelcome`: no provider or an empty tree, and no message set; viewPane.ts
         // `ViewWelcomeController.render` keeps the tree when no content's `when` holds.
-        let tree_empty = !tree.has_provider || tree.roots.as_ref().is_none_or(Vec::is_empty);
+        let tree_empty = !tree.has_provider || !tree.has_roots;
         if let Some(welcome) = (tree_empty && set_message.is_none()).then(|| self.view_welcome(id, window, cx)).flatten() {
             let body = div().id(id).track_focus(&focus).flex().flex_col().child(welcome);
             let body = self.scrollable(id, None, body, cx).size_full().into_any_element();

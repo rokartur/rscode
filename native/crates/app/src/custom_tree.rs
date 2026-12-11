@@ -85,6 +85,8 @@ pub struct DragAndDrop {
 pub struct CustomTree {
     pub items: HashMap<String, TreeItem>,
     pub roots: Option<Vec<String>>,
+    /// treeView.ts `_isEmpty` negated: the last root fetch returned items. A `$refresh` keeps it until the new roots arrive.
+    pub has_roots: bool,
     pub children: HashMap<String, Vec<String>>,
     pub expanded: HashSet<String>,
     pub selection: Vec<String>,
@@ -132,7 +134,10 @@ impl CustomTree {
         }
         match parent {
             Some(parent) => drop(self.children.insert(parent.to_owned(), handles)),
-            None => self.roots = Some(handles),
+            None => {
+                self.has_roots = !handles.is_empty();
+                self.roots = Some(handles);
+            }
         }
         checked
     }
