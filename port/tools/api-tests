@@ -6,7 +6,7 @@
 # tests' file writes stay out of it. Each suite ends after SUITE_TIMEOUT seconds; counts are then the partial ones.
 # MOCHA_GREP=<pattern> runs only the matching tests (test/integration/electron/testrunner.js reads it).
 set -uo pipefail
-REF=${REF:-$HOME/Developer/vscode-ref-1.148.0}
+REF=${REF:-$HOME/Developer/vscode-ref-1.150.0}
 # The tests compare workspace paths with their realpath'd __dirname, so the tree sits under /private/tmp, not /tmp.
 OUT=${OUT:-$(cd /tmp && pwd -P)/api-tests-$(basename "$PWD")}
 SUITE_TIMEOUT=${SUITE_TIMEOUT:-1800}

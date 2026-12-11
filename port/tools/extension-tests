@@ -11,7 +11,7 @@
 # reference build instead.
 set -uo pipefail
 extension=$1
-REF=${REF:-$HOME/Developer/vscode-ref-1.148.0}
+REF=${REF:-$HOME/Developer/vscode-ref-1.150.0}
 OUT=$(cd /tmp && pwd -P)/extension-tests-$extension-$(basename "$PWD")
 rm -rf "$OUT" && mkdir -p "$OUT/tree/extensions" "$OUT/tree/test/integration/electron" "$OUT/workspace"
 cp -cR "$REF/extensions/$extension" "$OUT/tree/extensions/"
