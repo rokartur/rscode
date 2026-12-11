@@ -12,7 +12,7 @@ use super::scm_view::ROW_HEIGHT;
 use super::view_panes::{PaneContainer, SCM_HISTORY_VIEW, ViewPane};
 use crate::scm::Provider;
 use crate::scm_history::{
-    ColorId, HISTORY_ITEM_BASE_REF_COLOR, HISTORY_ITEM_REF_COLOR, HISTORY_ITEM_REMOTE_REF_COLOR, HistoryItem, HistoryItemKind, HistoryItemRef, HistoryItemViewModel, SCM_INCOMING_HISTORY_ITEM_ID,
+    ColorId, HISTORY_ITEM_BASE_REF_COLOR, HISTORY_ITEM_REF_COLOR, HISTORY_ITEM_REMOTE_REF_COLOR, HistoryItem, HistoryItemKind, HistoryItemRef, HistoryItemStatistics, HistoryItemViewModel, SCM_INCOMING_HISTORY_ITEM_ID,
     SCM_OUTGOING_HISTORY_ITEM_ID, history_item_index, node_color, to_history_item_view_models,
 };
 
@@ -379,6 +379,11 @@ impl Workbench {
             .child(graph_canvas(self.resolve_paths(&paths), Some(circle), SWIMLANE_WIDTH * (lanes + 1) as f32))
             .child(label)
             .child(div().flex_none().ml(px(4.)).flex().gap(px(4.)).children(badges))
+            .child(self.hover_target(
+                gpui::SharedString::from(format!("scm-history-item-hover-{handle}-{}", history_item.id)),
+                HoverContent::Markdown(history_item_hover(history_item, chrono::Utc::now().timestamp_millis())),
+                HoverOptions::history_item(),
+            ))
     }
 
     /// `HistoryItemRenderer._renderBadge`: the ref's color as background, the count, the icon and the name.
@@ -749,6 +754,93 @@ fn graph_discs(view_model: &HistoryItemViewModel) -> Vec<(f32, Option<ColorId>)>
 mod ref_picker;
 
 pub use ref_picker::RefPicker;
+
+/// scmHistory.ts `toHistoryItemHoverContent` and the git extension's `getHistoryItemHover` (hover.ts), as a Markdown
+/// string with theme icons: without a tooltip the message; with one, `$(account) **author**, $(history) how long ago
+/// (when)`, the message and the short stats, one paragraph each, then the extension's commands section (the commit's
+/// short hash with its copy button, "Open on GitHub"), the one `getHistoryItemHover` makes last and trusts for its own
+/// commands. The text comes from the item's own fields and not from the extension's Markdown, which needs HTML (the
+/// coloured counts) and an avatar image that the hover does not draw.
+fn history_item_hover(item: &HistoryItem, now_ms: i64) -> Value {
+    let message = if item.message.trim().is_empty() { item.subject.trim() } else { item.message.trim() };
+    if item.tooltip.is_none() {
+        return json!({ "value": escape_markdown(message), "supportThemeIcons": true });
+    }
+    let mut paragraphs = Vec::new();
+    if let Some(author) = item.author.as_deref().filter(|author| !author.is_empty()) {
+        let mut line = format!("$(account) **{}**", escape_markdown(author));
+        if let Some(timestamp) = item.timestamp.filter(|timestamp| timestamp.is_finite()).map(|timestamp| timestamp as i64) {
+            line += &format!(", $(history) {}", escape_markdown(&format!("{} ({})", time_ago(timestamp, now_ms), crate::local_history::date_label(timestamp))));
+        }
+        paragraphs.push(line);
+    }
+    paragraphs.push(escape_markdown(message));
+    if let Some(statistics) = &item.statistics {
+        paragraphs.push(short_stats(statistics));
+    }
+    let mut value = paragraphs.join("\n\n");
+    let mut trusted = Value::Null;
+    let commands = item.tooltip.as_ref().and_then(Value::as_array).and_then(|sections| sections.last()).filter(|section| !section["isTrusted"].is_null() && section["isTrusted"] != false);
+    if let Some(commands) = commands {
+        value += &format!("\n\n---\n\n{}", commands["value"].as_str().unwrap_or_default());
+        trusted = commands["isTrusted"].clone();
+    }
+    json!({ "value": value, "supportThemeIcons": true, "isTrusted": trusted })
+}
+
+/// MarkdownString `appendText`: each Markdown punctuation character escaped, so that text from a commit is shown as written.
+fn escape_markdown(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if "\\`*_{}[]()#+-.!|<>~$&".contains(character) {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
+/// hover.ts `appendShortStats`: "2 files changed, 1 insertion(+), 3 deletions(-)", an empty count left out.
+fn short_stats(statistics: &HistoryItemStatistics) -> String {
+    let plural = |count: u64, one: &str, many: &str| format!("{count} {}", if count == 1 { one } else { many });
+    let mut text = plural(statistics.files, "file changed", "files changed");
+    if statistics.insertions > 0 {
+        text += &format!(", {}", plural(statistics.insertions, "insertion(+)", "insertions(+)"));
+    }
+    if statistics.deletions > 0 {
+        text += &format!(", {}", plural(statistics.deletions, "deletion(-)", "deletions(-)"));
+    }
+    text
+}
+
+/// The git extension's util.ts `fromNow(date, true, true)`: full words and "ago", values rounded down.
+fn time_ago(timestamp_ms: i64, now_ms: i64) -> String {
+    let seconds = ((now_ms - timestamp_ms) as f64 / 1000.).round() as i64;
+    match seconds {
+        s if s < -30 => format!("in {}", time_span(-s)),
+        s if s < 30 => "now".to_owned(),
+        s => format!("{} ago", time_span(s)),
+    }
+}
+
+fn time_span(seconds: i64) -> String {
+    const MINUTE: i64 = 60;
+    const HOUR: i64 = MINUTE * 60;
+    const DAY: i64 = HOUR * 24;
+    const WEEK: i64 = DAY * 7;
+    const MONTH: i64 = DAY * 30;
+    const YEAR: i64 = DAY * 365;
+    let (value, unit) = match seconds {
+        s if s < MINUTE => (s, "second"),
+        s if s < HOUR => (s / MINUTE, "minute"),
+        s if s < DAY => (s / HOUR, "hour"),
+        s if s < WEEK => (s / DAY, "day"),
+        s if s < MONTH => (s / WEEK, "week"),
+        s if s < YEAR => (s / MONTH, "month"),
+        s => (s / YEAR, "year"),
+    };
+    format!("{value} {unit}{}", if value == 1 { "" } else { "s" })
+}
 
 #[cfg(test)]
 mod tests;

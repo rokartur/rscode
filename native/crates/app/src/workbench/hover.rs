@@ -98,6 +98,12 @@ impl HoverOptions {
         HoverOptions { position: HoverPosition::Below, follows_mouse: true, instant: false, group: None, max_height_ratio: 0.5, sticky: false, anchor_right: false, hide_on_key_down: true, extra_padding_x: 0. }
     }
 
+    /// scmHistoryViewPane.ts `_getHoverOptions` in the side bar: a delayed hover right of the row, the graph's rows one
+    /// group so that moving to the next row shows its hover at once.
+    pub fn history_item() -> Self {
+        HoverOptions { position: HoverPosition::Right, group: Some("scm-history-item"), follows_mouse: false, ..Self::mouse() }
+    }
+
     /// quickInput.ts `QuickInputHoverDelegate`: WorkbenchHoverDelegate('mouse') whose hover a key down leaves shown.
     pub fn quick_input() -> Self {
         HoverOptions { hide_on_key_down: false, ..Self::mouse() }
