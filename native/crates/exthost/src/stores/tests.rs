@@ -188,6 +188,24 @@ fn a_policy_or_the_gallery_service_url_replaces_and_locks_the_list() {
     assert_eq!((stores.all()[0].origin, stores.lock()), (Origin::User, Some(Lock::ServiceUrl)), "the user's own service URL is the user's store");
 }
 
+/// extensions.contribution.ts registers `extensions.gallery.serviceUrl` with `included: false`: no settings list holds
+/// it, while the user's value and the `ExtensionGalleryServiceUrl` policy are still read.
+#[test]
+fn the_gallery_service_url_is_hidden_and_still_read() {
+    let registry = config::registry::Registry::core();
+    assert!(!registry.keys().iter().any(|key| key == SERVICE_URL_SETTING) && registry.excluded.contains_key(SERVICE_URL_SETTING));
+    let user = temp("service-url");
+    std::fs::write(user.join("settings.json"), json!({ SERVICE_URL_SETTING: "https://gallery.company.example" }).to_string()).unwrap();
+    let mut settings = config::service::Settings::load(registry, user, None);
+    let read = |settings: &config::service::Settings| {
+        let (stores, _) = Stores::from_configuration(&settings.configuration, VERSION);
+        (stores.all()[0].id.clone(), stores.all()[0].origin, stores.lock())
+    };
+    assert_eq!(read(&settings), ("gallery-company-example".to_owned(), Origin::User, Some(Lock::ServiceUrl)));
+    settings.set_policy_values([("ExtensionGalleryServiceUrl".to_owned(), json!("https://gallery.policy.example"))].into());
+    assert_eq!(read(&settings), ("gallery-policy-example".to_owned(), Origin::Policy, Some(Lock::ServiceUrl)));
+}
+
 #[test]
 fn two_stores_with_the_same_publisher_name_give_two_trust_keys() {
     let (stores, _) = merged(&product(), &json!([{ "id": "mirror", "type": "vscode", "url": "https://Mirror.example:8443/gallery" }]));

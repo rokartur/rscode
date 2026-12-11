@@ -149,6 +149,10 @@ impl Registry {
             settings.extend(windows_and_linux_settings());
         }
         for (key, schema) in settings {
+            if schema["included"] == false {
+                registry.excluded.insert(key, schema);
+                continue;
+            }
             let scope = Scope::from_number(&schema["scope"]).unwrap_or(Scope::Window);
             let restricted = schema["restricted"].as_bool().unwrap_or(false);
             let default = schema.get("default").cloned();

@@ -5,6 +5,7 @@
     "default": "",
     "scope": 1,
     "tags": ["usesOnlineServices"],
+    "included": false,
     "policy": {
       "name": "ExtensionGalleryServiceUrl",
       "category": "Extensions",
