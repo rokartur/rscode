@@ -508,11 +508,8 @@ impl Tokenization {
         }
     }
 
-    /// `acceptChange` after an edit at byte `start_byte` of line `start` that replaced `removed` by `inserted`, both
-    /// joined by `\n`; `lines` are the lines after it. The lines it replaced have untrusted end states, the last one
-    /// kept to compare with; the first line keeps its stale tokens, the others have none until tokenized. The bracket
-    /// tree is parsed again on its next read, reusing the nodes the edit left. Tree-sitter's store and tree take the
-    /// edit as a content change.
+    /// `acceptChange` after an edit at byte `start_byte` of line `start` that replaced `removed` by `inserted` (`\n`
+    /// joined): the replaced lines' end states turn untrusted, the first keeping its stale tokens until tokenized.
     pub fn accept_edit(&mut self, lines: &[String], start: usize, start_byte: usize, removed: &str, inserted: &str) {
         let end = start + removed.matches('\n').count();
         let new_line_count = inserted.matches('\n').count() + 1;
@@ -594,8 +591,8 @@ impl Tokenization {
         let TokenStore { tokens, brackets, plain_brackets, .. } = &mut *store;
         let cache = if plain { plain_brackets } else { brackets };
         cache.document(lines, |index| {
-            let spans: Vec<_> = match self.has_grammar() {
-                true => tokens[index]
+            let spans: Vec<_> = if self.has_grammar() {
+                tokens[index]
                     .iter()
                     .map(|token| Span {
                         end: token.end,
@@ -604,11 +601,10 @@ impl Tokenization {
                         balanced_brackets: token.balanced_brackets,
                         style: theme.style(&token.scopes),
                     })
-                    .collect(),
-                false => {
-                    let style = textmate::Style { font_style: 0, foreground: 0, background: 0 };
-                    vec![Span { end: lines[index].len(), language, token_type: textmate::StandardTokenType::Other, balanced_brackets: true, style }]
-                }
+                    .collect()
+            } else {
+                let style = textmate::Style { font_style: 0, foreground: 0, background: 0 };
+                vec![Span { end: lines[index].len(), language, token_type: textmate::StandardTokenType::Other, balanced_brackets: true, style }]
             };
             line_brackets(&lines[index], &spans, &languages.brackets)
         })
@@ -1229,9 +1225,7 @@ mod tests {
         assert!(trim < 16. && comment < 16., "trim {trim} ms, comment {comment} ms, the gate is 16 ms");
     }
 
-/// `typing_latency_on_a_large_file` with VS Code's tree-sitter grammar: the main thread's time per keystroke (the
-    /// edit, a frame, and taking the background's results) and, apart, the background's (the parse and the chunks)
-    /// until the tokens are accurate again. Run in release:
+    /// `typing_latency_on_a_large_file` with tree-sitter: main thread and background time per keystroke. Run in release:
     /// `cargo gc test --release -p app -- --ignored typing_latency_on_a_large_file_with_tree_sitter --nocapture`.
     #[test]
     #[ignore]

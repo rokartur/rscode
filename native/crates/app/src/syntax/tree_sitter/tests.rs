@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use config::registry::Registry;
 use config::service::Settings;
 use serde_json::Value;
 use treesitter::{TokenUpdate, tokens_with_metadata};
@@ -8,6 +7,7 @@ use treesitter::{TokenUpdate, tokens_with_metadata};
 use super::*;
 use crate::editor::{EditorGroup, OpenEditor, Position, TextDocument};
 use crate::languages::Languages;
+use crate::languages::grammars::tests::settings;
 use crate::syntax::Tokenization;
 use crate::theme::load_theme;
 
@@ -15,18 +15,6 @@ const PREFER_TREE_SITTER: &str = r#"{ "editor.experimental.preferTreeSitter.css"
 
 fn extensions() -> Vec<exthost::scan::ScannedExtension> {
     exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap()
-}
-
-/// Settings with `user` as the user's settings.json.
-fn settings(name: &str, user: &str) -> Settings {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("vsrustium-tree-sitter-{}-{name}-{next}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("settings.json"), user).unwrap();
-    let settings = Settings::load(Registry::with_extensions(&[]), dir.clone(), None);
-    std::fs::remove_dir_all(&dir).unwrap();
-    settings
 }
 
 fn typescript(languages: &Languages, settings: &Settings, text: &str) -> TextDocument {
@@ -186,6 +174,24 @@ fn a_result_of_an_older_version_is_dropped() {
     let fresh = typescript(&languages, &settings, &editor.document().lines.join("\n"));
     run_jobs(&fresh);
     assert_eq!(line_tokens(&editor.document()), line_tokens(&fresh));
+}
+
+/// treeSitterTokenizationImpl.ts `hasTokens`: accurate while no edit came after the last accurate tokens, before the
+/// first parse too; an edit makes its lines wait for the parse.
+#[test]
+fn lines_are_accurate_until_an_edit_waits_for_its_parse() {
+    let languages = Languages::new(&extensions());
+    let settings = settings("accurate", PREFER_TREE_SITTER);
+    let mut group = EditorGroup::default();
+    group.open(typescript(&languages, &settings, "let a = 1;\nlet b = 2;\n"), false);
+    let editor = group.active_mut().unwrap();
+    assert!(editor.document().tokens.has_accurate_tokens_for_line(&editor.document().lines, 0), "before the first parse");
+    run_jobs(&editor.document());
+    editor.move_to(Position::new(1, 0), false);
+    editor.type_text("// ").unwrap();
+    assert!(!editor.document().tokens.has_accurate_tokens_for_line(&editor.document().lines, 1), "the edited line waits");
+    run_jobs(&editor.document());
+    assert!(editor.document().tokens.has_accurate_tokens_for_line(&editor.document().lines, 1));
 }
 
 /// A result of a backend swapped out ends its loop and changes nothing.

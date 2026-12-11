@@ -14,7 +14,7 @@ use crate::editor::auto_indent::LanguageRules;
 use crate::editor::folding::FoldingMarkers;
 use crate::theme::strip_jsonc;
 
-mod grammars;
+pub(crate) mod grammars;
 pub use grammars::{PREFER_TREE_SITTER, TreeSitterGrammar, set_app_root, tree_sitter_grammar};
 
 pub const PLAINTEXT: &str = "plaintext";

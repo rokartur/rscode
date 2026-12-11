@@ -430,7 +430,8 @@ fn tree_sitter_token_at(document: &TextDocument, position: Position) -> Option<T
         if contains {
             found = Some(node);
         }
-        if !(if contains { cursor.goto_first_child() } else { cursor.goto_next_sibling() }) {
+        let moved = if contains { cursor.goto_first_child() } else { cursor.goto_next_sibling() };
+        if !moved {
             break;
         }
     }

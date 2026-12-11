@@ -64,4 +64,4 @@ pub fn tree_sitter_grammar(language: &str, settings: &Settings) -> Option<&'stat
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

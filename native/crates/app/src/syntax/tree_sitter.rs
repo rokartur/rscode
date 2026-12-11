@@ -551,9 +551,6 @@ impl TreeSitterBackend {
 
     /// `hasAccurateTokensForLine`.
     pub fn has_accurate_tokens(&mut self, line: usize, length: usize) -> bool {
-        if self.parsed.is_none() {
-            return false;
-        }
         let start = self.offsets.start(line);
         self.tokens.has_tokens(Some((start, start + length)))
     }
