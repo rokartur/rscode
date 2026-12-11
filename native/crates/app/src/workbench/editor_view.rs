@@ -978,9 +978,9 @@ impl Workbench {
         if document.scheme == super::extension_editor::EXTENSION_EDITOR_SCHEME {
             return self.predefined_file_icon("extensions", line_height, foreground);
         }
-        // releaseNotesEditor.ts opens its webview with `Codicon.vscode`.
+        // releaseNotesEditor.ts opens its webview with `Codicon.vscode`; the port draws its own logo (port/notes.md, Branding).
         if self.is_release_notes(&document.path) {
-            return Some(self.icon("vscode", 16., 16., foreground).h(px(line_height)));
+            return Some(div().flex().items_center().h(px(line_height)).child(gpui::svg().external_path(super::letterpress_path()).size(px(16.)).text_color(foreground)));
         }
         if document.scheme == TERMINAL_EDITOR_SCHEME {
             return self.terminal_editor_icon(editor, line_height, foreground);
