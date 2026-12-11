@@ -49,7 +49,9 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	const otherPlatform = new RegExp(`[/\\\\]@vscode[/\\\\]ripgrep-universal[/\\\\]bin[/\\\\](?!${platform}-${arch}([/\\\\]|$))`);
 	// build/.moduleignore: of a native module's build only build/Release/*.node ships, not node-gyp's object files.
 	const gypIntermediates = /[/\\]build[/\\]Release[/\\](obj\.target|\.deps)([/\\]|$)/;
-	const shipped = (source: string) => !otherPlatform.test(source) && !gypIntermediates.test(source);
+	// node-gyp-build's prebuilds of other targets, which package-windows refuses as foreign binaries.
+	const otherPrebuild = new RegExp(`[/\\\\]prebuilds[/\\\\](?!${platform}-${arch}([/\\\\]|$))[^/\\\\]+`);
+	const shipped = (source: string) => !otherPlatform.test(source) && !gypIntermediates.test(source) && (platform !== 'win32' || !otherPrebuild.test(source));
 	// The packages `names` resolved from `source` and their dependencies, reachable from `root`'s node_modules;
 	// returns name -> copied path.
 	const install = (source: string, names: string[], root: string) => {

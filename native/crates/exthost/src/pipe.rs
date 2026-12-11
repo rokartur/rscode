@@ -7,6 +7,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
@@ -49,11 +50,12 @@ impl Listener {
             return Err(error);
         }
         let next = create_instance(&self.name, 0)?;
-        Ok(Stream(std::mem::replace(&mut self.pending, next)))
+        Ok(Stream::new(std::mem::replace(&mut self.pending, next)))
     }
 }
 
-pub struct Stream(OwnedHandle);
+/// A pipe end; reads wait at most `read_timeout` milliseconds, 0 for no limit, as `UnixStream::set_read_timeout`.
+pub struct Stream(OwnedHandle, AtomicU64);
 
 impl Stream {
     /// `net.connect` to a pipe: waits while every instance is busy, fails when none listens.
@@ -66,7 +68,7 @@ impl Stream {
             let handle = unsafe { CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, 0, null(), OPEN_EXISTING, flags, null_mut()) };
             if handle != INVALID_HANDLE_VALUE {
                 // SAFETY: a valid handle (checked above) that nothing else owns.
-                return Ok(Stream(unsafe { OwnedHandle::from_raw_handle(handle) }));
+                return Ok(Stream::new(unsafe { OwnedHandle::from_raw_handle(handle) }));
             }
             let error = Error::last_os_error();
             if error.raw_os_error() != Some(ERROR_PIPE_BUSY as i32) {
@@ -87,8 +89,17 @@ impl Stream {
         Ok((listener.accept(None)?, client))
     }
 
+    fn new(handle: OwnedHandle) -> Stream {
+        Stream(handle, AtomicU64::new(0))
+    }
+
     pub fn try_clone(&self) -> Result<Stream> {
-        self.0.try_clone().map(Stream)
+        self.0.try_clone().map(Stream::new)
+    }
+
+    pub fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<()> {
+        self.1.store(timeout.map_or(0, |timeout| u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX).max(1)), Ordering::Relaxed);
+        Ok(())
     }
 
     /// The process that listens on the pipe this client connected to.
@@ -111,8 +122,12 @@ impl Read for &Stream {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         let handle = self.0.as_raw_handle();
         let length = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+        let timeout = match self.1.load(Ordering::Relaxed) {
+            0 => None,
+            milliseconds => Some(Duration::from_millis(milliseconds)),
+        };
         // SAFETY: `buf` is writable for `length` bytes and outlives the operation: overlapped() returns only once it ended.
-        match overlapped(handle, None, |overlapped| unsafe { ReadFile(handle, buf.as_mut_ptr(), length, null_mut(), overlapped) }) {
+        match overlapped(handle, timeout, |overlapped| unsafe { ReadFile(handle, buf.as_mut_ptr(), length, null_mut(), overlapped) }) {
             Ok(read) => Ok(read as usize),
             Err(error) if error.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) => Ok(0),
             Err(error) => Err(error),
@@ -193,9 +208,13 @@ fn overlapped(handle: HANDLE, timeout: Option<Duration>, start: impl FnOnce(*mut
     let error = Error::last_os_error();
     if error.raw_os_error() == Some(WAIT_TIMEOUT as i32) {
         // SAFETY: the OVERLAPPED lives on this stack: the cancelled operation must end before it goes.
-        unsafe {
+        let finished = unsafe {
             CancelIoEx(handle, &overlapped);
-            GetOverlappedResult(handle, &overlapped, &mut transferred, 1);
+            GetOverlappedResult(handle, &overlapped, &mut transferred, 1)
+        };
+        // It ended before the cancel reached it: its bytes count.
+        if finished != 0 {
+            return Ok(transferred);
         }
         return Err(Error::new(ErrorKind::TimedOut, "the pipe operation timed out"));
     }

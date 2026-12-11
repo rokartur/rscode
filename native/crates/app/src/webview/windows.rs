@@ -18,7 +18,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2, ICoreWebView2_22, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
     ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2Settings3, ICoreWebView2WebResourceRequestedEventArgs,
 };
-use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NewWindowRequestedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr};
+use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr};
 use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, RGN_OR, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -51,6 +51,9 @@ fn runtime_installed() -> bool {
     let found = unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version) }.is_ok() && !version.is_null();
     if !version.is_null() {
         take_pwstr(version);
+    }
+    if !found {
+        eprintln!("[webview] WebView2: no WebView2 runtime is installed, webviews stay empty");
     }
     found
 }
@@ -190,7 +193,7 @@ impl Drop for Native {
 fn create(host: Rc<Host>, resources: Rc<Resources>, url: String) {
     let folder = data_folder();
     let created = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, environment| {
-        result?;
+        result.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))?;
         let environment = environment.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
         if host.closed.get() {
             return Ok(());
@@ -198,7 +201,7 @@ fn create(host: Rc<Host>, resources: Rc<Resources>, url: String) {
         let hwnd = host.hwnd;
         let controller_environment = environment.clone();
         let made = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
-            result?;
+            result.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))?;
             let controller = controller.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
             attach(&host, &controller_environment, controller, resources, url).inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
         }));
@@ -247,7 +250,7 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
         let requested_resources = resources.clone();
         webview.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| match args {
-                Some(args) => answer(&requested_environment, &requested_resources, args),
+                Some(args) => answer(&requested_environment, &requested_resources, args).inspect_err(|error| eprintln!("[webview] WebView2: {error}")),
                 None => Ok(()),
             })),
             &mut token,
@@ -281,10 +284,26 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
             &mut token,
         )?;
 
+        // A host page that fails to load posts nothing, so the workbench would wait on it without a word.
+        webview.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut success = windows::core::BOOL::default();
+                args.IsSuccess(&mut success)?;
+                if !success.as_bool() {
+                    let mut status = Default::default();
+                    args.WebErrorStatus(&mut status)?;
+                    eprintln!("[webview] WebView2: navigation failed, COREWEBVIEW2_WEB_ERROR_STATUS {}", status.0);
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
         let loading = webview.clone();
         let added = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, _| {
             result?;
-            loading.Navigate(&HSTRING::from(url))
+            loading.Navigate(&HSTRING::from(url)).inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
         }));
         webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(bridge_script()), &added)?;
 

@@ -114,7 +114,7 @@ index bda11041450..06690bd0850 100644
 +}
 +
 +function esmRootsPattern(escapedRoots: string[]): string {
-+	return `^(?:${escapedRoots.join('|')})/(?!.*/node_modules/).*\\.js$`;
++	return `^(?:${escapedRoots.join('|')})[\\\\/](?!.*[\\\\/]node_modules[\\\\/]).*\\.js$`;
 +}
 +
 +type ImportResolver = (specifier: string, parentUrl: string) => string | undefined;
