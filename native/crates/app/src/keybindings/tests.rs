@@ -540,7 +540,7 @@ fn linux_default_table_binds_ctrl_keys() {
     assert_eq!(resolver.resolve(&context(&[]), &[], chord("ctrl+k")), Resolution::MoreChordsNeeded);
 }
 
-/// platform.ts `OS`: the build's own table and labels (vsrustium#122: Linux had macOS's, with Cmd on Super).
+/// platform.ts `OS`: the build's own table and labels (rscode#122: Linux had macOS's, with Cmd on Super).
 #[test]
 fn the_build_uses_its_own_os() {
     let expected = if cfg!(target_os = "macos") {

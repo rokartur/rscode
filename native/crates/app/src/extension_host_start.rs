@@ -168,7 +168,7 @@ struct WindowState {
     watch_errors: files::watcher::OnError,
 }
 
-/// The extension host bundle: in the app files of VSRustium.app, else port/tools/build-exthost's output in the checkout.
+/// The extension host bundle: in the app files of RSCode.app, else port/tools/build-exthost's output in the checkout.
 fn exthost_entry(app_root: &Path) -> PathBuf {
     let bundled = app_root.join("out-exthost/bootstrap-exthost.js");
     if bundled.is_file() {
@@ -307,7 +307,7 @@ mod tests {
     /// (workspaceWatcher.ts `watchWorkspace`: `getValue({ resource: folder.uri })`).
     #[test]
     fn a_folder_of_another_scheme_is_not_watched_for_the_extensions() {
-        let root = std::env::temp_dir().join(format!("vsrustium-exthost-watch-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rscode-exthost-watch-{}", std::process::id()));
         let (vfs, local) = (root.join("vfs"), root.join("folder"));
         std::fs::create_dir_all(&vfs).unwrap();
         for dir in [".vscode", "excluded", "kept"] {

@@ -75,7 +75,7 @@ pub enum Runtime {
 }
 
 impl Runtime {
-    /// The runtime next to the running executable (VSRustium.app ships bun in Contents/MacOS), else the one on PATH.
+    /// The runtime next to the running executable (RSCode.app ships bun in Contents/MacOS), else the one on PATH.
     pub fn executable(self) -> PathBuf {
         let name = match self {
             Runtime::Bun => "bun",

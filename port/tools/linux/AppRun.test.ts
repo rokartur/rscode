@@ -19,8 +19,8 @@ function run({ app, ldd = '', display = true, args = [] as string[] }) {
 	const dir = mkdtempSync(join(tmpdir(), 'apprun-'));
 	dirs.push(dir);
 	const appRun = join(dir, 'AppRun');
-	writeFileSync(appRun, readFileSync(join(import.meta.dir, 'AppRun'), 'utf8').replaceAll('@@NAME@@', 'vsrustium'));
-	script(join(dir, 'vsrustium'), app);
+	writeFileSync(appRun, readFileSync(join(import.meta.dir, 'AppRun'), 'utf8').replaceAll('@@NAME@@', 'rscode'));
+	script(join(dir, 'rscode'), app);
 	script(join(dir, 'ldd'), `printf '%s' '${ldd}'`);
 	script(join(dir, 'zenity'), `printf '%s\\n' "$@" > '${join(dir, 'dialog')}'`);
 	const env = { ...process.env, APPDIR: dir, PATH: `${dir}${delimiter}${process.env.PATH}`, DISPLAY: display ? ':0' : '', WAYLAND_DISPLAY: '' };
@@ -29,7 +29,7 @@ function run({ app, ldd = '', display = true, args = [] as string[] }) {
 	return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString(), dialog: existsSync(dialogFile) ? readFileSync(dialogFile, 'utf8') : undefined };
 }
 
-const loaderFailure = `echo 'vsrustium: error while loading shared libraries: libwebkit2gtk-4.1.so.0: cannot open shared object file' >&2; exit 127`;
+const loaderFailure = `echo 'rscode: error while loading shared libraries: libwebkit2gtk-4.1.so.0: cannot open shared object file' >&2; exit 127`;
 const missingWebKit = '\tlibgtk-3.so.0 => /usr/lib/libgtk-3.so.0 (0x1)\n\tlibwebkit2gtk-4.1.so.0 => not found\n';
 
 test('a missing library is named in a dialog and on stderr, and the loader exit code is kept', () => {
