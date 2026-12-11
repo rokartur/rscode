@@ -64,19 +64,19 @@ fn hidden_window_controls_keep_the_resize_edges(cx: &mut TestAppContext) {
     assert_eq!(frame(r#"{ "window.controlsStyle": "hidden" }"#, Decorations::Client { tiling: Tiling::default() }, cx), (false, true));
 }
 
-/// titlebarPart.ts `updateMenubarInstallation`: a window that draws its frame shows the custom menu bar, unless
-/// `window.menuBarVisibility` hides it; one the desktop decorates shows none.
+/// titlebarPart.ts `createContentArea`: a window that draws its frame shows the app icon, 35px wide, then the custom
+/// menu bar unless `window.menuBarVisibility` hides it; one the desktop decorates shows neither.
 #[gpui::test]
-fn the_custom_menu_bar_shows_in_a_window_that_draws_its_frame(cx: &mut TestAppContext) {
+fn the_app_icon_and_the_custom_menu_bar_show_in_a_window_that_draws_its_frame(cx: &mut TestAppContext) {
     let shown = |settings_json: &str, decorations: Decorations, cx: &mut TestAppContext| {
         let (_, cx) = workbench(settings_json, cx);
         decorate(decorations, cx);
-        cx.debug_bounds("menubar-0").is_some()
+        (cx.debug_bounds("window-appicon").map(|icon| icon.size.width), cx.debug_bounds("menubar-0").map(|menu| menu.origin.x))
     };
     let client = || Decorations::Client { tiling: Tiling::default() };
-    assert!(shown("{}", client(), cx));
-    assert!(!shown(r#"{ "window.menuBarVisibility": "hidden" }"#, client(), cx));
-    assert!(!shown(r#"{ "window.titleBarStyle": "native" }"#, Decorations::Server, cx));
+    assert_eq!(shown("{}", client(), cx), (Some(gpui::px(35.)), Some(gpui::px(35.))));
+    assert_eq!(shown(r#"{ "window.menuBarVisibility": "hidden" }"#, client(), cx), (Some(gpui::px(35.)), None));
+    assert_eq!(shown(r#"{ "window.titleBarStyle": "native" }"#, Decorations::Server, cx), (None, None));
 }
 
 /// Every resize edge and corner, in `resize_edges` order.

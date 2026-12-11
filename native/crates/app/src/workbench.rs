@@ -1613,11 +1613,9 @@ impl Workbench {
             .when_some(border, |bar, border| bar.border_b_1().border_color(border))
             .child(center)
             .child(right)
-            // titlebarPart.ts `updateMenubarInstallation`: the custom menu bar off macOS, unless the title bar is native
-            // (`hasNativeMenu`); a Linux window the desktop decorates has no menu bar, gpui_linux draws none.
-            .when(OS == Os::Windows || draws_frame, |bar| {
-                bar.children((!auxiliary).then(|| self.custom_menubar(foreground, window, cx)).flatten().map(|menubar| div().absolute().left_0().top_0().h_full().opacity(opacity).child(menubar)))
-            })
+            // titlebarPart.ts `createContentArea` off macOS, unless the title bar is native: the app icon and the custom
+            // menu bar; a Linux window the desktop decorates has neither, gpui_linux draws no menu bar.
+            .when(OS == Os::Windows || draws_frame, |bar| bar.child(self.title_bar_left(auxiliary, foreground, window, cx).absolute().left_0().top_0().h_full().opacity(opacity)))
             // titlebarPart.ts on Windows: the window controls at the right, and the rest of the bar Windows' caption,
             // which moves, snaps and maximizes the window.
             .when(OS == Os::Windows, |bar| {

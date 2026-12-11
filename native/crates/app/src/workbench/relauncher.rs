@@ -70,7 +70,8 @@ impl Workbench {
     }
 }
 
-/// The values `check_relaunch_settings` compares, in RELAUNCH_SETTINGS order, then the PPE gallery setting.
+/// The values `check_relaunch_settings` compares, in RELAUNCH_SETTINGS order, then `window.controlsStyle` off macOS
+/// (relauncher.contribution.ts `!isMacintosh`), then the PPE gallery setting.
 fn observed_values(setting: impl Fn(&str) -> Value) -> Vec<Value> {
     let mut values: Vec<Value> = RELAUNCH_SETTINGS
         .iter()
@@ -79,6 +80,9 @@ fn observed_values(setting: impl Fn(&str) -> Value) -> Vec<Value> {
             (_, value) => value,
         })
         .collect();
+    if !cfg!(target_os = "macos") {
+        values.push(setting("window.controlsStyle"));
+    }
     if !crate::product::is_stable() {
         values.push(setting(PPE_SETTING));
     }
@@ -107,6 +111,12 @@ mod tests {
         assert!(!relauncher.handle_change(vec![json!(false), json!("custom")]));
         assert!(relauncher.handle_change(vec![json!(true), json!("custom")]));
         assert!(!relauncher.handle_change(vec![json!(true), json!("custom")]));
+    }
+
+    #[test]
+    fn window_controls_style_is_observed_off_macos() {
+        let values = super::observed_values(|key| json!(key == "window.controlsStyle"));
+        assert_eq!(values.contains(&json!(true)), !cfg!(target_os = "macos"));
     }
 
     #[test]

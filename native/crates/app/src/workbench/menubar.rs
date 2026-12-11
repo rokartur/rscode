@@ -226,6 +226,34 @@ impl Workbench {
         super::keyboard::report_failure(outcome, cx);
     }
 
+    /// titlebarPart.ts `.titlebar-left` of a custom title bar on Windows and Linux: the app icon, 35px wide with the
+    /// product icon at 16px (titlebarpart.css `.window-appicon`, none in full screen), then the main window's menu bar.
+    /// The icon drags the window, or with `window.doubleClickIconToClose` closes it on a double click instead.
+    pub(super) fn title_bar_left(&self, auxiliary: bool, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Div {
+        let close_on_double_click = self.setting("window.doubleClickIconToClose") == true;
+        let icon = div()
+            .id("window-appicon")
+            .debug_selector(|| "window-appicon".into())
+            .w(px(35.))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(gpui::img(self.app_logo.clone()).size(px(16.)))
+            .when(close_on_double_click, |icon| {
+                icon.occlude().on_mouse_down(MouseButton::Left, cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if event.click_count == 2 {
+                        drop(workbench.execute_command("workbench.action.closeWindow", Vec::new(), window, cx));
+                    }
+                }))
+            });
+        div()
+            .flex()
+            .when(!window.is_fullscreen(), |left| left.child(icon))
+            .children((!auxiliary).then(|| self.custom_menubar(foreground, window, cx)).flatten())
+    }
+
     /// menubarControl.ts `CustomMenubarControl`, the menu bar titlebarPart.ts puts after the app icon on Windows:
     /// a title per top-level menu, or one `menu` button under `compact`.
     pub(super) fn custom_menubar(&self, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
