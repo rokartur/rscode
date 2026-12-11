@@ -1,28 +1,29 @@
 # Benchmark
 
-VSRustium against VS Code 1.148.0, both packaged release builds, opening the VS Code 1.148.0 checkout (21627 files, a git repository with its `node_modules`), measured from outside with `port/tools/bench`. Median of 5 runs after one warm-up run per app, runs alternating between the apps.
+VSRustium against VS Code 1.150.0 and Zed 1.32.0, all packaged release builds, opening the VS Code 1.148.0 checkout (21627 files, a git repository with its `node_modules`), measured from outside with `port/tools/bench`. Median of 5 runs after one warm-up run per app, runs alternating between the apps, on 2026-12-11.
 
-| | VSRustium | VS Code 1.148.0 |
-|---|---|---|
-| Window with the folder | 0.66 s | 0.67 s |
-| Ready (CPU settled) | 2.89 s | 5.13 s |
-| CPU time until ready | 2.42 s | 7.75 s |
-| Peak memory (footprint, all processes) | 488 MiB | 1042 MiB |
-| Peak memory (RSS, all processes) | 755 MiB | 1753 MiB |
-| Memory at 90 s (footprint, all processes) | 223 MiB | 584 MiB |
-| of which the extension host | 78 MiB | 108 MiB |
-| Memory at 90 s (RSS, all processes) | 362 MiB | 1288 MiB |
-| Sum of each process's peak footprint | 614 MiB | 1376 MiB |
-| Sum of each process's peak RSS | 940 MiB | 2178 MiB |
-| Idle CPU, 60 to 90 s after launch | 0.5 % of a core | 0.2 % of a core |
-| Quit | 0.13 s | 0.23 s |
+| | VSRustium | VS Code 1.150.0 | Zed 1.32.0 |
+|---|---|---|---|
+| Window with the folder | 0.83 s | 1.10 s | 1.07 s |
+| Ready (CPU settled) | 1.94 s | 12.57 s | 2.71 s |
+| CPU time until ready | 1.32 s | 9.99 s | 3.23 s |
+| Peak memory (footprint, all processes) | 199 MiB | 1153 MiB | 326 MiB |
+| Peak memory (RSS, all processes) | 339 MiB | 1956 MiB | 564 MiB |
+| Memory at 90 s (footprint, all processes) | 176 MiB | 747 MiB | 185 MiB |
+| of which the extension host | 78 MiB | 113 MiB | - |
+| Memory at 90 s (RSS, all processes) | 270 MiB | 1375 MiB | 143 MiB |
+| Sum of each process's peak footprint | 313 MiB | 1506 MiB | 473 MiB |
+| Sum of each process's peak RSS | 681 MiB | 2501 MiB | 820 MiB |
+| Idle CPU, 60 to 90 s after launch | 0.0 % of a core | 0.3 % of a core | 0.4 % of a core |
+| Quit | 0.14 s | 0.98 s | 0.35 s |
 
 Setup:
 
-- Machine: Mac Studio, Apple M1 Max (10 cores), 32 GB, macOS 27.2.1. The Studio is shared with other build and test jobs: its load did not fall under 10 in the 20 minutes before the runs, and the highest 1-minute load average of each run was 22 to 62. Memory pressure stayed normal (level 1) in every run, the compressor held 3.8 to 7.6 GiB of other processes' memory and swap was 562 to 578 MiB, so neither app was squeezed; single runs vary with the load, the medians are steadier.
-- VSRustium: `port/tools/package-app` of `vsrustium/main` at 7f83fce8753 (a release build, ad-hoc signed, the reference's built-in extensions).
-- VS Code: the official 1.148.0 darwin-arm64 build from `update.code.visualstudio.com`, started with `--disable-extension GitHub.copilot-chat`: the port leaves Copilot Chat out by decision (`port/notes.md`), so both run the same built-in extensions.
-- Both: default settings except `"chat.disableAIFeatures": true` (without it VS Code opens its Copilot sign-in dialog on every start of a fresh profile and keeps a core busy drawing it), `--disable-workspace-trust` (otherwise both open the folder in Restricted Mode, without git and most extensions), an empty extensions folder, and one user data folder per app for all its runs, so caches are warm after the warm-up.
+- Machine: Mac Studio, Apple M1 Max (10 cores), 32 GB, macOS 27.2.1. The Studio is shared with other build and test jobs: the run waited for a 1-minute load under 10 and started at 7, then the highest 1-minute load average of each run was 8.8 to 24.1 (11.9 at the port's median). Memory pressure was normal (level 1) in all but 2 runs (level 2), the compressor held 4.7 to 17.8 GiB of other processes' memory and swap was 1148 to 1156 MiB.
+- VSRustium: `vsrustium/main` at 21ee1804455, its release build (`cargo gc build --release -p app`) and `port/tools/build-exthost` bundle put into the GitHub release 1.148.0.4 app (`VSRustium-1.148.0.4-darwin-arm64.zip`). A `port/tools/package-app` on the Studio has no `node_modules`, so its git extension does not activate (`port/notes.md`, "Zed gate, peak memory").
+- VS Code: the official 1.150.0 darwin-arm64 build from `update.code.visualstudio.com`, started with `--disable-extension GitHub.copilot-chat`: the port leaves Copilot Chat out by decision (`port/notes.md`), so both run the same built-in extensions. The port is VS Code 1.148.0; 1.150.0 is the release out at the time of the run.
+- Zed: the official 1.32.0 darwin-aarch64 build in `/Applications/Zed.app`, started by `port/tools/bench-zed`: AI features, updates and telemetry off.
+- All: default settings except `"chat.disableAIFeatures": true` (without it VS Code opens its Copilot sign-in dialog on every start of a fresh profile and keeps a core busy drawing it), `--disable-workspace-trust` for VSRustium and VS Code (otherwise both open the folder in Restricted Mode, without git and most extensions), an empty extensions folder, and one user data folder per app for all its runs, so caches are warm after the warm-up.
 
 Method (`port/tools/bench`, header): window is launch to the first on-screen window of the launched process; ready is launch to the start of the first 2 s after the window in which the process tree used under 10% of a core in each 0.5 s; CPU time is the tree's at ready, without processes that exited before; idle CPU is the tree's from 60 s to 90 s after launch; quit is the quit Apple event until every process of the tree is gone.
 
@@ -36,36 +37,39 @@ Memory, plainly:
 
 Read with care:
 
-- VSRustium's tree peaks at about twice its settled footprint (488 against 223 MiB), VS Code's at about 1.8 times (1042 against 584 MiB). When in the 90 s the peaks happen was not traced.
-- VS Code's ready is bimodal (a 2 s pause at about 5 s passes as settled: 4.58 to 5.13 s in 3 runs, 11.79 and 16.02 s in 2); VSRustium's run 5 (window 2.00 s, ready 8.96 s) ran at a load of 62. All stay in the samples.
+- The times are from a loaded machine: `port/tools/bench-check.ts` takes no time result above a load of 10. Each app has a slow run: VSRustium's first (window 2.91 s, ready 7.82 s), VS Code's first (ready 21.68 s), Zed's second (ready 6.68 s). All stay in the samples.
+- RSS at 90 s is bimodal in all three apps, by about 130 MiB in VSRustium and Zed (VSRustium 128 to 320, Zed 141 to 270), not traced; the compressor held 5 to 18 GiB of other jobs' memory, so macOS taking resident pages back is the likely cause. Footprint at 90 s does not move with it (VSRustium 175 to 181 MiB, Zed 169 to 192).
+- VS Code 1.150.0's ready is 12.31 to 12.72 s in 4 runs; 1.148.0 measured 4.58 to 16.02 s in the earlier run (this file's git history).
+- Zed's sums of process peaks jump in 2 runs (727 and 820 MiB footprint against 466 to 473), which process was not traced. Its peak at one instant does not move with it.
 
 Samples (s, %, MiB), in run order:
 
-| metric | VSRustium | VS Code 1.148.0 |
-|---|---|---|
-| window | 0.62 0.57 0.66 1.41 2.00 | 0.67 0.51 0.44 0.78 1.12 |
-| ready | 2.89 2.26 2.31 4.52 8.96 | 4.58 16.02 11.79 4.71 5.13 |
-| CPU until ready | 2.93 2.42 2.34 3.30 2.18 | 6.92 9.77 8.73 7.29 7.75 |
-| idle CPU | 0.4 0.4 0.7 0.5 0.6 | 0.2 0.2 0.2 0.3 1.2 |
-| peak footprint | 460 492 506 485 488 | 1031 1050 1002 1123 1042 |
-| peak RSS | 717 759 773 744 755 | 1760 1753 1732 1671 1837 |
-| footprint at 90 s | 223 233 225 219 221 | 580 584 575 627 609 |
-| extension host | 78 79 80 75 71 | 107 109 107 113 108 |
-| RSS at 90 s | 361 363 362 361 367 | 1439 1288 1434 1088 1202 |
-| sum of process peak footprints | 614 643 640 573 590 | 1338 1402 1332 1376 1420 |
-| sum of process peak RSS | 935 1032 1059 932 940 | 2178 2205 2153 2127 2229 |
-| quit | 0.12 0.13 0.13 0.13 0.20 | 0.19 0.19 0.44 1.42 0.23 |
-| memory pressure level | 1 1 1 1 1 | 1 1 1 1 1 |
-| compressor | 4076 4025 4090 3904 7043 | 4032 4276 4019 7754 6090 |
-| swap used | 578 578 578 578 578 | 578 578 578 578 562 |
-| 1-minute load | 35.8 22.0 24.6 34.1 62.2 | 28.1 36.8 32.5 28.8 38.4 |
+| metric | VSRustium | VS Code 1.150.0 | Zed 1.32.0 |
+|---|---|---|---|
+| window | 2.91 1.69 0.83 0.82 0.82 | 3.21 1.01 1.19 1.10 1.05 | 1.07 2.78 0.84 1.44 0.59 |
+| ready | 7.82 2.85 1.40 1.94 1.94 | 21.68 12.35 12.57 12.72 12.31 | 2.71 6.68 2.48 3.87 1.69 |
+| CPU until ready | 2.16 1.55 1.32 1.30 1.26 | 12.38 8.88 9.36 10.37 9.99 | 3.23 4.29 3.10 3.77 2.71 |
+| idle CPU | 0.1 0.0 0.0 0.0 0.1 | 0.4 0.3 0.3 0.2 0.1 | 0.3 0.4 0.4 0.4 0.3 |
+| peak footprint | 197 198 202 199 199 | 1210 1145 1139 1153 1160 | 325 318 335 354 326 |
+| peak RSS | 340 328 340 339 334 | 1630 1961 1956 1774 1996 | 580 564 553 634 563 |
+| footprint at 90 s | 181 176 181 176 175 | 843 698 747 756 701 | 169 185 191 184 192 |
+| extension host | 78 78 78 72 73 | 125 109 113 125 111 | - |
+| RSS at 90 s | 128 270 184 317 320 | 658 1672 1256 1375 1662 | 141 143 142 261 270 |
+| sum of process peak footprints | 305 313 317 312 314 | 1516 1497 1506 1534 1504 | 466 727 469 820 473 |
+| sum of process peak RSS | 647 672 697 681 695 | 2223 2501 2509 2414 2525 | 808 1259 806 1412 820 |
+| quit | 0.58 0.12 0.12 0.14 0.22 | 1.00 0.95 0.98 1.61 0.67 | 0.48 0.33 0.34 0.39 0.35 |
+| memory pressure level | 1 2 1 1 1 | 1 1 1 1 1 | 2 1 1 1 1 |
+| compressor | 14133 17701 5747 9402 7779 | 14400 8658 5460 11638 6953 | 17829 4850 8432 8312 6199 |
+| swap used | 1156 1156 1156 1156 1148 | 1156 1156 1156 1148 1148 | 1156 1156 1156 1148 1148 |
+| 1-minute load | 12.4 9.7 11.3 13.9 11.9 | 24.1 8.8 9.1 17.1 19.6 | 19.7 10.2 14.3 18.4 9.5 |
 
-To rerun, on the Studio after a release build and `port/tools/package-app`, with the VS Code build unpacked in `/tmp/vscode` (add `COLD=1` for cold starts):
+To rerun, on the Studio, with the release app unpacked in `/tmp/rel` and its binary and `out-exthost/bootstrap-exthost.js` replaced by the branch's, and the VS Code build unpacked in `/tmp/vscode` (add `COLD=1` for cold starts):
 
 ```
+A=/tmp/rel/VSRustium.app/Contents
 FOLDER=$HOME/Developer/vscode-ref-1.148.0 SETTINGS='{"chat.disableAIFeatures": true}' \
-APPS='vsrustium=native/target/VSRustium.app/Contents/MacOS/vsrustium;vscode="/tmp/vscode/Visual Studio Code.app/Contents/MacOS/Code" --disable-extension GitHub.copilot-chat' \
-port/tools/bench
+APPS="vsrustium=$A/MacOS/vsrustium;vscode=\"/tmp/vscode/Visual Studio Code.app/Contents/MacOS/Code\" --disable-extension GitHub.copilot-chat;zed=port/tools/bench-zed \"\$BENCH_DATA\" \"\$FOLDER\"" \
+port/tools/bench > run.tsv
 ```
 
-Earlier memory-only numbers (milestones 1 and 2: an idle empty window, a dev build of the reference) and the snapshot-only numbers before peaks were measured are in this file's git history.
+The run against VS Code 1.148.0 with 7f83fce8753 (peak footprint 488 MiB), the earlier memory-only numbers (milestones 1 and 2: an idle empty window, a dev build of the reference) and the snapshot-only numbers before peaks were measured are in this file's git history.

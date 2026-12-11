@@ -30,18 +30,18 @@ Builds for macOS and Linux; Windows is in progress.
 
 Opening the VS Code 1.148.0 source (21,627 files) with warm caches, median of 5 runs:
 
-| | VSRustium | VS Code 1.148.0 | Zed 1.30.2 |
+| | VSRustium | VS Code 1.150.0 | Zed 1.32.0 |
 |---|---|---|---|
-| Window with the folder | **0.66 s** | 0.67 s | - |
-| Ready (CPU settled) | **2.9 s** | 5.1 s | - |
-| Peak memory (footprint, all processes) | 488 MiB | 1042 MiB | **378 MiB** |
-| Peak memory (RSS, all processes) | 755 MiB | 1753 MiB | **560 MiB** |
-| Memory at 90 s (footprint, all processes) | **223 MiB** | 584 MiB | 225 MiB |
-| CPU time until ready | **2.4 s** | 7.8 s | - |
-| Idle CPU, 60 to 90 s after launch | 0.5 % of a core | **0.2 %** of a core | - |
-| Quit | **0.13 s** | 0.23 s | - |
+| Window with the folder | **0.83 s** | 1.10 s | 1.07 s |
+| Ready (CPU settled) | **1.9 s** | 12.6 s | 2.7 s |
+| Peak memory (footprint, all processes) | **199 MiB** | 1153 MiB | 326 MiB |
+| Peak memory (RSS, all processes) | **339 MiB** | 1956 MiB | 564 MiB |
+| Memory at 90 s (footprint, all processes) | **176 MiB** | 747 MiB | 185 MiB |
+| CPU time until ready | **1.3 s** | 10.0 s | 3.2 s |
+| Idle CPU, 60 to 90 s after launch | **0.0 %** of a core | 0.3 % of a core | 0.4 % of a core |
+| Quit | **0.14 s** | 0.98 s | 0.35 s |
 
-Release builds of both with default settings and the same built-in extensions, AI features off in VS Code (VSRustium leaves them out), on a Mac Studio (M1 Max, 32 GB, macOS 27). Both are measured from outside the same way: [`port/tools/bench`](port/tools/bench) runs it, and [port/results/benchmark.md](port/results/benchmark.md) has the method, the raw samples and the command. Zed's column comes from a later run of the same tool with all three apps, AI features, updates and telemetry off in Zed, where VSRustium measured 489, 752 and 222 MiB; its times wait for a run on a quiet machine (`port/notes.md`, "Benchmarks").
+Release builds of all three with default settings, the same built-in extensions in VSRustium and VS Code, AI features off in VS Code and Zed (VSRustium leaves them out), on a Mac Studio (M1 Max, 32 GB, macOS 27), VSRustium from `main`, VS Code and Zed their newest releases on 2026-12-11. All are measured from outside the same way: [`port/tools/bench`](port/tools/bench) runs it, and [port/results/benchmark.md](port/results/benchmark.md) has the method, the raw samples and the command. The machine ran other jobs (1-minute load 9 to 24), so the times are slower than on a quiet machine, for all three alike.
 
 ## Coverage
 
