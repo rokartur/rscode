@@ -43,16 +43,17 @@ pub fn next_sibling_or_parent_sibling(
     new_cursor: &mut TreeCursor,
     old_cursor: &mut TreeCursor,
 ) -> Result<bool, OutOfSync> {
+    // The cursor answers from its own path; `Node::next_sibling` and `Node::parent` search from the root. Only a
+    // move the new cursor made is asked of the old one, as upstream asks `currentNode` first.
     loop {
-        if new_cursor.node().next_sibling().is_some() {
-            return step(new_cursor, old_cursor, |cursor| cursor.goto_next_sibling());
+        if new_cursor.goto_next_sibling() {
+            return if old_cursor.goto_next_sibling() { Ok(true) } else { Err(OutOfSync) };
         }
-        if new_cursor.node().parent().is_some() {
-            goto_parent(new_cursor, old_cursor)?;
-        }
-        let node = new_cursor.node();
-        if node.next_sibling().is_none() && node.parent().is_none() {
+        if !new_cursor.goto_parent() {
             return Ok(false);
+        }
+        if !old_cursor.goto_parent() {
+            return Err(OutOfSync);
         }
     }
 }
