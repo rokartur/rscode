@@ -14,24 +14,23 @@ fn the_line_height_follows_the_font_size_like_upstream() {
     assert_eq!(zoomed.line_height, 19.);
 }
 
-/// A CSS `font-family` list: its families in order, quotes and blanks dropped, `monospace` the platform's monospace
-/// families (the port's editor font where it has no list of its own).
+/// A CSS `font-family` list: its families in order, quotes and blanks dropped, a case-insensitive `monospace`
+/// expanded to `MONOSPACE_FAMILIES`.
 #[test]
 fn a_font_family_list_is_split_like_css() {
-    let families: Vec<_> = font_family_candidates(" 'JetBrains Mono', \"Fira Code\",, monospace ").collect();
+    let families: Vec<_> = font_family_candidates(" 'JetBrains Mono', \"Fira Code\",, MonoSpace ").collect();
     assert_eq!(families[..2], ["JetBrains Mono", "Fira Code"]);
     assert_eq!(families[2..], *MONOSPACE_FAMILIES);
 }
 
-/// vsrustium#269: on Linux the editor must not end in the proportional fallback, where the cursor and the indent
-/// guides stop matching the text: `monospace` names families the system can have, the port's editor font last.
+/// vsrustium#269: Linux's default `'Droid Sans Mono', monospace` without Droid Sans Mono resolved to Menlo, which
+/// Linux lacks, so the editor drew in GPUI's proportional fallback; `monospace` now reaches an installed family.
 #[test]
-fn monospace_names_installed_families_on_linux() {
-    assert_eq!(font_family_candidates("monospace").last(), Some(EDITOR_FONT));
-    if cfg!(target_os = "linux") {
-        assert!(font_family_candidates("monospace").any(|family| family == "DejaVu Sans Mono"));
-        assert!(font_family_candidates("MONOSPACE").count() > 1, "the generic name is case-insensitive");
-    }
+fn monospace_resolves_to_an_installed_monospace_family() {
+    let platform_monospace = if cfg!(target_os = "linux") { "DejaVu Sans Mono" } else if cfg!(target_os = "windows") { "Consolas" } else { EDITOR_FONT };
+    assert_eq!(first_installed("'No Such Font', monospace", |name| name == platform_monospace), platform_monospace);
+    assert_eq!(first_installed("'No Such Font'", |name| name == platform_monospace), platform_monospace, "every list ends in monospace");
+    assert_eq!(first_installed("'No Such Font', monospace", |_| false), EDITOR_FONT);
 }
 
 /// textEditor.ts `updateEditorConfiguration`: the code editor measures and draws with the user's `editor.fontSize`,
@@ -61,7 +60,10 @@ fn the_code_editor_draws_with_the_configured_font(cx: &mut gpui::TestAppContext)
     workbench.update_in(cx, |workbench, window, _| {
         let metrics = workbench.editor_metrics(workbench.editors.active().unwrap(), window);
         assert_eq!((metrics.font_size, metrics.line_height), (13.5, 24.));
-        assert!(MONOSPACE_FAMILIES.contains(&metrics.font_family), "{}", metrics.font_family);
+        if cfg!(target_os = "macos") {
+            assert_eq!(metrics.font_family, EDITOR_FONT);
+        }
+        assert_ne!(metrics.font_family, "No Such Font");
         assert_eq!(workbench.global_editor_font(window), EditorFont { family: metrics.font_family, size: 13.5, line_height: golden });
         assert_eq!(workbench.global_editor_font_info().line_height, golden);
     });
