@@ -103,9 +103,21 @@ pub(in crate::workbench) fn bare_font_info(family: &'static str, font_size: f32,
     EditorFont { family, size: font_size * zoom, line_height: (line_height * zoom).trunc() }
 }
 
-/// The CSS `font-family` list's families in order, unquoted; a generic `monospace` is the port's editor font.
+/// What a generic `monospace` stands for, in order. Chromium asks fontconfig for it; the Linux text system only
+/// matches the names of installed families, so `monospace` there is the common monospace families, as installed
+/// (vsrustium#269). Elsewhere it is the port's editor font.
+#[cfg(target_os = "linux")]
+const MONOSPACE_FAMILIES: &[&str] = &["DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono", "Ubuntu Mono", "Droid Sans Mono", EDITOR_FONT];
+#[cfg(not(target_os = "linux"))]
+const MONOSPACE_FAMILIES: &[&str] = &[EDITOR_FONT];
+
+/// The CSS `font-family` list's families in order, unquoted; a generic `monospace` is `MONOSPACE_FAMILIES`.
 pub(in crate::workbench) fn font_family_candidates(list: &str) -> impl Iterator<Item = &str> {
-    list.split(',').map(|name| name.trim().trim_matches(|quote| quote == '"' || quote == '\'').trim()).filter(|name| !name.is_empty()).map(|name| if name.eq_ignore_ascii_case("monospace") { EDITOR_FONT } else { name })
+    list.split(',').map(|name| name.trim().trim_matches(|quote| quote == '"' || quote == '\'').trim()).filter(|name| !name.is_empty()).flat_map(|name| {
+        let generic = name.eq_ignore_ascii_case("monospace");
+        let families: &[&str] = if generic { MONOSPACE_FAMILIES } else { &[] };
+        families.iter().copied().chain((!generic).then_some(name))
+    })
 }
 
 /// Each `font-family` list resolved (`editor.fontFamily`, `terminal.integrated.fontFamily`), to its family.
@@ -122,7 +134,7 @@ pub(in crate::workbench) fn resolve_family(list: &str, window: &Window) -> &'sta
         let font_id = text_system.resolve_font(&font(name.to_string()));
         text_system.get_font_for_id(font_id).is_some_and(|font| font.family == name)
     };
-    let family = font_family_candidates(list).find(|name| *name == EDITOR_FONT || installed(name)).unwrap_or(EDITOR_FONT);
+    let family = font_family_candidates(list).find(|name| (cfg!(target_os = "macos") && *name == EDITOR_FONT) || installed(name)).unwrap_or(EDITOR_FONT);
     let family = intern(family);
     RESOLVED.lock().unwrap().insert(list.to_string(), family);
     family
