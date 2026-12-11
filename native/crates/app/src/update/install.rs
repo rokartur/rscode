@@ -90,14 +90,27 @@ pub fn verify_signature(candidate: &Path, installed: &Path) -> anyhow::Result<()
     let Some(team) = team else {
         bail!("{} is not signed with a Developer ID, so an update cannot be verified", installed.display());
     };
-    let requirement = designated_requirement(installed)?;
+    let (candidate_identifier, candidate_team) = signing_identity(candidate)?;
+    let (identifier, requirement) = accepted_identity(&identifier, &designated_requirement(installed)?, &candidate_identifier);
     run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict", "-R"]).arg(format!("={requirement}")).arg(candidate))
         .with_context(|| format!("The update's code signature is not valid or does not satisfy {requirement}"))?;
-    let (candidate_identifier, candidate_team) = signing_identity(candidate)?;
     if candidate_identifier != identifier || candidate_team.as_deref() != Some(team.as_str()) {
         bail!("The update is signed as {candidate_identifier} ({}), not as {identifier} ({team})", candidate_team.as_deref().unwrap_or("no Team ID"));
     }
     Ok(())
+}
+
+/// The bundle id the port shipped as VSRustium, and the one it ships as since it was renamed RSCode.
+const RENAMED_BUNDLE_ID: (&str, &str) = ("com.rokartur.vsrustium", "com.rokartur.rscode");
+
+/// The bundle id and designated requirement a candidate must carry: the installed bundle's, except that a
+/// VSRustium install accepts its RSCode successor, still pinned to the same certificate and Team ID.
+fn accepted_identity(identifier: &str, requirement: &str, candidate_identifier: &str) -> (String, String) {
+    let (old, new) = RENAMED_BUNDLE_ID;
+    if identifier != old || candidate_identifier != new {
+        return (identifier.to_owned(), requirement.to_owned());
+    }
+    (new.to_owned(), requirement.replace(&format!("identifier \"{old}\""), &format!("identifier \"{new}\"")))
 }
 
 /// `Identifier` and `TeamIdentifier` of `codesign -dv` (none for "not set").
@@ -147,7 +160,7 @@ pub fn apply_update(args: &[String]) -> anyhow::Result<()> {
         Err(error) => log(format!("update not installed: {error:#}")),
     }
     if let Some(args) = relaunch {
-        let executable = installed.join("Contents/MacOS").join(std::env::current_exe()?.file_name().context("an executable name")?);
+        let executable = bundle_executable(installed)?;
         Command::new(&executable).args(args).spawn().with_context(|| format!("relaunching {}", executable.display()))?;
         log(format!("relaunched {}", executable.display()));
     }
@@ -178,6 +191,12 @@ fn wait_for_exit(pid: libc::pid_t) -> anyhow::Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     bail!("process {pid} did not exit in 5 minutes")
+}
+
+/// The bundle's `CFBundleExecutable`: an update may rename it (vsrustium to rscode).
+fn bundle_executable(bundle: &Path) -> anyhow::Result<PathBuf> {
+    let name = run(Command::new("/usr/bin/plutil").args(["-extract", "CFBundleExecutable", "raw", "-o", "-"]).arg(bundle.join("Contents/Info.plist")))?;
+    Ok(bundle.join("Contents/MacOS").join(name.trim()))
 }
 
 /// Moves `installed` to `aside`, then `new` to `installed` (a copy with ditto across volumes); any failure after the
