@@ -203,6 +203,10 @@ fn evaluate_single_variable(
                     "Variable {id} can not be resolved because no environment variable name is given."
                 ));
             };
+            // Windows names variables in any case (variableResolver.ts lowercases them there).
+            if cfg!(windows) {
+                return Ok(context.env.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.clone()).unwrap_or_default());
+            }
             Ok(context.env.get(name).cloned().unwrap_or_default())
         }
         "config" => {
