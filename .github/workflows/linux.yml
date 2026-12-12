@@ -15,6 +15,7 @@ permissions:
 
 jobs:
   linux:
+    name: linux-${{ matrix.arch }}
     # The binary needs the glibc it was linked with: ubuntu-latest (26.04) asks for GLIBC_2.43, which Debian 13 and
     # Ubuntu 24.04 lack; 24.04's 2.39 matches port/tools/linux/Dockerfile.
     strategy:
