@@ -220,3 +220,83 @@ fn electron_accelerators_drop_oem_keys_outside_us_standard_on_linux() {
     assert_eq!(german.electron_accelerator(&[semicolon]), None);
     assert_eq!(us.electron_accelerator(&[semicolon]).as_deref(), Some("Ctrl+;"));
 }
+
+fn chord(shift: bool, alt: bool, code: &str) -> ScanCodeChord {
+    ScanCodeChord { ctrl: false, shift, alt, meta: true, scan_code: scan_code(code) }
+}
+
+/// macLinuxKeyboardMapper.test.ts "unstable Swiss punctuation does not gain a shifted accelerator" (1.150.0).
+#[test]
+fn mac_de_ch_unstable_punctuation_gains_no_shifted_accelerator() {
+    let mapper = mapper("mac_de_ch", false);
+    let (unshifted, shifted) = ([chord(false, false, "Minus")], [chord(true, false, "Minus")]);
+    assert_eq!(mapper.electron_menu_accelerator(&unshifted).as_deref(), Some("Cmd+'"));
+    assert_eq!(mapper.electron_accelerator(&unshifted), None);
+    assert_eq!(mapper.electron_menu_accelerator(&shifted), None);
+    assert_eq!(mapper.electron_accelerator(&shifted), None);
+    assert_eq!(mapper.dispatch(&shifted[0]).as_deref(), Some("shift+meta+[Minus]"));
+}
+
+/// macLinuxKeyboardMapper.test.ts "keyboardMapper - MAC layout-dependent accelerators" (1.150.0): the Equal key typing
+/// `value` (default `+`, Shift `:`) pressed with Cmd.
+#[test]
+fn mac_layout_dependent_accelerators() {
+    use serde_json::json;
+    let resolve = |mapping: Value, shift: bool, alt: bool, os: Os| {
+        let mut raw = json!({ "value": "+", "valueIsDeadKey": false, "withShift": ":", "withShiftIsDeadKey": false, "withAltGr": "", "withAltGrIsDeadKey": false, "withShiftAltGr": "", "withShiftAltGrIsDeadKey": false });
+        raw.as_object_mut().unwrap().extend(mapping.as_object().unwrap().clone());
+        let mapper = KeyboardMapper { linux: os == Os::Linux, os, ..KeyboardMapper::new(false, &json!({ "Equal": raw }), false) };
+        let chord = [mapper.resolve_keyboard_event(KeyEvent { code: "Equal", ctrl: false, shift, alt, meta: true }, None, false)];
+        (mapper.electron_menu_accelerator(&chord), mapper.electron_accelerator(&chord))
+    };
+    let cases: [(&str, Value, bool, bool, Option<&str>); 18] = [
+        ("plus", json!({}), false, false, Some("Cmd+Plus")),
+        ("space", json!({ "value": " " }), false, false, Some("Cmd+Space")),
+        ("digit", json!({ "value": "1" }), false, false, Some("Cmd+1")),
+        ("question mark", json!({ "value": "?", "withShift": "é" }), false, false, Some("Cmd+?")),
+        ("shifted apostrophe", json!({ "value": "'", "withShift": "?" }), true, false, None),
+        ("shifted plus", json!({}), true, false, None),
+        ("shifted exclamation mark", json!({ "value": "!" }), true, false, None),
+        ("base dead key", json!({ "value": "`", "valueIsDeadKey": true }), false, false, None),
+        ("shift dead key", json!({ "value": "'", "withShift": "?", "withShiftIsDeadKey": true }), true, false, None),
+        ("option dead key", json!({ "withAltGrIsDeadKey": true }), false, true, None),
+        ("shift option dead key", json!({ "withShiftAltGrIsDeadKey": true }), true, true, None),
+        ("inactive dead key", json!({ "withAltGrIsDeadKey": true }), false, false, Some("Cmd+Plus")),
+        ("uppercase", json!({ "value": "A" }), false, false, None),
+        ("non-ASCII", json!({ "value": "é", "withShift": "É" }), false, false, None),
+        ("CJK bracket", json!({ "value": "【", "withShift": "「" }), false, false, None),
+        ("CJK punctuation", json!({ "value": "。", "withShift": "；" }), false, false, None),
+        ("multiple characters", json!({ "value": "+x" }), false, false, None),
+        ("empty value", json!({ "value": "" }), false, false, None),
+    ];
+    for (name, mapping, shift, alt, expected) in cases {
+        assert_eq!(resolve(mapping, shift, alt, Os::Macintosh), (expected.map(str::to_string), None), "{name}");
+    }
+    assert_eq!(resolve(json!({}), false, false, Os::Linux).0, None, "does not enable the character fallback on Linux");
+}
+
+/// macLinuxKeyboardMapper.test.ts "keyboardMapper - MAC pt_pt" (1.150.0), over `mac_pt_pt.json`.
+#[test]
+fn mac_pt_pt_plus_is_a_menu_only_accelerator() {
+    let raw: Value = serde_json::from_str(&fixture("mac_pt_pt.json")).unwrap();
+    let mapper = KeyboardMapper { linux: false, os: Os::Macintosh, ..KeyboardMapper::new(false, &raw, false) };
+    let equal = [chord(false, false, "Equal")];
+    assert_eq!(mapper.electron_menu_accelerator(&equal).as_deref(), Some("Cmd+Plus"), "Portuguese Zoom In");
+    assert_eq!(mapper.electron_accelerator(&equal), None);
+    assert_eq!(mapper.dispatch(&equal[0]).as_deref(), Some("meta+[Equal]"));
+    assert_eq!(mapper.user_settings_label(&equal).as_deref(), Some("cmd+[Equal]"));
+    assert_eq!(mapper.label(&equal).as_deref(), Some("⌘+"));
+
+    let shifted = [chord(true, false, "Equal")];
+    assert_eq!((mapper.electron_menu_accelerator(&shifted), mapper.electron_accelerator(&shifted)), (None, None), "shifted physical plus");
+    assert_eq!(mapper.dispatch(&shifted[0]).as_deref(), Some("shift+meta+[Equal]"));
+
+    let option = [chord(false, true, "Equal")];
+    assert_eq!((mapper.electron_menu_accelerator(&option).as_deref(), mapper.electron_accelerator(&option)), (Some("Alt+Cmd+Plus"), None), "Option plus");
+    assert_eq!(mapper.dispatch(&option[0]).as_deref(), Some("alt+meta+[Equal]"));
+
+    for mask in 0..16u8 {
+        let key_a = [ScanCodeChord { ctrl: mask & 1 != 0, shift: mask & 2 != 0, alt: mask & 4 != 0, meta: mask & 8 != 0, scan_code: scan_code("KeyA") }];
+        assert_eq!(mapper.electron_accelerator(&key_a), mapper.electron_menu_accelerator(&key_a), "stable keys, mask {mask}");
+    }
+}

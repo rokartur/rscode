@@ -30,6 +30,7 @@ const workNames: Record<string, string> = {
 	'M21 uplift': 'the VS Code 1.148.0 uplift',
 	'M23 Linux': 'Linux',
 	'M24 Windows': 'Windows',
+	'M29 uplift': 'the VS Code 1.150.0 uplift',
 };
 const ledger = readLedger(root);
 const workItems = new Map<string, { done: number; open: number }>();
