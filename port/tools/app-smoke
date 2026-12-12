@@ -4,7 +4,8 @@
 # checks the extension host started from the bundled bun and activated the eager built-ins (vscode.git needs a trusted
 # workspace, so trust is off as in port/tools/linux/smoke) and that README.md activates the markdown built-ins
 # (issue 23: the bundle lacked markdown-language-features' devDependency @vscode/hubrpc) and that the html, css and json
-# language servers load (issue 134); then runs port/fixtures/extensions/encoding-guess-tests in it with
+# language servers load (issue 134). It also checks that the bundle includes all seven nonempty terminal shell
+# integration scripts (issue 160). It then runs port/fixtures/extensions/encoding-guess-tests with
 # files.autoGuessEncoding on. Run on the Studio.
 set -uo pipefail
 repo=$PWD
