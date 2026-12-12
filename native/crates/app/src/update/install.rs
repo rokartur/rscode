@@ -52,10 +52,7 @@ pub fn check_writable(bundle: &Path) -> anyhow::Result<()> {
 /// Checks the zip against the feed's hash, extracts it into `staging` and verifies the bundle in it against the
 /// installed one; answers the extracted bundle.
 pub fn verify_download(zip: &Path, sha256hash: &str, staging: &Path, installed: &Path) -> anyhow::Result<PathBuf> {
-    let actual = sha256_file(zip)?;
-    if actual != sha256hash {
-        bail!("The update's SHA-256 {actual} is not the feed's {sha256hash}");
-    }
+    check_sha256(zip, sha256hash)?;
     let extracted = staging.join("extracted");
     let _ = std::fs::remove_dir_all(&extracted);
     run(Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(zip).arg(&extracted)).context("Could not extract the update")?;
@@ -66,6 +63,15 @@ pub fn verify_download(zip: &Path, sha256hash: &str, staging: &Path, installed: 
     };
     verify_signature(&app, installed)?;
     Ok(app)
+}
+
+/// The download against the feed's hash (crypto.ts `checksum`).
+pub fn check_sha256(path: &Path, sha256hash: &str) -> anyhow::Result<()> {
+    let actual = sha256_file(path)?;
+    if actual != sha256hash {
+        bail!("The update's SHA-256 {actual} is not the feed's {sha256hash}");
+    }
+    Ok(())
 }
 
 fn sha256_file(path: &Path) -> anyhow::Result<String> {
@@ -170,15 +176,30 @@ pub fn apply_update(args: &[String]) -> anyhow::Result<()> {
     swapped
 }
 
-/// Windows updates are a download link (port/ledger.md decision "Windows updates"): no update is ever staged.
+/// updateService.win32.ts `doQuitAndInstall` without background updates: Restart to Update runs the downloaded user
+/// setup, detached, whose `runcode` task starts the app again once installed; a plain quit installs nothing.
 #[cfg(windows)]
-pub fn spawn_helper(_staged: &Path, _installed: &Path, _relaunch: bool) -> anyhow::Result<()> {
-    bail!("updates are not installed in place on Windows")
+pub fn spawn_helper(setup: &Path, _installed: &Path, relaunch: bool) -> anyhow::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
+    if !relaunch {
+        return Ok(());
+    }
+    Command::new(setup)
+        .args(["/silent", "/log", "/mergetasks=runcode,!desktopicon"])
+        .env("__COMPAT_LAYER", "RunAsInvoker")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .spawn()
+        .with_context(|| format!("running {}", setup.display()))?;
+    Ok(())
 }
 
 #[cfg(windows)]
 fn wait_for_exit(_pid: u32) -> anyhow::Result<()> {
-    bail!("updates are not installed in place on Windows")
+    bail!("{APPLY_UPDATE} is the macOS helper: the setup installs a Windows update")
 }
 
 #[cfg(unix)]
