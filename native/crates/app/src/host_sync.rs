@@ -454,8 +454,9 @@ impl HostSync {
         visible
     }
 
-    /// A custom text editor's model stays a document, without a text editor (customTextEditorModel.ts).
-    fn is_document(&self, editor: &OpenEditor) -> bool {
+    /// A custom text editor's model stays a document, without a text editor (customTextEditorModel.ts). A webview
+    /// panel's placeholder model is none: the host never gets it.
+    pub fn is_document(&self, editor: &OpenEditor) -> bool {
         self.webview_tabs.get(&editor.document().path).is_none_or(|tab| tab.custom_text) && !is_entry(editor)
     }
 

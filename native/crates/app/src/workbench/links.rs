@@ -113,7 +113,17 @@ impl Workbench {
         }
         let uri = editor.document().uri();
         let candidate = Candidate { uri: &uri, language: &editor.document().language_id };
-        let handles: Vec<u64> = self.language_features.ordered(REGISTER, &candidate).iter().rev().map(|registration| registration.handle).collect();
+        // languageSelector.ts `score`: an extension's provider scores 0 on a model the host was not given, such as a
+        // webview panel's placeholder; asking it would fail with "Unable to retrieve document".
+        let synchronized = self.host.is_document(editor);
+        let handles: Vec<u64> = self
+            .language_features
+            .ordered(REGISTER, &candidate)
+            .iter()
+            .rev()
+            .map(|registration| registration.handle)
+            .filter(|handle| synchronized || matches!(*handle, WORKER_LINK_PROVIDER | OUTPUT_LINK_PROVIDER))
+            .collect();
         let lines = editor.document().lines.clone();
         let folders = self.workspace_folders();
         let calls = handles
