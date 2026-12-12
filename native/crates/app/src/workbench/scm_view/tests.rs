@@ -448,3 +448,47 @@ fn explorer_mode_lists_artifact_groups_and_refreshes_them(cx: &mut TestAppContex
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| assert_eq!(tree_rows(workbench), ["0 repo0 +", "1 Branches +", "2 main", "1 Tags +"]));
 }
+
+/// paneCompositePart.css: a compact Activity Bar tab keeps its badge while another view is active.
+#[gpui::test]
+fn the_horizontal_activity_bar_shows_scm_count_and_progress(cx: &mut TestAppContext) {
+    use crate::workbench::layout::Part;
+    use gpui::px;
+    use std::time::Duration;
+
+    let (workbench, _receiver, cx) = workbench_in("scm-activity-badge", cx);
+    let badge = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx.debug_bounds("compact-badge-workbench.view.scm")
+    };
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("workbench.activityBar.location", json!("top"));
+        workbench.set_part_hidden(Part::SideBar, false, cx);
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo", false), window, cx));
+        drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "count": 24 })], window, cx));
+    });
+    let count = badge(cx).expect("Source Control shows the count with Explorer active");
+    assert!(count.size.width > px(13.), "two digits");
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+        workbench.start_activity_progress(1, &json!(3), None, None, window, cx);
+    });
+    assert_eq!(badge(cx).unwrap().size, count.size);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    assert_eq!(badge(cx).unwrap().size, gpui::size(px(13.), px(13.)));
+    workbench.update_in(cx, |workbench, window, cx| workbench.end_activity_progress(1, window, cx));
+    cx.executor().advance_clock(Duration::from_millis(300));
+    assert_eq!(badge(cx).unwrap().size, count.size);
+    workbench.update(cx, |workbench, cx| {
+        workbench.update_setting("workbench.activityBar.location", json!("bottom"));
+        cx.notify();
+    });
+    let bottom = badge(cx).expect("the bottom bar shows the count too");
+    assert!(bottom.origin.y > count.origin.y);
+    workbench.update(cx, |workbench, cx| {
+        workbench.update_setting("scm.countBadge", json!("off"));
+        assert_eq!(workbench.scm_badge(), 0);
+        cx.notify();
+    });
+    assert!(badge(cx).is_none());
+}
