@@ -408,6 +408,52 @@ fn an_extension_panel_container_is_a_panel_tab(cx: &mut TestAppContext) {
     workbench.read_with(cx, |workbench, _| assert!(!workbench.is_part_visible(Part::Panel)));
 }
 
+/// viewsExtensionPoint.ts registers a secondarySidebar container even when its only view is a webview.
+#[gpui::test]
+fn an_extension_secondary_sidebar_command_opens_its_webview(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let description = json!({ "contributes": {
+        "viewsContainers": { "secondarySidebar": [{ "id": "tools", "title": "Tools", "icon": "$(tools)" }] },
+        "views": { "tools": [{ "type": "webview", "id": "tools.preview", "name": "Preview" }] }
+    } });
+    let extension = exthost::scan::ScannedExtension { id: "test.tools".into(), location: "/ext".into(), description: description.into() };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
+        workbench.set_tree_views(&[extension], cx);
+        workbench
+    });
+    let id = "workbench.view.extension.tools";
+    workbench.update_in(cx, |workbench, window, cx| {
+        assert!(workbench.commands.get(id).is_some());
+        workbench.set_part_hidden(Part::AuxiliaryBar, true, cx);
+        let args = [json!({ "id": "test.tools" }), json!("tools.preview"), json!({})];
+        drop(workbench.handle_webview_views_request("$registerWebviewViewProvider", &args, window, cx));
+    });
+    run(&workbench, cx, id);
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.active_container_in(Part::AuxiliaryBar), Some(id));
+        assert!(workbench.is_view_visible("tools.preview"));
+        assert!(workbench.containers_in(Part::AuxiliaryBar).contains(&id));
+        assert!(!workbench.containers_in(Part::SideBar).contains(&id));
+    });
+    let resolve = receiver.try_iter().find(|message| message.method == "$resolveWebviewView" && message.args[1] == "tools.preview").expect("the webview resolves");
+    workbench.update_in(cx, |workbench, window, cx| {
+        // Stand in for the webview page's did-focus event in the test window.
+        window.blur(cx);
+        workbench.webview_panel_mut(resolve.args[0].as_str().unwrap()).unwrap().focused = true;
+        assert_eq!(workbench.focused_part(window, cx), Some(crate::workbench::part_navigation::FocusPart::AuxiliaryBar));
+    });
+    run(&workbench, cx, id);
+    workbench.update_in(cx, |workbench, window, _| {
+        assert!(workbench.is_part_visible(Part::AuxiliaryBar));
+        assert!(workbench.editor_focus.is_focused(window));
+    });
+}
+
 /// A window with the contributed-panes fixture's containers (`portPanes` in the side bar, `portPanel` in the panel) and
 /// the vscode-containers fixture's (`containersView`), drawn once.
 fn removable_containers(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext, exthost::scan::ScannedExtension) {
