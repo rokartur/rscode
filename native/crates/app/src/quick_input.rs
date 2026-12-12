@@ -960,7 +960,7 @@ pub fn path_label(path: &Path, workspace: Option<&Workspace>) -> String {
 }
 
 /// labels.ts `normalizeDriveLetter`, which labelService.ts applies on Windows in place of `tildify`: `c:\a` is `C:\a`.
-fn normalize_drive_letter(path: &str) -> String {
+pub(crate) fn normalize_drive_letter(path: &str) -> String {
     let mut chars = path.chars();
     match (chars.next(), chars.next()) {
         (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => format!("{}{}", letter.to_ascii_uppercase(), &path[1..]),
