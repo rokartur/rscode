@@ -1015,7 +1015,7 @@ impl Workbench {
             self.webview_panels.panels[index].custom.as_mut().expect("a diff side").resolved = true;
         }
         for (handle, view_type, creates, method, resolve, navigate) in resolves {
-            let created: Vec<_> = creates.into_iter().map(|args| ((args[0].clone(), args[2].is_string()), self.host.call("ExtHostCustomEditors", "$createCustomDocument", args))).collect();
+            let created: Vec<_> = creates.into_iter().map(|args| ((args[0].clone(), args[2].is_string()), self.host.call_cancellable("ExtHostCustomEditors", "$createCustomDocument", args))).collect();
             // mainThreadCustomEditors.ts resolves the editor once `$createCustomDocument` answered: the host's
             // `$resolveCustomEditor` looks the document up.
             cx.spawn(async move |workbench, cx| {
@@ -1034,7 +1034,7 @@ impl Workbench {
                     }
                 }
                 let result = match result {
-                    Ok(_) => match workbench.update(cx, |workbench, _| workbench.host.call("ExtHostCustomEditors", method, resolve)) {
+                    Ok(_) => match workbench.update(cx, |workbench, _| workbench.host.call_cancellable("ExtHostCustomEditors", method, resolve)) {
                         Ok(resolved) => resolved.await.unwrap_or_else(canceled),
                         Err(_) => return,
                     },

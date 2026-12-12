@@ -88,8 +88,12 @@ fn open_document(workbench: &gpui::Entity<Workbench>, receiver: &Receiver<HostMe
     let resource = resource(dir);
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_with_resolver(&resource, Some(VIEW_TYPE), json!({ "pinned": true }), window, cx)));
     cx.run_until_parked();
-    answer(next(receiver, "$createCustomDocument"), json!({ "editable": true }), cx);
-    answer(next(receiver, "$resolveCustomEditor"), Value::Null, cx);
+    let create = next(receiver, "$createCustomDocument");
+    assert!(create.cancellable, "openCustomDocument receives a CancellationToken");
+    answer(create, json!({ "editable": true }), cx);
+    let resolve = next(receiver, "$resolveCustomEditor");
+    assert!(resolve.cancellable, "resolveCustomEditor receives a CancellationToken");
+    answer(resolve, Value::Null, cx);
 }
 
 #[gpui::test]
@@ -296,6 +300,7 @@ fn each_group_s_custom_text_editor_has_its_own_webview(cx: &mut TestAppContext) 
     let mut resolved = Vec::new();
     let mut resolve = |cx: &mut VisualTestContext| {
         let message = next(&receiver, "$resolveCustomEditor");
+        assert!(message.cancellable, "resolveCustomTextEditor receives a CancellationToken");
         resolved.push(message.args[1].clone());
         answer(message, Value::Null, cx);
     };
@@ -401,6 +406,7 @@ fn reopen_as_text_turns_an_inline_custom_diff_into_the_text_diff(cx: &mut TestAp
     });
     cx.run_until_parked();
     let message = next(&receiver, "$resolveCustomEditorInlineDiff");
+    assert!(message.cancellable, "the inline diff provider receives a CancellationToken");
     answer(message, Value::Null, cx);
     let shown = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| {
         let diff = workbench.editors.active_diff().expect("an active diff");
