@@ -181,6 +181,8 @@ fn merge_folders_moves_into_the_existing_folder_and_deletes_the_emptied_sources(
     }
     #[cfg(unix)]
     std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("src/f/link")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(dir.join("elsewhere"), dir.join("src/f/link")).unwrap();
     assert!(super::can_merge_folders(&dir.join("src/f"), &dir.join("dst/f")));
     assert!(!super::can_merge_folders(&dir.join("src/f/x.txt"), &dir.join("dst/f/x.txt")));
 
@@ -189,7 +191,6 @@ fn merge_folders_moves_into_the_existing_folder_and_deletes_the_emptied_sources(
     assert!(!dir.join("src/f").exists(), "the emptied source folders are deleted");
     assert_eq!(std::fs::read_to_string(dir.join("dst/f/x.txt")).unwrap(), "new");
     assert_eq!(names(&dir.join("dst/f/deep")), ["y.txt", "z.txt"]);
-    #[cfg(unix)]
     assert!(std::fs::symlink_metadata(dir.join("dst/f/link")).unwrap().is_symlink());
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -451,15 +452,11 @@ fn readonly_keys_follow_the_focused_item_and_its_parent(cx: &mut TestAppContext)
 }
 
 /// fileActions.ts `onErrorWithRetry`: a failed create is an error notification with Retry, not a dialog.
-#[cfg(unix)]
 #[gpui::test]
 fn a_failed_create_offers_retry_in_a_notification(cx: &mut TestAppContext) {
-    use std::os::unix::fs::PermissionsExt;
-
     let (dir, workbench, cx) = explorer("explorer-create-error", cx);
-    let locked = |mode| std::fs::set_permissions(dir.join("sub"), std::fs::Permissions::from_mode(mode)).unwrap();
     select(&workbench, &dir.join("sub"), cx);
-    locked(0o555);
+    lock_creation(&dir.join("sub"), true);
     run(&workbench, "explorer.newFile", cx);
     cx.simulate_input("c.txt");
     cx.simulate_keystrokes("enter");
@@ -471,11 +468,24 @@ fn a_failed_create_offers_retry_in_a_notification(cx: &mut TestAppContext) {
     let (severity, actions, key, dialogs) = shown.expect("an error notification");
     assert_eq!((severity, actions, dialogs), (crate::notifications::Severity::Error, vec!["Retry".to_owned()], 0));
 
-    locked(0o755);
+    lock_creation(&dir.join("sub"), false);
     workbench.update_in(cx, |workbench, window, cx| workbench.run_notification_action(key, 0, window, cx));
     cx.run_until_parked();
     assert_eq!(names(&dir.join("sub")), ["c.txt"], "Retry creates the file");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Takes the right to create entries in `folder` away or gives it back: the mode bits on Unix, a deny entry of the
+/// user on Windows (CreateFile honors it also in an elevated process).
+fn lock_creation(folder: &Path, locked: bool) {
+    #[cfg(unix)]
+    std::fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(if locked { 0o555 } else { 0o755 })).unwrap();
+    #[cfg(windows)]
+    {
+        let user = std::env::var("USERNAME").unwrap();
+        let args = if locked { ["/deny".to_owned(), format!("{user}:(WD,AD)")] } else { ["/remove:d".to_owned(), user] };
+        assert!(std::process::Command::new("icacls").arg(folder).args(args).stdout(std::process::Stdio::null()).status().unwrap().success());
+    }
 }
 
 /// fileActions.ts `deleteFiles` confirms through `dialogService.confirm`, which `window.dialogStyle: custom` shows

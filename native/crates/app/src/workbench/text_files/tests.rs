@@ -278,14 +278,14 @@ fn a_model_in_another_group_keeps_its_picked_language_and_orphan_mark(cx: &mut T
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[cfg(unix)]
 #[gpui::test]
 fn a_write_locked_file_saves_after_overwrite(cx: &mut TestAppContext) {
-    use std::os::unix::fs::PermissionsExt;
     let (dir, workbench, cx) = workbench_in("locked", "{}", cx);
     let file = dir.join("a.txt");
     std::fs::write(&file, "one").unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&file, permissions).unwrap();
     open(&workbench, &file, cx);
     type_text(&workbench, "x", cx);
     run(&workbench, "workbench.action.files.save", Vec::new(), cx);
@@ -295,7 +295,7 @@ fn a_write_locked_file_saves_after_overwrite(cx: &mut TestAppContext) {
     let uri = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri());
     run(&workbench, "workbench.files.action.unlock", vec![uri], cx);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "xone");
-    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o200, 0o200);
+    assert!(!files::disk::write_locked(&std::fs::metadata(&file).unwrap()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
