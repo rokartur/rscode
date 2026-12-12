@@ -6,6 +6,8 @@
 mod linux;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(all(test, target_os = "windows"))]
+pub(crate) use windows::wait_for_dialog;
 
 use std::cell::Cell;
 
