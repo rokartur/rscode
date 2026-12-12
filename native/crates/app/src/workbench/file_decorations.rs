@@ -22,7 +22,7 @@ impl Workbench {
             "$registerDecorationProvider" => decorations.register(handle),
             "$unregisterDecorationProvider" => decorations.unregister(handle),
             "$onDidChange" => {
-                let paths = args.get(1).and_then(Value::as_array).map(|uris| uris.iter().filter_map(|uri| uri["path"].as_str().map(str::to_owned)).collect());
+                let paths = args.get(1).and_then(Value::as_array).map(|uris| uris.iter().filter_map(|uri| super::host_requests::uri_parts(uri).ok()).map(|(_, path)| path.to_string_lossy().into_owned()).collect());
                 decorations.changed(handle, paths);
             }
             _ => {}
@@ -38,7 +38,7 @@ impl Workbench {
     pub(super) fn send_decoration_requests(&mut self, view: EntityId, cx: &mut Context<Self>) {
         let requests = self.decorations.borrow_mut().take_requests();
         for (handle, requests) in requests {
-            let dtos: Vec<Value> = requests.iter().map(|(id, path)| json!({ "id": id, "uri": { "$mid": 1, "scheme": "file", "path": path } })).collect();
+            let dtos: Vec<Value> = requests.iter().map(|(id, path)| json!({ "id": id, "uri": crate::editor::uri_value("file", Path::new(path)) })).collect();
             let reply = self.host.call_cancellable("ExtHostDecorations", "$provideDecorations", vec![json!(handle), Value::Array(dtos)]);
             cx.spawn(async move |workbench, cx| {
                 let Ok(Ok(reply)) = reply.await else { return };

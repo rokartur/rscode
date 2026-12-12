@@ -406,6 +406,7 @@ fn copied_path_labels_have_no_prefix() {
 #[test]
 fn shorten_cuts_each_path_to_its_unique_segments() {
     let paths = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect::<Vec<_>>();
+    let shorten = |paths: &[String]| shorten_with(paths, "/");
     // nothing to shorten
     assert_eq!(shorten(&paths(&["a"])), ["a"]);
     assert_eq!(shorten(&paths(&["a", "b"])), ["a", "b"]);
@@ -450,4 +451,22 @@ fn shorten_cuts_each_path_to_its_unique_segments() {
     assert_eq!(shorten(&paths(&["https://a.com/b", "/c/d"])), ["https://a.com/b", "/c/d"]);
     assert_eq!(shorten(&paths(&["https://a.com/x", "/c/x"])), ["https://a.com/…", "/c/x"]);
     assert_eq!(shorten(&paths(&["https://a.com/x/y", "/c/x/y"])), ["https://a.com/…", "/c/x/…"]);
+}
+
+/// labels.test.ts 'shorten - windows': the same cuts at `\`, a drive or unc root kept in front.
+#[test]
+fn shorten_cuts_windows_paths_at_backslashes() {
+    let shorten = |paths: &[&str]| shorten_with(&paths.iter().map(|path| path.to_string()).collect::<Vec<_>>(), "\\");
+    assert_eq!(shorten(&["\\\\x\\a", "\\\\x\\a"]), ["\\\\x\\a", "\\\\x\\a"]);
+    assert_eq!(shorten(&["C:\\a", "C:\\b"]), ["C:\\a", "C:\\b"]);
+    assert_eq!(shorten(&["a\\b", "c\\d", "e\\f"]), ["…\\b", "…\\d", "…\\f"]);
+    assert_eq!(shorten(&["a", "a\\b", "a\\b\\c"]), ["a", "…\\b", "…\\c"]);
+    assert_eq!(shorten(&["x:\\a\\b", "x:\\a\\c"]), ["x:\\…\\b", "x:\\…\\c"]);
+    assert_eq!(shorten(&["\\\\a\\b", "\\\\a\\c"]), ["\\\\a\\b", "\\\\a\\c"]);
+    assert_eq!(shorten(&["d\\e\\a\\b\\c", "d\\b\\c"]), ["…\\a\\…", "d\\b\\…"]);
+    assert_eq!(shorten(&["a\\b\\c", "x:\\0\\a\\b\\c"]), ["a\\b\\c", "x:\\0\\…"]);
+    assert_eq!(shorten(&["x:\\a\\b\\c", "x:\\0\\a\\b\\c"]), ["x:\\a\\…", "x:\\0\\…"]);
+    assert_eq!(shorten(&["x:\\a\\b", "y:\\x\\a\\b"]), ["x:\\…", "y:\\…"]);
+    assert_eq!(shorten(&["\\\\x\\b", "\\\\y\\b"]), ["\\\\x\\…", "\\\\y\\…"]);
+    assert_eq!(shorten(&["", "a", "b", "b\\c", "a\\c"]), [".\\", "a", "b", "b\\c", "a\\c"]);
 }

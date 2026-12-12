@@ -2,7 +2,7 @@
 //! linesOperations.ts, clipboard.ts, multicursor.ts, folding.ts), so keybindings and
 //! `vscode.commands.executeCommand` run them.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use config::configuration::Overrides;
@@ -339,11 +339,11 @@ impl Workbench {
         });
         // textMateTokenizationFeature.contribution.ts, which vscode-colorize-perf-tests times.
         self.commands.register("_workbench.colorizeTextMateTokens", |workbench, args, _, _| {
-            let path = args.first().and_then(|uri| uri["path"].as_str()).map(PathBuf::from);
-            let text = path.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
-            let (Some(path), Some(text)) = (path, text) else {
-                let resource = args.first().and_then(|uri| uri["path"].as_str()).map_or("undefined".into(), |path| crate::editor::uri_string("file", Path::new(path)));
-                return Outcome::error(format!("Cannot resolve text model for resource {resource}"));
+            let Some(path) = args.first().filter(|uri| uri["path"].is_string()).map(|uri| PathBuf::from(crate::uri::json_fs_path(uri))) else {
+                return Outcome::error("Cannot resolve text model for resource undefined");
+            };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                return Outcome::error(format!("Cannot resolve text model for resource {}", crate::editor::uri_string("file", &path)));
             };
             let lines: Vec<&str> = text.split("\r\n").flat_map(|line| line.split(['\r', '\n'])).collect();
             let language = workbench.languages.language_of(&path, lines[0]);

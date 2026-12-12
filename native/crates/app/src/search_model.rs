@@ -271,10 +271,10 @@ pub fn compare_file_matches(one: &FileMatch, other: &FileMatch) -> Ordering {
 }
 
 /// `comparePaths` (base/common/comparers.ts): folder by folder, lowercased, a shallower path first; the file names
-/// last with `compareFileNames`.
+/// last with `compareFileNames`. The parts are split at the platform's `sep`, `\` and `/` on Windows.
 pub fn compare_paths(one: &str, other: &str) -> Ordering {
-    let one_parts: Vec<&str> = one.split('/').collect();
-    let other_parts: Vec<&str> = other.split('/').collect();
+    let one_parts: Vec<&str> = one.split(std::path::is_separator).collect();
+    let other_parts: Vec<&str> = other.split(std::path::is_separator).collect();
     let (last_one, last_other) = (one_parts.len() - 1, other_parts.len() - 1);
     for index in 0.. {
         match (index == last_one, index == last_other) {
