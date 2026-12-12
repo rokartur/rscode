@@ -45,13 +45,19 @@ pub fn key_mark(key: &str, raw_mapping: &Value) -> Option<(bool, String)> {
     if chords.is_empty() {
         return unproducible;
     }
-    let (label, user_settings_label, wysiwyg) = match keyboard_mapper::for_layout(&Value::Null, raw_mapping, false, false) {
-        Some(mapper) => {
-            let resolved = mapper.resolve_keybinding(&chords);
-            let Some(first) = resolved.first() else { return unproducible };
-            (mapper.label(first), mapper.user_settings_label(first), mapper.is_wysiwyg_keybinding(first))
+    let (label, user_settings_label, wysiwyg) = if keybindings::OS == keybindings::Os::Windows {
+        let mapper = keyboard_mapper::windows::WindowsKeyboardMapper::new(crate::keyboard_layout::current_layout_info()["name"] == "00000409", raw_mapping, false);
+        let Some(resolved) = mapper.resolve_keybinding(&chords) else { return unproducible };
+        (Some(mapper.label(&resolved)), Some(mapper.user_settings_label(&resolved)), mapper.is_wysiwyg(&resolved))
+    } else {
+        match keyboard_mapper::for_layout(&Value::Null, raw_mapping, false, false) {
+            Some(mapper) => {
+                let resolved = mapper.resolve_keybinding(&chords);
+                let Some(first) = resolved.first() else { return unproducible };
+                (mapper.label(first), mapper.user_settings_label(first), mapper.is_wysiwyg_keybinding(first))
+            }
+            None => (Some(keybindings::label(&chords)), Some(keybindings::user_settings_label(&chords)), true),
         }
-        None => (Some(keybindings::label(&chords)), Some(keybindings::user_settings_label(&chords)), true),
     };
     let info = Some((false, format!("**{}** for your current keyboard layout.", label.clone().unwrap_or_default())));
     if !wysiwyg {
