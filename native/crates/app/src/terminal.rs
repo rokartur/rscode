@@ -186,7 +186,9 @@ const ERROR_LAUNCH_THRESHOLD: Duration = Duration::from_millis(500);
 impl TerminalInstance {
     pub fn new(id: u32, launch: ShellLaunchConfig, cols: u16, rows: u16, config: Config) -> (Self, Option<UnboundedReceiver<PtyEvent>>) {
         let term = Term::new(cols, rows, config);
-        let process_title = launch.executable.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        // terminalInstance.ts `_updateTitleProperties`: on Windows `path.win32.parse(title).name`, without `.exe`.
+        let name = if cfg!(windows) { launch.executable.file_stem() } else { launch.executable.file_name() };
+        let process_title = name.map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let nonce = launch.nonce.clone();
         let mut instance = TerminalInstance {
             id,

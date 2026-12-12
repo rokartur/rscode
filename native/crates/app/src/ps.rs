@@ -93,6 +93,50 @@ pub fn child_pids(pid: u32) -> Option<Vec<u32>> {
 #[cfg(windows)]
 pub use windows::kill;
 
+/// windowsShellHelper.ts `getShellName`: the innermost shell under `root_pid`, or the first process in it that is
+/// not a shell; none when the root is gone.
+#[cfg(windows)]
+pub fn shell_name(root_pid: u32) -> Option<String> {
+    let processes = windows::snapshot().ok()?;
+    let mut node = processes.iter().find(|(pid, _, _)| *pid == root_pid)?;
+    let children = |pid: u32| processes.iter().filter(move |(_, ppid, _)| *ppid == pid);
+    loop {
+        let (pid, _, name) = node;
+        if name == "node.exe"
+            && let Some(executable) = windows::details(*pid).and_then(|details| node_agent_cli(&details.command_line))
+        {
+            return Some(executable.to_owned());
+        }
+        if !is_shell_executable(name) || children(*pid).next().is_none() {
+            return Some(name.clone());
+        }
+        // A child whose own first child is conhost.exe is a console host's, passed over.
+        let favourite = children(*pid).find(|(child, _, _)| children(*child).next().is_none_or(|(_, _, grandchild)| grandchild != "conhost.exe"));
+        match favourite {
+            Some(child) => node = child,
+            None => return Some(name.clone()),
+        }
+    }
+}
+
+/// `SHELL_EXECUTABLES`; a python matching `SHELL_EXECUTABLE_REGEXES` is not in it, so it is a program here too.
+#[cfg(windows)]
+fn is_shell_executable(name: &str) -> bool {
+    const SHELLS: [&str; 16] = [
+        "cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "git-cmd.exe", "wsl.exe", "ubuntu.exe", "ubuntu1804.exe", "kali.exe", "debian.exe", "opensuse-42.exe",
+        "sles-12.exe", "julia.exe", "nu.exe", "node.exe", "xonsh.exe",
+    ];
+    SHELLS.contains(&name)
+}
+
+/// `NODE_AGENT_CLI_PATTERNS`: an npm-installed agent CLI is a `node.exe` whose command line holds its package folder.
+#[cfg(any(windows, test))]
+fn node_agent_cli(command_line: &str) -> Option<&'static str> {
+    let command_line = command_line.to_lowercase().replace('/', "\\");
+    let agents = [("\\claude-code\\", "claude.exe"), ("\\codex\\", "codex.exe"), ("\\command-code\\", "commandcode.exe"), ("\\copilot\\", "copilot.exe"), ("\\gemini-cli\\", "gemini.exe")];
+    agents.into_iter().find(|(folder, _)| command_line.contains(folder)).map(|(_, executable)| executable)
+}
+
 #[cfg(windows)]
 mod windows {
     use std::collections::HashMap;
@@ -256,6 +300,14 @@ pub fn find_name(cmd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// windowsShellHelper.ts `NODE_AGENT_CLI_PATTERNS`: the package folder in node's command line, either separator.
+    #[test]
+    fn a_node_agent_cli_is_named_by_its_package_folder() {
+        assert_eq!(node_agent_cli(r#""C:\Program Files\nodejs\node.exe" C:\Users\a\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js"#), Some("claude.exe"));
+        assert_eq!(node_agent_cli("node /usr/lib/node_modules/@google/gemini-cli/dist/index.js"), Some("gemini.exe"));
+        assert_eq!(node_agent_cli(r"node C:\work\server.js"), None);
+    }
 
     #[test]
     fn the_tree_keeps_the_descendants_of_the_root_sorted_by_pid() {

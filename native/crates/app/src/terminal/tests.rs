@@ -144,6 +144,29 @@ fn windows_powershell_reports_its_commands_through_shell_integration() {
     assert_eq!(finished, Some(("echo hi", Some(0), true)), "{events:?}");
 }
 
+/// windowsShellHelper.ts: the tab starts with the shell's name without `.exe`, then names the program the shell runs
+/// once its output has been quiet for a moment.
+#[cfg(windows)]
+#[test]
+fn a_windows_terminal_names_the_program_its_shell_runs() {
+    let colors = dark_colors();
+    let (mut instance, receiver) = TerminalInstance::new(1, shell("", "echo started & ping -n 6 127.0.0.1 >nul"), 40, 5, Config::default());
+    let mut receiver = receiver.expect("the shell spawned");
+    assert_eq!(instance.title(), "cmd");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !screen_line(&instance, 0).contains("started") && Instant::now() < deadline {
+        match receiver.try_recv() {
+            Ok(PtyEvent::Data(bytes)) => _ = instance.process(&bytes, &colors),
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    // The 500 ms debounce, the 300 ms wait and the 100 ms poll of the wait thread.
+    std::thread::sleep(Duration::from_millis(1500));
+    instance.refresh_process();
+    assert_eq!(instance.title().to_lowercase(), "ping");
+    instance.kill();
+}
+
 #[test]
 fn the_environment_drops_vscode_variables_and_adds_terminal_keys() {
     let base = [("PATH", "/bin"), ("VSCODE_PID", "1"), ("VSCODE_SHELL_LOGIN", "1"), ("ELECTRON_RUN_AS_NODE", "1"), ("VSCODE_NODE_OPTIONS", "--x"), ("HOME", "/h")];
