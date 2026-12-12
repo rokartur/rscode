@@ -1,5 +1,5 @@
 //! electron-browser clipboardService.ts (`NativeClipboardService`) for what GPUI's clipboard lacks: the file
-//! list Explorer copies (`code/file-list`) and the macOS find pasteboard. Text goes through `cx.write_to_clipboard`.
+//! list Explorer copies (`code/file-list`), the HTML beside copied text and the macOS find pasteboard. Text goes through `cx.write_to_clipboard`.
 
 use std::path::{Path, PathBuf};
 
@@ -8,8 +8,14 @@ use gpui::App;
 use crate::editor_history::{file_path, file_uri_string};
 
 const FILE_FORMAT: &str = "code/file-list";
-/// `NSPasteboardTypeHTML` on macOS, Chromium's `kMimeTypeHtml` elsewhere.
-const HTML_FORMAT: &str = if cfg!(target_os = "macos") { "public.html" } else { "text/html" };
+/// `NSPasteboardTypeHTML` on macOS, CF_HTML's registered name on Windows, Chromium's `kMimeTypeHtml` elsewhere.
+const HTML_FORMAT: &str = if cfg!(target_os = "macos") {
+    "public.html"
+} else if cfg!(target_os = "windows") {
+    "HTML Format"
+} else {
+    "text/html"
+};
 /// What Chromium's clipboard writer puts before the HTML: macOS's `<meta charset>`, the X11 and Ozone writers'
 /// content-type `<meta>`.
 const HTML_PREFIX: &str = if cfg!(target_os = "macos") { "<meta charset='utf-8'>" } else { "<meta http-equiv=\"content-type\" content=\"text/html; charset=utf-8\">" };
@@ -46,9 +52,24 @@ pub fn has_resources(cx: &App) -> bool {
     pasteboard::has(FILE_FORMAT, cx)
 }
 
-/// The HTML of the text just copied, as Chromium puts a copy event's `text/html` beside its text, after `HTML_PREFIX`.
+/// The HTML of the text just copied, as Chromium puts a copy event's `text/html` beside its text: after `HTML_PREFIX`,
+/// as CF_HTML on Windows.
 pub fn write_html(html: &str, cx: &App) {
-    pasteboard::add_data(HTML_FORMAT, format!("{HTML_PREFIX}{html}").as_bytes(), cx);
+    let data = if cfg!(target_os = "windows") { cf_html(html) } else { format!("{HTML_PREFIX}{html}").into_bytes() };
+    pasteboard::add_data(HTML_FORMAT, &data, cx);
+}
+
+/// Chromium's clipboard_util_win.cc `HtmlToCFHtml` without a base URL: the offsets header, the HTML as the fragment
+/// of a document, and the NUL `CreateGlobalData` copies.
+fn cf_html(html: &str) -> Vec<u8> {
+    const START_MARKUP: &str = "<html>\r\n<body>\r\n<!--StartFragment-->";
+    const END_MARKUP: &str = "<!--EndFragment-->\r\n</body>\r\n</html>";
+    let start_html = 105;
+    let start_fragment = start_html + START_MARKUP.len();
+    let end_fragment = start_fragment + html.len();
+    let end_html = end_fragment + END_MARKUP.len();
+    let header = format!("Version:0.9\r\nStartHTML:{start_html:010}\r\nEndHTML:{end_html:010}\r\nStartFragment:{start_fragment:010}\r\nEndFragment:{end_fragment:010}\r\n");
+    format!("{header}{START_MARKUP}{html}{END_MARKUP}\0").into_bytes()
 }
 
 /// `readFindText` and `writeFindText`.
@@ -133,20 +154,31 @@ mod pasteboard {
     pub fn write_find_text(_text: &str) {}
 }
 
-/// shortcut: the file list and HTML formats are not written or read on Windows yet (port/ledger.md M24 row
-/// app/src/clipboard.rs:91); the find text is macOS-only upstream.
+/// Chromium's Windows clipboard: each format is the clipboard format registered under its name, through GPUI's
+/// clipboard. The find text is macOS-only upstream.
 #[cfg(all(not(test), target_os = "windows"))]
 mod pasteboard {
-    pub fn write_data(_format: &str, _data: &[u8], _cx: &gpui::App) {}
+    use gpui::App;
 
-    pub fn add_data(_format: &str, _data: &[u8], _cx: &gpui::App) {}
-
-    pub fn read_data(_format: &str, _cx: &gpui::App) -> Option<Vec<u8>> {
-        None
+    /// Electron's `writeBuffer`: the clipboard is emptied, then holds the data under the format.
+    pub fn write_data(format: &str, data: &[u8], cx: &App) {
+        cx.write_clipboard_format(format, data.to_vec(), false);
     }
 
-    pub fn has(_format: &str, _cx: &gpui::App) -> bool {
-        false
+    /// One more format beside the text the app just wrote.
+    pub fn add_data(format: &str, data: &[u8], cx: &App) {
+        cx.write_clipboard_format(format, data.to_vec(), true);
+    }
+
+    /// The data up to its first NUL: `GlobalSize` may round the block up.
+    pub fn read_data(format: &str, cx: &App) -> Option<Vec<u8>> {
+        let mut data = cx.read_clipboard_format(format)?;
+        data.truncate(data.iter().position(|byte| *byte == 0).unwrap_or(data.len()));
+        Some(data)
+    }
+
+    pub fn has(format: &str, cx: &App) -> bool {
+        read_data(format, cx).is_some()
     }
 
     pub fn read_find_text() -> String {
@@ -212,6 +244,16 @@ mod tests {
             super::write_resources(&paths, cx);
             assert_eq!(super::first_file_resource(cx), Some(paths[0].clone()));
         });
+    }
+
+    #[test]
+    fn cf_html_offsets_point_at_the_document_and_the_fragment() {
+        let data = String::from_utf8(super::cf_html("<b>é</b>")).unwrap();
+        let offset = |name: &str| data.lines().find_map(|line| line.strip_prefix(name)).unwrap().parse::<usize>().unwrap();
+        assert_eq!(offset("StartHTML:"), data.find("<html>").unwrap());
+        assert_eq!(&data[offset("StartFragment:")..offset("EndFragment:")], "<b>é</b>");
+        assert!(data[..offset("EndHTML:")].ends_with("</html>"));
+        assert!(data.ends_with("</html>\0"));
     }
 
     #[test]
