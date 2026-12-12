@@ -73,6 +73,7 @@ impl Workbench {
             ("Snippets", import.snippets.len()),
             ("Extensions", import.extensions.len()),
             ("UI State", import.ui_state.len()),
+            ("Recently Opened", import.recently_opened.len()),
         ];
         let mut input = QuickInput::new(0, Kind::QuickPick);
         input.title = Some(format!("Import from {}", source.name));
@@ -101,6 +102,7 @@ impl Workbench {
                 extensions: if chosen.contains(&3) { import.extensions } else { Vec::new() },
                 disabled_extensions: if chosen.contains(&3) { import.disabled_extensions } else { Vec::new() },
                 ui_state: if chosen.contains(&4) { import.ui_state } else { Default::default() },
+                recently_opened: if chosen.contains(&5) { import.recently_opened } else { Vec::new() },
             };
             let _ = workbench.update_in(cx, |workbench, window, cx| workbench.write_settings_import(&source, import, window, cx));
         })
@@ -119,6 +121,11 @@ impl Workbench {
         };
         self.reload_changed_settings_files(cx);
         crate::profile_template::store_user_state(&mut self.profile_storage.lock().unwrap(), &import.ui_state);
+        let recently_opened = import.recently_opened.len();
+        if recently_opened > 0 {
+            crate::recently_opened::append(&mut self.shared_storage.lock().unwrap(), import.recently_opened);
+            self.recently_opened_changed(window, cx);
+        }
         let installed: Vec<String> = self.extensions.iter().map(|extension| extension.id.to_lowercase()).collect();
         let missing: Vec<String> = import.extensions.into_iter().filter(|id| !installed.contains(id)).collect();
         // extensionsResource.ts: an extension disabled there is disabled here before it is installed and started.
@@ -131,7 +138,7 @@ impl Workbench {
             }
         }
         let message = format!(
-            "Imported from {name}: {} settings, {} keyboard shortcuts, {} snippet files, {} UI state entries; installing {} extensions from Open VSX, else from {name}'s extensions folder.",
+            "Imported from {name}: {} settings, {} keyboard shortcuts, {} snippet files, {} UI state entries, {recently_opened} recently opened entries; installing {} extensions from Open VSX, else from {name}'s extensions folder.",
             written.settings,
             written.keybindings,
             written.snippets,
@@ -188,7 +195,8 @@ pub(super) mod tests {
 
     /// Enter on the contents pick imports every part, as they all start checked. The UI state is what a VS Code profile
     /// export carries (globalStateResource.ts: the `StorageTarget.USER` keys), so Source Control moved to the secondary
-    /// side bar comes along, and neither the side bar's size, a machine key, nor the trusted publishers do.
+    /// side bar comes along, and neither the side bar's size, a machine key, nor the trusted publishers do. The recently
+    /// opened folders come from the source's shared storage.
     #[gpui::test]
     fn accepting_the_contents_pick_imports_every_part(cx: &mut TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -196,7 +204,7 @@ pub(super) mod tests {
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
         let dir = std::env::temp_dir().join(format!("code-gpui-settings-import-pick-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let source = Source { name: "Cursor", user_dir: dir.join("Cursor/User"), extensions_dir: dir.join(".cursor/extensions") };
+        let source = Source { name: "Cursor", user_dir: dir.join("Cursor/User"), extensions_dir: dir.join(".cursor/extensions"), shared_dir: dir.join(".cursor-shared") };
         std::fs::create_dir_all(&source.user_dir).unwrap();
         std::fs::write(source.user_dir.join("settings.json"), r#"{ "editor.fontSize": 17 }"#).unwrap();
         std::fs::write(source.user_dir.join("keybindings.json"), r#"[{ "key": "cmd+alt+7", "command": "workbench.action.files.save" }]"#).unwrap();
@@ -207,6 +215,9 @@ pub(super) mod tests {
         state.set("extensions.trustedPublishers", r#"{"ms-azuretools":{}}"#.into());
         state.set("__$__targetStorageMarker", r#"{"views.customizations":0,"workbench.sideBar.size":1,"extensions.trustedPublishers":0}"#.into());
         drop(state);
+        std::fs::create_dir_all(source.shared_dir.join("sharedStorage")).unwrap();
+        let recent = r#"{ "entries": [{ "folderUri": "file:///cursor-project" }] }"#;
+        storage::Storage::open(&source.shared_dir.join("sharedStorage/state.vscdb")).set(crate::recently_opened::STORAGE_KEY, recent.into());
         let user = dir.join("data/User");
         std::fs::create_dir_all(&user).unwrap();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
@@ -227,6 +238,7 @@ pub(super) mod tests {
         assert!(std::fs::read_to_string(keybindings).unwrap().contains("cmd+alt+7"));
         workbench.read_with(cx, |workbench, _| {
             assert_eq!(workbench.container_location("workbench.view.scm"), super::super::layout::Part::AuxiliaryBar);
+            assert_eq!(workbench.recently_opened.workspaces, [serde_json::json!({ "folderUri": "file:///cursor-project" })]);
             let storage = workbench.profile_storage.lock().unwrap();
             assert_eq!((storage.get("workbench.sideBar.size"), storage.get("extensions.trustedPublishers")), (None, None));
         });
@@ -288,7 +300,7 @@ pub(super) mod tests {
     fn imported_extensions_ask_for_publisher_trust_once(cx: &mut TestAppContext) {
         let (workbench, cx, dir) = import_window("trust", two_publisher_gallery(), cx);
         let ids = vec!["redhat.vscode-yaml".to_owned(), "beta.vscode-yaml".to_owned()];
-        let source = Source { name: "VS Code", user_dir: dir.join("Code/User"), extensions_dir: dir.join(".vscode/extensions") };
+        let source = Source { name: "VS Code", user_dir: dir.join("Code/User"), extensions_dir: dir.join(".vscode/extensions"), shared_dir: dir.join(".vscode-shared") };
         let import = Import { extensions: ids, disabled_extensions: vec!["beta.vscode-yaml".into()], ..Import::default() };
         workbench.update_in(cx, |workbench, window, cx| workbench.write_settings_import(&source, import, window, cx));
         cx.run_until_parked();
@@ -305,7 +317,7 @@ pub(super) mod tests {
     fn extensions_open_vsx_lacks_are_copied_from_the_source(cx: &mut TestAppContext) {
         let empty = serde_json::json!({ "results": [{ "extensions": [], "resultMetadata": [{ "metadataType": "ResultCount", "metadataItems": [{ "name": "TotalCount", "count": 0 }] }] }] });
         let (workbench, cx, dir) = import_window("copy", serve_gallery(empty.to_string()), cx);
-        let source = Source { name: "VS Code", user_dir: dir.join("Code/User"), extensions_dir: dir.join(".vscode/extensions") };
+        let source = Source { name: "VS Code", user_dir: dir.join("Code/User"), extensions_dir: dir.join(".vscode/extensions"), shared_dir: dir.join(".vscode-shared") };
         std::fs::create_dir_all(source.extensions_dir.join("alpha.one-1.0.0")).unwrap();
         std::fs::write(source.extensions_dir.join("alpha.one-1.0.0/package.json"), r#"{ "name": "one", "publisher": "alpha", "version": "1.0.0" }"#).unwrap();
         let import = Import { extensions: vec!["alpha.one".into(), "beta.two".into()], ..Import::default() };
