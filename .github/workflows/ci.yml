@@ -143,7 +143,7 @@ jobs:
           # app's build.rs renders the Dock icons with Xcode 26's ictool.
           - os: macos
             arch: arm64
-            runner: [self-hosted, macOS, ARM64, studio]
+            runner: macos-26
           - os: linux
             arch: x64
             runner: ubuntu-24.04
@@ -155,15 +155,12 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
     steps:
-      # A self-hosted runner keeps native/target and upstream/ between runs, so it neither cleans them nor restores caches.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          clean: ${{ runner.environment == 'github-hosted' }}
       - uses: ./.github/actions/setup
       # rustc's incremental state of the workspace crates, which rust-cache drops: app is one 316k-line crate and its
       # rebuild is most of the job (port/notes.md "CI"). macOS only: the critical path, and the 10 GB cache limit.
       - id: incremental
-        if: matrix.os == 'macos' && runner.environment == 'github-hosted'
+        if: matrix.os == 'macos'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: native/target/debug/incremental
@@ -183,7 +180,7 @@ jobs:
             "${test[@]}"
           fi
       # Before rust-cache's post step, which deletes the directory. A red test run still built it.
-      - if: matrix.os == 'macos' && runner.environment == 'github-hosted' && !cancelled() && github.ref == 'refs/heads/main'
+      - if: matrix.os == 'macos' && !cancelled() && github.ref == 'refs/heads/main'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: native/target/debug/incremental
