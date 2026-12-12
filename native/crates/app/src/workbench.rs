@@ -2484,9 +2484,7 @@ mod tests {
         let editors = workbench.read_with(cx, |workbench, _| {
             workbench.editors.editors.iter().map(|editor| (editor.document().uri_string(), editor.preview, editor.document().lines[..2].join("\n"))).collect::<Vec<_>>()
         });
-        // Windows has no layout data yet: port/ledger.md M24 row app/src/keyboard_layout.rs:7.
-        let layout = if cfg!(windows) { "null," } else { "{" };
-        let expected = |name: &str| (format!("untitled:{name}"), false, format!("{{\n\t\"layout\": {layout}"));
+        let expected = |name: &str| (format!("untitled:{name}"), false, "{\n\t\"layout\": {".to_owned());
         assert_eq!(editors, [expected("Untitled-1"), expected("Untitled-2")]);
     }
 
