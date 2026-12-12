@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::{CHANGE_LANGUAGE, SETTING};
 use crate::editor::OpenEditor;
 use crate::workbench::Workbench;
+use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::workbench::custom_editors::TEXT_EDITOR_ID;
 use crate::editor::VERTICAL_SCROLLBAR_WIDTH;
 use crate::main_thread_quick_open::Owner;
@@ -73,12 +74,18 @@ pub(super) struct Entry {
 
 impl Workbench {
     pub(in crate::workbench) fn register_empty_editor_hint_commands(&mut self) {
+        // emptyTextEditorHint.ts (1.150.0, #349453): Escape hides either variant of the hint for this model.
         self.commands.register(HIDE_COMMAND, |workbench, _, window, cx| {
-            if workbench.empty_editor_hint_actions_visible() {
+            if workbench.empty_editor_hint_visible() {
                 workbench.close_empty_editor_hint(window, cx);
             }
             crate::commands::Outcome::done()
         });
+    }
+
+    /// `EmptyEditorHintVisible`: the active editor shows the list of actions or the classic hint.
+    pub(in crate::workbench) fn empty_editor_hint_visible(&self) -> bool {
+        self.editors.active().is_some_and(|editor| self.shows_empty_editor_hint(editor))
     }
 
     pub(in crate::workbench) fn empty_editor_hint_actions_visible(&self) -> bool {
@@ -194,7 +201,6 @@ impl Workbench {
         self.empty_editor_hint.shown_for_model.set(Some(editor.model_id));
         let center = ((editor_width - VERTICAL_SCROLLBAR_WIDTH) / 2.).round();
         let description = self.color("descriptionForeground");
-        let hover = self.color("toolbar.hoverBackground");
         let mut rows = div().flex().flex_col();
         for (index, group) in self.empty_editor_hint_entry_groups(editor).into_iter().enumerate() {
             if index > 0 {
@@ -204,30 +210,25 @@ impl Workbench {
                 rows = rows.child(self.empty_editor_hint_row(entry, window, cx));
             }
         }
-        let close = div()
-            .id("empty-editor-hint-actions-close")
-            .absolute()
-            .top(px(-16.))
-            .right_0()
-            .rounded(px(5.))
-            .opacity(0.6)
-            .hover(|close| close.opacity(1.).bg(hover))
-            .cursor_pointer()
-            .child(self.icon("close", 20., 16., self.color("icon.foreground")))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.close_empty_editor_hint(window, cx)));
-        let dont_show = div()
-            .id("empty-editor-hint-actions-dont-show")
-            .text_color(self.color("textLink.foreground"))
-            .cursor_pointer()
-            .hover(|link| link.underline())
-            .child("Don't Show Again")
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
-                window.focus(&workbench.editor_focus, cx);
-                workbench.update_setting(SETTING, json!("hidden"));
-                cx.notify();
-            }));
+        // `_createFooterLink` (1.150.0, #351642): "dismiss" in "Start typing to dismiss" replaces the close button.
+        let link = |id: &'static str, label: &'static str, hover_text: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .relative()
+                .text_color(self.color("textLink.foreground"))
+                .cursor_pointer()
+                .hover(|link| link.underline())
+                .child(label)
+                .child(self.hover_target(format!("{id}-hover"), HoverContent::Text(hover_text.into()), HoverOptions::element()))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+        let dismiss = link("empty-editor-hint-actions-dismiss", "dismiss", "Hide for this editor").on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| workbench.close_empty_editor_hint(window, cx)));
+        let dont_show = link("empty-editor-hint-actions-dont-show", "Don't Show Again", "Disable the empty editor hint").on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
+            window.focus(&workbench.editor_focus, cx);
+            workbench.update_setting(SETTING, json!("hidden"));
+            cx.notify();
+        }));
         let footer = div()
             .id("empty-editor-hint-actions-footer")
             .flex()
@@ -238,7 +239,7 @@ impl Workbench {
             .text_color(description)
             .opacity(0.6)
             .hover(|footer| footer.opacity(1.))
-            .child("Start typing to dismiss")
+            .child(div().flex().child("Start typing to\u{a0}").child(dismiss))
             .child("\u{b7}")
             .child(dont_show);
         div()
@@ -250,7 +251,6 @@ impl Workbench {
             .font_family(".SystemUIFont")
             .text_size(px(13.))
             .text_color(self.color("editor.foreground"))
-            .child(close)
             .child(rows)
             .child(footer)
             .into_any_element()
