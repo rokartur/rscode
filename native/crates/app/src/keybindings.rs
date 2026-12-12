@@ -202,6 +202,28 @@ impl Chord {
         Some(self.with_modifiers(["ctrl", "shift", "alt", "cmd"], "-", &KEY_CODES[self.key].1.to_lowercase()))
     }
 
+    /// menubarControl.ts `getElectronMenuAccelerator` as the native menu's key equivalent: a key whose key code
+    /// depends on the macOS layout is the character it types there (`cmd-+` for `cmd+=` on Portuguese).
+    pub fn menu_keystroke(&self) -> Option<String> {
+        match keyboard_mapper::current() {
+            Some(mapper) => self.menu_keystroke_in(&mapper),
+            None => self.gpui_keystroke(),
+        }
+    }
+
+    fn menu_keystroke_in(&self, mapper: &KeyboardMapper) -> Option<String> {
+        let chord = mapper.resolve_chord(self).into_iter().next()?;
+        if !mapper.is_layout_dependent(chord.scan_code) {
+            return self.gpui_keystroke();
+        }
+        let key = match mapper.electron_key_label_of_unstable_scan_code(&chord)?.as_str() {
+            "Plus" => "+".to_string(),
+            "Space" => "space".to_string(),
+            character => character.to_string(),
+        };
+        Some(with_modifiers(chord.modifiers(), ["ctrl", "shift", "alt", "cmd"], "-", &key))
+    }
+
     /// `getDispatchChords` of one chord: the scan code dispatch string of the layout's keyboard mapper, else
     /// `USLayoutResolvedKeybinding`'s `ctrl+shift+alt+meta+<KeyCode>`; none for a lone modifier.
     pub fn dispatch(&self) -> Option<String> {
