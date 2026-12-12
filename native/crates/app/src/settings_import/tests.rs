@@ -122,7 +122,7 @@ fn reads_the_disabled_extensions() {
 }
 
 /// The recently opened list comes from the shared storage (`~/.vscode-shared`, VS Code 1.150), else from the global
-/// storage, where Cursor's older VS Code keeps it; entries of no known kind are left out.
+/// storage, where Cursor's older VS Code keeps it; remote entries and ones of no known kind are left out.
 #[test]
 fn reads_the_recently_opened_from_the_shared_storage_else_the_global_one() {
     let home = std::env::temp_dir().join(format!("app-settings-import-recent-{}", std::process::id()));
@@ -134,7 +134,7 @@ fn reads_the_recently_opened_from_the_shared_storage_else_the_global_one() {
     storage::Storage::open(&source.user_dir.join("globalStorage/state.vscdb")).set(key, r#"{ "entries": [{ "folderUri": "file:///old" }] }"#.into());
     assert_eq!(read(&source).recently_opened, [json!({ "folderUri": "file:///old" })]);
 
-    let shared = r#"{ "entries": [{ "folderUri": "file:///a" }, { "fileUri": "file:///a/b.rs" }, { "other": 1 }] }"#;
+    let shared = r#"{ "entries": [{ "folderUri": "file:///a" }, { "fileUri": "file:///a/b.rs" }, { "folderUri": "vscode-remote://ssh-remote+box/srv" }, { "other": 1 }] }"#;
     storage::Storage::open(&source.shared_dir.join("sharedStorage/state.vscdb")).set(key, shared.into());
     assert_eq!(read(&source).recently_opened, [json!({ "folderUri": "file:///a" }), json!({ "fileUri": "file:///a/b.rs" })]);
     std::fs::remove_dir_all(&home).unwrap();

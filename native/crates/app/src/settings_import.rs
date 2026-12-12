@@ -146,12 +146,12 @@ pub fn read(source: &Source) -> Import {
 }
 
 /// The recently opened list of the source's shared storage, else of its global storage, where editors on an older
-/// VS Code keep it.
+/// VS Code keep it. Only `file` entries: the port cannot open remote ones, and Open Recent hides them.
 fn recently_opened(source: &Source) -> Vec<Value> {
     let databases = [source.shared_dir.join("sharedStorage/state.vscdb"), source.user_dir.join("globalStorage/state.vscdb")];
     let stored = databases.iter().find_map(|database| storage::read_item(database, crate::recently_opened::STORAGE_KEY));
     let stored: Value = stored.and_then(|stored| serde_json::from_str(&stored).ok()).unwrap_or_default();
-    stored["entries"].as_array().into_iter().flatten().filter(|entry| crate::recently_opened::kind(entry).is_some()).cloned().collect()
+    stored["entries"].as_array().into_iter().flatten().filter(|entry| crate::recently_opened::kind(entry).is_some() && crate::recently_opened::path(entry).is_some()).cloned().collect()
 }
 
 /// The layout part of globalStateResource.ts `getGlobalState` (the keys stored with `StorageTarget.USER`): view
