@@ -168,3 +168,38 @@ fn apply_to_all_profiles_toggles_the_pack_and_its_members(cx: &mut gpui::TestApp
     assert_eq!(workbench.read_with(cx, |workbench, _| scoped(workbench)), ["port.de"]);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn merged_store_pages_follow_the_sort_and_install_count_for_an_empty_query() {
+    let order = |value: &str| merge_order(&gallery_options(&Query::parse(value)));
+    for value in ["", "@popular", "@sort:installs", "@sort:installs toml"] {
+        assert_eq!(order(value), Some(exthost::stores::SortBy::InstallCount), "{value}");
+    }
+    assert_eq!(order("toml"), None);
+    assert_eq!(order("@sort:name toml"), Some(exthost::stores::SortBy::Title));
+    assert_eq!(order("@recentlyPublished"), Some(exthost::stores::SortBy::PublishedDate));
+}
+
+/// A store's total counts rows it then drops, so the pager stops once the pages asked cover the total.
+#[test]
+fn a_store_has_more_until_its_pages_cover_its_total() {
+    let paging = |pages_loaded: usize, total: usize| StorePaging { store: "open-vsx".into(), pages_loaded, total, error: None };
+    assert!(paging(1, PAGE_SIZE + 1).has_more());
+    assert!(!paging(2, 2 * PAGE_SIZE).has_more(), "the second page was the last, however many rows it kept");
+    assert!(!StorePaging { error: Some("offline".into()), ..paging(1, 3 * PAGE_SIZE) }.has_more());
+}
+
+/// `CopyExtensionAction`: the link line names the extension's own store, and is left out when its store has no page.
+#[test]
+fn copied_extension_info_names_its_store_and_skips_a_missing_link() {
+    let mut mirror = exthost::stores::test_support::vscode_store("mirror", "https://mirror.example/gallery");
+    mirror.name = "Company Mirror".into();
+    let stores = exthost::stores::Stores::new(vec![exthost::stores::test_support::vscode_store("open-vsx", "https://open-vsx.org/vscode/gallery"), mirror], "1.148.0");
+    let gallery = GalleryExtension { id: "pub.ext".into(), name: "ext".into(), version: "1.0.0".into(), publisher_display_name: "Pub".into(), detail_link: "https://mirror.example/item?itemName=pub.ext".into(), store: "mirror".into(), ..Default::default() };
+    let extension = Extension { local: None, gallery: Some(gallery.clone()), state: ExtensionState::Uninstalled, enablement: EnablementState::EnabledGlobally, running: false, restart_required: false };
+    let last_line = |extension: &Extension| copy_text(&stores, extension).lines().last().unwrap_or_default().to_owned();
+    assert_eq!(last_line(&extension), "Company Mirror Link: https://mirror.example/item?itemName=pub.ext");
+    let linkless = Extension { gallery: Some(GalleryExtension { detail_link: String::new(), ..gallery }), ..extension };
+    assert_eq!(last_line(&linkless), "Publisher: Pub");
+    assert_eq!(gallery_link(&linkless), None, "Copy Link copies nothing for it");
+}

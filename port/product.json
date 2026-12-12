@@ -426,6 +426,14 @@
 			"contribEditorContentMenu"
 		]
 	},
+	"extensionStores": [
+		{
+			"id": "open-vsx",
+			"name": "Open VSX",
+			"type": "vscode",
+			"url": "https://open-vsx.org/vscode/gallery"
+		}
+	],
 	"portBuiltInExtensions": [
 		{
 			"name": "tombi-toml.tombi",

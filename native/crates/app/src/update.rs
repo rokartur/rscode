@@ -486,7 +486,7 @@ impl UpdateService {
 fn find_update(config: &Config, channel: &str) -> anyhow::Result<Option<Update>> {
     #[cfg(target_os = "macos")]
     install::check_writable(&config.bundle)?;
-    let url = feed_url(&config.update_url, exthost::gallery::CURRENT_TARGET_PLATFORM, channel);
+    let url = feed_url(&config.update_url, exthost::stores::CURRENT_TARGET_PLATFORM, channel);
     let (status, body) = fetch_feed(&url)?;
     if status != 200 {
         eprintln!("[update] {url} answered {status}: no update");

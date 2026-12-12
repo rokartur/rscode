@@ -31,7 +31,7 @@ pub(super) struct ButtonSpec {
     pub prominent: bool,
     pub command: &'static str,
     pub args: Vec<Value>,
-    /// The dropdown of `ButtonWithDropDownExtensionAction`: its menu items.
+    /// The dropdown of `ButtonWithDropDownExtensionAction`: its menu items, which run with the button's `args`.
     pub dropdown: Vec<MenuAction>,
 }
 
@@ -80,6 +80,7 @@ impl Workbench {
             MenuAction::Submenu { title: "Views".into(), actions: Vec::new(), checked: false },
             MenuAction::Separator,
             command("workbench.extensions.action.installVSIX", "Install from VSIX..."),
+            command(super::manage_stores::MANAGE_STORES, "Manage Stores..."),
         ]
         .into_iter()
         .filter(|action| !matches!(action, MenuAction::Submenu { actions, .. } if actions.is_empty()))
@@ -155,7 +156,8 @@ impl Workbench {
             cx.listener(|workbench, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 let anchor = gpui::Bounds::new(event.position, gpui::size(px(0.), px(0.)));
-                workbench.show_context_menu_actions(extensions_filter_actions(), &Default::default(), anchor, Vec::new(), window, cx);
+                let actions = extensions_filter_actions(&workbench.stores);
+                workbench.show_context_menu_actions(actions, &Default::default(), anchor, Vec::new(), window, cx);
             }),
         );
         let input = div()
@@ -176,17 +178,41 @@ impl Workbench {
         div().h(px(SEARCH_HEADER_HEIGHT)).flex_none().py(px(4.)).px(px(8.)).child(input)
     }
 
-    /// A view's body: its list, its message or nothing while it loads.
+    /// A view's body: a row per store that failed, then its list, its message or nothing while it loads.
     fn extensions_pane_body(&self, index: usize, pane: &Pane, list_focused: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !pane.extensions.is_empty() {
-            return Some(self.extensions_list(index, pane, list_focused, cx));
+        let content = match () {
+            _ if !pane.extensions.is_empty() => Some(self.extensions_list(index, pane, list_focused, cx)),
+            _ if pane.loading => None,
+            _ => pane.message.as_ref().map(|(_, message)| {
+                let manage = pane.no_stores.then(|| self.text_link("manage-stores", "Manage Stores", cx.listener(|workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(super::manage_stores::MANAGE_STORES, Vec::new(), window, cx)))));
+                div().flex_1().child(self.pane_message_line().child(message.clone()).children(manage.map(|link| link.ml(px(4.))))).into_any_element()
+            }),
+        };
+        if !pane.stores.iter().any(|paging| paging.error.is_some()) {
+            return content;
         }
-        if pane.loading {
-            return None;
+        let mut body = div().flex_1().min_h_0().flex().flex_col();
+        for paging in pane.stores.iter().filter(|paging| paging.error.is_some()) {
+            let store = &paging.store;
+            let retry = {
+                let store = store.clone();
+                self.text_link(gpui::SharedString::from(format!("retry-store-{store}")), "Retry", cx.listener(move |workbench, _: &ClickEvent, _, cx| workbench.retry_store(index, &store, cx)))
+            };
+            let name = self.stores.get(store).map_or(store.as_str(), |store| store.name.as_str());
+            body = body.child(self.pane_message_line().flex_none().child(format!("{name}: couldn't connect.")).child(retry.ml(px(4.))));
         }
-        pane.message.as_ref().map(|(_, message)| {
-            div().flex_1().child(div().pt(px(5.)).pr(px(9.)).pb(px(5.)).pl(px(20.)).cursor_default().text_color(self.foreground_or("sideBar.foreground")).child(message.clone())).into_any_element()
-        })
+        Some(body.children(content).into_any_element())
+    }
+
+    /// A line of a view's message (extensionsViews.ts `.message`).
+    fn pane_message_line(&self) -> Div {
+        div().pt(px(5.)).pr(px(9.)).pb(px(5.)).pl(px(20.)).flex().cursor_default().text_color(self.foreground_or("sideBar.foreground"))
+    }
+
+    /// A link of a view's message, in `textLink.foreground`.
+    fn text_link(&self, id: impl Into<gpui::ElementId>, label: &str, on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static) -> Stateful<Div> {
+        let hover = self.color("textLink.activeForeground");
+        div().id(id).cursor_pointer().text_color(self.color("textLink.foreground")).hover(move |link| link.text_color(hover)).child(label.to_owned()).on_click(on_click)
     }
 
     /// countBadge.ts under Modern UI (padding.css, roundedCorners.css, fontRamp.css): 19px circle, 10px text.
@@ -218,7 +244,7 @@ impl Workbench {
                 let view = window.current_view();
                 let rows: Vec<AnyElement> = range.map(|row| workbench.extension_row(index, row, list_focused, view, cx)).collect();
                 if end + 5 >= workbench.extensions_viewlet.panes[index].extensions.len() {
-                    workbench.load_next_extensions_page(index, window, cx);
+                    workbench.load_next_extensions_page(index, cx);
                 }
                 rows
             }),
@@ -271,11 +297,10 @@ impl Workbench {
             .text_size(px(11.))
             .font_weight(FontWeight::SEMIBOLD)
             .when(!is_selected, |text| text.text_color(if disabled { self.color("disabledForeground") } else { self.color("descriptionForeground") }))
-            .child(extension.publisher_display_name().to_owned());
+            .child(row_publisher(&self.stores, &extension));
         let footer = div().h(px(26.)).pt(px(2.)).pr(px(2.)).flex().items_center().justify_end().overflow_hidden().child(publisher).child(self.extension_actions(&extension, false, cx));
         let icon = self.extension_icon(&extension, 36.).mr(px(16.));
         let bookmark = self.pre_release_bookmark(&extension);
-        let id = extension.identifier().id;
         let row_element = div()
             .id(("extension-row", pane_index * 100_000 + row))
             .cursor_pointer()
@@ -306,7 +331,8 @@ impl Workbench {
                 cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                     workbench.extensions_viewlet.focused = Some(key);
                     window.focus(&workbench.extensions_viewlet.list_focus.clone(), cx);
-                    workbench.show_manage_extension_menu(&id, false, event.position, window, cx);
+                    let Some(extension) = workbench.extensions_viewlet.panes.get(key.0).and_then(|pane| pane.extensions.get(key.1)).cloned() else { return };
+                    workbench.show_manage_extension_menu(extension, false, event.position, window, cx);
                 }),
             );
         div().w_full().h(px(ROW_HEIGHT)).px(px(self.pane_row_inset())).flex().child(row_element).into_any_element()
@@ -421,7 +447,8 @@ impl Workbench {
                     MouseButton::Left,
                     cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
-                        workbench.show_manage_extension_menu(&id, false, event.position, window, cx);
+                        let Some(extension) = workbench.find_extension(&id) else { return };
+                        workbench.show_manage_extension_menu(extension, false, event.position, window, cx);
                     }),
                 );
             bar = bar.child(gear);
@@ -437,7 +464,7 @@ impl Workbench {
         match extension.state {
             ExtensionState::Uninstalled => {
                 let has_pre_release = extension.gallery.as_ref().is_some_and(|gallery| gallery.has_pre_release_version);
-                buttons.push(install_dropdown(id, has_pre_release));
+                buttons.push(install_dropdown(id, has_pre_release, extension.store()));
             }
             ExtensionState::Installing => buttons.push(button("Installing", false, "", Vec::new())),
             ExtensionState::Uninstalling => buttons.push(button("Uninstalling", false, "", Vec::new())),
@@ -528,14 +555,13 @@ impl Workbench {
             let separator = self.theme.color("extensionButton.separator").unwrap_or(foreground);
             let dropdown = button.dropdown;
             let args = button.args;
-            let id = args.first().cloned().unwrap_or(Value::Null);
             container = container.child(div().w(px(1.)).h(px(10.)).bg(separator)).child(
                 self.icon("chevron-down", 18., 16., foreground).id("extension-dropdown").cursor_pointer().when_some(hover, |icon, hover| icon.hover(move |icon| icon.bg(hover))).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
                         let anchor = gpui::Bounds::new(event.position, gpui::size(px(0.), px(0.)));
-                        workbench.show_context_menu_actions(dropdown.clone(), &Default::default(), anchor, vec![id.clone()], window, cx);
+                        workbench.show_context_menu_actions(dropdown.clone(), &Default::default(), anchor, args.clone(), window, cx);
                     }),
                 ),
             );
@@ -543,9 +569,10 @@ impl Workbench {
         container
     }
 
-    /// `ManageExtensionAction`: enablement, auto update, install and uninstall, then the extension context menu.
-    pub(super) fn show_manage_extension_menu(&mut self, id: &str, in_editor: bool, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(extension) = self.find_extension(id) else { return };
+    /// `ManageExtensionAction`: enablement, auto update, install and uninstall, then the extension context menu; its
+    /// Install asks the store of the extension it was opened on.
+    pub(super) fn show_manage_extension_menu(&mut self, extension: Extension, in_editor: bool, position: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.extensions_viewlet.menu_store = extension.store().map(|store| (extension.identifier().id, store.to_owned()));
         let actions = self.manage_extension_actions(&extension, in_editor, window);
         let anchor = gpui::Bounds::new(position, gpui::size(px(0.), px(0.)));
         self.show_context_menu_actions(actions, &Default::default(), anchor, vec![json!(extension.identifier().id)], window, cx);
@@ -571,8 +598,7 @@ impl Workbench {
         context.insert("extensionHasProductIconThemes".into(), json!(has_themes(ThemeType::ProductIcon)));
         context.insert("extension".into(), json!(id));
         context.insert("isBuiltinExtension".into(), json!(extension.is_builtin()));
-        // `CONTEXT_HAS_GALLERY`: the port always has the Open VSX gallery.
-        context.insert("hasGallery".into(), json!(true));
+        context.insert("hasGallery".into(), json!(self.stores.enabled().next().is_some()));
         context.insert("isGalleryExtension".into(), json!(extension.identifier().uuid.is_some()));
         // The port has no `extensions.allowed` policy nor a malicious or deprecated list, so every extension is allowed.
         context.insert("isExtensionAllowed".into(), json!(true));
@@ -584,9 +610,10 @@ impl Workbench {
             context.insert("isDefaultApplicationScopedExtension".into(), json!(extension.is_language_pack()));
             context.insert("isApplicationScopedExtension".into(), json!(local.description["isApplicationScoped"] == true));
         }
-        // extensionGalleryManifestService.ts gives the product's gallery `signing.allPublicRepositorySigned: true`.
-        context.insert("galleryAllPublicRepositorySigned".into(), json!(true));
-        context.insert("galleryAllPrivateRepositorySigned".into(), json!(false));
+        // extensionGalleryManifestService.ts: the signing capability of the extension's store.
+        let signing = extension.store().and_then(|store| self.stores.get(store)).and_then(exthost::stores::Store::signing);
+        context.insert("galleryAllPublicRepositorySigned".into(), json!(signing.is_some_and(|signing| signing.all_public_repository_signed)));
+        context.insert("galleryAllPrivateRepositorySigned".into(), json!(signing.is_some_and(|signing| signing.all_private_repository_signed)));
         context.insert("extensionIsUnsigned".into(), json!(extension.gallery.as_ref().is_some_and(|gallery| !gallery.is_signed)));
         context.insert("extensionIsPrivate".into(), json!(extension.gallery.as_ref().is_some_and(|gallery| gallery.private)));
         let local_has_pre_release = extension.local.as_ref().is_some_and(|local| local.description["__metadata"]["hasPreReleaseVersion"] == true);
@@ -644,8 +671,7 @@ impl Workbench {
             let another_version = !extension.is_builtin() && identifier.uuid.is_some();
             install.push(action("workbench.extensions.action.install.anotherVersion", "Install Specific Version...", another_version));
             install.push(action("extensions.uninstall", "Uninstall", !extension.is_builtin()));
-        } else if extension.state == ExtensionState::Uninstalled && gallery && context["extensionIsUnsigned"] == false {
-            // The unsigned extension's `installUnsigned` item is its Install.
+        } else if extension.state == ExtensionState::Uninstalled && gallery && !extension.gallery.as_ref().is_some_and(|gallery| needs_install_anyway(&self.stores, gallery)) {
             install.insert(0, command("extensions.install", "Install"));
         }
         update.extend(menu(&|group| group == UPDATE_ACTIONS_GROUP));
@@ -687,23 +713,42 @@ impl Workbench {
 }
 
 /// InstallDropdownAction: with `preferPreReleases` (a quality other than `stable`) the pre-release install comes first.
-fn install_dropdown(id: String, has_pre_release: bool) -> ButtonSpec {
+/// The button and its dropdown install from `store`, the store of the row.
+fn install_dropdown(id: String, has_pre_release: bool, store: Option<&str>) -> ButtonSpec {
     let prefer_pre_release = !crate::product::is_stable();
-    let label = if has_pre_release && prefer_pre_release { "Install Pre-Release" } else { "Install" };
+    let (label, command) = if has_pre_release && prefer_pre_release { ("Install Pre-Release", "extensions.installPreRelease") } else { ("Install", "extensions.install") };
     let mut dropdown = Vec::new();
     if has_pre_release {
         let (command, title) = if prefer_pre_release { ("extensions.install", "Install Release Version") } else { ("extensions.installPreRelease", "Install Pre-Release Version") };
         dropdown.push(MenuAction::Command { id: command.into(), title: title.into(), enabled: true, checked: false, alt: None });
     }
-    ButtonSpec { label: label.into(), prominent: true, command: "extensions.install", args: vec![json!(id), json!(has_pre_release && prefer_pre_release)], dropdown }
+    ButtonSpec { label: label.into(), prominent: true, command, args: vec![json!(id), json!(false), json!(store)], dropdown }
 }
 
-/// extensionsViewlet.ts `FilterExtensionsAction` submenu: the queries it types into the search box.
-fn extensions_filter_actions() -> Vec<MenuAction> {
+/// An unsigned extension of a store that signs its repository: it installs only through Install Anyway
+/// (`installUnsigned`).
+fn needs_install_anyway(stores: &exthost::stores::Stores, gallery: &exthost::stores::GalleryExtension) -> bool {
+    !gallery.is_signed && stores.requires_signature(gallery)
+}
+
+/// The row's footer: the publisher, and with more than one store the name of the extension's store
+/// (`publisher · Store`); with one store the footer is upstream's.
+pub(super) fn row_publisher(stores: &exthost::stores::Stores, extension: &Extension) -> String {
+    let store = extension.store().and_then(|id| stores.get(id)).filter(|_| stores.all().len() > 1);
+    match store {
+        Some(store) => format!("{} · {}", extension.publisher_display_name(), store.name),
+        None => extension.publisher_display_name().to_owned(),
+    }
+}
+
+/// extensionsViewlet.ts `FilterExtensionsAction` submenu: the queries it types into the search box, with the port's
+/// Store submenu of the enabled stores when there is more than one.
+pub(super) fn extensions_filter_actions(stores: &exthost::stores::Stores) -> Vec<MenuAction> {
     let command = |id: String, title: &str| MenuAction::Command { id, title: title.into(), enabled: true, checked: false, alt: None };
     let categories = crate::extensions_model::CATEGORIES.iter().map(|category| command(format!("extensions.actions.searchByCategory.{category}"), category)).collect();
     let sorts = SORTS.iter().map(|(id, title)| command(format!("extensions.sort.{id}"), title)).collect();
-    vec![
+    let store_searches: Vec<MenuAction> = stores.enabled().map(|store| command(format!("{}{}", super::manage_stores::SEARCH_BY_STORE, store.id), &store.name)).collect();
+    let mut actions = vec![
         command("extensions.filter.featured".into(), "Featured"),
         command("workbench.extensions.action.showPopularExtensions".into(), "Most Popular"),
         command("workbench.extensions.action.showRecommendedExtensions".into(), "Recommended"),
@@ -719,7 +764,11 @@ fn extensions_filter_actions() -> Vec<MenuAction> {
         command("workbench.extensions.action.installedExtensions".into(), "Installed"),
         MenuAction::Separator,
         MenuAction::Submenu { title: "Sort By".into(), actions: sorts, checked: false },
-    ]
+    ];
+    if store_searches.len() > 1 {
+        actions.insert(6, MenuAction::Submenu { title: "Store".into(), actions: store_searches, checked: false });
+    }
+    actions
 }
 
 /// The Sort By submenu: `extensions.sort.<id>` and its title.
