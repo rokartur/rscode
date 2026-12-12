@@ -287,7 +287,8 @@ impl Workbench {
             return;
         }
         context.insert("inQuickInput".into(), true.into());
-        context.insert("inputFocus".into(), true.into());
+        // The input box has the focus unless the list took it: `QuickPick.update` moves it there when the input box is hidden.
+        context.insert("inputFocus".into(), (!input.list_focused && !input.hide_input).into());
         let kind = match input.kind {
             Kind::QuickPick => "quickPick",
             Kind::InputBox => "inputBox",
@@ -680,8 +681,13 @@ impl Workbench {
                         .occlude()
                         .cursor_pointer()
                         .mt(px(4.))
-                        .on_click(cx.listener(|workbench, _: &ClickEvent, window, cx| {
-                            workbench.with_current_quick_input(window, cx, QuickInput::toggle_all);
+                        .on_click(cx.listener(|workbench, event: &ClickEvent, window, cx| {
+                            // quickInputController.ts: a mouse click on check all, not Space on it, focuses the input box.
+                            let mouse = !event.is_keyboard();
+                            workbench.with_current_quick_input(window, cx, |input| {
+                                input.list_focused &= !mouse;
+                                input.toggle_all();
+                            });
                         })),
                 )
             })
@@ -729,7 +735,7 @@ impl Workbench {
 
     /// The `.monaco-inputbox`: 26px, `input.*` colors, the focus border, the validation border, the count badge.
     fn quick_input_box(&self, input: &QuickInput, interactive: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let focused = interactive && self.quick_inputs.focus.is_focused(window);
+        let focused = interactive && self.quick_inputs.focus.is_focused(window) && !input.list_focused;
         let validation = match input.severity {
             Severity::Info => self.theme.color("inputValidation.infoBorder"),
             Severity::Warning => self.theme.color("inputValidation.warningBorder"),
