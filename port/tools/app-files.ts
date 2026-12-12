@@ -36,8 +36,13 @@ export async function buildProduct() {
 export async function copyAppFiles(app: string, extensionsDir: string, platform: string, arch: string) {
 	cpSync(join(vscodeSrc, 'package.json'), join(app, 'package.json'));
 	cpSync(join(root, 'out-exthost/bootstrap-exthost.js'), join(app, 'out-exthost/bootstrap-exthost.js'));
-	// The upstream files the workbench reads at runtime (accessibility_signals.rs, webview_panels.rs, update_title_bar.rs).
-	for (const entry of ['src/vs/platform/accessibilitySignal/browser/media', 'src/vs/workbench/contrib/webview/browser/pre', 'src/vs/workbench/browser/media/code-icon.svg']) {
+	// The upstream files the workbench reads at runtime (accessibility_signals.rs, terminal_host.rs, webview_panels.rs, update_title_bar.rs).
+	for (const entry of [
+		'src/vs/platform/accessibilitySignal/browser/media',
+		'src/vs/workbench/contrib/terminal/common/scripts',
+		'src/vs/workbench/contrib/webview/browser/pre',
+		'src/vs/workbench/browser/media/code-icon.svg',
+	]) {
 		cpSync(join(vscodeSrc, entry), join(app, entry), { recursive: true });
 	}
 
