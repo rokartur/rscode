@@ -125,7 +125,8 @@ fn folder_excludes(exclude: &Expression, options: glob::Options, relative: &str)
 /// `extUri.relativePath` of a path under `root`, `/`-separated; `None` outside it. `ignore_case` compares as
 /// `extUriIgnorePathCase` does.
 fn relative_path(root: &Path, path: &Path, ignore_case: bool) -> Option<String> {
-    let (root, path) = (root.to_string_lossy(), path.to_string_lossy());
+    // Windows paths use `\`, the globs and the relative path `/`.
+    let (root, path) = (root.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"), path.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"));
     let root = root.trim_end_matches('/');
     let prefix = path.get(..root.len())?;
     let same = if ignore_case { prefix.to_lowercase() == root.to_lowercase() } else { prefix == root };
