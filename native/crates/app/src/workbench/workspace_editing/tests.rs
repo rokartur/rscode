@@ -89,7 +89,7 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
     assert_eq!(settings.lock().unwrap().get_value(Some("files.trimFinalNewlines"), &overrides), Some(json!(true)), "the added folder's settings apply");
     let sent: Vec<_> = messages.try_iter().filter(|message| matches!(message.method, "$acceptWorkspaceData" | "setWorkspaceFolders")).collect();
     let [search_folders, data] = &sent[..] else { panic!("one folder update for the session, one for the host: {}", sent.len()) };
-    assert_eq!(data.args[0]["folders"][1]["name"], "B");
+    assert_eq!((&data.args[0]["folders"][1]["name"], &data.args[1]), (&json!("B"), &json!(1)), "WorkbenchMode.Editor");
     let delivered: Vec<_> = search_folders.args.iter().filter_map(exthost::session::folder_of_data).collect();
     assert_eq!(delivered, workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.clone()), "the session's search folders are the workspace's");
 
