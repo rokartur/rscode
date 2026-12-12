@@ -25,7 +25,7 @@ fn reads_the_extensions_of_enable_proposed_api() {
 
 #[test]
 fn reads_every_proposal_that_exists() {
-    assert_eq!(ALL_API_PROPOSALS.len(), 188);
+    assert_eq!(ALL_API_PROPOSALS.len(), 190);
     assert!(ALL_API_PROPOSALS.contains("activeComment"));
 }
 

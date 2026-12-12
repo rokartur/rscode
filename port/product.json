@@ -9,7 +9,7 @@
 	"urlProtocol": "rscode",
 	"updateUrl": "https://github.com/rokartur/rscode/releases",
 	"releaseNotesUrl": "https://github.com/rokartur/rscode/releases",
-	"release": 4,
+	"release": 1,
 	"extensionEnabledApiProposals": {
 		"mrleemurray.theme-2026": [
 			"css"

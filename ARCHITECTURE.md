@@ -6,11 +6,11 @@ The file names code as a path plus a symbol, never a line number: `app/src/main.
 
 ## What the app is
 
-RSCode is VS Code 1.148.0 with the Electron, DOM and TypeScript workbench replaced by one native Rust process that draws with GPUI. Extensions do not change: they run in VS Code's own extension host, a JavaScript process on Bun, and talk to the Rust side over upstream's RPC protocol.
+RSCode is VS Code 1.150.0 with the Electron, DOM and TypeScript workbench replaced by one native Rust process that draws with GPUI. Extensions do not change: they run in VS Code's own extension host, a JavaScript process on Bun, and talk to the Rust side over upstream's RPC protocol.
 
 The port is 1:1. Each Rust module follows a named upstream file and ports its behavior and its tests. The module header names that file, so the upstream source is the specification. A deliberate difference is a decision in `port/notes.md`.
 
-Upstream VS Code is a checkout of the `1.148.0` tag in `upstream/`. The build reads it and never edits it. The repository holds only the port: `native/` (Rust), `port/` (ledger, notes, patches, tools, fixtures) and the documents.
+Upstream VS Code is a checkout of the `1.150.0` tag in `upstream/`. The build reads it and never edits it. The repository holds only the port: `native/` (Rust), `port/` (ledger, notes, patches, tools, fixtures) and the documents.
 
 ## Process model
 

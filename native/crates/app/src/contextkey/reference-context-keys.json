@@ -193,6 +193,11 @@
 		"type": "boolean"
 	},
 	{
+		"key": "activeNamedLayout",
+		"description": "The identifier of the active layout.",
+		"type": "string"
+	},
+	{
 		"key": "activeOutputChannel",
 		"type": "string"
 	},
@@ -345,10 +350,6 @@
 	},
 	{
 		"key": "agentsVoiceReconnecting",
-		"type": "boolean"
-	},
-	{
-		"key": "agentsVoiceWidgetFocused",
 		"type": "boolean"
 	},
 	{
@@ -743,6 +744,11 @@
 		"key": "chatAutomationsEnabled"
 	},
 	{
+		"type": "string",
+		"description": "Whether the local agent host's Copilot chats offer Computer Use, and whether it is on: 'off', 'on', 'blocked', 'notInstalled', or empty when they don't offer it.",
+		"key": "chatComputerUseAvailability"
+	},
+	{
 		"type": "boolean",
 		"description": "Whether the chat context menu link can be opened with an alternate editor.",
 		"key": "chatContextMenuHasAvailableEditors"
@@ -779,10 +785,6 @@
 	{
 		"key": "chatCustomizationSessionType",
 		"description": "The active harness (session type) in the Agent Customizations editor",
-		"type": "string"
-	},
-	{
-		"key": "chatCustomizationsLocation",
 		"type": "string"
 	},
 	{
@@ -913,11 +915,6 @@
 	},
 	{
 		"type": "boolean",
-		"description": "True when there are chat session providers with delegation support available.",
-		"key": "chatHasCanDelegateProviders"
-	},
-	{
-		"type": "boolean",
 		"description": "True when the user has created at least one session in the Agents Window.",
 		"key": "chatHasCreatedSessionInAgentsWindow"
 	},
@@ -1029,6 +1026,11 @@
 		"type": "string",
 		"description": "The id of the chat item.",
 		"key": "chatItemId"
+	},
+	{
+		"type": "string",
+		"description": "The id of the last complete chat response that shows its toolbar. Scheduled and pending messages may follow it.",
+		"key": "chatLastCompleteResponseId"
 	},
 	{
 		"type": "string",
@@ -1158,6 +1160,26 @@
 	},
 	{
 		"type": "boolean",
+		"description": "True when Search and Quick Open offer to ask Copilot when they find nothing.",
+		"key": "chatPlanAwarenessSearchFallback"
+	},
+	{
+		"type": "boolean",
+		"description": "True when the active editor shows that Copilot follows its agent instructions, skill, agent or prompt.",
+		"key": "chatPlanCustomizationBannerVisible"
+	},
+	{
+		"type": "boolean",
+		"description": "True when the Copilot plan suggestion card has focus.",
+		"key": "chatPlanMomentFocused"
+	},
+	{
+		"type": "boolean",
+		"description": "True when a Copilot plan suggestion card is shown.",
+		"key": "chatPlanMomentVisible"
+	},
+	{
+		"type": "boolean",
 		"description": "True when the chat question carousel was triggered by a terminal and has a terminal to focus.",
 		"key": "chatQuestionCarouselHasTerminal"
 	},
@@ -1210,11 +1232,6 @@
 		"type": "boolean",
 		"description": "True when the current chat session has debug log data.",
 		"key": "chatSessionHasDebugData"
-	},
-	{
-		"type": "boolean",
-		"description": "True when debug tools are enabled in the current chat session.",
-		"key": "chatSessionHasDebugTools"
 	},
 	{
 		"type": "boolean",
@@ -1383,6 +1400,11 @@
 		"type": "boolean",
 		"description": "True while cancellable transcript preparation is running.",
 		"key": "chatTranscriptProgressActive"
+	},
+	{
+		"key": "chatViewNewChatsOpenInEditor",
+		"description": "Whether New Chat from the Chat view opens a chat editor.",
+		"type": "boolean"
 	},
 	{
 		"key": "chatViewSessionsList",
@@ -1848,6 +1870,11 @@
 		"type": "boolean"
 	},
 	{
+		"key": "editorPartModalCanMaximize",
+		"description": "Whether the modal editor can be maximized",
+		"type": "boolean"
+	},
+	{
 		"key": "editorPartModalCanMoveToEditorArea",
 		"description": "Whether the modal editor can move into an editor area",
 		"type": "boolean"
@@ -1908,7 +1935,16 @@
 		"type": "boolean"
 	},
 	{
+		"key": "editorTitleContextEditorId",
+		"description": "The identifier of the editor whose tab context menu is being shown",
+		"type": "string"
+	},
+	{
 		"key": "editorWindowSessions",
+		"type": "boolean"
+	},
+	{
+		"key": "editorWindowSessionsViewOffersInbox",
 		"type": "boolean"
 	},
 	{
@@ -1937,8 +1973,8 @@
 		"description": "The identifier of the embedder according to the product service, if one is defined"
 	},
 	{
-		"key": "emptyEditorHintActionsVisible",
-		"description": "Whether the empty editor hint shows its list of actions",
+		"key": "emptyEditorHintVisible",
+		"description": "Whether the empty editor hint is shown",
 		"type": "boolean"
 	},
 	{
@@ -2242,6 +2278,11 @@
 		"type": "boolean"
 	},
 	{
+		"key": "hasNamedLayouts",
+		"description": "Whether there are named layouts besides the default layout.",
+		"type": "boolean"
+	},
+	{
 		"key": "hasNextTabstop",
 		"description": "Whether there is a next tab stop when in snippet mode",
 		"type": "boolean"
@@ -2299,6 +2340,11 @@
 	},
 	{
 		"key": "hasWordHighlights",
+		"type": "boolean"
+	},
+	{
+		"key": "hasWorkspaceSettings",
+		"description": "Whether the window has workspace settings to open: those of its folder, or of its workspace, or in Agents mode of a folder mounted in it",
 		"type": "boolean"
 	},
 	{
@@ -2684,6 +2730,11 @@
 		"type": "boolean"
 	},
 	{
+		"key": "isEditContextSupported",
+		"description": "Whether the browser supports the EditContext API",
+		"type": "boolean"
+	},
+	{
 		"key": "isEmbeddedDiffEditor",
 		"description": "Whether the context is an embedded diff editor",
 		"type": "boolean"
@@ -3000,6 +3051,11 @@
 	{
 		"key": "messageVisible",
 		"description": "Whether the editor is currently showing an inline message",
+		"type": "boolean"
+	},
+	{
+		"key": "modelRouterFormChanged",
+		"description": "Whether the focus is in a model router form that has changes",
 		"type": "boolean"
 	},
 	{
@@ -3477,6 +3533,16 @@
 	{
 		"key": "pinnedCanvasConnected",
 		"description": "Whether the targeted pinned canvas is connected to its live canvas",
+		"type": "boolean"
+	},
+	{
+		"key": "pinnedCanvasSessionCanToggleListing",
+		"description": "Whether the session of the targeted pinned canvas can be shown in or hidden from the Sessions list",
+		"type": "boolean"
+	},
+	{
+		"key": "pinnedCanvasSessionInSessionsList",
+		"description": "Whether the session of the targeted pinned canvas is listed in the Sessions list",
 		"type": "boolean"
 	},
 	{
@@ -4093,8 +4159,23 @@
 		"type": "boolean"
 	},
 	{
+		"key": "sessionHasPorts",
+		"description": "Whether the current session has ports that can be forwarded.",
+		"type": "boolean"
+	},
+	{
 		"key": "sessionHasPullRequest",
 		"description": "Whether the session view's session is associated with a GitHub pull request",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionHasSplitChats",
+		"description": "Whether the session view shows its chats split into more than one group",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionHasWebUrl",
+		"description": "Whether the session has a web page where it can be followed and steered, such as its GitHub task page",
 		"type": "boolean"
 	},
 	{
@@ -4179,6 +4260,10 @@
 		"type": "boolean"
 	},
 	{
+		"key": "sessionItem.hasPinnedCanvas",
+		"type": "boolean"
+	},
+	{
 		"key": "sessionItem.hasUnreadNestedSessions",
 		"type": "boolean"
 	},
@@ -4203,6 +4288,11 @@
 		"type": "boolean"
 	},
 	{
+		"key": "sessionItem.isHighPriority",
+		"description": "Whether all selected sessions are marked as high priority",
+		"type": "boolean"
+	},
+	{
 		"key": "sessionItem.isInSessionsList",
 		"type": "boolean"
 	},
@@ -4218,6 +4308,11 @@
 	{
 		"key": "sessionItem.status",
 		"type": "number"
+	},
+	{
+		"key": "sessionPortsState",
+		"description": "The state of the forwarded ports of the current session.",
+		"type": "string"
 	},
 	{
 		"key": "sessionPrimaryPullRequestOperation",
@@ -4242,6 +4337,16 @@
 		"type": "boolean"
 	},
 	{
+		"key": "sessions.changesetOperations",
+		"description": "The changeset operations that the changes of the session show.",
+		"type": "object"
+	},
+	{
+		"key": "sessions.changesetOperationsEnabled",
+		"description": "The changeset operations that the changes of the session show and that are enabled.",
+		"type": "object"
+	},
+	{
 		"key": "sessions.changesetReviewedFiles",
 		"type": "object"
 	},
@@ -4253,8 +4358,18 @@
 		"key": "sessions.changesFileResource"
 	},
 	{
+		"key": "sessions.changesHasRepositories",
+		"description": "Whether the changes of the chat are in several repositories",
+		"type": "boolean"
+	},
+	{
 		"key": "sessions.changesReviewedFiles",
 		"type": "object"
+	},
+	{
+		"key": "sessions.changesTestFilesSeparated",
+		"description": "Whether the Changes view shows test files in their own section",
+		"type": "boolean"
 	},
 	{
 		"key": "sessions.changesVersionMode",
@@ -4387,7 +4502,27 @@
 		"type": "boolean"
 	},
 	{
+		"key": "sessionSection.hasRootFolder",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionSection.hasSessions",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionSection.opensLocally",
+		"type": "boolean"
+	},
+	{
 		"key": "sessionSection.type",
+		"type": "string"
+	},
+	{
+		"key": "sessionSection.workspaceIsLocal",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionSection.workspaceKind",
 		"type": "string"
 	},
 	{
@@ -4412,6 +4547,10 @@
 	},
 	{
 		"key": "sessionsList.focusedChatItem",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionsList.focusedGroup",
 		"type": "boolean"
 	},
 	{
@@ -4486,10 +4625,6 @@
 		"type": "string"
 	},
 	{
-		"key": "sessionsViewPane.groupingOffered.worktree",
-		"type": "boolean"
-	},
-	{
 		"key": "sessionsViewPane.groupingUnavailable.date",
 		"type": "boolean"
 	},
@@ -4510,6 +4645,10 @@
 		"type": "boolean"
 	},
 	{
+		"key": "sessionsViewPane.separateGroupsAndWorkspaces",
+		"type": "boolean"
+	},
+	{
 		"key": "sessionsViewPane.sorting",
 		"type": "string"
 	},
@@ -4525,6 +4664,11 @@
 	{
 		"key": "sessionsWelcomeVisible",
 		"description": "Whether the sessions welcome overlay is visible",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionsWorkspacesEnabled",
+		"description": "Whether the Agents window offers workspaces: named sets of folders saved as workspace files",
 		"type": "boolean"
 	},
 	{
@@ -4550,6 +4694,25 @@
 	{
 		"key": "sessionUsesExperimentalComposerLayout",
 		"description": "Whether the session chat input uses the experimental composer layout",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionWorkspaceEditorAvailable",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionWorkspaceEditorColorsVisible",
+		"description": "Whether the Workspace editor shows its colors, which Escape closes",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionWorkspaceEditorFocused",
+		"description": "Whether the Workspace editor is focused",
+		"type": "boolean"
+	},
+	{
+		"key": "sessionWorkspaceEditorIsGroup",
+		"description": "Whether the Workspace editor edits a custom group of sessions rather than a workspace",
 		"type": "boolean"
 	},
 	{
@@ -5393,6 +5556,11 @@
 	},
 	{
 		"type": "boolean",
+		"description": "Whether the window has one local folder of its own, also while it is in Agents mode.",
+		"key": "windowHasLocalFolder"
+	},
+	{
+		"type": "boolean",
 		"description": "True when the chat widget dispatches to the edit session chat.",
 		"key": "withinEditSessionDiff"
 	},
@@ -5593,6 +5761,10 @@
 		"type": "boolean"
 	},
 	{
+		"key": "workbench.panel.sessionPortsContainer.defaultViewContainerLocation",
+		"type": "boolean"
+	},
+	{
 		"key": "workbench.panel.testResults.defaultViewContainerLocation",
 		"type": "boolean"
 	},
@@ -5682,6 +5854,14 @@
 	},
 	{
 		"key": "workbench.view.search.visible",
+		"type": "boolean"
+	},
+	{
+		"key": "workbench.view.sessionPorts.canMove",
+		"type": "boolean"
+	},
+	{
+		"key": "workbench.view.sessionPorts.defaultViewLocation",
 		"type": "boolean"
 	},
 	{
@@ -5935,6 +6115,16 @@
 	{
 		"key": "workbench.views.mcp.marketplace.defaultViewLocation",
 		"type": "boolean"
+	},
+	{
+		"type": "string",
+		"description": "The mode of the window, either 'editor' (the editor experience) or 'agents' (the agents experience)",
+		"key": "workbenchMode"
+	},
+	{
+		"type": "string",
+		"description": "The scope of the window, either 'workspace' (its own folders and their sessions) or 'all' (all sessions, with folders following the focused session)",
+		"key": "workbenchScope"
 	},
 	{
 		"type": "string",

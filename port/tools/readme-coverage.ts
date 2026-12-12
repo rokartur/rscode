@@ -28,6 +28,7 @@ const areas = new Map<string, ReturnType<typeof empty>>();
 const openRows: { id: string; gaps: number }[] = [];
 const workNames: Record<string, string> = {
 	'M21 uplift': 'the VS Code 1.148.0 uplift',
+	'M29 uplift': 'the VS Code 1.150.0 uplift',
 	'M23 Linux': 'Linux',
 	'M24 Windows': 'Windows',
 };
