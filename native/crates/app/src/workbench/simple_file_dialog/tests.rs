@@ -55,7 +55,8 @@ fn the_simple_dialog_lists_a_folder_and_picks_a_typed_file(cx: &mut gpui::TestAp
     std::fs::write(dir.join("a.txt"), "").unwrap();
     std::fs::write(dir.join(".hidden"), "").unwrap();
     std::fs::write(dir.join("sub/f.txt"), "").unwrap();
-    let folder = dir.to_string_lossy().into_owned();
+    // simpleFileDialog.ts `pathFromUri` shows the drive letter uppercase.
+    let folder = crate::quick_input::normalize_drive_letter(&dir.to_string_lossy());
     let separator = std::path::MAIN_SEPARATOR;
     let settings = std::env::temp_dir().join(format!("code-gpui-simple-dialog-settings-{}", std::process::id()));
     let (workbench, cx) = workbench(&settings, cx);
