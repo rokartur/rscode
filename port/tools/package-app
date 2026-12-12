@@ -20,7 +20,7 @@ const ref = process.env.REF ?? join(process.env.HOME!, 'Developer/vscode-ref-1.1
 const extensionsDir = process.env.VSCODE_GPUI_EXTENSIONS ?? join(ref, 'extensions');
 const out = process.env.OUT ?? join(root, 'native/target/RSCode.app');
 const identity = process.env.IDENTITY ?? '-';
-// VS Code's target platform names (darwin-arm64, darwin-x64), as gallery.rs CURRENT_TARGET_PLATFORM and the update feeds.
+// VS Code's target platform names (darwin-arm64, darwin-x64), as stores/mod.rs CURRENT_TARGET_PLATFORM and the update feeds.
 const platform = process.platform;
 const hostArch = process.arch === 'arm64' ? 'arm64' : 'x64';
 const arch = process.env.ARCH ?? hostArch;

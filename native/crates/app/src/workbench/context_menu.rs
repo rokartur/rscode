@@ -293,6 +293,7 @@ impl Workbench {
     /// `hideContextView`: focus goes back to where it was if the menu still has it.
     pub(super) fn hide_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.context_menu.take() else { return };
+        self.extensions_viewlet.menu_store = None;
         self.webview_context_menu_hidden();
         if menu.focus.is_focused(window) {
             match &menu.focus_to_return {
@@ -367,7 +368,7 @@ impl Workbench {
     }
 
     /// `ActionRunner.run`: a disabled item does nothing; else the menu hides and the command runs with its args.
-    fn run_context_menu_item(&mut self, level: usize, index: usize, alt: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn run_context_menu_item(&mut self, level: usize, index: usize, alt: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.context_menu.as_ref() else { return };
         if matches!(menu.levels[level].actions[index], MenuAction::Submenu { .. }) {
             // `SubmenuMenuActionViewItem.onClick`: a click opens the submenu.
@@ -385,8 +386,12 @@ impl Workbench {
         if menu.add_tab_button.is_some() {
             self.remember_add_tab_entry(&id);
         }
+        // A manage menu's store reaches the command it runs, and no later one.
+        let menu_store = self.extensions_viewlet.menu_store.take();
         self.hide_context_menu(window, cx);
+        self.extensions_viewlet.menu_store = menu_store;
         let outcome = self.execute_command(&id, args, window, cx);
+        self.extensions_viewlet.menu_store = None;
         super::keyboard::report_failure(outcome, cx);
     }
 
