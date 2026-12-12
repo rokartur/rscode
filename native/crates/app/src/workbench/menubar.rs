@@ -479,7 +479,7 @@ fn native_command(id: &str, title: &str, enabled: bool, checked: bool, menubar: 
     let mut label = native_label(title);
     let chords = menubar.keybindings.get(id);
     let key_equivalent = match chords.map(Vec::as_slice) {
-        Some([chord]) => chord.gpui_keystroke(),
+        Some([chord]) => chord.menu_keystroke(),
         _ => None,
     };
     if let (None, Some(chords)) = (&key_equivalent, chords) {
