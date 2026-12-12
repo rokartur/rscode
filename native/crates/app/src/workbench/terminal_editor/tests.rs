@@ -467,7 +467,9 @@ fn paste_takes_a_copied_file_without_text_and_focuses_on_an_empty_clipboard(cx: 
     assert!(terminal_focused(&workbench, cx), "an empty paste focuses the terminal");
     workbench.update(cx, |_, cx| crate::clipboard::write_resources(&[dir.join("a b.png")], cx));
     run_paste(&workbench, cx);
-    assert_eq!(pasted(), dir.join("a b.png").to_string_lossy());
+    // `fsPath`, whose drive letter is lower case on Windows.
+    let copied = crate::editor_history::file_path(&crate::editor_history::file_uri_string(&dir.join("a b.png"))).unwrap();
+    assert_eq!(pasted(), copied.to_string_lossy());
     // Only the first resource counts: a file after an untitled one is not pasted.
     let file = crate::editor_history::file_uri_string(&dir.join("c.png"));
     workbench.update(cx, |_, cx| crate::clipboard::write_resource_uris(&["untitled:Untitled-1", &file], cx));

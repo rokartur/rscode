@@ -2044,14 +2044,16 @@ impl App {
     }
 
     /// Writes `data` to the clipboard under the MIME type `format`: alone, or beside the text the app wrote last when
-    /// `beside_text` (Chromium's custom formats and `text/html`). Only available on Linux.
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    /// `beside_text` (Chromium's custom formats and `text/html`); on Windows the registered clipboard format of that
+    /// name. Only available on Linux and Windows.
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]
     pub fn write_clipboard_format(&self, format: &str, data: Vec<u8>, beside_text: bool) {
         self.platform.write_clipboard_format(format, data, beside_text)
     }
 
-    /// Reads the clipboard's data under the MIME type `format`. Only available on Linux.
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    /// Reads the clipboard's data under the MIME type (on Windows the clipboard format) `format`. Only available on
+    /// Linux and Windows.
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]
     pub fn read_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
         self.platform.read_clipboard_format(format)
     }
