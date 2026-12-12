@@ -1,12 +1,13 @@
 diff --git a/src/vs/workbench/api/node/extHostExtensionService.ts b/src/vs/workbench/api/node/extHostExtensionService.ts
-index bda11041450..06690bd0850 100644
+index bda1104..1d3b459 100644
 --- a/src/vs/workbench/api/node/extHostExtensionService.ts
 +++ b/src/vs/workbench/api/node/extHostExtensionService.ts
-@@ -20,11 +20,15 @@ import { realpathSync } from '../../../base/node/pfs.js';
+@@ -20,11 +20,16 @@ import { realpathSync } from '../../../base/node/pfs.js';
  import { ExtHostConsoleForwarder } from './extHostConsoleForwarder.js';
  import { ExtHostDiskFileSystemProvider } from './extHostDiskFileSystemProvider.js';
  import nodeModule from 'node:module';
 +import { readFileSync, realpathSync as fsRealpathSync } from 'node:fs';
++import { join } from 'node:path';
 +import { escapeRegExpCharacters } from '../../../base/common/strings.js';
  import { assertType } from '../../../base/common/types.js';
  import { generateUuid } from '../../../base/common/uuid.js';
@@ -19,7 +20,7 @@ index bda11041450..06690bd0850 100644
  const require = nodeModule.createRequire(import.meta.url);
  
  class NodeModuleRequireInterceptor extends RequireInterceptor {
-@@ -34,6 +38,7 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
+@@ -34,6 +39,7 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
  	}
  
  	private static _vscodeImportFnName = `_VSCODE_IMPORT_VSCODE_API`;
@@ -27,7 +28,7 @@ index bda11041450..06690bd0850 100644
  
  	private readonly _store = new DisposableStore();
  
-@@ -62,8 +67,24 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
+@@ -62,8 +68,24 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
  			return originalLookup.call(this, applyAlternatives(request), parent);
  		};
  
@@ -53,7 +54,7 @@ index bda11041450..06690bd0850 100644
  			if (request === 'vsda' && Array.isArray(options?.paths) && options.paths.length === 0) {
  				// ESM: ever since we moved to ESM, `require.main` will be `undefined` for extensions
  				// Some extensions have been using `require.resolve('vsda', { paths: require.main.paths })`
-@@ -128,12 +149,26 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
+@@ -128,12 +150,26 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
  			}
  			return scriptDataUrlSrc;
  		};
@@ -82,7 +83,7 @@ index bda11041450..06690bd0850 100644
  				return {
  					url: otherUrl,
  					shortCircuit: true,
-@@ -144,6 +179,55 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
+@@ -144,6 +180,75 @@ class NodeModuleRequireInterceptor extends RequireInterceptor {
  	}
  }
  
@@ -98,7 +99,7 @@ index bda11041450..06690bd0850 100644
 +	const coveredRoots = new Set<string>();
 +	const newESMRoots = () => {
 +		// Bun matches the resolved path: /var/folders is /private/var/folders on macOS, fsPath's c:\ is C:\ on Windows.
-+		const roots = registry.getAllExtensionDescriptions().filter(extension => extension.type === 'module').map(extension => fsRealpathSync.native(extension.extensionLocation.fsPath)).filter(root => !coveredRoots.has(root));
++		const roots = registry.getAllExtensionDescriptions().flatMap(extension => esmRootsOf(extension)).filter(root => !coveredRoots.has(root));
 +		roots.forEach(root => coveredRoots.add(root));
 +		return roots.map(escapeRegExpCharacters);
 +	};
@@ -111,6 +112,26 @@ index bda11041450..06690bd0850 100644
 +			addVSCodeImportPlugin(new RegExp(esmRootsPattern(added)), lookup);
 +		}
 +	});
++}
++
++/**
++ * An ESM extension, and the `"type": "module"` packages any extension depends on directly: markdown-language-features
++ * (CommonJS) requires `@vscode/web-editors/vscode`, an ES module that imports `vscode`.
++ */
++function esmRootsOf(extension: IExtensionDescription): string[] {
++	const location = extension.extensionLocation.fsPath;
++	const roots = extension.type === 'module' ? [fsRealpathSync.native(location)] : [];
++	for (const name of Object.keys(extension.dependencies ?? {})) {
++		const packageFolder = join(location, 'node_modules', name);
++		try {
++			if (JSON.parse(readFileSync(join(packageFolder, 'package.json'), 'utf8')).type === 'module') {
++				roots.push(fsRealpathSync.native(packageFolder));
++			}
++		} catch {
++			// A dependency the extension bundled into its own code has no folder.
++		}
++	}
++	return roots;
 +}
 +
 +function esmRootsPattern(escapedRoots: string[]): string {

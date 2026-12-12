@@ -1,5 +1,5 @@
 name: Setup
-description: Toolchains, VS Code 1.148.0 in upstream/ (installed, compiled, built-in extensions fetched) and the extension host bundle, as the Studio's reference checkout has them.
+description: Toolchains, VS Code 1.150.0 in upstream/ (installed, compiled, built-in extensions fetched) and the extension host bundle, as the Studio's reference checkout has them.
 inputs:
   save-rust-cache:
     description: Save the Rust cache on main. The 10 GB repository cache limit fits the test jobs and the macOS safety job, not every job.
@@ -98,21 +98,21 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: upstream
-        key: upstream-1.148.0-pnpm12.16.0-node24-trimmed-${{ runner.os }}-${{ runner.arch }}
-    - name: VS Code 1.148.0
+        key: upstream-1.150.0-pnpm12.16.0-node24-trimmed-${{ runner.os }}-${{ runner.arch }}
+    - name: VS Code 1.150.0
       if: steps.upstream.outputs.cache-hit != 'true'
       shell: bash
       # @vscode/ripgrep's postinstall downloads from the GitHub API, which answers 403 to runners without a token.
       env:
         GITHUB_TOKEN: ${{ github.token }}
         # The restore step's key: a self-hosted runner rebuilds its kept upstream/ only when the key changes.
-        KEY: upstream-1.148.0-pnpm12.16.0-node24-trimmed-${{ runner.os }}-${{ runner.arch }}
+        KEY: upstream-1.150.0-pnpm12.16.0-node24-trimmed-${{ runner.os }}-${{ runner.arch }}
       run: |
         if [[ $(cat upstream/.ci-key 2>/dev/null) == "$KEY" ]]; then
           exit 0
         fi
         rm -rf upstream
-        git clone --branch 1.148.0 --depth 1 https://github.com/microsoft/vscode upstream
+        git clone --branch 1.150.0 --depth 1 https://github.com/microsoft/vscode upstream
         cd upstream
         VSCODE_SKIP_NODE_VERSION_CHECK=1 npx -y pnpm@12.16.0 install
         npx -y pnpm@12.16.0 run compile
