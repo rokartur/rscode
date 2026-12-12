@@ -582,6 +582,8 @@ pub struct Workbench {
     installed_menubar: Option<menubar::Menubar>,
     /// menubarControl.ts `menuUpdater`, pending.
     menubar_update: Option<Task<()>>,
+    /// The custom menu bar's focus state.
+    menubar_focus: menubar::MenubarFocus,
     /// `BoundModelReferenceCollection`'s timeout: the next host reference to expire, and the task that releases it.
     host_model_release: Option<(std::time::Instant, Task<()>)>,
     /// StorageScope.PROFILE of the current profile, shared with the extension host's MainThreadStorage.
@@ -772,6 +774,7 @@ impl Render for Workbench {
             .on_modifiers_changed(cx.listener(|workbench, event: &gpui::ModifiersChangedEvent, window, cx| {
                 workbench.hover_modifiers_changed(event.modifiers.alt, cx);
                 workbench.terminal_link_modifiers_changed(event.modifiers, cx);
+                workbench.menubar_modifiers_changed(event.modifiers, window, cx);
                 // The debug toolbar's items swap to their alt commands while Alt is held.
                 if workbench.debug.state() != crate::debug::session::State::Inactive {
                     cx.notify();
@@ -782,7 +785,13 @@ impl Render for Workbench {
                 }
             }))
             .child(self.aria_live_region())
-            .capture_any_mouse_down(cx.listener(|workbench, _, _, cx| workbench.user_activity(cx)))
+            .capture_any_mouse_down(cx.listener(|workbench, _, window, cx| {
+                workbench.user_activity(cx);
+                // menubar.ts: a press outside the focused bar is a focus out.
+                if workbench.menubar_focus.state == menubar::MenubarState::Focused {
+                    workbench.set_menubar_unfocused(window, cx);
+                }
+            }))
             // style.css: .macos-tahoe windows round 16px, older macOS 10px.
             .when_some(window_border, |root, border| root.child(div().absolute().inset_0().border_1().rounded(px(if is_tahoe_or_newer() { 16. } else { 10. })).border_color(border)))
     }
@@ -973,6 +982,7 @@ impl Workbench {
             hovers: hover::Hovers::default(),
             installed_menubar: None,
             menubar_update: None,
+            menubar_focus: Default::default(),
             host_model_release: None,
             profile_storage: Arc::new(Mutex::new(Storage::in_memory())),
             application_storage: Arc::new(Mutex::new(Storage::in_memory())),
@@ -1182,6 +1192,7 @@ impl Workbench {
         workbench.register_breakpoint_widget_commands();
         workbench.register_testing_commands();
         workbench.register_testing_peek_commands();
+        workbench.register_menubar_commands();
         // Keybindings resolve before the focused element sees the key, and with nothing focused too.
         let entity = cx.entity().downgrade();
         cx.intercept_keystrokes(move |event, window, cx| {
