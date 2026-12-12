@@ -335,7 +335,9 @@ impl Workbench {
             if shown && panel.revive {
                 revived.push(panel.handle.clone());
             }
-            panel.covered = covered || modal.as_ref().is_some_and(|modal| !panel.covers(modal));
+            // GPUI draws what it paints later over an element's view (macOS): only a native view placed over GPUI hides.
+            let element = panel.webview.as_ref().is_some_and(|webview| webview.element().is_some());
+            panel.covered = !element && (covered || modal.as_ref().is_some_and(|modal| !panel.covers(modal)));
             match (&panel.webview, shown) {
                 (Some(webview), true) if panel.covered => webview.hide(),
                 (Some(webview), true) if gpui_focused => webview.release_keyboard(),
@@ -590,6 +592,8 @@ impl Workbench {
                 let (view_type, origin) = (panel.view_type.clone(), panel.bounds.get().origin);
                 if let Some(webview) = &mut panel.webview {
                     webview.send("set-context-menu-visible", json!({ "visible": true }));
+                    // Before the menu takes the keyboard, which clears the selection on WebKit.
+                    webview.save_selection();
                 }
                 let mut context = self.key_context(window);
                 let mut arg = data["context"].as_object().cloned().unwrap_or_default();
@@ -816,23 +820,29 @@ impl Workbench {
         self.webview_panels.panels.iter().find(|panel| panel.path == path)
     }
 
-    /// webview.contribution.ts `overrideCommandForWebview`: Cut, Copy and Paste run from a webview's context menu run in
-    /// its page (`execCommand`); keys pressed in the page reach WebKit's own editing commands.
-    pub(super) fn run_in_context_menu_webview(&mut self, command: &str, args: &[Value]) -> bool {
-        if !args.first().is_some_and(|arg| arg.get("webview").is_some()) {
-            return false;
-        }
-        let Some(handle) = self.webview_panels.context_menu_panel.clone() else { return false };
-        let Some(webview) = self.webview_panel_mut(&handle).and_then(|panel| panel.webview.as_mut()) else { return false };
+    /// webview.contribution.ts `overrideCommandForWebview`: Cut, Copy and Paste run in the page of the webview whose
+    /// context menu ran them, else of the webview that has the keyboard (`activeWebview.isFocused`). index.html
+    /// prevents these keys in the page (`handleInnerKeydown` with `onElectron`) and forwards them as `did-keydown`, so
+    /// a key reaches the page only through here.
+    pub(super) fn run_in_webview(&mut self, command: &str, args: &[Value]) -> bool {
+        let webview = if args.first().is_some_and(|arg| arg.get("webview").is_some()) {
+            let Some(handle) = self.webview_panels.context_menu_panel.clone() else { return false };
+            self.webview_panel_mut(&handle).and_then(|panel| panel.webview.as_mut())
+        } else {
+            self.webview_panels.panels.iter_mut().filter_map(|panel| panel.webview.as_mut()).find(|webview| webview.has_keyboard())
+        };
+        let Some(webview) = webview else { return false };
         webview.clipboard_command(command);
         true
     }
 
-    /// `onDidHideContextMenu`: the page drops its `vscode-context-menu-visible` class.
+    /// `onDidHideContextMenu`: the page drops its `vscode-context-menu-visible` class, and gets back the selection the
+    /// menu's keyboard took (`Webview::restore_selection`) before the menu's command runs.
     pub(super) fn webview_context_menu_hidden(&mut self) {
         let Some(handle) = self.webview_panels.context_menu_panel.clone() else { return };
         if let Some(webview) = self.webview_panel_mut(&handle).and_then(|panel| panel.webview.as_mut()) {
             webview.send("set-context-menu-visible", json!({ "visible": false }));
+            webview.restore_selection();
         }
     }
 

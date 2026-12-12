@@ -301,13 +301,13 @@ impl Workbench {
         self.commands.register("cursorUndo", |workbench, _, _, cx| workbench.run_cursor_undo(false, cx));
         self.commands.register("cursorRedo", |workbench, _, _, cx| workbench.run_cursor_undo(true, cx));
         self.commands.register("editor.action.clipboardCopyAction", |workbench, args, window, cx| {
-            if workbench.run_in_context_menu_webview("copy", &args) {
+            if workbench.run_in_webview("copy", &args) {
                 return Outcome::done();
             }
             workbench.copy_to_clipboard(false, window, cx)
         });
         self.commands.register("editor.action.clipboardCutAction", |workbench, args, window, cx| {
-            if workbench.run_in_context_menu_webview("cut", &args) {
+            if workbench.run_in_webview("cut", &args) {
                 return Outcome::done();
             }
             workbench.copy_to_clipboard(true, window, cx)
@@ -380,7 +380,7 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("editor.action.clipboardPasteAction", |workbench, args, window, cx| {
-            if workbench.run_in_context_menu_webview("paste", &args) {
+            if workbench.run_in_webview("paste", &args) {
                 return Outcome::done();
             }
             if !workbench.editor_focus.is_focused(window) {
