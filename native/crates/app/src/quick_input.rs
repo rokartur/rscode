@@ -414,6 +414,8 @@ impl QuickInput {
         self.rows.clear();
         self.order.clear();
         self.focused = None;
+        // quickInputController.ts `show` ends with `inputBox.setFocus()`.
+        self.list_focused = false;
         let end = self.input_box.len();
         self.input_box.select(self.value_selection.map_or(0, |(start, _)| start), self.value_selection.map_or(end, |(_, stop)| stop));
         self.update();

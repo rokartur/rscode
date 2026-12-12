@@ -448,5 +448,34 @@ fn space_checks_the_focused_item_once_an_arrow_key_moved_into_the_list(cx: &mut 
     // quickInputList.ts `onLeave`: Down past the last item (a pick with checkboxes does not loop) gives the focus back.
     cx.simulate_keystrokes("down down space");
     assert_eq!(state(cx), (" ".to_string(), vec![true, true, false]), "the input box has the focus again");
+    // Up at the first item leaves the list too.
+    cx.simulate_keystrokes("backspace down up space");
+    assert_eq!(state(cx), (" ".to_string(), vec![true, true, false]), "Up at the first item");
+    // A click on a row, on check all or in the input box gives the focus back to the input box.
+    cx.simulate_keystrokes("backspace down");
+    workbench.update(cx, |workbench, _| workbench.quick_inputs.get_mut(id).unwrap().click_row(2));
+    cx.simulate_keystrokes("space");
+    assert_eq!(state(cx), (" ".to_string(), vec![true, true, true]), "a click on a row");
+    cx.simulate_keystrokes("backspace down");
+    let check_all = cx.debug_bounds("quick-input-check-all").unwrap();
+    cx.simulate_click(check_all.center(), gpui::Modifiers::none());
+    cx.simulate_keystrokes("space");
+    assert_eq!(state(cx), (" ".to_string(), vec![false, false, false]), "a click on check all");
+    cx.simulate_keystrokes("backspace down");
+    cx.simulate_click(check_all.right_center() + gpui::point(gpui::px(40.), gpui::px(0.)), gpui::Modifiers::none());
+    cx.simulate_keystrokes("space");
+    assert_eq!(state(cx), (" ".to_string(), vec![false, false, false]), "a click in the input box");
+    // quickInputController.ts `show` focuses the input box. The first Down leaves the last item, the second enters the list.
+    cx.simulate_keystrokes("backspace down down");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.get(id).unwrap().list_focused));
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.hide_quick_input_by_id(id, window, cx);
+        workbench.show_quick_input(id, window, cx);
+        workbench.quick_inputs.get_mut(id).unwrap().set_items((0..3).map(|handle| Entry::Item(Item { handle, label: format!("item {handle}"), ..Item::default() })).collect());
+    });
+    cx.run_until_parked();
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.quick_inputs.get(id).unwrap().list_focused), "the pick shown again has the input box focused");
+    cx.simulate_keystrokes("space");
+    assert_eq!(state(cx), (" ".to_string(), vec![false, false, false]), "the pick shown again");
     std::fs::remove_dir_all(dir).unwrap();
 }
