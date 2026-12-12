@@ -287,7 +287,8 @@ impl Workbench {
             return;
         }
         context.insert("inQuickInput".into(), true.into());
-        context.insert("inputFocus".into(), true.into());
+        // The input box has the focus unless the list took it: `QuickPick.update` moves it there when the input box is hidden.
+        context.insert("inputFocus".into(), (!input.list_focused && !input.hide_input).into());
         let kind = match input.kind {
             Kind::QuickPick => "quickPick",
             Kind::InputBox => "inputBox",
