@@ -1,0 +1,102 @@
+@import "tailwindcss";
+@import "@fontsource-variable/noto-sans/wght.css";
+@import "@fontsource-variable/noto-sans-mono/standard.css";
+
+@theme {
+  /* One unit is one pixel of the approved comp, 1586 wide: every size utility reads in comp pixels. */
+  --spacing: 0.04rem;
+
+  --font-sans: "Noto Sans Variable", system-ui, sans-serif;
+  --font-mono: "Noto Sans Mono Variable", ui-monospace, monospace;
+
+  --text-display: calc(var(--spacing) * 56);
+  --text-display--line-height: 1.1;
+  --text-heading: calc(var(--spacing) * 46);
+  --text-heading--line-height: 1.15;
+  --text-peak: calc(var(--spacing) * 36);
+  --text-peak--line-height: 1;
+  --text-button: calc(var(--spacing) * 28);
+  --text-button--line-height: 1;
+  --text-pane: calc(var(--spacing) * 29);
+  --text-pane--line-height: 1;
+  --text-code: calc(var(--spacing) * 20);
+  --text-code--line-height: 1.2;
+  --text-body: calc(var(--spacing) * 26);
+  --text-body--line-height: 1.55;
+  --text-caption: calc(var(--spacing) * 23.5);
+  --text-caption--line-height: 1.5;
+  --text-title: calc(var(--spacing) * 26);
+  --text-title--line-height: 1;
+  --text-ui: calc(var(--spacing) * 21);
+  --text-ui--line-height: 1;
+
+  --radius-button: calc(var(--spacing) * 8);
+  --radius-tab: calc(var(--spacing) * 10);
+  --radius-card: calc(var(--spacing) * 13);
+
+  /* Dark 2026, VS Code's default theme: upstream extensions/theme-defaults/themes/2026-dark.json. */
+  --color-editor: #121314;
+  --color-panel: #191a1b;
+  --color-raised: #202122;
+  --color-line: #2a2b2c;
+  --color-hover: #ffffff14;
+  --color-selected: #ffffff22;
+  --color-active: #313233;
+  --color-fg: #bfbfbf;
+  --color-dim: #8c8c8c;
+  --color-blue: #48a0c7;
+  /* Seti, the default file icon theme: upstream extensions/theme-seti/icons/vs-seti-icon-theme.json. */
+  --color-markdown: #519aba;
+  --color-shell: #8dc149;
+  --color-accent: #f3632f;
+  --color-accent-hover: #e0541f;
+  --color-ink: #1f0e06;
+  --color-removed: #f6a6a5;
+  --color-removed-bg: #471a18;
+  --color-added: #c4f098;
+  --color-added-bg: #243c19;
+}
+
+@media (width >= 64rem) {
+  :root {
+    --spacing: calc(min(100vw, 120rem) / 1586);
+    --text-display: calc(var(--spacing) * 69);
+    --text-peak: calc(var(--spacing) * 52);
+    --text-button: calc(var(--spacing) * 33);
+    --text-code: calc(var(--spacing) * 27);
+  }
+}
+
+/* The download of the visitor's platform, which __root.tsx writes to data-platform. */
+@custom-variant detected {
+  :root[data-platform="macos"] &[data-os="macos"],
+  :root[data-platform="linux"] &[data-os="linux"],
+  :root[data-platform="windows"] &[data-os="windows"] {
+    @slot;
+  }
+}
+@custom-variant in-detected {
+  :root[data-platform="macos"] [data-os="macos"] &,
+  :root[data-platform="linux"] [data-os="linux"] &,
+  :root[data-platform="windows"] [data-os="windows"] & {
+    @slot;
+  }
+}
+
+@layer base {
+  :focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .icon {
+    display: inline-block;
+    flex: none;
+    width: 1em;
+    height: 1em;
+    background: currentColor;
+    mask: no-repeat center / contain;
+  }
+}
