@@ -174,15 +174,20 @@ impl Workbench {
                 false => view.default_container,
             };
         }
-        self.container_ids().into_iter().find(|id| *id == stored).unwrap_or(view.default_container)
+        self.container_ids(Part::SideBar).find(|id| *id == stored).unwrap_or(view.default_container)
     }
 
-    /// The containers views can be in: the side bar's, the panel's and the generated ones.
-    fn container_ids(&self) -> Vec<&'static str> {
-        let mut ids = self.side_bar_container_ids();
-        ids.extend(self.panel_container_ids());
-        ids.extend(self.generated_containers());
-        ids
+    /// All containers, with those contributed to the requested part first and generated ones last.
+    fn container_ids(&self, first: Part) -> impl Iterator<Item = &'static str> {
+        let side = self.side_bar_container_ids();
+        let panel = self.panel_container_ids();
+        let auxiliary = self.tree_views.containers.iter().filter(|container| container.location == Part::AuxiliaryBar).map(|container| container.id).collect();
+        let ordered = match first {
+            Part::SideBar => [side, panel, auxiliary],
+            Part::AuxiliaryBar => [auxiliary, panel, side],
+            _ => [panel, side, auxiliary],
+        };
+        ordered.into_iter().flatten().chain(self.generated_containers())
     }
 
     /// The panel's built-in containers and the extensions' `viewsContainers.panel`: the panel is their default location.
@@ -218,20 +223,16 @@ impl Workbench {
         if is_generated_container(container) {
             return self.container_location(container);
         }
-        match self.panel_container_ids().contains(&container) {
-            true => Part::Panel,
-            false => Part::SideBar,
+        if let Some(contributed) = self.tree_views.containers.iter().find(|item| item.id == container) {
+            return contributed.location;
         }
+        if self.panel.views.iter().any(|view| view.id == container) { Part::Panel } else { Part::SideBar }
     }
 
     /// The containers in `part` in its composite bar's order: those it is the default location of, those moved in,
     /// then the generated ones.
     pub(super) fn containers_in(&self, part: Part) -> Vec<&'static str> {
-        let (own, moved_in) = match part {
-            Part::SideBar => (self.side_bar_container_ids(), self.panel_container_ids()),
-            _ => (self.panel_container_ids(), self.side_bar_container_ids()),
-        };
-        own.into_iter().chain(moved_in).chain(self.generated_containers()).filter(|id| self.container_location(id) == part).collect()
+        self.container_ids(part).filter(|id| self.container_location(id) == part).collect()
     }
 
     /// The movable views in the container, in the movable views' order.
