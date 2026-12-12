@@ -302,7 +302,7 @@ async fn backup_tracker_before_shutdown(workbench: &WeakEntity<Workbench>, reaso
             workbench.discard_all_backups();
             return Some((true, Vec::new()));
         }
-        workbench.backs_up_on_shutdown(reason).then(|| (workbench.backup_before_shutdown(), workbench.backup_documents_before_shutdown(cx)))
+        workbench.backs_up_on_shutdown(reason, cx).then(|| (workbench.backup_before_shutdown(), workbench.backup_documents_before_shutdown(cx)))
     });
     let backed_up = match backed_up {
         Ok(Some((text, custom))) => Some(text && futures::future::join_all(custom).await.iter().all(|backup| matches!(backup, Ok(Some(_))))),
