@@ -440,5 +440,9 @@ fn command_palette_lists_the_extensions_commands_gated_on_the_gallery(cx: &mut T
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-p"));
     cx.simulate_input("check for extension updates");
     assert_eq!(workbench.read_with(cx, labels), ["Extensions: Check for Extension Updates"]);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-p"));
+    cx.simulate_input("show featured extensions");
+    assert_eq!(workbench.read_with(cx, labels), ["Extensions: Show Featured Extensions"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
