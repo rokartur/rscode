@@ -50,7 +50,7 @@ jobs:
           New-Item -ItemType Directory -Force $tmp | Out-Null
           $env:TMP = $tmp
           $env:TEMP = $tmp
-          cargo test -p app -p exthost -p files --locked --no-fail-fast
+          cargo test -p app -p config -p diff -p exthost -p files -p search -p storage -p textmate --locked --no-fail-fast
         working-directory: native
       # The checks below run after a red test run too: one run shows every failure.
       - name: smoke
