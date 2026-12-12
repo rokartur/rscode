@@ -424,7 +424,9 @@ impl Workbench {
         };
         let editor = self.editors.active()?;
         if editor.document().scheme == WEBVIEW_PANEL_SCHEME {
+            // A webview panel that is not a custom editor leaves undo to its webview (`overrideCommandForWebview`).
             let path = editor.document().path.clone();
+            self.webview_panel(&path)?.custom.as_ref()?;
             return Some(self.undo_custom_document(&path, direction, window, cx));
         }
         let custom_text = self.custom_editor_over(editor).is_some();

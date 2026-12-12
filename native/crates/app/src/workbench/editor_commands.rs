@@ -125,13 +125,16 @@ impl Workbench {
                         None => workbench.run_on_active_editor(command, cx),
                     }
                 }
-                // The implementations' priorities: DOM input 1000, explorer 110, custom editor and notebook 105.
+                // The implementations' priorities: DOM input 1000, explorer 110, custom editor and notebook 105, webview 100.
                 false => workbench
                     .input_text_command(id, window, cx)
                     .or_else(|| workbench.explorer_undo(id, window, cx))
                     .or_else(|| workbench.custom_text_editor_undo(id, command, window, cx))
                     .or_else(|| workbench.notebook_undo(id, window, cx))
-                    .unwrap_or(Outcome::done()),
+                    .unwrap_or_else(|| {
+                        workbench.run_in_webview(if id == "editor.action.selectAll" { "selectAll" } else { id }, &[]);
+                        Outcome::done()
+                    }),
             });
         }
         self.commands.register("type", |workbench, args, window, cx| {

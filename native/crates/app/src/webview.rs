@@ -166,14 +166,15 @@ impl Webview {
         self.send("focus", Value::Null);
     }
 
-    /// `webviewElement.ts` `cut`, `copy`, `paste`. WebView2's Chromium runs the host page's `execCommand` as Electron's
-    /// does; WebKit's needs clipboard access that every page in the webview would get, so it runs its own command.
-    pub fn clipboard_command(&mut self, command: &str) {
+    /// `webviewElement.ts` `cut`, `copy`, `paste`, `selectAll`, `undo`, `redo`. WebView2's Chromium runs the host page's
+    /// `execCommand` as Electron's does; WebKit's needs clipboard access that every page in the webview would get, so it
+    /// runs its own command.
+    pub fn edit_command(&mut self, command: &str) {
         self.native.take_keyboard();
         #[cfg(target_os = "windows")]
         self.send("execCommand", json!(command));
         #[cfg(not(target_os = "windows"))]
-        self.native.clipboard_command(command);
+        self.native.edit_command(command);
     }
 
     /// Keeps a focused `contenteditable`'s selection while a GPUI menu has the keyboard: WebKit clears it then and puts

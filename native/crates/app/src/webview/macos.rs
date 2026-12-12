@@ -87,14 +87,24 @@ impl Native {
     }
 
     /// WebKit's own editing commands in the page, as Cmd+C runs them.
-    pub(super) fn clipboard_command(&self, command: &str) {
+    pub(super) fn edit_command(&self, command: &str) {
         let nil = std::ptr::null::<objc2::runtime::AnyObject>();
-        // SAFETY: WKWebView answers the NSResponder editing actions, whose sender may be nil.
+        // SAFETY: WKWebView answers the NSResponder editing actions, whose sender may be nil; it does not answer `undo:`
+        // and `redo:`, which its NSResponder `undoManager` (an NSUndoManager, or nil) runs.
         unsafe {
             match command {
                 "cut" => msg_send![&*self.view, cut: nil],
                 "copy" => msg_send![&*self.view, copy: nil],
-                _ => msg_send![&*self.view, paste: nil],
+                "paste" => msg_send![&*self.view, paste: nil],
+                "selectAll" => msg_send![&*self.view, selectAll: nil],
+                "undo" | "redo" => {
+                    let Some(manager): Option<Retained<NSObject>> = msg_send![&*self.view, undoManager] else { return };
+                    match command {
+                        "undo" => msg_send![&*manager, undo],
+                        _ => msg_send![&*manager, redo],
+                    }
+                }
+                _ => {}
             }
         }
     }

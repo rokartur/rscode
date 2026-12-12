@@ -561,12 +561,17 @@ impl Native {
     }
 
     /// WebKitGTK's editing commands in the page, as Ctrl+C runs them, for the reason macos.rs gives.
-    pub(super) fn clipboard_command(&self, command: &str) {
-        self.view.web.execute_editing_command(match command {
+    pub(super) fn edit_command(&self, command: &str) {
+        let command = match command {
             "cut" => "Cut",
             "copy" => "Copy",
-            _ => "Paste",
-        });
+            "paste" => "Paste",
+            "selectAll" => "SelectAll",
+            "undo" => "Undo",
+            "redo" => "Redo",
+            _ => return,
+        };
+        self.view.web.execute_editing_command(command);
     }
 
     /// Gives the view the keyboard, as a click into it does.
