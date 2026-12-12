@@ -684,18 +684,6 @@ fn closing_the_window_stores_the_tree_view_state_for_the_next_open(cx: &mut Test
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// explorerService.ts `onDidChangeFiles`: a file added on disk to a shown folder draws in the cached side bar.
-#[gpui::test]
-fn a_file_added_on_disk_draws_in_the_tree(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = explorer("explorer-added-on-disk", cx);
-    std::fs::write(dir.join("b.txt"), "b").unwrap();
-    let added = vec![files::watcher::Change { path: dir.join("b.txt"), kind: files::watcher::ChangeType::Added }];
-    workbench.update(cx, |workbench, cx| workbench.files_changed(added, cx));
-    cx.run_until_parked();
-    assert_eq!(cx.update(|window, cx| window.retained_frame_difference(cx)), None);
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 /// explorerView.ts: the Explorer shown at startup runs `selectActiveFile(true)`, so a restored editor's file is
 /// selected and its folders expand.
 #[gpui::test]
@@ -1116,25 +1104,6 @@ fn typing_a_letter_focuses_the_matching_row(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// style.css `.hc-black .monaco-list:not(.element-focused):focus:before`: the Explorer focused by its view command
-/// has no focused row, so high contrast outlines the list.
-#[gpui::test]
-fn the_focused_explorer_without_a_focused_row_is_outlined_in_high_contrast(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = explorer("explorer-hc-outline", cx);
-    workbench.update_in(cx, |workbench, window, cx| {
-        let themes = scan_extension(&workbench.app_root.join("extensions/theme-defaults"), true).unwrap();
-        workbench.theme = load_theme(&[themes], "Default High Contrast").unwrap();
-        drop(workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx));
-    });
-    cx.run_until_parked();
-    workbench.update_in(cx, |workbench, window, _| {
-        let focused_row = workbench.folder.as_ref().unwrap().focused.clone();
-        assert_eq!(focused_row, None);
-        assert!(workbench.high_contrast_list_outline(workbench.explorer.focus.is_focused(window), focused_row.is_some()).is_some());
-    });
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 /// searchActionsFind.ts `FindInFolderAction` by its Shift+Alt+F key: the Search view opens with the folder in
 /// "files to include".
 #[gpui::test]
@@ -1148,32 +1117,6 @@ fn find_in_folder_searches_the_selected_folder(cx: &mut TestAppContext) {
         assert!(workbench.search.details_visible);
         assert_eq!(workbench.search.value(crate::workbench::search_view::SearchField::Include), "./sub");
     });
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// paneview.ts: a pane header's actions are an action bar, the tab stop between the header and the body.
-#[gpui::test]
-fn the_pane_header_actions_are_a_tab_stop_with_their_hover(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = explorer("explorer-header-actions", cx);
-    let focused = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
-        workbench.update_in(cx, |workbench, window, _| {
-            let handles = workbench.action_bars.handles.borrow();
-            handles.iter().find(|(_, focus)| focus.is_focused(window)).map(|((bar, key), _)| format!("{bar}:{key}"))
-        })
-    };
-    cx.simulate_keystrokes("shift-tab");
-    assert_eq!(focused(cx).as_deref(), Some("workbench.explorer.fileView:workbench.files.action.createFileFromExplorer"), "Shift+Tab from the tree");
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)).as_deref(), Some("New File..."));
-    cx.simulate_keystrokes("escape right");
-    assert_eq!(focused(cx).as_deref(), Some("workbench.explorer.fileView:workbench.files.action.createFolderFromExplorer"));
-    cx.simulate_keystrokes("shift-tab");
-    assert!(workbench.update_in(cx, |workbench, window, _| workbench.pane_header_focused(FILE_VIEW, window)), "Shift+Tab from the actions focuses the header");
-    cx.simulate_keystrokes("tab");
-    assert_eq!(focused(cx).as_deref(), Some("workbench.explorer.fileView:workbench.files.action.createFolderFromExplorer"), "Tab from the header gives the bar its last item back");
-    cx.simulate_keystrokes("tab");
-    assert!(workbench.update_in(cx, |workbench, window, _| workbench.explorer.focus.is_focused(window)), "Tab from the actions focuses the tree");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

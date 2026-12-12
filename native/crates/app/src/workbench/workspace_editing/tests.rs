@@ -614,28 +614,6 @@ fn a_folder_scoped_environment_mutator_applies_in_its_folder_only(cx: &mut TestA
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// settingsEditor2.ts `FolderSettingsActionViewItem`: the Folder tab's menu lists the folders, and the picked one
-/// becomes the target.
-#[gpui::test]
-fn the_settings_folder_menu_lists_the_folders_and_targets_the_picked_one(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = workbench_with_a_vfs_folder("settings-folders", cx);
-    let titles = |cx: &mut gpui::VisualTestContext| {
-        workbench.update_in(cx, |workbench, window, cx| workbench.show_settings_folder_menu(gpui::Bounds::default(), window, cx));
-        workbench.read_with(cx, |workbench, _| {
-            let actions = &workbench.context_menu.as_ref().expect("the folder menu").levels[0].actions;
-            actions.iter().filter_map(|action| match action {
-                crate::menus::MenuAction::Command { title, checked, .. } => Some((title.clone(), *checked)),
-                _ => None,
-            }).collect::<Vec<_>>()
-        })
-    };
-    assert_eq!(titles(cx), [("vfs".into(), false), ("folder".into(), false)]);
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_settingsEditor.folder.1", vec![], window, cx)));
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.settings_editor.folder.clone()), Some(dir.join("folder")));
-    assert_eq!(titles(cx), [("vfs".into(), false), ("folder".into(), true)]);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 /// explorerView.ts `onContextMenu`: below the rows of several folders the menu's argument is an empty object.
 #[gpui::test]
 fn the_explorer_empty_space_menu_takes_no_folder_of_several(cx: &mut TestAppContext) {

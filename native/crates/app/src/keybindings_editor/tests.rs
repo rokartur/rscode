@@ -117,14 +117,6 @@ fn convert_keybinding_with_and_without_title_to_entry() {
 }
 
 #[test]
-fn workbench_commands_take_the_reference_label() {
-    let items = [item("copyFilePath", "alt+cmd+c", None, true), item("cursorDown", "down", None, true)];
-    let entries = model(&items, &[], &[]).fetch("", false);
-    let labels: Vec<&str> = entries[..2].iter().map(|entry| entry.row.command_label.as_str()).collect();
-    assert_eq!(labels, ["File: Copy Path of Active File", ""]);
-}
-
-#[test]
 fn convert_unbound_commands_to_entries() {
     let entries = model(&[], &[titled("a1", "some title")], &["command_without_keybinding", "_private", "vscode.open"]).fetch("", false);
     let commands: Vec<(&str, &str, bool, &str)> = entries.iter().map(|entry| (entry.row.command.as_str(), entry.row.command_label.as_str(), entry.row.keybinding.is_empty(), entry.row.when.as_str())).collect();

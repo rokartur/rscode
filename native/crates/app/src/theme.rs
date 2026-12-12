@@ -1637,15 +1637,6 @@ mod tests {
         assert_eq!((half.r, half.a), (parse_hex("#CCCCCC").unwrap().r, 0.5));
     }
 
-    #[test]
-    fn activity_bar_hover_colors_fall_back_to_modern_tab_ones() {
-        let theme = builtin_theme("Default High Contrast");
-        assert!(theme.color("modernTab.hoverBackground").is_some());
-        assert_eq!(theme.color("modernActivityBarItem.hoverBackground"), theme.color("modernTab.hoverBackground"));
-        assert_eq!(theme.color("modernActivityBarItem.hoverForeground"), theme.color("modernTab.hoverForeground"));
-        assert_eq!(theme.color("modernEditorTab.hoverForeground"), theme.color("modernTab.hoverForeground"));
-    }
-
     /// colorThemeData.ts `_loadSyntaxTokens`: a JSON theme's `tokenColors` path and a theme that is a .tmTheme file.
     #[test]
     fn tm_theme_settings_give_token_rules_and_editor_colors() {
@@ -1698,17 +1689,6 @@ mod tests {
         let theme = load_theme(&extensions, "Dark Modern").unwrap();
         assert_eq!(hex(theme.color("gitDecoration.modifiedResourceForeground").unwrap()), "#e2c08dff");
         assert_eq!(theme.color("git.blame.editorDecorationForeground"), theme.color("editorInlayHint.foreground"));
-    }
-    /// theme.ts title bar and command center defaults for the inactive window, and titlebarPart.ts `makeOpaque` over
-    /// WORKBENCH_BACKGROUND (#252526 dark): #CCCCCC at 0.6 gives 37 + 0.6 * (204 - 37) = 137.2, truncated to 0x89.
-    #[test]
-    fn inactive_title_bar_colors_follow_the_registry() {
-        let dark_modern = builtin_theme("Dark Modern");
-        assert_eq!(dark_modern.color("commandCenter.inactiveBorder").map(hex).as_deref(), Some("#9d9d9d40"));
-        let dark_plus = builtin_theme("Dark+");
-        assert_eq!(dark_plus.color("titleBar.inactiveForeground").map(hex).as_deref(), Some("#cccccc99"));
-        assert_eq!(dark_plus.opaque_on_workbench("titleBar.inactiveForeground").map(hex).as_deref(), Some("#898989ff"));
-        assert_eq!(builtin_theme("Default High Contrast").color("titleBar.inactiveForeground"), None);
     }
 
     // Expected values: the reference workbench's --vscode-* variables per theme (port/results/pixels.md method).

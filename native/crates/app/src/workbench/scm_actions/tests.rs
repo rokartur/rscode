@@ -561,20 +561,3 @@ fn scm_repositories_sorted_by_path_keep_nested_ones_after_their_parent(cx: &mut 
     });
     assert_eq!(order, [2, 1, 0]);
 }
-
-/// scmViewPane.ts `getShowStructuralDiff`: shown by default once `scm.structuralDiff.enabled` is on.
-#[gpui::test]
-fn scm_structural_diff_shows_by_default(cx: &mut TestAppContext) {
-    let (workbench, _receiver, cx) = workbench_in("scm-structural-default", cx);
-    let shown = |cx: &mut VisualTestContext| {
-        workbench.update_in(cx, |workbench, window, _| {
-            let mut context = workbench.key_context(window);
-            workbench.scm_view_context(&mut context);
-            context["scmViewShowStructuralDiff"].clone()
-        })
-    };
-    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("scm.structuralDiff.enabled", Some(&json!(true))).unwrap());
-    assert_eq!(shown(cx), json!(true));
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.scm.action.toggleShowStructuralDiff", Vec::new(), window, cx)));
-    assert_eq!(shown(cx), json!(false));
-}

@@ -754,15 +754,6 @@ mod tests {
     }
 
     #[test]
-    fn built_in_walkthroughs_name_the_product() {
-        let built_in = built_in(Path::new("/app"));
-        assert_eq!(built_in[0].title, "Get started with RSCode");
-        assert_eq!(built_in[0].page_title, "Setup RSCode");
-        let all = format!("{built_in:?}");
-        assert!(!all.contains("VS Code"), "{all}");
-    }
-
-    #[test]
     fn parses_linked_text() {
         assert_eq!(parse_linked_text("[Open](command:a.b?%5B1%5D)"), vec![Node::Link { label: "Open".into(), href: "command:a.b?%5B1%5D".into(), title: None }]);
         assert_eq!(

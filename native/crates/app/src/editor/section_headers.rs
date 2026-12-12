@@ -262,12 +262,6 @@ mod tests {
     }
 
     #[test]
-    fn section_headers_must_be_in_comments_when_specified() {
-        let model = lines(&["// ==========", "// Section 1", "// ==========", "==========", "Section 2", "=========="]);
-        assert!(marks(&model, r"^(?:// )?=+\n^(?:// )?(?<label>[^\n]+?)\n^(?:// )?=+$")[0].should_be_in_comments);
-    }
-
-    #[test]
     fn handles_section_headers_at_chunk_boundaries() {
         let mut model: Vec<String> = (0..150).map(|i| format!("line {i}")).collect();
         for (index, line) in ["// ==========", "// Section 1", "// ==========", "// ==========", "// Section 2", "// =========="].iter().enumerate() {

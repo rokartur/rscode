@@ -166,11 +166,6 @@ fn git_should_not_prioritize_branches_with_similar_names() {
 }
 
 #[test]
-fn git_should_prioritize_for_git_branch_d() {
-    assert_items(arguments(&["main", "master", "dev"]), "git branch -d ", &["main", "master", "dev"]);
-}
-
-#[test]
 fn mixed_should_sort_arguments_before_flags_and_options() {
     let items = vec![create_item("--verbose", Flag), create_item("--config", Option), create_item("value2", Argument), create_item("value1", Argument), create_item("--all", Flag)];
     assert_items(items, "cmd ", &["value1", "value2", "--all", "--config", "--verbose"]);

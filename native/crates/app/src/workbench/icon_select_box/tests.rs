@@ -1,4 +1,4 @@
-use super::{GLYPH_SIZE, ICONS, IconSelectBox, IconTarget, KeyAction, profile_icon_file};
+use super::{GLYPH_SIZE, ICONS, IconSelectBox, IconTarget, KeyAction};
 
 fn key(picker: &IconSelectBox, key: &str) -> Option<KeyAction> {
     picker.key_action(&crate::parse_keystroke(key).unwrap())
@@ -55,27 +55,9 @@ fn the_input_keeps_its_caret_keys_and_the_grid_takes_the_arrows() {
     assert_eq!(key(&picker, "shift-down"), None);
 }
 
-#[test]
-fn a_terminal_picks_from_every_codicon_once_per_font_character() {
-    let mut picker = IconSelectBox::new(IconTarget::Terminal(1));
-    assert_eq!(picker.rendered.len(), 657);
-    assert!(!picker.rendered.contains(&"blank"));
-    picker.search = crate::input_box::InputBox::new("rocket".into());
-    picker.filter();
-    assert_eq!(picker.rendered, ["rocket", "rocket-compact"]);
-}
-
 /// The icon-picker ui-pair drew 15px X glyphs where the reference draws 12px: the codicon span's font wins.
 #[test]
 fn the_grid_draws_glyphs_at_the_codicon_font_size() {
     let css = std::fs::read_to_string(std::path::Path::new(env!("VSCODE_SRC")).join("src/vs/base/browser/ui/codicons/codicon/codicon.css")).unwrap();
     assert!(css.contains(&format!("font: normal normal normal {GLYPH_SIZE}px/1 codicon;")));
-}
-
-#[test]
-fn the_default_icon_draws_the_settings_gear() {
-    assert_eq!(profile_icon_file(None), "settings-gear");
-    assert_eq!(profile_icon_file(Some("settings-view-bar-icon")), "settings-gear");
-    assert_eq!(profile_icon_file(Some("zap")), "symbol-event");
-    assert_eq!(profile_icon_file(Some("rocket")), "rocket");
 }

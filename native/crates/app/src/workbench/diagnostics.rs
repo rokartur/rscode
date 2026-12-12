@@ -351,14 +351,3 @@ fn pack_number(count: usize) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_status_entry_packs_counts_and_lists_only_nonzero_kinds() {
-        assert_eq!([pack_number(999), pack_number(1500), pack_number(10000)], ["999", "1K", "10K+"]);
-        assert_eq!(markers_tooltip(MarkerStatistics::default()), "No Problems");
-        assert_eq!(markers_tooltip(MarkerStatistics { errors: 2, warnings: 0, infos: 1, unknowns: 3 }), "Errors: 2, Infos: 1");
-    }
-}

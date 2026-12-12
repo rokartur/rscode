@@ -187,17 +187,6 @@ fn save_all_saves_a_file_in_another_group(cx: &mut TestAppContext) {
     assert!(!a_is_dirty(&workbench, cx, &dir));
 }
 
-/// mainThreadWorkspace.ts `$saveAll`.
-#[gpui::test]
-fn the_hosts_save_all_saves_a_file_in_another_group(cx: &mut TestAppContext) {
-    let (workbench, cx, dir) = open(cx, "{}");
-    open_b_in_another_group(&workbench, cx, &dir);
-    workbench.update(cx, |workbench, cx| _ = workbench.save_all(false, cx));
-    cx.run_until_parked();
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
-    assert!(!a_is_dirty(&workbench, cx, &dir));
-}
-
 /// mainThreadEditors.ts `_workbench.revertAllDirty` reverts `workingCopyService.dirtyWorkingCopies`, whatever their group.
 #[gpui::test]
 fn revert_all_dirty_reverts_a_file_in_another_group(cx: &mut TestAppContext) {

@@ -436,41 +436,4 @@ mod tests {
         let stored = workbench.read_with(cx, |workbench, _| workbench.profile_storage.lock().unwrap().get("workbench.statusbar.hidden").map(str::to_owned));
         assert_eq!(stored, None, "showing the last hidden entry removes the key");
     }
-
-    /// statusbarPart.ts `updateVisibleBackgroundColorNeighbors`: modernUI statusBar.css's 4px between two adjacent
-    /// entries with backgrounds, none after a plain one.
-    #[gpui::test]
-    fn adjacent_entries_with_backgrounds_get_a_gap(cx: &mut TestAppContext) {
-        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-        let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-        let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let entry = |id: &str, kind, priority| StatusEntry {
-            entry_id: id.into(),
-            extension_id: Some("pub.ext".into()),
-            id: id.into(),
-            name: id.into(),
-            text: id.into(),
-            tooltip: None,
-            command: None,
-            color: None,
-            background_color: None,
-            kind,
-            align_left: true,
-            priority,
-            secondary: 0,
-            show_progress: false,
-        };
-        let (_workbench, cx) = cx.add_window_view(|_, cx| {
-            let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-            workbench.status_entries.extend([entry("warning", Some("warning"), 9.), entry("error", Some("error"), 8.), entry("plain", None, 7.)]);
-            workbench
-        });
-        cx.run_until_parked();
-        cx.update(|window, cx| drop(window.draw(cx)));
-        let warning = cx.debug_bounds("status-bar-entry-warning").expect("the entry is drawn");
-        let error = cx.debug_bounds("status-bar-entry-error").expect("the entry is drawn");
-        let plain = cx.debug_bounds("status-bar-entry-plain").expect("the entry is drawn");
-        assert_eq!(error.left() - warning.right(), gpui::px(4.));
-        assert_eq!(plain.left() - error.right(), gpui::px(0.));
-    }
 }

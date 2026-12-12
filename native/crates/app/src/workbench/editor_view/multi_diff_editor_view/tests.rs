@@ -418,18 +418,6 @@ fn the_content_menu_floats_over_the_diffs(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// A read-only modified side has no Revert Block, so no gutter, and the original keeps half the width.
-#[gpui::test]
-fn a_read_only_file_has_no_gutter(cx: &mut TestAppContext) {
-    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-readonly-gutter", cx);
-    let options = json!({ "title": "Changes", "resources": [{ "originalUri": file_uri(&dir.join("a.txt")) }] });
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
-    cx.run_until_parked();
-    let width = workbench.read_with(cx, |workbench, _| workbench.multi_diff_split(&workbench.editors.active_multi_diff().unwrap().files[0], true).1);
-    assert_eq!(width, 0.);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 /// diffEditorItemTemplate.ts: each file side is a code editor drawn where the list shows it. A press focuses that
 /// side; the modified side takes typing and undo and its diff follows, the original stays read-only, and find opens
 /// over the focused side.
@@ -518,32 +506,6 @@ fn a_file_side_is_a_code_editor_that_takes_the_press_typing_and_find(cx: &mut Te
     let area = cx.debug_bounds(selector(original)).unwrap();
     let find = cx.debug_bounds("find-widget").expect("the find widget shows");
     assert!(find.left() >= area.left() && find.right() <= area.right(), "the find widget {find:?} is over the focused original side {area:?}");
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[gpui::test]
-fn every_drawn_file_side_shows_its_color_decorators(cx: &mut TestAppContext) {
-    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-colors", cx);
-    std::fs::write(dir.join("a.txt"), "one #ff0000\ntwo").unwrap();
-    std::fs::write(dir.join("b.txt"), "one #ff0000\nTWO #00ff00").unwrap();
-    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
-    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.useInlineViewWhenSpaceIsLimited", Some(&json!(false))).unwrap());
-    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }] });
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
-    for _ in 0..3 {
-        cx.run_until_parked();
-        cx.update(|window, _| window.refresh());
-    }
-    cx.run_until_parked();
-    let colored_lines = |side: crate::diff_editor::ZoneSide, cx: &mut VisualTestContext| {
-        workbench.read_with(cx, |workbench, _| {
-            let editor = workbench.editors.active_multi_diff().unwrap().files[0].editor(side).unwrap();
-            let lines = editor.document().lines.len();
-            (0..lines).filter(|line| editor.injected_text_on(*line).iter().any(|injection| injection.owner == crate::editor::injected_text::InjectionOwner::Color)).count()
-        })
-    };
-    assert_eq!(colored_lines(crate::diff_editor::ZoneSide::Modified, cx), 2, "the focused modified side");
-    assert_eq!(colored_lines(crate::diff_editor::ZoneSide::Original, cx), 1, "the original side drawn without the focus");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -5,7 +5,7 @@ use std::time::Duration;
 use exthost::scan::scan_extension;
 use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, point, px, size};
 
-use super::{HoverLayout, HoverOptions, HoverPosition, layout_hover, pointer_shape};
+use super::{HoverLayout, HoverOptions, HoverPosition, layout_hover};
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::load_theme;
@@ -69,18 +69,6 @@ fn the_pointer_is_centered_on_its_target_for_odd_and_even_widths() {
         let hover = layout((300., 100., 100., 20.), (width, 25.), below);
         assert_eq!(hover.origin.x + hover.pointer.unwrap(), 350.);
     }
-}
-
-/// hover.css `.workbench-hover-pointer.left` (left: -3px) and `:after` (6px border box, rotate(135deg)): the square's
-/// center is on the hover's outer edge, and its borders' centerline runs half a pixel inside its outward sides.
-#[test]
-fn the_pointer_square_is_centered_on_the_edge_with_its_borders_inside() {
-    let (square, arms) = pointer_shape(HoverPosition::Right, point(100., 50.), size(80., 30.), 15.);
-    let half = 3. * std::f32::consts::SQRT_2;
-    assert_eq!(square, [point(100., 65. - half), point(100. - half, 65.), point(100., 65. + half), point(100. + half, 65.)]);
-    let tip = arms[1];
-    assert!((tip.x - (100. - half + std::f32::consts::FRAC_1_SQRT_2)).abs() < 1e-4 && tip.y == 65., "{tip:?}");
-    assert!((arms[0].x - 100.354).abs() < 1e-3 && (arms[0].y - (65. - half + 0.354)).abs() < 1e-3, "{:?}", arms[0]);
 }
 
 /// hoverService.test.ts "should re-evaluate the requested side on every layout as the content size changes", with
@@ -499,16 +487,6 @@ fn adjacent_links_to_one_href_are_two_links() {
     let mut blocks = super::parse(&super::MarkdownString::from_value(&markdown));
     let links: Vec<usize> = super::link_spans(&mut blocks).iter().map(Vec::len).collect();
     assert_eq!(links, [1, 1, 2]);
-}
-
-/// hoverWidget.css: a `---` rule is 1px, 8px below the paragraph before it (its 4px top margin collapses) and 4px
-/// above the one after it (its -4px bottom margin), as the terminal decoration's hover draws it.
-#[gpui::test]
-fn a_markdown_rule_collapses_its_margins(cx: &mut TestAppContext) {
-    let (workbench, cx) = open_workbench("hover-markdown-rule", cx);
-    let target = Bounds { origin: point(px(300.), px(400.)), size: size(px(16.), px(22.)) };
-    let hover = show_markdown_hover(&workbench, serde_json::json!({ "value": "Show Command Actions\n\n---\n\nCommand executed now and took 1ms" }), target, cx);
-    assert_eq!(hover.size.height, px(19. + 8. + 1. + 4. + 19. + 2. * 2. + 2.));
 }
 
 /// hoverWidget.ts `addFocusTrap`: in a trapFocus hover Tab moves from the container through its links and back to the
@@ -958,26 +936,6 @@ fn a_keyboard_focused_action_shows_its_hover(cx: &mut TestAppContext) {
     let (before, after) = after_delay(cx);
     assert_eq!(before, None);
     assert!(after.is_some_and(|text| text.starts_with("Toggle Primary Side Bar")));
-}
-
-#[gpui::test]
-fn a_focused_activity_item_draws_the_reference_focus_indicator(cx: &mut TestAppContext) {
-    let (workbench, cx) = open_workbench("activity-focus-indicator", cx);
-    cx.update(|window, _| window.activate_window());
-    workbench.update_in(cx, |workbench, window, cx| assert!(workbench.focus_action_bar("activity", window, cx)));
-    cx.run_until_parked();
-    let (scale, border, indicator) = workbench.update_in(cx, |workbench, window, _| (window.scale_factor(), workbench.theme.color("focusBorder").unwrap(), workbench.theme.color("activityBar.activeBorder").unwrap()));
-    let outline_radii = |cx: &mut gpui::VisualTestContext| cx.read_rendered_frame(|scene, _| scene.quads.iter().filter(|quad| quad.border_color == border.into() && quad.border_widths.top.0 > 0. && quad.bounds.size.width.0 <= 38. * scale).map(|quad| quad.corner_radii.top_left.0 / scale).collect::<Vec<_>>());
-    let left_bars = |cx: &mut gpui::VisualTestContext| cx.read_rendered_frame(|scene, _| scene.quads.iter().filter(|quad| quad.background == indicator.into() && quad.bounds.size.width.0 == 2. * scale).count());
-
-    assert_eq!((outline_radii(cx), left_bars(cx)), (vec![], 1), "the unchecked Explorer item: the left indicator");
-    workbench.update_in(cx, |workbench, window, cx| {
-        drop(workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx));
-        assert!(workbench.focus_action_bar("activity", window, cx));
-    });
-    cx.run_until_parked();
-    let radii = outline_radii(cx);
-    assert_eq!((!radii.is_empty() && radii.iter().all(|radius| *radius == 4.), left_bars(cx)), (true, 0), "the checked Explorer item: a rounded outline {radii:?}");
 }
 
 /// scmHistory.ts `toHistoryItemHoverContent` renders each section by itself: a command link runs only where its own

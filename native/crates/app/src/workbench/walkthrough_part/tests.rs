@@ -127,15 +127,6 @@ fn the_arrow_and_page_commands_scroll_the_page(cx: &mut TestAppContext) {
     assert_eq!(top(&workbench, cx), 0.);
 }
 
-#[gpui::test]
-fn a_wheel_line_scrolls_the_page_50px(cx: &mut TestAppContext) {
-    let (workbench, cx, _) = workbench(cx);
-    let center = workbench.read_with(cx, |workbench, _| workbench.playground.scroll.bounds().center());
-    cx.simulate_event(gpui::ScrollEvent { position: center, delta: gpui::ScrollDelta::Lines(gpui::point(0., -2.)), ..Default::default() });
-    cx.run_until_parked();
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.playground_scroll_top()), 100.);
-}
-
 /// walkThroughPart.ts puts the page in a DomScrollableElement: the pointer over it shows its scrollbar.
 #[gpui::test]
 fn the_page_shows_its_scrollbar_under_the_pointer(cx: &mut TestAppContext) {

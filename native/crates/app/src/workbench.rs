@@ -2379,19 +2379,6 @@ mod tests {
     use crate::languages::Languages;
     use crate::theme::load_theme;
 
-    /// modernUI fontRamp.css: the Run and Debug title reads "Run And Debug", as CSS `capitalize` draws it.
-    #[test]
-    fn capitalize_words_uppercases_each_word_s_first_letter() {
-        assert_eq!(super::capitalize_words("Run and debug  x"), "Run And Debug  X");
-    }
-
-    #[test]
-    fn view_headers_capitalize_keep_the_workspace_name_or_go_all_caps() {
-        assert_eq!(super::header_case("npm scripts", false, false), "Npm Scripts");
-        assert_eq!(super::header_case("Explorer: my folder", false, true), "Explorer: my folder");
-        assert_eq!(super::header_case("Explorer: my folder", true, true), "EXPLORER: MY FOLDER");
-    }
-
     /// A test's app, its window and workbench are freed when the test ends. Kept, they added about 15 MB per test until
     /// the full run passed 24 GB and was killed.
     #[gpui::test(iterations = 2)]

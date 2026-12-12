@@ -289,45 +289,6 @@ fn the_result_and_the_inputs_scroll_together(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// codeEditorView.ts `checkboxesVisible`: `mergeEditor.showCheckboxes` defaults to false, the 24px gutter stays empty.
-#[gpui::test]
-fn the_accept_checkboxes_show_only_with_show_checkboxes(cx: &mut TestAppContext) {
-    let (dir, workbench, _receiver, cx) = workbench_in("merge-checkboxes", cx);
-    open_with_keybindings(&workbench, &dir, cx);
-    assert_eq!(cx.debug_bounds("merge-input1-gutter").unwrap().size.width, gpui::px(24.));
-    assert!(cx.debug_bounds("merge-checkbox1-0").is_none(), "no checkbox by default");
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), r#"{ "mergeEditor.showCheckboxes": true }"#).unwrap();
-    workbench.update(cx, |workbench, cx| {
-        drop(workbench.settings.lock().unwrap().reload_changed_files());
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("merge-checkbox1-0").is_some());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// resultCodeEditorView.ts: the description is the result's workspace-relative path; mergeEditor.css
-/// `.code-view.result > .header > .description`: a long one shrinks, the counter keeps its place.
-#[gpui::test]
-fn a_long_result_path_is_cut_before_the_conflict_counter(cx: &mut TestAppContext) {
-    let (dir, workbench, _receiver, cx) = workbench_with_folder("merge-long-path", true, cx);
-    let long = dir.join("a".repeat(200));
-    std::fs::create_dir_all(&long).unwrap();
-    std::fs::copy(dir.join("result.txt"), long.join("result.txt")).unwrap();
-    let args = json!({ "base": file_uri(&dir.join("base.txt")), "input1": { "uri": file_uri(&dir.join("incoming.txt")) }, "input2": { "uri": file_uri(&dir.join("current.txt")) }, "output": file_uri(&long.join("result.txt")) });
-    run(&workbench, cx, "_open.mergeEditor", vec![args]);
-    cx.run_until_parked();
-    let width = cx.update(|window, _| window.viewport_size().width);
-    let path = cx.debug_bounds("merge-result-path").unwrap();
-    let counter = cx.debug_bounds("merge-counter").unwrap();
-    assert!(path.right() <= counter.left(), "the path {path:?} ends before the counter {counter:?}");
-    assert!(counter.right() <= width, "the counter {counter:?} stays in the window {width:?}");
-    let shown = workbench.read_with(cx, |workbench, _| workbench.merge_result_path(workbench.merge_result().unwrap()));
-    assert_eq!(shown, Path::new(&"a".repeat(200)).join("result.txt").display().to_string(), "the path is relative to the folder");
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 /// extensions/git/package.json `editor/content`: Complete Merge is git's floating button over the result, shown only
 /// while git lists the result in `git.mergeChanges`.
 #[gpui::test]

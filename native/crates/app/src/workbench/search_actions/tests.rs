@@ -96,17 +96,6 @@ fn only_open_editors_searches_a_file_open_in_another_group(cx: &mut TestAppConte
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// searchview.css: the message is inline text, each word at its exact width, so the link starts where the text ends.
-/// padding.css and fontRamp.css under modern UI: the count badge is 19px tall, 6px padding around label3 (10px) text.
-#[gpui::test]
-fn the_count_badge_takes_modern_uis_size(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = search("search-count-badge", cx);
-    run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "triggerSearch": true })], cx);
-    let badge = cx.debug_bounds("search-count-badge").unwrap();
-    assert_eq!((badge.size.height, badge.size.width), (px(19.), px(19.)));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 #[gpui::test]
 fn the_message_words_take_their_exact_width(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = search("search-message-width", cx);

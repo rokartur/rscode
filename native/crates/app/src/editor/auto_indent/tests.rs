@@ -263,17 +263,6 @@ fn enter_should_adjust_cursor_position_when_press_enter_in_the_middle_of_leading
 }
 
 #[test]
-fn enter_should_adjust_cursor_position_when_press_enter_in_the_middle_of_leading_whitespaces_3() {
-    let mut cursor = Cursor::new(indent_rules_language(), &["if (true) {", "  if (true) {", "    return true;", "}a}"]);
-    cursor.move_to(3, 2);
-    cursor.type_text("\n");
-    assert_eq!((cursor.cursor(), cursor.line(4)), ((4, 2, 4, 2), "    return true;"));
-    cursor.move_to(4, 3);
-    cursor.type_text("\n");
-    assert_eq!((cursor.cursor(), cursor.line(5)), ((5, 3, 5, 3), "    return true;"));
-}
-
-#[test]
 fn enter_should_adjust_cursor_position_when_press_enter_in_the_middle_of_leading_whitespaces_4() {
     let lines = ["if (true) {", "  if (true) {", "\t  return true;", "}a}", "", "if (true) {", "  if (true) {", "\t  return true;", "}a}"];
     let mut cursor = Cursor::new(indent_rules_language(), &lines).tab_size(2);

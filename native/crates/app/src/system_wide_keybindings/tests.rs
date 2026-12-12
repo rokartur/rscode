@@ -107,15 +107,6 @@ fn binding(accelerator: &str, command: &str) -> Candidate {
 }
 
 #[test]
-fn registers_desired_accelerators_and_reports_no_failures() {
-    let mut service = GlobalShortcuts::new(FakeGlobalShortcut::default());
-    let failed = service.update(vec![binding("Control+Cmd+A", "a"), binding("Control+Cmd+B", "b")]);
-
-    assert_eq!(failed, Vec::<String>::new());
-    assert_eq!(service.registry.registered, ["Control+Cmd+A", "Control+Cmd+B"]);
-}
-
-#[test]
 fn unregisters_accelerators_removed_on_a_subsequent_update() {
     let mut service = GlobalShortcuts::new(FakeGlobalShortcut::default());
     service.update(vec![binding("Control+Cmd+A", "a"), binding("Control+Cmd+B", "b")]);

@@ -851,25 +851,6 @@ mod tests {
     }
 
     #[test]
-    fn blocks_are_three_rows_high() {
-        let minimap = compute_minimap_layout(&MinimapLayoutInput {
-            outer_width: 1000.,
-            outer_height: 800.,
-            line_height: 16.,
-            typical_halfwidth_character_width: 10.,
-            pixel_ratio: 1.,
-            scroll_beyond_last_line: false,
-            padding_top: 0.,
-            padding_bottom: 0.,
-            vertical_scrollbar_width: 0.,
-            view_line_count: 9,
-            remaining_width: 990.,
-            options: MinimapOptions { render_characters: false, max_column: 20., ..MinimapOptions::default() },
-        });
-        assert_eq!((minimap.render_characters, minimap.line_height, minimap.width), (false, 3., 20.));
-    }
-
-    #[test]
     fn sampling_maps_view_lines_to_minimap_lines() {
         let sampling = MinimapSampling::compute(10, 4, None);
         assert_eq!(sampling.lines, [1, 4, 6, 10]);

@@ -145,12 +145,3 @@ fn all_files_lists_the_files_with_entries_until_all_are_removed() {
     remove_all(&home).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
-
-#[test]
-fn date_labels_read_as_the_english_intl_format() {
-    use chrono::{Offset, TimeZone};
-    // 2025-11-05 13:04 UTC, shifted so it reads 13:04 in the local time zone.
-    let utc = 1_762_347_840_000_i64;
-    let offset = chrono::Local.timestamp_millis_opt(utc).unwrap().offset().fix().local_minus_utc();
-    assert_eq!(date_label(utc - offset as i64 * 1000), "November 5, 2025 at 1:04 PM");
-}

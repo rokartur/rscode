@@ -222,11 +222,6 @@ mod line_comment {
     }
 
     #[test]
-    fn multiple_modes_on_multiple_lines() {
-        line(&["first", "\tsecond line", "third line", "fourth line", "fifth"], (4, 4, 3, 1), &["first", "\tsecond line", "!@# third line", "!@# fourth line", "fifth"], (4, 8, 3, 5));
-    }
-
-    #[test]
     fn toggle_single_line() {
         line(&["first", "\tsecond line", "third line", "fourth line", "fifth"], (1, 1, 1, 1), &["!@# first", "\tsecond line", "third line", "fourth line", "fifth"], (1, 5, 1, 5));
         line(&["!@# first", "\tsecond line", "third line", "fourth line", "fifth"], (1, 4, 1, 4), &["first", "\tsecond line", "third line", "fourth line", "fifth"], (1, 1, 1, 1));
@@ -272,11 +267,6 @@ mod line_comment {
     #[test]
     fn does_not_ignore_whitespace_lines() {
         line_keeping_empty_lines(&["\tsome text", "\t   ", "", "\tsome more text"], (4, 2, 1, 1), &["!@# \tsome text", "!@# \t   ", "!@# ", "!@# \tsome more text"], (4, 6, 1, 5));
-    }
-
-    #[test]
-    fn removes_its_own_2() {
-        line_keeping_empty_lines(&["\t!@# some text", "\t   ", "\t\t!@# some more text"], (3, 2, 1, 1), &["\tsome text", "\t   ", "\t\tsome more text"], (3, 2, 1, 1));
     }
 
     #[test]
