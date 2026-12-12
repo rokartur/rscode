@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use config::configuration::Overrides;
-use config::workspace::WorkspaceFolder;
+use config::workspace::{WorkspaceFolder, folder_key};
 use files::Resource;
 use files::operations::{FileEdit, FileEditOptions, FileUndo};
 use gpui::{AsyncWindowContext, Context, Div, DragMoveEvent, ExternalPaths, FocusHandle, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, PromptLevel, Rgba, ScrollHandle, StyledText, Subscription, Task, WeakEntity, Window, deferred, div, prelude::*, px};
@@ -279,7 +279,7 @@ impl Workbench {
     }
 
     /// fileCommands.ts REMOVE_ROOT_FOLDER_COMMAND_ID: `getMultiSelectedResources` kept to the workspace folders, a
-    /// root of any scheme (`extUri.isEqual` with each folder's `uri`).
+    /// root of any scheme (`extUri.isEqual` with each folder's `uri`, as `folder_key` compares).
     pub(super) fn selected_roots(&self, args: &[Value], window: &Window) -> Vec<WorkspaceFolder> {
         let folders = self.workspace().map(|workspace| workspace.folders.clone()).unwrap_or_default();
         if let Some(tree) = self.folder.as_ref().filter(|_| self.explorer.focus.is_focused(window)) {
@@ -290,11 +290,12 @@ impl Workbench {
             }
         }
         let argument = args.first().filter(|uri| uri["path"].is_string()).and_then(|uri| Uri::from_json(uri).ok());
-        let Some(resource) = argument.or_else(|| self.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| Uri::file(&editor.document().path.to_string_lossy()))) else {
+        let argument = argument.map(|uri| WorkspaceFolder::new(uri, String::new()));
+        let Some(resource) = argument.or_else(|| self.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| WorkspaceFolder::file(editor.document().path.clone(), String::new()))) else {
             return Vec::new();
         };
-        // `extUri` ignores path case unless the provider is `PathCaseSensitive`, as the Linux disk is.
-        folders.into_iter().filter(|folder| folder.uri().is_equal_biased_ignore_path_case(&resource)).collect()
+        let key = folder_key(&resource);
+        folders.into_iter().filter(|folder| folder_key(folder) == key).collect()
     }
 
     /// fileCommands.ts `resourcesToClipboard`: one path per line, with `explorer.copyPathSeparator` or

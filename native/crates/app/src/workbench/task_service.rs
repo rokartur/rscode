@@ -213,8 +213,7 @@ impl Workbench {
     /// abstractTaskService.ts `_vetoRemoveFolders`: the running tasks of `folders` (`resources.isEqual`, path case kept
     /// on every platform).
     fn running_tasks_in_folders(&self, folders: &[PathBuf]) -> Vec<Task> {
-        let key = |path: &Path| path.to_string_lossy().trim_end_matches('/').to_owned();
-        let in_folders = |task: &Task| task.workspace_folder.as_ref().is_some_and(|root| folders.iter().any(|folder| key(folder) == key(root)));
+        let in_folders = |task: &Task| task.workspace_folder.as_ref().is_some_and(|root| folders.contains(root));
         self.running_tasks().into_iter().filter(in_folders).collect()
     }
 
@@ -727,7 +726,7 @@ impl Workbench {
 
     /// The task's problem matchers by name or inline, `None` without any.
     fn task_collector(&self, task: &Task) -> Option<ProblemCollector> {
-        let folder = task.workspace_folder.as_ref().map(|folder| folder.to_string_lossy().into_owned());
+        let folder = self.task_folder(task).map(|folder| folder.to_string_lossy().into_owned());
         let mut matchers = Vec::new();
         for reference in &task.problem_matchers {
             let matcher = match reference {
@@ -1076,6 +1075,32 @@ mod tests {
         assert!(text.1.starts_with("Error: there is no registered task type 'missing'."), "{}", text.1);
     }
 
+    /// terminalTaskSystem.ts `_executeCommand` resolves the matchers' `${workspaceFolder}` (`_collectMatcherVariables`)
+    /// of a task without a folder against `folders[0]`, as its command.
+    #[gpui::test]
+    fn a_task_without_a_folder_resolves_its_matchers_file_prefix_against_the_first_folder(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("rscode-folderless-matcher-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let workspace = config::workspace::Workspace { file: None, folders: vec![config::workspace::WorkspaceFolder::file(dir.clone(), "folder".into())], transient: false };
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let resources = workbench.update(cx, |workbench, _| {
+            workbench.tasks = TaskService::new(&[]);
+            let task = Task { id: "m".into(), label: "m".into(), problem_matchers: vec![json!("$gulp-tsc")], ..Task::default() };
+            let mut collector = workbench.task_collector(&task).unwrap();
+            let mut changes = Vec::new();
+            collector.process_line("src/a.ts(1,2): 1 broken", &WorkbenchMarkers(workbench), &mut changes);
+            collector.done(&WorkbenchMarkers(workbench), &mut changes);
+            changes.into_iter().filter_map(|change| match change {
+                MarkerChange::Set { resource, .. } => Some(resource),
+                MarkerChange::Remove { .. } => None,
+            }).collect::<Vec<_>>()
+        });
+        assert_eq!(resources, [dir.join("src/a.ts")]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// problemCollectors.ts `openModels` follows `modelService.onModelAdded`: a file shown only in another group is
     /// open for `applyTo: openDocuments`.
     #[gpui::test]
@@ -1152,7 +1177,7 @@ mod tests {
         use config::workspace::Workspace;
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("vsrustium-remove-folder-two-case-veto-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rscode-remove-folder-two-case-veto-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for folder in ["User", "Folder", "folder"] {
             std::fs::create_dir_all(dir.join(folder)).unwrap();
@@ -1180,6 +1205,7 @@ mod tests {
         let folders = workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| folder.name.clone()).collect::<Vec<_>>());
         assert_eq!(folders, ["folder"]);
         assert!(workbench.read_with(cx, |workbench, _| workbench.running_tasks().iter().any(|task| task.label == "watch")), "the task of `folder` is not terminated");
+        assert!(workbench.read_with(cx, |workbench, _| workbench.debug.sessions.iter().any(|session| session.id == "s")), "the debug session of `folder` is not stopped");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

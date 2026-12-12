@@ -125,7 +125,7 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
 fn removing_a_root_takes_the_folder_in_the_arguments_path_case_only(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-two-case-roots-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-two-case-roots-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for folder in ["User", "Folder", "folder"] {
         std::fs::create_dir_all(dir.join(folder)).unwrap();
@@ -414,7 +414,7 @@ fn removing_roots_takes_the_focused_selection_and_never_an_editor_that_is_not_th
 }
 
 /// A folder of another scheme is read by its file system provider (none here), never from the disk at its path:
-/// search, quick open's relative paths, the terminal and file dialog folders, debug and tasks, and the folder's
+/// search, quick open's relative paths, the terminal and file dialog folders, debug, and the folder's
 /// extension recommendations take the `file` folder only (searchService.ts by scheme, historyService.ts
 /// `getLastActiveWorkspaceRoot(Schemas.file)`, workspaceExtensionsConfig.ts through the file service).
 #[gpui::test]
@@ -456,7 +456,7 @@ fn without_a_folder_a_task_takes_the_first_folder_and_send_sequence_a_file_folde
     let (dir, workbench, cx) = workbench_with_a_vfs_folder("default-folder", cx);
     assert_eq!(send_workspace_folder(&dir.join("folder"), &workbench, cx), dir.join("folder").to_string_lossy(), "send sequence: the file folder");
     let vfs = workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders[0].fs_path().to_path_buf());
-    let execution = json!({ "process": "vsrustium-no-such-task-process", "args": ["${workspaceFolder}"] });
+    let execution = json!({ "process": "rscode-no-such-task-process", "args": ["${workspaceFolder}"] });
     let task = crate::tasks::configuration::Task { id: "no-folder".into(), label: "no-folder".into(), execution: Some(execution), ..Default::default() };
     let args = workbench.update_in(cx, |workbench, window, cx| {
         drop(workbench.run_task(task, window, cx));
@@ -465,7 +465,6 @@ fn without_a_folder_a_task_takes_the_first_folder_and_send_sequence_a_file_folde
     });
     assert_eq!(args, [vfs.to_string_lossy()], "a task: the first folder, the vfs one");
     std::fs::remove_dir_all(dir).unwrap();
-    // variableResolver.ts `getFolderUri`: no `file` folder to resolve against, so the error and nothing sent.
     let (dir, workbench, cx) = workbench_with_folders("send-vfs-only", &["vfs"], json!({}), cx);
     // terminal.sendSequence.contribution.ts resolves only `if (instance)`: no terminal, no error.
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.terminal.sendSequence", vec![json!({ "text": "${workspaceFolder}" })], window, cx)));
@@ -473,9 +472,20 @@ fn without_a_folder_a_task_takes_the_first_folder_and_send_sequence_a_file_folde
     assert_eq!(notified, Vec::<String>::new(), "no terminal: nothing resolved");
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.terminal.sendSequence", vec![], window, cx)));
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()), "no terminal: no sequence input");
+    // variableResolver.ts `getFolderUri`: no `file` folder to resolve against, so the error and nothing sent.
     assert_eq!(send_workspace_folder(&dir, &workbench, cx), "", "send sequence: nothing without a file folder");
     let errors = workbench.update(cx, |workbench, _| workbench.notifications.model.items.drain(..).map(|item| item.message.raw).collect::<Vec<_>>());
     assert_eq!(errors, ["Variable workspaceFolder can not be resolved. Please open a folder."]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// historyService.ts `getLastActiveWorkspaceRoot` takes `getWorkspaceFolder` of the last editor: the nearest folder,
+/// not the first one in the list that holds it.
+#[gpui::test]
+fn send_sequence_takes_the_nearest_folder_of_the_last_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_folders("nearest-root", &["folder", "folder/sub"], json!({}), cx);
+    workbench.update(cx, |workbench, _| workbench.quick_access.editor_history.entries.insert(0, dir.join("folder/sub/sub/marker.json")));
+    assert_eq!(send_workspace_folder(&dir, &workbench, cx), dir.join("folder/sub").to_string_lossy());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

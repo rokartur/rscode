@@ -121,12 +121,12 @@ impl Workspace {
         Workspace { transient: raw["transient"] == true, file: Some(file), folders }
     }
 
-    /// `Workspace.getFolder`: the folder closest to `resource`, compared ignoring case as macOS paths are.
+    /// `Workspace.getFolder`: the folder closest to `resource`, compared as `local_folder_key` (case kept on Linux).
     pub fn folder_of(&self, resource: &Path) -> Option<&WorkspaceFolder> {
-        let resource = comparison_key(resource);
+        let resource = local_folder_key(resource);
         self.folders
             .iter()
-            .filter(|folder| resource.starts_with(&comparison_key(folder.fs_path())))
+            .filter(|folder| resource.starts_with(&local_folder_key(folder.fs_path())))
             .max_by_key(|folder| folder.fs_path().components().count())
     }
 
@@ -134,12 +134,12 @@ impl Workspace {
     /// `TernarySearchTree.forUris` keys by scheme before the path; a `file` folder compared as `folder_of`, another
     /// scheme's by path components, case kept.
     pub fn folder_of_resource(&self, scheme: &str, path: &Path) -> Option<&WorkspaceFolder> {
-        let key = comparison_key(path);
+        let key = local_folder_key(path);
         self.folders
             .iter()
             .filter(|folder| folder.uri().scheme == scheme)
             .filter(|folder| match folder.local_path() {
-                Some(folder) => key.starts_with(&comparison_key(folder)),
+                Some(folder) => key.starts_with(&local_folder_key(folder)),
                 None => path.starts_with(folder.fs_path()),
             })
             .max_by_key(|folder| folder.fs_path().components().count())
@@ -201,11 +201,9 @@ fn local_folder(path: PathBuf, name: Option<&str>) -> WorkspaceFolder {
     WorkspaceFolder::file(path, name)
 }
 
-/// `extUri.getComparisonKey` of a folder: a `file` folder's path, its case kept on Linux, where the disk provider is
-/// `PathCaseSensitive` (as `Uri::is_equal_biased_ignore_path_case`), else as `comparison_key` folds it; another
-/// scheme's URI as `toString` writes it (authority and a drive letter lowercased, fragment kept), path case kept, as no
-/// file system provider here says its paths ignore case. The two never equal each other: a path does not start with
-/// `<scheme>:`.
+/// `extUri.getComparisonKey` of a folder: a `file` folder's path as `local_folder_key` keys it; another scheme's URI as
+/// `toString` writes it (authority and a drive letter lowercased, fragment kept), path case kept, as no file system
+/// provider here says its paths ignore case. The two never equal each other: a path does not start with `<scheme>:`.
 pub fn folder_key(folder: &WorkspaceFolder) -> String {
     match folder.local_path() {
         Some(path) => local_folder_key(path),
@@ -213,7 +211,8 @@ pub fn folder_key(folder: &WorkspaceFolder) -> String {
     }
 }
 
-/// `extUri.getComparisonKey` of a `file` folder's path: its case kept on Linux, else as `comparison_key` folds it.
+/// `extUri.getComparisonKey` of a `file` path: its case kept on Linux, where the disk provider is `PathCaseSensitive`,
+/// else as `comparison_key` folds it.
 pub fn local_folder_key(path: &Path) -> String {
     if cfg!(target_os = "linux") { format!("{}/", path.to_string_lossy().trim_end_matches('/')) } else { comparison_key(path) }
 }
@@ -455,9 +454,16 @@ mod tests {
         assert_eq!(found(&workspace, "memfs", "/w/x"), None);
         let reverse = Workspace { file: None, folders: vec![memfs("/w"), local("/w/sub")], transient: false };
         assert_eq!(found(&reverse, "file", "/w/x"), None);
-        assert_eq!(found(&reverse, "file", "/W/SUB/x"), Some("file:///w/sub".to_owned()), "a file folder compared as folder_of");
+        let other_case = (!cfg!(target_os = "linux")).then(|| "file:///w/sub".to_owned());
+        assert_eq!(found(&reverse, "file", "/W/SUB/x"), other_case, "a file folder's path case counts on Linux only");
         assert_eq!(found(&reverse, "memfs", "/w/sub/x"), Some("memfs:/w".to_owned()));
         assert_eq!(found(&reverse, "memfs", "/W/x"), None, "another scheme's path case kept");
+        // Linux keeps `Folder` and `folder` as two folders (`folder_key`), so each takes its own resources.
+        let two_case = Workspace { file: None, folders: vec![local("/x/Folder"), local("/x/folder")], transient: false };
+        if cfg!(target_os = "linux") {
+            assert_eq!(found(&two_case, "file", "/x/Folder/a"), Some("file:///x/Folder".to_owned()));
+            assert_eq!(two_case.folder_of(Path::new("/x/Folder/a")).map(WorkspaceFolder::fs_path), Some(Path::new("/x/Folder")));
+        }
     }
 
     /// `extUri.isEqualOrParent(URI.file(path), folder.uri)`: a `file` folder holds the paths below it and itself, a

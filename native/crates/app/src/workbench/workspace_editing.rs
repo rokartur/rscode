@@ -660,7 +660,7 @@ fn same_folder(a: &WorkspaceFolder, b: &WorkspaceFolder) -> bool {
     folder_key(a) == folder_key(b)
 }
 
-pub(super) fn same_path(a: &Path, b: &Path) -> bool {
+fn same_path(a: &Path, b: &Path) -> bool {
     let separators = ['/', std::path::MAIN_SEPARATOR];
     a.to_string_lossy().to_lowercase().trim_end_matches(separators) == b.to_string_lossy().to_lowercase().trim_end_matches(separators)
 }
