@@ -77,12 +77,12 @@ pub(super) const FONT_FAMILY: EditorOption<String> = EditorOption { key: "editor
 /// `EditorFontSize.validate`: 0 is the default, else clamped to 6 to 100.
 pub(super) const FONT_SIZE: EditorOption<f32> = EditorOption { key: "editor.fontSize", validate: |value| match float(value, DEFAULT_FONT_SIZE as f64) { 0. => DEFAULT_FONT_SIZE, size => size.clamp(6., 100.) as f32 } };
 /// `EditorFontWeight.validate`: "normal" (400), "bold" (700), else a number clamped to 1 to 1000; anything else is "normal".
-pub(super) const FONT_WEIGHT: EditorOption<f32> = EditorOption {
+pub(super) const FONT_WEIGHT: EditorOption<gpui::FontWeight> = EditorOption {
     key: "editor.fontWeight",
     validate: |value| match value.as_str() {
-        Some("normal") => 400.,
-        Some("bold") => 700.,
-        _ => clamped_int(value, 400, 1, 1000) as f32,
+        Some("normal") => gpui::FontWeight::NORMAL,
+        Some("bold") => gpui::FontWeight::BOLD,
+        _ => gpui::FontWeight(clamped_int(value, 400, 1, 1000) as f32),
     },
 };
 pub(super) const GLYPH_MARGIN: EditorOption<bool> = EditorOption { key: "editor.glyphMargin", validate: |value| boolean(value, true) };

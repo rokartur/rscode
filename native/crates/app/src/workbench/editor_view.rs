@@ -1383,7 +1383,7 @@ impl Workbench {
             .flex_1()
             .relative()
             .overflow_hidden()
-            .font_family(metrics.font_family).font_weight(metrics.font_weight)
+            .font_family(metrics.font_family)
             .text_size(px(metrics.font_size))
             .line_height(px(metrics.line_height))
             .when(!inactive, |area| area.track_focus(&self.editor_focus))
@@ -1545,7 +1545,7 @@ impl Workbench {
                         }),
                     ))
                     // editorScrollbar.ts clips the lines at contentWidth: the column right of the minimap stays empty.
-                    .child(div().absolute().left_0().right(px(minimap_width - margin_shift)).top_0().bottom_0().overflow_hidden().child(div().absolute().left_0().right_0().top(px(lines_top)).children(rows)))
+                    .child(div().absolute().left_0().right(px(minimap_width - margin_shift)).top_0().bottom_0().overflow_hidden().child(div().absolute().left_0().right_0().top(px(lines_top)).font_weight(metrics.font_weight).children(rows)))
                     .children(self.marker_navigation_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.quick_diff_widget(editor, metrics, window, cx))
                     .children(self.references_peek_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
@@ -1571,7 +1571,7 @@ impl Workbench {
             // minimap.css: the sticky scroll and the minimap share z-index 4, so the minimap, later in the DOM, paints over it.
             // testing.css: the coverage toolbar's z-index 1 is under the sticky scroll and the minimap.
             .children(self.coverage_toolbar(editor, window, cx))
-            .child(shifted().children(self.sticky_scroll_widget(editor, metrics, window, cx)))
+            .child(shifted().font_weight(metrics.font_weight).children(self.sticky_scroll_widget(editor, metrics, window, cx)))
             .children(self.minimap(editor, cx))
             .child(
                 shifted()
@@ -1584,7 +1584,7 @@ impl Workbench {
                         shifted
                             .children(self.editor_message_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                             .children(self.standalone_color_picker_widget(editor, metrics.content_left(), metrics.char_width, cx))
-                            .children(self.ghost_text_lines(editor, metrics.content_left()))
+                            .children(self.ghost_text_lines(editor, metrics.content_left(), metrics.font_weight))
                             .children(self.inline_completions_hints_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                             .children(self.inspect_tokens_widget(editor, metrics.content_left(), metrics.char_width, window))
                     }),

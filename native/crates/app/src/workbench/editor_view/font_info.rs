@@ -95,14 +95,14 @@ impl Workbench {
     }
 }
 
-pub(in crate::workbench) fn bare_font_info(family: &'static str, weight: f32, font_size: f32, line_height: f32, zoom: f32) -> EditorFont {
+pub(in crate::workbench) fn bare_font_info(family: &'static str, weight: FontWeight, font_size: f32, line_height: f32, zoom: f32) -> EditorFont {
     let line_height = match line_height {
         0. => GOLDEN_LINE_HEIGHT_RATIO * font_size,
         height if height < MINIMUM_LINE_HEIGHT => height * font_size,
         height => height,
     };
     let line_height = line_height.round().max(MINIMUM_LINE_HEIGHT);
-    EditorFont { family, weight: FontWeight(weight), size: font_size * zoom, line_height: (line_height * zoom).trunc() }
+    EditorFont { family, weight, size: font_size * zoom, line_height: (line_height * zoom).trunc() }
 }
 
 /// A generic `monospace`, first installed wins: the Linux and Windows text systems match only installed family

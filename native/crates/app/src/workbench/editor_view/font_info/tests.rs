@@ -5,11 +5,11 @@ use super::*;
 #[test]
 fn the_line_height_follows_the_font_size_like_upstream() {
     let golden = if cfg!(target_os = "macos") { 1.5 } else { 1.35 };
-    assert_eq!(bare_font_info(EDITOR_FONT, 400., 12., 0., 1.), EditorFont { family: EDITOR_FONT, weight: gpui::FontWeight::NORMAL, size: 12., line_height: (12. * golden as f32).round() });
-    assert_eq!(bare_font_info(EDITOR_FONT, 400., 13.5, 1.6, 1.).line_height, 22.);
-    assert_eq!(bare_font_info(EDITOR_FONT, 400., 12., 30., 1.).line_height, 30.);
-    assert_eq!(bare_font_info(EDITOR_FONT, 400., 6., 1., 1.).line_height, 8.);
-    let zoomed = bare_font_info(EDITOR_FONT, 400., 12., 18., 1.1);
+    assert_eq!(bare_font_info(EDITOR_FONT, gpui::FontWeight::NORMAL, 12., 0., 1.), EditorFont { family: EDITOR_FONT, weight: gpui::FontWeight::NORMAL, size: 12., line_height: (12. * golden as f32).round() });
+    assert_eq!(bare_font_info(EDITOR_FONT, gpui::FontWeight::NORMAL, 13.5, 1.6, 1.).line_height, 22.);
+    assert_eq!(bare_font_info(EDITOR_FONT, gpui::FontWeight::NORMAL, 12., 30., 1.).line_height, 30.);
+    assert_eq!(bare_font_info(EDITOR_FONT, gpui::FontWeight::NORMAL, 6., 1., 1.).line_height, 8.);
+    let zoomed = bare_font_info(EDITOR_FONT, gpui::FontWeight::NORMAL, 12., 18., 1.1);
     assert!((zoomed.size - 13.2).abs() < 1e-4);
     assert_eq!(zoomed.line_height, 19.);
 }

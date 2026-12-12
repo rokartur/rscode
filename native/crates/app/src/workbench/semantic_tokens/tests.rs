@@ -205,6 +205,16 @@ fn the_overlay_replaces_only_the_properties_a_semantic_token_sets() {
     assert_eq!(overlaid, [(0..2, base), (2..5, merged), (5..10, base), (12..14, outside)]);
 }
 
+#[test]
+fn a_semantic_token_that_is_not_bold_takes_the_editor_weight() {
+    let base = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..HighlightStyle::default() };
+    let not_bold = highlight(&TokenStyle { bold: Some(false), ..TokenStyle::default() });
+    let bold = highlight(&TokenStyle { bold: Some(true), ..TokenStyle::default() });
+    let overlaid = overlay_semantic_styles(vec![(0..4, base)], &[(0..2, not_bold), (2..4, bold), (6..8, not_bold)]);
+    // No weight on the run, so the line's `editor.fontWeight` applies, as a token without `mtkb`.
+    assert_eq!(overlaid, [(0..2, HighlightStyle::default()), (2..4, base), (6..8, HighlightStyle::default())]);
+}
+
 #[gpui::test]
 fn the_document_delay_follows_the_providers_answer_time(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open(cx, "debounce", DOCUMENT_REGISTER, DOCUMENT_HANDLE);

@@ -848,12 +848,12 @@ impl Workbench {
     }
 
     /// `AdditionalLinesWidget`: each ghost text's other lines in the view zone below its line.
-    pub(super) fn ghost_text_lines(&self, editor: &OpenEditor, content_left: f32) -> Vec<AnyElement> {
+    pub(super) fn ghost_text_lines(&self, editor: &OpenEditor, content_left: f32, font_weight: gpui::FontWeight) -> Vec<AnyElement> {
         let line_height = self.editors.viewport.line_height;
         let mut elements = Vec::new();
         for (zone, lines) in &self.inline_completions.zones {
             let Some(top) = editor.view_zone_top(*zone, self.editors.viewport) else { continue };
-            let mut column = div().absolute().left(px(content_left - editor.scroll.left)).top(px(top - editor.scroll.top)).flex().flex_col();
+            let mut column = div().absolute().left(px(content_left - editor.scroll.left)).top(px(top - editor.scroll.top)).font_weight(font_weight).flex().flex_col();
             for line in lines {
                 column = column.child(self.ghost_text_row(crate::editor::expand_tabs(line, editor.document().indentation.tab_size), true).h(px(line_height)));
             }
