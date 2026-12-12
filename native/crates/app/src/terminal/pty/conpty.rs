@@ -8,11 +8,12 @@ use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedSender;
-use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole};
+use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
+use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, PSEUDOCONSOLE_INHERIT_CURSOR, ResizePseudoConsole};
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
@@ -26,18 +27,21 @@ pub struct Pty {
     console: HPCON,
     input: File,
     process: Arc<OwnedHandle>,
-    executable: String,
+    /// windowsShellHelper.ts `shellTitle`, the started file's name until the first check.
+    shell_name: Arc<Mutex<String>>,
     cwd: String,
     pub pid: i32,
 }
 
 impl Pty {
-    pub fn spawn(executable: &Path, args: &[String], cwd: &Path, env: &HashMap<String, String>, cols: u16, rows: u16, events: UnboundedSender<PtyEvent>) -> io::Result<Pty> {
+    pub fn spawn(executable: &Path, args: &[String], cwd: &Path, env: &HashMap<String, String>, cols: u16, rows: u16, conpty_inherit_cursor: bool, events: UnboundedSender<PtyEvent>) -> io::Result<Pty> {
         let (console_input, input) = pipe()?;
         let (output, console_output) = pipe()?;
         let mut console: HPCON = 0;
+        // node-pty conpty.cc: the console asks for the cursor (DSR) and starts there instead of repainting from the top.
+        let flags = if conpty_inherit_cursor { PSEUDOCONSOLE_INHERIT_CURSOR } else { 0 };
         // SAFETY: both pipe ends are open; the console duplicates them, so ours close at the end of this function.
-        check_hresult(unsafe { CreatePseudoConsole(size(cols, rows), console_input.as_raw_handle(), console_output.as_raw_handle(), 0, &mut console) })?;
+        check_hresult(unsafe { CreatePseudoConsole(size(cols, rows), console_input.as_raw_handle(), console_output.as_raw_handle(), flags, &mut console) })?;
         let started = start_process(console, executable, args, cwd, env);
         let (process, pid) = match started {
             Ok(started) => started,
@@ -48,8 +52,12 @@ impl Pty {
             }
         };
         let process = Arc::new(process);
+        let shell_name = Arc::new(Mutex::new(process_name(&executable.to_string_lossy())));
+        // The last output not followed by a shell check yet.
+        let unchecked_output: Arc<Mutex<Option<Instant>>> = Arc::default();
         let mut reader = output;
         let data_events = events.clone();
+        let output_at = unchecked_output.clone();
         std::thread::Builder::new().name("pty-read".into()).spawn(move || {
             let mut buffer = vec![0; 64 * 1024];
             loop {
@@ -59,21 +67,36 @@ impl Pty {
                         if data_events.unbounded_send(PtyEvent::Data(buffer[..read].to_vec())).is_err() {
                             break;
                         }
+                        *output_at.lock().unwrap() = Some(Instant::now());
                     }
                 }
             }
         })?;
         let waited = process.clone();
+        let tracked_name = shell_name.clone();
         std::thread::Builder::new().name("pty-wait".into()).spawn(move || {
-            let mut code = 0;
+            // windowsShellHelper.ts `checkShell`: 500 ms after the output stops (`@debounce(500)`), 300 ms more for the
+            // shell to start what it runs, then the process tree is read again.
             // SAFETY: the process handle stays open while `waited` holds it.
+            while unsafe { WaitForSingleObject(waited.as_raw_handle(), 100) } == WAIT_TIMEOUT {
+                let due = unchecked_output.lock().unwrap().is_some_and(|at| at.elapsed() >= Duration::from_millis(500));
+                if !due {
+                    continue;
+                }
+                *unchecked_output.lock().unwrap() = None;
+                std::thread::sleep(Duration::from_millis(300));
+                if let Some(name) = crate::ps::shell_name(pid) {
+                    *tracked_name.lock().unwrap() = process_name(&name);
+                }
+            }
+            let mut code = 0;
+            // SAFETY: as above.
             let exited = unsafe { WaitForSingleObject(waited.as_raw_handle(), INFINITE) == 0 && GetExitCodeProcess(waited.as_raw_handle(), &mut code) != 0 };
             // windowsPtyAgent.ts flushes the output for FLUSH_DATA_INTERVAL (1 s) after the shell exited.
             std::thread::sleep(std::time::Duration::from_secs(1));
             let _ = events.unbounded_send(PtyEvent::Exit(exited.then_some(code as i32)));
         })?;
-        let executable = executable.to_string_lossy().into_owned();
-        Ok(Pty { console, input, process, executable, cwd: cwd.to_string_lossy().into_owned(), pid: pid as i32 })
+        Ok(Pty { console, input, process, shell_name, cwd: cwd.to_string_lossy().into_owned(), pid: pid as i32 })
     }
 
     pub fn write(&mut self, data: &[u8]) {
@@ -96,9 +119,9 @@ impl Pty {
         crate::ps::child_pids(self.pid as u32).is_some_and(|children| !children.is_empty())
     }
 
-    /// windowsTerminal.ts `process`: the name of the file the terminal started.
+    /// The innermost shell or the program it runs (windowsShellHelper.ts `onShellNameChanged`).
     pub fn foreground_process(&self) -> Option<String> {
-        Some(self.executable.clone())
+        Some(self.shell_name.lock().unwrap().clone())
     }
 
     /// terminalProcess.ts `getCwd` on Windows: the initial cwd, as no API reads another process's.
@@ -117,6 +140,11 @@ impl Drop for Pty {
         // SAFETY: the console is closed only here.
         std::thread::spawn(move || unsafe { ClosePseudoConsole(console) });
     }
+}
+
+/// terminalInstance.ts `_updateTitleProperties` on Windows: `path.win32.parse(title).name`.
+fn process_name(file: &str) -> String {
+    Path::new(file).file_stem().map_or_else(|| file.to_owned(), |stem| stem.to_string_lossy().into_owned())
 }
 
 fn size(cols: u16, rows: u16) -> COORD {

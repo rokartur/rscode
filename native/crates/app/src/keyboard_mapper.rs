@@ -5,6 +5,7 @@
 
 #[cfg(test)]
 pub(crate) mod tests;
+pub mod windows;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -15,6 +16,7 @@ use crate::keybindings::key_codes::KEY_CODES;
 use crate::keybindings::scan_codes::SCAN_CODE_INFO;
 use crate::keybindings::{Chord, OS, Os, aria_modifier_labels, electron_key, ui_modifier_labels, user_settings_modifier_labels, with_modifiers};
 use crate::keyboard_layout::KeyEvent;
+use self::windows::WindowsKeyboardMapper;
 
 /// `ScanCodeChord`: `scan_code` indexes `SCAN_CODE_INFO`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -111,6 +113,18 @@ pub fn install(mapper: Option<KeyboardMapper>) {
     *CURRENT.write().expect("the keyboard mapper lock is never poisoned") = mapper.map(Arc::new);
 }
 
+/// The current layout's mapper on Windows, where nativeKeyboardLayout.ts makes a `WindowsKeyboardMapper` for every
+/// layout; none with `keyboard.dispatch: keyCode`, in tests and elsewhere.
+static CURRENT_WINDOWS: RwLock<Option<Arc<WindowsKeyboardMapper>>> = RwLock::new(None);
+
+pub fn current_windows() -> Option<Arc<WindowsKeyboardMapper>> {
+    CURRENT_WINDOWS.read().expect("the keyboard mapper lock is never poisoned").clone()
+}
+
+pub fn install_windows(mapper: Option<WindowsKeyboardMapper>) {
+    *CURRENT_WINDOWS.write().expect("the keyboard mapper lock is never poisoned") = mapper.map(Arc::new);
+}
+
 /// The layout info and settings the installed mapper was made for.
 static INSTALLED_FOR: Mutex<Option<(Value, bool, bool)>> = Mutex::new(None);
 
@@ -122,7 +136,11 @@ pub fn refresh(dispatch_key_code: bool, map_alt_gr_to_ctrl_alt: bool) -> bool {
     if installed_for.as_ref() == Some(&signature) {
         return false;
     }
-    install(for_layout(&signature.0, &crate::keyboard_layout::current_raw_mapping(), dispatch_key_code, map_alt_gr_to_ctrl_alt));
+    let raw_mapping = crate::keyboard_layout::current_raw_mapping();
+    match OS {
+        Os::Windows => install_windows((!dispatch_key_code).then(|| WindowsKeyboardMapper::new(signature.0["name"] == "00000409", &raw_mapping, map_alt_gr_to_ctrl_alt))),
+        _ => install(for_layout(&signature.0, &raw_mapping, dispatch_key_code, map_alt_gr_to_ctrl_alt)),
+    }
     *installed_for = Some(signature);
     true
 }
@@ -155,11 +173,26 @@ fn is_us_standard(layout_info: &Value) -> bool {
 /// (`resolveKeyboardEvent`), standing for the key code it types first; else the key code chord of GPUI's key name.
 pub fn event_chord(keystroke: &gpui::Keystroke) -> Chord {
     let fallback = Chord::from_keystroke(keystroke);
+    #[cfg(target_os = "windows")]
+    if let Some(mapper) = current_windows() {
+        return mapper.resolve_keyboard_event(windows_event_chord(keystroke, fallback), false);
+    }
     let Some(mapper) = current() else { return fallback };
     let Some(event) = crate::keyboard_layout::current_key_event() else { return fallback };
     let chord = mapper.resolve_keyboard_event(event, Some(fallback.key), false);
     let key = mapper.key_code_of(&chord).unwrap_or(fallback.key);
     Chord { ctrl: chord.ctrl, shift: chord.shift, alt: chord.alt, meta: chord.meta, key, scan_code: Some(chord.scan_code) }
+}
+
+/// The event's key code as Electron reads it on Windows, the virtual key: GPUI names the character the key types, which
+/// `VkKeyScanEx` turns back into the key and its Shift state (GPUI drops Shift for the characters it shifts).
+#[cfg(target_os = "windows")]
+fn windows_event_chord(keystroke: &gpui::Keystroke, fallback: Chord) -> Chord {
+    let Some((vkey, shift)) = crate::keyboard_layout::virtual_key(&keystroke.key) else { return fallback };
+    match self::windows::native_key_code(vkey) {
+        0 => fallback,
+        key => Chord { key, shift: fallback.shift || shift, ..fallback },
+    }
 }
 
 pub struct KeyboardMapper {

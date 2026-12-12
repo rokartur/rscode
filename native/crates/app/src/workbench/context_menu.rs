@@ -55,7 +55,7 @@ pub struct ContextMenu {
     /// The pending submenu show or hide.
     submenu_timer: Option<Task<()>>,
     /// `keyboard-navigation`: the last input was a key, so the focused item shows its selection border.
-    keyboard_navigation: bool,
+    pub(super) keyboard_navigation: bool,
     /// `ModifierKeyEmitter.keyStatus.altKey`: items with an `alt` command show it instead.
     alt: bool,
     /// Item mouse ups run their action only 100ms after the menu showed (`runOnceToEnableMouseUp`).
@@ -73,6 +73,10 @@ pub struct ContextMenu {
     pub(super) add_tab_button: Option<Bounds<Pixels>>,
     /// `.add-tab-menu-entry-description` after the first entry's label.
     pub(super) first_description: Option<&'static str>,
+    /// A menu of the custom menu bar, whose hiding leaves the bar's focus (menubar.ts `onWillRun`, its blur).
+    pub(super) menubar: bool,
+    /// menu.ts `enableMnemonics`: the items underline their mnemonics and a mnemonic key runs its item.
+    pub(super) mnemonics: bool,
     focus: FocusHandle,
     /// None when nothing had focus, as a title bar right-click in a window without editors.
     pub(super) focus_to_return: Option<FocusHandle>,
@@ -155,6 +159,8 @@ impl Workbench {
             remember_primary_action: false,
             add_tab_button: None,
             first_description: None,
+            menubar: false,
+            mnemonics: false,
             focus,
             focus_to_return,
             shown: self.context_menus_shown,
@@ -301,6 +307,9 @@ impl Workbench {
                 None => window.blur(cx),
             }
         }
+        if menu.menubar {
+            self.menubar_menu_hidden(window, cx);
+        }
         // The menu's context view covered the pointer, so the reference left the hover target under it (and dropped
         // the right click's hide): the move below enters it again and its hover shows after the delay.
         self.leave_hover_target(cx);
@@ -332,6 +341,23 @@ impl Workbench {
             }
             self.run_context_menu_item(level, index, true, window, cx);
             return true;
+        }
+        // menu.ts `enableMnemonics`: one item of the key runs (a submenu opens), several take the focus in turn.
+        if menu.mnemonics && !keystroke.modifiers.control && !keystroke.modifiers.platform {
+            let key = keystroke.key.as_str();
+            let items: Vec<usize> = (0..open.actions.len()).filter(|index| is_focusable(&open.actions[*index]) && action_mnemonic(&open.actions[*index]).as_deref() == Some(key)).collect();
+            match items.as_slice() {
+                [] => {}
+                [index] => {
+                    let index = *index;
+                    self.run_context_menu_item(level, index, false, window, cx);
+                    return true;
+                }
+                several => {
+                    open.focused = several.iter().copied().find(|index| Some(*index) > open.focused).or(several.first().copied());
+                    return true;
+                }
+            }
         }
         if keystroke.modifiers.modified() {
             return false;
@@ -406,6 +432,10 @@ impl Workbench {
             .occlude()
             // The pointer leaving the menus unfocuses their items (`MOUSE_OUT`); `on_hover` would also fire on key presses.
             .on_mouse_move(cx.listener(|workbench, event: &gpui::MouseMoveEvent, window, cx| {
+                // menubar.ts: the pointer over another title of the menu bar opens its menu instead.
+                if workbench.context_menu.as_ref().is_some_and(|menu| menu.menubar) {
+                    return workbench.menubar_block_mouse_move(event.position, window, cx);
+                }
                 let Some(menu) = workbench.context_menu.as_ref().filter(|menu| !menu.keyboard_navigation) else { return };
                 let on_add_tab_button = menu.add_tab_button.is_some_and(|button| button.contains(&event.position));
                 let focused = on_add_tab_button.then_some(0);
@@ -551,7 +581,8 @@ impl Workbench {
                     .px(px(LABEL_PADDING))
                     .line_height(px(FONT_SIZE))
                     .when(!enabled, |label| label.text_color(self.color("disabledForeground")))
-                    .child(mnemonic_menu_label(title)),
+                    .when(!menu.mnemonics, |label| label.child(mnemonic_menu_label(title)))
+                    .when(menu.mnemonics, |label| label.child(super::menubar::underlined_mnemonic(title))),
             )
             // editorAddTabControl.css: `flex: 0 0 auto` at 0.7 opacity, right after the label's padding.
             .children(menu.first_description.filter(|_| level == 0 && index == 0).map(|description| div().flex_none().opacity(0.7).child(description)))
@@ -639,7 +670,7 @@ fn anchor_rect(anchor: Bounds<Pixels>) -> Bounds<f32> {
 }
 
 /// `focusNext` from `start`, looping and skipping separators and disabled items (`focusOnlyEnabledItems`).
-fn focus_next(actions: &[MenuAction], start: usize) -> Option<usize> {
+pub(super) fn focus_next(actions: &[MenuAction], start: usize) -> Option<usize> {
     let mut index = start;
     loop {
         index = (index + 1) % actions.len();
@@ -662,6 +693,13 @@ fn focus_previous(actions: &[MenuAction], start: usize) -> Option<usize> {
         if index == start {
             return None;
         }
+    }
+}
+
+fn action_mnemonic(action: &MenuAction) -> Option<String> {
+    match action {
+        MenuAction::Command { title, .. } | MenuAction::Submenu { title, .. } => super::menubar::mnemonic(title),
+        MenuAction::Separator => None,
     }
 }
 

@@ -48,7 +48,6 @@ fn accept(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext)
 }
 
 #[gpui::test]
-#[cfg_attr(windows, ignore = "the simple dialog has no drive paths or `\\` separator yet (port/ledger.md M24)")]
 fn the_simple_dialog_lists_a_folder_and_picks_a_typed_file(cx: &mut gpui::TestAppContext) {
     let dir = std::env::temp_dir().join(format!("code-gpui-simple-dialog-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -56,14 +55,16 @@ fn the_simple_dialog_lists_a_folder_and_picks_a_typed_file(cx: &mut gpui::TestAp
     std::fs::write(dir.join("a.txt"), "").unwrap();
     std::fs::write(dir.join(".hidden"), "").unwrap();
     std::fs::write(dir.join("sub/f.txt"), "").unwrap();
-    let folder = dir.to_string_lossy().into_owned();
+    // simpleFileDialog.ts `pathFromUri` shows the drive letter uppercase.
+    let folder = crate::quick_input::normalize_drive_letter(&dir.to_string_lossy());
+    let separator = std::path::MAIN_SEPARATOR;
     let settings = std::env::temp_dir().join(format!("code-gpui-simple-dialog-settings-{}", std::process::id()));
     let (workbench, cx) = workbench(&settings, cx);
 
     let dialog = FileDialog { files: true, default_path: Some(dir.clone()), ..FileDialog::default() };
     let picked = workbench.update(cx, |workbench, cx| workbench.show_open_dialog(dialog, cx));
     cx.run_until_parked();
-    assert_eq!(shown(&workbench, cx), (format!("{folder}/"), None, vec!["..".into(), "sub".into(), ".hidden".into(), "a.txt".into()]));
+    assert_eq!(shown(&workbench, cx), (format!("{folder}{separator}"), None, vec!["..".into(), "sub".into(), ".hidden".into(), "a.txt".into()]));
     type_text(&workbench, cx, "sub/");
     assert_eq!(shown(&workbench, cx).2, ["..", "f.txt"], "typing a folder with a slash lists it");
     type_text(&workbench, cx, "f.t");
@@ -74,7 +75,7 @@ fn the_simple_dialog_lists_a_folder_and_picks_a_typed_file(cx: &mut gpui::TestAp
     let dialog = FileDialog { title: Some("Save As".into()), default_path: Some(dir.join("a.txt")), ..FileDialog::default() };
     let saved = workbench.update(cx, |workbench, cx| workbench.show_save_dialog(dialog, cx));
     cx.run_until_parked();
-    assert_eq!(shown(&workbench, cx).0, format!("{folder}/a.txt"));
+    assert_eq!(shown(&workbench, cx).0, format!("{folder}{separator}a.txt"));
     accept(&workbench, cx);
     assert_eq!(shown(&workbench, cx).1.as_deref(), Some("a.txt already exists. Are you sure you want to overwrite it?"));
     accept(&workbench, cx);
@@ -90,7 +91,18 @@ fn paths_split_and_join_as_posix_uris() {
     assert_eq!(extname("/a/.hidden"), "");
     assert_eq!(join_path("/a/b/", "../c"), "/a/c");
     assert_eq!(relative_path("/a/b", "/a/c/d"), "../c/d");
-    assert_eq!(basename_with_trailing_slash("/a/b/"), "b/");
+    assert_eq!(basename_with_trailing_slash("/a/b/"), format!("b{}", std::path::MAIN_SEPARATOR));
     assert!(is_equal_or_parent_ignore_case("/A/b", "/a"));
     assert_eq!(root("/a/b"), "/");
+}
+
+/// On Windows a drive's root is its own parent, and the input shows `pathFromUri`: the drive letter upper case, `\`.
+#[cfg(windows)]
+#[test]
+fn windows_paths_stop_at_the_drive_and_show_backslashes() {
+    assert_eq!((dirname("/c:/a"), dirname("/c:/"), root("/c:/a/b")), ("/c:/".to_owned(), "/c:/".to_owned(), "/c:/".to_owned()));
+    assert_eq!(join_path("/c:/a/", ".."), "/c:/");
+    assert_eq!(remote_uri_from(r"C:\Users\a"), "/C:/Users/a");
+    assert_eq!((path_from("/c:/Users/a", true), path_from("/C:/", false)), (r"C:\Users\a\".to_owned(), r"C:\".to_owned()));
+    assert_eq!(fs_path("/c:/Users/a/"), std::path::PathBuf::from(r"C:\Users\a\"));
 }

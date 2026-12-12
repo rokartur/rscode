@@ -94,7 +94,6 @@ fn run_to_exit(instance: &mut TerminalInstance, mut receiver: futures::channel::
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "ConPTY repaints from the top without conptyInheritCursor (rscode#185)")]
 fn a_reused_terminal_runs_the_next_process_below_the_last_one_and_keeps_its_name() {
     let launch = |sh_script: &str, cmd_script: &str| ShellLaunchConfig { name: Some("first".into()), ..shell(sh_script, cmd_script) };
     let colors = dark_colors();
@@ -107,6 +106,65 @@ fn a_reused_terminal_runs_the_next_process_below_the_last_one_and_keeps_its_name
     assert_eq!(instance.exit_code, Some(Some(2)));
     assert_eq!([0, 1, 2].map(|line| screen_line(&instance, line)), ["one", "next", "two"]);
     assert_eq!(instance.title(), "first");
+}
+
+/// shellIntegration.ps1 run by Windows PowerShell under ConPTY, injected as terminalEnvironment.ts
+/// `getShellIntegrationInjection` does: the prompt turns command detection on and a typed command finishes with its
+/// line, read from the nonce'd `633;E`, and its exit code.
+#[cfg(windows)]
+#[test]
+fn windows_powershell_reports_its_commands_through_shell_integration() {
+    let env: HashMap<String, String> = std::env::vars().collect();
+    let executable = std::path::PathBuf::from(format!("{}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", env["SystemRoot"]));
+    let scripts = std::path::Path::new(env!("VSCODE_SRC")).join("src\\vs\\workbench\\contrib\\terminal\\common\\scripts");
+    let injection = injection::injection(&executable, &[], "nonce", &scripts, "", std::path::Path::new(""), "").expect("PowerShell is injected");
+    let launch = ShellLaunchConfig { executable, args: injection.args, cwd: std::env::temp_dir(), env: env.into_iter().chain(injection.env).collect(), nonce: "nonce".into(), ..Default::default() };
+    let colors = dark_colors();
+    let (mut instance, receiver) = TerminalInstance::new(1, launch, 80, 24, Config::default());
+    let mut receiver = receiver.expect("PowerShell spawned");
+    let mut events = Vec::new();
+    let mut typed = false;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && !events.iter().any(|event| matches!(event, shell_integration::ShellEvent::CommandFinished(_))) {
+        match receiver.try_recv() {
+            Ok(PtyEvent::Data(bytes)) => events.extend(instance.process(&bytes, &colors).shell_events),
+            Ok(PtyEvent::Exit(code)) => panic!("PowerShell exited with {code:?}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+        if !typed && events.contains(&shell_integration::ShellEvent::CommandDetectionAdded) {
+            instance.input("echo hi\r");
+            typed = true;
+        }
+    }
+    instance.kill();
+    let finished = events.iter().find_map(|event| match event {
+        shell_integration::ShellEvent::CommandFinished(command) => Some((command.command_line.as_str(), command.exit_code, command.is_trusted)),
+        _ => None,
+    });
+    assert_eq!(finished, Some(("echo hi", Some(0), true)), "{events:?}");
+}
+
+/// windowsShellHelper.ts: the tab starts with the shell's name without `.exe`, then names the program the shell runs
+/// once its output has been quiet for a moment.
+#[cfg(windows)]
+#[test]
+fn a_windows_terminal_names_the_program_its_shell_runs() {
+    let colors = dark_colors();
+    let (mut instance, receiver) = TerminalInstance::new(1, shell("", "echo started & ping -n 6 127.0.0.1 >nul"), 40, 5, Config::default());
+    let mut receiver = receiver.expect("the shell spawned");
+    assert_eq!(instance.title(), "cmd");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !screen_line(&instance, 0).contains("started") && Instant::now() < deadline {
+        match receiver.try_recv() {
+            Ok(PtyEvent::Data(bytes)) => _ = instance.process(&bytes, &colors),
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    // The 500 ms debounce, the 300 ms wait and the 100 ms poll of the wait thread.
+    std::thread::sleep(Duration::from_millis(1500));
+    instance.refresh_process();
+    assert_eq!(instance.title().to_lowercase(), "ping");
+    instance.kill();
 }
 
 #[test]

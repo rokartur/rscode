@@ -153,7 +153,8 @@ fn service_with(config: Result<Config, DisablementReason>, cx: &mut gpui::TestAp
 }
 
 fn config(update_url: String, bundle: &std::path::Path) -> Config {
-    Config { update_url, build: build(), bundle: bundle.to_path_buf(), staging: bundle.with_file_name("staging") }
+    let platform = exthost::stores::CURRENT_TARGET_PLATFORM.to_owned();
+    Config { update_url, build: build(), bundle: bundle.to_path_buf(), staging: bundle.with_file_name("staging"), platform, in_place: cfg!(target_os = "macos") }
 }
 
 fn writable_bundle(name: &str) -> PathBuf {
@@ -208,7 +209,7 @@ fn an_explicit_check_without_an_update_says_so_once(cx: &mut gpui::TestAppContex
 #[cfg(target_os = "macos")]
 fn a_read_only_bundle_fails_the_check_with_squirrels_message_when_explicit(cx: &mut gpui::TestAppContext) {
     let bundle = PathBuf::from("/System/Applications/Calculator.app");
-    let (service, events) = service_with(Ok(Config { update_url: "http://127.0.0.1:9".into(), build: build(), bundle, staging: std::env::temp_dir().join("rscode-service-unused") }), cx);
+    let (service, events) = service_with(Ok(Config { bundle, staging: std::env::temp_dir().join("rscode-service-unused"), ..config("http://127.0.0.1:9".into(), std::path::Path::new("/unused")) }), cx);
     service.update(cx, |service, cx| {
         service.reconfigure("manual", "latest", cx);
         service.check_for_updates(false, cx);
@@ -310,7 +311,7 @@ fn a_deferred_download_starts_once_the_connection_is_not_metered(cx: &mut gpui::
 }
 
 #[gpui::test]
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn an_update_found_on_linux_waits_and_download_opens_its_link(cx: &mut gpui::TestAppContext) {
     let bundle = writable_bundle("linux-download");
     let body = String::from_utf8(release("bbbb", "1.149.0", 2_000)).unwrap();
@@ -326,6 +327,39 @@ fn an_update_found_on_linux_waits_and_download_opens_its_link(cx: &mut gpui::Tes
     service.update(cx, |service, cx| service.download_update(true, cx));
     assert_eq!(cx.opened_url(), Some(update.url));
     assert_eq!(service.read_with(cx, |service, _| service.state().type_name()), "idle");
+}
+
+/// updateService.win32.ts on a user setup install: the `-user` feed, the setup downloaded into the cache folder and
+/// checked against the feed's hash, then Ready.
+#[gpui::test]
+#[cfg(windows)]
+fn a_user_setup_install_downloads_the_setup_of_its_feed(cx: &mut gpui::TestAppContext) {
+    use sha2::Digest;
+    let bundle = writable_bundle("user-setup");
+    let setup = "MZ the next setup";
+    let hash: String = sha2::Sha256::digest(setup).iter().map(|byte| format!("{byte:02x}")).collect();
+    let feed = json!({ "version": "bbbb", "productVersion": "1.149.0", "timestamp": 2_000, "url": "RSCodeUserSetup.exe", "sha256hash": hash }).to_string();
+    let reply = |body: &str| -> &'static str { Box::leak(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_boxed_str()) };
+    let (url, paths) = serve(Box::leak(Box::new([reply(&feed), reply(setup)])));
+    let platform = format!("{}-user", exthost::stores::CURRENT_TARGET_PLATFORM);
+    let (service, _) = service_with(Ok(Config { platform: platform.clone(), in_place: true, ..config(url, &bundle) }), cx);
+    service.update(cx, |service, cx| {
+        service.reconfigure("manual", "latest", cx);
+        service.check_for_updates(true, cx);
+    });
+    // curl runs in real time; the progress timer on the test clock.
+    for _ in 0..200 {
+        cx.executor().advance_clock(PROGRESS_INTERVAL);
+        cx.run_until_parked();
+        if service.read_with(cx, |service, _| matches!(service.state(), State::Ready { .. })) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let State::Ready { app, .. } = service.read_with(cx, |service, _| service.state().clone()) else { panic!("not ready") };
+    assert_eq!(app, bundle.with_file_name("staging").join("RSCodeSetup-bbbb.exe"));
+    assert_eq!(std::fs::read_to_string(&app).unwrap(), setup);
+    assert_eq!(paths.try_iter().collect::<Vec<_>>(), [format!("/latest/download/{platform}.json"), "/latest/download/RSCodeUserSetup.exe".to_owned()]);
 }
 
 #[gpui::test]

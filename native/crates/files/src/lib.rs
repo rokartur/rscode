@@ -587,6 +587,45 @@ mod tests {
         std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
 
+    /// The read-only attribute (owner write bit on Unix) is Locked, file and folder links stat as their target with
+    /// the link bit and copy as links, and a delete through the trash leaves nothing behind.
+    #[test]
+    fn read_only_files_links_and_the_trash() {
+        let dir = scratch("ntfs");
+        let fs = &mut Disk;
+        write_file(fs, &dir.join("folder/a.txt"), b"a").unwrap();
+        let root = disk::fs_path(&dir);
+        let file = root.join("folder/a.txt");
+        let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&file, permissions.clone()).unwrap();
+        assert_eq!(disk::stat_path(&file).unwrap().permissions, Some(LOCKED));
+        #[expect(clippy::permissions_set_readonly_false, reason = "the test's own file")]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&file, permissions).unwrap();
+
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(root.join("folder/a.txt"), root.join("file-link")).and_then(|()| std::os::unix::fs::symlink(root.join("folder"), root.join("folder-link")));
+        // Creating a link needs Developer Mode or an elevated process on Windows (ERROR_PRIVILEGE_NOT_HELD).
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(root.join("folder/a.txt"), root.join("file-link")).and_then(|()| std::os::windows::fs::symlink_dir(root.join("folder"), root.join("folder-link")));
+        match linked {
+            Err(error) if cfg!(windows) && error.raw_os_error() == Some(1314) => eprintln!("skipped links: {error}"),
+            linked => {
+                linked.unwrap();
+                assert_eq!(disk::stat_path(&root.join("file-link")).unwrap().file_type, FILE | SYMBOLIC_LINK);
+                assert_eq!(disk::stat_path(&root.join("folder-link")).unwrap().file_type, DIRECTORY | SYMBOLIC_LINK);
+                move_or_copy(fs, &dir.join("file-link"), &dir.join("copied-link"), Mode::Copy, false).unwrap();
+                assert!(std::fs::symlink_metadata(root.join("copied-link")).unwrap().file_type().is_symlink());
+                assert_eq!(read_file(fs, &dir.join("folder-link/a.txt")).unwrap(), b"a");
+            }
+        }
+
+        delete(fs, &dir.join("folder"), true, true).unwrap();
+        assert!(!root.join("folder").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// diskFileSystemProvider.test.ts named pipes: a write with no reader fails at once, with one it gets the content.
     #[cfg(unix)]
     #[test]

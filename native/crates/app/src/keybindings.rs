@@ -18,6 +18,7 @@ use crate::contextkey::{Context, Expr, implies};
 use key_codes::{KEY_CODES, SCAN_CODES};
 use scan_codes::SCAN_CODE_INFO;
 
+use crate::keyboard_mapper::windows::WindowsKeyboardMapper;
 use crate::keyboard_mapper::{self, KeyboardMapper, ScanCodeChord};
 
 /// platform.ts `OperatingSystem`: which default table, `contributes.keybindings` key and labels apply.
@@ -104,14 +105,24 @@ impl Chord {
         (self.ctrl && key == "Ctrl") || (self.shift && key == "Shift") || (self.alt && key == "Alt") || (self.meta && key == "Meta")
     }
 
-    /// The chord as the current layout types it (`resolveKeybinding`'s first result), when a mapper is installed: the
-    /// macOS and Linux one; Windows has no windowsKeyboardMapper yet, so its labels are the US layout's.
+    /// The chord as the current layout types it (`resolveKeybinding`'s first result), when the macOS and Linux mapper
+    /// is installed.
     fn mapped(&self, os: Os) -> Option<(std::sync::Arc<KeyboardMapper>, ScanCodeChord)> {
         if os == Os::Windows {
             return None;
         }
         let mapper = keyboard_mapper::current()?;
         let chord = mapper.resolve_chord(self).into_iter().next()?;
+        Some((mapper, chord))
+    }
+
+    /// The key code chord of this chord on the Windows layout's mapper, when it is installed and has the key.
+    fn windows_mapped(&self, os: Os) -> Option<(std::sync::Arc<WindowsKeyboardMapper>, Chord)> {
+        if os != Os::Windows {
+            return None;
+        }
+        let mapper = keyboard_mapper::current_windows()?;
+        let chord = mapper.resolve_chord(self)?;
         Some((mapper, chord))
     }
 
@@ -123,6 +134,9 @@ impl Chord {
     pub fn label_in(&self, os: Os) -> String {
         if let Some(label) = self.mapped(os).and_then(|(mapper, chord)| mapper.label(&[chord])) {
             return label;
+        }
+        if let Some((mapper, chord)) = self.windows_mapped(os) {
+            return mapper.label(&[chord]);
         }
         let key = match KEY_CODES[self.key].0 {
             _ if self.is_duplicate_modifier_case() => "",
@@ -168,6 +182,9 @@ impl Chord {
         if let Some(label) = self.mapped(os).and_then(|(mapper, chord)| mapper.aria_label(&[chord])) {
             return label;
         }
+        if let Some((mapper, chord)) = self.windows_mapped(os) {
+            return mapper.aria_label(&[chord]);
+        }
         let key = if self.is_duplicate_modifier_case() { "" } else { KEY_CODES[self.key].0 };
         self.with_modifiers(aria_modifier_labels(os), "+", key)
     }
@@ -177,6 +194,9 @@ impl Chord {
         let modifierless = |chord: ScanCodeChord| ScanCodeChord { ctrl: false, shift: false, alt: false, meta: false, ..chord };
         if let Some(label) = self.mapped(OS).and_then(|(mapper, chord)| mapper.aria_label(&[modifierless(chord)])) {
             return label;
+        }
+        if let Some((mapper, chord)) = self.windows_mapped(OS) {
+            return mapper.key_label(chord.key).to_string();
         }
         KEY_CODES[self.key].0.to_string()
     }
@@ -189,6 +209,9 @@ impl Chord {
     pub fn user_settings_label_in(&self, os: Os) -> String {
         if let Some(label) = self.mapped(os).and_then(|(mapper, chord)| mapper.user_settings_label(&[chord])) {
             return label;
+        }
+        if let Some((mapper, chord)) = self.windows_mapped(os) {
+            return mapper.user_settings_label(&[chord]);
         }
         let key = if self.is_duplicate_modifier_case() { String::new() } else { KEY_CODES[self.key].1.to_lowercase() };
         self.with_modifiers(user_settings_modifier_labels(os), "+", &key)
@@ -225,11 +248,19 @@ impl Chord {
     }
 
     /// `getDispatchChords` of one chord: the scan code dispatch string of the layout's keyboard mapper, else
-    /// `USLayoutResolvedKeybinding`'s `ctrl+shift+alt+meta+<KeyCode>`; none for a lone modifier.
+    /// `USLayoutResolvedKeybinding`'s `ctrl+shift+alt+meta+<KeyCode>` (also Windows', of the key code the layout
+    /// resolves); none for a lone modifier.
     pub fn dispatch(&self) -> Option<String> {
         if let Some(mapper) = keyboard_mapper::current() {
             return mapper.resolve_chord(self).first().and_then(|chord| mapper.dispatch(chord));
         }
+        if let Some(mapper) = keyboard_mapper::current_windows() {
+            return mapper.resolve_chord(self)?.key_code_dispatch();
+        }
+        self.key_code_dispatch()
+    }
+
+    fn key_code_dispatch(&self) -> Option<String> {
         if self.is_modifier_key() {
             return None;
         }
@@ -242,7 +273,11 @@ impl Chord {
         if let Some(mapper) = keyboard_mapper::current() {
             return mapper.resolve_chord(self).first().and_then(|chord| mapper.single_modifier_dispatch(chord));
         }
-        match (KEY_CODES[self.key].0, self.ctrl, self.shift, self.alt, self.meta) {
+        let chord = match keyboard_mapper::current_windows() {
+            Some(mapper) => mapper.resolve_chord(self)?,
+            None => *self,
+        };
+        match (KEY_CODES[chord.key].0, chord.ctrl, chord.shift, chord.alt, chord.meta) {
             ("Ctrl", _, false, false, false) => Some("ctrl"),
             ("Shift", false, _, false, false) => Some("shift"),
             ("Alt", false, false, _, false) => Some("alt"),
@@ -369,7 +404,11 @@ pub fn electron_accelerator_in(os: Os, chords: &[Chord]) -> Option<String> {
     if os != Os::Windows && let Some(mapper) = keyboard_mapper::current() {
         return mapper.resolve_keybinding(chords).first().and_then(|first| mapper.electron_accelerator(first));
     }
-    let [chord] = chords else { return None };
+    let resolved = match keyboard_mapper::current_windows() {
+        Some(mapper) if os == Os::Windows => mapper.resolve_keybinding(chords)?,
+        _ => chords.to_vec(),
+    };
+    let [chord] = resolved.as_slice() else { return None };
     if chord.is_duplicate_modifier_case() {
         return None;
     }
@@ -540,9 +579,10 @@ impl Resolver {
     /// the layout (`_resolveKeybindingItems`); a rule the layout cannot type keeps its command without keys.
     pub fn new(defaults: Vec<Item>, overrides: Vec<Item>) -> Resolver {
         let rules: Vec<Item> = defaults.into_iter().chain(overrides).collect();
-        let rules = match keyboard_mapper::current() {
-            Some(mapper) => rules.into_iter().flat_map(|rule| resolve_item(&mapper, rule)).collect(),
-            None => rules,
+        let rules = match (keyboard_mapper::current(), keyboard_mapper::current_windows()) {
+            (Some(mapper), _) => rules.into_iter().flat_map(|rule| resolve_item(&mapper, rule)).collect(),
+            (None, Some(mapper)) => rules.into_iter().map(|rule| resolve_windows_item(&mapper, rule)).collect(),
+            (None, None) => rules,
         };
         let keybindings = Resolver::handle_removals(rules);
         let dispatch = keybindings.iter().map(|item| dispatch_chords(&item.chords)).collect();
@@ -740,9 +780,10 @@ pub fn dump_resolve_keybinding_debug_info(defaults: &[Item], overrides: &[Item])
 fn print_resolved_keybindings(output: &mut Vec<String>, input: &str, keybinding: &[Chord]) {
     let pad = |text: &str| format!("{text:>35}");
     let first_row = format!("{} => ", pad(input));
-    let resolved: Vec<String> = match keyboard_mapper::current() {
-        Some(mapper) => mapper.resolve_keybinding(keybinding).iter().map(|chords| chords.iter().map(|chord| mapper.dispatch(chord).unwrap_or("[null]".into())).collect::<Vec<_>>().join(" ")).collect(),
-        None => vec![keybinding.iter().map(|chord| chord.dispatch().unwrap_or("[null]".into())).collect::<Vec<_>>().join(" ")],
+    let resolved: Vec<String> = match (keyboard_mapper::current(), keyboard_mapper::current_windows()) {
+        (Some(mapper), _) => mapper.resolve_keybinding(keybinding).iter().map(|chords| chords.iter().map(|chord| mapper.dispatch(chord).unwrap_or("[null]".into())).collect::<Vec<_>>().join(" ")).collect(),
+        (None, Some(mapper)) => mapper.resolve_keybinding(keybinding).into_iter().map(|chords| chords.iter().map(|chord| chord.dispatch().unwrap_or("[null]".into())).collect::<Vec<_>>().join(" ")).collect(),
+        (None, None) => vec![keybinding.iter().map(|chord| chord.dispatch().unwrap_or("[null]".into())).collect::<Vec<_>>().join(" ")],
     };
     if resolved.is_empty() {
         output.push(format!("{first_row}{}", pad("[NO BINDING]")));
@@ -764,6 +805,18 @@ fn dispatch_chords(chords: &[Chord]) -> Vec<String> {
 fn dispatchable(keybinding: &[Chord]) -> Vec<Chord> {
     let lone_modifiers = || keybinding.iter().all(|chord| chord.single_modifier_dispatch().is_some());
     if keybinding.iter().any(Chord::is_modifier_key) && !lone_modifiers() { Vec::new() } else { keybinding.to_vec() }
+}
+
+/// `_resolveKeybindingItems` on Windows: the rule's chords as the layout's key codes, a rule the layout cannot type
+/// without keys.
+fn resolve_windows_item(mapper: &WindowsKeyboardMapper, rule: Item) -> Item {
+    if rule.keybinding.is_empty() {
+        return rule;
+    }
+    match mapper.resolve_keybinding(&rule.keybinding) {
+        Some(keybinding) => Item { chords: dispatchable(&keybinding), keybinding, ..rule },
+        None => Item { keybinding: Vec::new(), chords: Vec::new(), ..rule },
+    }
 }
 
 /// One rule per scan code keybinding of `rule`'s keys on the mapper's layout; the chords keep their key code for

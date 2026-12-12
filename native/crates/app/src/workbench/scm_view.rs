@@ -462,7 +462,8 @@ impl Workbench {
     /// mainThreadSCM.ts `name`: the workspace folder's name when the root is one, else the root's base name, else
     /// the label.
     pub(super) fn scm_repository_name(&self, provider: &Provider) -> String {
-        let Some(root) = provider.root_uri["path"].as_str().map(std::path::Path::new) else { return provider.label.clone() };
+        let Ok((_, root)) = super::host_requests::uri_parts(&provider.root_uri) else { return provider.label.clone() };
+        let root = root.as_path();
         if let Some(folder) = self.workspace().and_then(|workspace| workspace.folder_of_resource(provider.root_uri["scheme"].as_str().unwrap_or("file"), root)).filter(|folder| folder.fs_path() == root) {
             return folder.name.clone();
         }
@@ -482,7 +483,7 @@ impl Workbench {
         if same_name.len() < 2 {
             return None;
         }
-        let parents: Vec<_> = same_name.iter().map(|other| std::path::Path::new(other.root_uri["path"].as_str().unwrap()).parent().map(|parent| crate::quick_input::path_label(parent, self.workspace())).unwrap_or_default()).collect();
+        let parents: Vec<_> = same_name.iter().map(|other| super::host_requests::uri_parts(&other.root_uri).map(|(_, path)| path).unwrap_or_default().parent().map(|parent| crate::quick_input::path_label(parent, self.workspace())).unwrap_or_default()).collect();
         let position = same_name.iter().position(|other| other.handle == provider.handle)?;
         Some(crate::quick_input::shorten(&parents).swap_remove(position))
     }
@@ -757,7 +758,7 @@ impl Workbench {
             if self.scm.collapsed.contains(&(provider.handle, group.handle)) {
                 continue;
             }
-            let root = std::path::PathBuf::from(provider.root_uri["path"].as_str().unwrap_or_default());
+            let root = super::host_requests::uri_parts(&provider.root_uri).map(|(_, path)| path).unwrap_or_default();
             let collapsed = |folder: &std::path::Path| self.scm.collapsed_folders.contains(&(provider.handle, group.handle, folder.to_path_buf()));
             let tree = self.scm_tree_mode();
             for row in self.scm_rows(&root, &group.resources, &collapsed) {
@@ -819,10 +820,10 @@ impl Workbench {
             Some(parent) => format!("{} / {}", self.scm_repository_name(parent), self.scm_repository_name(provider)),
             None => self.scm_repository_name(provider),
         };
-        let root = provider.root_uri["path"].as_str();
+        let root = super::host_requests::uri_parts(&provider.root_uri).ok().map(|(_, root)| root);
         let description = self.scm_repository_description(provider);
         let title = match root {
-            Some(root) => format!("{}: {}", provider.label, crate::quick_input::path_label(std::path::Path::new(root), None)),
+            Some(root) => format!("{}: {}", provider.label, crate::quick_input::path_label(&root, None)),
             None => provider.label.clone(),
         };
         let mut toolbar = div().flex().items_center().overflow_hidden();
@@ -1123,13 +1124,13 @@ impl Workbench {
     /// decoration letter from the resource's tooltip and color (git's `letter` via its decoration provider).
     fn scm_resource_row(&self, provider: &Provider, group: &Group, resource: &Resource, tree_depth: Option<usize>, level: usize, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
-        let path = std::path::PathBuf::from(resource.uri["path"].as_str().unwrap_or_default());
+        let path = super::host_requests::uri_parts(&resource.uri).map(|(_, path)| path).unwrap_or_default();
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let root = provider.root_uri["path"].as_str().unwrap_or_default();
+        let root = super::host_requests::uri_parts(&provider.root_uri).map(|(_, path)| path).unwrap_or_default();
         // scmViewPane.ts `ResourceRenderer`: `hidePath` in tree mode.
         let folder = match tree_depth {
             Some(_) => String::new(),
-            None => path.parent().and_then(|parent| parent.strip_prefix(root).ok()).map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default(),
+            None => path.parent().and_then(|parent| parent.strip_prefix(&root).ok()).map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default(),
         };
         let context = self.scm_context(provider, Some(group), Some(resource), window);
         let args = vec![Self::resource_arg(provider, group, resource)];

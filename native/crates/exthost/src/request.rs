@@ -188,7 +188,7 @@ mod tests {
     use super::*;
 
     /// One local HTTP exchange: answers `reply` and hands back the raw request.
-    fn serve_once(reply: &'static str) -> (String, std::thread::JoinHandle<String>) {
+    pub(super) fn serve_once(reply: &'static str) -> (String, std::thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/path", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {

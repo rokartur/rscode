@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde_json::{Value, json};
 
@@ -69,10 +70,11 @@ pub fn setting(name: &str) -> String {
     format!("terminal.integrated.{name}.{}", if cfg!(windows) { "windows" } else { "osx" })
 }
 
-/// `detectAvailableWindowsProfiles`: PowerShell, Windows PowerShell, Git Bash, Command Prompt, Cygwin and MSYS2,
-/// then `terminal.integrated.profiles.windows` over them; a `source` profile takes the paths and arguments of
-/// `initializeWindowsProfiles`, and `${env:NAME}` in a path is resolved.
-pub fn detect_windows(configured: &Value, env: &HashMap<String, String>) -> Vec<Profile> {
+/// `detectAvailableWindowsProfiles`: PowerShell, Windows PowerShell, Git Bash, Command Prompt, Cygwin, MSYS2 and
+/// Cmder, then `terminal.integrated.profiles.windows` over them; a `source` profile takes the paths and arguments of
+/// `initializeWindowsProfiles`, and `${env:NAME}` in a path is resolved. A `<distro> (WSL)` profile follows for each
+/// of `wsl_distros` the settings do not name (`getWslProfiles`).
+pub fn detect_windows(configured: &Value, env: &HashMap<String, String>, wsl_distros: &[String]) -> Vec<Profile> {
     let system32 = system32(env);
     let home_drive = env_var(env, "HOMEDRIVE");
     let mut entries = vec![
@@ -83,6 +85,7 @@ pub fn detect_windows(configured: &Value, env: &HashMap<String, String>) -> Vec<
         ("Cygwin".to_owned(), json!({ "path": [format!("{home_drive}\\cygwin64\\bin\\bash.exe"), format!("{home_drive}\\cygwin\\bin\\bash.exe")], "args": ["--login"], "isAutoDetected": true })),
         // CHERE_INVOKING keeps the working directory.
         ("bash (MSYS2)".to_owned(), json!({ "path": [format!("{home_drive}\\msys64\\usr\\bin\\bash.exe")], "args": ["--login", "-i"], "env": { "CHERE_INVOKING": "1" }, "icon": "terminal-bash", "isAutoDetected": true })),
+        ("Cmder".to_owned(), json!({ "path": format!("{system32}\\cmd.exe"), "args": ["/K", cmder_init(env)], "requiresPath": cmder_init(env), "isAutoDetected": true })),
     ];
     apply_config_profiles(&mut entries, configured);
     let env_path = env_var(env, "PATH");
@@ -113,9 +116,97 @@ pub fn detect_windows(configured: &Value, env: &HashMap<String, String>) -> Vec<
         };
         let resolved: Vec<String> = paths.iter().filter_map(Value::as_str).map(|path| crate::variables::resolve(path, &context, &|_| None).unwrap_or_else(|_| path.to_owned())).collect();
         value["path"] = json!(resolved);
+        let required = value["requiresPath"].as_str().or_else(|| value["requiresPath"]["path"].as_str());
+        if required.is_some_and(|required| !Path::new(required).is_file()) {
+            continue;
+        }
         profiles.extend(validate(name, &value, env_path));
     }
+    let wsl = format!("{system32}\\wsl.exe");
+    for distro in wsl_distros {
+        let name = format!("{distro} (WSL)");
+        if configured.get(&name).is_some() {
+            continue;
+        }
+        let icon = if distro.contains("Ubuntu") {
+            "terminal-ubuntu"
+        } else if distro.contains("Debian") {
+            "terminal-debian"
+        } else {
+            "terminal-linux"
+        };
+        let args = vec!["-d".into(), distro.clone()];
+        profiles.push(Profile { name, path: PathBuf::from(&wsl), args, env: HashMap::new(), icon: Some(icon.into()), color: None, override_name: false, auto_detected: false, is_from_path: false });
+    }
     profiles
+}
+
+/// Cmder's `vscode_init.cmd`, under `CMDER_ROOT` or `<HOMEDRIVE>\cmder`.
+fn cmder_init(env: &HashMap<String, String>) -> String {
+    let root = Some(env_var(env, "CMDER_ROOT")).filter(|root| !root.is_empty()).unwrap_or_else(|| format!("{}\\cmder", env_var(env, "HOMEDRIVE")));
+    format!("{root}\\vendor\\bin\\vscode_init.cmd")
+}
+
+/// `getWslProfiles`'s distros: the lines of `wsl.exe -l -q`, UTF-16LE, without Docker Desktop's.
+#[cfg(any(windows, test))]
+fn parse_wsl_distros(output: &[u8]) -> Vec<String> {
+    let units: Vec<u16> = output.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+    let text = String::from_utf16_lossy(&units);
+    text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).filter(|line| !line.trim().is_empty() && !line.starts_with("docker-desktop")).map(str::to_owned).collect()
+}
+
+static WSL_DISTROS: OnceLock<Vec<String>> = OnceLock::new();
+
+/// Lists the WSL distros on a thread of its own, so `wsl_distros` finds them done.
+pub fn prefetch_wsl_distros() {
+    std::thread::spawn(wsl_distros);
+}
+
+/// The installed WSL distros, listed once per process: a call while the prefetch runs waits for it.
+/// shortcut: a distro installed while the app runs shows after a restart; upstream lists them on each profile refresh.
+pub fn wsl_distros() -> Vec<String> {
+    WSL_DISTROS.get_or_init(list_wsl_distros).clone()
+}
+
+#[cfg(windows)]
+fn list_wsl_distros() -> Vec<String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    // terminalProfiles.ts `allowWslDiscovery`: the `-d` the profiles launch with came with build 19041.
+    let version = windows_registry::LOCAL_MACHINE.open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
+    let build = version.and_then(|key| key.get_string("CurrentBuildNumber")).ok().and_then(|build| build.parse::<u32>().ok());
+    if build.is_none_or(|build| build < 19041) {
+        return Vec::new();
+    }
+    let env: HashMap<String, String> = std::env::vars().collect();
+    let mut command = Command::new(format!("{}\\wsl.exe", system32(&env)));
+    // WSL_UTF8=0 keeps the output UTF-16 when the user set it (vscode#276253); 0x08000000 is CREATE_NO_WINDOW.
+    command.args(["-l", "-q"]).env("WSL_UTF8", "0").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(0x0800_0000);
+    let Ok(mut child) = command.spawn() else { return Vec::new() };
+    // cp.exec's `timeout: 1000`.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                return Vec::new();
+            }
+        }
+    }
+    let mut output = Vec::new();
+    let read = std::io::Read::read_to_end(&mut child.stdout.take().expect("stdout is piped"), &mut output);
+    if read.is_err() {
+        return Vec::new();
+    }
+    parse_wsl_distros(&output)
+}
+
+#[cfg(not(windows))]
+fn list_wsl_distros() -> Vec<String> {
+    Vec::new()
 }
 
 /// A variable of `env`, by its name in any case as Windows reads it; empty when unset.
@@ -370,7 +461,7 @@ mod tests {
         }
         let env = HashMap::from([("windir".to_owned(), root.join("Windows").display().to_string()), ("ProgramFiles".to_owned(), program_files.display().to_string())]);
         let configured = json!({ "Command Prompt": { "path": "${env:WINDIR}\\System32\\cmd.exe", "args": ["/k"] }, "Cygwin": null });
-        let profiles = detect_windows(&configured, &env);
+        let profiles = detect_windows(&configured, &env, &[]);
         let found: Vec<_> = profiles.iter().map(|profile| (profile.name.as_str(), profile.path.strip_prefix(&root).unwrap().display().to_string(), profile.args.clone())).collect();
         assert_eq!(
             found,
@@ -384,5 +475,37 @@ mod tests {
         assert_eq!(system_shell(&env), profiles[0].path.display().to_string());
         assert_eq!(default_profile(&profiles, None, &system_shell(&env)).name, "PowerShell");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// `detectAvailableWindowsProfiles`: Cmder once its `vscode_init.cmd` exists under `CMDER_ROOT`, and a
+    /// `<distro> (WSL)` profile per distro the settings do not name, launched with `wsl.exe -d`.
+    #[cfg(windows)]
+    #[test]
+    fn windows_profiles_add_cmder_and_the_wsl_distros() {
+        let root = std::env::temp_dir().join(format!("code-gpui-windows-wsl-profiles-{}", std::process::id()));
+        let system32 = root.join("Windows\\System32");
+        std::fs::create_dir_all(&system32).unwrap();
+        std::fs::write(system32.join("cmd.exe"), "").unwrap();
+        let cmder = root.join("cmder");
+        let env = HashMap::from([("windir".to_owned(), root.join("Windows").display().to_string()), ("CMDER_ROOT".to_owned(), cmder.display().to_string())]);
+        let names = |profiles: Vec<Profile>| profiles.into_iter().map(|profile| profile.name).collect::<Vec<_>>();
+        assert_eq!(names(detect_windows(&json!({}), &env, &[])), ["Command Prompt"]);
+        std::fs::create_dir_all(cmder.join("vendor\\bin")).unwrap();
+        std::fs::write(cmder.join("vendor\\bin\\vscode_init.cmd"), "").unwrap();
+        let distros = ["Ubuntu-24.04".to_owned(), "Debian".to_owned(), "Alpine".to_owned()];
+        let profiles = detect_windows(&json!({ "Alpine (WSL)": null }), &env, &distros);
+        let cmder_profile = profiles.iter().find(|profile| profile.name == "Cmder").unwrap();
+        assert_eq!(cmder_profile.args, ["/K".to_owned(), cmder.join("vendor\\bin\\vscode_init.cmd").display().to_string()]);
+        let wsl: Vec<_> = profiles.iter().filter(|profile| profile.path == system32.join("wsl.exe")).map(|profile| (profile.name.as_str(), profile.args.clone(), profile.icon.as_deref(), profile.auto_detected)).collect();
+        assert_eq!(wsl, [("Ubuntu-24.04 (WSL)", vec!["-d".to_owned(), "Ubuntu-24.04".to_owned()], Some("terminal-ubuntu"), false), ("Debian (WSL)", vec!["-d".to_owned(), "Debian".to_owned()], Some("terminal-debian"), false)]);
+        assert_eq!(default_profile(&profiles, Some("Debian (WSL)"), "powershell.exe").args, ["-d", "Debian"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// `getWslProfiles`: `wsl.exe -l -q` writes UTF-16LE lines; blank ones and Docker Desktop's distros are left out.
+    #[test]
+    fn wsl_distros_are_the_utf16_lines_without_docker_desktop() {
+        let output: Vec<u8> = "Ubuntu\r\ndocker-desktop\r\n\r\nDebian\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(parse_wsl_distros(&output), ["Ubuntu", "Debian"]);
     }
 }

@@ -27,7 +27,7 @@ impl Workbench {
             // Without a resource the first root (`folders[0].uri`) is the folder read.
             let first = workbench.workspace().and_then(|workspace| workspace.folders.first());
             let local = resource.map_or(first.is_none_or(|folder| folder.local_path().is_some()), |arg| arg["scheme"].as_str().is_none_or(crate::editor::on_disk));
-            workbench.open_images_in_carousel(resource.and_then(|arg| arg["path"].as_str()).map(PathBuf::from), local, window, cx);
+            workbench.open_images_in_carousel(resource.and_then(|arg| super::host_requests::uri_parts(arg).ok()).map(|(_, path)| path), local, window, cx);
             Outcome::done()
         });
     }

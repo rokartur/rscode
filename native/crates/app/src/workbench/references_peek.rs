@@ -452,10 +452,10 @@ impl Workbench {
     fn references_peek_title(&self, widget: &PeekWidget, cx: &mut Context<Self>) -> Stateful<Div> {
         let (file_name, folder) = match widget.revealed.map(|reference| &widget.model.references[reference].location) {
             Some(location) => {
-                let path = location.resource["path"].as_str().unwrap_or_default();
-                let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+                let path = super::host_requests::uri_parts(&location.resource).map(|(_, path)| path).unwrap_or_default();
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 // referencesWidget.ts `getUriLabel(dirname(uri))`: not relative, so the whole folder.
-                (name.to_string(), self.tildify(std::path::Path::new(folder)))
+                (name, path.parent().map(|folder| self.tildify(folder)).unwrap_or_default())
             }
             None => (String::new(), String::new()),
         };
@@ -473,17 +473,13 @@ impl Workbench {
     }
 
     /// `ILabelService.getUriLabel(dirname, { relative: true })`: the folder relative to its workspace folder.
-    pub(super) fn peek_folder_label(&self, folder: &str) -> String {
+    pub(super) fn peek_folder_label(&self, folder: &std::path::Path) -> String {
         for root in self.search_folders() {
-            let root = root.to_string_lossy();
-            if folder == root {
-                return String::new();
-            }
-            if let Some(relative) = folder.strip_prefix(&*root).and_then(|rest| rest.strip_prefix('/')) {
-                return relative.to_string();
+            if let Ok(relative) = folder.strip_prefix(&root) {
+                return relative.to_string_lossy().into_owned();
             }
         }
-        self.tildify(std::path::Path::new(folder))
+        self.tildify(folder)
     }
 
     /// The preview of the revealed reference's file with the file's references marked (`reference-decoration`).
@@ -549,8 +545,9 @@ impl Workbench {
         let (twistie, depth, content) = match row {
             TreeRow::File(group) => {
                 let file = &widget.model.groups[group];
-                let path = file.resource["path"].as_str().unwrap_or_default();
-                let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+                let path = super::host_requests::uri_parts(&file.resource).map(|(_, path)| path).unwrap_or_default();
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let folder = path.parent().unwrap_or(std::path::Path::new(""));
                 let count = file.children.len();
                 let chevron = if widget.expanded[group] { "chevron-down" } else { "chevron-right" };
                 let label = div()
@@ -561,7 +558,7 @@ impl Workbench {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_color(file_foreground)
-                    .child(div().flex_none().child(name.to_string()))
+                    .child(div().flex_none().child(name))
                     .child(super::icon_label::label_description().opacity(0.7).min_w_0().overflow_hidden().text_ellipsis().child(self.peek_folder_label(folder)));
                 let badge = div()
                     .mr(px(12.))

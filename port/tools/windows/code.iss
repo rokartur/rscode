@@ -1,7 +1,7 @@
 ; The user setup of RSCode, upstream's build/win32/code.iss with InstallTarget "user": {userpf}\<NameLong>,
 ; Start menu entry, Explorer "Open with" entries, App Paths and {app}\bin on the user PATH. Unsigned (port/notes.md
 ; milestone 24). Left out: file associations, the background update (inno_updater), the Windows 11 context menu
-; package and the tunnel service. Built by windows.yml:
+; package and the tunnel service. Built by port/tools/windows/user-setup:
 ;   iscc /DSourceDir=<package folder> /DOutputDir=<dir> /DArch=x64|arm64 /DVersion=<display version>
 ;     /DRawVersion=<a.b.c.d> /DNameLong=RSCode /DNameShort=RSCode /DApplicationName=rscode
 ;     /DRepoDir=<repo> /DUpstream=<VS Code tree> port\tools\windows\code.iss

@@ -450,7 +450,6 @@ fn the_extension_host_reads_default_settings_from_the_workbench(cx: &mut TestApp
 /// mainThreadDocuments.ts \`$trySaveDocument\` awaits \`textFileService.save\`: an untitled document's answer comes once
 /// the save dialog picked its file and the text is written.
 #[gpui::test]
-#[cfg_attr(windows, ignore = "the simple dialog has no drive paths or `\\` separator yet (port/ledger.md M24)")]
 fn save_document_answers_after_the_save_dialog(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();

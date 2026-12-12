@@ -892,8 +892,9 @@ pub fn entry_from_transfer(value: &Value, workspace: Option<&Workspace>) -> Entr
         buttons: value["buttons"].as_array().into_iter().flatten().map(button_from_transfer).collect(),
         ..Item::default()
     };
-    if let Some(path) = value["resourceUri"]["path"].as_str().filter(|_| value["resourceUri"]["scheme"] == "file") {
-        let path = Path::new(path);
+    if value["resourceUri"]["path"].is_string() && value["resourceUri"]["scheme"] == "file" {
+        let path = std::path::PathBuf::from(crate::uri::json_fs_path(&value["resourceUri"]));
+        let path = path.as_path();
         if item.label.is_empty() {
             item.label = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             if item.description.is_none() {
@@ -928,7 +929,7 @@ pub struct IconPath {
 
 /// The image of an `IconPath` DTO: one file URI, or a `{ light, dark }` pair.
 fn icon_file(icon: &Value) -> Option<IconPath> {
-    let path = |uri: &Value| (uri["scheme"] == "file").then(|| uri["path"].as_str().map(std::path::PathBuf::from)).flatten();
+    let path = |uri: &Value| (uri["scheme"] == "file" && uri["path"].is_string()).then(|| std::path::PathBuf::from(crate::uri::json_fs_path(uri)));
     match path(icon) {
         Some(file) => Some(IconPath { light: file.clone(), dark: file }),
         None => Some(IconPath { light: path(&icon["light"])?, dark: path(&icon["dark"])? }),
@@ -960,7 +961,7 @@ pub fn path_label(path: &Path, workspace: Option<&Workspace>) -> String {
 }
 
 /// labels.ts `normalizeDriveLetter`, which labelService.ts applies on Windows in place of `tildify`: `c:\a` is `C:\a`.
-fn normalize_drive_letter(path: &str) -> String {
+pub(crate) fn normalize_drive_letter(path: &str) -> String {
     let mut chars = path.chars();
     match (chars.next(), chars.next()) {
         (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => format!("{}{}", letter.to_ascii_uppercase(), &path[1..]),
@@ -978,29 +979,34 @@ pub fn path_label_without_prefix(path: &Path, workspace: Option<&Workspace>, rel
     label.replace(['/', std::path::MAIN_SEPARATOR], separator)
 }
 
-/// labels.ts `shorten` with the posix separator: each path cut to the first shortest run of its segments that no
-/// other path holds, the cut parts written as `…`; a path with no such run stays whole.
+/// labels.ts `shorten` with the platform's separator: each path cut to the first shortest run of its segments that
+/// no other path holds, the cut parts written as `…`; a path with no such run stays whole.
 pub fn shorten(paths: &[String]) -> Vec<String> {
+    shorten_with(paths, std::path::MAIN_SEPARATOR_STR)
+}
+
+/// `shorten(paths, defaultPathSeparator)`; a url's path is cut at `/` whatever `default_separator` is.
+pub fn shorten_with(paths: &[String], default_separator: &str) -> Vec<String> {
     let mut shortened = Vec::with_capacity(paths.len());
     for (index, original) in paths.iter().enumerate() {
         if original.is_empty() {
-            shortened.push("./".to_string());
+            shortened.push(format!(".{default_separator}"));
             continue;
         }
-        let (prefix, trimmed) = split_path_root(original);
-        let segments: Vec<&str> = trimmed.split('/').collect();
+        let (prefix, trimmed, separator) = split_path_root(original, default_separator);
+        let segments: Vec<&str> = trimmed.split(separator).collect();
         let unique = (1..=segments.len()).find_map(|length| {
             (0..=segments.len() - length).rev().find_map(|start| {
-                let subpath = segments[start..start + length].join("/");
+                let subpath = segments[start..start + length].join(separator);
                 let held_elsewhere = paths.iter().enumerate().any(|(other_index, other)| {
                     if other_index == index || other.is_empty() || !other.contains(&subpath) {
                         return false;
                     }
                     // A subpath ending the path only clashes with another path ending in it as a whole segment.
-                    let with_separator = if start > 0 && other.contains('/') { format!("/{subpath}") } else { subpath.clone() };
+                    let with_separator = if start > 0 && other.contains(separator) { format!("{separator}{subpath}") } else { subpath.clone() };
                     start + length != segments.len() || other.ends_with(&with_separator)
                 });
-                (!held_elsewhere).then(|| shortened_path(prefix, &segments, start, length, subpath))
+                (!held_elsewhere).then(|| shortened_path(prefix, &segments, separator, start, length, subpath))
             })
         });
         shortened.push(unique.unwrap_or_else(|| original.clone()));
@@ -1008,44 +1014,46 @@ pub fn shorten(paths: &[String]) -> Vec<String> {
     shortened
 }
 
-/// The root `shorten` keeps in front: a url's `scheme://`, a unc `\\`, a leading `/` or `~`.
-fn split_path_root(path: &str) -> (&str, &str) {
+/// The root `shorten` keeps in front: a url's `scheme://`, a unc `\\`, a leading separator or `~`; and the
+/// separator the rest is cut at.
+fn split_path_root<'a>(path: &'a str, separator: &'a str) -> (&'a str, &'a str, &'a str) {
     let is_url = path.find(':').is_some_and(|colon| colon > 0 && !path[..colon].contains(['/', '\\', '?', '#']) && path[colon + 1..].starts_with("//"));
-    let root = if is_url {
-        path.find("//").unwrap() + 2
+    let (root, separator) = if is_url {
+        (path.find("//").unwrap() + 2, "/")
     } else if path.starts_with("\\\\") {
-        2
-    } else if path.starts_with(['/', '~']) {
-        1
+        (2, separator)
+    } else if path.starts_with(separator) || path.starts_with('~') {
+        (1, separator)
     } else {
-        0
+        (0, separator)
     };
-    path.split_at(root)
+    let (prefix, trimmed) = path.split_at(root);
+    (prefix, trimmed, separator)
 }
 
-fn shortened_path(prefix: &str, segments: &[&str], mut start: usize, mut length: usize, mut subpath: String) -> String {
+fn shortened_path(prefix: &str, segments: &[&str], separator: &str, mut start: usize, mut length: usize, mut subpath: String) -> String {
     let mut result = String::new();
     if segments[0].ends_with(':') || !prefix.is_empty() {
         if start == 1 {
             start = 0;
             length += 1;
-            subpath = format!("{}/{subpath}", segments[0]);
+            subpath = format!("{}{separator}{subpath}", segments[0]);
         }
         if start > 0 {
-            result = format!("{}/", segments[0]);
+            result = format!("{}{separator}", segments[0]);
         }
         result = format!("{prefix}{result}");
     }
     if start > 0 {
-        result.push_str("\u{2026}/");
+        result.push_str(&format!("\u{2026}{separator}"));
     }
     result.push_str(&subpath);
     if start + length < segments.len() {
-        // A trailing empty segment keeps its slash.
+        // A trailing empty segment keeps its separator.
         if start + length == segments.len() - 1 && segments[segments.len() - 1].is_empty() {
-            result.push('/');
+            result.push_str(separator);
         } else {
-            result.push_str("/\u{2026}");
+            result.push_str(&format!("{separator}\u{2026}"));
         }
     }
     result

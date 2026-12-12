@@ -2,8 +2,8 @@ name: Windows
 
 # Builds the app on Windows x64 and arm64, runs the app and exthost tests there, the ones that need Windows included
 # (port/tools/windows-build only cross-compiles them), smoke-runs the build and its package, then packages the zip
-# (port/tools/package-windows) and the user setup (port/tools/windows/code.iss), installs the setup silently and
-# uploads both. Run by hand only; publishing a release stays a manual step (port/notes.md "Update feed").
+# (port/tools/package-windows) and the user setup (port/tools/windows/user-setup), installs the setup silently,
+# updates an installed lower release in place from a local feed and uploads both. Run by hand only; publishing a release stays a manual step (port/notes.md "Update feed").
 on:
   workflow_dispatch:
     inputs:
@@ -50,7 +50,7 @@ jobs:
           New-Item -ItemType Directory -Force $tmp | Out-Null
           $env:TMP = $tmp
           $env:TEMP = $tmp
-          cargo test -p app -p exthost -p files --locked --no-fail-fast
+          cargo test -p app -p config -p diff -p exthost -p files -p search -p storage -p textmate --locked --no-fail-fast
         working-directory: native
       # The checks below run after a red test run too: one run shows every failure.
       - name: smoke
@@ -73,15 +73,9 @@ jobs:
           if ! command -v iscc > /dev/null; then
             [[ -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]] || choco install innosetup -y --no-progress > /dev/null
             PATH="/c/Program Files (x86)/Inno Setup 6:$PATH"
+            echo 'C:\Program Files (x86)\Inno Setup 6' >> "$GITHUB_PATH"
           fi
-          version=$(jq -r .version native/target/RSCode-win32-${{ matrix.arch }}/resources/app/product.json)
-          release=$(jq -r .release port/product.json)
-          display=${version%%-*}.$release${version#"${version%%-*}"}
-          # -D, not /D: Git Bash turns an argument that starts with / into a Windows path.
-          iscc -Q "-DSourceDir=$(cygpath -aw native/target/RSCode-win32-${{ matrix.arch }})" "-DOutputDir=$(cygpath -aw native/target)" \
-            "-DArch=${{ matrix.arch }}" "-DVersion=$display" "-DRawVersion=${version%%-*}.$release" "-DNameLong=RSCode" \
-            "-DNameShort=RSCode" "-DApplicationName=rscode" "-DRepoDir=$(cygpath -aw .)" "-DUpstream=$(cygpath -aw upstream)" \
-            port/tools/windows/code.iss
+          bun port/tools/windows/user-setup
       # The installed CLI from a new shell's PATH (the user PATH the setup wrote), then the uninstall.
       - name: install the user setup
         if: ${{ !cancelled() }}
@@ -97,6 +91,55 @@ jobs:
           Start-Process $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
           if (Test-Path "$env:LOCALAPPDATA\Programs\RSCode\rscode.exe") { throw 'the uninstall left rscode.exe' }
           if ([Environment]::GetEnvironmentVariable('Path', 'User') -like '*RSCode\bin*') { throw 'the uninstall left the PATH entry' }
+      # updateService.win32.ts on the runner: the same build one release lower, installed and reading a local feed
+      # that names the setup above, checks, downloads, restarts to update and comes back as the setup's release.
+      - name: update the user setup in place
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        shell: pwsh
+        run: |
+          $arch = '${{ matrix.arch }}'
+          $release = (Get-Content port/product.json | ConvertFrom-Json).release
+          $env:OUT = "$env:RUNNER_TEMP\update-base"; $env:RELEASE = $release - 1; $env:UPDATE_URL = 'http://127.0.0.1:47321'
+          bun port/tools/windows/user-setup
+          if ($LASTEXITCODE) { throw 'the lower release setup failed' }
+          Remove-Item Env:OUT, Env:RELEASE, Env:UPDATE_URL
+          $feed = "$env:RUNNER_TEMP\update-feed"
+          New-Item -ItemType Directory -Force "$feed\latest\download", "$feed\download\pre-release" | Out-Null
+          Copy-Item (Get-Item native/target/RSCodeUserSetup-$arch-*.exe).FullName "$feed\setup.exe"
+          $entry = Get-Content "native/target/win32-$arch-user-prerelease.json" | ConvertFrom-Json
+          $entry.url = 'http://127.0.0.1:47321/setup.exe'
+          $entry | ConvertTo-Json | Set-Content "$feed\latest\download\win32-$arch-user.json"
+          $entry | ConvertTo-Json | Set-Content "$feed\download\pre-release\win32-$arch-user-prerelease.json"
+          $server = Start-Process bun -ArgumentList 'port/tools/update-feed', $feed, '47321' -PassThru -NoNewWindow
+          $lower = Get-Item "$env:RUNNER_TEMP\update-base\RSCodeUserSetup-$arch-*.exe"
+          $setup = Start-Process $lower.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode' -PassThru
+          if (-not $setup.WaitForExit(300000)) { throw 'the lower release setup did not finish in 5 minutes' }
+          $app = "$env:LOCALAPPDATA\Programs\RSCode"
+          $installed = { try { (Get-Content "$app\resources\app\product.json" -Raw | ConvertFrom-Json).release } catch { $null } }
+          if ((& $installed) -ne $release - 1) { throw "installed release $(& $installed), not $($release - 1)" }
+          Write-Host "installed release $(& $installed), starting the update"
+          $tests = "$PWD\port\fixtures\extensions\update-tests"
+          $log = "$env:RUNNER_TEMP\update.log"
+          $run = Start-Process "$app\rscode.exe" -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList `
+            '--user-data-dir', "$env:RUNNER_TEMP\update-data", '--skip-welcome', "--extensionDevelopmentPath=`"$tests`"", "--extensionTestsPath=`"$tests\tests`""
+          $exited = $run.WaitForExit(300000)
+          Get-Content $log, "$log.err" | Select-String '\[update\]|error' | Select-Object -Last 40
+          # The setup's `runcode` task starts the new release once installed: its window is the update's end.
+          $relaunched = $null
+          for ($i = 0; $exited -and $i -lt 300 -and -not $relaunched; $i++) {
+            Start-Sleep 1
+            $relaunched = Get-Process rscode -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$app\*" }
+          }
+          Get-ChildItem $env:TEMP -Filter 'Setup Log*.txt' | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content -Tail 15
+          Write-Host "relaunched: $($relaunched.Path), installed release $(& $installed)"
+          Get-Process | Where-Object { $_.Path -like "$app\*" } | Stop-Process -Force
+          Stop-Process $server
+          if (-not $exited) { throw 'the app did not restart to update in 5 minutes' }
+          if (-not $relaunched) { throw 'the setup did not start the new release in 5 minutes' }
+          if ((& $installed) -ne $release) { throw "the update left release $(& $installed), not $release" }
+          $uninstall = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
+          if (-not $uninstall.WaitForExit(300000)) { throw 'the uninstall did not finish in 5 minutes' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:

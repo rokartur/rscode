@@ -186,7 +186,9 @@ const ERROR_LAUNCH_THRESHOLD: Duration = Duration::from_millis(500);
 impl TerminalInstance {
     pub fn new(id: u32, launch: ShellLaunchConfig, cols: u16, rows: u16, config: Config) -> (Self, Option<UnboundedReceiver<PtyEvent>>) {
         let term = Term::new(cols, rows, config);
-        let process_title = launch.executable.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        // terminalInstance.ts `_updateTitleProperties`: on Windows `path.win32.parse(title).name`, without `.exe`.
+        let name = if cfg!(windows) { launch.executable.file_stem() } else { launch.executable.file_name() };
+        let process_title = name.map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let nonce = launch.nonce.clone();
         let mut instance = TerminalInstance {
             id,
@@ -232,18 +234,18 @@ impl TerminalInstance {
             statuses: Vec::new(),
             cursor_initialized: false,
         };
-        let receiver = instance.spawn(cols, rows);
+        let receiver = instance.spawn(cols, rows, false);
         (instance, receiver)
     }
 
     /// The launch's process in a PTY; an extension pty has none.
-    fn spawn(&mut self, cols: u16, rows: u16) -> Option<UnboundedReceiver<PtyEvent>> {
+    fn spawn(&mut self, cols: u16, rows: u16, conpty_inherit_cursor: bool) -> Option<UnboundedReceiver<PtyEvent>> {
         if self.launch.extension_pty {
             return None;
         }
         let (sender, receiver) = unbounded();
         let launch = &self.launch;
-        match Pty::spawn(&launch.executable, &launch.args, &launch.cwd, &launch.env, cols, rows, sender) {
+        match Pty::spawn(&launch.executable, &launch.args, &launch.cwd, &launch.env, cols, rows, conpty_inherit_cursor, sender) {
             Ok(pty) => {
                 self.pid = Some(pty.pid);
                 self.pty = Some(pty);
@@ -272,7 +274,8 @@ impl TerminalInstance {
         self.launched = Instant::now();
         let previous = std::mem::take(&mut self.launch);
         self.launch = ShellLaunchConfig { name: previous.name, icon: previous.icon, color: previous.color, nonce: previous.nonce, ..launch };
-        self.spawn(self.term.columns() as u16, self.term.screen_lines() as u16)
+        // terminalInstance.ts sets `initialText` on a reused terminal so terminalProcess.ts passes `conptyInheritCursor`.
+        self.spawn(self.term.columns() as u16, self.term.screen_lines() as u16, true)
     }
 
     /// terminalEnvironment.ts `preparePathForShell` off Windows: the path as this terminal's shell reads it back.

@@ -185,7 +185,6 @@ fn open_folder_of_another_scheme_opens_a_virtual_workspace(cx: &mut TestAppConte
 
 /// `vscode.openFolder` without a uri: `_files.pickFolderAndOpen` with its `forceNewWindow`.
 #[gpui::test]
-#[cfg_attr(windows, ignore = "the simple dialog has no drive paths or `\\` separator yet (port/ledger.md M24)")]
 fn open_folder_without_a_uri_picks_one_for_a_new_window(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("pick", r#"{ "files.simpleDialog.enable": true }"#, cx);
     run(&workbench, cx, "vscode.openFolder", vec![Value::Null, json!(true)]).unwrap();

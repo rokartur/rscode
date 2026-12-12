@@ -195,6 +195,9 @@ pub enum TerminalInput {
 
 impl TerminalView {
     pub fn new(cx: &mut gpui::App) -> Self {
+        if cfg!(windows) {
+            profiles::prefetch_wsl_distros();
+        }
         TerminalView {
             focus: cx.focus_handle().tab_stop(true),
             instances: Vec::new(),
@@ -712,7 +715,8 @@ impl Workbench {
     fn terminal_profiles(&self) -> Vec<Profile> {
         let configured = self.setting(&profiles::setting("profiles"));
         if cfg!(windows) {
-            return profiles::detect_windows(&configured, &std::env::vars().collect());
+            let wsl = if self.setting("terminal.integrated.useWslProfiles") == false { Vec::new() } else { profiles::wsl_distros() };
+            return profiles::detect_windows(&configured, &std::env::vars().collect(), &wsl);
         }
         let shells = std::fs::read_to_string("/etc/shells").unwrap_or_default();
         profiles::detect(&configured, &shells, std::env::var("PATH").ok().as_deref())

@@ -1065,6 +1065,14 @@ impl Platform for WindowsPlatform {
         read_from_clipboard()
     }
 
+    fn write_clipboard_format(&self, format: &str, data: Vec<u8>, beside_text: bool) {
+        crate::clipboard::write_clipboard_format(format, &data, beside_text);
+    }
+
+    fn read_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
+        crate::clipboard::read_clipboard_format(format)
+    }
+
     fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
         // CredWriteW rejects larger blobs with the opaque RPC error
         // 0x800706F7 "The stub received bad data", so fail with a clear
@@ -1957,7 +1965,7 @@ unsafe fn username_and_password(credential: &CREDENTIALW) -> Result<(String, Vec
 mod tests {
     use std::ffi::{OsStr, OsString};
 
-    use crate::clipboard::read_raw_clipboard_text;
+    use crate::clipboard::{read_clipboard_format, read_raw_clipboard_text, write_clipboard_format};
     use crate::{read_from_clipboard, write_to_clipboard};
     use gpui::ClipboardItem;
     use windows::Win32::Security::Credentials::{
@@ -2078,5 +2086,16 @@ mod tests {
                 vec![6],
             )),
         );
+
+        // A registered format alone (Electron's writeBuffer) or beside the text (Chromium's HTML of a copy).
+        write_clipboard_format("code/file-list", b"file:///c%3A/a", false);
+        assert_eq!(read_from_clipboard(), None, "the clipboard was emptied");
+        assert_eq!(read_clipboard_format("code/file-list").as_deref(), Some(&b"file:///c%3A/a"[..]));
+        let item = ClipboardItem::new_string("text".to_string());
+        write_to_clipboard(item.clone());
+        write_clipboard_format("HTML Format", b"<b>text</b>", true);
+        assert_eq!(read_from_clipboard(), Some(item));
+        assert_eq!(read_clipboard_format("HTML Format").as_deref(), Some(&b"<b>text</b>"[..]));
+        assert_eq!(read_clipboard_format("code/file-list"), None);
     }
 }
