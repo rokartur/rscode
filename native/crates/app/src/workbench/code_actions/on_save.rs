@@ -29,7 +29,7 @@ impl Workbench {
 
     /// `triggerCodeActionsCommand` on window focus and active editor changes: with
     /// `editor.codeActions.triggerOnFocusChange` and `files.autoSave` `afterDelay`, the active editor's `always`
-    /// source kinds run, without exclusions.
+    /// source kinds run, leaving out the `never` and `false` ones (1.150.0, #350988).
     pub(in crate::workbench) fn trigger_code_actions_on_focus_change(&mut self, cx: &mut Context<Self>) {
         if !self.global_editor_option(&CODE_ACTIONS_TRIGGER_ON_FOCUS_CHANGE) || self.setting("files.autoSave") != "afterDelay" {
             return;
@@ -38,8 +38,9 @@ impl Workbench {
         let Some(editor) = self.editors.active() else { return };
         let Value::Object(setting) = self.language_setting(editor, "editor.codeActionsOnSave") else { return };
         let kinds = setting.iter().filter(|(kind, value)| *value == "always" && contains("source", kind)).map(|(kind, _)| kind.clone()).collect();
+        let excludes = excluded_actions(&setting);
         let (scheme, path) = (editor.document().scheme.clone(), editor.document().path.clone());
-        self.apply_on_save_actions(&scheme, &path, kinds, Vec::new(), window, cx).detach();
+        self.apply_on_save_actions(&scheme, &path, kinds, excludes, window, cx).detach();
     }
 
     /// `applyOnSaveActions`: each kind's actions over the whole file, one kind after the other.
@@ -79,7 +80,7 @@ fn on_save_kinds(setting: &Value, reason: SaveReason) -> (Vec<String>, Vec<Strin
         Value::Object(map) => {
             let on = |value: &Value| value.as_bool() != Some(false) && !value.is_null() && value != "" && value != "never";
             let items = map.iter().filter(|(_, value)| on(value)).map(|(kind, _)| kind.as_str()).collect();
-            (items, map.iter().filter(|(_, value)| *value == "never").map(|(kind, _)| kind.clone()).collect())
+            (items, excluded_actions(map))
         }
         _ => return (Vec::new(), Vec::new()),
     };
@@ -89,6 +90,11 @@ fn on_save_kinds(setting: &Value, reason: SaveReason) -> (Vec<String>, Vec<Strin
         kinds.retain(|kind| map[*kind] == "always" || (explicit && (map[*kind] == "explicit" || map[*kind] == true)));
     }
     (kinds.into_iter().map(str::to_owned).collect(), excludes)
+}
+
+/// `getExcludedActions`: the kinds set to `never` or `false`.
+fn excluded_actions(setting: &serde_json::Map<String, Value>) -> Vec<String> {
+    setting.iter().filter(|(_, value)| *value == "never" || **value == false).map(|(kind, _)| kind.clone()).collect()
 }
 
 fn full_range(lines: &[String]) -> Value {
@@ -107,6 +113,9 @@ mod tests {
         let (kinds, excludes) = on_save_kinds(&setting, SaveReason::Explicit);
         assert_eq!(kinds, ["source.fixAll", "source.organizeImports", "source.sortImports"]);
         assert_eq!(excludes, ["source.addMissingImports"]);
+        // saveParticipant.test.ts (1.150.0, #350988): `false` excludes too.
+        let (kinds, excludes) = on_save_kinds(&json!({ "source.fixAll": "explicit", "source.fixAll.eslint": false }), SaveReason::Explicit);
+        assert_eq!((kinds, excludes), (vec!["source.fixAll".to_owned()], vec!["source.fixAll.eslint".to_owned()]));
         assert_eq!(on_save_kinds(&setting, SaveReason::FocusChange).0, ["source.sortImports"], "only always on other saves");
         assert!(on_save_kinds(&setting, SaveReason::Auto).0.is_empty());
         assert_eq!(on_save_kinds(&json!(["source.fixAll"]), SaveReason::Explicit).0, ["source.fixAll"]);

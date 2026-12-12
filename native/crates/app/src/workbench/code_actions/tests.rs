@@ -398,7 +398,8 @@ fn an_explicit_save_applies_the_code_actions_on_save(cx: &mut TestAppContext) {
 }
 
 /// saveParticipants.ts `triggerCodeActionsCommand`: a window focus change runs the `always` source kinds once
-/// `editor.codeActions.triggerOnFocusChange` is on and `files.autoSave` is `afterDelay`.
+/// `editor.codeActions.triggerOnFocusChange` is on and `files.autoSave` is `afterDelay`, leaving out the kinds set to
+/// `false` (saveParticipant.test.ts, 1.150.0, #350988).
 #[gpui::test]
 fn a_window_focus_change_runs_the_always_code_actions_on_save(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open("let x\n", cx);
@@ -407,7 +408,7 @@ fn a_window_focus_change_runs_the_always_code_actions_on_save(cx: &mut TestAppCo
         workbench.settings.lock().unwrap().update_value(key, Some(&value), config::service::Target::User, None, &[]).unwrap();
     };
     workbench.update(cx, |workbench, _| {
-        set(workbench, "editor.codeActionsOnSave", json!({ "source.organizeImports": "always", "source.fixAll": "explicit", "quickfix": "always" }));
+        set(workbench, "editor.codeActionsOnSave", json!({ "source.organizeImports": "always", "source.organizeImports.skipped": false, "source.fixAll": "explicit", "quickfix": "always" }));
         set(workbench, "files.autoSave", json!("afterDelay"));
     });
     cx.deactivate_window();
@@ -418,7 +419,9 @@ fn a_window_focus_change_runs_the_always_code_actions_on_save(cx: &mut TestAppCo
     cx.run_until_parked();
     let mut action = edit_action("Organize Imports", "import a;");
     action["kind"] = json!("source.organizeImports");
-    let contexts = answer(&receiver, json!([action]), cx);
+    let mut excluded = edit_action("Skipped", "skipped;");
+    excluded["kind"] = json!("source.organizeImports.skipped");
+    let contexts = answer(&receiver, json!([excluded, action]), cx);
     assert_eq!(contexts, [json!({ "only": "source.organizeImports", "trigger": AUTO })]);
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().lines[0], "import a;let x"));
     let other = test_dir().join("b.ts");
