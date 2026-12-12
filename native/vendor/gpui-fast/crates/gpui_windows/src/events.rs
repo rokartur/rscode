@@ -120,6 +120,9 @@ impl WindowsWindowInner {
             WM_NCLBUTTONDBLCLK | WM_NCLBUTTONDOWN => {
                 self.handle_nc_mouse_down_msg(handle, MouseButton::Left, wparam, lparam)
             }
+            // The caption is the system's, as a native title bar's: a right click opens the window menu.
+            WM_NCRBUTTONDOWN if wparam.0 as u32 == HTCAPTION => Some(0),
+            WM_NCRBUTTONUP if wparam.0 as u32 == HTCAPTION => self.show_system_menu(handle, lparam),
             WM_NCRBUTTONDOWN => {
                 self.handle_nc_mouse_down_msg(handle, MouseButton::Right, wparam, lparam)
             }
@@ -1174,6 +1177,42 @@ impl WindowsWindowInner {
         }
 
         None
+    }
+
+    /// Windows Terminal's `IslandWindow::OpenSystemMenu` and Chromium's `ShowSystemMenuAtScreenPixelLocation`: the
+    /// items a frame without a native caption leaves stale are set for the window's state before the menu shows.
+    fn show_system_menu(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+        let maximized = self.state.is_maximized();
+        // SAFETY: `handle` is this window's, alive while its procedure runs; the menu belongs to it.
+        unsafe {
+            let menu = GetSystemMenu(handle, false);
+            if menu.is_invalid() {
+                return None;
+            }
+            let enable = |item: u32, enabled: bool| {
+                let _ = EnableMenuItem(menu, item, MF_BYCOMMAND | if enabled { MF_ENABLED } else { MF_GRAYED });
+            };
+            enable(SC_RESTORE, maximized);
+            enable(SC_MOVE, !maximized);
+            enable(SC_SIZE, !maximized && self.is_resizable);
+            enable(SC_MINIMIZE, self.is_minimizable);
+            enable(SC_MAXIMIZE, !maximized && self.is_resizable);
+            enable(SC_CLOSE, true);
+            SetMenuDefaultItem(menu, SC_CLOSE, 0).log_err();
+            let command = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                lparam.signed_loword().into(),
+                lparam.signed_hiword().into(),
+                None,
+                handle,
+                None,
+            );
+            if command.0 != 0 {
+                PostMessageW(Some(handle), WM_SYSCOMMAND, WPARAM(command.0 as usize), LPARAM(0)).log_err();
+            }
+        }
+        Some(0)
     }
 
     fn handle_cursor_changed(&self, lparam: LPARAM) -> Option<isize> {
