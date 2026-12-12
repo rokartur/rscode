@@ -78,10 +78,10 @@ function Benchmark() {
   return (
     <section id="benchmark">
       <div className="pt-31 pb-60">
-        <h1 className="px-37 text-display font-bold text-white">
+        <h1 className="px-37 text-display font-bold tracking-[-0.02em] text-white">
           Visual Studio Code, rebuilt in Rust
         </h1>
-        <p className="mt-22 flex flex-wrap gap-20 px-37">
+        <p className="mt-38 flex flex-wrap gap-16 px-37">
           <DownloadAction platform={macos} />
           <DownloadAction platform={linux} />
           <DownloadAction platform={windows} />
@@ -89,18 +89,18 @@ function Benchmark() {
             GitHub
           </Action>
         </p>
-        <div className="mx-13 mt-45 grid border border-line lg:grid-cols-[minmax(0,636fr)_minmax(0,612fr)]">
+        <div className="mx-13 mt-56 grid border border-line lg:grid-cols-2">
           <Pane
             title={vscode}
             column={1}
             tone={removed}
-            glyph={<Icon name="diff-removed" className="size-44 text-removed" />}
+            glyph={<Icon name="diff-removed" className="size-31 text-removed" />}
           />
           <Pane
             title="RSCode"
             column={0}
             tone={added}
-            glyph={<img src={mark} alt="" width="256" height="256" className="size-46" />}
+            glyph={<img src={mark} alt="" width="256" height="256" className="size-31" />}
           />
         </div>
         <p className="mt-28 px-33 font-mono text-caption">
@@ -167,10 +167,18 @@ function Benchmark() {
   );
 }
 
-const removed = { sign: "-", band: "bg-removed-bg text-removed", edge: "" };
+const removed = {
+  sign: "-",
+  ink: "text-removed",
+  band: "bg-removed-bg",
+  mark: "bg-removed-mark",
+  edge: "",
+};
 const added = {
   sign: "+",
-  band: "bg-added-bg text-added",
+  ink: "text-added",
+  band: "bg-added-bg",
+  mark: "bg-added-mark",
   edge: "border-line max-lg:border-t lg:border-l-2",
 };
 
@@ -187,27 +195,31 @@ function Pane({
 }) {
   return (
     <div role="group" aria-label={title} className={tone.edge}>
-      <p className="flex h-66 items-center gap-27 border-b border-line bg-raised pl-22 font-mono text-pane font-medium text-white">
+      <p className="flex h-66 items-center gap-16 border-b border-line bg-raised pl-22 font-mono text-code font-medium text-white">
         {glyph}
         {title}
       </p>
       <ol className="py-9 font-mono">
         {benchmark.lead.map((row, line) => (
           <li key={row.label} className="flex">
-            <span aria-hidden className="grid w-50 place-items-center text-code text-dim">
+            <span
+              aria-hidden
+              className="w-75 shrink-0 self-center pr-22 text-right text-code text-dim"
+            >
               {line + 1}
             </span>
             <span
-              className={`flex flex-1 items-center border-b border-editor/40 pl-16 ${tone.band} ${
-                row.label === "Peak memory"
-                  ? "h-82 text-peak font-bold whitespace-nowrap font-stretch-[62.5%]"
-                  : "h-52 text-code"
-              }`}
+              className={`flex h-44 flex-1 items-center pl-16 text-code whitespace-nowrap ${tone.band}`}
             >
-              <span aria-hidden className="w-38">
+              <span aria-hidden className={`w-[2ch] shrink-0 ${tone.ink}`}>
                 {tone.sign}
               </span>
-              {row.label} {row.values[column]}
+              <span className="w-[24ch] shrink-0">{row.label} </span>
+              <span
+                className={`px-6 py-2 text-white ${tone.mark} ${row.label === "Peak memory" ? "font-bold" : ""}`}
+              >
+                {row.values[column]}
+              </span>
             </span>
           </li>
         ))}
@@ -405,10 +417,10 @@ function DownloadAction({ platform }: { platform: typeof macos | typeof linux | 
       href={platform.href}
       data-os={platform.os}
       aria-label={`Download for ${platform.name}`}
-      className={`${action} detected:order-first detected:border-accent detected:bg-accent detected:font-bold detected:hover:bg-accent-hover max-lg:detected:text-ink`}
+      className={`${action} detected:order-first detected:border-accent detected:bg-accent detected:font-semibold detected:text-ink detected:hover:bg-accent-hover`}
     >
-      <Icon name={platform.icon} className="size-38 in-detected:hidden" />
-      <Icon name="download" className="hidden size-38 in-detected:inline-block" />
+      <Icon name={platform.icon} className="size-28 in-detected:hidden" />
+      <Icon name="download" className="hidden size-28 in-detected:inline-block" />
       <span>
         <span className="hidden in-detected:inline">Download for </span>
         {platform.name}
@@ -428,17 +440,17 @@ function Action({
 }) {
   return (
     <a href={href} className={action}>
-      <Icon name={icon} className="size-38" />
+      <Icon name={icon} className="size-28" />
       {children}
     </a>
   );
 }
 
 const action =
-  "flex h-70 items-center gap-16 rounded-button border whitespace-nowrap border-fg/70 px-22 text-button font-medium text-white hover:bg-hover";
+  "flex h-62 items-center gap-12 rounded-button border whitespace-nowrap border-fg/25 px-25 text-button font-medium text-white hover:bg-hover";
 const panel = "border-t border-line px-37 py-80";
 const heading = "text-heading font-bold text-white";
-const subheading = "text-button font-semibold text-white";
+const subheading = "text-subheading font-semibold text-white";
 const prose = "max-w-[70ch] text-body";
 const link = "text-blue underline underline-offset-4 hover:text-white";
 const code = "font-mono text-[0.92em] text-white";

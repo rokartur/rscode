@@ -14,12 +14,10 @@
   --text-display--line-height: 1.1;
   --text-heading: calc(var(--spacing) * 46);
   --text-heading--line-height: 1.15;
-  --text-peak: calc(var(--spacing) * 36);
-  --text-peak--line-height: 1;
-  --text-button: calc(var(--spacing) * 28);
+  --text-button: calc(var(--spacing) * 23.5);
   --text-button--line-height: 1;
-  --text-pane: calc(var(--spacing) * 29);
-  --text-pane--line-height: 1;
+  --text-subheading: calc(var(--spacing) * 29);
+  --text-subheading--line-height: 1;
   --text-code: calc(var(--spacing) * 20);
   --text-code--line-height: 1.2;
   --text-body: calc(var(--spacing) * 26);
@@ -53,17 +51,18 @@
   --color-accent-hover: #e0541f;
   --color-ink: #1f0e06;
   --color-removed: #f6a6a5;
-  --color-removed-bg: #471a18;
+  /* The diff editor's line and changed-text colors from 2026-dark.json (diffEditor.*). */
+  --color-removed-bg: #c93c3726;
+  --color-removed-mark: #f470674d;
   --color-added: #c4f098;
-  --color-added-bg: #243c19;
+  --color-added-bg: #347d3926;
+  --color-added-mark: #57ab5a4d;
 }
 
 @media (width >= 64rem) {
   :root {
-    --text-display: calc(var(--spacing) * 69);
-    --text-peak: calc(var(--spacing) * 52);
-    --text-button: calc(var(--spacing) * 33);
-    --text-code: calc(var(--spacing) * 27);
+    --text-display: calc(var(--spacing) * 75);
+    --text-code: calc(var(--spacing) * 23.5);
   }
 }
 
