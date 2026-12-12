@@ -28,8 +28,9 @@ struct Fixture {
     window: WindowHandle<Workbench>,
 }
 
-/// A folder of 800 files and a 20000-line TypeScript file, opened with the built-in extensions, as `code <folder>`.
-fn fixture(name: &str) -> Fixture {
+/// A folder of 800 files and a 20000-line TypeScript file, opened with the built-in extensions, as `code <folder>`,
+/// `user_settings` the user's settings.json.
+fn fixture(name: &str, user_settings: &str) -> Fixture {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let extensions = exthost::scan::scan_builtin_extensions(&app_root.join("extensions")).unwrap();
     let theme = load_theme(&extensions, "Dark Modern").unwrap();
@@ -39,6 +40,7 @@ fn fixture(name: &str) -> Fixture {
     let folder = dir.join("folder");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), user_settings).unwrap();
     for index in 0..800 {
         std::fs::write(folder.join(format!("file{index:03}.ts")), "").unwrap();
     }
@@ -103,7 +105,7 @@ impl Fixture {
 #[test]
 #[ignore]
 fn explorer_scroll_frame_time() {
-    let mut fixture = fixture("explorer");
+    let mut fixture = fixture("explorer", "{}");
     fixture.run("workbench.view.explorer", Vec::new());
     fixture.frame(None);
     let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.explorer.scroll.bounds().center()).unwrap();
@@ -113,7 +115,7 @@ fn explorer_scroll_frame_time() {
 #[test]
 #[ignore]
 fn extensions_scroll_frame_time() {
-    let mut fixture = fixture("extensions");
+    let mut fixture = fixture("extensions", "{}");
     fixture.run("workbench.extensions.search", vec![Value::from("@builtin")]);
     fixture.frame(None);
     let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.extensions_viewlet.panes[0].scroll.0.borrow().base_handle.bounds().center()).unwrap();
@@ -123,11 +125,24 @@ fn extensions_scroll_frame_time() {
 #[test]
 #[ignore]
 fn editor_scroll_frame_time() {
-    let mut fixture = fixture("editor");
+    let mut fixture = fixture("editor", "{}");
     let file = fixture.dir.join("folder/large.ts");
     fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.open_file(file, true, window, cx)).unwrap();
     fixture.cx.run_until_parked();
     fixture.measure("Editor, 20000 lines", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
+}
+
+/// The editor of `editor_scroll_frame_time` tokenized by VS Code's tree-sitter grammar, its parse done.
+#[test]
+#[ignore]
+fn tree_sitter_editor_scroll_frame_time() {
+    let mut fixture = fixture("tree-sitter-editor", r#"{ "editor.experimental.preferTreeSitter.typescript": true }"#);
+    let file = fixture.dir.join("folder/large.ts");
+    fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.open_file(file, true, window, cx)).unwrap();
+    fixture.cx.run_until_parked();
+    let tree_sitter = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.editors.active().unwrap().document().tokens.is_tree_sitter()).unwrap();
+    assert!(tree_sitter);
+    fixture.measure("Editor, 20000 lines, tree-sitter", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
 }
 
 /// The editor of `editor_scroll_frame_time` with an extension's decorations on every line: a blame gutter as
@@ -136,7 +151,7 @@ fn editor_scroll_frame_time() {
 #[test]
 #[ignore]
 fn decorated_editor_scroll_frame_time() {
-    let mut fixture = fixture("decorated-editor");
+    let mut fixture = fixture("decorated-editor", "{}");
     let file = fixture.dir.join("folder/large.ts");
     fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.open_file(file, true, window, cx)).unwrap();
     fixture.cx.run_until_parked();
@@ -162,7 +177,7 @@ fn decorated_editor_scroll_frame_time() {
 #[test]
 #[ignore]
 fn settings_scroll_frame_time() {
-    let mut fixture = fixture("settings");
+    let mut fixture = fixture("settings", "{}");
     fixture.run("workbench.action.openSettings2", Vec::new());
     fixture.window
         .update(&mut fixture.cx, |workbench, _, cx| {
@@ -180,7 +195,7 @@ fn settings_scroll_frame_time() {
 #[test]
 #[ignore]
 fn terminal_typing_frame_time() {
-    let mut fixture = fixture("terminal");
+    let mut fixture = fixture("terminal", "{}");
     fixture.run("workbench.action.terminal.new", Vec::new());
     let id = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.terminal_view.active_instance_id().unwrap()).unwrap();
     let output = |fixture: &mut Fixture, bytes: &[u8]| {

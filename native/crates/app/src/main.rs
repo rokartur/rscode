@@ -202,6 +202,8 @@ fn main() -> anyhow::Result<()> {
         config::registry::use_stable_quality();
     }
     encoding_guess::set_app_root(&app_root);
+    languages::set_app_root(&app_root);
+    treesitter::set_module_cache_directory(user_data.join("CachedData/tree-sitter"));
     // code.sh runs the binary with `ELECTRON_RUN_AS_NODE=1` for cli.js.
     if std::env::var_os("ELECTRON_RUN_AS_NODE").is_some() {
         std::process::exit(cli::main(args, &user_data, &working_dir, &app_root));

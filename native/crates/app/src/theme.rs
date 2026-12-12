@@ -140,6 +140,20 @@ fn file_name(path: &str) -> String {
     Path::new(path).file_name().map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
 }
 
+/// themes.test.contribution.ts `getThemeName`: the themes of `vscode.theme-defaults`, each by its file's name
+/// without `.json`, the ones that fail to load left out.
+pub fn default_themes(extensions: &[ScannedExtension]) -> Vec<(String, Theme)> {
+    let Ok(entries) = color_themes(extensions) else { return Vec::new() };
+    entries
+        .iter()
+        .filter(|entry| entry.extension_id == "vscode.theme-defaults")
+        .filter_map(|entry| {
+            let name = entry.path.file_stem()?.to_string_lossy().into_owned();
+            Some((name, entry.load().ok()?))
+        })
+        .collect()
+}
+
 /// Finds the theme whose settings id (`id`, else `label`, as in `ColorThemeData.fromExtensionTheme`) is `settings_id`.
 pub fn load_theme(extensions: &[ScannedExtension], settings_id: &str) -> anyhow::Result<Theme> {
     let themes = color_themes(extensions)?;

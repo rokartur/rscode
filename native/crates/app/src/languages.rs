@@ -14,6 +14,9 @@ use crate::editor::auto_indent::LanguageRules;
 use crate::editor::folding::FoldingMarkers;
 use crate::theme::strip_jsonc;
 
+pub(crate) mod grammars;
+pub use grammars::{PREFER_TREE_SITTER, TreeSitterGrammar, set_app_root, tree_sitter_grammar};
+
 pub const PLAINTEXT: &str = "plaintext";
 pub const BINARY_TEXT_FILE_MODE: &str = "code-text-binary";
 
@@ -95,6 +98,18 @@ impl Languages {
             }
         }
         languages
+    }
+
+    /// tokenizationTextModelPart.ts `_createTokenBackend`: tree-sitter's backend where `tree_sitter_grammar` gives one,
+    /// else TextMate's; none for a document too large to tokenize.
+    pub fn tokenization(&self, language_id: &str, settings: &config::service::Settings, too_large: bool, lines: &[String]) -> crate::syntax::Tokenization {
+        if too_large {
+            return crate::syntax::Tokenization::new(None);
+        }
+        match tree_sitter_grammar(language_id, settings) {
+            Some(grammar) => crate::syntax::Tokenization::tree_sitter(grammar, lines),
+            None => crate::syntax::Tokenization::new(self.grammars.grammar(language_id)),
+        }
     }
 
     /// textMateTokenizationFeatureImpl.ts `validateGrammarExtensionPoint`: the error that rejects the grammar, or

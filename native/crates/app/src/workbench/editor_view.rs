@@ -3643,13 +3643,18 @@ pub(super) fn erfc(x: f32) -> f32 {
 }
 
 
-/// textModelTokens.ts `DefaultBackgroundTokenizer`: the lines of a drawn model still waiting for tokens are tokenized
-/// in 1 ms chunks with input and frames let in between, then the editor is drawn again.
+/// textModelTokens.ts `DefaultBackgroundTokenizer`: the lines of a drawn model still waiting for tokens are tokenized,
+/// or with tree-sitter read again from the store, in 1 ms chunks with input and frames let in between, then the
+/// editor is drawn again; a tree-sitter step waiting starts the backend's loop.
 fn schedule_background_tokenization(model: &crate::editor::SharedModel, cx: &mut Context<Workbench>) {
-    let scheduled = {
+    let (jobs, scheduled) = {
         let model = model.borrow();
-        model.document.tokens.begin_background_tokenization(&model.document.lines)
+        let tokens = &model.document.tokens;
+        (tokens.begin_tree_sitter_jobs(), tokens.begin_background_tokenization(&model.document.lines))
     };
+    if jobs {
+        run_tree_sitter_jobs(model, cx);
+    }
     if !scheduled {
         return;
     }
@@ -3665,6 +3670,28 @@ fn schedule_background_tokenization(model: &crate::editor::SharedModel, cx: &mut
             }
         }
         let _ = workbench.update(cx, |_, cx| cx.notify());
+    })
+    .detach();
+}
+
+/// The tree-sitter backend's loop: each step runs on the background executor and its result is taken on the main
+/// thread, until no step is left or the document's backend changed.
+fn run_tree_sitter_jobs(model: &crate::editor::SharedModel, cx: &mut Context<Workbench>) {
+    let model = Rc::downgrade(model);
+    cx.spawn(async move |workbench, cx| {
+        loop {
+            let Some(job) = model.upgrade().and_then(|shared| shared.borrow().document.tokens.next_tree_sitter_job()) else { break };
+            let result = cx.background_spawn(async move { job.run() }).await;
+            let Some(shared) = model.upgrade() else { return };
+            let accepted = {
+                let model = shared.borrow();
+                model.document.tokens.accept_tree_sitter_result(&model.document.lines, result)
+            };
+            let Some(accepted) = accepted.filter(|accepted| accepted.current) else { break };
+            if !accepted.rows.is_empty() {
+                let _ = workbench.update(cx, |workbench, cx| workbench.notify_editor_view(cx));
+            }
+        }
     })
     .detach();
 }
