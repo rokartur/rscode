@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use super::*;
 use crate::keybindings::parse_keybinding;
 
-fn fixture(name: &str) -> String {
+pub(crate) fn fixture(name: &str) -> String {
     let path = Path::new(env!("VSCODE_SRC")).join("src/vs/workbench/services/keybinding/test/node").join(name);
     std::fs::read_to_string(path).unwrap().replace("\r\n", "\n")
 }
@@ -26,7 +26,7 @@ pub(crate) fn raw_mapping(name: &str) -> Value {
             }
         } else if let (Some((_, entry)), Some((key, value))) = (current.as_mut(), line.trim_end_matches(',').split_once(": ")) {
             let value = match value.strip_prefix('\'').and_then(|value| value.strip_suffix('\'')) {
-                Some(text) => Value::from(text.replace("\\'", "'").replace("\\\\", "\\")),
+                Some(text) => Value::from(text.replace("\\'", "'").replace("\\\"", "\"").replace("\\\\", "\\")),
                 None => Value::from(value == "true"),
             };
             entry.insert(key.to_string(), value);
