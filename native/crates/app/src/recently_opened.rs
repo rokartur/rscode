@@ -122,6 +122,17 @@ pub fn add(shared: &mut Storage, entries: Vec<Value>) {
     save(shared, &added);
 }
 
+/// The settings import's entries after the stored ones, so the port's own stay first, at most 500 of each.
+pub fn append(shared: &mut Storage, entries: Vec<Value>) {
+    let mut recent = load(shared);
+    let (files, workspaces): (Vec<Value>, Vec<Value>) = entries.into_iter().partition(|entry| kind(entry) == Some(Kind::File));
+    merge(&mut recent.workspaces, workspaces);
+    merge(&mut recent.files, files);
+    recent.workspaces.truncate(MAX_TOTAL_RECENT_ENTRIES);
+    recent.files.truncate(MAX_TOTAL_RECENT_ENTRIES);
+    save(shared, &recent);
+}
+
 /// `removeRecentlyOpened`.
 pub fn remove(shared: &mut Storage, uris: &[&str]) {
     let mut recent = load(shared);
