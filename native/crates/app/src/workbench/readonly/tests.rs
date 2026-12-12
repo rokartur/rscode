@@ -1,5 +1,3 @@
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -68,7 +66,6 @@ fn the_session_commands_set_toggle_and_reset_the_override(cx: &mut TestAppContex
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[cfg(unix)]
 #[gpui::test]
 fn include_minus_exclude_then_permissions_decide_and_the_session_wins(cx: &mut TestAppContext) {
     let settings = r#"{"files.readonlyInclude": {"**/*.txt": true}, "files.readonlyExclude": {"keep.txt": true}, "files.readonlyFromPermissions": true}"#;
@@ -76,7 +73,9 @@ fn include_minus_exclude_then_permissions_decide_and_the_session_wins(cx: &mut T
     std::fs::write(dir.join("keep.txt"), "").unwrap();
     let locked = dir.join("locked.md");
     std::fs::write(&locked, "").unwrap();
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let mut permissions = std::fs::metadata(&locked).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&locked, permissions.clone()).unwrap();
     assert_eq!(readonly_of(&workbench, cx, &dir.join("ro.txt")), Some(Readonly::Configured));
     assert_eq!(readonly_of(&workbench, cx, &dir.join("keep.txt")), None, "readonlyExclude wins over readonlyInclude");
     assert_eq!(readonly_of(&workbench, cx, &dir.join(".vscode/settings.json")), None);
@@ -85,7 +84,9 @@ fn include_minus_exclude_then_permissions_decide_and_the_session_wins(cx: &mut T
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.readonly("untitled", Path::new("Untitled-1.txt"))), None);
     run(&workbench, cx, "workbench.action.files.setActiveEditorWriteableInSession");
     assert_eq!(readonly_of(&workbench, cx, &dir.join("ro.txt")), None, "the session override wins");
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    #[expect(clippy::permissions_set_readonly_false, reason = "the test's own file")]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&locked, permissions).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
 
