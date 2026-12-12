@@ -25,7 +25,7 @@
 	{ "shot": "hello" },
 	{ "click": [150, 330], "foreground": true },
 	{ "wait": 500 },
-	{ "hotkey": ["cmd", "v"], "foreground": true },
+	{ "hotkey": ["cmd", "v"] },
 	{ "wait": 1000 },
 	{ "shot": "editable-key-paste" },
 	{ "rightClick": [150, 330], "foreground": true },
