@@ -60,3 +60,55 @@ pub fn show(owner: HWND, level: PromptLevel, message: &str, detail: Option<&str>
     let _ = unsafe { TaskDialogIndirect(&config, Some(&raw mut id), None, Some(&raw mut checked)) };
     let _ = sender.send((task_dialog_answer(id, buttons.len()), checked.as_bool()));
 }
+
+/// The top-level dialog (`#32770`) titled `title` once it has its controls; tests click it from their own thread. The
+/// dialog stays hidden in a session without a desktop (an SSH session), so its visibility is not waited for.
+#[cfg(test)]
+pub(crate) fn wait_for_dialog(title: &str) -> HWND {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GW_CHILD, GetWindow};
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        // SAFETY: a lookup by class and title, whose strings outlive the call.
+        let found = unsafe { FindWindowW(windows::core::w!("#32770"), &HSTRING::from(title)) };
+        // SAFETY: reads the first child of a window handle, also of one closed meanwhile.
+        if let Ok(window) = found && unsafe { GetWindow(window, GW_CHILD) }.is_ok() {
+            return window;
+        }
+        assert!(std::time::Instant::now() < deadline, "no dialog titled {title}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::Controls::{TDM_CLICK_BUTTON, TDM_CLICK_VERIFICATION};
+    use windows::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_CLOSE};
+
+    use super::*;
+
+    fn answer(click: fn(HWND)) -> (usize, bool) {
+        let (sender, receiver) = oneshot::channel();
+        let buttons = ["&&Save".to_owned(), "Do&&n't Save".to_owned(), "Cancel".to_owned()];
+        let shown = std::thread::spawn(move || show(HWND::default(), PromptLevel::Warning, "Save changes?", Some("They are lost otherwise."), &buttons, Some(("Remember".to_owned(), false)), sender));
+        click(wait_for_dialog(&crate::product::name_long()));
+        shown.join().unwrap();
+        futures::executor::block_on(receiver).unwrap()
+    }
+
+    /// message_box_win.cc: a custom button answers its index with the verification state; the close button cancels.
+    #[test]
+    fn a_task_dialog_answers_the_clicked_button_and_the_checkbox() {
+        // SAFETY: task dialog messages to a dialog that stays open until the button's message returns.
+        let clicked = answer(|dialog| unsafe {
+            SendMessageW(dialog, TDM_CLICK_VERIFICATION.0 as u32, Some(WPARAM(1)), Some(LPARAM(0)));
+            SendMessageW(dialog, TDM_CLICK_BUTTON.0 as u32, Some(WPARAM(101)), Some(LPARAM(0)));
+        });
+        assert_eq!(clicked, (1, true));
+        // SAFETY: as above.
+        let closed = answer(|dialog| unsafe {
+            SendMessageW(dialog, WM_CLOSE, None, None);
+        });
+        assert_eq!(closed, (2, false));
+    }
+}
