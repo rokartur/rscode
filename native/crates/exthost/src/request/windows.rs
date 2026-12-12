@@ -109,3 +109,27 @@ unsafe fn take_wide(text: PWSTR) -> Option<String> {
 pub(super) fn lookup_kerberos_authorization(_spn: &str) -> anyhow::Result<String> {
     anyhow::bail!("Kerberos is not available on Windows")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::serve_once;
+    use super::*;
+
+    /// ProxyConfigServiceWin's PAC URL: WinHTTP fetches and runs the script, and the request goes through the proxy
+    /// it picks for the URL's host.
+    #[test]
+    fn a_request_goes_through_the_proxy_of_a_pac_script() {
+        let (proxy_url, proxy) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        let address = proxy_url.trim_start_matches("http://").trim_end_matches("/path").to_owned();
+        let script = format!("function FindProxyForURL(url, host) {{ return host == 'example.invalid' ? 'PROXY {address}' : 'DIRECT'; }}");
+        let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/x-ns-proxy-autoconfig\r\nContent-Length: {}\r\n\r\n{script}", script.len());
+        let (pac_url, pac) = serve_once(Box::leak(reply.into_boxed_str()));
+
+        let list = automatic_proxy("http://example.invalid/path", false, Some(&pac_url)).unwrap();
+        assert_eq!(list, format!("PROXY {address}"));
+        assert!(pac.join().unwrap().starts_with("GET /path"));
+        let response = super::super::linux::send(&Request::get("http://example.invalid/path"), Some(&SessionProxy { rules: curl_proxy(&list), bypass_rules: String::new() }), None).unwrap();
+        assert_eq!(response.as_text().unwrap().as_deref(), Some("ok"));
+        assert!(proxy.join().unwrap().starts_with("GET http://example.invalid/path"));
+    }
+}
