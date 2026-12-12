@@ -4,7 +4,8 @@
 # checks the extension host started from the bundled bun and activated the eager built-ins (vscode.git needs a trusted
 # workspace, so trust is off as in port/tools/linux/smoke) and that README.md activates the markdown built-ins
 # (issue 23: the bundle lacked markdown-language-features' devDependency @vscode/hubrpc) and that the html, css and json
-# language servers load (issue 134); then runs port/fixtures/extensions/encoding-guess-tests in it with
+# language servers load (issue 134). It also checks that the bundle includes all seven nonempty terminal shell
+# integration scripts (issue 160). It then runs port/fixtures/extensions/encoding-guess-tests with
 # files.autoGuessEncoding on. Run on the Studio.
 set -uo pipefail
 repo=$PWD
@@ -25,6 +26,13 @@ kill "$pid"; wait "$pid" 2>/dev/null
 grep -E "eager extensions activated|failed|error" "$dir/log" | head -5
 grep -qE "eager extensions activated: (.*, )?vscode\.git(, |$)" "$dir/log" && code=0 || code=1
 ! grep -q "activating .* failed" "$dir/log" || code=1
+
+# Issue 160: prepare_terminal_launch reads these from the bundle. Without the zsh scripts,
+# ZDOTDIR points at a folder with no .zshrc and the user's startup files never run.
+scripts=$APP/Contents/Resources/app/src/vs/workbench/contrib/terminal/common/scripts
+for script in shellIntegration-{rc,profile,env,login}.zsh shellIntegration-bash.sh shellIntegration.fish shellIntegration.ps1; do
+  [[ -s "$scripts/$script" ]] || { echo "missing shell integration script: $script"; code=1; }
+done
 
 # Issue 134: the language servers resolve their packages from server/node_modules. --no-install: bun would fetch a
 # missing package from npm instead. A server that loads exits 1 with no output at the end of stdin; 124 is a hang.
