@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use futures::channel::mpsc::UnboundedSender;
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole};
+use windows_sys::Win32::System::Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, PSEUDOCONSOLE_INHERIT_CURSOR, ResizePseudoConsole};
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
@@ -32,12 +32,14 @@ pub struct Pty {
 }
 
 impl Pty {
-    pub fn spawn(executable: &Path, args: &[String], cwd: &Path, env: &HashMap<String, String>, cols: u16, rows: u16, events: UnboundedSender<PtyEvent>) -> io::Result<Pty> {
+    pub fn spawn(executable: &Path, args: &[String], cwd: &Path, env: &HashMap<String, String>, cols: u16, rows: u16, conpty_inherit_cursor: bool, events: UnboundedSender<PtyEvent>) -> io::Result<Pty> {
         let (console_input, input) = pipe()?;
         let (output, console_output) = pipe()?;
         let mut console: HPCON = 0;
+        // node-pty conpty.cc: the console asks for the cursor (DSR) and starts there instead of repainting from the top.
+        let flags = if conpty_inherit_cursor { PSEUDOCONSOLE_INHERIT_CURSOR } else { 0 };
         // SAFETY: both pipe ends are open; the console duplicates them, so ours close at the end of this function.
-        check_hresult(unsafe { CreatePseudoConsole(size(cols, rows), console_input.as_raw_handle(), console_output.as_raw_handle(), 0, &mut console) })?;
+        check_hresult(unsafe { CreatePseudoConsole(size(cols, rows), console_input.as_raw_handle(), console_output.as_raw_handle(), flags, &mut console) })?;
         let started = start_process(console, executable, args, cwd, env);
         let (process, pid) = match started {
             Ok(started) => started,
