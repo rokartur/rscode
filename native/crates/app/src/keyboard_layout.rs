@@ -15,7 +15,7 @@ pub use macos::{current_key_event, current_layout_info, current_raw_mapping};
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
-pub use windows::{current_key_event, current_layout_info, current_raw_mapping};
+pub use windows::{current_key_event, current_layout_info, current_raw_mapping, virtual_key};
 
 /// The DOM codes with a macOS virtual key code, in the order of chromium's dom_code_data.inc that native-keymap
 /// walks (and so the order of the mapping's keys).
@@ -56,8 +56,8 @@ pub struct KeyEvent {
     pub meta: bool,
 }
 
-/// `std::iscntrl` of macOS's libc on a UTF-16 unit: C0, DEL and C1.
-#[cfg(any(target_os = "macos", test))]
+/// `std::iscntrl` of macOS's libc (`iswcntrl` of Windows') on a UTF-16 unit: C0, DEL and C1.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn is_control(character: char) -> bool {
     matches!(character, '\0'..='\x1f' | '\x7f'..='\u{9f}')
 }
@@ -69,8 +69,8 @@ pub fn dump_debug_info_json() -> String {
 
 /// keybindingService.ts `_dumpDebugInfo`, the text of Developer: Inspect Key Mappings: the layout, the keybindings
 /// as the layout resolves them, the keyboard mapper's tables and the raw key map.
-pub fn dump_debug_info(mapper: Option<&crate::keyboard_mapper::KeyboardMapper>, resolved_keybindings: &str) -> String {
-    let mapper_info = mapper.map_or("FallbackKeyboardMapper dispatching on keyCode".into(), |mapper| mapper.dump_debug_info());
+pub fn dump_debug_info(mapper_info: Option<String>, resolved_keybindings: &str) -> String {
+    let mapper_info = mapper_info.unwrap_or_else(|| "FallbackKeyboardMapper dispatching on keyCode".into());
     let (layout, raw) = (stringify(&current_layout_info()), stringify(&current_raw_mapping()));
     format!("Layout info:\n{layout}\n\n{resolved_keybindings}\n\n{mapper_info}\n\nRaw mapping:\n{raw}")
 }
@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn inspect_key_mappings_shows_the_scan_code_mapper_tables() {
         let mapper = crate::keyboard_mapper::KeyboardMapper::new(false, &crate::keyboard_mapper::tests::raw_mapping("mac_de_ch"), false);
-        let text = dump_debug_info(Some(&mapper), "resolved");
+        let text = dump_debug_info(Some(mapper.dump_debug_info()), "resolved");
         assert!(text.contains(&format!("\n\nresolved\n\n{}\n\nRaw mapping:\n", mapper.dump_debug_info())), "{text}");
         assert!(dump_debug_info(None, "resolved").contains("\n\nFallbackKeyboardMapper dispatching on keyCode\n\n"));
     }
