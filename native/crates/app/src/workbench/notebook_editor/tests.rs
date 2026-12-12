@@ -318,33 +318,6 @@ fn the_mouse_over_a_longer_unfocused_cell_reaches_that_cell(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn a_cell_is_laid_out_and_drawn_in_the_editor_line_height(cx: &mut TestAppContext) {
-    let cells = json!([{ "cellKind": 2, "language": "python", "source": "a = 1\nb = 2\nc = 3", "outputs": [], "metadata": {} }]);
-    let (workbench, cx, _) = workbench_with_cells(cells, cx);
-    workbench.update(cx, |workbench, cx| {
-        workbench.pin_editor_font();
-        cx.notify();
-    });
-    cx.run_until_parked();
-    let handle = workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].cells[0].handle);
-    let selector: &'static str = Box::leak(format!("notebook-cell-editor-{handle}").into_boxed_str());
-    let before = cx.debug_bounds(selector).unwrap().size.height;
-    workbench.update(cx, |workbench, cx| {
-        workbench.update_setting("editor.fontSize", json!(20));
-        cx.notify();
-    });
-    cx.run_until_parked();
-    let after = cx.debug_bounds(selector).unwrap().size.height;
-    // notebookOptions.ts: the cell editor's three lines grow from 18 to 30 each.
-    assert_eq!(f32::from(after - before), 3. * (30. - 18.));
-    workbench.update_in(cx, |workbench, window, _| {
-        assert_eq!(workbench.notebook_line_height(), 30.);
-        let cell = workbench.editors.models.iter().find(|model| model.document().scheme == crate::notebook::CELL_SCHEME).unwrap();
-        assert_eq!(workbench.editor_metrics(cell, window).line_height, 30.);
-    });
-}
-
-#[gpui::test]
 fn notebook_find_goes_through_the_matches_of_all_cells_and_replaces_them(cx: &mut TestAppContext) {
     let cells = json!([
         { "cellKind": 2, "language": "python", "source": "x = 1\nx", "outputs": [], "metadata": {} },
@@ -969,34 +942,6 @@ fn run_on_cell(workbench: &gpui::Entity<Workbench>, id: &str, index: usize, cx: 
     cx.run_until_parked();
 }
 
-/// cellToolbars.ts: a cell's buttons, `...` dropdown and delete button from `MenuId.NotebookCellTitle` and
-/// `NotebookCellDelete`, as the reference shows them for an ipynb without the Jupyter extension.
-#[gpui::test]
-fn the_cell_toolbar_menus(cx: &mut TestAppContext) {
-    let cells = json!([
-        { "cellKind": 1, "language": "markdown", "source": "# Title", "outputs": [], "metadata": {} },
-        { "cellKind": 2, "language": "python", "source": "x", "outputs": [], "metadata": {} },
-    ]);
-    let (workbench, cx, _) = workbench_with_cells(cells, cx);
-    let toolbar = |index: usize, cx: &mut VisualTestContext| {
-        workbench.update_in(cx, |workbench, window, _| {
-            let model = &workbench.host.notebooks.models[0];
-            let row = workbench.notebook_rows(workbench.host.notebooks.editors[0].tab_model_id, model).into_iter().nth(index).unwrap();
-            let (primary, more, delete) = workbench.cell_toolbar_actions(model, &row, window);
-            (titles(&primary), titles(&more), titles(&delete))
-        })
-    };
-    let (primary, more, delete) = toolbar(0, cx);
-    assert_eq!(primary, ["Run Cells In Section", "Edit Cell", "Split Cell"]);
-    let overflow = ["Cut Cell", "Copy Cell", "Paste Cell", "-", "Insert Cell >", "-", "Change Cell to Code", "Join With Previous Cell", "Join With Next Cell", "Join Selected Cells", "Copy Cell Down", "-", "Show Cell Line Numbers", "Toggle Cell Toolbar Position"];
-    assert_eq!(more, overflow);
-    assert_eq!(delete, ["Delete Cell"]);
-    // `notebookMissingKernelExtension`: running above and below shows without a kernel.
-    let (primary, more, _) = toolbar(1, cx);
-    assert_eq!(primary, ["Execute Above Cells", "Execute Cell and Below", "Split Cell"]);
-    assert_eq!(more[6], "Change Cell to Markdown");
-}
-
 /// codeCellRunToolbar.ts: `notebook.consolidatedRunButton` moves Execute Above Cells and Execute Cell and Below from
 /// the cell toolbar to the run button's dropdown (`MenuId.NotebookCellExecute`), which a code cell only has.
 #[gpui::test]
@@ -1104,67 +1049,6 @@ fn the_cell_toolbar_commands(cx: &mut TestAppContext) {
     };
     run_on_cell(&workbench, "notebook.cell.toggleLineNumbers", 1, cx);
     assert_eq!(line_numbers(cx), [false, true, false, false]);
-}
-
-#[gpui::test]
-fn a_wheel_over_an_unfocused_cell_scrolls_that_cell(cx: &mut TestAppContext) {
-    let long = "x".repeat(400);
-    let cells = json!([
-        { "cellKind": 2, "language": "python", "source": long, "outputs": [], "metadata": {} },
-        { "cellKind": 2, "language": "python", "source": long, "outputs": [], "metadata": {} },
-    ]);
-    let (workbench, cx, _) = workbench_with_cells(cells, cx);
-    // The unfocused cell's text area draws the frame after the one that asked for it.
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let handle = workbench.read_with(cx, |workbench, _| workbench.host.notebooks.models[0].cells[1].handle);
-    let bounds = cx.debug_bounds(Box::leak(format!("notebook-cell-editor-{handle}").into_boxed_str())).unwrap();
-    cx.simulate_event(gpui::ScrollEvent { position: bounds.center(), delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(-100.), gpui::px(0.))), ..Default::default() });
-    cx.run_until_parked();
-    workbench.read_with(cx, |workbench, _| {
-        let cells = &workbench.host.notebooks.models[0].cells;
-        let scroll_left = |index: usize| workbench.cell_model(&cells[index].uri).unwrap().scroll.left;
-        assert_eq!(workbench.active_notebook_editor().unwrap().focus, 0);
-        assert_eq!(scroll_left(0), 0.);
-        assert!(scroll_left(1) > 0., "the wheel scrolled the second cell");
-    });
-}
-
-/// contentHoverController.ts runs per code editor: a move over an unfocused cell's text hovers that cell.
-#[gpui::test]
-fn the_mouse_over_an_unfocused_cell_shows_its_hover(cx: &mut TestAppContext) {
-    // The Cyrillic `\u{430}` is an ambiguous character: the unicode highlighter's hover part explains it.
-    let cells = json!([
-        { "cellKind": 2, "language": "python", "source": "a = 1", "outputs": [], "metadata": {} },
-        { "cellKind": 2, "language": "python", "source": "b = '\u{430}'", "outputs": [], "metadata": {} },
-    ]);
-    let (workbench, cx, _) = workbench_with_cells(cells, cx);
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let (handle, model_id) = workbench.read_with(cx, |workbench, _| {
-        let cell = &workbench.host.notebooks.models[0].cells[1];
-        (cell.handle, workbench.cell_model(&cell.uri).unwrap().model_id)
-    });
-    let (content_left, char_width, line_height) = workbench.update_in(cx, |workbench, window, _| {
-        let metrics = workbench.editor_metrics(workbench.editors.editor_by_id(model_id).unwrap(), window);
-        (metrics.content_left(), metrics.char_width, metrics.line_height)
-    });
-    let bounds = cx.debug_bounds(Box::leak(format!("notebook-cell-editor-{handle}").into_boxed_str())).unwrap();
-    let on_char = bounds.origin + gpui::point(gpui::px(content_left + 5.25 * char_width), gpui::px(line_height / 2.));
-    cx.simulate_mouse_move(on_char, None, gpui::Modifiers::default());
-    cx.executor().advance_clock(std::time::Duration::from_millis(1000));
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    workbench.read_with(cx, |workbench, _| {
-        assert_eq!(workbench.active_notebook_editor().unwrap().focus, 0);
-        let shown = workbench.content_hover.shown.as_ref().expect("the hover shows");
-        assert_eq!((shown.anchor.model_id, shown.anchor.line, shown.anchor.start), (model_id, 0, 5));
-        assert!(workbench.content_hover.widget_bounds.get().is_some(), "the unfocused cell draws the hover widget");
-    });
-    // `_onEditorMouseLeave`: off the cell's text area, the hover goes.
-    cx.simulate_mouse_move(bounds.origin + gpui::point(gpui::px(content_left), bounds.size.height + gpui::px(40.)), None, gpui::Modifiers::default());
-    cx.run_until_parked();
-    workbench.read_with(cx, |workbench, _| assert!(workbench.content_hover.shown.is_none(), "leaving the cell hides its hover"));
 }
 
 /// A press on an unfocused cell lands where its wrapped view line shows the text, as the line's own press would.

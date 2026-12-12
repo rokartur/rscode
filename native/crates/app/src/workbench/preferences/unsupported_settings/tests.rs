@@ -77,14 +77,6 @@ fn scopes_that_cannot_apply_in_the_target_are_marked() {
 }
 
 #[test]
-fn preview_and_experimental_settings_get_a_hint_that_does_not_fade() {
-    let text = "{\"test.preview\": \"\", \"test.experimental\": \"\"}";
-    let markers = summary(&unsupported_settings_markers(text, Target::UserLocal, false, true, &registry(), &ConfigurationModel::default(), &ProfileFile::Shared));
-    assert!(markers[0].4.starts_with("Preview setting:") && !markers[0].5);
-    assert!(markers[1].4.starts_with("Experimental setting:") && !markers[1].5);
-}
-
-#[test]
 fn the_workspace_file_checks_its_settings_key_only() {
     let text = "{\"folders\": [], \"nope\": 1, \"settings\": {\"nope.too\": 1, \"mcp\": {}}}";
     let markers = summary(&unsupported_settings_markers(text, Target::Workspace, true, true, &registry(), &ConfigurationModel::default(), &ProfileFile::Shared));

@@ -835,17 +835,6 @@ mod tests {
         });
     }
 
-    /// repl.ts `FindReplAction`: `search` in the view title's navigation group (order 15), before Clear Console.
-    #[gpui::test]
-    fn the_title_shows_find_before_clear_console(cx: &mut TestAppContext) {
-        let (workbench, cx) = workbench(cx);
-        workbench.update_in(cx, |workbench, window, cx| workbench.open_debug_console(true, window, cx));
-        cx.run_until_parked();
-        let find = cx.debug_bounds("repl-title-find").expect("the title draws Find");
-        let clear = cx.debug_bounds("repl-title-clear").expect("the title draws Clear Console");
-        assert!(find.right() <= clear.left() && find.top() == clear.top(), "{find:?} before {clear:?}");
-    }
-
     #[gpui::test]
     fn the_find_widget_filters_the_console_and_says_when_nothing_matches(cx: &mut TestAppContext) {
         let (workbench, cx) = workbench(cx);

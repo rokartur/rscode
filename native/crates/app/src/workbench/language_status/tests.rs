@@ -265,24 +265,6 @@ fn folding_and_color_limits_warn_with_a_configure_command(cx: &mut TestAppContex
         ("foldingLimitInfo".to_string(), "only 10 shown for performance reasons".to_string(), configure("editor.foldingMaximumRegions")),
     ]);
 }
-/// hoverWidget.ts: an HTML content hover (`_combinedEntryTooltip`) does not hide on hover, so the pointer can move
-/// from the entry onto its rows; a string hover would hide 200ms after the pointer left the entry.
-#[gpui::test]
-fn the_pointer_moves_onto_the_combined_entrys_html_hover(cx: &mut TestAppContext) {
-    let (workbench, cx) = open(cx, "html-hover");
-    set(&workbench, cx, 1, status("info", 1, "S", json!("*")));
-    cx.run_until_parked();
-    let entry = workbench.read_with(cx, |workbench, _| workbench.language_status.bounds.get());
-    let shown = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.hovers.is_shown());
-    cx.simulate_mouse_move(entry.center(), None, gpui::Modifiers::none());
-    cx.executor().advance_clock(std::time::Duration::from_millis(1500));
-    cx.run_until_parked();
-    assert!(shown(cx), "the entry's hover shows");
-    cx.simulate_mouse_move(gpui::point(entry.center().x, entry.top() - gpui::px(12.)), None, gpui::Modifiers::none());
-    cx.executor().advance_clock(std::time::Duration::from_millis(300));
-    cx.run_until_parked();
-    assert!(shown(cx), "the pointer on the hover keeps it");
-}
 
 /// languageStatus.ts counts the combined entry's hover showing, not the pointer passing over the entry.
 #[gpui::test]

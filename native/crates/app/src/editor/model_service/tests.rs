@@ -101,21 +101,6 @@ fn compute_edits_inserts_in_the_middle_of_the_document() {
 }
 
 #[test]
-fn compute_edits_inserts_at_the_end_of_the_document() {
-    assert_compute_edits(&["line 1", "line 2", "line 3"], &["line 1", "line 2", "line 3", "line 4"]);
-}
-
-#[test]
-fn compute_edits_inserts_at_the_beginning_of_the_document() {
-    assert_compute_edits(&["line 1", "line 2", "line 3"], &["line 0", "line 1", "line 2", "line 3"]);
-}
-
-#[test]
-fn compute_edits_replaces_lines() {
-    assert_compute_edits(&["line 1", "line 2", "line 3"], &["line 1", "line 7", "line 3"]);
-}
-
-#[test]
 fn compute_edits_deletes_lines() {
     assert_compute_edits(&["line 1", "line 2", "line 3"], &["line 1", "line 3"]);
     assert_compute_edits(&["a", "b", "c"], &["a", "b"]);

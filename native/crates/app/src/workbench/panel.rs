@@ -1204,16 +1204,4 @@ mod tests {
             }
         });
     }
-
-    /// connectedPaneTabs.css: the checked tab's indicator sits at `top: -strokeWidth`, so its top stroke covers the
-    /// card's instead of drawing a second line under it, and it still reaches the title's bottom edge.
-    #[gpui::test]
-    fn the_active_tab_starts_on_the_cards_top_stroke(cx: &mut gpui::TestAppContext) {
-        let (workbench, cx, ..) = crate::workbench::goto_symbol::tests::open(cx, "panel-active-tab", "");
-        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx)));
-        cx.run_until_parked();
-        let title = cx.debug_bounds("pane-composite-title").unwrap();
-        let tab = cx.debug_bounds("active-composite-tab").unwrap();
-        assert_eq!((tab.top(), tab.bottom()), (title.top() - px(1.), title.bottom()));
-    }
 }

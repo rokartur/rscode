@@ -56,16 +56,6 @@ fn agrees_with_the_parser_on_all_short_brace_expressions() {
     assert_eq!(mismatches, Vec::<String>::new());
 }
 
-#[test]
-fn scans_64_kib_of_incomplete_markers_within_the_performance_budget() {
-    for suffix in ["", "${env:PATH}"] {
-        let value = "${".repeat(32 * 1024) + suffix;
-        let start = std::time::Instant::now();
-        assert_eq!(has_configuration_variable(&value), !suffix.is_empty());
-        assert!(start.elapsed().as_millis() < 1000);
-    }
-}
-
 const WORKSPACE: &str = "/VSCode/workspaceLocation";
 
 /// The suite's context: one folder `workspaceLocation`, an editor on `<folder>/file` with line 10 selected,

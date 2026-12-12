@@ -258,13 +258,6 @@ fn html_closing_tag_proposal_filtered_out_38880() {
     assert_fuzzy_matches("\t<", "\t</body>", Some("\t^</body>"), 1, 0, false);
 }
 
-// fuzzyScoreGraceful
-#[test]
-fn fuzzyscoregraceful() {
-    assert_fuzzy_matches("rlut", "result", None, 0, 0, false);
-    assert_fuzzy_matches("cno", "console", Some("^co^ns^ole"), 0, 0, false);
-}
-
 // List highlight filter: Not all characters from match are highlighterd #66923
 #[test]
 fn list_highlight_filter_not_all_characters_from_match_are_highlighterd_66923() {

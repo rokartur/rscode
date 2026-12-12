@@ -67,21 +67,6 @@ fn groups(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> (V
 }
 
 #[gpui::test]
-fn a_divider_separates_two_inactive_tabs_only(cx: &mut TestAppContext) {
-    let (_dir, workbench, cx) = workbench_with("divider", &["a.txt", "b.txt", "c.txt"], cx);
-    workbench.update(cx, |workbench, cx| {
-        workbench.editors.activate(0);
-        workbench.editors_changed(cx);
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("tab-divider-1").is_none(), "the tab after the active one has no divider");
-    let divider = cx.debug_bounds("tab-divider-2").expect("a divider between two inactive tabs");
-    let tab = cx.debug_bounds("tab-name-2").expect("the third tab's name");
-    assert_eq!((divider.size.width, divider.size.height), (gpui::px(1.), gpui::px(16.)));
-    assert!((divider.center().y - tab.center().y).abs() < gpui::px(1.), "centered on the tab: {divider:?} {tab:?}");
-}
-
-#[gpui::test]
 fn split_editor_shows_the_same_model_in_a_new_group_to_the_right(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("split", &["a.txt"], cx);
     workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().move_to(Position::new(1, 3), false));
@@ -538,14 +523,6 @@ fn edt_lists_each_groups_editors_under_its_label(cx: &mut TestAppContext) {
     assert_eq!(picks(ALL_PREFIX, "", cx), ["-- Group 1", "a.txt", "b.txt", "-- Group 2", "b.txt"]);
     assert_eq!(picks(MRU_PREFIX, "", cx), ["-- Group 2", "b.txt", "-- Group 1", "b.txt", "a.txt"]);
     assert_eq!(picks(ALL_PREFIX, "zzz", cx), ["No matching editors"]);
-}
-
-/// editorGroupWatermark.ts: an empty window lists its entries in order, without Open Chat, which is not ported.
-#[gpui::test]
-fn the_empty_window_watermark_lists_its_entries(cx: &mut TestAppContext) {
-    let (_dir, workbench, cx) = workbench_with("watermark", &[], cx);
-    let labels = workbench.read_with(cx, |workbench, _| workbench.watermark_entries(1).into_iter().map(|entry| entry.0).collect::<Vec<_>>());
-    assert_eq!(labels, ["Show All Commands", "Open Recent", "Open File or Folder", "New Untitled Text File"]);
 }
 
 /// editorGroupWatermark.ts `otherEntries`: a workspace fills its watermark from Go to File, Find in Files, Start

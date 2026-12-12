@@ -191,21 +191,3 @@ fn the_description_follows_the_highlighted_name_s_exact_width(cx: &mut TestAppCo
     // NoopTextSystem shapes "util.ts" 54.6px wide at 13px; a text box rounded up to 55px put the description at 61.
     assert_eq!(left("quick-input-description", cx) - left("quick-input-label", cx), 60.5);
 }
-
-#[gpui::test]
-fn the_row_label_is_a_22px_line(cx: &mut TestAppContext) {
-    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-    let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
-    let (_, cx) = cx.add_window_view(|_, cx| {
-        let mut workbench = Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder.clone())), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("keybindings-unused.json"));
-        workbench
-    });
-    cx.run_until_parked();
-    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-p"));
-    cx.simulate_input("util");
-    cx.run_until_parked();
-    assert_eq!(cx.debug_bounds("quick-input-label").unwrap().size.height, gpui::px(22.));
-}

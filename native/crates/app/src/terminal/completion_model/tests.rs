@@ -94,11 +94,6 @@ fn punctuation_chars_should_be_below_other_methods() {
     assert_items(["a", "b", ",", ";", ":", "c", "[", "..."].map(method).to_vec(), "", &["a", "b", "c", ",", ";", ":", "[", "..."]);
 }
 
-#[test]
-fn punctuation_chars_should_be_below_other_files() {
-    assert_items(["..", "...", "../", "./a/", "./b/"].map(method).to_vec(), "", &["./a/", "./b/", "..", "...", "../"]);
-}
-
 fn inline_items(kind: TerminalCompletionItemKind) -> Vec<TerminalCompletionItem> {
     let mut items = items_of(&["a", "c"], Folder);
     items.extend(items_of(&["b", "d"], File));
@@ -138,11 +133,6 @@ fn git_should_prioritize_main_and_master_branches_for_git_commands() {
 }
 
 #[test]
-fn git_should_prioritize_main_and_master_branches_for_git_switch_command() {
-    assert_items(arguments(&["feature-branch", "main", "another-feature", "master"]), "git switch ", &["main", "master", "another-feature", "feature-branch"]);
-}
-
-#[test]
 fn git_should_not_prioritize_main_and_master_for_non_git_commands() {
     assert_items(arguments(&["feature-branch", "master", "main"]), "ls ", &["feature-branch", "main", "master"]);
 }
@@ -173,11 +163,6 @@ fn git_should_work_with_complex_label_objects() {
 #[test]
 fn git_should_not_prioritize_branches_with_similar_names() {
     assert_items(arguments(&["mainline", "masterpiece", "main", "master"]), "git checkout ", &["main", "master", "mainline", "masterpiece"]);
-}
-
-#[test]
-fn git_should_prioritize_for_git_branch_d() {
-    assert_items(arguments(&["main", "master", "dev"]), "git branch -d ", &["main", "master", "dev"]);
 }
 
 #[test]

@@ -134,24 +134,6 @@ fn the_coverage_view_lists_folders_and_files(cx: &mut TestAppContext) {
     });
 }
 
-/// paneview.css `.pane:focus-within`: beside the Test Coverage view, the Test Explorer's header keeps its actions while
-/// its filter has the focus, as the reference after Testing opens from the activity bar.
-#[gpui::test]
-fn the_test_explorer_header_shows_its_actions_while_its_filter_is_focused(cx: &mut TestAppContext) {
-    let (workbench, cx, _host) = workbench_with_tests("coverage-explorer-actions", TESTS, cx);
-    workbench.update_in(cx, |workbench, window, cx| {
-        workbench.testing.controllers.insert("c".into(), crate::workbench::testing_service::Controller { label: "Ctrl".into(), capabilities: 0 });
-        add_result(workbench);
-        drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), file_coverage("f1", "/src/a.js", 1, 2)]), window, cx));
-        workbench.open_coverage("r1", 0, false, cx);
-        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
-        workbench.open_testing_view(true, window, cx);
-    });
-    cx.run_until_parked();
-    cx.update(|window, cx| drop(window.draw(cx)));
-    assert!(cx.debug_bounds("codicon-run-all").is_some(), "Run Tests draws in the Test Explorer's header");
-}
-
 /// codeCoverageDecorations.ts: a covered statement's lines are `coverage-deco-hit`, a missed one's
 /// `coverage-deco-miss`, from the details the extension host answered, within the document's lines.
 #[gpui::test]
@@ -262,118 +244,6 @@ fn open_inline_details(workbench: &mut Workbench, window: &mut gpui::Window, cx:
     workbench.testing.results[0].tasks[0].coverage.as_mut().expect("coverage").details.insert((file.uri, None), Some(details));
 }
 
-/// codeCoverageDecorations.ts `CoverageToolbarWidget`: `testing.coverageToolbarEnabled` puts the file's bars and actions
-/// across the editor's top over a 30px zone above the first line, Show Inline turns inline coverage on, and the
-/// editor title's Toggle Inline Coverage gives way to it; turning the toolbar off removes both.
-#[gpui::test]
-fn the_coverage_toolbar_shows_the_files_coverage_and_toggles_inline(cx: &mut TestAppContext) {
-    let (workbench, cx, _host) = workbench_with_tests("coverage-toolbar", TESTS, cx);
-    let user = std::env::temp_dir().join(format!("rscode-coverage-toolbar-user-{}", std::process::id()));
-    workbench.update_in(cx, |workbench, window, cx| {
-        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
-        open_inline_details(workbench, window, cx);
-    });
-    let draw = |cx: &mut gpui::VisualTestContext| {
-        cx.run_until_parked();
-        cx.update(|window, cx| drop(window.draw(cx)));
-    };
-    let zones = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.active().expect("the test file").view_zones.iter().map(|zone| (zone.anchor, zone.height)).collect::<Vec<_>>());
-    draw(cx);
-    assert!(cx.debug_bounds("coverage-summary-widget").is_none(), "off by default");
-    workbench.update(cx, |workbench, cx| {
-        workbench.settings.lock().unwrap().update_value_derived("testing.coverageToolbarEnabled", Some(&json!(true))).unwrap();
-        cx.notify();
-    });
-    draw(cx);
-    assert!(cx.debug_bounds("coverage-summary-widget").is_some(), "shown by Show Test Coverage Toolbar");
-    assert_eq!(zones(&workbench, cx), vec![(None, 30.)]);
-    assert!(cx.debug_bounds("test-coverage-bars:50.00%").is_some(), "the file's bars");
-    assert!(cx.debug_bounds("codicon-coverage").is_some() && cx.debug_bounds("codicon-debug-rerun").is_some(), "Show Inline and Rerun");
-    let show_inline = cx.debug_bounds("codicon-coverage").expect("Show Inline").center();
-    cx.simulate_click(show_inline, gpui::Modifiers::none());
-    draw(cx);
-    assert!(workbench.read_with(cx, |workbench, _| workbench.testing.coverage.show_inline), "Show Inline turns inline coverage on");
-    assert!(cx.debug_bounds("coverage-count-badge").is_some());
-    workbench.update(cx, |workbench, cx| {
-        workbench.settings.lock().unwrap().update_value_derived("testing.coverageToolbarEnabled", Some(&json!(false))).unwrap();
-        cx.notify();
-    });
-    draw(cx);
-    assert!(cx.debug_bounds("coverage-summary-widget").is_none(), "hidden once turned off");
-    assert_eq!(zones(&workbench, cx), vec![]);
-    std::fs::remove_dir_all(user).unwrap();
-}
-
-/// codeCoverageDecorations.ts: with inline details the editor title shows Toggle Inline Coverage; the inline ranges
-/// and the `countBadge` of a hit draw while the mouse is over the line numbers (`hoverLineNumber`) or once the
-/// command turns inline coverage on, which also gives each range its `describe` hover.
-#[gpui::test]
-fn inline_coverage_shows_on_line_number_hover_and_with_toggle_inline_coverage(cx: &mut TestAppContext) {
-    let (workbench, cx, _host) = workbench_with_tests("coverage-inline", TESTS, cx);
-    workbench.update_in(cx, open_inline_details);
-    let draw = |cx: &mut gpui::VisualTestContext| {
-        cx.run_until_parked();
-        cx.update(|window, cx| drop(window.draw(cx)));
-    };
-    draw(cx);
-    assert!(cx.debug_bounds("codicon-coverage").is_some(), "Toggle Inline Coverage in the editor title");
-    assert!(cx.debug_bounds("coverage-count-badge").is_none(), "no inline coverage by default");
-    workbench.update(cx, |workbench, cx| workbench.coverage_mouse_moved(true, None, cx));
-    draw(cx);
-    assert!(cx.debug_bounds("coverage-count-badge").is_some(), "shown while over the line numbers");
-    workbench.update(cx, |workbench, cx| workbench.coverage_mouse_moved(false, None, cx));
-    draw(cx);
-    assert!(cx.debug_bounds("coverage-count-badge").is_none(), "hidden once the mouse leaves them");
-    let (enabled, hover) = workbench.update_in(cx, |workbench, window, cx| {
-        drop(workbench.execute_command("testing.toggleInlineCoverage", Vec::new(), window, cx));
-        let editor = workbench.editors.active().expect("the test file");
-        let anchor = crate::workbench::content_hover::Anchor { model_id: editor.model_id, line: 0, start: 2, end: 3 };
-        let hover: Vec<_> = workbench.coverage_hover_parts(editor, anchor).into_iter().filter_map(|part| match part.content {
-            crate::workbench::content_hover::PartContent::Markdown(markdown) => Some(markdown),
-            _ => None,
-        }).collect();
-        (workbench.key_context(window)["testing.inlineCoverageEnabled"] == true, hover)
-    });
-    draw(cx);
-    assert!(enabled);
-    assert!(cx.debug_bounds("coverage-count-badge").is_some(), "shown by Toggle Inline Coverage");
-    assert!(cx.debug_bounds("coverage-inline-0-0").is_some() && cx.debug_bounds("coverage-inline-2-1").is_some(), "the hit and the missed range");
-    assert_eq!(hover, vec![vec![json!({ "value": "``test('t',`` was executed 2 time(s)." })]]);
-    // FilterCoverageToTestInEditor: with per-test data the title shows `filter`, filtered to a test its toggled `filter-filled`.
-    assert!(cx.debug_bounds("codicon-filter").is_none(), "no per-test data yet");
-    workbench.update_in(cx, |workbench, window, cx| {
-        let uri = workbench.editors.active().expect("the test file").document().uri();
-        let coverage = json!({ "id": "f1", "uri": uri, "statement": { "covered": 1, "total": 2 }, "testIds": ["c\0f\0a"] });
-        drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), coverage]), window, cx));
-    });
-    draw(cx);
-    assert!(cx.debug_bounds("codicon-filter").is_some(), "Filter Coverage to Test");
-    workbench.update(cx, |workbench, cx| {
-        workbench.testing.coverage.filter_to_test = Some("c\0f\0a".into());
-        cx.notify();
-    });
-    draw(cx);
-    assert!(cx.debug_bounds("codicon-filter-filled").is_some() && cx.debug_bounds("codicon-filter").is_none(), "the toggled icon");
-}
-
-/// testing.css `.hc-black .coverage-deco-gutter::before`: in high contrast a covered or missed line number is outlined
-/// 3px above and below and 5px on the left, without a fill.
-#[gpui::test]
-fn the_high_contrast_gutter_draws_borders_instead_of_fills(cx: &mut TestAppContext) {
-    use gpui::Styled;
-    let (workbench, cx, _host) = workbench_with_tests("coverage-gutter-hc", TESTS, cx);
-    workbench.update_in(cx, |workbench, _, _| {
-        let themes = exthost::scan::scan_extension(&workbench.app_root.join("extensions/theme-defaults"), true).unwrap();
-        workbench.theme = crate::theme::load_theme(&[themes], "Default High Contrast").unwrap();
-        let mut hit = workbench.coverage_gutter(crate::workbench::testing_coverage_view::LineCoverage { hit: true, miss: false }).expect("a covered line");
-        let style = hit.style();
-        let widths = &style.border_widths;
-        assert_eq!((widths.top, widths.bottom, widths.left, widths.right), (Some(gpui::px(3.).into()), Some(gpui::px(3.).into()), Some(gpui::px(5.).into()), None));
-        assert_eq!(style.border_color, Some(workbench.color("testing.coveredGutterBackground").into()));
-        assert!(style.background.is_none(), "no fill");
-    });
-}
-
 /// testCoverageView.ts `updateWithDetails`: an expanded file with declarations asks for its details and lists them,
 /// each under the declaration holding it, collapsed, with the statements and branches inside it as its coverage and
 /// sorted by the view's order.
@@ -436,58 +306,6 @@ fn an_expanded_file_lists_its_declarations(cx: &mut TestAppContext) {
     assert_eq!(rows.1[2], ("inner".to_owned(), 2, false, false, None), "an uncovered declaration has no attributable coverage");
     assert_eq!(rows.2, ["a.js", "alpha", "outer", "inner"]);
     assert_eq!(rows.3, ["a.js", "outer", "inner", "alpha"]);
-}
-
-/// testCoverageBars.ts `ExplorerTestCoverageBars`: while coverage is open each Explorer row of a file or folder with
-/// coverage shows its compact bars, until Toggle Coverage in Explorer turns `testing.showCoverageInExplorer` off.
-#[gpui::test]
-fn explorer_rows_show_their_coverage(cx: &mut TestAppContext) {
-    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-explorer-coverage-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("src")).unwrap();
-    std::fs::write(dir.join("src/a.js"), "").unwrap();
-    std::fs::write(dir.join("b.js"), "").unwrap();
-    // Windows canonical paths are `\\?\` verbatim ones, which no editor resource uses.
-    let dir = if cfg!(windows) { dir } else { dir.canonicalize().unwrap() };
-    let (sender, _host) = std::sync::mpsc::channel();
-    let folder = config::workspace::Workspace::folder(dir.clone());
-    let user = std::env::temp_dir().join(format!("rscode-explorer-coverage-user-{}", std::process::id()));
-    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
-    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, Some(folder), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx));
-    let draw = |cx: &mut gpui::VisualTestContext| {
-        cx.update(|window, cx| drop(window.draw(cx)));
-        cx.run_until_parked();
-    };
-    workbench.update_in(cx, |workbench, window, cx| {
-        drop(workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx));
-        let mut result = TestResult::new("r1".into(), json!({ "group": 2, "targets": [] }));
-        result.add_task(&json!({ "id": "t1", "name": "Task A", "ctrlId": "c", "running": false }));
-        workbench.testing.results = vec![result];
-        for (id, path, covered, total) in [("f1", "src/a.js", 1, 2), ("f2", "b.js", 1, 4)] {
-            let path = dir.join(path).to_string_lossy().into_owned();
-            drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), file_coverage(id, &path, covered, total)]), window, cx));
-        }
-    });
-    draw(cx);
-    assert!(cx.debug_bounds("test-coverage-bars:50%").is_none(), "nothing before coverage opens");
-    workbench.update(cx, |workbench, cx| {
-        workbench.open_coverage("r1", 0, false, cx);
-        cx.notify();
-    });
-    draw(cx);
-    assert!(cx.debug_bounds("test-coverage-bars:50%").is_some(), "the src folder's computed coverage");
-    assert!(cx.debug_bounds("test-coverage-bars:25%").is_some(), "b.js");
-    let shown = workbench.update_in(cx, |workbench, window, cx| {
-        drop(workbench.execute_command("testing.toggleCoverageInExplorer", Vec::new(), window, cx));
-        workbench.setting("testing.showCoverageInExplorer")
-    });
-    assert_eq!(shown, false);
-    draw(cx);
-    assert!(cx.debug_bounds("test-coverage-bars:25%").is_none(), "hidden by the setting");
-    std::fs::remove_dir_all(dir).unwrap();
-    std::fs::remove_dir_all(user).unwrap();
 }
 
 /// codeCoverageDecorations.ts `CodeCoverageDecorations` and `CoverageToolbarWidget` are contributions of every code

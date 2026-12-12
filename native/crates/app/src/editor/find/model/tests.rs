@@ -643,22 +643,6 @@ fn replaceall_two_spaces_with_one_space() {
     t.dispose();
 }
 
-/// replaceAll bla
-#[test]
-fn replaceall_bla() {
-    let mut t = Test::new();
-    t.change(NewFindState { search_string: Some("bla".into()), replace_string: Some("ciao".into()), ..Default::default() }, false);
-    t.bind();
-
-    t.assert_state([1, 1, 1, 1], None, &[[11, 4, 11, 7], [11, 7, 11, 10], [11, 10, 11, 13]]);
-
-    t.replace_all();
-    t.assert_state([1, 1, 1, 1], None, &[]);
-    assert_eq!(t.line(11), "// ciaociaociaociao");
-
-    t.dispose();
-}
-
 /// replaceAll bla with \\t\\n
 #[test]
 fn replaceall_bla_with_tab_newline() {

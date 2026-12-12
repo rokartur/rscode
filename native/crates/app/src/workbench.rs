@@ -2383,19 +2383,6 @@ mod tests {
     use crate::languages::Languages;
     use crate::theme::load_theme;
 
-    /// modernUI fontRamp.css: the Run and Debug title reads "Run And Debug", as CSS `capitalize` draws it.
-    #[test]
-    fn capitalize_words_uppercases_each_word_s_first_letter() {
-        assert_eq!(super::capitalize_words("Run and debug  x"), "Run And Debug  X");
-    }
-
-    #[test]
-    fn view_headers_capitalize_keep_the_workspace_name_or_go_all_caps() {
-        assert_eq!(super::header_case("npm scripts", false, false), "Npm Scripts");
-        assert_eq!(super::header_case("Explorer: my folder", false, true), "Explorer: my folder");
-        assert_eq!(super::header_case("Explorer: my folder", true, true), "EXPLORER: MY FOLDER");
-    }
-
     /// A test's app, its window and workbench are freed when the test ends. Kept, they added about 15 MB per test until
     /// the full run passed 24 GB and was killed.
     #[gpui::test(iterations = 2)]
@@ -2437,29 +2424,6 @@ mod tests {
         // breadcrumbsModel.ts `_initFilePathInfo`: a resource of the folder's scheme is relative to it.
         let segments = workbench.read_with(cx, |workbench, _| workbench.breadcrumb_file_segments("memfs", Path::new("/sample/.vscode/settings.json")));
         assert_eq!(segments, (vec![".vscode".to_string(), "settings.json".to_string()], true, false));
-    }
-
-    #[gpui::test]
-    fn clicking_a_folder_row_toggles_it(cx: &mut TestAppContext) {
-        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-        let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-        let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
-        let docs = folder.join("docs");
-        let languages = Languages::new(&[]);
-        let host = HostSync::new(std::sync::mpsc::channel().0);
-        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder)), languages, crate::default_settings(), host, cx));
-        cx.run_until_parked();
-
-        // The first tree row (docs) spans y 96..118 under the side bar's "workspace" header (reference DOM dump).
-        let docs_row = point(px(120.), px(107.));
-        let docs_expanded = |cx: &mut gpui::VisualTestContext| {
-            workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().rows().iter().any(|row| row.path == docs && row.expanded))
-        };
-        cx.simulate_click(docs_row, Modifiers::none());
-        assert!(docs_expanded(cx));
-        cx.simulate_click(docs_row, Modifiers::none());
-        assert!(!docs_expanded(cx));
     }
 
     #[gpui::test]

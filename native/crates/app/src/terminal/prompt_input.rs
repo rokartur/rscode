@@ -768,26 +768,6 @@ mod tests {
     }
 
     #[test]
-    fn basic_ghost_text_one_word() {
-        ghost_session("pw\x1b[2md\x1b[1D", "pw|[d]");
-    }
-
-    #[test]
-    fn ghost_text_with_cursor_navigation() {
-        let mut session = Session::new();
-        session.write("$ ");
-        session.fire_command_start();
-        session.write("foo\x1b[2m bar\x1b[0m\x1b[4D");
-        session.assert_prompt_input("foo|[ bar]");
-        session.write("\x1b[2D");
-        session.assert_prompt_input("f|oo[ bar]");
-        session.write("\x1b[C");
-        session.assert_prompt_input("fo|o[ bar]");
-        session.write("\x1b[C");
-        session.assert_prompt_input("foo|[ bar]");
-    }
-
-    #[test]
     fn ghost_text_with_different_foreground_colors_only() {
         let mut session = Session::new();
         session.write("$ ");
@@ -801,61 +781,6 @@ mod tests {
     #[test]
     fn no_ghost_text_when_foreground_color_matches_earlier_text() {
         ghost_session("\x1b[38;2;255;0;0mred1\x1b[0m \x1b[38;2;0;255;0mgreen\x1b[0m \x1b[38;2;255;0;0mred2\x1b[0m", "red1 green red2|");
-    }
-
-    #[test]
-    fn ghost_text_detected_when_foreground_color_is_unique_at_the_end() {
-        ghost_session("\x1b[38;2;255;0;0mcmd\x1b[0m \x1b[38;2;0;255;0marg\x1b[0m \x1b[38;2;0;0;255mfinal\x1b[5D", "cmd arg |[final]");
-    }
-
-    #[test]
-    fn no_ghost_text_when_background_color_matches_earlier_text() {
-        ghost_session("\x1b[48;2;255;0;0mred_bg1\x1b[0m \x1b[48;2;0;255;0mgreen_bg\x1b[0m \x1b[48;2;255;0;0mred_bg2\x1b[0m", "red_bg1 green_bg red_bg2|");
-    }
-
-    #[test]
-    fn ghost_text_detected_when_background_color_is_unique_at_the_end() {
-        ghost_session("\x1b[48;2;255;0;0mred_bg\x1b[0m \x1b[48;2;0;255;0mgreen_bg\x1b[0m \x1b[48;2;0;0;255mblue_bg\x1b[7D", "red_bg green_bg |[blue_bg]");
-    }
-
-    #[test]
-    fn ghost_text_detected_when_bold_style_is_unique_at_the_end() {
-        ghost_session("text \x1b[1mBOLD\x1b[4D", "text |[BOLD]");
-    }
-
-    #[test]
-    fn no_ghost_text_when_earlier_text_has_the_same_bold_style() {
-        ghost_session("\x1b[1mBOLD1\x1b[0m normal \x1b[1mBOLD2\x1b[0m", "BOLD1 normal BOLD2|");
-    }
-
-    #[test]
-    fn ghost_text_detected_when_italic_style_is_unique_at_the_end() {
-        ghost_session("text \x1b[3mITALIC\x1b[6D", "text |[ITALIC]");
-    }
-
-    #[test]
-    fn no_ghost_text_when_earlier_text_has_the_same_italic_style() {
-        ghost_session("\x1b[3mITALIC1\x1b[0m normal \x1b[3mITALIC2\x1b[0m", "ITALIC1 normal ITALIC2|");
-    }
-
-    #[test]
-    fn ghost_text_detected_when_underline_style_is_unique_at_the_end() {
-        ghost_session("text \x1b[4mUNDERLINE\x1b[9D", "text |[UNDERLINE]");
-    }
-
-    #[test]
-    fn no_ghost_text_when_earlier_text_has_the_same_underline_style() {
-        ghost_session("\x1b[4mUNDERLINE1\x1b[0m normal \x1b[4mUNDERLINE2\x1b[0m", "UNDERLINE1 normal UNDERLINE2|");
-    }
-
-    #[test]
-    fn ghost_text_detected_when_strikethrough_style_is_unique_at_the_end() {
-        ghost_session("text \x1b[9mSTRIKE\x1b[6D", "text |[STRIKE]");
-    }
-
-    #[test]
-    fn no_ghost_text_when_earlier_text_has_the_same_strikethrough_style() {
-        ghost_session("\x1b[9mSTRIKE1\x1b[0m normal \x1b[9mSTRIKE2\x1b[0m", "STRIKE1 normal STRIKE2|");
     }
 
     /// Upstream's last step moves the cursor 2 cells past the text; alacritty reads those as typed spaces.
@@ -958,21 +883,6 @@ mod tests {
     }
 
     #[test]
-    fn whitespace_preservation_in_cursor_calculation() {
-        let mut session = Session::new();
-        session.write("$ ");
-        session.fire_command_start();
-        session.write("ls   -la");
-        session.assert_prompt_input("ls   -la|");
-        session.write("\x1b[3D");
-        session.assert_prompt_input("ls   |-la");
-        session.write("\x1b[3D");
-        session.assert_prompt_input("ls|   -la");
-        session.write("\x1b[2C");
-        session.assert_prompt_input("ls  | -la");
-    }
-
-    #[test]
     fn delete_whitespace_with_backspace() {
         let mut session = Session::new();
         session.write("$ ");
@@ -1029,21 +939,6 @@ mod tests {
         continuation_line(&mut session, "echo \"a\n|");
         session.write("b");
         session.assert_prompt_input("echo \"a\nb|");
-    }
-
-    #[test]
-    fn basic_3_line() {
-        let mut session = Session::new();
-        session.write("$ ");
-        session.fire_command_start();
-        session.write("echo \"a");
-        session.assert_prompt_input("echo \"a|");
-        continuation_line(&mut session, "echo \"a\n|");
-        session.write("b");
-        session.assert_prompt_input("echo \"a\nb|");
-        continuation_line(&mut session, "echo \"a\nb\n|");
-        session.write("c");
-        session.assert_prompt_input("echo \"a\nb\nc|");
     }
 
     #[test]

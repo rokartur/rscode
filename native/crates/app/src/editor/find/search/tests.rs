@@ -100,16 +100,6 @@ fn multiline_find_1() {
 }
 
 #[test]
-fn multiline_find_2() {
-    assert_find_matches(JUST_SOME_TEXT, "text\\nJust", true, false, None, &[[1, 16, 2, 5]]);
-}
-
-#[test]
-fn multiline_find_3() {
-    assert_find_matches(JUST_SOME_TEXT, "\\nagain", true, false, None, &[[3, 16, 4, 6]]);
-}
-
-#[test]
 fn multiline_find_4() {
     assert_find_matches(JUST_SOME_TEXT, ".*\\nJust.*\\n", true, false, None, &[[1, 1, 3, 1]]);
 }

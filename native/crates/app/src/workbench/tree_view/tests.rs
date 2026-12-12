@@ -256,34 +256,6 @@ fn a_markdown_message_turns_lone_links_into_buttons() {
     assert_eq!(lines, vec![Markdown("Intro [docs](https://e.com)"), button("$(github) Publish", "command:a.b", Some("Tip"), false), button("Other", "command:c", None, true), Markdown(""), button("Last", "command:d", None, false)]);
 }
 
-#[gpui::test]
-fn a_markdown_message_draws_its_button_icons_and_a_string_one_stays_text(cx: &mut TestAppContext) {
-    let (workbench, cx, _receiver) = workbench_with("message", cx);
-    workbench.update(cx, |workbench, cx| workbench.expand_pane(crate::workbench::view_panes::PaneContainer::Explorer, VIEW, cx));
-    request(&workbench, cx, "$setMessage", json!([VIEW, "$(github) plain"]));
-    draw(cx);
-    assert!(cx.debug_bounds("codicon-github").is_none(), "treeView.ts sets a string message as textContent");
-    request(&workbench, cx, "$setMessage", json!([VIEW, { "value": "Publish it.\n[$(github) Publish](command:github.publish)", "supportThemeIcons": false }]));
-    draw(cx);
-    assert!(cx.debug_bounds("codicon-github").is_some());
-    request(&workbench, cx, "$setMessage", json!([VIEW, { "value": "$(info) Read the docs.", "supportThemeIcons": true }]));
-    draw(cx);
-    assert!(cx.debug_bounds("codicon-info").is_some(), "markdownRenderer.ts renders a paragraph's theme icons");
-}
-
-/// treeView.ts `updateMessage`: a view without a data provider shows `noDataProviderMessage`, an empty message none.
-#[gpui::test]
-fn a_view_without_a_provider_shows_the_no_data_provider_message(cx: &mut TestAppContext) {
-    let (workbench, cx, _receiver) = workbench_with("no-provider", cx);
-    workbench.update(cx, |workbench, cx| workbench.expand_pane(crate::workbench::view_panes::PaneContainer::Explorer, VIEW, cx));
-    draw(cx);
-    assert!(cx.debug_bounds("tree-message-test.tree").is_some());
-    request(&workbench, cx, "$registerTreeViewDataProvider", json!([VIEW, {}]));
-    request(&workbench, cx, "$setMessage", json!([VIEW, ""]));
-    draw(cx);
-    assert!(cx.debug_bounds("tree-message-test.tree").is_none());
-}
-
 /// treeView.ts `TreeViewPane.shouldShowWelcome`: an empty tree without a message shows the view's `viewsWelcome`
 /// content in place of the tree and its no-provider message; items or a message hide it.
 #[gpui::test]

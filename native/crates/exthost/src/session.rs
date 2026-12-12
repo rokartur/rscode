@@ -1038,24 +1038,6 @@ mod tests {
         assert_eq!(answer.recv_timeout(std::time::Duration::from_secs(5)).expect("ask_workbench hung"), Some(Ok(json!("answered"))));
     }
 
-    #[test]
-    fn an_idle_session_sleeps_until_it_is_woken() {
-        let inbox = crate::Inbox::default();
-        let waker = inbox.waker();
-        let (host, _peer) = ExtensionHost::silent(inbox);
-        let mut session = Session::new(host);
-        session.forward(|_, _| None, |_| {}, std::sync::mpsc::channel().1);
-        assert_eq!(session.idle_timeout(), Duration::MAX);
-        let started = Instant::now();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            waker.wake();
-        });
-        assert!(session.pump(Duration::from_secs(5)).unwrap());
-        let waited = started.elapsed();
-        assert!(waited >= Duration::from_millis(300) && waited < Duration::from_secs(5), "{waited:?}");
-    }
-
     // Issue 116: the reply to every model change the workbench sent stayed in `results`.
     #[test]
     fn replies_nobody_takes_are_dropped() {

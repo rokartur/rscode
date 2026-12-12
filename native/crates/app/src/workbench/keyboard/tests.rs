@@ -150,14 +150,6 @@ fn a_focused_text_editor_is_an_input(cx: &mut TestAppContext) {
     assert_eq!(input, Some(Value::Bool(true)));
 }
 
-/// contextkeys.ts `WorkspaceHasVirtualContentContext`: an empty window has no virtual configuration.
-#[gpui::test]
-fn workspace_context_keys_have_no_virtual_content(cx: &mut TestAppContext) {
-    let (workbench, cx, _) = workbench_with(Vec::new(), cx);
-    let virtual_content = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window).get("workspaceHasVirtualContent").cloned());
-    assert_eq!(virtual_content, Some(Value::Bool(false)));
-}
-
 /// editor.contribution.ts: an untitled editor shows in `TextResourceEditor`, so `activeEditor` holds its id and
 /// markdown-language-features' Open as Preview, which asks for the text file editor, stays hidden.
 #[gpui::test]

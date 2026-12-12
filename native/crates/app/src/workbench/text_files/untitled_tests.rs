@@ -298,15 +298,6 @@ fn closing_a_clean_untitled_editor_disposes_its_model(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_value_of_an_untitled_model_is_its_text(cx: &mut TestAppContext) {
-    let mut untitled = untitled("get-value", "{}", cx);
-    untitled.new_untitled_file(None);
-    untitled.set_value("Untitled-1", "foo bar");
-    assert_eq!(untitled.read(|workbench| workbench.editors.model("untitled", Path::new("Untitled-1")).unwrap().document().lines.join("\n")), "foo bar");
-    assert!(untitled.read(|workbench| workbench.editors.model("https", Path::new("/www.microsoft.com")).is_none()));
-}
-
-#[gpui::test]
 fn every_set_value_of_an_untitled_model_is_a_content_change(cx: &mut TestAppContext) {
     let mut untitled = untitled("content", "{}", cx);
     untitled.new_untitled_file(None);

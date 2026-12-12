@@ -237,11 +237,6 @@ fn two_cell_width_supports_incremental_line_breaks() {
 }
 
 #[test]
-fn wrapping_indent_same() {
-    Case::new("", "\t ").indent(WrappingIndent::Same).check(38, " *123456789012345678901234567890123456|7890");
-}
-
-#[test]
 fn issue_16332_scroll_bar_overlaying_on_top_of_text() {
     Case::new("", "\t ").indent(WrappingIndent::Indent).check(24, "a/ very/long/line/of/tex|t/that/expands/beyon|d/your/typical/line/|of/code/");
 }

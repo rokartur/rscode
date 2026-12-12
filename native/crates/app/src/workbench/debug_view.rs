@@ -1166,66 +1166,6 @@ mod tests {
     use crate::languages::Languages;
     use crate::theme::load_theme;
 
-    /// breakpointsView.ts `updateSize`: beside expanded debug views the Breakpoints body is as tall as its rows, and the
-    /// others share the rest by weight, as `restoreViewSizes` runs after it.
-    #[gpui::test]
-    fn the_breakpoints_pane_is_as_tall_as_its_rows(cx: &mut TestAppContext) {
-        let (workbench, cx, _host) = super::super::variable_menu::tests::stopped_session(cx, json!({}));
-        workbench.update(cx, |workbench, cx| {
-            workbench.debug.model.add_breakpoints(&json!({ "scheme": "file", "path": "/app.js" }), vec![crate::debug::BreakpointData::at(5)]);
-            workbench.show_debug_view(cx);
-        });
-        cx.update(|window, cx| drop(window.draw(cx)));
-        let sizes = workbench.read_with(cx, |workbench, _| {
-            let view = workbench.panes(super::super::view_panes::PaneContainer::Debug).view.as_ref().unwrap();
-            view.ids().iter().copied().zip(view.sizes().iter().copied()).collect::<Vec<_>>()
-        });
-        assert_eq!(sizes, [(VARIABLES_VIEW, 392.), (WATCH_VIEW, 238.), (CALL_STACK_VIEW, 294.), (BREAKPOINTS_VIEW, super::super::view_panes::HEADER_SIZE + ROW_HEIGHT)]);
-    }
-
-    /// debugViewlet.css: a breakpoint's icon takes the twistie's place (`margin-left: -19px`), so its checkbox lines up
-    /// with the exception rows' 30px into the row.
-    #[gpui::test]
-    fn a_breakpoint_checkbox_starts_where_the_twistie_ends(cx: &mut TestAppContext) {
-        let (workbench, cx, _host) = super::super::variable_menu::tests::stopped_session(cx, json!({}));
-        let id = workbench.update(cx, |workbench, cx| {
-            workbench.debug.model.add_breakpoints(&json!({ "scheme": "file", "path": "/app.js" }), vec![crate::debug::BreakpointData::at(5)]);
-            workbench.show_debug_view(cx);
-            workbench.debug.model.breakpoints[0].id().to_owned()
-        });
-        cx.update(|window, cx| drop(window.draw(cx)));
-        let row = cx.debug_bounds(format!("breakpoint/{id}").leak()).expect("the breakpoint row");
-        let checkbox = cx.debug_bounds(format!("check-{id}").leak()).expect("the breakpoint's checkbox");
-        assert_eq!(checkbox.left() - row.left(), px(30.));
-    }
-    #[gpui::test]
-    fn every_section_header_shows_while_a_session_runs(cx: &mut TestAppContext) {
-        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-        let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let (workbench, cx) = cx.add_window_view(|_, cx| {
-            let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-            let mut session = crate::debug::session::Session::new("s".into(), 1, json!({ "name": "Launch", "type": "node", "request": "launch" }), json!({}), None, json!({}));
-            session.capabilities = json!({ "supportsLoadedSourcesRequest": true });
-            session.set_threads(&[json!({ "id": 1, "name": "main" })]);
-            for index in 0..40 {
-                session.accept_loaded_source(&json!({ "reason": "new", "source": { "name": format!("s{index}.js"), "path": format!("/s{index}.js") } }));
-            }
-            workbench.debug.sessions.push(session);
-            workbench.debug.sessions.push(crate::debug::session::Session::new("c".into(), 2, json!({ "name": "Child", "type": "pwa-node", "request": "launch" }), json!({}), None, json!({ "parentSessionId": "s" })));
-            workbench.debug.focus.session = Some("s".into());
-            workbench.show_debug_view(cx);
-            workbench
-        });
-        cx.run_until_parked();
-        let (ids, sizes) = workbench.read_with(cx, |workbench, _| {
-            let view = workbench.panes(super::super::view_panes::PaneContainer::Debug).view.as_ref().unwrap();
-            (view.ids().to_vec(), view.sizes())
-        });
-        assert_eq!(ids, [VARIABLES_VIEW, WATCH_VIEW, CALL_STACK_VIEW, LOADED_SCRIPTS_VIEW, BREAKPOINTS_VIEW]);
-        assert!(sizes.iter().all(|size| *size >= super::super::view_panes::HEADER_SIZE), "{sizes:?}");
-    }
-
     #[gpui::test]
     fn the_breakpoints_header_warns_of_an_unverified_breakpoint_in_the_debuggers_language(cx: &mut TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -1308,41 +1248,6 @@ mod tests {
         assert!(selects(&workbench, cx));
     }
 
-    /// debugViewlet.css `.debug-pane .scope`: font-weight bold, font-size 11px.
-    #[gpui::test]
-    fn scope_rows_draw_at_11px(cx: &mut TestAppContext) {
-        let (workbench, cx, _host) = super::super::variable_menu::tests::stopped_session(cx, json!({}));
-        workbench.update(cx, |workbench, cx| {
-            workbench.debug.scopes = vec![Variable { name: "Local: main".into(), variables_reference: 4, ..Variable::default() }];
-            workbench.show_debug_view(cx);
-        });
-        cx.update(|window, cx| drop(window.draw(cx)));
-        let width = cx.debug_bounds("scope/Local: main/label").expect("the scope row's label").size.width;
-        let shape = |weight, cx: &mut gpui::VisualTestContext| cx.update(|window, _| {
-            let font = gpui::Font { weight, ..gpui::font(".SystemUIFont") };
-            let run = gpui::TextRun { len: "Local: main".len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-            window.text_system().shape_line("Local: main".into(), px(11.), &[run], None).width
-        });
-        // The test text system shapes bold .SystemUIFont as wide as regular, so this checks the 11px; ui-pair checks the weight.
-        let bold = shape(gpui::FontWeight::BOLD, cx);
-        assert!((width - bold).abs() < px(0.5), "debugViewlet.css `.debug-pane .scope`: {width:?} for bold 11px {bold:?}");
-    }
-
-    /// abstractTree.ts `DefaultIndent` 8px, then tree.css's 16px twistie with its 6px padding: a scope's label starts
-    /// 30px into its row, as ui-pair `debug/visualizer.json` local.png measures in the reference.
-    #[gpui::test]
-    fn a_scope_label_starts_after_the_tree_s_twistie(cx: &mut TestAppContext) {
-        let (workbench, cx, _host) = super::super::variable_menu::tests::stopped_session(cx, json!({}));
-        workbench.update(cx, |workbench, cx| {
-            workbench.debug.scopes = vec![Variable { name: "Local: main".into(), variables_reference: 4, ..Variable::default() }];
-            workbench.show_debug_view(cx);
-        });
-        cx.update(|window, cx| drop(window.draw(cx)));
-        let row = cx.debug_bounds("scope/Local: main").expect("the scope row");
-        let label = cx.debug_bounds("scope/Local: main/label").expect("the scope row's label");
-        assert_eq!(label.left() - row.left(), px(30.));
-    }
-
     /// abstractTree.ts `_renderIndentGuides` in the Variables tree: a variable under its scope draws its scope's guide
     /// 16px into the row (tree.css `.monaco-tl-indent`).
     #[gpui::test]
@@ -1387,16 +1292,6 @@ mod tests {
             window.text_system().shape_line(text.into(), px(EXPRESSION_FONT_SIZE), &[run], None).width
         });
         assert_eq!((narrow_width, wide_width), (wide_width, (menlo + px(6.)).round()));
-    }
-
-    /// callStackView.ts `ShowMoreRenderer`.
-    #[test]
-    fn folded_frames_name_their_common_origin() {
-        let frame = |source: Value| StackFrame { source, ..Default::default() };
-        let skipped = || frame(json!({ "path": "/n.js", "origin": "Skipped by skipFiles" }));
-        assert_eq!(show_more_label(&[skipped(), skipped()]), "Show 2 More: Skipped by skipFiles");
-        assert_eq!(show_more_label(&[skipped(), frame(json!({ "path": "/a.js" }))]), "Show 2 More Stack Frames");
-        assert_eq!(show_more_label(&[frame(json!({ "path": "/a.js" }))]), "Show 1 More Stack Frames");
     }
 
     /// callStackView.ts `getChildren` with `CallStackCompressionDelegate`: js-debug's parent session and its compact

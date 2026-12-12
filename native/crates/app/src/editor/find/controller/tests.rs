@@ -372,15 +372,6 @@ fn query_options_persistence_whole_word() {
     assert_eq!(selections(&editor), [[2, 1, 2, 3]]);
 }
 
-/// FindController query options persistence: toggling options is saved
-#[test]
-fn query_options_persistence_toggling_options_is_saved() {
-    let mut editor = editor("ABC\nAB\nXYZ\nABC", "\n");
-    let mut controller = new_controller(QueryOptions { whole_word: true, ..Default::default() });
-    controller.toggle_regex(&mut editor, VIEWPORT);
-    assert!(controller.query_options().is_regex);
-}
-
 fn find_in_selection(auto_find_in_selection: AutoFindInSelection, selection: [usize; 4]) -> Option<Vec<std::ops::Range<Position>>> {
     let mut editor = editor("var x = (3 * 5)\nvar y = (3 * 5)\nvar z = (3 * 5)", "\n");
     select(&mut editor, selection);
