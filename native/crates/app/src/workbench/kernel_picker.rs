@@ -328,15 +328,16 @@ impl Workbench {
     /// `labelService.getUriLabel(uri, { relative: true })`: a file inside a workspace folder relative to it, else
     /// its path.
     fn notebook_uri_label(&self, uri: &Value) -> String {
-        let path = uri["path"].as_str().unwrap_or_default();
-        if uri["scheme"] == "file" {
-            for folder in self.workspace_folders() {
-                if let Ok(relative) = std::path::Path::new(path).strip_prefix(&folder) {
-                    return relative.to_string_lossy().into_owned();
-                }
+        if uri["scheme"] != "file" {
+            return uri["path"].as_str().unwrap_or_default().to_owned();
+        }
+        let path = crate::uri::json_fs_path(uri);
+        for folder in self.workspace_folders() {
+            if let Ok(relative) = std::path::Path::new(&path).strip_prefix(&folder) {
+                return relative.to_string_lossy().into_owned();
             }
         }
-        path.to_owned()
+        path
     }
 }
 

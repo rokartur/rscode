@@ -63,7 +63,7 @@ impl Workbench {
     pub(super) fn marker_resources_of(&self, owner: &str) -> Vec<std::path::PathBuf> {
         let mut paths = Vec::new();
         for marker in self.diagnostics.service.read(ReadOptions { owner: Some(owner), ..Default::default() }) {
-            let path = self.diagnostics.uris.get(&marker.resource).and_then(|uri| uri["path"].as_str()).map(std::path::PathBuf::from);
+            let path = self.diagnostics.uris.get(&marker.resource).filter(|uri| uri["path"].is_string()).map(|uri| std::path::PathBuf::from(crate::uri::json_fs_path(uri)));
             if let Some(path) = path.filter(|path| !paths.contains(path)) {
                 paths.push(path);
             }

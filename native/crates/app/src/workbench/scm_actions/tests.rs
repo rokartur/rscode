@@ -427,7 +427,7 @@ fn a_changes_row_draws_its_count_and_hovers_its_path(cx: &mut TestAppContext) {
         let mut decorations = workbench.decorations.borrow_mut();
         decorations.register(9);
         let data = crate::decorations::DecorationData { weight: 0, bubble: false, tooltip: Some("Modified".into()), letter: Some("M".into()), color: None };
-        decorations.set(9, "/w/repo/a.ts", Some(data));
+        decorations.set(9, &crate::uri::fs_path("file", "", "/w/repo/a.ts"), Some(data));
         drop(decorations);
         drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
         workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
@@ -439,7 +439,8 @@ fn a_changes_row_draws_its_count_and_hovers_its_path(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(resource.center(), None, gpui::Modifiers::none());
     cx.executor().advance_clock(std::time::Duration::from_millis(1500));
     cx.run_until_parked();
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)).as_deref(), Some("/w/repo/a.ts \u{2022} Modified"));
+    let shown = workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned));
+    assert_eq!(shown, Some(format!("{} \u{2022} Modified", crate::uri::fs_path("file", "", "/w/repo/a.ts"))));
 }
 
 /// scmHistoryViewPane.ts `_onContextMenu`: each `scm/historyItemRef/context` command the item's refs show is a

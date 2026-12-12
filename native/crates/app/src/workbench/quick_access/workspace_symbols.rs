@@ -121,9 +121,9 @@ impl Workbench {
 
     /// `labelService.getUriLabel(uri, { relative: true })`.
     fn workspace_symbol_path(&self, uri: &str) -> String {
-        match uri.strip_prefix("file://") {
-            Some(path) => self.peek_folder_label(&crate::uri::percent_decode(path)),
-            None => uri.to_string(),
+        match crate::uri::Uri::parse(uri) {
+            Ok(parsed) if parsed.scheme == "file" => self.peek_folder_label(std::path::Path::new(&parsed.fs_path())),
+            _ => uri.to_string(),
         }
     }
 

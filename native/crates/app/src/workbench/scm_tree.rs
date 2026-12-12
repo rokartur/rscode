@@ -57,7 +57,7 @@ impl Workbench {
         let label_margin = if icon.is_some() { 6. } else { 3. };
         let id = gpui::SharedString::from(format!("scm-folder-{}-{}-{}", provider.handle, group.handle, key.2.display()));
         let context = self.scm_context(provider, Some(group), None, window);
-        let root = PathBuf::from(provider.root_uri["path"].as_str().unwrap_or_default());
+        let root = super::host_requests::uri_parts(&provider.root_uri).map(|(_, path)| path).unwrap_or_default();
         let paths: Vec<PathBuf> = group.resources.iter().map(resource_path).collect();
         let folder = root.join(&key.2);
         let args: Vec<Value> = folder_resources(&folder, &paths).into_iter().map(|index| Self::resource_arg(provider, group, &group.resources[index])).collect();
@@ -127,7 +127,7 @@ impl Workbench {
 }
 
 fn resource_path(resource: &Resource) -> PathBuf {
-    PathBuf::from(resource.uri["path"].as_str().unwrap_or_default())
+    super::host_requests::uri_parts(&resource.uri).map(|(_, path)| path).unwrap_or_default()
 }
 
 /// `ResourceTree.collect` of the folder at `folder`: its resources depth first, each node's children in the order

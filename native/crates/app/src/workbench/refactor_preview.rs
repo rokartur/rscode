@@ -7,7 +7,7 @@
 // preview is open (a text edit of a changed model still fails on its version), keyboard navigation of the tree.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use futures::channel::oneshot;
 use gpui::{AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, PromptLevel, Window, div, prelude::*, px};
@@ -124,7 +124,7 @@ impl Workbench {
 
     fn show_refactor_preview(&mut self, dto: Value, reply: oneshot::Sender<Result<Value, Value>>, cx: &mut Context<Self>) {
         let edits = dto["edits"].as_array().cloned().unwrap_or_default();
-        let exists = |uri: &Value| uri["scheme"] == "file" && uri["path"].as_str().is_some_and(|path| Path::new(path).exists());
+        let exists = |uri: &Value| uri["scheme"] == "file" && uri["path"].is_string() && Path::new(&crate::uri::json_fs_path(uri)).exists();
         let preview = Preview::new(edits, exists);
         // `setInput`: the first ten files of the tree expanded.
         self.refactor_preview.expanded = preview.files.iter().take(10).map(|file| file.key.clone()).collect();
@@ -328,7 +328,7 @@ impl Workbench {
     /// `FileElementRenderer`: file icon and name with its folder; "old → new" with "(renaming)", "(creating)", or
     /// struck through with "(deleting)".
     fn refactor_preview_file(&self, file: &FileOperation, foreground: gpui::Rgba) -> Div {
-        let path = PathBuf::from(file.uri["path"].as_str().unwrap_or_default());
+        let path = super::host_requests::uri_parts(&file.uri).map(|(_, path)| path).unwrap_or_default();
         let workspace = self.workspace();
         let icon = self.file_icons.as_ref().and_then(|icons| icons.file_icon(&path, self.languages.language_of(&path, ""), self.theme.kind, 13., ROW_HEIGHT, foreground));
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
@@ -337,7 +337,7 @@ impl Workbench {
         let details = |text: &'static str| super::icon_label::label_description().opacity(0.7).child(text);
         let row = div().flex().items_center().children(icon.map(|icon| icon.mr(px(6.))));
         if file.kind & RENAME != 0 {
-            let new_path = file.new_uri.as_ref().and_then(|uri| uri["path"].as_str()).map(PathBuf::from).unwrap_or_default();
+            let new_path = file.new_uri.as_ref().and_then(|uri| super::host_requests::uri_parts(uri).ok()).map(|(_, path)| path).unwrap_or_default();
             let label = format!("{} \u{2192} {}", crate::quick_input::path_label(&path, workspace), crate::quick_input::path_label(&new_path, workspace));
             return row.child(label).child(details("(renaming)"));
         }
@@ -354,7 +354,7 @@ impl Workbench {
     fn refactor_preview_text_edit(&self, file: &FileOperation, edit: usize) -> Div {
         let preview = self.refactor_preview.preview.as_ref().expect("rows draw with a preview");
         let text_edit = &preview.edits[edit]["textEdit"];
-        let (scheme, path) = (file.uri["scheme"].as_str().unwrap_or("file"), PathBuf::from(file.uri["path"].as_str().unwrap_or_default()));
+        let (scheme, path) = (file.uri["scheme"].as_str().unwrap_or("file"), super::host_requests::uri_parts(&file.uri).map(|(_, path)| path).unwrap_or_default());
         let lines: Vec<String> = match self.editors.model(scheme, &path) {
             Some(model) => model.document().lines.clone(),
             None => std::fs::read_to_string(&path).map(|text| text.split('\n').map(str::to_string).collect()).unwrap_or_default(),
@@ -412,7 +412,7 @@ impl Workbench {
         }
         let preview = self.refactor_preview.preview.as_ref().expect("rows draw with a preview");
         let scheme = file.uri["scheme"].as_str().unwrap_or("file").to_string();
-        let path = PathBuf::from(file.uri["path"].as_str().unwrap_or_default());
+        let path = super::host_requests::uri_parts(&file.uri).map(|(_, path)| path).unwrap_or_default();
         let original = match self.editors.model(&scheme, &path) {
             Some(model) => model.document().lines.join("\n"),
             None => std::fs::read_to_string(&path).unwrap_or_default(),

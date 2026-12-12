@@ -59,7 +59,12 @@ impl TreeItem {
             Value::String(description) => Some(description.clone()),
             // `description: true` shows the resource's folder (treeView.ts `resourceLabel` with `hidePath: false`).
             Value::Bool(true) => {
-                let path = self.dto["resourceUri"]["path"].as_str()?;
+                let resource = &self.dto["resourceUri"];
+                let path = resource["path"].as_str()?;
+                if resource["scheme"] == "file" {
+                    let path = crate::uri::json_fs_path(resource);
+                    return Some(std::path::Path::new(&path).parent().map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default());
+                }
                 Some(path.rsplit_once('/').map(|(folder, _)| folder.to_owned()).unwrap_or_default())
             }
             _ => None,

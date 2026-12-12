@@ -413,10 +413,10 @@ impl Workbench {
     /// `HistoryItemChangeRenderer` in list mode: the graph columns, the file icon, the name and its folder.
     fn scm_history_change_row(&self, provider: &Provider, view_model: &HistoryItemViewModel, change_index: usize, change: &Value, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
-        let path = std::path::PathBuf::from(change["uri"]["path"].as_str().unwrap_or_default());
+        let path = super::host_requests::uri_parts(&change["uri"]).map(|(_, path)| path).unwrap_or_default();
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let root = provider.root_uri["path"].as_str().unwrap_or_default();
-        let folder = path.parent().and_then(|parent| parent.strip_prefix(root).ok()).map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
+        let root = super::host_requests::uri_parts(&provider.root_uri).map(|(_, path)| path).unwrap_or_default();
+        let folder = path.parent().and_then(|parent| parent.strip_prefix(&root).ok()).map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default();
         let language = self.languages.language_of(&path, "").to_string();
         let icon = self.file_icons.as_ref().and_then(|icons| icons.file_icon(&path, &language, self.theme.kind, 13., ROW_HEIGHT, foreground)).unwrap_or_else(|| div().w(px(16.)));
         let columns = &view_model.output_swimlanes;

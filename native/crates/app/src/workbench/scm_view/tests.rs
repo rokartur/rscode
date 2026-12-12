@@ -114,7 +114,8 @@ fn same_named_repositories_show_their_shortened_parent_folders(cx: &mut TestAppC
     });
     workbench.read_with(cx, |workbench, _| {
         let descriptions: Vec<_> = workbench.scm_repositories().iter().map(|provider| workbench.scm_repository_description(provider)).collect();
-        assert_eq!(descriptions, [Some("/w/a/\u{2026}".to_string()), Some("/w/b/\u{2026}".to_string()), None]);
+        let label = |path: &str| Some(path.replace('/', std::path::MAIN_SEPARATOR_STR));
+        assert_eq!(descriptions, [label("/w/a/\u{2026}"), label("/w/b/\u{2026}"), None]);
     });
 }
 

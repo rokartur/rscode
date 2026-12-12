@@ -61,12 +61,12 @@ fn explorer_rows_ask_each_provider_once_and_show_the_answer(cx: &mut TestAppCont
             if path.ends_with("src") {
                 reply.insert(request["id"].to_string(), json!([false, "Folder", "F", null]));
             }
-            asked.push(path);
+            asked.push(std::path::PathBuf::from(path));
         }
         let _ = message.reply.unwrap().send(Ok(Value::Object(reply)));
     }
     draw(cx);
-    assert_eq!(asked, vec![dir.join("src").to_string_lossy().into_owned()], "the one visible row");
+    assert_eq!(asked, vec![dir.join("src")], "the one visible row");
     draw(cx);
     assert_eq!(receiver.try_iter().filter(|message| message.method == "$provideDecorations").count(), 0, "cached");
     let letter = workbench.read_with(cx, |workbench, _| workbench.file_decoration(&dir.join("src"), true).and_then(|decoration| decoration.letter));
