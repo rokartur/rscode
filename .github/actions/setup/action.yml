@@ -121,8 +121,9 @@ runs:
         path: upstream
         key: ${{ steps.upstream-source.outputs.cache-primary-key }}
     # port/patches apply in build-exthost, after this cache, so the key has only what the install and compile read.
+    # Not on Windows: a restored cache leaves pnpm's junctions unreadable (EPERM reading node_modules\.pnpm\...\debug).
     - id: upstream
-      if: inputs.upstream-mode == 'full'
+      if: inputs.upstream-mode == 'full' && runner.os != 'Windows'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: upstream
@@ -141,7 +142,7 @@ runs:
         # Nothing the tests, build-exthost or the smoke run read (port/notes.md "CI"): about half of the cache.
         rm -rf .git out build/node_modules node_modules/.pnpm/{electron@,@openai+codex,@github+copilot,@anthropic-ai+claude-agent-sdk,@microsoft+copilot-sdk,foundry-local-sdk}*
     # Saved here, not in a post step, so a failing test run later in the job still keeps it.
-    - if: inputs.upstream-mode == 'full' && steps.upstream.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+    - if: inputs.upstream-mode == 'full' && runner.os != 'Windows' && steps.upstream.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: upstream
