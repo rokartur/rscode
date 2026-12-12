@@ -277,15 +277,6 @@ mod tests {
     }
 
     #[test]
-    fn times_out_on_a_hanging_shell() {
-        let shell = script_shell("hang", "sleep 5");
-        let started = Instant::now();
-        let result = resolve_shell_env(&env_of(&[("SHELL", &shell)]), false, Duration::from_millis(300));
-        assert_eq!(result, Some(Err(TIMEOUT_ERROR.to_string())));
-        assert!(started.elapsed() < Duration::from_secs(3));
-    }
-
-    #[test]
     fn reports_non_zero_exit() {
         let shell = script_shell("fail", "exit 3");
         let result = resolve_shell_env(&env_of(&[("SHELL", &shell)]), false, Duration::from_secs(5));

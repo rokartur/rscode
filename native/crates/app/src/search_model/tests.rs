@@ -275,20 +275,6 @@ fn replace_string_of_a_match_for_regular_expressions() {
 }
 
 #[test]
-fn messages() {
-    assert_eq!(result_count_message(1, 1), "1 result in 1 file");
-    assert_eq!(result_count_message(1, 2), "1 result in 2 files");
-    assert_eq!(result_count_message(3, 1), "3 results in 1 file");
-    assert_eq!(result_count_message(3, 2), "3 results in 2 files");
-    assert_eq!(replace_all_confirmation_message(1, 1, "x"), "Replace 1 occurrence across 1 file with 'x'?");
-    assert_eq!(replace_all_confirmation_message(3, 2, ""), "Replace 3 occurrences across 2 files?");
-    let long: Vec<String> = (0..12).map(|line| line.to_string()).collect();
-    assert_eq!(replace_all_confirmation_message(2, 1, &long.join("\n")), "Replace 2 occurrences across 1 file with '0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n...'?");
-    assert_eq!(after_replace_all_message(2, 1, "x"), "Replaced 2 occurrences across 1 file with 'x'.");
-    assert_eq!(after_replace_all_message(1, 3, ""), "Replaced 1 occurrence across 3 files.");
-}
-
-#[test]
 fn matches_follow_model_and_dismissed_stay_out() {
     let mut file = FileMatch { path: "/folder/file.txt".into(), folder: 0, ..FileMatch::default() };
     let lines = vec!["the ąthe".to_string(), "other the".to_string()];

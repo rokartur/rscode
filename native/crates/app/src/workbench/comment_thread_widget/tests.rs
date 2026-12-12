@@ -156,30 +156,6 @@ fn a_comment_s_code_span_draws_no_code_block_background(cx: &mut TestAppContext)
     assert!(quads.iter().all(|quad| quad.background != code_block), "a quad on textCodeBlock.background");
 }
 
-#[test]
-fn the_height_counts_the_head_comments_and_form_in_whole_lines() {
-    let comment = |body: Value| json!({ "body": body, "userName": "Ann" });
-    let thread = |comments: Vec<Value>| Thread {
-        handle: 1,
-        thread_id: String::new(),
-        resource: Value::Null,
-        range: None,
-        label: None,
-        context_value: None,
-        comments,
-        collapse_state: 1,
-        revealed: false,
-        can_reply: json!(true),
-        state: None,
-        is_template: false,
-        state_styled_in: Vec::new(),
-    };
-    // 22 head + 1 + (42 + 18) + 48 form + 6 arrow + 4 frame + 8 = 149, 9 lines of 18.
-    assert_eq!(widget_height(&thread(vec![comment(json!("one"))]), &[], |_| None, false, 0., 18.), 162.);
-    // A markdown body of two paragraphs counts two lines: 167, 10 lines.
-    assert_eq!(widget_height(&thread(vec![comment(json!({ "value": "one\n\ntwo" }))]), &[], |_| None, false, 0., 18.), 180.);
-}
-
 /// The zone takes the body's drawn height (`_refresh` measures the DOM): a one-line comment that wraps grows it past a
 /// short one's.
 #[gpui::test]

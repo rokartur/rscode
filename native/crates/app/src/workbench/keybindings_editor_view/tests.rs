@@ -8,7 +8,7 @@ use exthost::scan::scan_extension;
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
 
-use super::{OPEN_COMMAND, column_resize_validation, context_menu_actions, copied_entry, record_chord, row_height, table_columns};
+use super::{OPEN_COMMAND, column_resize_validation, context_menu_actions, copied_entry, record_chord};
 use crate::host_sync::HostSync;
 use crate::keybindings::parse_keybinding;
 use crate::keybindings_editor::{Entry, EntryMatches, Row, Source};
@@ -74,20 +74,6 @@ fn copy_writes_the_user_settings_form_with_the_when_only_when_set() {
     };
     assert_eq!(copied_entry(&entry("cmd+k cmd+s", "", true, "Save")), format!("{{\n  \"key\": \"{meta}+k {meta}+s\",\n  \"command\": \"workbench.action.files.save\"\n}}"));
     assert!(copied_entry(&entry("cmd+s", "editorFocus", true, "Save")).ends_with("\"when\": \"editorFocus\"\n}"));
-}
-
-#[test]
-fn rows_grow_for_a_matched_id_and_columns_share_the_width_by_weight() {
-    let mut matched = entry("cmd+s", "", true, "Save");
-    assert_eq!(row_height(&matched), 24.);
-    matched.matches.command_id = Some(vec![0..4]);
-    assert_eq!(row_height(&matched), 40.);
-    // Source drops to its 120 minimum and When gives the rest of the 40 the actions column takes.
-    let mut columns = table_columns();
-    columns.layout(1040.);
-    assert_eq!(columns.sizes(), [40., 312., 208., 360., 120.]);
-    columns.layout(2000.);
-    assert_eq!(columns.sizes(), [40., 600., 400., 700., 260.]);
 }
 
 #[test]

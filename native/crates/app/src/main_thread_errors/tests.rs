@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::extension_enablement::EnablementState;
 use crate::host_sync::HostSync;
 use crate::notifications::Run;
-use exthost::gallery::GalleryExtension;
+use exthost::stores::GalleryExtension;
 use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;

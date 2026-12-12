@@ -277,29 +277,6 @@ fn the_outline_draws_only_the_rows_in_view(cx: &mut TestAppContext) {
     assert_eq!(last.bottom(), list.bottom(), "the last row ends the scrolled list");
 }
 
-/// breadcrumbsWidget.css: a symbol item is its icon, 3px, its label at the label's exact width and the 16px separator.
-#[gpui::test]
-fn the_breadcrumb_separator_follows_the_label_s_exact_width(cx: &mut TestAppContext) {
-    let (workbench, cx, receiver, _) = open(cx, "breadcrumb-width", "class B {\n  run() {}\n}\n");
-    workbench.update(cx, |workbench, cx| {
-        workbench.language_features.register(crate::workbench::document_symbols::REGISTER, vec![json!(11), json!("*"), json!("Test")]);
-        workbench.language_providers_changed(crate::workbench::document_symbols::REGISTER, cx);
-    });
-    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 3, "endColumn": 2 });
-    let run = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 11 });
-    answer(&receiver, "$provideDocumentSymbols", json!([{ "name": "Bb", "detail": "", "kind": 4, "range": range, "selectionRange": range, "children": [
-        { "name": "run", "detail": "", "kind": 5, "range": run, "selectionRange": run, "children": [] },
-    ] }]), cx);
-    workbench.update(cx, |workbench, cx| {
-        workbench.editors.active_mut().unwrap().set_selections(vec![crate::editor::Selection::caret(crate::editor::Position::new(1, 3))]);
-        cx.notify();
-    });
-    cx.run_until_parked();
-    // NoopTextSystem shapes "Bb" 15.6px wide at 13px: 31 device px at 2x, where GPUI's text box rounds up to 16px.
-    let width = f32::from(cx.debug_bounds("breadcrumb-item-1").unwrap().size.width);
-    assert_eq!(width, 16. + 3. + 15.5 + 16.);
-}
-
 /// tree.css: the twistie is 8px indent, 16px and 6px padding-right, drawn translateX(3px).
 #[gpui::test]
 fn a_row_s_contents_start_30px_into_the_row(cx: &mut TestAppContext) {

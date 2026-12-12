@@ -153,7 +153,7 @@ fn service_with(config: Result<Config, DisablementReason>, cx: &mut gpui::TestAp
 }
 
 fn config(update_url: String, bundle: &std::path::Path) -> Config {
-    let platform = exthost::gallery::CURRENT_TARGET_PLATFORM.to_owned();
+    let platform = exthost::stores::CURRENT_TARGET_PLATFORM.to_owned();
     Config { update_url, build: build(), bundle: bundle.to_path_buf(), staging: bundle.with_file_name("staging"), platform, in_place: cfg!(target_os = "macos") }
 }
 
@@ -239,7 +239,7 @@ fn the_release_channel_picks_the_feed_from_the_next_check(cx: &mut gpui::TestApp
         service.check_for_updates(true, cx);
     });
     cx.run_until_parked();
-    let platform = exthost::gallery::CURRENT_TARGET_PLATFORM;
+    let platform = exthost::stores::CURRENT_TARGET_PLATFORM;
     assert_eq!(paths.try_iter().collect::<Vec<_>>(), [format!("/download/pre-release/{platform}-prerelease.json"), format!("/latest/download/{platform}.json")]);
 }
 
@@ -259,7 +259,7 @@ fn a_metered_connection_defers_the_automatic_check_until_it_is_not_metered(cx: &
     service.update(cx, |service, cx| service.set_metered(false, cx));
     cx.executor().advance_clock(Duration::from_millis(1));
     cx.run_until_parked();
-    assert_eq!(paths.try_iter().collect::<Vec<_>>(), [format!("/latest/download/{}.json", exthost::gallery::CURRENT_TARGET_PLATFORM)]);
+    assert_eq!(paths.try_iter().collect::<Vec<_>>(), [format!("/latest/download/{}.json", exthost::stores::CURRENT_TARGET_PLATFORM)]);
     assert!(events.borrow().contains(&State::CheckingForUpdates { explicit: false }));
 }
 
@@ -341,7 +341,7 @@ fn a_user_setup_install_downloads_the_setup_of_its_feed(cx: &mut gpui::TestAppCo
     let feed = json!({ "version": "bbbb", "productVersion": "1.149.0", "timestamp": 2_000, "url": "RSCodeUserSetup.exe", "sha256hash": hash }).to_string();
     let reply = |body: &str| -> &'static str { Box::leak(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_boxed_str()) };
     let (url, paths) = serve(Box::leak(Box::new([reply(&feed), reply(setup)])));
-    let platform = format!("{}-user", exthost::gallery::CURRENT_TARGET_PLATFORM);
+    let platform = format!("{}-user", exthost::stores::CURRENT_TARGET_PLATFORM);
     let (service, _) = service_with(Ok(Config { platform: platform.clone(), in_place: true, ..config(url, &bundle) }), cx);
     service.update(cx, |service, cx| {
         service.reconfigure("manual", "latest", cx);

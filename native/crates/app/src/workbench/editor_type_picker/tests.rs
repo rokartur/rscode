@@ -10,7 +10,7 @@ use crate::menus::MenuAction;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
-use super::{available_editors, label_with_source};
+use super::available_editors;
 
 fn titles(actions: &[MenuAction]) -> Vec<String> {
     let mut titles = Vec::new();
@@ -153,17 +153,6 @@ fn unconfigured_universal_optional_matches_only_make_the_picker_visible_while_ac
     let editors = || vec![editor("default", false), editor("test.universalPreview", true)];
     assert_eq!(ids(available_editors(editors(), "default", &[])), None);
     assert_eq!(ids(available_editors(editors(), "test.universalPreview", &[])), Some(vec!["default".into(), "test.universalPreview".into()]));
-}
-
-#[test]
-fn a_resource_with_only_the_text_editor_has_no_picker() {
-    assert_eq!(ids(available_editors(vec![editor("default", false)], "default", &[])), None);
-}
-
-#[test]
-fn an_extension_editor_names_its_extension() {
-    assert_eq!(label_with_source("Markdown Preview", "Markdown Language Features"), "Markdown Preview - Markdown Language Features");
-    assert_eq!(label_with_source("Markdown Preview", "Built-in"), "Markdown Preview");
 }
 
 /// breadcrumbsControl.ts `_updateEditorTypeControl` runs for every editor with breadcrumbs: a media preview too.

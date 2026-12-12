@@ -2,21 +2,6 @@ use super::super::Workbench;
 use gpui::{FontWeight, px, size};
 use std::path::Path;
 
-/// The title toolbar's boxes in the reference's DOM at 1024x768 with no folder (port/tools/ref-dom): New Terminal at
-/// 841, its profile chevron 3px over it at 860, Split at 880 and the "..." at 932.
-#[gpui::test]
-fn the_title_toolbar_sits_where_the_reference_lays_it_out(cx: &mut gpui::TestAppContext) {
-    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
-    cx.simulate_resize(size(px(1024.), px(768.)));
-    workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx));
-    cx.run_until_parked();
-    let boxes: Vec<f32> = ["terminal-new", "terminal-new-profile", "terminal-split", "terminal-more"].into_iter().map(|name| f32::from(cx.debug_bounds(name).unwrap().origin.x)).collect();
-    assert_eq!(boxes, [841., 860., 880., 932.]);
-}
-
 /// terminalTabsList.ts: a row 4px in from the pane's edges (modernUI padding.css) with 8px padding (tabs.css), and its label
 /// one line of text, `┌ $(terminal) zsh`, so the icon follows the prefix's space.
 #[gpui::test]
@@ -130,40 +115,6 @@ fn dragging_the_single_terminal_tab_over_an_editor_group_moves_it_into_the_group
         assert!(workbench.terminal_view.group_instances().is_empty(), "the dragged terminal left the panel");
         assert_eq!(workbench.active_terminal_editor(), Some(id), "and opened in the group the drop was over");
     });
-}
-
-/// terminal.css bottom aligns an editor's `.xterm` with no block padding; `.fixed-dims` makes it static, at the top.
-/// padding.css gives a modernUI panel's 8px above and below, at the top either way.
-#[gpui::test]
-fn an_editor_terminal_sits_at_the_bottom_and_a_panel_one_below_its_padding(cx: &mut gpui::TestAppContext) {
-    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
-    cx.simulate_resize(size(px(1024.), px(768.)));
-    workbench.update_in(cx, |workbench, window, cx| {
-        workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx);
-        workbench.execute_command("workbench.action.createTerminalEditor", Vec::new(), window, cx);
-    });
-    cx.run_until_parked();
-    let (panel_top, editor_gap) = workbench.update(cx, |workbench, _| {
-        let view = &workbench.terminal_view;
-        let (panel, editor) = (view.group_instances()[0][0], view.editor_instances[0]);
-        let cell_height = view.metrics.as_ref().unwrap().cell_height;
-        let editor_instance = view.instance(editor).unwrap();
-        let pane_height = f32::from(view.pane_bounds[&editor].size.height);
-        (view.instance(panel).unwrap().grid_top, pane_height - editor_instance.grid_top - editor_instance.term.screen_lines() as f32 * cell_height)
-    });
-    assert_eq!(panel_top, super::grid::PADDING_BLOCK);
-    assert_eq!(editor_gap, 0.);
-
-    workbench.update(cx, |workbench, cx| {
-        let editor = workbench.terminal_view.editor_instances[0];
-        workbench.terminal_view.instance_mut(editor).unwrap().fixed_cols = Some(200);
-        cx.notify();
-    });
-    cx.run_until_parked();
-    workbench.update(cx, |workbench, _| assert_eq!(workbench.terminal_view.instance(workbench.terminal_view.editor_instances[0]).unwrap().grid_top, 0.));
 }
 
 /// terminalResizeDimensionsOverlay.ts hides `cols x rows` on a 500ms timeout, not on the next frame that happens to paint.

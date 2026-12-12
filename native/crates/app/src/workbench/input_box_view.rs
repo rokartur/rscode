@@ -176,12 +176,6 @@ pub struct InputLook {
 }
 
 impl Workbench {
-    /// The font size of the input's value as last painted.
-    #[cfg(test)]
-    pub(super) fn input_font_size(&self, id: InputId) -> Option<gpui::Pixels> {
-        self.input_view(id).text.borrow().lines.first().map(|(_, line)| line.font_size)
-    }
-
     pub(super) fn input_view(&self, id: InputId) -> &InputView {
         match id {
             InputId::QuickInput => &self.quick_inputs.input,

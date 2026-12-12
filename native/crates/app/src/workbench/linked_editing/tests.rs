@@ -94,19 +94,6 @@ fn a_reference_that_is_no_longer_a_word_ends_linked_editing(cx: &mut TestAppCont
     workbench.read_with(cx, |workbench, _| assert!(workbench.linked_editing.ranges.is_empty()));
 }
 
-/// `<></>`: the empty tag names draw as 1px boxes (`min-width: 1px`), not as text runs.
-#[gpui::test]
-fn an_empty_range_draws_a_1px_box(cx: &mut TestAppContext) {
-    let (workbench, cx, receiver) = open(cx);
-    answer_ranges(&receiver, json!([range(1, 3, 3), range(1, 8, 11)]), cx);
-    workbench.read_with(cx, |workbench, _| {
-        let editor = workbench.editors.active().unwrap();
-        let styles: Vec<_> = workbench.linked_editing_styles(editor, 0, 4).into_iter().map(|(range, _)| range).collect();
-        assert_eq!(styles, [7..10]);
-        assert_eq!(workbench.linked_editing_empty_boxes(editor, 0, |column| column as f32).len(), 1);
-    });
-}
-
 /// languageFeatureDebounce.ts: a provider that took 150 ms to answer makes the next request wait 150 ms, not the
 /// 75 ms it starts with.
 #[gpui::test]

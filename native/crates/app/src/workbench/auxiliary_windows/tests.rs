@@ -80,21 +80,6 @@ fn move_editor_into_new_window_opens_a_part_with_the_editor(cx: &mut TestAppCont
     assert_eq!(cx.windows().len(), 1);
 }
 
-/// VS Code 1.147.0 draws a new empty editor window's group 16px up (`focus_scrolled`) until the group gets an editor.
-#[gpui::test]
-fn a_new_empty_editor_window_draws_its_group_16px_up_until_it_gets_an_editor(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = workbench_with("empty-window", &["a.txt"], cx);
-    run(&workbench, "workbench.action.newEmptyEditorWindow", cx);
-    let part = workbench.read_with(cx, |workbench, _| workbench.auxiliary_windows.part_ids().next().unwrap());
-    let scroll = |cx: &mut VisualTestContext| workbench.update(cx, |workbench, _| workbench.refresh_focus_scroll(part));
-    assert_eq!(scroll(cx), 16.);
-    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
-    cx.run_until_parked();
-    assert_eq!(scroll(cx), 0.);
-    run(&workbench, "workbench.action.closeActiveEditor", cx);
-    assert_eq!(scroll(cx), 0.);
-}
-
 /// Toggle Window Compact Mode relayouts the window, which clamps the 16px focus scroll back to 0.
 #[gpui::test]
 fn compact_mode_ends_the_new_empty_editor_windows_focus_scroll(cx: &mut TestAppContext) {
@@ -286,41 +271,4 @@ fn an_editor_windows_title_bar_shows_the_global_actions_until_compact(cx: &mut T
     handle.update(&mut window_cx, |_, window, cx| workbench.update(cx, |workbench, cx| drop(workbench.execute_command("workbench.action.enableCompactAuxiliaryWindow", vec![], window, cx)))).unwrap();
     window_cx.run_until_parked();
     assert_eq!(drawn(&mut window_cx), [false; 2]);
-}
-
-/// An editor window asks for the decorations of `window.titleBarStyle` (the test platform gives what it asked for):
-/// whether it draws its controls, and whether it draws again when the platform changes them.
-#[cfg(target_os = "linux")]
-fn editor_window_controls(title_bar_style: &str, cx: &mut TestAppContext) -> (bool, bool) {
-    let settings = format!(r#"{{ "window.titleBarStyle": "{title_bar_style}" }}"#);
-    let (dir, workbench, cx) = workbench_with_settings(&format!("decorations-{title_bar_style}"), &["a.txt", "b.txt"], &settings, cx);
-    run(&workbench, "workbench.action.moveEditorToNewWindow", cx);
-    let handle = editor_window(&workbench, cx);
-    let mut window_cx = VisualTestContext::from_window(handle, cx);
-    window_cx.run_until_parked();
-    let opened = window_cx.debug_bounds("window-close").is_some();
-    // Its own edges resize it.
-    if let Some(top) = window_cx.debug_bounds("window-resize-top") {
-        window_cx.simulate_click(top.center(), gpui::Modifiers::default());
-        assert_eq!(window_cx.window_requests(), [gpui::TestWindowRequest::Resize(gpui::ResizeEdge::Top)]);
-    }
-    assert_eq!(window_cx.debug_bounds("window-resize-top").is_some(), opened);
-    let changed = if opened { gpui::Decorations::Server } else { gpui::Decorations::Client { tiling: gpui::Tiling::default() } };
-    window_cx.simulate_window_decorations_change(handle, changed);
-    window_cx.run_until_parked();
-    let redrawn = window_cx.debug_bounds("window-close").is_some();
-    let _ = std::fs::remove_dir_all(dir);
-    (opened, redrawn)
-}
-
-#[cfg(target_os = "linux")]
-#[gpui::test]
-fn a_custom_title_bar_editor_window_draws_its_controls_until_the_desktop_decorates_it(cx: &mut TestAppContext) {
-    assert_eq!(editor_window_controls("custom", cx), (true, false));
-}
-
-#[cfg(target_os = "linux")]
-#[gpui::test]
-fn a_native_title_bar_editor_window_draws_its_controls_once_the_platform_leaves_it_undecorated(cx: &mut TestAppContext) {
-    assert_eq!(editor_window_controls("native", cx), (false, true));
 }

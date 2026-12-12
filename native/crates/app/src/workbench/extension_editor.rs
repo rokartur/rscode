@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use exthost::gallery::{Gallery, GalleryExtension};
+use exthost::stores::GalleryExtension;
 use gpui::{ClickEvent, Context, Div, FontWeight, MouseButton, Window, canvas, div, prelude::*, px};
 use super::markdown_document::{Sanitizer, highlight_markdown_code, render_markdown_document};
 use serde_json::{Value, json};
@@ -72,9 +72,10 @@ impl Workbench {
 
     /// `extension.open` for an id not installed and not in a view: the gallery entry first.
     pub(super) fn open_gallery_extension_editor(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let stores = self.stores.clone();
         let fetch = cx.background_executor().spawn(async move {
-            let info = exthost::gallery::ExtensionInfo { id, uuid: None, version: None, pre_release: false };
-            Gallery::open_vsx(&crate::VERSION).get_extensions(&[info], false)
+            let info = exthost::stores::ExtensionInfo { id, uuid: None, version: None, pre_release: false };
+            stores.get_extensions(&[info], false)
         });
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(found) = fetch.await else { return };
@@ -119,13 +120,13 @@ impl Workbench {
         let local = extension.local.as_ref().map(|local| local.location.clone());
         let gallery = extension.gallery.clone();
         let name = if tab == Tab::Details { "readme" } else { "changelog" };
+        let stores = self.stores.clone();
         let fetch = cx.background_executor().spawn(async move {
             if let Some(text) = local.as_deref().and_then(|folder| local_markdown(folder, name)) {
                 return Ok(text);
             }
             let gallery_extension = gallery.ok_or(())?;
-            let gallery = Gallery::open_vsx(&crate::VERSION);
-            let text = if name == "readme" { gallery.get_readme(&gallery_extension) } else { gallery.get_changelog(&gallery_extension) };
+            let text = if name == "readme" { stores.get_readme(&gallery_extension) } else { stores.get_changelog(&gallery_extension) };
             text.map_err(|_| ())
         });
         let path = path.to_owned();
@@ -336,7 +337,8 @@ impl Workbench {
                 MouseButton::Left,
                 cx.listener(move |workbench, event: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    workbench.show_manage_extension_menu(&id, true, event.position, window, cx);
+                    let Some(extension) = workbench.find_extension(&id) else { return };
+                    workbench.show_manage_extension_menu(extension, true, event.position, window, cx);
                 }),
             ));
         }
@@ -446,6 +448,12 @@ impl Workbench {
             if let Some(size) = local.description["__metadata"]["size"].as_u64() {
                 entries.push(("Size", format_size(size), false));
             }
+            match self.stores.installed_store(local) {
+                exthost::stores::InstalledStore::None => {}
+                exthost::stores::InstalledStore::Enabled(store) => entries.push(("Store", store.name.clone(), false)),
+                exthost::stores::InstalledStore::Disabled(store) => entries.push(("Store", format!("{} (disabled)", store.name), false)),
+                exthost::stores::InstalledStore::Removed(_) => entries.push(("Store", "removed".into(), false)),
+            }
             sections.push(rows("Installation", entries));
         }
         if let Some(gallery) = &extension.gallery {
@@ -453,6 +461,9 @@ impl Workbench {
             if extension.local.is_none() {
                 entries.push(("Identifier", gallery.id.clone(), true));
                 entries.push(("Version", gallery.version.clone(), true));
+                if let Some(store) = self.stores.get(&gallery.store) {
+                    entries.push(("Store", store.name.clone(), false));
+                }
             }
             if let Some(published) = super::extensions_view::iso_millis(&gallery.release_date) {
                 entries.push(("Published", from_now(published), false));
@@ -470,16 +481,7 @@ impl Workbench {
             }
             sections.push(div().child(div().text_size(px(15.6)).pb(px(12.)).child("Categories")).child(list));
         }
-        let mut resources: Vec<(&str, String)> = Vec::new();
-        if let Some(gallery) = &extension.gallery {
-            if let Some(repository) = &gallery.repository {
-                resources.push(("Repository", repository.clone()));
-            }
-            if let Some(license) = &gallery.license {
-                resources.push(("License", license.uri.clone()));
-            }
-            resources.push(("Marketplace", gallery.detail_link.clone()));
-        }
+        let resources = extension.gallery.as_ref().map(gallery_resources).unwrap_or_default();
         if !resources.is_empty() {
             let link = self.color("textLink.foreground");
             let mut list = div().flex().flex_col();
@@ -685,9 +687,32 @@ fn from_now_at(date_millis: f64, now: f64) -> String {
     }
 }
 
+/// The Resources section of a gallery extension; Marketplace only when its store has a page for it.
+fn gallery_resources(gallery: &exthost::stores::GalleryExtension) -> Vec<(&'static str, String)> {
+    let mut resources = Vec::new();
+    if let Some(repository) = &gallery.repository {
+        resources.push(("Repository", repository.clone()));
+    }
+    if let Some(license) = &gallery.license {
+        resources.push(("License", license.uri.clone()));
+    }
+    if !gallery.detail_link.is_empty() {
+        resources.push(("Marketplace", gallery.detail_link.clone()));
+    }
+    resources
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_marketplace_resource_needs_a_store_page() {
+        let gallery = exthost::stores::GalleryExtension { repository: Some("https://github.com/pub/ext".into()), detail_link: "https://open-vsx.org/extension/pub/ext".into(), ..Default::default() };
+        let labels = |gallery: &exthost::stores::GalleryExtension| gallery_resources(gallery).into_iter().map(|(label, _)| label).collect::<Vec<_>>();
+        assert_eq!(labels(&gallery), ["Repository", "Marketplace"]);
+        assert_eq!(labels(&exthost::stores::GalleryExtension { detail_link: String::new(), ..gallery }), ["Repository"]);
+    }
 
     #[test]
     fn formats_counts_sizes_and_dates() {

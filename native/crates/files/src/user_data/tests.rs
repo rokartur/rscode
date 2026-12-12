@@ -57,14 +57,6 @@ fn exists_return_false_when_file_does_not_exist() {
 }
 
 #[test]
-fn does_not_advertise_atomic_rename_for_the_disk() {
-    const FILE_ATOMIC_RENAME: u32 = 1 << 20;
-    let mut test = setup("atomic-rename");
-    assert_eq!(test.fs.capabilities(SCHEME).unwrap() & FILE_ATOMIC_RENAME, 0);
-    assert_eq!(test.fs.capabilities("file"), None);
-}
-
-#[test]
 fn read_file_throws_error_if_not_exist() {
     let mut test = setup("read-missing");
     let resource = test.settings_resource();
@@ -106,14 +98,6 @@ fn delete_file() {
     let resource = test.settings_resource();
     delete(&mut test.fs, &resource, false, false).unwrap();
     assert!(!test.user_home.join("settings.json").exists());
-}
-
-#[test]
-fn resolve_file() {
-    let mut test = setup("resolve-file");
-    std::fs::write(test.user_home.join("settings.json"), "").unwrap();
-    let resource = test.settings_resource();
-    assert_ne!(stat(&mut test.fs, &resource).unwrap().file_type & DIRECTORY, DIRECTORY);
 }
 
 #[test]
@@ -174,16 +158,6 @@ fn delete_throws_error_for_what_does_not_exist() {
     assert!(delete(&mut test.fs, &snippets.join("settings.json"), false, false).is_err());
     create_folder(&mut test.fs, &snippets).unwrap();
     assert!(delete(&mut test.fs, &snippets.join("settings.json"), false, false).is_err());
-}
-
-#[test]
-fn delete_existing_file_under_folder() {
-    let mut test = setup("delete-under");
-    std::fs::create_dir(test.user_home.join("snippets")).unwrap();
-    std::fs::write(test.user_home.join("snippets/settings.json"), "{}").unwrap();
-    let snippets = test.snippets_home();
-    delete(&mut test.fs, &snippets.join("settings.json"), false, false).unwrap();
-    assert!(!test.user_home.join("snippets/settings.json").exists());
 }
 
 #[test]

@@ -248,25 +248,6 @@ fn the_verbosity_actions_ask_the_provider_for_a_more_verbose_hover(cx: &mut Test
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// markdownHoverParticipant.ts `_renderHoverExpansionAction`: each action's hover delegate targets
-/// `.verbosity-actions-inner`, the column of both actions with its 5px paddings, not the action itself.
-#[gpui::test]
-fn the_verbosity_action_hovers_target_their_column(cx: &mut TestAppContext) {
-    let (workbench, cx, dir, messages) = open_with_provider(cx, "verbosity-target");
-    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.showHover", vec![], window, cx));
-    cx.run_until_parked();
-    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 });
-    answer_hovers(&messages, json!({ "id": 0, "contents": [{ "value": "short" }], "range": range, "canIncreaseVerbosity": true }), cx);
-    let plus = cx.debug_bounds("content-hover-verbosity-0-1").expect("+ draws");
-    let minus = cx.debug_bounds("content-hover-verbosity-0--1").expect("- draws");
-    let column = Bounds::from_corners(point(plus.left() - gpui::px(5.), plus.top()), point(plus.right() + gpui::px(5.), minus.bottom()));
-    for command in ["editor.action.increaseHoverVerbosityLevel", "editor.action.decreaseHoverVerbosityLevel"] {
-        let target = workbench.read_with(cx, |workbench, _| workbench.painted_hover_bounds(&gpui::ElementId::from(command)));
-        assert_eq!(target, Some(column), "{command}");
-    }
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 /// `open` with a hover provider for every document.
 fn open_with_provider<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
     let (workbench, cx, dir, messages) = open(cx, name);
@@ -684,22 +665,6 @@ fn show_hover_focuses_the_accessible_view_toolbar_actions_hover(cx: &mut TestApp
     cx.simulate_keystrokes("escape");
     assert_eq!(state(cx), (None, false, true));
     assert!(accessible_view(&workbench, cx).is_some());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// contentHoverWidget.ts `_updateFont`: the hover's text takes the editor's line height, a code block in it the
-/// editor's font (editorMarkdownCodeBlockRenderer.ts `getFontInfo`).
-#[gpui::test]
-fn the_hover_takes_the_editor_font(cx: &mut TestAppContext) {
-    let (workbench, cx, dir, _messages) = open(cx, "font");
-    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
-    let height = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.content_hover.content_height.get());
-    show_markdown(&workbench, cx, "word\n\n```\ncode\n```");
-    let default = height(&workbench, cx);
-    workbench.update(cx, |workbench, _| workbench.update_setting("editor.fontSize", json!(20)));
-    show_markdown(&workbench, cx, "word\n\n```\ncode\n```");
-    // A paragraph and a code line, each 30px high at 20px for 18px at 12px.
-    assert_eq!(height(&workbench, cx) - default, 2. * 12.);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

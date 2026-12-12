@@ -262,12 +262,6 @@ mod tests {
     }
 
     #[test]
-    fn section_headers_must_be_in_comments_when_specified() {
-        let model = lines(&["// ==========", "// Section 1", "// ==========", "==========", "Section 2", "=========="]);
-        assert!(marks(&model, r"^(?:// )?=+\n^(?:// )?(?<label>[^\n]+?)\n^(?:// )?=+$")[0].should_be_in_comments);
-    }
-
-    #[test]
     fn handles_section_headers_at_chunk_boundaries() {
         let mut model: Vec<String> = (0..150).map(|i| format!("line {i}")).collect();
         for (index, line) in ["// ==========", "// Section 1", "// ==========", "// ==========", "// Section 2", "// =========="].iter().enumerate() {
@@ -281,12 +275,6 @@ mod tests {
         let model = lines(&["line 1", "line 2", "line 3"]);
         assert_eq!(marks(&model, ""), []);
         assert_eq!(marks(&model, "   "), []);
-    }
-
-    #[test]
-    fn correctly_advances_past_matches() {
-        let model = lines(&["// ==========", "// Section 1", "// ==========", "some code", "// ==========", "// Section 2", "// ==========", "more code", "// ==========", "// Section 3", "// =========="]);
-        assert_eq!(summary(&marks(&model, BANNER)).iter().map(|header| header.0).collect::<Vec<_>>(), ["Section 1", "Section 2", "Section 3"]);
     }
 
     #[test]

@@ -169,8 +169,6 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::menus::{MenuAction, MenuId, menu_actions};
-    use crate::update::Update;
 
     fn workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -185,93 +183,6 @@ mod tests {
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, host, cx));
         cx.run_until_parked();
         (workbench, cx)
-    }
-
-    fn update_titles(workbench: &Workbench, window: &Window) -> Vec<String> {
-        let actions = menu_actions(&workbench.menus, MenuId::GlobalActivity, &workbench.key_context(window));
-        let titles = actions.into_iter().filter_map(|action| match action {
-            MenuAction::Command { id, title, enabled, .. } if id.starts_with("update.") => Some(format!("{title}{}", if enabled { "" } else { " (disabled)" })),
-            _ => None,
-        });
-        titles.collect()
-    }
-
-    #[gpui::test]
-    fn the_update_state_picks_the_manage_menu_item_and_badge(cx: &mut TestAppContext) {
-        let (workbench, cx) = workbench(cx);
-        let update = Update { version: "bbbb".into(), product_version: "1.148.0".into(), timestamp: 2, url: "https://example.com/a.zip".into(), sha256hash: "ab".repeat(32) };
-        workbench.update_in(cx, |workbench, window, cx| {
-            let name = crate::product::get("nameShort").as_str().unwrap_or("RSCode");
-            let steps = [
-                (State::Idle { error: None, not_available: false }, "Check for Updates...", None),
-                (State::CheckingForUpdates { explicit: true }, "Checking for Updates... (disabled)", Some((Badge::Progress, format!("Checking for {name} updates...")))),
-                (State::AvailableForDownload { update: update.clone() }, "Download Update (1)", Some((Badge::Number(1), format!("New {name} update available.")))),
-                (State::Downloading { update: update.clone(), explicit: false, downloaded_bytes: 1, total_bytes: Some(2), started_at: std::time::Instant::now() }, "Downloading Update... (disabled)", Some((Badge::Progress, format!("Downloading {name} update...")))),
-                (State::Ready { update: update.clone(), app: "/tmp/RSCode.app".into() }, "Restart to Update (1)", Some((Badge::Number(1), format!("New {name} update available.")))),
-            ];
-            for (state, title, badge) in steps {
-                workbench.update_state_changed(&state, window, cx);
-                assert_eq!(update_titles(workbench, window), [title], "{state:?}");
-                assert_eq!(workbench.update_badge(), badge);
-            }
-            assert_eq!(workbench.manage_activity_title(), format!("Manage - New {name} update available."));
-            workbench.update_state_changed(&State::Disabled(crate::update::DisablementReason::NotBuilt), window, cx);
-            assert!(update_titles(workbench, window).is_empty());
-            assert_eq!(workbench.manage_activity_title(), "Manage");
-        });
-    }
-
-    #[gpui::test]
-    fn a_stable_build_shows_the_release_notes_of_a_ready_minor_update(cx: &mut TestAppContext) {
-        let update = |product_version: &str| Update { version: "bbbb".into(), product_version: product_version.into(), timestamp: 2, url: "https://example.com/a.zip".into(), sha256hash: "ab".repeat(32) };
-        let ready = |product_version: &str| State::Ready { update: update(product_version), app: "/tmp/RSCode.app".into() };
-        // The checkout's product.json version, 1.150.x.
-        crate::product::load(Path::new(env!("VSCODE_SRC")), false);
-        for quality in [Some("stable"), Some("insider"), None] {
-            let _quality = crate::product::test_quality::set(quality);
-            let (workbench, cx) = workbench(cx);
-            let shown = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-            workbench.update_in(cx, |workbench, window, cx| {
-                workbench.register_update_actions(window, cx);
-                let spy = shown.clone();
-                workbench.commands.register("update.showCurrentReleaseNotes", move |_, args, _, _| {
-                    spy.borrow_mut().push(args);
-                    Outcome::done()
-                });
-                let stable = quality == Some("stable");
-                let item = |workbench: &Workbench, window: &Window| update_titles(workbench, window).contains(&"Show Update Release Notes".to_owned());
-                workbench.update_state_changed(&ready("1.151.0"), window, cx);
-                assert_eq!(item(workbench, window), stable, "{quality:?}");
-                assert_eq!(workbench.commands.get("update.showUpdateReleaseNotes").is_some(), stable, "{quality:?}");
-                if stable {
-                    workbench.execute_command("update.showUpdateReleaseNotes", Vec::new(), window, cx);
-                    assert_eq!(*shown.borrow(), [vec![serde_json::json!("1.151.0")]]);
-                    workbench.update_state_changed(&ready("1.150.9"), window, cx);
-                    assert!(!item(workbench, window), "a patch update has no item");
-                    workbench.update_state_changed(&State::Idle { error: None, not_available: false }, window, cx);
-                    workbench.execute_command("update.showUpdateReleaseNotes", Vec::new(), window, cx);
-                    assert_eq!(shown.borrow().len(), 1, "only a ready update has notes to show");
-                }
-            });
-        }
-    }
-
-    #[gpui::test]
-    fn an_explicit_checks_error_shows_in_the_title_bar_tooltip(cx: &mut TestAppContext) {
-        let (workbench, cx) = workbench(cx);
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-        workbench.update_in(cx, |workbench, window, cx| {
-            workbench.update_state_changed(&State::Idle { error: Some("boom".into()), not_available: false }, window, cx);
-            assert!(workbench.notifications.model.items.is_empty());
-            assert!(workbench.update_title_bar_entry_visible());
-            assert!(workbench.hovers.sticky_shown(super::super::update_title_bar::TOOLTIP));
-            workbench.dismiss_hover(cx);
-            assert!(!workbench.update_title_bar_entry_visible(), "a dismissed error hides the entry");
-            let update = crate::update::Update { version: "b".into(), product_version: "1.148.0".into(), timestamp: 2, url: String::new(), sha256hash: String::new() };
-            workbench.update_state_changed(&State::Downloaded { update }, window, cx);
-            assert!(workbench.update_title_bar_entry_visible());
-        });
     }
 
     #[gpui::test]

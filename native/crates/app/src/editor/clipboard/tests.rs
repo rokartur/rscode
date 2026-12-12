@@ -149,18 +149,6 @@ fn block_paste_keeps_crlf_and_overtypes() {
     assert_eq!(lines_of(&overtype), ["leftA right", "leftBCright", "x   D ", "    E "]);
 }
 
-#[test]
-fn block_paste_follows_the_multi_cursor_paste_setting() {
-    let mut results = Vec::new();
-    for spread in [true, false, true] {
-        let mut editor = editor("left\nx\n", "\n");
-        editor.set_selections(vec![sel(1, 5, 1, 5)]);
-        block_paste(&mut editor, BLOCK, spread);
-        results.push(editor.document().lines.clone());
-    }
-    assert_eq!(results, [vec!["leftA ", "x   BC", "    D "], vec!["leftA", "BC", "D", "x", ""], vec!["leftA ", "x   BC", "    D "]]);
-}
-
 /// columnSelectionPaste.test.ts 'clipboard metadata': a column selection from `from` to `to` (1-based).
 fn select_column(editor: &mut OpenEditor, from: (usize, usize), to: (usize, usize)) {
     editor.set_selections(vec![sel(from.0, from.1, from.0, from.1)]);

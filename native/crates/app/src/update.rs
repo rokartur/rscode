@@ -179,7 +179,7 @@ impl Config {
         let bundle = install::running_bundle().ok_or(DisablementReason::NotBuilt)?;
         let update_url = crate::product::get("updateUrl").as_str().filter(|url| !url.is_empty()).ok_or(DisablementReason::MissingConfiguration)?;
         let build = Build::current().ok_or(DisablementReason::MissingConfiguration)?;
-        let platform = exthost::gallery::CURRENT_TARGET_PLATFORM;
+        let platform = exthost::stores::CURRENT_TARGET_PLATFORM;
         // win32UpdateType.ts: the setup build's product.json names its `target`, the archive's none.
         if cfg!(windows) && crate::product::get("target").as_str() == Some("user") {
             let quality = crate::product::quality().unwrap_or_default();

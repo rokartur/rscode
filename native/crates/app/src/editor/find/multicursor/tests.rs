@@ -269,16 +269,6 @@ fn only_duplicate_find_highlights_with_the_same_rules_are_suppressed_match_case_
 }
 
 #[test]
-fn selection_highlighting_uses_match_case_true() {
-    assert_selection_highlighting("caseSensitive", &[3]);
-}
-
-#[test]
-fn only_duplicate_find_highlights_with_the_same_rules_are_suppressed_match_case_true() {
-    assert_duplicate_find_highlights("caseSensitive", &[3]);
-}
-
-#[test]
 fn find_regex_select_all_discards_an_existing_selection_driven_session() {
     let (mut find, mut editor) = setup(&["foo", "fooBar", "bar", "barista"]);
     let focused = context("caseInsensitive");

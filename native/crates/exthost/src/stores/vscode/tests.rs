@@ -1,7 +1,17 @@
 use serde_json::{Value, json};
 
 use super::*;
-use super::test_support::{VSCODE_YAML, gallery_entry, serve_gallery};
+use crate::stores::test_support::{VSCODE_YAML, gallery_entry, serve_gallery, vscode_store};
+use crate::stores::{Origin, extension_key};
+
+/// The client of the product's Open VSX store.
+fn open_vsx(product_version: &str) -> Gallery {
+    Gallery::new(&Store { origin: Origin::Product, ..vscode_store("open-vsx", "https://open-vsx.org/vscode/gallery") }, product_version)
+}
+
+fn local(url: &str, product_version: &str) -> Gallery {
+    Gallery::new(&vscode_store("local", url), product_version)
+}
 
 fn version(number: &str, platform: Option<&str>) -> Value {
     json!({ "version": number, "targetPlatform": platform })
@@ -98,7 +108,7 @@ fn open_vsx_latest_resource_becomes_a_gallery_extension() {
     let raw: Value = serde_json::from_str(VSCODE_YAML).unwrap();
     let all = all_target_platforms(&raw);
     assert_eq!(all, ["universal", "web"]);
-    let extension = to_extension(&raw, &raw["versions"][1], &all);
+    let extension = open_vsx("1.147.0").to_extension(&raw, &raw["versions"][1], &all);
     assert_eq!(extension.id, "redhat.vscode-yaml");
     assert_eq!(extension.uuid, "2061917f-f76a-458a-8da9-f162de22b97e");
     assert_eq!(extension.version, "2.0.0");
@@ -119,14 +129,14 @@ fn open_vsx_latest_resource_becomes_a_gallery_extension() {
     assert!(extension.is_signed);
     assert!(extension.public_key.unwrap().starts_with("https://open-vsx.org/api/-/public-key/"));
     assert_eq!(extension.detail_link, "https://open-vsx.org/vscode/item?itemName=redhat.vscode-yaml");
-    assert_eq!(extension_key(&to_extension(&raw, &raw["versions"][0], &all)), "redhat.vscode-yaml-2.1.2026112008-universal");
+    assert_eq!(extension_key(&open_vsx("1.147.0").to_extension(&raw, &raw["versions"][0], &all)), "redhat.vscode-yaml-2.1.2026112008-universal");
 }
 
 #[test]
 fn version_choice_follows_the_requested_kind_and_the_engine() {
     let raw: Value = serde_json::from_str(VSCODE_YAML).unwrap();
     let all = all_target_platforms(&raw);
-    let gallery = Gallery::open_vsx("1.147.0");
+    let gallery = open_vsx("1.147.0");
     let choose = |kind, compatible, gallery: &Gallery| {
         let mut versions = raw["versions"].as_array().unwrap().clone();
         let criteria = VersionCriteria { target_platform: "darwin-arm64", compatible, version: kind };
@@ -137,7 +147,7 @@ fn version_choice_follows_the_requested_kind_and_the_engine() {
     assert_eq!(choose(VersionKind::Latest, true, &gallery), Some(json!("2.1.2026112008")));
     assert_eq!(choose(VersionKind::Exact("2.0.0".into()), true, &gallery), Some(json!("2.0.0")));
     assert_eq!(choose(VersionKind::Exact("1.0.0".into()), false, &gallery), None);
-    let old = Gallery::open_vsx("1.90.0");
+    let old = open_vsx("1.90.0");
     assert_eq!(choose(VersionKind::Release, true, &old), None);
     // Without the compatibility check the latest unblocked version is the fallback.
     assert_eq!(choose(VersionKind::Release, false, &old), Some(json!("2.0.0")));
@@ -173,10 +183,10 @@ fn extension_identifiers() {
 
 #[test]
 fn verification_failures_refuse_the_install() {
-    assert!(check_verification(None, false).is_ok());
-    assert!(check_verification(Some(VerificationCode::Success), false).is_ok());
-    assert!(check_verification(Some(VerificationCode::NotSigned), true).is_ok());
-    assert_eq!(check_verification(Some(VerificationCode::NotSigned), false).unwrap_err().to_string(), "Signature verification failed with 'NotSigned' error.");
+    assert!(check_verification(None, true).is_ok());
+    assert!(check_verification(Some(VerificationCode::Success), true).is_ok());
+    assert!(check_verification(Some(VerificationCode::NotSigned), false).is_ok());
+    assert_eq!(check_verification(Some(VerificationCode::NotSigned), true).unwrap_err().to_string(), "Signature verification failed with 'NotSigned' error.");
     assert!(check_verification(Some(VerificationCode::EntryIsTampered), false).is_err());
 }
 
@@ -186,7 +196,7 @@ fn verification_failures_refuse_the_install() {
 fn dependencies_and_packs_come_along_recursively() {
     let entries = [("a.dep", vec!["a.leaf"], vec![]), ("a.member", vec![], vec!["a.dep"]), ("a.installed", vec![], vec![]), ("a.leaf", vec![], vec![])];
     let entries = entries.into_iter().map(|(id, dependencies, pack)| (id.to_owned(), gallery_entry(id, &dependencies, &pack))).collect();
-    let gallery = Gallery { service_url: serve_gallery(entries), product_version: "1.147.0".into() };
+    let gallery = local(&serve_gallery(entries), "1.147.0");
     let installed = [ScannedExtension { id: "a.installed".into(), location: PathBuf::new(), description: json!({}).into() }];
     let found = gallery.dependencies_and_packs("a.root", &["a.dep".into()], &["a.member".into(), "a.installed".into()], &installed, false).unwrap();
     let ids: Vec<&str> = found.iter().map(|extension| extension.id.as_str()).collect();
@@ -199,7 +209,7 @@ fn dependencies_and_packs_come_along_recursively() {
 fn all_compatible_versions_follow_the_kind_and_the_engine() {
     let url = serve_gallery(vec![("a.yaml".to_owned(), gallery_entry("a.yaml", &[], &[]))]);
     let versions = |product_version: &str, include_pre_release| {
-        let gallery = Gallery { service_url: url.clone(), product_version: product_version.into() };
+        let gallery = local(&url, product_version);
         let found = gallery.get_all_compatible_versions("a.yaml", Some("uuid-a.yaml"), include_pre_release).unwrap();
         found.into_iter().map(|version| (version.version, version.is_pre_release_version, version.date)).collect::<Vec<_>>()
     };
@@ -207,7 +217,7 @@ fn all_compatible_versions_follow_the_kind_and_the_engine() {
     assert_eq!(versions("1.147.0", false), [release.clone()]);
     assert_eq!(versions("1.147.0", true), [("2.1.2026112008".to_owned(), true, "2026-11-20T08:11:26.894036Z".to_owned()), release]);
     assert_eq!(versions("1.90.0", true), []);
-    let unknown = Gallery { service_url: url, product_version: "1.147.0".into() };
+    let unknown = local(&url, "1.147.0");
     assert_eq!(unknown.get_all_compatible_versions("a.other", None, true).unwrap(), []);
 }
 
@@ -216,8 +226,20 @@ fn all_versions_ignore_the_engine_but_not_the_block() {
     let mut blocked = gallery_entry("b.yaml", &[], &[]);
     blocked["versions"][0]["flags"] = "blocked".into();
     let url = serve_gallery(vec![("a.yaml".to_owned(), gallery_entry("a.yaml", &[], &[])), ("b.yaml".to_owned(), blocked)]);
-    let gallery = Gallery { service_url: url, product_version: "1.90.0".into() };
+    let gallery = local(&url, "1.90.0");
     let versions = |id| gallery.get_all_versions(id).unwrap().into_iter().map(|version| (version.version, version.target_platforms)).collect::<Vec<_>>();
     assert_eq!(versions("a.yaml"), [("2.1.2026112008".to_owned(), vec!["universal"]), ("2.0.0".to_owned(), vec!["universal"])]);
     assert_eq!(versions("b.yaml"), [("2.0.0".to_owned(), vec!["universal"])]);
+}
+
+/// Every URL a store sends is fetched only over https, or http on the loopback host: a package, its signature and its
+/// key over plain http could be swapped together on the way.
+#[test]
+fn a_store_url_for_an_asset_must_be_https() {
+    assert!(local("http://127.0.0.1:1", "1.148.0").get("http://127.0.0.1:1/x.vsix", "*/*").is_err_and(|error| !error.to_string().contains("not https")), "a loopback store may send loopback http");
+    let gallery = local("https://gallery.example", "1.148.0");
+    for url in ["http://cdn.example/x.vsix", "file:////host/share/key", "http://127.0.0.1:9/x.vsix"] {
+        let error = gallery.get(url, "*/*").unwrap_err().to_string();
+        assert_eq!(error, format!("The store 'local' sent the URL '{url}', which is not https."));
+    }
 }

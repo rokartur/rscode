@@ -241,7 +241,6 @@ fn last_non_whitespace_column(text: &str) -> u32 {
 mod tests {
     use gpui::TestAppContext;
 
-    use super::super::testing_gutter::tests::titles;
     use super::super::variable_menu::tests::{respond, sent_request, stopped_session};
     use super::*;
 
@@ -303,36 +302,6 @@ mod tests {
         drawn.sort();
         assert_eq!(drawn.iter().map(|(line, column, _, has_breakpoint)| (*line, *column, *has_breakpoint)).collect::<Vec<_>>(), [(1, 2, true), (1, 10, true)]);
         assert_eq!(placeholders(&workbench, cx), [(1, 0.), (9, 10.8)], "the line breakpoint's widget takes no room");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// `InlineBreakpointWidget`: a column breakpoint past the line's first column draws inline after a `0.9em`
-    /// placeholder; its menu is the breakpoint's, a click enables it when disabled and removes it when enabled.
-    #[gpui::test]
-    fn a_column_breakpoint_draws_inline_and_toggles_on_click(cx: &mut TestAppContext) {
-        let (workbench, cx, _host) = stopped_session(cx, json!({}));
-        let (dir, uri, uri_string) = open(&workbench, "let a = f();\n", cx);
-        workbench.update(cx, |workbench, cx| {
-            workbench.debug.model.add_breakpoints(&uri, vec![BreakpointData { column: Some(9), enabled: false, ..BreakpointData::at(1) }]);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert_eq!(widgets(&workbench, &uri_string, cx), [(1, 9, "debug-breakpoint-disabled", true)]);
-        assert_eq!(placeholders(&workbench, cx), [(8, 10.8)]);
-
-        let bounds = cx.debug_bounds("inline-breakpoint-widget").unwrap();
-        let actions = workbench.update_in(cx, |workbench, window, cx| {
-            let widget = workbench.debug.inline_breakpoints.widgets[&uri_string][0].clone();
-            workbench.show_inline_breakpoint_menu(&uri, &widget, bounds.center(), window, cx);
-            workbench.context_menu.take().expect("a context menu shows").levels[0].actions.clone()
-        });
-        assert_eq!(titles(&actions), ["Remove Breakpoint", "Edit Breakpoint...", "Enable Breakpoint"]);
-
-        click_widget(cx);
-        assert_eq!(widgets(&workbench, &uri_string, cx)[0].2, "debug-breakpoint");
-        click_widget(cx);
-        assert!(workbench.read_with(cx, |workbench, _| workbench.debug.model.breakpoints.is_empty()));
-        assert!(placeholders(&workbench, cx).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

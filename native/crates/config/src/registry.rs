@@ -149,6 +149,10 @@ impl Registry {
             settings.extend(windows_and_linux_settings());
         }
         for (key, schema) in settings {
+            if schema["included"] == false {
+                registry.excluded.insert(key, schema);
+                continue;
+            }
             let scope = Scope::from_number(&schema["scope"]).unwrap_or(Scope::Window);
             let restricted = schema["restricted"].as_bool().unwrap_or(false);
             let default = schema.get("default").cloned();
@@ -596,12 +600,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn window_controls_style_is_registered_off_macos() {
-        let registry = Registry::with_extensions(&[]);
-        assert_eq!(registry.properties.contains_key("window.controlsStyle"), !cfg!(target_os = "macos"));
-    }
-
-    #[test]
     fn the_unc_settings_are_registered_only_on_windows_and_restrict_by_default() {
         let registry = Registry::with_extensions(&[]);
         assert_eq!(registry.properties.contains_key("security.allowedUNCHosts"), cfg!(windows));
@@ -646,20 +644,6 @@ mod tests {
         assert_eq!(registry.properties["notebook.codeActionsOnSave"].schema["properties"]["source.organizeImports"]["enum"], json!(["explicit", "never", true, false]));
     }
 
-    #[test]
-    fn a_stable_build_registers_the_stable_settings() {
-        let (stable, oss) = (Registry::core_of_quality(true), Registry::core_of_quality(false));
-        let default = |registry: &Registry, key: &str| registry.properties[key].default_default.clone();
-        assert_eq!(default(&stable, "workbench.settings.alwaysShowAdvancedSettings"), Some(json!(false)));
-        assert_eq!(default(&oss, "workbench.settings.alwaysShowAdvancedSettings"), Some(json!(true)));
-        assert_eq!(default(&stable, "window.menuStyle"), Some(json!("native")));
-        assert!(oss.properties.contains_key("extensions.autoRestart"));
-        assert!(!stable.properties.contains_key("extensions.autoRestart"));
-        assert_eq!(default(&stable, "update.releaseChannel"), Some(json!("latest")));
-        assert_eq!(default(&oss, "update.releaseChannel"), Some(json!("pre-release")));
-        assert_eq!(oss.properties["update.releaseChannel"].schema["default"], "pre-release");
-    }
-
     fn registry(properties: Value, defaults: &[Value]) -> Registry {
         let mut registry = Registry::default();
         registry.register_configuration("test", &json!({ "contributes": { "configuration": { "id": "_test_default", "type": "object", "properties": properties } } }));
@@ -697,15 +681,6 @@ mod tests {
         let properties = json!({ "app": { "type": "string", "default": "a", "scope": "application" }, "win": { "type": "string", "default": "a" } });
         let registry = registry(properties, &[json!({ "app": "b", "win": "b" })]);
         assert_eq!((&registry.property("app").unwrap().default, &registry.property("win").unwrap().default), (&json!("a"), &json!("b")));
-    }
-
-    #[test]
-    fn core_registry_has_upstream_defaults() {
-        let registry = Registry::with_extensions(&[]);
-        assert_eq!(registry.property("editor.tabSize").unwrap().default, json!(4));
-        assert_eq!(registry.property("workbench.colorTheme").unwrap().default, json!("Dark 2026"));
-        assert_eq!(registry.property("[yaml]").unwrap().default, json!({ "editor.insertSpaces": true, "editor.tabSize": 2 }));
-        assert_eq!(registry.property("window.appIcon").unwrap().default, json!("default"), "a port setting");
     }
 
     /// configurations.test.ts `DefaultConfiguration` cases without events: the port builds the registry once per

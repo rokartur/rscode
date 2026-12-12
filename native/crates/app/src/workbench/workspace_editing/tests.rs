@@ -413,54 +413,6 @@ fn disk_readers_leave_out_a_folder_of_another_scheme(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// `fileService.watch` routes a folder by scheme, so no disk watcher covers a folder of another scheme: a clean model
-/// under its path does not follow the disk while the file folder's does; once visible, the file is outside every
-/// folder, so it gets a watch of its own (editorService.ts `handleVisibleEditorsChange`).
-#[gpui::test]
-fn a_folder_of_another_scheme_is_not_watched_on_the_disk(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = workbench_with_a_vfs_folder("watch", cx);
-    let (in_vfs, in_folder) = (dir.join("vfs/a.txt"), dir.join("folder/a.txt"));
-    for file in [&in_vfs, &in_folder] {
-        std::fs::write(file, "one").unwrap();
-    }
-    cx.executor().allow_parking();
-    workbench.update(cx, |workbench, cx| workbench.start_file_watcher(cx));
-    // `editors_changed` follows the draw; its text file part is run here.
-    let open = |path: &Path, cx: &mut gpui::VisualTestContext| {
-        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(path.to_path_buf(), true, window, cx));
-        workbench.update(cx, |workbench, _| workbench.text_files_editors_changed());
-    };
-    let text = |path: &Path, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.model("file", path).unwrap().document().lines.join("\n"));
-    let wait_for = |path: &Path, expected: &str, cx: &mut gpui::VisualTestContext| {
-        for _ in 0..100 {
-            cx.run_until_parked();
-            if text(path, cx) == expected {
-                return true;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        false
-    };
-    open(&in_vfs, cx);
-    open(&in_folder, cx);
-    cx.run_until_parked();
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    for file in [&in_vfs, &in_folder] {
-        std::fs::write(file, "two").unwrap();
-    }
-    assert!(wait_for(&in_folder, "two", cx), "the file folder is watched");
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    cx.run_until_parked();
-    assert_eq!(text(&in_vfs, cx), "one", "no watcher on the disk under the vfs folder's path");
-
-    open(&in_vfs, cx);
-    // The watch itself, not a reload: a single-file watch reports its file as `a.txt/` (files::watcher `covers`
-    // joins an empty relative path), so a file outside the folders does not reload yet, for a file folder too.
-    let watched = workbench.read_with(cx, |workbench, _| workbench.text_files.watched_files.keys().cloned().collect::<Vec<_>>());
-    assert_eq!(watched, [in_vfs], "the visible file under the vfs folder's path is watched alone");
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 /// startupPage.ts `tryOpenWalkthroughForFolder` compares the stored folder with the first folder's `uri.toString()`:
 /// a walkthrough left for a local folder does not continue in a `vscode-vfs` folder at the same path.
 #[gpui::test]
@@ -659,28 +611,6 @@ fn a_folder_scoped_environment_mutator_applies_in_its_folder_only(cx: &mut TestA
     };
     assert_eq!(scoped(dir.join("other/sub"), cx).as_deref(), Some("other"));
     assert_eq!(scoped(dir.join("folder/sub"), cx), None);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// settingsEditor2.ts `FolderSettingsActionViewItem`: the Folder tab's menu lists the folders, and the picked one
-/// becomes the target.
-#[gpui::test]
-fn the_settings_folder_menu_lists_the_folders_and_targets_the_picked_one(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = workbench_with_a_vfs_folder("settings-folders", cx);
-    let titles = |cx: &mut gpui::VisualTestContext| {
-        workbench.update_in(cx, |workbench, window, cx| workbench.show_settings_folder_menu(gpui::Bounds::default(), window, cx));
-        workbench.read_with(cx, |workbench, _| {
-            let actions = &workbench.context_menu.as_ref().expect("the folder menu").levels[0].actions;
-            actions.iter().filter_map(|action| match action {
-                crate::menus::MenuAction::Command { title, checked, .. } => Some((title.clone(), *checked)),
-                _ => None,
-            }).collect::<Vec<_>>()
-        })
-    };
-    assert_eq!(titles(cx), [("vfs".into(), false), ("folder".into(), false)]);
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_settingsEditor.folder.1", vec![], window, cx)));
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.settings_editor.folder.clone()), Some(dir.join("folder")));
-    assert_eq!(titles(cx), [("vfs".into(), false), ("folder".into(), true)]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

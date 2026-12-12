@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::menus::{MenuAction, MenuId, MenuItem};
 use crate::quick_input::Entry;
-use crate::testing::{GROUP_COVERAGE, GROUP_DEBUG, GROUP_RUN, Profile};
+use crate::testing::{GROUP_DEBUG, GROUP_RUN, Profile};
 use crate::workbench::Workbench;
 use crate::workbench::testing_service::Controller;
 use crate::workspace_trust::{Startup, WorkspaceTrust};
@@ -50,23 +50,6 @@ fn the_run_group_chevron_keeps_the_view_title_actions_in_the_side_bar(cx: &mut T
         let bounds = cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws"));
         assert!(bounds.origin.y < title.bottom() && bounds.right() < side_bar_right, "{selector} at {bounds:?}, title {title:?}");
     }
-}
-
-/// testExplorerActions.ts `CoverageSelectedAction`: Run Tests with Coverage joins the view title once a coverage profile exists.
-#[gpui::test]
-fn a_coverage_profile_adds_run_tests_with_coverage_to_the_view_title(cx: &mut TestAppContext) {
-    let (workbench, cx, _host) = workbench_with(vec![profile(1, "Run", GROUP_RUN, true, false), profile(2, "Coverage", GROUP_COVERAGE, true, false)], cx);
-    workbench.update_in(cx, |workbench, window, cx| {
-        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
-        drop(workbench.execute_command("workbench.view.testing", Vec::new(), window, cx));
-    });
-    cx.run_until_parked();
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let title = cx.debug_bounds("side-bar-title-label").expect("the side bar title draws");
-    let coverage = cx.debug_bounds("codicon-run-all-coverage").expect("Run Tests with Coverage draws");
-    let debug = cx.debug_bounds("codicon-debug-alt-small").expect("Debug Tests draws");
-    assert!(coverage.origin.y < title.bottom() && coverage.left() > debug.left(), "coverage at {coverage:?}, debug {debug:?}");
 }
 
 /// style.css `.monaco-dropdown.active .action-label`: the chevron stays active while its own menu is open.

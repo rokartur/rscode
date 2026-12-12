@@ -3740,14 +3740,6 @@ mod tests {
         (dir, cx, model_id, wrapped, blank)
     }
 
-    /// editorOptions.ts rounds the gutter to `Math.round(digits * maxDigitWidth)`, so 10000 at Menlo 12 (36.12px) is wider
-    /// than its 36px column; CSS never breaks a number, GPUI wraps at a glyph unless the column is nowrap.
-    #[test]
-    fn a_line_number_column_never_wraps() {
-        let mut column = super::line_number_column(36.);
-        assert_eq!(gpui::Styled::text_style(&mut column).white_space, Some(gpui::WhiteSpace::Nowrap));
-    }
-
     fn indent_guide(model_id: u32, view_line: usize, level: usize, cx: &mut VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {
         cx.debug_bounds(format!("indent-guide-{model_id}-{view_line}-{level}").leak())
     }

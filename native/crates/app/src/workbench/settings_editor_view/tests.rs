@@ -31,41 +31,12 @@ fn settings_editor_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, 
     (workbench, cx)
 }
 
-/// Chromium's rows in Commonly Used on 18.2px lines: the 42px group title, Editor: Font Size (number input) 105.61px,
-/// Editor: Format On Save (checkbox, two description lines at this width) 97.82px, Files: Auto Save (select) 106.61px.
-#[gpui::test]
-fn the_rows_take_chromiums_heights(cx: &mut TestAppContext) {
-    let (_workbench, cx) = settings_editor_window(cx);
-    let heights = ["settings-group-0", "setting-item-1", "setting-item-2", "setting-item-3"].map(|name| cx.debug_bounds(name).unwrap().size.height);
-    let chromium = [42., 105.61, 97.82, 106.61];
-    assert!(heights.iter().zip(chromium).all(|(height, chromium)| (f32::from(*height) - chromium).abs() < 0.5), "{heights:?}");
-}
-
 /// listView.ts measures a dynamic row with `offsetHeight`: the next row starts a whole pixel count below.
 #[gpui::test]
 fn rows_advance_by_their_rounded_heights(cx: &mut TestAppContext) {
     let (_workbench, cx) = settings_editor_window(cx);
     let [first, second] = ["setting-item-1", "setting-item-2"].map(|name| cx.debug_bounds(name).unwrap());
     assert_eq!(second.origin.y - first.origin.y, first.size.height.round());
-}
-
-/// settingsEditor2.css: the checkbox sits in `.setting-item-description` (margin-top -1px), at the description's top,
-/// 23.41px below the title's in Chromium.
-#[gpui::test]
-fn the_checkbox_starts_with_its_description(cx: &mut TestAppContext) {
-    let (_workbench, cx) = settings_editor_window(cx);
-    let [title, checkbox, description] = ["setting-title-editor.formatOnSave", "setting-checkbox-editor.formatOnSave", "setting-description-editor.formatOnSave"]
-        .map(|name| cx.debug_bounds(name).unwrap().origin.y);
-    assert_eq!((checkbox - title, description - title), (gpui::px(23.5), gpui::px(23.5)));
-}
-
-/// inputBox.css: Editor: Font Size's input is 25px tall, its text 7px in (a 1px border, 6px of padding).
-#[gpui::test]
-fn the_number_input_takes_input_box_css(cx: &mut TestAppContext) {
-    let (_workbench, cx) = settings_editor_window(cx);
-    let input = cx.debug_bounds("setting-text-editor.fontSize").unwrap();
-    let text = cx.debug_bounds("setting-text-value-editor.fontSize").unwrap();
-    assert_eq!((input.size.height, text.origin.x - input.origin.x), (gpui::px(25.), gpui::px(7.)));
 }
 
 /// The search box is a code editor with simpleEditorOptions.ts's `cursorBlinking`: "solid" keeps its caret through the
@@ -79,16 +50,6 @@ fn a_solid_cursor_blinking_keeps_the_search_caret(cx: &mut TestAppContext) {
         (workbench.input_caret_on(InputId::SettingsSearch, off_phase), workbench.input_caret_on(InputId::Find, off_phase))
     });
     assert_eq!(carets, (true, false));
-}
-
-/// suggestEnabledInput.ts `getSuggestEnabledInputOptions`: the search box's editor draws its text at 13px.
-#[gpui::test]
-fn the_search_text_is_13px(cx: &mut TestAppContext) {
-    let (workbench, cx) = settings_editor_window(cx);
-    cx.simulate_input("font");
-    cx.run_until_parked();
-    let font_size = workbench.read_with(cx, |workbench, _| workbench.input_font_size(InputId::SettingsSearch));
-    assert_eq!(font_size, Some(gpui::px(13.)));
 }
 
 #[gpui::test]

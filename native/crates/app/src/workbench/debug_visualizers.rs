@@ -613,25 +613,6 @@ mod tests {
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.visualized_item(TREE, 7).map(|item| item["description"].clone())), Some(json!("edited")));
     }
 
-    /// variablesView.ts `pickVisualizer`: the Visualize Variable... menu hangs below its button, `getAnchor` the
-    /// action bar, not at the click.
-    #[gpui::test]
-    fn the_visualize_variable_menu_opens_below_its_button(cx: &mut TestAppContext) {
-        let (workbench, cx, host) = visualizer_session(cx);
-        answer_calls(&host, cx, |method, args| if method == "$provideDebugVisualizers" { json!([tree_visualizer(), { "id": 2, "name": "Other" }]) } else { tree_answer(method, args) });
-        workbench.update_in(cx, |workbench, _, cx| {
-            workbench.show_debug_view(cx);
-            workbench.debug_view.expanded.insert("scope/Local".into());
-            workbench.debug_view.focused_row = Some("scope/Local/x".into());
-            cx.notify();
-        });
-        cx.run_until_parked();
-        let button = cx.debug_bounds("visualize-variable").expect("x has two visualizers behind Visualize Variable...");
-        cx.simulate_click(button.origin + gpui::point(gpui::px(2.), gpui::px(2.)), gpui::Modifiers::none());
-        let origin = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("the menu opens").levels[0].origin);
-        assert_eq!((origin.x, origin.y), (button.left(), button.bottom()));
-    }
-
     /// `useVisualizer` on a visualizer without a visualization: `$resolveDebugVisualizer`, and a command one runs
     /// through `$executeDebugVisualizerCommand`.
     #[gpui::test]

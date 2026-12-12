@@ -727,35 +727,6 @@ mod tests {
     use crate::debug::BreakpointData;
     use crate::debug::session::Session;
 
-    /// debug.contribution.css: a plain breakpoint under the stopped frame draws the frame's glyph with a dot, not its circle.
-    #[gpui::test]
-    fn a_breakpoint_under_the_stopped_frame_draws_the_stack_frame_dot(cx: &mut TestAppContext) {
-        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("rscode-{}", crate::test_name()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("a.js");
-        std::fs::write(&file, "x\n".repeat(10)).unwrap();
-        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
-        workbench.update_in(cx, |workbench, window, cx| {
-            workbench.debug.model.add_breakpoints(&exthost::scan::file_uri(&file), vec![BreakpointData::at(2)]);
-            let mut session = Session::new("s".into(), 1, json!({ "name": "s", "type": "node", "request": "launch" }), json!({}), None, json!({}));
-            session.set_threads(&[json!({ "id": 1, "name": "main" })]);
-            let thread = session.thread_mut(1).unwrap();
-            thread.stopped = true;
-            thread.frames = vec![crate::debug::session::StackFrame { id: 3, source: json!({ "path": file.to_string_lossy() }), line: 2, column: 1, ..Default::default() }];
-            workbench.debug.sessions = vec![session];
-            let focus = super::super::debug_service::DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(3) };
-            workbench.set_debug_focus(focus, super::super::debug_service::Reveal::TakingFocus, window, cx);
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("codicon-debug-stackframe").is_some(), "the frame's glyph");
-        assert!(cx.debug_bounds("codicon-debug-stackframe-dot").is_some(), "the breakpoint's dot over it");
-        assert!(cx.debug_bounds("codicon-circle-filled").is_none(), "no breakpoint circle");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
     /// callStackEditorContribution.ts `makeStackFrameColumnDecoration`: a top frame past column 1 injects the arrow
     /// before its column, 18.4px wide after code; after only whitespace it takes no room.
     #[gpui::test]

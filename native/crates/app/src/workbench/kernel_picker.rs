@@ -297,7 +297,7 @@ impl Workbench {
                     };
                     pending.push(self.set_extension_enablement(std::slice::from_ref(id), enabled, cx));
                 }
-                None => pending.push(self.install_from_gallery(id.clone(), None, false, cx)),
+                None => pending.push(self.install_from_gallery(id.clone(), None, false, None, cx)),
             }
         }
         if pending.is_empty() {

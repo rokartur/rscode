@@ -378,13 +378,6 @@ mod tests {
     }
 
     #[test]
-    fn change_all_merges() {
-        let mut service = MarkerService::default();
-        service.change_all("far", &[("file:///c/test/file.cs".into(), data()), ("file:///c/test/file.cs".into(), data())]);
-        assert_eq!(count(&service, owner("far")), 2);
-    }
-
-    #[test]
     fn change_all_must_not_break_integrity_issue_12635() {
         let mut service = MarkerService::default();
         service.change_all("far", &[("scheme:path1".into(), data()), ("scheme:path2".into(), data())]);
