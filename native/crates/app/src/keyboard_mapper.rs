@@ -35,7 +35,7 @@ impl ScanCodeChord {
             || (self.meta && matches!(name, "MetaLeft" | "MetaRight"))
     }
 
-    fn modifiers(&self) -> [bool; 4] {
+    pub(crate) fn modifiers(&self) -> [bool; 4] {
         [self.ctrl, self.shift, self.alt, self.meta]
     }
 }
@@ -80,12 +80,22 @@ struct KeyMapping {
     with_shift: String,
     with_alt_gr: String,
     with_shift_alt_gr: String,
+    /// `IMacKeyMapping.valueIsDeadKey` and `withAltGrIsDeadKey`, false on Linux.
+    value_is_dead_key: bool,
+    with_alt_gr_is_dead_key: bool,
 }
 
 impl KeyMapping {
     fn of(raw: &Value) -> KeyMapping {
         let text = |name: &str| raw[name].as_str().unwrap_or_default().to_string();
-        KeyMapping { value: text("value"), with_shift: text("withShift"), with_alt_gr: text("withAltGr"), with_shift_alt_gr: text("withShiftAltGr") }
+        KeyMapping {
+            value: text("value"),
+            with_shift: text("withShift"),
+            with_alt_gr: text("withAltGr"),
+            with_shift_alt_gr: text("withShiftAltGr"),
+            value_is_dead_key: raw["valueIsDeadKey"] == true,
+            with_alt_gr_is_dead_key: raw["withAltGrIsDeadKey"] == true,
+        }
     }
 }
 
@@ -500,14 +510,51 @@ impl KeyboardMapper {
         to_label(chords, user_settings_modifier_labels(self.os), "+", |chord| self.user_settings_key_label(chord))
     }
 
-    /// `getElectronAccelerator`: none for chords and a lone modifier.
+    /// `getElectronGlobalShortcutAccelerator`: none for chords and a lone modifier.
     pub fn electron_accelerator(&self, chords: &[ScanCodeChord]) -> Option<String> {
+        self.to_electron_accelerator(chords, |chord| self.electron_key_label(chord))
+    }
+
+    /// `getElectronMenuAccelerator`: on macOS a key with no stable key code is the character it types, which native
+    /// menus match.
+    pub fn electron_menu_accelerator(&self, chords: &[ScanCodeChord]) -> Option<String> {
+        self.to_electron_accelerator(chords, |chord| match self.is_layout_dependent(chord.scan_code) {
+            true => self.electron_key_label_of_unstable_scan_code(chord),
+            false => self.electron_key_label(chord),
+        })
+    }
+
+    /// A macOS key with no stable key code: `IMMUTABLE_CODE_TO_KEY_CODE` and `guessStableKeyCode` are both
+    /// `DependsOnKbLayout`.
+    pub fn is_layout_dependent(&self, scan_code: usize) -> bool {
+        self.os == Os::Macintosh && immutable_key_code(scan_code).is_none() && self.guess_stable_key_code(scan_code).is_none()
+    }
+
+    fn to_electron_accelerator(&self, chords: &[ScanCodeChord], key_label: impl Fn(&ScanCodeChord) -> Option<String>) -> Option<String> {
         let [chord] = chords else { return None };
         if chord.is_duplicate_modifier_case() {
             return None;
         }
         let meta = if self.os == Os::Macintosh { "Cmd" } else { "Super" };
-        to_label(chords, ["Ctrl", "Shift", "Alt", meta], "+", |chord| self.electron_key_label(chord))
+        to_label(chords, ["Ctrl", "Shift", "Alt", meta], "+", key_label)
+    }
+
+    /// `_getElectronAcceleratorLabelForUnstableScanCode`: the printable ASCII character the key types, not with
+    /// Shift (AppKit can read Shift and punctuation as another key), a dead key or an uppercase letter.
+    pub(crate) fn electron_key_label_of_unstable_scan_code(&self, chord: &ScanCodeChord) -> Option<String> {
+        let mapping = self.code_info.get(&chord.scan_code)?;
+        let [character] = mapping.value.chars().collect::<Vec<_>>()[..] else { return None };
+        if chord.shift || mapping.value_is_dead_key || (chord.alt && mapping.with_alt_gr_is_dead_key) {
+            return None;
+        }
+        if !(' '..='~').contains(&character) || character.is_ascii_uppercase() {
+            return None;
+        }
+        Some(match character {
+            ' ' => "Space".to_string(),
+            '+' => "Plus".to_string(),
+            _ => character.to_string(),
+        })
     }
 
     pub fn is_wysiwyg_keybinding(&self, chords: &[ScanCodeChord]) -> bool {
@@ -548,7 +595,7 @@ impl KeyboardMapper {
                 let out_key = produced_char(mapping, ctrl, shift, alt);
                 let ui_label = self.aria_label(&chords).map(|label| label.replacen("Control+", "Ctrl+", 1));
                 let user_settings = self.user_settings_label(&chords);
-                let electron = self.electron_accelerator(&chords);
+                let electron = self.electron_menu_accelerator(&chords);
                 let dispatch = self.dispatch(&chord);
                 let wysiwyg = if self.is_wysiwyg_keybinding(&chords) { "       " } else { "   NO  " };
                 let key_code_combos = self.lookup_scan_code_combo(combo);
