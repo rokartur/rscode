@@ -626,7 +626,7 @@ impl Workbench {
             .h_full()
             .relative()
             .overflow_hidden()
-            .font_family(metrics.font_family)
+            .font_family(metrics.font_family).font_weight(metrics.font_weight)
             .text_size(px(metrics.font_size))
             .line_height(px(line_height))
             .children(rows)

@@ -364,7 +364,7 @@ impl Workbench {
         let signature_row = div()
             .px(px(5.))
             .py(px(4.))
-            .font_family(font.family)
+            .font_family(font.family).font_weight(font.weight)
             .child(code)
             .when(has_docs, |row| row.border_b_1().border_color(border.opacity(0.5)));
         let body = div()

@@ -1314,7 +1314,7 @@ impl Workbench {
         }
         let metrics = self.editor_metrics(editor, window);
         let rows = self.editor_lines(editor, 0..editor.view_line_count(), metrics, window, cx);
-        div().flex_1().flex().flex_col().font_family(metrics.font_family).text_size(px(metrics.font_size)).line_height(px(metrics.line_height)).children(rows)
+        div().flex_1().flex().flex_col().font_family(metrics.font_family).font_weight(metrics.font_weight).text_size(px(metrics.font_size)).line_height(px(metrics.line_height)).children(rows)
     }
 
     pub(super) fn text_area(&self, editor: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1383,7 +1383,7 @@ impl Workbench {
             .flex_1()
             .relative()
             .overflow_hidden()
-            .font_family(metrics.font_family)
+            .font_family(metrics.font_family).font_weight(metrics.font_weight)
             .text_size(px(metrics.font_size))
             .line_height(px(metrics.line_height))
             .when(!inactive, |area| area.track_focus(&self.editor_focus))
@@ -3269,6 +3269,7 @@ impl Workbench {
 #[derive(Clone, Copy)]
 pub(super) struct EditorMetrics {
     pub(super) font_family: &'static str,
+    pub(super) font_weight: gpui::FontWeight,
     pub(super) font_size: f32,
     pub(super) line_height: f32,
     pub(super) char_width: f32,
@@ -3336,18 +3337,19 @@ impl EditorMetrics {
     }
 
     pub(super) fn measure_with_min_chars(window: &Window, editor_font: EditorFont, line_count: usize, line_numbers: LineNumbers, min_chars: usize) -> Self {
-        let EditorFont { family, size: font_size, line_height } = editor_font;
+        let EditorFont { family, weight, size: font_size, line_height } = editor_font;
         let text_system = window.text_system();
-        let font_id = text_system.resolve_font(&font(family));
+        let text_font = gpui::Font { weight, ..font(family) };
+        let font_id = text_system.resolve_font(&text_font);
         let advance = |c: char| text_system.advance(font_id, px(font_size), c).expect("a monospace font has ASCII glyphs").width.into();
         let max_digit_width = ('0'..='9').map(advance).fold(0., f32::max);
         // fontMeasurements.ts measures U+FF4D, which the editor font lacks: shaping picks the fallback font.
         let full_width = "\u{ff4d}";
-        let run = gpui::TextRun { len: full_width.len(), font: font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let run = gpui::TextRun { len: full_width.len(), font: text_font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
         let full_width_advance = f32::from(text_system.shape_line(full_width.into(), px(font_size), &[run], None).width);
         crate::editor::set_full_width_columns(full_width_advance / advance('x'));
         let digits = if line_numbers == LineNumbers::Off { 0 } else { line_count.to_string().len().max(min_chars) };
-        EditorMetrics { font_family: family, font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH, glyph_margin: true }
+        EditorMetrics { font_family: family, font_weight: weight, font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH, glyph_margin: true }
     }
 }
 

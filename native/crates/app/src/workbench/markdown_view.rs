@@ -88,9 +88,9 @@ impl Workbench {
         };
         let tokens = crate::syntax::Tokenization::new(self.languages.grammars.grammar(&language));
         let lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
-        let font = style.code_font.unwrap_or(EditorFont { family: EDITOR_FONT, size: EDITOR_FONT_SIZE, line_height: crate::editor::LINE_HEIGHT });
+        let font = style.code_font.unwrap_or(EditorFont { family: EDITOR_FONT, weight: gpui::FontWeight::NORMAL, size: EDITOR_FONT_SIZE, line_height: crate::editor::LINE_HEIGHT });
         let line_height = font.line_height;
-        let mut code = div().flex().flex_col().font_family(font.family).text_size(px(font.size)).line_height(px(line_height));
+        let mut code = div().flex().flex_col().font_family(font.family).font_weight(font.weight).text_size(px(font.size)).line_height(px(line_height));
         for index in 0..lines.len() {
             let separator = if index == 0 { "\n\n" } else { "\n" };
             let runs = tokens.token_styles(&self.theme, &lines, index, 4);

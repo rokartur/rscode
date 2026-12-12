@@ -29,6 +29,18 @@ fn a_boolean_option_reads_like_upstream() {
     assert!(!validate(&FOLDING, json!("")));
 }
 
+/// editorOptions.ts `EditorFontWeight.validate`: the keywords, else `clampedInt` to 1..1000 with "normal" as default.
+#[test]
+fn the_font_weight_takes_keywords_or_a_clamped_number() {
+    assert_eq!(validate(&FONT_WEIGHT, Value::Null), 400.);
+    assert_eq!(validate(&FONT_WEIGHT, json!("normal")), 400.);
+    assert_eq!(validate(&FONT_WEIGHT, json!("bold")), 700.);
+    assert_eq!(validate(&FONT_WEIGHT, json!("300")), 300.);
+    assert_eq!(validate(&FONT_WEIGHT, json!(600)), 600.);
+    assert_eq!(validate(&FONT_WEIGHT, json!(5000)), 1000.);
+    assert_eq!(validate(&FONT_WEIGHT, json!("heavy")), 400.);
+}
+
 /// editorOptions.ts `EditorIntOption.clampedInt`: a string is `parseInt`, a number is clamped, anything else is the
 /// default.
 #[test]
