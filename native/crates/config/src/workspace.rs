@@ -316,7 +316,7 @@ pub fn rewrite_for_new_location(content: &str, source: &Path, target: &Path) -> 
             rewritten.push(entry.clone());
             continue;
         }
-        let absolute = !from_untitled && entry["path"].as_str().is_none_or(|path| path.starts_with('/'));
+        let absolute = !from_untitled && entry["path"].as_str().is_none_or(|path| Path::new(path).has_root());
         rewritten.push(stored_folder(folder.fs_path(), absolute, entry["name"].as_str(), target_folder));
     }
     let options = crate::json_edit::FormattingOptions { insert_spaces: false, tab_size: 4, eol: "\n".into() };
@@ -394,7 +394,7 @@ mod tests {
     }
 
     fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
-        expected.iter().map(|(path, name)| (path.to_string(), name.to_string())).collect()
+        expected.iter().map(|(path, name)| (Uri::file(path).fs_path(), name.to_string())).collect()
     }
 
     #[test]
@@ -515,10 +515,14 @@ mod tests {
             let latin1 = PathBuf::from(std::ffi::OsStr::from_bytes(b"/src/caf\xe9"));
             assert_eq!(Workspace::folder(latin1.clone()).folders[0].fs_path(), latin1, "a non-UTF-8 name is kept, not made lossy");
         }
-        assert_eq!(folders(json!([{ "uri": "file://////tmp" }])), pairs(&[("////tmp", "tmp")]), "a uri entry URI.parse rejects still opens as its path");
-        let rejected = &Workspace::folder(PathBuf::from("////tmp")).folders[0];
-        assert_eq!(rejected.fs_path(), Path::new("////tmp"), "a path URI.file rejects still opens");
-        assert_eq!((rejected.uri().scheme.as_str(), rejected.uri().path.as_str(), rejected.local_path()), ("file", "////tmp", Some(Path::new("////tmp"))), "as a `file` folder of that path");
+        // On Windows a `file` uri entry is read through URI.parse, which drops the one it rejects.
+        #[cfg(unix)]
+        {
+            assert_eq!(folders(json!([{ "uri": "file://////tmp" }])), [("////tmp".to_owned(), "tmp".to_owned())], "a uri entry URI.parse rejects still opens as its path");
+            let rejected = &Workspace::folder(PathBuf::from("////tmp")).folders[0];
+            assert_eq!(rejected.fs_path(), Path::new("////tmp"), "a path URI.file rejects still opens");
+            assert_eq!((rejected.uri().scheme.as_str(), rejected.uri().path.as_str(), rejected.local_path()), ("file", "////tmp", Some(Path::new("////tmp"))), "as a `file` folder of that path");
+        }
         let vfs = WorkspaceFolder::new(Uri::parse("vscode-vfs://github/home/p").unwrap(), "p".into());
         assert_eq!((vfs.uri().scheme.as_str(), vfs.uri().authority.as_str(), vfs.fs_path()), ("vscode-vfs", "github", Path::new("/home/p")));
     }
@@ -614,10 +618,11 @@ mod tests {
     #[test]
     fn rewrites_an_untitled_workspace_for_its_new_location() {
         let untitled = Path::new("/data/Workspaces/1/workspace.json");
-        let content = "{\n\t\"folders\": [\n\t\t{\n\t\t\t\"path\": \"/src/a\"\n\t\t}\n\t],\n\t\"settings\": {}\n}";
-        let rewritten = rewrite_for_new_location(content, untitled, Path::new("/src/w.code-workspace"));
+        let path = Value::String(Uri::file("/src/a").fs_path());
+        let content = format!("{{\n\t\"folders\": [\n\t\t{{\n\t\t\t\"path\": {path}\n\t\t}}\n\t],\n\t\"settings\": {{}}\n}}");
+        let rewritten = rewrite_for_new_location(&content, untitled, Path::new("/src/w.code-workspace"));
         assert_eq!(rewritten, "{\n\t\"folders\": [\n\t\t{\n\t\t\t\"path\": \"a\"\n\t\t}\n\t],\n\t\"settings\": {}\n}");
-        let saved = rewrite_for_new_location(content, Path::new("/src/w.code-workspace"), Path::new("/other/w.code-workspace"));
-        assert!(saved.contains("\"path\": \"/src/a\""), "an absolute path of a saved workspace stays absolute: {saved}");
+        let saved = rewrite_for_new_location(&content, Path::new("/src/w.code-workspace"), Path::new("/other/w.code-workspace"));
+        assert!(saved.contains(&format!("\"path\": {path}")), "an absolute path of a saved workspace stays absolute: {saved}");
     }
 }
