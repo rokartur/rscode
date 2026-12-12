@@ -710,8 +710,8 @@ static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| versio
 
 fn version_for_quality(quality: Option<&str>) -> String {
     match quality {
-        Some(quality) if quality != "stable" => format!("1.148.0-{quality}"),
-        _ => "1.148.0".to_owned(),
+        Some(quality) if quality != "stable" => format!("1.150.0-{quality}"),
+        _ => "1.150.0".to_owned(),
     }
 }
 

@@ -526,7 +526,7 @@ impl HostSync {
     pub fn send_workspace_data(&self, workspace: &config::workspace::Workspace) {
         let data = exthost::session::workspace_data_of(workspace);
         self.send("workbench", "setWorkspaceFolders", data["folders"].as_array().cloned().expect("workspace_data_of lists the folders"));
-        self.send("ExtHostWorkspace", "$acceptWorkspaceData", vec![data]);
+        self.send("ExtHostWorkspace", "$acceptWorkspaceData", vec![data, json!(exthost::session::WORKBENCH_MODE_EDITOR)]);
         self.send_workspace_folder_locations(workspace);
     }
 

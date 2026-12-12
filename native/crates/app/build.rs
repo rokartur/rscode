@@ -43,7 +43,7 @@ fn main() {
 /// Explorer, the taskbar and GPUI's window class (gpui_windows `load_icon`, icon id 1) show port/AppIcon.ico,
 /// ImageMagick's 16-256 px render of port/AppIcon.png.
 fn embed_windows_resources(vscode: &Path) {
-    let port = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port");
+    let port = manifest_dir().join("../../../port");
     let upstream_package = vscode.join("package.json");
     for file in [port.join("AppIcon.ico"), port.join("product.json"), upstream_package.clone()] {
         println!("cargo::rerun-if-changed={}", file.display());
@@ -66,7 +66,7 @@ fn embed_windows_resources(vscode: &Path) {
 /// An unbundled executable takes CFBundleName from its `__TEXT,__info_plist` section: the app menu and the Dock
 /// name the product instead of the executable.
 fn embed_info_plist() {
-    let product = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/product.json");
+    let product = manifest_dir().join("../../../port/product.json");
     println!("cargo::rerun-if-changed={}", product.display());
     let product: serde_json::Value = serde_json::from_slice(&std::fs::read(&product).unwrap()).unwrap();
     let plist = format!(
@@ -87,7 +87,7 @@ fn render_app_icons() {
     let ictool = Path::new(developer.trim()).parent().unwrap().join("Applications/Icon Composer.app/Contents/Executables/ictool");
     let out = std::env::var("OUT_DIR").unwrap();
     for name in ["AppIcon", "AppIconBars", "AppIconBarsCream"] {
-        let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../../port/{name}.icon"));
+        let icon = manifest_dir().join(format!("../../../port/{name}.icon"));
         println!("cargo::rerun-if-changed={}", icon.display());
         for rendition in ["Default", "Dark"] {
             let png = Path::new(&out).join(format!("{name}-{rendition}.png"));
