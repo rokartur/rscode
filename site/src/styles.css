@@ -1,69 +1,18 @@
 @import "tailwindcss";
 @import "@fontsource-variable/noto-sans/wght.css";
-@import "@fontsource-variable/noto-sans-mono/standard.css";
 
 @theme {
-  /* One unit is one pixel of the approved comp, which drew VS Code at about 1.6x: 0.04rem puts the
-     chrome back at VS Code's own size (title bar 56 units, 36px), on every viewport. */
-  --spacing: 0.04rem;
-
   --font-sans: "Noto Sans Variable", system-ui, sans-serif;
-  --font-mono: "Noto Sans Mono Variable", ui-monospace, monospace;
 
-  --text-display: calc(var(--spacing) * 56);
-  --text-display--line-height: 1.1;
-  --text-heading: calc(var(--spacing) * 46);
-  --text-heading--line-height: 1.15;
-  --text-button: calc(var(--spacing) * 23.5);
-  --text-button--line-height: 1;
-  --text-subheading: calc(var(--spacing) * 29);
-  --text-subheading--line-height: 1;
-  --text-code: calc(var(--spacing) * 20);
-  --text-code--line-height: 1.2;
-  --text-body: calc(var(--spacing) * 26);
-  --text-body--line-height: 1.55;
-  --text-caption: calc(var(--spacing) * 23.5);
-  --text-caption--line-height: 1.5;
-  --text-title: calc(var(--spacing) * 26);
-  --text-title--line-height: 1;
-  --text-ui: calc(var(--spacing) * 21);
-  --text-ui--line-height: 1;
-
-  --radius-button: calc(var(--spacing) * 8);
-  --radius-tab: calc(var(--spacing) * 10);
-  --radius-card: calc(var(--spacing) * 13);
-
-  /* Dark 2026, VS Code's default theme: upstream extensions/theme-defaults/themes/2026-dark.json. */
-  --color-editor: #121314;
-  --color-panel: #191a1b;
-  --color-raised: #202122;
-  --color-line: #2a2b2c;
-  --color-hover: #ffffff14;
-  --color-selected: #ffffff22;
-  --color-active: #313233;
-  --color-fg: #bfbfbf;
-  --color-dim: #8c8c8c;
-  --color-blue: #48a0c7;
-  /* Seti, the default file icon theme: upstream extensions/theme-seti/icons/vs-seti-icon-theme.json. */
-  --color-markdown: #519aba;
-  --color-shell: #8dc149;
+  /* Light 2026 and Dark 2026, VS Code's default themes: upstream extensions/theme-defaults/themes/2026-*.json. */
+  --color-page: light-dark(#ffffff, #121314);
+  --color-fg: light-dark(#606060, #bfbfbf);
+  --color-strong: light-dark(#202020, #ffffff);
+  --color-line: light-dark(#e2e2e5, #2a2b2c);
+  --color-hover: light-dark(#00000014, #ffffff14);
   --color-accent: #f3632f;
   --color-accent-hover: #e0541f;
   --color-ink: #1f0e06;
-  --color-removed: #f6a6a5;
-  /* The diff editor's line and changed-text colors from 2026-dark.json (diffEditor.*). */
-  --color-removed-bg: #c93c3726;
-  --color-removed-mark: #f470674d;
-  --color-added: #c4f098;
-  --color-added-bg: #347d3926;
-  --color-added-mark: #57ab5a4d;
-}
-
-@media (width >= 64rem) {
-  :root {
-    --text-display: calc(var(--spacing) * 75);
-    --text-code: calc(var(--spacing) * 23.5);
-  }
 }
 
 /* The download of the visitor's platform, which __root.tsx writes to data-platform. */
@@ -83,8 +32,11 @@
 }
 
 @layer base {
+  :root {
+    color-scheme: light dark;
+  }
   :focus-visible {
-    outline: 2px solid #fff;
+    outline: 2px solid var(--color-strong);
     outline-offset: 2px;
   }
 }

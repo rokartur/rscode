@@ -16,7 +16,7 @@ export const Route = createRootRoute({
         content:
           "VS Code rebuilt as a native app in Rust on GPUI. Same look, keyboard, settings and extensions, measured against VS Code and Zed.",
       },
-      { name: "color-scheme", content: "dark" },
+      { name: "color-scheme", content: "light dark" },
     ],
     links: [
       { rel: "stylesheet", href: styles },
@@ -35,7 +35,7 @@ function Root() {
       lang="en"
       data-platform="macos"
       suppressHydrationWarning
-      className="scroll-pt-104 scroll-pb-60 bg-panel font-sans text-fg motion-safe:scroll-smooth lg:scroll-pt-152"
+      className="bg-page font-sans text-fg"
     >
       <head>
         <HeadContent />
