@@ -95,6 +95,7 @@ jobs:
       # that names the setup above, checks, downloads, restarts to update and comes back as the setup's release.
       - name: update the user setup in place
         if: ${{ !cancelled() }}
+        timeout-minutes: 25
         shell: pwsh
         run: |
           $arch = '${{ matrix.arch }}'
@@ -112,22 +113,33 @@ jobs:
           $entry | ConvertTo-Json | Set-Content "$feed\download\pre-release\win32-$arch-user-prerelease.json"
           $server = Start-Process bun -ArgumentList 'port/tools/update-feed', $feed, '47321' -PassThru -NoNewWindow
           $lower = Get-Item "$env:RUNNER_TEMP\update-base\RSCodeUserSetup-$arch-*.exe"
-          Start-Process $lower.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode' -Wait
+          $setup = Start-Process $lower.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=!runcode' -PassThru
+          if (-not $setup.WaitForExit(300000)) { throw 'the lower release setup did not finish in 5 minutes' }
           $app = "$env:LOCALAPPDATA\Programs\RSCode"
           $installed = { try { (Get-Content "$app\resources\app\product.json" -Raw | ConvertFrom-Json).release } catch { $null } }
           if ((& $installed) -ne $release - 1) { throw "installed release $(& $installed), not $($release - 1)" }
+          Write-Host "installed release $(& $installed), starting the update"
           $tests = "$PWD\port\fixtures\extensions\update-tests"
           $log = "$env:RUNNER_TEMP\update.log"
           $run = Start-Process "$app\rscode.exe" -PassThru -RedirectStandardOutput $log -RedirectStandardError "$log.err" -ArgumentList `
             '--user-data-dir', "$env:RUNNER_TEMP\update-data", '--skip-welcome', "--extensionDevelopmentPath=`"$tests`"", "--extensionTestsPath=`"$tests\tests`""
           $exited = $run.WaitForExit(300000)
-          for ($i = 0; $exited -and $i -lt 300 -and (& $installed) -ne $release; $i++) { Start-Sleep 1 }
-          Get-Content $log, "$log.err" | Select-String '\[update\]|update-feed|error' | Select-Object -Last 40
-          Get-Process rscode -ErrorAction SilentlyContinue | Stop-Process -Force
+          Get-Content $log, "$log.err" | Select-String '\[update\]|error' | Select-Object -Last 40
+          # The setup's `runcode` task starts the new release once installed: its window is the update's end.
+          $relaunched = $null
+          for ($i = 0; $exited -and $i -lt 300 -and -not $relaunched; $i++) {
+            Start-Sleep 1
+            $relaunched = Get-Process rscode -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$app\*" }
+          }
+          Get-ChildItem $env:TEMP -Filter 'Setup Log*.txt' | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content -Tail 15
+          Write-Host "relaunched: $($relaunched.Path), installed release $(& $installed)"
+          Get-Process | Where-Object { $_.Path -like "$app\*" } | Stop-Process -Force
           Stop-Process $server
           if (-not $exited) { throw 'the app did not restart to update in 5 minutes' }
+          if (-not $relaunched) { throw 'the setup did not start the new release in 5 minutes' }
           if ((& $installed) -ne $release) { throw "the update left release $(& $installed), not $release" }
-          Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait
+          $uninstall = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru
+          if (-not $uninstall.WaitForExit(300000)) { throw 'the uninstall did not finish in 5 minutes' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
