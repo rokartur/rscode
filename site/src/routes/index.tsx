@@ -77,7 +77,7 @@ function useActiveSection() {
 function Benchmark() {
   return (
     <section id="benchmark">
-      <div className="pt-31 pb-60 lg:min-h-[calc(100dvh-var(--spacing)*199)]">
+      <div className="pt-31 pb-60">
         <h1 className="px-37 text-display font-bold text-white">
           Visual Studio Code, rebuilt in Rust
         </h1>

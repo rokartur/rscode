@@ -3,7 +3,8 @@
 @import "@fontsource-variable/noto-sans-mono/standard.css";
 
 @theme {
-  /* One unit is one pixel of the approved comp, 1586 wide: every size utility reads in comp pixels. */
+  /* One unit is one pixel of the approved comp, which drew VS Code at about 1.6x: 0.04rem puts the
+     chrome back at VS Code's own size (title bar 56 units, 36px), on every viewport. */
   --spacing: 0.04rem;
 
   --font-sans: "Noto Sans Variable", system-ui, sans-serif;
@@ -59,7 +60,6 @@
 
 @media (width >= 64rem) {
   :root {
-    --spacing: calc(min(100vw, 120rem) / 1586);
     --text-display: calc(var(--spacing) * 69);
     --text-peak: calc(var(--spacing) * 52);
     --text-button: calc(var(--spacing) * 33);

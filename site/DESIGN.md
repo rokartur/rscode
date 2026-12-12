@@ -49,7 +49,7 @@ The visitor already knows this interface, so the chrome carries no explanation a
 - Workbench chrome is the navigation: Explorer rows and tabs are the section links, the breadcrumb names the open file.
 - Dark only (`color-scheme: dark`), flat, ruled with 1-unit lines. The Explorer and the editor are rounded cards on the shell, as in VS Code's floating layout. One accent, taken from the app icon, on one thing: the detected platform's download button.
 - Red and green mean one thing: a VS Code measurement removed, an RSCode measurement added.
-- Every size is a multiple of one comp pixel, so the page scales as one picture.
+- Every size is a multiple of one comp pixel, a fixed unit that puts the chrome at VS Code's own size on every viewport.
 
 ## Colors
 VS Code's default theme, Dark 2026 (upstream `extensions/theme-defaults/themes/2026-dark.json`), one orange from `port/assets/icon.png`, and the diff editor's red and green.
@@ -73,7 +73,7 @@ VS Code's default theme, Dark 2026 (upstream `extensions/theme-defaults/themes/2
 **The Diff Means Measurement Rule.** `removed` and `added` are never decoration, error or success. Red is a VS Code figure, green is an RSCode figure.
 
 ## Typography
-**Display and Body Font:** Noto Sans Variable (fallback system-ui, sans-serif). **Mono Font:** Noto Sans Mono Variable (fallback ui-monospace, monospace), loaded with its width axis. Sans is the workbench chrome and the prose; mono is anything measured or typed: diff lines, tables of figures, captions under figures, commands. Frontmatter sizes are comp pixels at a 1586px viewport. Each is `calc(var(--spacing) * N)` in the `@theme` block of `src/styles.css`, so on screen it is N units. Below 64rem four roles step down: `display` 56, `peak` 36, `button` 28, `code` 20.
+**Display and Body Font:** Noto Sans Variable (fallback system-ui, sans-serif). **Mono Font:** Noto Sans Mono Variable (fallback ui-monospace, monospace), loaded with its width axis. Sans is the workbench chrome and the prose; mono is anything measured or typed: diff lines, tables of figures, captions under figures, commands. Frontmatter sizes are comp pixels. Each is `calc(var(--spacing) * N)` in the `@theme` block of `src/styles.css`, so on screen it is N units. From 64rem up four roles step up to the frontmatter sizes; below it they are: `display` 56, `peak` 36, `button` 28, `code` 20.
 
 ### Hierarchy
 - **Display** (`--text-display`, 700): the one `h1`, the README tagline.
@@ -83,7 +83,7 @@ VS Code's default theme, Dark 2026 (upstream `extensions/theme-defaults/themes/2
 - **Body** (`--text-body`, 400, max 70ch) and **Caption** (`--text-caption`, mono): prose, and the method line, table figures and commands. **Title** (`--text-title`, 600) and **UI** (`--text-ui`, 500): the product name in the title bar, and all other chrome.
 
 ## Layout
-**The Comp Pixel Rule.** `--spacing` is one pixel of the approved 1586px comp. From 64rem up it is `min(100vw, 120rem) / 1586`, so the whole page scales with the viewport and stops growing at 1920px. Below 64rem it is fixed at 0.04rem. Every size utility, type token and radius is a count of these units. Fixed chrome, in units: title bar 56, tab strip 48, breadcrumb 49, status bar 46, activity bar 77 wide, Explorer 228 wide. The Explorer and the editor are cards, 6 units from each other, from the right edge and from the status bar. All are sticky, and the first section fills the viewport minus those 199 units. Content has a 37-unit gutter, 80 units above and below each section, 40 between blocks, 24 between paragraphs. The diff is a two-column grid (636fr and 612fr) inside a 13-unit margin.
+**The Comp Pixel Rule.** `--spacing` is one pixel of the approved 1586px comp, which drew VS Code at about 1.6x its size. It is fixed at 0.04rem on every viewport, so the chrome lands at VS Code's own size (title bar 36px, activity bar 49px, menu text 13px) and does not grow with the window. Every size utility, type token and radius is a count of these units. Fixed chrome, in units: title bar 56, tab strip 48, breadcrumb 49, status bar 46, activity bar 77 wide, Explorer 228 wide. The Explorer and the editor are cards, 6 units from each other, from the right edge and from the status bar. All are sticky; the first section is as tall as its content, so the next file follows it on a tall screen. Content has a 37-unit gutter, 80 units above and below each section, 40 between blocks, 24 between paragraphs. The diff is a two-column grid (636fr and 612fr) inside a 13-unit margin.
 
 One breakpoint, 64rem. Below it the activity bar, Explorer, breadcrumb and menu names are hidden, the tab strip shows every file and scrolls sideways (on desktop it shows only the open one), the diff panes stack, and wide tables scroll inside their own box with a sticky first column.
 
