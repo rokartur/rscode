@@ -205,7 +205,9 @@ impl Workbench {
             self.reset_keybinding_hold_mode(cx);
         }
         let native_event = crate::keyboard_layout::current_key_event();
-        if native_event.is_some() {
+        // Windows has no native event to read; its layout check is one GetKeyboardLayout per key. Tests keep the
+        // US key codes, as macOS tests have no native event.
+        if native_event.is_some() || (keybindings::OS == keybindings::Os::Windows && cfg!(not(test))) {
             self.refresh_keyboard_mapper();
         }
         let chord = crate::keyboard_mapper::event_chord(keystroke);
@@ -761,7 +763,8 @@ impl Workbench {
         self.commands.register("workbench.action.openGlobalKeybindingsFile", |workbench, _, window, cx| workbench.open_keybindings_file(window, cx));
         self.commands.register("workbench.action.inspectKeyMappings", |workbench, _, window, cx| {
             let resolved = keybindings::dump_resolve_keybinding_debug_info(&workbench.keybindings.defaults, &workbench.keybindings.overrides);
-            workbench.open_untitled_with_contents(&crate::keyboard_layout::dump_debug_info(crate::keyboard_mapper::current().as_deref(), &resolved), window, cx);
+            let mapper_info = crate::keyboard_mapper::current().map(|mapper| mapper.dump_debug_info()).or_else(|| crate::keyboard_mapper::current_windows().map(|mapper| mapper.dump_debug_info()));
+            workbench.open_untitled_with_contents(&crate::keyboard_layout::dump_debug_info(mapper_info, &resolved), window, cx);
             Outcome::done()
         });
         self.commands.register("workbench.action.inspectKeyMappingsJSON", |workbench, _, window, cx| {
