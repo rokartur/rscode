@@ -335,7 +335,8 @@ impl Workbench {
             if shown && panel.revive {
                 revived.push(panel.handle.clone());
             }
-            panel.covered = covered || modal.as_ref().is_some_and(|modal| !panel.covers(modal));
+            // GPUI draws what it paints later over an element's view (macOS): only a native view placed over GPUI hides.
+            panel.covered = !panel.has_element() && (covered || modal.as_ref().is_some_and(|modal| !panel.covers(modal)));
             match (&panel.webview, shown) {
                 (Some(webview), true) if panel.covered => webview.hide(),
                 (Some(webview), true) if gpui_focused => webview.release_keyboard(),
@@ -545,7 +546,7 @@ impl Workbench {
                 }
                 // An element's view has the keyboard while its focus handle is focused, which the press into it or
                 // `focus_webview_panel` moved there; blurring GPUI would take the keyboard back.
-                if panel.webview.as_ref().is_some_and(|webview| webview.element().is_some()) {
+                if panel.has_element() {
                     return;
                 }
                 // The webview has the keyboard; GPUI's elements lose the focus, as the iframe's focus blurs them.
@@ -557,7 +558,7 @@ impl Workbench {
             "did-keydown" => {
                 // An element's view leaves GPUI each key its page did not prevent, and GPUI dispatches that from the
                 // element: dispatching it here too would run its binding twice (Cmd+W would close two editors).
-                let element = panel.webview.as_ref().is_some_and(|webview| webview.element().is_some());
+                let element = panel.has_element();
                 // Deferred: the keystroke interceptors update the workbench, which this handler is updating.
                 if let Some(keystroke) = keystroke(&data).filter(|_| !element || prevented_by_host_page(&data)) {
                     window.defer(cx, move |window, cx| {
@@ -590,6 +591,9 @@ impl Workbench {
                 let (view_type, origin) = (panel.view_type.clone(), panel.bounds.get().origin);
                 if let Some(webview) = &mut panel.webview {
                     webview.send("set-context-menu-visible", json!({ "visible": true }));
+                    // Before the menu takes the keyboard, which clears the selection on WebKit.
+                    // shortcut: WebKit selected the word under the right click by now, so the menu's Paste replaces it.
+                    webview.save_selection();
                 }
                 let mut context = self.key_context(window);
                 let mut arg = data["context"].as_object().cloned().unwrap_or_default();
@@ -812,27 +816,37 @@ impl Workbench {
         has_provider.then(|| (scheme.to_owned(), PathBuf::from(resource["path"].as_str().unwrap_or_default())))
     }
 
-    fn webview_panel(&self, path: &Path) -> Option<&WebviewPanel> {
+    pub(super) fn webview_panel(&self, path: &Path) -> Option<&WebviewPanel> {
         self.webview_panels.panels.iter().find(|panel| panel.path == path)
     }
 
-    /// webview.contribution.ts `overrideCommandForWebview`: Cut, Copy and Paste run from a webview's context menu run in
-    /// its page (`execCommand`); keys pressed in the page reach WebKit's own editing commands.
-    pub(super) fn run_in_context_menu_webview(&mut self, command: &str, args: &[Value]) -> bool {
-        if !args.first().is_some_and(|arg| arg.get("webview").is_some()) {
-            return false;
-        }
-        let Some(handle) = self.webview_panels.context_menu_panel.clone() else { return false };
-        let Some(webview) = self.webview_panel_mut(&handle).and_then(|panel| panel.webview.as_mut()) else { return false };
-        webview.clipboard_command(command);
+    /// webview.contribution.ts `overrideCommandForWebview`: Cut, Copy, Paste, Undo, Redo and Select All run in the page
+    /// of the webview whose context menu ran them, else of the webview that has the keyboard (`activeWebview.isFocused`:
+    /// a panel, a custom editor, a webview view, an editor inset or a notebook's back layer).
+    /// index.html prevents these keys but Select All's in the page (`handleInnerKeydown` with `onElectron`) and forwards
+    /// them as `did-keydown`, so a key reaches the page only through here.
+    /// shortcut: a custom menu's item (`action-menu-item`) with the focus does not count as the active webview editor's.
+    pub(super) fn run_in_webview(&mut self, command: &str, args: &[Value]) -> bool {
+        let webview = if args.first().is_some_and(|arg| arg.get("webview").is_some()) {
+            let Some(handle) = self.webview_panels.context_menu_panel.clone() else { return false };
+            self.webview_panel_mut(&handle).and_then(|panel| panel.webview.as_mut())
+        } else {
+            let panels = self.webview_panels.panels.iter_mut().filter_map(|panel| panel.webview.as_mut());
+            let insets = self.webview_panels.insets.iter_mut().filter_map(|inset| inset.webview.as_mut());
+            panels.chain(insets).chain(self.notebook_views.webviews_mut()).find(|webview| webview.has_keyboard())
+        };
+        let Some(webview) = webview else { return false };
+        webview.edit_command(command);
         true
     }
 
-    /// `onDidHideContextMenu`: the page drops its `vscode-context-menu-visible` class.
+    /// `onDidHideContextMenu`: the page drops its `vscode-context-menu-visible` class, and gets back the selection the
+    /// menu's keyboard took (`Webview::restore_selection`) before the menu's command runs.
     pub(super) fn webview_context_menu_hidden(&mut self) {
         let Some(handle) = self.webview_panels.context_menu_panel.clone() else { return };
         if let Some(webview) = self.webview_panel_mut(&handle).and_then(|panel| panel.webview.as_mut()) {
             webview.send("set-context-menu-visible", json!({ "visible": false }));
+            webview.restore_selection();
         }
     }
 
@@ -848,6 +862,11 @@ impl Workbench {
 }
 
 impl WebviewPanel {
+    /// The webview is an element of GPUI's content (macOS), not a native view over it.
+    fn has_element(&self) -> bool {
+        self.webview.as_ref().is_some_and(|webview| webview.element().is_some())
+    }
+
     pub(super) fn new(handle: String, scheme: String, path: PathBuf, view_type: &str, title: String, extension: &Value, content_options: Value, retain_context_when_hidden: bool, custom: Option<CustomEditor>) -> Self {
         let extension_id = extension["id"]["value"].as_str().or(extension["id"].as_str()).unwrap_or_default().to_owned();
         WebviewPanel {
@@ -1060,6 +1079,22 @@ mod tests {
 
         workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(0, cx));
         assert!(!covered(cx));
+    }
+
+    /// customEditors.ts claims Undo and Redo for a custom editor only: a plain webview panel leaves them to its webview
+    /// (`overrideCommandForWebview`), as Claude Code's chat input needs.
+    #[gpui::test]
+    fn undo_in_a_webview_panel_is_left_to_its_webview(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let init = json!({ "title": "Chat", "panelOptions": {}, "webviewOptions": {} });
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_webview_request("$createWebviewPanel", &[json!({ "id": "ext" }), json!("h1"), json!("chat"), init, json!({ "viewColumn": 0 })], window, cx)));
+        for id in ["undo", "redo"] {
+            let claimed = workbench.update_in(cx, |workbench, window, cx| workbench.custom_text_editor_undo(id, |_| None, window, cx).is_some());
+            assert!(!claimed, "{id}");
+        }
     }
 
     /// webviewElement.ts `did-context-menu`: `MenuId.WebviewContext` in the press's `data-vscode-context` keys and
