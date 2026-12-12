@@ -493,6 +493,12 @@ impl Workbench {
         }
         // contextkeys.ts ProductQualityContext.
         context.insert("productQualityType".into(), json!(crate::product::quality().unwrap_or_default()));
+        // extensions.contribution.ts: `CONTEXT_HAS_LOCAL_SERVER`, and `CONTEXT_HAS_GALLERY` as the port always has the Open
+        // VSX gallery; no remote or web extension server, so `hasRemoteServer` and `hasWebServer` stay unset.
+        context.insert("hasLocalServer".into(), json!(true));
+        context.insert("hasGallery".into(), json!(true));
+        // extensions.contribution.ts `CONTEXT_GALLERY_FILTER_CAPABILITIES` from the default manifest's filters (extensionGalleryManifestService.ts).
+        context.insert("galleryFilterCapabilities".into(), json!("_Tag_ExtensionId_Category_ExtensionName_Target_Featured_SearchText_ExcludeWithFlags_"));
         // list.contribution.ts `ListContext`; listSupportsKeyboardNavigation is the deprecated name.
         for key in ["listSupportsTypeNavigation", "listSupportsKeyboardNavigation"] {
             context.entry(key.into()).or_insert(json!(true));
