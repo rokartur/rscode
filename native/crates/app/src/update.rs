@@ -1,7 +1,9 @@
 //! platform/update (update.ts, abstractUpdateService.ts, updateService.darwin.ts) for the port's macOS app: the feed
 //! at product.json `updateUrl` names the newest build, which is downloaded in the background, verified and installed
-//! by a helper after the app quits. On Linux (updateService.linux.ts) a found build waits in AvailableForDownload and
-//! Download opens its link in the browser. The feed format is in port/notes.md ("Update feed").
+//! by a helper after the app quits. On Linux (updateService.linux.ts) and from the Windows archive a found build
+//! waits in AvailableForDownload and Download opens its link in the browser. A Windows user setup install
+//! (updateService.win32.ts) downloads the setup, and Restart to Update runs it. The feed format is in port/notes.md
+//! ("Update feed").
 
 pub mod install;
 pub mod unattended_restart;
@@ -35,7 +37,7 @@ pub enum State {
     /// `started_at` is `startTime`, for the tooltip's speed and time remaining.
     Downloading { update: Update, explicit: bool, downloaded_bytes: u64, total_bytes: Option<u64>, started_at: std::time::Instant },
     Downloaded { update: Update },
-    /// `app` is the verified bundle in the staging folder.
+    /// `app` is the verified bundle in the staging folder, on Windows the verified setup.
     Ready { update: Update, app: PathBuf },
     Restarting { update: Update, app: PathBuf },
 }
@@ -163,8 +165,13 @@ struct Config {
     update_url: String,
     build: Build,
     bundle: PathBuf,
-    /// `<ShipIt>/update`: the download and its extracted bundle.
+    /// `<ShipIt>/update`: the download and its extracted bundle; the setup's cache folder on Windows.
     staging: PathBuf,
+    /// The feed's platform: the target platform, `-user` after it for a Windows user setup install
+    /// (updateService.win32.ts `buildUpdateFeedUrl`).
+    platform: String,
+    /// The update is downloaded and installed by the app (macOS, the Windows user setup), not opened in the browser.
+    in_place: bool,
 }
 
 impl Config {
@@ -172,7 +179,15 @@ impl Config {
         let bundle = install::running_bundle().ok_or(DisablementReason::NotBuilt)?;
         let update_url = crate::product::get("updateUrl").as_str().filter(|url| !url.is_empty()).ok_or(DisablementReason::MissingConfiguration)?;
         let build = Build::current().ok_or(DisablementReason::MissingConfiguration)?;
-        Ok(Config { update_url: update_url.to_owned(), build, bundle, staging: install::shipit_dir().join("update") })
+        let platform = exthost::gallery::CURRENT_TARGET_PLATFORM;
+        // win32UpdateType.ts: the setup build's product.json names its `target`, the archive's none.
+        if cfg!(windows) && crate::product::get("target").as_str() == Some("user") {
+            let quality = crate::product::quality().unwrap_or_default();
+            // updateService.win32.ts `cachePath`.
+            let staging = std::env::temp_dir().join(format!("{}-{quality}-user-{platform}", crate::product::get("applicationName").as_str().unwrap_or_default()));
+            return Ok(Config { update_url: update_url.to_owned(), build, bundle, staging, platform: format!("{platform}-user"), in_place: true });
+        }
+        Ok(Config { update_url: update_url.to_owned(), build, bundle, staging: install::shipit_dir().join("update"), platform: platform.to_owned(), in_place: cfg!(target_os = "macos") })
     }
 }
 
@@ -373,7 +388,7 @@ impl UpdateService {
     /// The connection turned metered during an automatic check: `deferAutomaticDownload`, as the darwin flow's
     /// check without download (`checkForUpdateNoDownload`).
     fn found_update(&mut self, update: Update, explicit: bool, cx: &mut Context<Self>) {
-        if cfg!(any(target_os = "linux", target_os = "windows")) {
+        if !self.config.as_ref().is_ok_and(|config| config.in_place) {
             self.set_state(State::AvailableForDownload { update }, cx);
             return;
         }
@@ -395,8 +410,7 @@ impl UpdateService {
             self.deferred = true;
             return;
         }
-        // Windows as Linux until the user setup updates in place (port/ledger.md decision "Windows updates").
-        if cfg!(any(target_os = "linux", target_os = "windows")) {
+        if !self.config.as_ref().is_ok_and(|config| config.in_place) {
             // updateService.linux.ts: the package type is unknown, so product.json `downloadUrl` beats the archive.
             let download_url = crate::product::get("downloadUrl").as_str().filter(|url| !url.is_empty()).unwrap_or(&update.url).to_owned();
             cx.open_url(&download_url);
@@ -472,7 +486,8 @@ impl UpdateService {
         }
     }
 
-    /// Squirrel installs a downloaded update when the app quits; Restart to Update also relaunches it.
+    /// Squirrel installs a downloaded update when the app quits; Restart to Update also relaunches it. On Windows only
+    /// Restart to Update runs the setup.
     fn install_on_quit(&mut self) {
         let (State::Ready { app, .. } | State::Restarting { app, .. }, Ok(config)) = (&self.state, &self.config) else { return };
         let relaunch = matches!(self.state, State::Restarting { .. });
@@ -486,7 +501,7 @@ impl UpdateService {
 fn find_update(config: &Config, channel: &str) -> anyhow::Result<Option<Update>> {
     #[cfg(target_os = "macos")]
     install::check_writable(&config.bundle)?;
-    let url = feed_url(&config.update_url, exthost::gallery::CURRENT_TARGET_PLATFORM, channel);
+    let url = feed_url(&config.update_url, &config.platform, channel);
     let (status, body) = fetch_feed(&url)?;
     if status != 200 {
         eprintln!("[update] {url} answered {status}: no update");
@@ -495,12 +510,13 @@ fn find_update(config: &Config, channel: &str) -> anyhow::Result<Option<Update>>
 }
 
 /// Downloads the zip into `<ShipIt>/update` with curl, reporting its progress, then verifies it
-/// (`install::verify_download`); answers the verified bundle.
+/// (`install::verify_download`); answers the verified bundle. On Windows the setup, checked against the feed's hash.
 async fn download_and_verify(this: &WeakEntity<UpdateService>, update: &Update, config: &Config, cx: &mut AsyncApp) -> anyhow::Result<PathBuf> {
     let staging = config.staging.clone();
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)?;
-    let (zip, headers) = (staging.join("update.zip"), staging.join("headers"));
+    let name = if cfg!(windows) { format!("{}Setup-{}.exe", crate::product::name_short(), update.version) } else { "update.zip".to_owned() };
+    let (zip, headers) = (staging.join(name), staging.join("headers"));
     let mut curl = Command::new(CURL).args(["-fsSL", "--max-time", "3600", "-D"]).arg(&headers).arg("-o").arg(&zip).arg(&update.url).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()?;
     let status = loop {
         cx.background_executor().timer(PROGRESS_INTERVAL).await;
@@ -520,6 +536,9 @@ async fn download_and_verify(this: &WeakEntity<UpdateService>, update: &Update, 
         bail!("Could not download the update: {}", stderr.trim());
     }
     let (sha256hash, bundle) = (update.sha256hash.clone(), config.bundle.clone());
+    if cfg!(windows) {
+        return cx.background_spawn(async move { install::check_sha256(&zip, &sha256hash).map(|()| zip) }).await;
+    }
     cx.background_spawn(async move { install::verify_download(&zip, &sha256hash, &staging, &bundle) }).await
 }
 
