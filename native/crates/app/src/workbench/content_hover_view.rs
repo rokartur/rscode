@@ -431,6 +431,7 @@ impl Workbench {
             .px(px(8.))
             .py(px(4.))
             .font_family(font.family)
+            .font_weight(font.weight)
             .child(div().flex_none().h(px(font.line_height)).flex().items_center().child(self.icon(icon, 16., 16., color)))
             .child(message)
     }

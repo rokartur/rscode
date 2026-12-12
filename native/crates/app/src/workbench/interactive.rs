@@ -445,6 +445,7 @@ impl Workbench {
                 .items_center()
                 .whitespace_nowrap()
                 .font_family(metrics.font_family)
+                .font_weight(metrics.font_weight)
                 .text_size(px(metrics.font_size))
                 .text_color(placeholder)
                 .child(italic("Press "))

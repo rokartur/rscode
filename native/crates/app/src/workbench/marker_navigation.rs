@@ -518,7 +518,7 @@ impl Workbench {
             .overflow_scroll()
             .track_scroll(&self.marker_navigation.scroll)
             .when(stale, |body| body.opacity(0.6).italic())
-            .child(div().pt(px(8.)).pr(px(12.)).pl(px(20.)).whitespace_nowrap().font_family(font.family).text_size(px(font.size)).line_height(px(font.line_height)).child(message).child(related_block));
+            .child(div().pt(px(8.)).pr(px(12.)).pl(px(20.)).whitespace_nowrap().font_family(font.family).font_weight(font.weight).text_size(px(font.size)).line_height(px(font.line_height)).child(message).child(related_block));
         div().relative().size_full().child(body).child(self.list_scroll_layer(super::list_scroll::ListId::MarkerMessage, cx))
     }
 

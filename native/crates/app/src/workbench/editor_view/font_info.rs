@@ -1,15 +1,16 @@
 //! fontInfo.ts `BareFontInfo._create` and fontInfoFromSettings.ts: the code editor's font family, size and line
-//! height from `editor.fontFamily`, `editor.fontSize` and `editor.lineHeight`, scaled by the editor zoom.
+//! height from `editor.fontFamily`, `editor.fontSize` and `editor.lineHeight`, scaled by the editor zoom, and its
+//! weight from `editor.fontWeight`.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use gpui::{Window, font};
+use gpui::{FontWeight, Window, font};
 
 use super::EDITOR_FONT;
 use crate::editor::OpenEditor;
 use crate::workbench::Workbench;
-use crate::workbench::editor_options::{FONT_FAMILY, FONT_SIZE, LINE_HEIGHT};
+use crate::workbench::editor_options::{FONT_FAMILY, FONT_SIZE, FONT_WEIGHT, LINE_HEIGHT};
 
 /// fontInfo.ts `GOLDEN_LINE_HEIGHT_RATIO`.
 const GOLDEN_LINE_HEIGHT_RATIO: f32 = if cfg!(target_os = "macos") { 1.5 } else { 1.35 };
@@ -20,6 +21,7 @@ const MINIMUM_LINE_HEIGHT: f32 = 8.;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(in crate::workbench) struct EditorFont {
     pub(in crate::workbench) family: &'static str,
+    pub(in crate::workbench) weight: FontWeight,
     pub(in crate::workbench) size: f32,
     pub(in crate::workbench) line_height: f32,
 }
@@ -28,13 +30,13 @@ impl Workbench {
     /// fontInfoFromSettings.ts `createBareFontInfoFromValidatedSettings` of `editor`'s options, with the editor zoom.
     pub(in crate::workbench) fn editor_font(&self, editor: &OpenEditor, window: &Window) -> EditorFont {
         let family = resolve_family(&self.editor_option(editor, &FONT_FAMILY), window);
-        bare_font_info(family, self.editor_option(editor, &FONT_SIZE), self.editor_option(editor, &LINE_HEIGHT), self.editor_zoom.multiplier())
+        bare_font_info(family, self.editor_option(editor, &FONT_WEIGHT), self.editor_option(editor, &FONT_SIZE), self.editor_option(editor, &LINE_HEIGHT), self.editor_zoom.multiplier())
     }
 
     /// `editor_font` outside a code editor: no language override.
     pub(in crate::workbench) fn global_editor_font(&self, window: &Window) -> EditorFont {
         let family = resolve_family(&self.global_editor_option(&FONT_FAMILY), window);
-        bare_font_info(family, self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier())
+        bare_font_info(family, self.global_editor_option(&FONT_WEIGHT), self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier())
     }
 
     /// `editor_font_info`'s size without its family lookup (a lock and the option's `String`): the em of the
@@ -55,7 +57,7 @@ impl Workbench {
 
     /// `editor_font` as the editor's text resolved it: the font info of the widgets drawn over a code editor.
     pub(in crate::workbench) fn editor_font_info(&self, editor: &OpenEditor) -> EditorFont {
-        bare_font_info(self.editor_font_family(editor), self.editor_option(editor, &FONT_SIZE), self.editor_option(editor, &LINE_HEIGHT), self.editor_zoom.multiplier())
+        bare_font_info(self.editor_font_family(editor), self.editor_option(editor, &FONT_WEIGHT), self.editor_option(editor, &FONT_SIZE), self.editor_option(editor, &LINE_HEIGHT), self.editor_zoom.multiplier())
     }
 
     /// `editor_font_info` of the active code editor, else `global_editor_font_info`.
@@ -70,7 +72,7 @@ impl Workbench {
     /// that read the `editor` configuration (`createBareFontInfoFromRawSettings`).
     pub(in crate::workbench) fn global_editor_font_info(&self) -> EditorFont {
         let family = RESOLVED.lock().unwrap().get(&self.global_editor_option(&FONT_FAMILY)).copied().unwrap_or(EDITOR_FONT);
-        bare_font_info(family, self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier())
+        bare_font_info(family, self.global_editor_option(&FONT_WEIGHT), self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier())
     }
 }
 
@@ -93,14 +95,14 @@ impl Workbench {
     }
 }
 
-pub(in crate::workbench) fn bare_font_info(family: &'static str, font_size: f32, line_height: f32, zoom: f32) -> EditorFont {
+pub(in crate::workbench) fn bare_font_info(family: &'static str, weight: FontWeight, font_size: f32, line_height: f32, zoom: f32) -> EditorFont {
     let line_height = match line_height {
         0. => GOLDEN_LINE_HEIGHT_RATIO * font_size,
         height if height < MINIMUM_LINE_HEIGHT => height * font_size,
         height => height,
     };
     let line_height = line_height.round().max(MINIMUM_LINE_HEIGHT);
-    EditorFont { family, size: font_size * zoom, line_height: (line_height * zoom).trunc() }
+    EditorFont { family, weight, size: font_size * zoom, line_height: (line_height * zoom).trunc() }
 }
 
 /// A generic `monospace`, first installed wins: the Linux and Windows text systems match only installed family

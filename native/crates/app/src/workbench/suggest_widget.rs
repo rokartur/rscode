@@ -433,6 +433,7 @@ impl Workbench {
             .bg(self.color("editorSuggestWidget.background"))
             .text_color(self.foreground_or("editorSuggestWidget.foreground"))
             .font_family(font.family)
+            .font_weight(font.weight)
             .text_size(px(font.size))
             .line_height(px(item_height))
             .cursor_default()
@@ -641,7 +642,7 @@ impl Workbench {
                         // holds as many characters as fit left of the borders, padding and close button (299px at 330).
                         let columns = ((width - 2. * border - 5. - 24.) / char_width).floor().max(1.) as usize;
                         let lines = break_all(&detail, columns).into_iter().map(|line| div().whitespace_nowrap().child(line));
-                        div().font_family(font.family).opacity(0.7).mr(px(24.)).pl(px(5.)).pt(px(4.)).pb(px(if has_docs { 12. } else { 4. })).children(lines)
+                        div().font_family(font.family).font_weight(font.weight).opacity(0.7).mr(px(24.)).pl(px(5.)).pt(px(4.)).pb(px(if has_docs { 12. } else { 4. })).children(lines)
                     }))
                     .children(docs),
             ), cx).flex_1());

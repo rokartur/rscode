@@ -5,11 +5,11 @@ use super::*;
 #[test]
 fn the_line_height_follows_the_font_size_like_upstream() {
     let golden = if cfg!(target_os = "macos") { 1.5 } else { 1.35 };
-    assert_eq!(bare_font_info(EDITOR_FONT, 12., 0., 1.), EditorFont { family: EDITOR_FONT, size: 12., line_height: (12. * golden as f32).round() });
-    assert_eq!(bare_font_info(EDITOR_FONT, 13.5, 1.6, 1.).line_height, 22.);
-    assert_eq!(bare_font_info(EDITOR_FONT, 12., 30., 1.).line_height, 30.);
-    assert_eq!(bare_font_info(EDITOR_FONT, 6., 1., 1.).line_height, 8.);
-    let zoomed = bare_font_info(EDITOR_FONT, 12., 18., 1.1);
+    assert_eq!(bare_font_info(EDITOR_FONT, gpui::FontWeight::NORMAL, 12., 0., 1.), EditorFont { family: EDITOR_FONT, weight: gpui::FontWeight::NORMAL, size: 12., line_height: (12. * golden as f32).round() });
+    assert_eq!(bare_font_info(EDITOR_FONT, gpui::FontWeight::NORMAL, 13.5, 1.6, 1.).line_height, 22.);
+    assert_eq!(bare_font_info(EDITOR_FONT, gpui::FontWeight::NORMAL, 12., 30., 1.).line_height, 30.);
+    assert_eq!(bare_font_info(EDITOR_FONT, gpui::FontWeight::NORMAL, 6., 1., 1.).line_height, 8.);
+    let zoomed = bare_font_info(EDITOR_FONT, gpui::FontWeight::NORMAL, 12., 18., 1.1);
     assert!((zoomed.size - 13.2).abs() < 1e-4);
     assert_eq!(zoomed.line_height, 19.);
 }
@@ -34,7 +34,7 @@ fn monospace_takes_the_first_installed_family_else_menlo() {
 }
 
 /// textEditor.ts `updateEditorConfiguration`: the code editor measures and draws with the user's `editor.fontSize`,
-/// `editor.fontFamily` and `editor.lineHeight`, its language's block over them.
+/// `editor.fontFamily`, `editor.fontWeight` and `editor.lineHeight`, its language's block over them.
 #[gpui::test]
 fn the_code_editor_draws_with_the_configured_font(cx: &mut gpui::TestAppContext) {
     let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -43,7 +43,7 @@ fn the_code_editor_draws_with_the_configured_font(cx: &mut gpui::TestAppContext)
     let dir = std::env::temp_dir().join(format!("code-gpui-editor-font-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
-    let settings = r#"{ "editor.fontSize": 13.5, "editor.fontFamily": "'No Such Font', monospace", "[plaintext]": { "editor.lineHeight": 24 } }"#;
+    let settings = r#"{ "editor.fontSize": 13.5, "editor.fontFamily": "'No Such Font', monospace", "editor.fontWeight": "bold", "[plaintext]": { "editor.lineHeight": 24, "editor.fontWeight": "300" } }"#;
     std::fs::write(dir.join("User/settings.json"), settings).unwrap();
     std::fs::write(dir.join("a.txt"), "a\n").unwrap();
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
@@ -59,9 +59,9 @@ fn the_code_editor_draws_with_the_configured_font(cx: &mut gpui::TestAppContext)
     let golden = if cfg!(target_os = "macos") { 20. } else { 18. };
     workbench.update_in(cx, |workbench, window, _| {
         let metrics = workbench.editor_metrics(workbench.editors.active().unwrap(), window);
-        assert_eq!((metrics.font_size, metrics.line_height), (13.5, 24.));
+        assert_eq!((metrics.font_size, metrics.line_height, metrics.font_weight), (13.5, 24., gpui::FontWeight(300.)));
         assert!(MONOSPACE_FAMILIES.contains(&metrics.font_family) || metrics.font_family == EDITOR_FONT, "{}", metrics.font_family);
-        assert_eq!(workbench.global_editor_font(window), EditorFont { family: metrics.font_family, size: 13.5, line_height: golden });
+        assert_eq!(workbench.global_editor_font(window), EditorFont { family: metrics.font_family, weight: gpui::FontWeight::BOLD, size: 13.5, line_height: golden });
         assert_eq!(workbench.global_editor_font_info().line_height, golden);
     });
     std::fs::remove_dir_all(dir).unwrap();
