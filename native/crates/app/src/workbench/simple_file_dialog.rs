@@ -1,6 +1,7 @@
 //! workbench/services/dialogs: simpleFileDialog.ts, the quick pick file dialog that `files.simpleDialog.enable` shows
-//! in place of the native panel. Paths are POSIX strings, as the `file` URIs upstream holds; a folder keeps its
-//! trailing slash. The file system is read synchronously, so no update is ever pending (`updatingPromise`).
+//! in place of the native panel. Paths are the paths of the `file` URIs upstream holds (`/c:/a` on Windows), POSIX
+//! strings; a folder keeps its trailing slash. The input box shows them as `pathFromUri` does, with `\` on Windows.
+//! The file system is read synchronously, so no update is ever pending (`updatingPromise`).
 
 use std::path::PathBuf;
 
@@ -95,13 +96,13 @@ impl Workbench {
 
     /// `getOptions` and `pickResource`.
     fn show_simple_file_dialog(&mut self, dialog: FileDialog, save: bool, reply: oneshot::Sender<Vec<PathBuf>>, window: &mut Window, cx: &mut Context<Self>) {
-        let user_home = self.preferred_home().to_string_lossy().into_owned();
-        let true_home = std::env::var("HOME").unwrap_or_else(|_| user_home.clone());
-        let default = dialog.default_path.as_ref().map_or(user_home, |path| path.to_string_lossy().into_owned());
+        let user_home = remote_uri_from(&self.preferred_home().to_string_lossy());
+        let true_home = std::env::var("HOME").map_or_else(|_| user_home.clone(), |home| remote_uri_from(&home));
+        let default = dialog.default_path.as_ref().map_or(user_home, |path| remote_uri_from(&path.to_string_lossy()));
         let mut home_dir = default.clone();
         let ext = extname(&home_dir);
         let mut trailing = None;
-        if !std::fs::metadata(&default).is_ok_and(|stat| stat.is_dir()) {
+        if !std::fs::metadata(fs_path(&default)).is_ok_and(|stat| stat.is_dir()) {
             home_dir = dirname(&default);
             trailing = Some(basename(&default));
         }
@@ -211,7 +212,7 @@ impl Workbench {
         if let Some(Owner::SimpleFileDialog(state)) = self.quick_inputs.owner_mut(id)
             && let Some(reply) = state.reply.take()
         {
-            let _ = reply.send(paths.iter().map(|path| PathBuf::from(remove_trailing_separator(&add_trailing_separator(path)))).collect());
+            let _ = reply.send(paths.iter().map(|path| fs_path(&remove_trailing_separator(&add_trailing_separator(path)))).collect());
         }
         self.hide_quick_input_by_id(id, window, cx);
         self.quick_inputs.remove(id);
@@ -243,7 +244,7 @@ impl Workbench {
                 if !create {
                     return self.resolve_simple_file_dialog(dialog, vec![path], window, cx);
                 }
-                match std::fs::create_dir_all(&path) {
+                match std::fs::create_dir_all(fs_path(&path)) {
                     Ok(()) => self.resolve_simple_file_dialog(dialog, vec![path], window, cx),
                     Err(error) => {
                         if let Some(pick) = self.quick_inputs.get_mut(dialog) {
@@ -480,7 +481,7 @@ impl SimpleFileDialog {
         let new_folder_is_parent = is_equal_or_parent_ignore_case(&self.current_folder, &dirname(value_uri));
         let new_folder_is_unrelated = !new_folder_is_parent && !new_folder_is_sub_folder;
         if (!new_folder_is_old_folder && (ends_with_slash(value) || new_folder_is_parent || new_folder_is_unrelated)) || reset {
-            let is_directory = std::fs::metadata(value_uri).is_ok_and(|stat| stat.is_dir());
+            let is_directory = std::fs::metadata(fs_path(value_uri)).is_ok_and(|stat| stat.is_dir());
             if is_directory && basename(value_uri) != "." && ends_with_slash(value) {
                 let folder = if ends_with_slash(value_uri) { value_uri.to_owned() } else { add_trailing_separator(value_uri) };
                 return updated(self.update_items(pick, &folder, false, None));
@@ -496,7 +497,7 @@ impl SimpleFileDialog {
             let is_drive = value.len() == 2 && value.as_bytes()[0].is_ascii_alphabetic() && value.as_bytes()[1] == b':';
             if !equals_ignore_case(&current_folder_without_sep, &input_uri_dirname_without_sep)
                 && (!is_drive || !equals_ignore_case(&prefix(&path_from(&self.current_folder, false), char_len(value)), value))
-                && std::fs::metadata(&input_uri_dirname).is_ok_and(|stat| stat.is_dir())
+                && std::fs::metadata(fs_path(&input_uri_dirname)).is_ok_and(|stat| stat.is_dir())
             {
                 self.bad_path = None;
                 let folder = if ends_with_slash(&input_uri_dirname) { input_uri_dirname } else { add_trailing_separator(&input_uri_dirname) };
@@ -629,8 +630,8 @@ impl SimpleFileDialog {
             pick.validation_message = Some("Please enter a valid path.".into());
             return Validation::Invalid;
         };
-        let stat_dirname = std::fs::metadata(dirname(uri)).ok();
-        let stat = std::fs::metadata(uri).ok();
+        let stat_dirname = std::fs::metadata(fs_path(&dirname(uri))).ok();
+        let stat = std::fs::metadata(fs_path(uri)).ok();
         let invalid = |pick: &mut QuickInput, message: &str| {
             pick.validation_message = Some(message.into());
             Validation::Invalid
@@ -665,7 +666,7 @@ impl SimpleFileDialog {
         let is_save = trailing.is_some();
         let mut new_folder = new_folder.to_owned();
         let mut result = false;
-        if std::fs::metadata(&new_folder).is_ok_and(|stat| !stat.is_dir()) {
+        if std::fs::metadata(fs_path(&new_folder)).is_ok_and(|stat| !stat.is_dir()) {
             trailing = Some(basename(&new_folder));
             new_folder = dirname(&new_folder);
             result = true;
@@ -699,13 +700,13 @@ impl SimpleFileDialog {
     /// `createItems`: `..` first, then the folders, then the files the filters let through.
     fn create_items(&self, current_folder: &str) -> Vec<FileItem> {
         let mut items = Vec::new();
-        for entry in std::fs::read_dir(current_folder).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(fs_path(current_folder)).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !self.show_dot_files && name.starts_with('.') {
                 continue;
             }
             let full_path = join_path(current_folder, &name);
-            if std::fs::metadata(&full_path).is_ok_and(|stat| stat.is_dir()) {
+            if std::fs::metadata(fs_path(&full_path)).is_ok_and(|stat| stat.is_dir()) {
                 items.push(FileItem { label: name, path: add_trailing_separator(&full_path), is_folder: true, pickable: self.allow_folders });
             } else if self.allow_files && self.filter_file(&full_path) {
                 items.push(FileItem { label: name, path: full_path, is_folder: false, pickable: true });
@@ -713,7 +714,7 @@ impl SimpleFileDialog {
         }
         items.sort_by(|one, two| two.is_folder.cmp(&one.is_folder).then_with(|| locale_compare(&trim_trailing_slash(&one.label), &trim_trailing_slash(&two.label))));
         let parent = dirname(current_folder);
-        if parent != current_folder && std::fs::exists(&parent).unwrap_or(false) {
+        if parent != current_folder && std::fs::exists(fs_path(&parent)).unwrap_or(false) {
             items.insert(0, FileItem { label: "..".into(), path: add_trailing_separator(&parent), is_folder: true, pickable: false });
         }
         items
@@ -726,7 +727,7 @@ impl SimpleFileDialog {
 
 fn quick_pick_item(handle: i64, item: &FileItem) -> Item {
     // `..` has no icon classes.
-    let file_icon = (item.label != "..").then(|| PathBuf::from(&item.path));
+    let file_icon = (item.label != "..").then(|| fs_path(&item.path));
     Item { handle, label: item.label.clone(), pickable: item.pickable, file_icon, folder_icon: item.is_folder, ..Item::default() }
 }
 
@@ -749,7 +750,7 @@ fn can_create_folder(uri: &str) -> bool {
         if parent == candidate {
             return false;
         }
-        match std::fs::metadata(&parent) {
+        match std::fs::metadata(fs_path(&parent)) {
             Ok(stat) => return stat.is_dir(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => candidate = parent,
             Err(_) => return false,
@@ -790,13 +791,24 @@ fn trim_trailing_slash(path: &str) -> String {
     }
 }
 
-/// `pathFromUri`.
+/// `pathFromUri`: on Windows the `fsPath` with its drive letter upper case and `\` separators.
 fn path_from(path: &str, end_with_separator: bool) -> String {
-    let mut result = path.replace('\n', "").replace('\\', "/");
+    let (mut result, separator) = match cfg!(windows) {
+        true => (crate::quick_input::normalize_drive_letter(&config::uri::fs_path("file", "", path)).replace('\n', "").replace('/', "\\"), '\\'),
+        false => (path.replace('\n', "").replace('\\', "/"), '/'),
+    };
     if end_with_separator && !ends_with_slash(&result) {
-        result.push('/');
+        result.push(separator);
     }
     result
+}
+
+/// Where the file system finds a dialog path; the path itself off Windows.
+fn fs_path(path: &str) -> PathBuf {
+    match cfg!(windows) {
+        true => PathBuf::from(path_from(path, false)),
+        false => PathBuf::from(path),
+    }
 }
 
 fn path_append(uri: &str, additional: &str) -> String {
@@ -818,14 +830,20 @@ fn remote_uri_from(path: &str) -> String {
     if path.starts_with('/') { path } else { format!("/{path}") }
 }
 
-/// `resources.dirname`: POSIX `dirname`, the trailing slash ignored.
+/// `resources.dirname`: POSIX `dirname`, the trailing slash ignored; on Windows a drive's root (`/c:/`) is its own.
 fn dirname(path: &str) -> String {
     let trimmed = path.trim_end_matches('/');
     if trimmed.is_empty() {
         return if path.starts_with('/') { "/".into() } else { ".".into() };
     }
+    let bytes = trimmed.as_bytes();
+    let drive = cfg!(windows) && bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':';
+    if drive && trimmed.len() == 3 {
+        return format!("{trimmed}/");
+    }
     match trimmed.rfind('/') {
         Some(0) => "/".into(),
+        Some(3) if drive => trimmed[..4].to_owned(),
         Some(index) => trimmed[..index].trim_end_matches('/').to_owned(),
         None => ".".into(),
     }
@@ -883,7 +901,8 @@ fn normalize(path: &str) -> String {
         }
     }
     let mut result = format!("/{}", segments.join("/"));
-    if path.ends_with('/') && !segments.is_empty() {
+    let drive_only = cfg!(windows) && segments.len() == 1 && segments[0].len() == 2 && segments[0].ends_with(':');
+    if (path.ends_with('/') && !segments.is_empty()) || drive_only {
         result.push('/');
     }
     result

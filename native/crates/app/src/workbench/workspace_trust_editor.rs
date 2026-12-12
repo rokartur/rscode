@@ -680,7 +680,6 @@ fn trusted_entries_sort_workspace_files_last_and_mark_the_parents_of_the_window(
 /// workspaceTrustEditor.ts `addTrustedUri`: Add Folder trusts the picked folder and selects its row.
 #[cfg(test)]
 #[gpui::test]
-#[cfg_attr(windows, ignore = "the simple dialog has no drive paths or `\\` separator yet (port/ledger.md M24)")]
 fn add_folder_trusts_the_picked_folder_and_selects_its_row(cx: &mut gpui::TestAppContext) {
     let (dir, workbench, cx) = trust_editor_window("trust-add-folder", cx);
     std::fs::create_dir_all(dir.join("new")).unwrap();
