@@ -881,7 +881,8 @@ mod tests {
         cx.run_until_parked();
         let unpinned = second.update(cx, |workbench, _, _| workbench.unpinned_containers(super::Part::SideBar)).unwrap();
         assert_eq!(unpinned, ["workbench.view.search"]);
-        std::fs::remove_dir_all(dir).unwrap();
+        // The windows still hold state.vscdb open, which Windows refuses to delete.
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// activitybarPart.test.ts 'a bar keeps showing the view container of an extension when the pinned view containers
