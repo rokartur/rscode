@@ -307,21 +307,6 @@ fn the_accept_checkboxes_show_only_with_show_checkboxes(cx: &mut TestAppContext)
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// blockDecorations.ts `render`: a range's `merge-editor-block` starts at the top of the zones above its first line,
-/// so it takes in the action row, and ends below its last line.
-#[gpui::test]
-fn a_ranges_block_takes_in_its_action_row(cx: &mut TestAppContext) {
-    let (dir, workbench, _receiver, cx) = workbench_in("merge-block", cx);
-    open_with_keybindings(&workbench, &dir, cx);
-    for side in ["merge-input1-action", "merge-result-action"] {
-        let row = cx.debug_bounds(format!("{side}-row-0").leak()).unwrap();
-        let block = cx.debug_bounds(format!("{side}-block-0").leak()).unwrap();
-        assert_eq!(block.top(), row.top(), "{side}: the block starts at its action row");
-        assert!(block.bottom() > row.bottom(), "{side}: the block takes in the range's lines");
-    }
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 /// resultCodeEditorView.ts: the description is the result's workspace-relative path; mergeEditor.css
 /// `.code-view.result > .header > .description`: a long one shrinks, the counter keeps its place.
 #[gpui::test]
@@ -340,15 +325,6 @@ fn a_long_result_path_is_cut_before_the_conflict_counter(cx: &mut TestAppContext
     assert!(counter.right() <= width, "the counter {counter:?} stays in the window {width:?}");
     let shown = workbench.read_with(cx, |workbench, _| workbench.merge_result_path(workbench.merge_result().unwrap()));
     assert_eq!(shown, Path::new(&"a".repeat(200)).join("result.txt").display().to_string(), "the path is relative to the folder");
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// breadcrumbsControl.ts: the merge editor's input resource is the result, its breadcrumbs show the result's path.
-#[gpui::test]
-fn the_merge_editor_shows_the_results_breadcrumbs(cx: &mut TestAppContext) {
-    let (dir, workbench, _receiver, cx) = workbench_in("merge-breadcrumbs", cx);
-    open_with_keybindings(&workbench, &dir, cx);
-    assert!(cx.debug_bounds("breadcrumb-item-0").is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

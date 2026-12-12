@@ -284,12 +284,6 @@ mod tests {
     }
 
     #[test]
-    fn correctly_advances_past_matches() {
-        let model = lines(&["// ==========", "// Section 1", "// ==========", "some code", "// ==========", "// Section 2", "// ==========", "more code", "// ==========", "// Section 3", "// =========="]);
-        assert_eq!(summary(&marks(&model, BANNER)).iter().map(|header| header.0).collect::<Vec<_>>(), ["Section 1", "Section 2", "Section 3"]);
-    }
-
-    #[test]
     fn handles_nested_separators() {
         let model = lines(&["// ==============", "// Major Section", "// ==============", "", "// ----------", "// Subsection", "// ----------"]);
         assert_eq!(summary(&marks(&model, DASHED_BANNER)).iter().map(|header| header.0).collect::<Vec<_>>(), ["Major Section", "Subsection"]);

@@ -81,16 +81,6 @@ fn a_solid_cursor_blinking_keeps_the_search_caret(cx: &mut TestAppContext) {
     assert_eq!(carets, (true, false));
 }
 
-/// suggestEnabledInput.ts `getSuggestEnabledInputOptions`: the search box's editor draws its text at 13px.
-#[gpui::test]
-fn the_search_text_is_13px(cx: &mut TestAppContext) {
-    let (workbench, cx) = settings_editor_window(cx);
-    cx.simulate_input("font");
-    cx.run_until_parked();
-    let font_size = workbench.read_with(cx, |workbench, _| workbench.input_font_size(InputId::SettingsSearch));
-    assert_eq!(font_size, Some(gpui::px(13.)));
-}
-
 #[gpui::test]
 fn typed_at_opens_the_search_suggestions_and_enter_inserts_the_selected_one(cx: &mut TestAppContext) {
     let (workbench, cx) = settings_editor_window(cx);

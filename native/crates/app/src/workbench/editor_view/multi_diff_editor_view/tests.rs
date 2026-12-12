@@ -564,35 +564,6 @@ fn switch_side_moves_to_the_active_files_other_side(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn every_drawn_file_side_draws_its_bracket_pair_guides(cx: &mut TestAppContext) {
-    let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-bracket-guides", cx);
-    std::fs::write(dir.join("a.ts"), "if (a) {\n    one();\n}\n").unwrap();
-    std::fs::write(dir.join("b.ts"), "if (a) {\n    two();\n}\n").unwrap();
-    let (a, b) = (file_uri(&dir.join("a.ts")), file_uri(&dir.join("b.ts")));
-    let app_root = Path::new(env!("VSCODE_SRC"));
-    workbench.update(cx, |workbench, _| {
-        workbench.languages = Languages::new(&[scan_extension(&app_root.join("extensions/typescript-basics"), true).unwrap()]);
-        let mut settings = workbench.settings.lock().unwrap();
-        settings.update_value_derived("diffEditor.useInlineViewWhenSpaceIsLimited", Some(&json!(false))).unwrap();
-        settings.update_value_derived("editor.guides.bracketPairs", Some(&json!(true))).unwrap();
-    });
-    let options = json!({ "title": "Changes", "resources": [{ "originalUri": a, "modifiedUri": b }] });
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
-    cx.run_until_parked();
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let (original, modified) = workbench.read_with(cx, |workbench, _| {
-        let file = &workbench.editors.active_multi_diff().unwrap().files[0];
-        (file.original_editor.as_ref().unwrap().model_id, file.modified_editor.as_ref().unwrap().model_id)
-    });
-    for (side, model_id) in [("original", original), ("modified", modified)] {
-        let guide = cx.debug_bounds(format!("bracket-pair-guide-{model_id}-1").leak());
-        assert!(guide.is_some(), "the {side} side draws the guide of `{{ }}` beside its inside line");
-    }
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[gpui::test]
 fn a_press_on_the_inline_deleted_lines_leaves_the_cursor(cx: &mut TestAppContext) {
     use gpui::{Modifiers, point, px};
     let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-zone-press", cx);

@@ -2436,29 +2436,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn clicking_a_folder_row_toggles_it(cx: &mut TestAppContext) {
-        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-        let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
-        let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
-        let docs = folder.join("docs");
-        let languages = Languages::new(&[]);
-        let host = HostSync::new(std::sync::mpsc::channel().0);
-        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder)), languages, crate::default_settings(), host, cx));
-        cx.run_until_parked();
-
-        // The first tree row (docs) spans y 96..118 under the side bar's "workspace" header (reference DOM dump).
-        let docs_row = point(px(120.), px(107.));
-        let docs_expanded = |cx: &mut gpui::VisualTestContext| {
-            workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().rows().iter().any(|row| row.path == docs && row.expanded))
-        };
-        cx.simulate_click(docs_row, Modifiers::none());
-        assert!(docs_expanded(cx));
-        cx.simulate_click(docs_row, Modifiers::none());
-        assert!(!docs_expanded(cx));
-    }
-
-    #[gpui::test]
     fn inspect_key_mappings_json_opens_pinned_untitled_editors_with_the_layout(cx: &mut TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();

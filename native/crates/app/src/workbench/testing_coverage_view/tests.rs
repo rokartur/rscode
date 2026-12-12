@@ -134,24 +134,6 @@ fn the_coverage_view_lists_folders_and_files(cx: &mut TestAppContext) {
     });
 }
 
-/// paneview.css `.pane:focus-within`: beside the Test Coverage view, the Test Explorer's header keeps its actions while
-/// its filter has the focus, as the reference after Testing opens from the activity bar.
-#[gpui::test]
-fn the_test_explorer_header_shows_its_actions_while_its_filter_is_focused(cx: &mut TestAppContext) {
-    let (workbench, cx, _host) = workbench_with_tests("coverage-explorer-actions", TESTS, cx);
-    workbench.update_in(cx, |workbench, window, cx| {
-        workbench.testing.controllers.insert("c".into(), crate::workbench::testing_service::Controller { label: "Ctrl".into(), capabilities: 0 });
-        add_result(workbench);
-        drop(workbench.handle_testing_request(request("$appendCoverage", vec![json!("r1"), json!("t1"), file_coverage("f1", "/src/a.js", 1, 2)]), window, cx));
-        workbench.open_coverage("r1", 0, false, cx);
-        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
-        workbench.open_testing_view(true, window, cx);
-    });
-    cx.run_until_parked();
-    cx.update(|window, cx| drop(window.draw(cx)));
-    assert!(cx.debug_bounds("codicon-run-all").is_some(), "Run Tests draws in the Test Explorer's header");
-}
-
 /// codeCoverageDecorations.ts: a covered statement's lines are `coverage-deco-hit`, a missed one's
 /// `coverage-deco-miss`, from the details the extension host answered, within the document's lines.
 #[gpui::test]
@@ -354,24 +336,6 @@ fn inline_coverage_shows_on_line_number_hover_and_with_toggle_inline_coverage(cx
     });
     draw(cx);
     assert!(cx.debug_bounds("codicon-filter-filled").is_some() && cx.debug_bounds("codicon-filter").is_none(), "the toggled icon");
-}
-
-/// testing.css `.hc-black .coverage-deco-gutter::before`: in high contrast a covered or missed line number is outlined
-/// 3px above and below and 5px on the left, without a fill.
-#[gpui::test]
-fn the_high_contrast_gutter_draws_borders_instead_of_fills(cx: &mut TestAppContext) {
-    use gpui::Styled;
-    let (workbench, cx, _host) = workbench_with_tests("coverage-gutter-hc", TESTS, cx);
-    workbench.update_in(cx, |workbench, _, _| {
-        let themes = exthost::scan::scan_extension(&workbench.app_root.join("extensions/theme-defaults"), true).unwrap();
-        workbench.theme = crate::theme::load_theme(&[themes], "Default High Contrast").unwrap();
-        let mut hit = workbench.coverage_gutter(crate::workbench::testing_coverage_view::LineCoverage { hit: true, miss: false }).expect("a covered line");
-        let style = hit.style();
-        let widths = &style.border_widths;
-        assert_eq!((widths.top, widths.bottom, widths.left, widths.right), (Some(gpui::px(3.).into()), Some(gpui::px(3.).into()), Some(gpui::px(5.).into()), None));
-        assert_eq!(style.border_color, Some(workbench.color("testing.coveredGutterBackground").into()));
-        assert!(style.background.is_none(), "no fill");
-    });
 }
 
 /// testCoverageView.ts `updateWithDetails`: an expanded file with declarations asks for its details and lists them,

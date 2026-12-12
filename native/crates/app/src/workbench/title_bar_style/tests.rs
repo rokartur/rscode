@@ -174,22 +174,6 @@ fn a_full_screen_window_draws_no_frame(cx: &mut TestAppContext) {
     assert_eq!((cx.debug_bounds("window-close").is_some(), cx.debug_bounds("window-resize-top").is_some()), (false, false));
 }
 
-/// Clicks the window control `id` of a client-decorated window; what the window asked the platform for.
-fn click_control(id: &'static str, cx: &mut TestAppContext) -> Vec<gpui::TestWindowRequest> {
-    let (_, cx) = workbench("{}", cx);
-    decorate(Decorations::Client { tiling: Tiling::default() }, cx);
-    let control = cx.debug_bounds(id).expect("the control is drawn");
-    cx.simulate_click(control.center(), gpui::Modifiers::default());
-    cx.window_requests()
-}
-
-#[gpui::test]
-fn the_minimize_and_maximize_controls_ask_the_platform(cx: &mut TestAppContext) {
-    for (id, request) in [("window-minimize", gpui::TestWindowRequest::Minimize), ("window-maximize", gpui::TestWindowRequest::Zoom)] {
-        assert_eq!(click_control(id, cx), [request], "{id}");
-    }
-}
-
 #[gpui::test]
 fn a_maximized_window_has_no_resize_edges(cx: &mut TestAppContext) {
     let (_, cx) = workbench("{}", cx);

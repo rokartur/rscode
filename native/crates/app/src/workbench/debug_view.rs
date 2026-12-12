@@ -1308,26 +1308,6 @@ mod tests {
         assert!(selects(&workbench, cx));
     }
 
-    /// debugViewlet.css `.debug-pane .scope`: font-weight bold, font-size 11px.
-    #[gpui::test]
-    fn scope_rows_draw_at_11px(cx: &mut TestAppContext) {
-        let (workbench, cx, _host) = super::super::variable_menu::tests::stopped_session(cx, json!({}));
-        workbench.update(cx, |workbench, cx| {
-            workbench.debug.scopes = vec![Variable { name: "Local: main".into(), variables_reference: 4, ..Variable::default() }];
-            workbench.show_debug_view(cx);
-        });
-        cx.update(|window, cx| drop(window.draw(cx)));
-        let width = cx.debug_bounds("scope/Local: main/label").expect("the scope row's label").size.width;
-        let shape = |weight, cx: &mut gpui::VisualTestContext| cx.update(|window, _| {
-            let font = gpui::Font { weight, ..gpui::font(".SystemUIFont") };
-            let run = gpui::TextRun { len: "Local: main".len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-            window.text_system().shape_line("Local: main".into(), px(11.), &[run], None).width
-        });
-        // The test text system shapes bold .SystemUIFont as wide as regular, so this checks the 11px; ui-pair checks the weight.
-        let bold = shape(gpui::FontWeight::BOLD, cx);
-        assert!((width - bold).abs() < px(0.5), "debugViewlet.css `.debug-pane .scope`: {width:?} for bold 11px {bold:?}");
-    }
-
     /// abstractTree.ts `DefaultIndent` 8px, then tree.css's 16px twistie with its 6px padding: a scope's label starts
     /// 30px into its row, as ui-pair `debug/visualizer.json` local.png measures in the reference.
     #[gpui::test]

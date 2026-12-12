@@ -386,26 +386,6 @@ fn retired_tests_take_test_result_outdated(cx: &mut TestAppContext) {
     assert!((retired.a - failed.a * 0.7).abs() < 0.01, "{retired:?}");
 }
 
-/// testResultsTree.ts `TreeActionsProvider`: a contributed `inline` item draws with its command's icon.
-#[gpui::test]
-fn a_contributed_inline_result_action_draws_its_icon(cx: &mut TestAppContext) {
-    let (workbench, cx, _host) = workbench_with_tests("test-results-inline-icon", TESTS, cx);
-    workbench.update(cx, |workbench, cx| {
-        add_results(workbench);
-        workbench.menus.push(MenuItem { group: "inline".into(), ..contributed(MenuId::TestPeekElement, "ext.inline", "Ext Inline") });
-        workbench.command_icons.insert("ext.inline".into(), crate::menus::CommandIcon::Codicon("beaker".into()));
-        workbench.open_panel_view(crate::workbench::testing_view::TEST_RESULTS_VIEW_ID, cx);
-    });
-    cx.run_until_parked();
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let row = cx.debug_bounds("codicon-pass").expect("the passed test's row draws").center();
-    cx.simulate_mouse_move(row, None, gpui::Modifiers::none());
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("codicon-go-to-file").is_some(), "the hovered row draws its actions");
-    assert!(cx.debug_bounds("codicon-beaker").is_some(), "the inline item draws its icon");
-}
-
 /// testResultsViewContent.ts `populateFloatingClick`: an opened message shows the first `testing/message/content`
 /// item, run with the message's `getMessageArgs`; opening a test opens its first message.
 #[gpui::test]

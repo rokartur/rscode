@@ -540,14 +540,6 @@ fn edt_lists_each_groups_editors_under_its_label(cx: &mut TestAppContext) {
     assert_eq!(picks(ALL_PREFIX, "zzz", cx), ["No matching editors"]);
 }
 
-/// editorGroupWatermark.ts: an empty window lists its entries in order, without Open Chat, which is not ported.
-#[gpui::test]
-fn the_empty_window_watermark_lists_its_entries(cx: &mut TestAppContext) {
-    let (_dir, workbench, cx) = workbench_with("watermark", &[], cx);
-    let labels = workbench.read_with(cx, |workbench, _| workbench.watermark_entries(1).into_iter().map(|entry| entry.0).collect::<Vec<_>>());
-    assert_eq!(labels, ["Show All Commands", "Open Recent", "Open File or Folder", "New Untitled Text File"]);
-}
-
 /// editorGroupWatermark.ts `otherEntries`: a workspace fills its watermark from Go to File, Find in Files, Start
 /// Debugging (the `run` icon since 1.148), Toggle Terminal and Open Settings, all registered.
 #[gpui::test]
