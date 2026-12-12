@@ -279,7 +279,7 @@ impl Workbench {
     }
 
     /// fileCommands.ts REMOVE_ROOT_FOLDER_COMMAND_ID: `getMultiSelectedResources` kept to the workspace folders, a
-    /// root of any scheme (`extUri.isEqual` with each folder's `uri`).
+    /// root of any scheme (`extUri.isEqual` with each folder's `uri`, as `folder_key` compares).
     pub(super) fn selected_roots(&self, args: &[Value], window: &Window) -> Vec<WorkspaceFolder> {
         let folders = self.workspace().map(|workspace| workspace.folders.clone()).unwrap_or_default();
         if let Some(tree) = self.folder.as_ref().filter(|_| self.explorer.focus.is_focused(window)) {
@@ -290,11 +290,12 @@ impl Workbench {
             }
         }
         let argument = args.first().filter(|uri| uri["path"].is_string()).and_then(|uri| Uri::from_json(uri).ok());
-        let is_selected = |folder: &WorkspaceFolder| match &argument {
-            Some(uri) => folder_key(folder) == folder_key(&WorkspaceFolder::new(uri.clone(), String::new())),
-            None => self.editors.active().is_some_and(|editor| editor.document().scheme == "file" && folder.local_path() == Some(editor.document().path.as_path())),
+        let argument = argument.map(|uri| WorkspaceFolder::new(uri, String::new()));
+        let Some(resource) = argument.or_else(|| self.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| WorkspaceFolder::file(editor.document().path.clone(), String::new()))) else {
+            return Vec::new();
         };
-        folders.into_iter().filter(|folder| is_selected(folder)).collect()
+        let key = folder_key(&resource);
+        folders.into_iter().filter(|folder| folder_key(folder) == key).collect()
     }
 
     /// fileCommands.ts `resourcesToClipboard`: one path per line, with `explorer.copyPathSeparator` or

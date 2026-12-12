@@ -44,16 +44,15 @@ impl Workbench {
         self.quick_access.editor_history.entries.first().cloned()
     }
 
-    /// historyService.ts `getLastActiveWorkspaceRoot` with the dialog's `file` scheme filter: the one folder, or the
-    /// folder of the most recent editor that is in one, else the first folder, of those on the local disk.
-    fn last_active_root(&self) -> Option<PathBuf> {
-        let folders = &self.workspace()?.folders;
-        if let [folder] = folders.as_slice() {
+    /// historyService.ts `getLastActiveWorkspaceRoot(Schemas.file)`: the one folder, or the nearest folder
+    /// (`getWorkspaceFolder`) of the most recent editor that is in one, else the first folder, of those on the local disk.
+    pub(super) fn last_active_root(&self) -> Option<PathBuf> {
+        let workspace = self.workspace()?;
+        if let [folder] = workspace.folders.as_slice() {
             return folder.local_path().map(Path::to_path_buf);
         }
-        let mut local = folders.iter().filter_map(|folder| folder.local_path());
-        let in_folder = self.quick_access.editor_history.entries.iter().find_map(|entry| local.clone().find(|folder| entry.starts_with(folder)));
-        in_folder.or(local.next()).map(Path::to_path_buf)
+        let in_folder = self.quick_access.editor_history.entries.iter().find_map(|entry| workspace.folder_of_resource("file", entry)?.local_path());
+        in_folder.or_else(|| workspace.folders.iter().find_map(|folder| folder.local_path())).map(Path::to_path_buf)
     }
 
     /// `preferredHome`: an absolute `files.dialog.defaultPath` that exists, else the user home.

@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+use config::workspace::local_folder_key;
 use exthost::session::ForwardedRequest;
 use futures::channel::oneshot;
 use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
@@ -1197,9 +1198,10 @@ impl Workbench {
         receiver
     }
 
-    /// debugService.ts `onWillRemoveFolders`: the sessions whose root is one of `folders`.
+    /// debugService.ts `onWillRemoveFolders`: the sessions whose root is one of `folders` (`extUri.isEqual`, path case
+    /// kept on Linux).
     fn sessions_in_folders(&self, folders: &[PathBuf]) -> Vec<String> {
-        let in_folders = |session: &&Session| session.folder_uri.as_ref().and_then(crate::debug::configuration_folder).is_some_and(|root| folders.iter().any(|folder| super::workspace_editing::same_path(folder, &root)));
+        let in_folders = |session: &&Session| session.folder_uri.as_ref().and_then(crate::debug::configuration_folder).is_some_and(|root| folders.iter().any(|folder| local_folder_key(folder) == local_folder_key(&root)));
         self.debug.sessions.iter().filter(in_folders).map(|session| session.id.clone()).collect()
     }
 

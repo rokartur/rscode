@@ -118,6 +118,33 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
     assert_eq!(icons, [(Some(dir.join("a")), true), (Some(dir.join("c")), true)]);
 }
 
+/// fileCommands.ts REMOVE_ROOT_FOLDER_COMMAND_ID with a folder's URI, then configurationService.ts `doUpdateFolders`:
+/// both compare with `extUri.isEqual`, so on Linux, whose disk provider is `PathCaseSensitive`, only the folder in the
+/// argument's case leaves; elsewhere both entries are one folder.
+#[gpui::test]
+fn removing_a_root_takes_the_folder_in_the_arguments_path_case_only(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-two-case-roots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for folder in ["User", "Folder", "folder"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let file = dir.join("w.code-workspace");
+    std::fs::write(&file, json!({ "folders": [{ "path": "Folder" }, { "path": "folder" }] }).to_string()).unwrap();
+    let workspace = Workspace::open(file);
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.run_until_parked();
+    let folder_names = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| folder.name.clone()).collect::<Vec<_>>());
+    let (opened, left) = if cfg!(target_os = "linux") { (vec!["Folder", "folder"], vec!["folder"]) } else { (vec!["Folder"], Vec::new()) };
+    assert_eq!(folder_names(cx), opened);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("removeRootFolder", vec![Uri::file(&dir.join("Folder").to_string_lossy()).to_json()], window, cx)));
+    cx.run_until_parked();
+    assert_eq!(folder_names(cx), left);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// mainThreadWorkspace.ts `$updateWorkspaceFolders` with a folder of a file system provider (the fsprovider sample's
 /// `memfs:/`): the workspace file stores it by its URI and the window has it as a folder of that scheme.
 #[gpui::test]
@@ -373,11 +400,21 @@ fn removing_roots_takes_the_focused_selection_and_never_an_editor_that_is_not_th
         workbench.editors.open(document, false);
     });
     assert_eq!(roots(&workbench, cx), Vec::<String>::new(), "an untitled model at a root's path is not that root");
+    // `extUri.isEqual` as with the argument: path case counts only on a `PathCaseSensitive` provider, the Linux disk.
+    workbench.update_in(cx, |workbench, _, _| {
+        let mut document = TextDocument::untitled(&dir.join("Folder"), "", None, &workbench.languages, &workbench.settings.lock().unwrap());
+        document.scheme = "file".into();
+        workbench.editors.open(document, false);
+    });
+    let other_case = if cfg!(target_os = "linux") { Vec::<String>::new() } else { vec!["folder".to_owned()] };
+    assert_eq!(roots(&workbench, cx), other_case, "the active file editor compares as the argument does");
+    let argument = workbench.update_in(cx, |workbench, window, _| workbench.selected_roots(&[Uri::file(&dir.join("Folder").to_string_lossy()).to_json()], window).into_iter().map(|folder| folder.name).collect::<Vec<_>>());
+    assert_eq!(argument, other_case);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A folder of another scheme is read by its file system provider (none here), never from the disk at its path:
-/// search, quick open's relative paths, the terminal and file dialog folders, debug and tasks, and the folder's
+/// search, quick open's relative paths, the terminal and file dialog folders, debug, and the folder's
 /// extension recommendations take the `file` folder only (searchService.ts by scheme, historyService.ts
 /// `getLastActiveWorkspaceRoot(Schemas.file)`, workspaceExtensionsConfig.ts through the file service).
 #[gpui::test]
@@ -399,8 +436,6 @@ fn disk_readers_leave_out_a_folder_of_another_scheme(cx: &mut TestAppContext) {
     assert_eq!(dialog_path, folder, "a file dialog starts in the file folder");
     assert_eq!(debug_folders, [dir.join("folder")], "debug lists the file folder only");
     assert_eq!(recommended, ["pub.folder"], "extensions.json of the file folder only");
-    let resolved = workbench.read_with(cx, |workbench, _| workbench.resolve_variables(&json!("${workspaceFolder}"), None));
-    assert_eq!(resolved, Ok(json!(folder.to_string_lossy())), "without a folder: the first file folder (send sequence, tasks)");
     // fileCommands.ts `revealResourcesInOS` keeps local resources (`toLocalFileUri`); REMOVE_ROOT_FOLDER_COMMAND_ID compares the selection with each folder's URI.
     let vfs = workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders[0].clone());
     let selected = workbench.update_in(cx, |workbench, window, _| {
@@ -411,6 +446,61 @@ fn disk_readers_leave_out_a_folder_of_another_scheme(cx: &mut TestAppContext) {
     let task_folders: Vec<_> = workbench.update(cx, |workbench, _| workbench.configured_tasks().into_iter().map(|task| task.workspace_folder).collect());
     assert_eq!(task_folders, [Some(folder)], "the workspace file's task gets the file folder only");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `${workspaceFolder}` without a folder: terminalTaskSystem.ts `_executeCommand` gives a task `folders[0]`, of any
+/// scheme; terminal.sendSequence.contribution.ts resolves against `getLastActiveWorkspaceRoot(Schemas.file)`, which
+/// is none without a `file` folder.
+#[gpui::test]
+fn without_a_folder_a_task_takes_the_first_folder_and_send_sequence_a_file_folder(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_a_vfs_folder("default-folder", cx);
+    assert_eq!(send_workspace_folder(&dir.join("folder"), &workbench, cx), dir.join("folder").to_string_lossy(), "send sequence: the file folder");
+    let vfs = workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders[0].fs_path().to_path_buf());
+    let execution = json!({ "process": "rscode-no-such-task-process", "args": ["${workspaceFolder}"] });
+    let task = crate::tasks::configuration::Task { id: "no-folder".into(), label: "no-folder".into(), execution: Some(execution), ..Default::default() };
+    let args = workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.run_task(task, window, cx));
+        let id = workbench.terminal_view.active_instance_id().unwrap();
+        workbench.terminal_view.instance(id).unwrap().launch.args.clone()
+    });
+    assert_eq!(args, [vfs.to_string_lossy()], "a task: the first folder, the vfs one");
+    std::fs::remove_dir_all(dir).unwrap();
+    let (dir, workbench, cx) = workbench_with_folders("send-vfs-only", &["vfs"], json!({}), cx);
+    // terminal.sendSequence.contribution.ts resolves only `if (instance)`: no terminal, no error.
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.terminal.sendSequence", vec![json!({ "text": "${workspaceFolder}" })], window, cx)));
+    let notified = workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().map(|item| item.message.raw.clone()).collect::<Vec<_>>());
+    assert_eq!(notified, Vec::<String>::new(), "no terminal: nothing resolved");
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.terminal.sendSequence", vec![], window, cx)));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()), "no terminal: no sequence input");
+    // variableResolver.ts `getFolderUri`: no `file` folder to resolve against, so the error and nothing sent.
+    assert_eq!(send_workspace_folder(&dir, &workbench, cx), "", "send sequence: nothing without a file folder");
+    let errors = workbench.update(cx, |workbench, _| workbench.notifications.model.items.drain(..).map(|item| item.message.raw).collect::<Vec<_>>());
+    assert_eq!(errors, ["Variable workspaceFolder can not be resolved. Please open a folder."]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// historyService.ts `getLastActiveWorkspaceRoot` takes `getWorkspaceFolder` of the last editor: the nearest folder,
+/// not the first one in the list that holds it.
+#[gpui::test]
+fn send_sequence_takes_the_nearest_folder_of_the_last_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with_folders("nearest-root", &["folder", "folder/sub"], json!({}), cx);
+    workbench.update(cx, |workbench, _| workbench.quick_access.editor_history.entries.insert(0, dir.join("folder/sub/sub/marker.json")));
+    assert_eq!(send_workspace_folder(&dir, &workbench, cx), dir.join("folder/sub").to_string_lossy());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What `workbench.action.terminal.sendSequence` of `${workspaceFolder}` sends to a new active terminal.
+fn send_workspace_folder(dir: &Path, workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> String {
+    let received = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let sink = received.clone();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let launch = ShellLaunchConfig { extension_pty: true, cwd: dir.to_path_buf(), ..Default::default() };
+        let id = workbench.add_terminal_at(launch, crate::workbench::terminal_view::TerminalLocation::Panel { split_from: None }, window, cx);
+        workbench.terminal_view.instance_mut(id).unwrap().process_input = Some(Box::new(move |data: &str| sink.borrow_mut().push_str(data)));
+        workbench.terminal_view.set_active(id);
+        drop(workbench.execute_command("workbench.action.terminal.sendSequence", vec![json!({ "text": "${workspaceFolder}" })], window, cx));
+    });
+    received.take()
 }
 
 /// `fileService.watch` routes a folder by scheme, so no disk watcher covers a folder of another scheme: a clean model
