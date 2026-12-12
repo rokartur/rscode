@@ -440,7 +440,18 @@ fn an_extension_secondary_sidebar_command_opens_its_webview(cx: &mut TestAppCont
         assert!(workbench.containers_in(Part::AuxiliaryBar).contains(&id));
         assert!(!workbench.containers_in(Part::SideBar).contains(&id));
     });
-    assert!(receiver.try_iter().any(|message| message.method == "$resolveWebviewView" && message.args[1] == "tools.preview"));
+    let resolve = receiver.try_iter().find(|message| message.method == "$resolveWebviewView" && message.args[1] == "tools.preview").expect("the webview resolves");
+    workbench.update_in(cx, |workbench, window, cx| {
+        // Stand in for the webview page's did-focus event in the test window.
+        window.blur(cx);
+        workbench.webview_panel_mut(resolve.args[0].as_str().unwrap()).unwrap().focused = true;
+        assert_eq!(workbench.focused_part(window, cx), Some(crate::workbench::part_navigation::FocusPart::AuxiliaryBar));
+    });
+    run(&workbench, cx, id);
+    workbench.update_in(cx, |workbench, window, _| {
+        assert!(workbench.is_part_visible(Part::AuxiliaryBar));
+        assert!(workbench.editor_focus.is_focused(window));
+    });
 }
 
 /// A window with the contributed-panes fixture's containers (`portPanes` in the side bar, `portPanel` in the panel) and
