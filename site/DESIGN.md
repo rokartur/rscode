@@ -43,7 +43,7 @@ components:
 
 The site is the VS Code workbench with the product's case open in it. `TitleBar`, `ActivityBar`, `Explorer`, `Tabs`, `Breadcrumb` and `StatusBar` in `src/workbench.tsx` frame the page, and each page section is a file in the Explorer (the `files` list): scrolling the page is opening the next file. The first viewport is `benchmark.md (Working Tree)` as a side-by-side diff, with VS Code's measurements as removed lines and RSCode's as added lines.
 
-The visitor already knows this interface, so the chrome carries no explanation and the content carries the argument. Every figure is parsed from the repository `README.md` by `src/readme.ts`; the page states no number of its own. The built diff labels the VS Code pane with the `diff-removed` codicon where the approved comp (`.impeccable/mocks/diff.png`) drew a VS Code logo: the build is the rule.
+The visitor already knows this interface, so the chrome carries no explanation and the content carries the argument. Every figure is parsed from the repository `README.md` by `src/readme.ts`; the page states no number of its own. The built diff labels the VS Code pane with the `diff-removed` codicon where the approved comp drew a VS Code logo: the build is the rule.
 
 **Key Characteristics:**
 - Workbench chrome is the navigation: Explorer rows and tabs are the section links, the breadcrumb names the open file.

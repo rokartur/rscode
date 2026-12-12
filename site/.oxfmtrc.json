@@ -4,5 +4,5 @@
   "sortTailwindcss": {
     "stylesheet": "src/styles.css"
   },
-  "ignorePatterns": ["src/routeTree.gen.ts", "out", ".tanstack", ".impeccable", "*.md"]
+  "ignorePatterns": ["src/routeTree.gen.ts", "out", ".tanstack", "*.md"]
 }
