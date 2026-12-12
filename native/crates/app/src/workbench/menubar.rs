@@ -1,8 +1,11 @@
 //! The native macOS menu bar: `MenuId.MenubarMainMenu` as menubarControl.ts (electron-browser) sends it, built
 //! into the application menu as platform/menubar/electron-main/menubar.ts does, with its app and Window menus.
 
+mod focus;
 #[cfg(test)]
 mod tests;
+
+pub(super) use focus::{MenubarFocus, MenubarState, mnemonic, underlined_mnemonic};
 
 use std::collections::BTreeMap;
 
@@ -10,7 +13,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Action, AnyWindowHandle, App, Bounds, Context, Div, InteractiveElement, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, MouseButton, OsAction, ParentElement, Pixels, Rgba, SharedString, Styled, SystemMenuType, Window, WindowControlArea, actions, div, px,
+    Action, AnyWindowHandle, App, Bounds, Context, Div, InteractiveElement, IntoElement, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, MouseButton, OsAction, ParentElement, Pixels, Rgba, SharedString, Styled, SystemMenuType, Window, WindowControlArea, actions, div, px,
 };
 use gpui::prelude::{FluentBuilder, StatefulInteractiveElement};
 #[cfg(target_os = "macos")]
@@ -76,6 +79,8 @@ pub struct Menubar {
 /// menubarControl.ts `MAX_MENU_RECENT_ENTRIES` and `MAX_MENU_RECENT_LABEL_LENGTH`.
 const MAX_MENU_RECENT_ENTRIES: usize = 10;
 const MAX_MENU_RECENT_LABEL_LENGTH: usize = 120;
+/// The command of the custom menu bar's Open Recent entry `<index>` of `MenubarFocus::recent`.
+const OPEN_RECENT_ENTRY: &str = "openRecentMenuEntry/";
 
 /// Runs the menu actions in the window `menu_window` picks.
 pub fn install(cx: &mut App) {
@@ -213,13 +218,27 @@ impl Workbench {
         self.installed_menubar = Some(menubar);
     }
 
-    /// menubar.ts `createOpenRecentMenuItem`: an entry that fails to open leaves the list.
     fn open_recent_menu_entry(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, entry)) = self.installed_menubar.as_ref().and_then(|menubar| menubar.recent.get(index)).cloned() else { return };
-        if !self.open_window(vec![recent_openable(&entry)], None, false, window, cx) {
-            let uri = recently_opened::location(&entry).to_string();
+        self.open_recent_entry(&entry, window, cx);
+    }
+
+    /// menubar.ts `createOpenRecentMenuItem`: an entry that fails to open leaves the list.
+    fn open_recent_entry(&mut self, entry: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open_window(vec![recent_openable(entry)], None, false, window, cx) {
+            let uri = recently_opened::location(entry).to_string();
             recently_opened::remove(&mut self.shared_storage.lock().unwrap(), &[&uri]);
             self.recently_opened_changed(window, cx);
+        }
+    }
+
+    /// The commands of the custom menu bar's Open Recent entries, one per entry the menu can list.
+    pub(super) fn register_menubar_commands(&mut self) {
+        for index in 0..2 * MAX_MENU_RECENT_ENTRIES {
+            self.commands.register(format!("{OPEN_RECENT_ENTRY}{index}"), move |workbench, _, window, cx| {
+                workbench.open_menubar_recent_entry(index, window, cx);
+                crate::commands::Outcome::done()
+            });
         }
     }
 
@@ -273,15 +292,21 @@ impl Workbench {
     /// menubarControl.ts `CustomMenubarControl`, the menu bar titlebarPart.ts puts after the app icon on Windows:
     /// a title per top-level menu, or one `menu` button under `compact`.
     pub(super) fn custom_menubar(&self, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        // shortcut: `toggle` stays hidden, the bar does not show on Alt; upgrade with the menu bar's keyboard focus.
         let setting = self.setting("window.menuBarVisibility");
         let visibility = menubar_visibility(&setting);
-        if matches!(visibility, "hidden" | "toggle") {
+        // menubar.ts `HIDDEN`: `toggle` shows the bar only while Alt has focused it or a menu is open.
+        let shown = match visibility {
+            "hidden" => false,
+            "toggle" => self.menubar_focus.state >= MenubarState::Focused,
+            _ => true,
+        };
+        if !shown {
             return None;
         }
         let selection = self.color("menubar.selectionBackground");
-        let button = |id: SharedString, index: Option<usize>, cx: &mut Context<Self>| {
-            let bounds = Rc::new(Cell::new(Bounds::default()));
+        let selection_foreground = self.theme.color("menubar.selectionForeground");
+        let focus_border = self.color("focusBorder");
+        let button = |id: SharedString, bounds: Rc<Cell<Bounds<Pixels>>>| {
             div()
                 .debug_selector({
                     let id = id.to_string();
@@ -292,27 +317,61 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .occlude()
-                .child(output_view::bounds_tracker(bounds.clone()))
+                .child(output_view::bounds_tracker(bounds))
+        };
+        let menubar = div().h_full().flex().text_size(px(13.)).text_color(foreground);
+        if visibility == "compact" {
+            let bounds = Rc::new(Cell::new(Bounds::default()));
+            let menu = button("menubar-compact".into(), bounds.clone())
                 .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
                     // A frameless Linux bar moves the window from a press under it (title_bar_style.rs `drag_region`).
                     cx.stop_propagation();
-                    workbench.show_custom_menu(index, bounds.get(), window, cx)
+                    workbench.show_custom_menu(None, bounds.get(), window, cx)
                 }))
-        };
-        let context = self.key_context(window);
-        let menubar = div().h_full().flex().text_size(px(13.)).text_color(foreground);
-        if visibility == "compact" {
-            let menu = button("menubar-compact".into(), None, cx).w(px(35.)).justify_center().hover(|menu| menu.bg(selection)).child(self.icon("menu", 16., 16., foreground));
+                .w(px(35.))
+                .justify_center()
+                .hover(|menu| menu.bg(selection))
+                .child(self.icon("menu", 16., 16., foreground));
             return Some(menubar.child(menu));
         }
+        let focused_bar = self.menubar_focus.state == MenubarState::Focused;
+        let context = self.key_context(window);
         let mut titles = Vec::new();
-        for (index, action) in menu_actions(&self.menus, MenuId::MenubarMainMenu, &context).into_iter().enumerate() {
+        let mut index = 0;
+        for action in menu_actions(&self.menus, MenuId::MenubarMainMenu, &context) {
             let MenuAction::Submenu { title, .. } = action else { continue };
             let group: SharedString = format!("menubar-{index}").into();
-            let label = div().px(px(8.)).rounded(px(5.)).line_height(px(22.)).group_hover(group.clone(), move |label| label.bg(selection)).child(mnemonic_menu_label(&title));
-            titles.push(button(group.clone(), Some(index), cx).group(group).child(label));
+            let highlighted = self.menubar_focus.highlighted(index);
+            let label = match self.menubar_focus.show_mnemonics {
+                true => underlined_mnemonic(&title).into_any_element(),
+                false => mnemonic_menu_label(&title).into_any_element(),
+            };
+            // menubarControl.css: `.open` and `:focus` titles take the selection colors, `:focus` with the focus
+            // border; the pointer's hover only while the focus is not in the bar.
+            let label = div()
+                .px(px(8.))
+                .rounded(px(5.))
+                .line_height(px(22.))
+                .when(!focused_bar, |label| label.group_hover(group.clone(), move |label| label.bg(selection)))
+                .when(highlighted, |label| label.bg(selection).when_some(selection_foreground, |label, color| label.text_color(color)))
+                .when(highlighted && focused_bar, |label| label.relative().child(div().absolute().inset_0().rounded(px(5.)).border_1().border_color(focus_border)))
+                .child(label);
+            let title_button = button(group.clone(), self.menubar_focus.title_bounds(index))
+                .group(group)
+                .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
+                    cx.stop_propagation();
+                    workbench.menubar_title_mouse_down(index, window, cx)
+                }))
+                .on_hover(cx.listener(move |workbench, hovered: &bool, window, cx| {
+                    if *hovered {
+                        workbench.menubar_title_hover(index, window, cx);
+                    }
+                }))
+                .child(label);
+            titles.push(title_button);
+            index += 1;
         }
-        Some(menubar.children(titles))
+        Some(menubar.children(titles).when_some(self.menubar_focus.handle().filter(|_| focused_bar), |menubar, handle| menubar.track_focus(handle)))
     }
 
     /// Opens the menu bar's menu `index` below `anchor`, or under `compact` (`None`) a menu of the menus.
@@ -375,16 +434,34 @@ pub fn menubar_visibility(setting: &Value) -> &str {
     }
 }
 
-/// menubarControl.ts `insertActionsBefore` off macOS: the update item and a separator come before About.
+/// menubarControl.ts `insertActionsBefore` off macOS: the recent entries come before Open Recent's "More...", the
+/// update item and a separator before About.
 pub fn custom_menu_actions(menubar: &Menubar, actions: &[MenuAction]) -> Vec<MenuAction> {
     let mut items = Vec::new();
     for action in actions {
-        if let MenuAction::Command { id, .. } = action
-            && id == "workbench.action.showAboutDialog"
-            && let Some((title, id, enabled)) = &menubar.update_item
-        {
-            items.push(MenuAction::Command { id: id.to_string(), title: mnemonic_menu_label(title), enabled: *enabled, checked: false, alt: None });
-            items.push(MenuAction::Separator);
+        match action {
+            MenuAction::Command { id, .. } if id == "workbench.action.openRecent" => {
+                for (index, (label, _)) in menubar.recent.iter().enumerate() {
+                    if index == menubar.recent_workspaces && index > 0 {
+                        items.push(MenuAction::Separator);
+                    }
+                    items.push(MenuAction::Command { id: format!("{OPEN_RECENT_ENTRY}{index}"), title: label.clone(), enabled: true, checked: false, alt: None });
+                }
+                if !menubar.recent.is_empty() {
+                    items.push(MenuAction::Separator);
+                }
+            }
+            MenuAction::Command { id, .. } if id == "workbench.action.showAboutDialog" => {
+                if let Some((title, id, enabled)) = &menubar.update_item {
+                    items.push(MenuAction::Command { id: id.to_string(), title: mnemonic_menu_label(title), enabled: *enabled, checked: false, alt: None });
+                    items.push(MenuAction::Separator);
+                }
+            }
+            MenuAction::Submenu { title, actions, checked } => {
+                items.push(MenuAction::Submenu { title: title.clone(), actions: custom_menu_actions(menubar, actions), checked: *checked });
+                continue;
+            }
+            _ => {}
         }
         items.push(action.clone());
     }
