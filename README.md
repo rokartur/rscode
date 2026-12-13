@@ -26,7 +26,7 @@ VS Code 1.150.0 rebuilt as a native app in Rust on [GPUI](https://www.gpui.rs). 
 
 Extensions come from Open VSX, and more VS Code galleries can be added as stores.
 
-Builds for macOS and Linux; Windows is in progress.
+Builds for macOS, Linux and Windows.
 
 ## Benchmark
 
@@ -94,23 +94,23 @@ Left out on purpose: AI features, Microsoft services, telemetry, remote and tunn
 ## Translation
 
 <!-- translation:start -->
-**1500 of 3114 UI strings of the port go through the display language (48%).** The port takes its translations from the language packs of the 13 languages VS Code 1.150.0 ships, the latest on Open VSX. The rest of the UI shows English in every language. A UI string is a string the port shows that equals one of upstream's `localize` messages.
+**1534 of 3162 UI strings of the port go through the display language (48%).** The port takes its translations from the language packs of the 13 languages VS Code 1.150.0 ships, the latest on Open VSX. The rest of the UI shows English in every language. A UI string is a string the port shows that equals one of upstream's `localize` messages.
 
 | Language | Pack | Translated |
 |---|---|---|
-| 中文(繁體) (zh-tw) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| 中文(简体) (zh-cn) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| 日本語 (ja) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| 한국어 (ko) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| Deutsch (de) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| français (fr) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| español (es) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| русский (ru) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| italiano (it) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| português (Brasil) (pt-br) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| Türkçe (tr) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| čeština (cs) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| polski (pl) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| 中文(繁體) (zh-tw) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
+| 中文(简体) (zh-cn) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
+| 日本語 (ja) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
+| 한국어 (ko) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
+| Deutsch (de) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
+| français (fr) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
+| español (es) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
+| русский (ru) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
+| italiano (it) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
+| português (Brasil) (pt-br) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
+| Türkçe (tr) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
+| čeština (cs) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
+| polski (pl) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
 <!-- translation:end -->
 
 ## Cost
@@ -134,6 +134,7 @@ Counted from the agent session logs, each call once; cost at OpenRouter list pri
 
 - macOS: `darwin-arm64` for Apple silicon, `darwin-x64` for Intel. Signed, notarized, updates itself.
 - Linux: `linux-x64` and `linux-arm64` archives (`.tar.gz`) and AppImages (`.AppImage`), glibc 2.39 or newer: Ubuntu 24.04, Debian 13, with WebKitGTK 4.1, GTK 3 and OpenSSL 3 installed (Ubuntu, Debian: `sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0t64 libssl3t64`; Fedora: `sudo dnf install webkit2gtk4.1 gtk3 'libssl.so.3()(64bit)'`). A preview: webviews in X11 sessions only (WebKitGTK 4.1), no self-update, the rest in the "M23 Linux" rows of [port/ledger.md](port/ledger.md).
+- Windows: `win32-x64` and `win32-arm64` user setups (`RSCodeUserSetup-<arch>-<version>.exe`) and zips. Unsigned, so SmartScreen warns on the first run. The user setup adds `rscode` to PATH and updates itself; the zip links to the download.
 - Nix: [flake.nix](flake.nix) packages the Linux archives and moves to each release once that release builds ([update-flake.yml](.github/workflows/update-flake.yml)). Run it with `nix run github:rokartur/rscode`, or install `packages.<system>.default` from a NixOS or Home Manager configuration.
 
 ## Build
