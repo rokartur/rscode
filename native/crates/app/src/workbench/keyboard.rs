@@ -2,14 +2,16 @@
 //! down of the window resolves against the keybindings in the context of the focused part, before the
 //! focused element sees it. Multi-chord mode, its status messages and the context keys live here too.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use files::watcher::{Change, Watcher};
 use futures::StreamExt;
 use futures::channel::mpsc;
-use gpui::{Context, KeyDownEvent, Keystroke, Subscription, Task, Window};
+use gpui::{AnyWindowHandle, App, Context, KeyDownEvent, Keystroke, Subscription, Task, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -18,7 +20,7 @@ use crate::command_palette::MenuItem;
 use crate::commands::Outcome;
 use crate::editor::TextDocument;
 use crate::keybindings::{self, Chord, Item, Resolution, Resolver};
-use crate::system_wide_keybindings::{HotKeys, SystemWide};
+use crate::system_wide_keybindings::{GlobalShortcuts, HotKeys, SharedShortcuts, SystemWide};
 use crate::workbench::editor_options::{COLUMN_SELECTION, FOLDING, MULTI_CURSOR_MODIFIER};
 
 /// The keybindings and the dispatch state of `AbstractKeybindingService`.
@@ -172,27 +174,13 @@ impl Workbench {
         }
     }
 
-    /// Registers the system-wide keybindings with the OS and runs the command of each press, as the
-    /// `vscode:runAction` request of globalKeybindingsMainService.ts.
+    /// Registers the window's system-wide keybindings with the process's service, which registers them with the OS
+    /// once for every window (globalKeybindingsMainService.ts `updateKeybindings`).
     pub fn start_system_wide_keybindings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (sender, mut presses) = futures::channel::mpsc::unbounded();
-        if let Some(warning) = self.keybindings.system_wide.start(HotKeys::new(sender)) {
+        let shortcuts = shared_shortcuts(cx);
+        if let Some(warning) = self.keybindings.system_wide.start(shortcuts, window.window_handle().window_id().as_u64()) {
             self.notify_warning(warning);
         }
-        cx.spawn_in(window, async move |workbench, cx| {
-            while let Some(id) = presses.next().await {
-                let ran = workbench.update_in(cx, |workbench, window, cx| {
-                    let Some(binding) = workbench.keybindings.system_wide.pressed(id) else { return };
-                    let (command, args) = (binding.command.clone(), binding.args.clone().into_iter().collect());
-                    let outcome = workbench.execute_command(&command, args, window, cx);
-                    report_failure(outcome, cx);
-                });
-                if ran.is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
     }
 
     /// `_doDispatch`: runs the command bound to the key and keeps the key from the focused element.
@@ -859,6 +847,53 @@ pub(super) fn report_failure(outcome: Outcome, cx: &mut Context<Workbench>) {
         }
     })
     .detach();
+}
+
+/// The process's system-wide keybinding service, as the main process's one `GlobalKeybindingsMainService`.
+struct SystemWideService(SharedShortcuts);
+
+impl gpui::Global for SystemWideService {}
+
+/// The process's service, made with the OS registry and its press listener on the first window's start.
+fn shared_shortcuts(cx: &mut App) -> SharedShortcuts {
+    if let Some(service) = cx.try_global::<SystemWideService>() {
+        return service.0.clone();
+    }
+    let (sender, mut presses) = mpsc::unbounded();
+    let shortcuts: SharedShortcuts = Rc::new(RefCell::new(GlobalShortcuts::new(HotKeys::new(sender))));
+    cx.set_global(SystemWideService(shortcuts.clone()));
+    cx.spawn(async move |cx| {
+        while let Some(id) = presses.next().await {
+            cx.update(|cx| run_system_wide_press(id, cx));
+        }
+    })
+    .detach();
+    shortcuts
+}
+
+/// `onTrigger`: runs the binding of the pressed hot key in the window it routes to, with `vscode:runAction`'s
+/// `executeCommand`.
+fn run_system_wide_press(id: u32, cx: &mut App) {
+    let Some(shortcuts) = cx.try_global::<SystemWideService>().map(|service| service.0.clone()) else { return };
+    let workbench_id = |handle: AnyWindowHandle| handle.downcast::<Workbench>().map(|handle| handle.window_id().as_u64());
+    let focused = cx.active_window().and_then(workbench_id);
+    let last_active = cx.window_stack().and_then(|stack| stack.into_iter().find_map(workbench_id));
+    let open: Vec<AnyWindowHandle> = cx.windows();
+    let target = {
+        let shortcuts = shortcuts.borrow();
+        let Some(accelerator) = shortcuts.registry.accelerator(id) else { return };
+        let target = shortcuts.target(accelerator, focused, last_active, |window| open.iter().any(|handle| handle.window_id().as_u64() == window));
+        target.map(|(window, binding)| (window, binding.command.clone(), binding.args.clone()))
+    };
+    let Some((window, command, args)) = target else {
+        eprintln!("[GlobalKeybindings] no live window to handle hot key {id}");
+        return;
+    };
+    let Some(handle) = open.into_iter().find(|handle| handle.window_id().as_u64() == window).and_then(|handle| handle.downcast::<Workbench>()) else { return };
+    let _ = handle.update(cx, |workbench, window, cx| {
+        let outcome = workbench.execute_command(&command, args.into_iter().collect(), window, cx);
+        report_failure(outcome, cx);
+    });
 }
 
 #[cfg(test)]
