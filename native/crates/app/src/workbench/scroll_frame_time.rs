@@ -232,6 +232,58 @@ fn explorer_beside_scm_scroll_frame_time() {
     fixture.measure("Explorer beside Source Control, 801 files", position, 5000., |workbench| f32::from(-workbench.explorer.scroll.offset().y));
 }
 
+#[test]
+#[ignore]
+fn problems_scroll_frame_time() {
+    let mut fixture = fixture("problems", "{}");
+    let file = fixture.dir.join("folder/large.ts");
+    fixture
+        .window
+        .update(&mut fixture.cx, |workbench, window, cx| {
+            workbench.open_file(file, true, window, cx);
+            let resource = workbench.editors.active().unwrap().document().uri_string();
+            let markers: Vec<Value> = (1..=3000).map(|line| json!({ "severity": 8, "message": format!("Cannot find name 'f{line}'."), "source": "ts", "code": "2304", "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 7 })).collect();
+            workbench.diagnostics.service.change_one("typescript", &resource, &markers, false);
+        })
+        .unwrap();
+    fixture.run("workbench.actions.view.problems", Vec::new());
+    fixture.frame(None);
+    let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.scrollable_handle("problems-tree").bounds().center()).unwrap();
+    fixture.measure("Problems, 3000 markers", position, 5000., |workbench| f32::from(-workbench.scrollable_handle("problems-tree").offset().y));
+}
+
+/// The editor scrolled while the Explorer has its file focused, among 40 expanded folders of 40 files: every
+/// `key_context` of the frame reads the focused row's keys.
+#[test]
+#[ignore]
+fn editor_beside_expanded_explorer_scroll_frame_time() {
+    let mut fixture = fixture("editor-expanded-explorer", "{}");
+    let folder = fixture.dir.join("folder");
+    for index in 0..40 {
+        let dir = folder.join(format!("dir{index:02}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in 0..40 {
+            std::fs::write(dir.join(format!("file{file:02}.ts")), "").unwrap();
+        }
+    }
+    // Past the folders' racy mtime window, so the Explorer reads them from its cache as it would a minute later.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let file = folder.join("large.ts");
+    fixture
+        .window
+        .update(&mut fixture.cx, |workbench, window, cx| {
+            workbench.open_file(file.clone(), true, window, cx);
+            let tree = workbench.folder.as_mut().unwrap();
+            for index in 0..40 {
+                tree.toggle(&folder.join(format!("dir{index:02}")));
+            }
+            tree.click_select(&file, false, false);
+        })
+        .unwrap();
+    fixture.cx.run_until_parked();
+    fixture.measure("Editor, the Explorer's file focused", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
+}
+
 /// A key typed in the terminal panel, echoed by the shell, then drawn: each frame is one byte of output through
 /// `terminal_data` and the draw, over a full 10000-line scrollback. The gate is 16 ms at p95, a 60 Hz frame.
 #[test]

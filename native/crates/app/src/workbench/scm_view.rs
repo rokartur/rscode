@@ -860,12 +860,11 @@ impl Workbench {
                 let handle = self.scrollable_handle("scm-list");
                 // A reveal scrolls to the selected row by its index among the children, so that frame builds every row.
                 let reveal = self.scm.reveal_selected.take();
-                let scroll_top = -f32::from(handle.offset().y);
-                // shortcut: the window's height bounds the view, and the input rows count 34px without their validation
-                // message, which the 5 rows above the view make up for; measure the input rows if a longer one shows.
+                // shortcut: the input rows count 34px without their validation message, which the margin above the view
+                // makes up for; measure the input rows if a longer one shows.
                 let view = match reveal {
                     true => f32::MIN..f32::MAX,
-                    false => scroll_top - 5. * ROW_HEIGHT..scroll_top + f32::from(window.viewport_size().height),
+                    false => self.list_view_range("scm-list", window),
                 };
                 let mut rows = ScmRows { rows: Vec::new(), top: 0., view, base_context: self.key_context(window), contexts: HashMap::new() };
                 for provider in &providers {
