@@ -296,3 +296,23 @@ mod fake_portal {
         OwnedObjectPath::try_from(request).unwrap()
     }
 }
+
+/// Every workbench window makes its own `HotKeys` (opening a folder makes a new one): a second one does not abort
+/// the app, and once the first is dropped its accelerator is free for the next window.
+#[cfg(target_os = "windows")]
+#[test]
+fn each_window_makes_its_own_hot_keys_and_frees_them_when_dropped() {
+    let k = candidate("Ctrl+Alt+Shift+F9", "ctrl+alt+shift+f9", "cmd", None, false);
+    let (first_sender, _first) = futures::channel::mpsc::unbounded();
+    let mut first = super::HotKeys::new(first_sender);
+    if !first.register(&k) {
+        // Another application holds the key on this machine.
+        return;
+    }
+    let (second_sender, _second) = futures::channel::mpsc::unbounded();
+    let mut second = super::HotKeys::new(second_sender);
+    assert!(!second.register(&k), "a hot key is registered once system-wide");
+    drop(first);
+    assert!(second.register(&k));
+    assert_eq!(second.accelerator(2), Some("Ctrl+Alt+Shift+F9"));
+}
