@@ -246,7 +246,7 @@ impl Workbench {
         let current: Vec<Chord> = self.keybindings.chords.iter().map(|(chord, _)| *chord).collect();
         let in_chord_mode = !current.is_empty();
         let mut log = Vec::new();
-        let resolution = self.keybindings.resolver.resolve_logged(&self.key_context(window), &current, chord, &mut log);
+        let resolution = self.keybindings.resolver.resolve_logged(&self.keybinding_context(window), &current, chord, &mut log);
         for line in &log {
             self.log_keybinding(line);
         }
@@ -360,7 +360,7 @@ impl Workbench {
         self.log_keybinding(&format!("/ Dispatching single modifier chord {modifier} {modifier}"));
         let in_chord_mode = !self.keybindings.chords.is_empty();
         let mut log = Vec::new();
-        let resolution = self.keybindings.resolver.resolve_dispatch(&self.key_context(window), &[modifier.to_string(), modifier.to_string()], &mut log);
+        let resolution = self.keybindings.resolver.resolve_dispatch(&self.keybinding_context(window), &[modifier.to_string(), modifier.to_string()], &mut log);
         for line in &log {
             self.log_keybinding(line);
         }
@@ -493,6 +493,15 @@ impl Workbench {
         cx.notify();
     }
 
+    /// `key_context` with `listScrollAtBoundary`, which only keybindings read (listCommands.ts,
+    /// widgetNavigationCommands.ts). A draw that read it would depend on the focused list's scroll offset, so every
+    /// part that evaluates a menu's `when` drew again on each frame of an Explorer scroll.
+    pub fn keybinding_context(&self, window: &Window) -> HashMap<String, Value> {
+        let mut context = self.key_context(window);
+        self.list_scroll_context(window, &mut context);
+        context
+    }
+
     /// The context keys the keybindings' `when` clauses see: the keys extensions set, then the focused part's.
     pub fn key_context(&self, window: &Window) -> HashMap<String, Value> {
         let mut context = self.settings.lock().unwrap().configuration.context_keys();
@@ -554,7 +563,6 @@ impl Workbench {
         self.editor_groups_context(&mut context);
         self.auxiliary_window_context(window, &mut context);
         self.history_context(&mut context);
-        self.list_scroll_context(window, &mut context);
         context.insert("editorIsOpen".into(), json!(self.editors.active().is_some()));
         // editorPart.ts: `editorTabsVisible` is `showTabs === 'multiple'`.
         context.insert("editorTabsVisible".into(), json!(self.editor_show_tabs() == "multiple"));

@@ -13,7 +13,7 @@ use config::service::Settings;
 use config::workspace::Workspace;
 use exthost::extension_management::UserExtensions;
 use gpui::{AppContext, HeadlessAppContext, InputEvent, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TouchPhase, WindowHandle, point, px, size};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::host_sync::HostSync;
@@ -188,6 +188,48 @@ fn settings_scroll_frame_time() {
         .unwrap();
     fixture.cx.run_until_parked();
     fixture.measure("Settings, whole tree", point(px(900.), px(500.)), 100., |workbench| workbench.settings_editor.tree.logical_scroll_top().item_ix as f32);
+}
+
+/// Five repositories of 150 changes each, registered as the git extension registers them.
+fn register_repositories(fixture: &mut Fixture) {
+    fixture
+        .window
+        .update(&mut fixture.cx, |workbench, window, cx| {
+            for handle in 0..5u64 {
+                let root = format!("/w/repo{handle}");
+                let input = json!({ "scheme": "vscode-scm", "path": format!("git/scm{handle}/input") });
+                drop(workbench.handle_scm_request("$registerSourceControl", &[json!(handle), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": root }), Value::Null, input], window, cx));
+                let resources: Vec<Value> = (1..=150).map(|index| json!([index, { "scheme": "file", "path": format!("{root}/src/file{index:03}.ts") }, [null, null], "Modified", false, false, "", null, null, null])).collect();
+                drop(workbench.handle_scm_request("$registerGroups", &[json!(handle), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, resources]]]])], window, cx));
+            }
+        })
+        .unwrap();
+    fixture.cx.run_until_parked();
+}
+
+#[test]
+#[ignore]
+fn scm_scroll_frame_time() {
+    let mut fixture = fixture("scm", "{}");
+    register_repositories(&mut fixture);
+    fixture.run("workbench.view.scm", Vec::new());
+    fixture.frame(None);
+    let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.scrollable_handle("scm-list").bounds().center()).unwrap();
+    fixture.measure("Source Control, 750 changes", position, 5000., |workbench| f32::from(-workbench.scrollable_handle("scm-list").offset().y));
+}
+
+/// The focused Explorer scrolled beside Source Control in the secondary side bar, which must not draw again.
+#[test]
+#[ignore]
+fn explorer_beside_scm_scroll_frame_time() {
+    let mut fixture = fixture("explorer-beside-scm", "{}");
+    register_repositories(&mut fixture);
+    fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.move_view_container("workbench.view.scm", super::layout::Part::AuxiliaryBar, window, cx)).unwrap();
+    fixture.run("workbench.view.explorer", Vec::new());
+    fixture.window.update(&mut fixture.cx, |workbench, window, cx| window.focus(&workbench.explorer.focus.clone(), cx)).unwrap();
+    fixture.frame(None);
+    let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.explorer.scroll.bounds().center()).unwrap();
+    fixture.measure("Explorer beside Source Control, 801 files", position, 5000., |workbench| f32::from(-workbench.explorer.scroll.offset().y));
 }
 
 /// A key typed in the terminal panel, echoed by the shell, then drawn: each frame is one byte of output through

@@ -97,6 +97,8 @@ fn the_other_parts_stay_cached_through_a_side_bar_scroll(cx: &mut TestAppContext
         workbench.set_part_hidden(Part::Panel, false, cx);
         workbench.set_part_hidden(Part::AuxiliaryBar, false, cx);
     });
+    // The focused list's scroll position is a context key; a part that read it would draw again on each scroll.
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.explorer.focus.clone(), cx));
     cx.run_until_parked();
     let bounds = workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Explorer).bounds());
     cx.simulate_mouse_move(bounds.center(), None, Modifiers::none());
