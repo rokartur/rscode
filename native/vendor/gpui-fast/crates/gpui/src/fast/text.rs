@@ -204,13 +204,15 @@ pub(crate) fn layout_text(
     cx: &mut App,
 ) -> LayoutId {
     let inputs = measure_inputs(layout, text, runs.unwrap_or_default(), window);
-    window.request_carried_measured_layout(
+    let layout_id = window.request_carried_measured_layout(
         inputs,
         adopt_measurement,
         forget_measurement,
         measure_text,
         cx,
-    )
+    );
+    layout.1.set(Some(layout_id));
+    layout_id
 }
 
 /// The inputs of text laid out in the text style in effect, keeping its
@@ -223,11 +225,14 @@ fn measure_inputs(
 ) -> TextMeasureInputs {
     let text_style = crate::fast::text_style::text_style(window);
     let font_size = text_style.font_size.to_pixels(window.rem_size());
-    let line_height = window.pixel_snap(
-        text_style
-            .line_height
-            .to_pixels(font_size.into(), window.rem_size()),
-    );
+    // Unsnapped as Chromium's LayoutUnit line boxes: 13 lines of 18.2px end 2.6px lower than 13 snapped to 18px.
+    // The glyphs still snap where `paint_glyph` quantizes their origin.
+    let strut_size = text_style
+        .strut_size
+        .map_or(font_size, |size| size.to_pixels(window.rem_size()));
+    let line_height = text_style
+        .line_height
+        .to_pixels(strut_size.into(), window.rem_size());
     TextMeasureInputs {
         text,
         runs,
@@ -256,6 +261,9 @@ pub(crate) fn prepaint_text(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let layout_id = layout.1.get().expect("layout is requested before prepaint");
+    let mut bounds = bounds;
+    bounds.origin.x += window.layout_subpixel_x(layout_id);
     if layout.0.borrow().is_none() {
         report_unmeasured(
             "text reached prepaint unmeasured; measured there as plain text",
@@ -528,7 +536,7 @@ fn measure_text(
     for line in &lines {
         let line_size = line.size(line_height);
         size.height += line_size.height;
-        size.width = size.width.max(line_size.width).ceil();
+        size.width = size.width.max(line_size.width);
     }
     layout.0.borrow_mut().replace(TextLayoutInner {
         lines,

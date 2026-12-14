@@ -575,6 +575,7 @@ impl Element for UniformList {
                                 &mut item,
                                 ix,
                                 available_space,
+                                false,
                                 window,
                                 cx,
                             );

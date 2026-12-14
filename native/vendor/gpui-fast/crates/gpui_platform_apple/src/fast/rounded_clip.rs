@@ -14,6 +14,7 @@ use objc2_metal::{
     MTLResourceOptions,
 };
 
+use crate::fast::backdrop::Pass;
 use crate::metal_renderer::{InstanceBufferWriter, MetalRenderer, write_instances};
 
 const CLIP_TEXTURE_BASE: u32 = 0xF100_0000;
@@ -62,7 +63,7 @@ pub(crate) fn default_mask(encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>
     }
 }
 
-fn bind(
+pub(crate) fn bind(
     encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
     clips: &[Clip],
     device: &ProtocolObject<dyn MTLDevice>,
@@ -118,7 +119,7 @@ pub(crate) fn draw_group(
     range: Range<usize>,
     writer: &mut InstanceBufferWriter,
     viewport: Size<DevicePixels>,
-    encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    pass: &mut Pass,
     clips: &mut Vec<Clip>,
     surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
     parent_depth: f64,
@@ -148,13 +149,13 @@ pub(crate) fn draw_group(
             ],
             vertical: [radii.r, radii.g, radii.b, radii.a],
         });
-        bind(encoder, clips, &renderer.device)?;
+        bind(&pass.encoder, clips, &renderer.device)?;
         let drawn = renderer.encode_fast_batches(
             child,
             &child_bindings,
             writer,
             viewport,
-            encoder,
+            pass,
             clips,
             surface_textures,
             Some(parent_depth),
@@ -162,6 +163,6 @@ pub(crate) fn draw_group(
         clips.pop();
         drawn?;
     }
-    bind(encoder, clips, &renderer.device)?;
+    bind(&pass.encoder, clips, &renderer.device)?;
     Ok(true)
 }

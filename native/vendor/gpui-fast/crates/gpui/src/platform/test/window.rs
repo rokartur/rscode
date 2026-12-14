@@ -4,7 +4,8 @@ use crate::{
     PlatformHeadlessRenderer, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
     PromptButton, RequestFrameOptions, Scene, Size, TestDisplay, TestPlatform,
     TextInputConfiguration, TextInputStateChange, WindowAppearance, WindowBackgroundAppearance,
-    WindowBounds, WindowControlArea, WindowInsets, WindowParams, WindowVisibility,
+    ResizeEdge, Tiling, WindowBounds, WindowControlArea, WindowDecorations, WindowInsets, WindowParams,
+    WindowVisibility,
 };
 use gpui_util::ResultExt as _;
 #[cfg(any(test, feature = "test-support"))]
@@ -65,9 +66,24 @@ pub(crate) struct TestWindowState {
     scale_factor: f32,
     appearance: WindowAppearance,
     decorations: Decorations,
+    maximized: bool,
+    pub(crate) requests: Vec<TestWindowRequest>,
     external_drag_files: Vec<(PathBuf, bool)>,
     start_external_drag_result: bool,
     pub(crate) fast_popup_host: crate::fast::beyond_window::test_host::TestPopupHost,
+}
+
+/// A window operation the platform carries out, recorded by the test window (`VisualTestContext::window_requests`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestWindowRequest {
+    /// `Window::start_window_move`.
+    Move,
+    /// `Window::start_window_resize`.
+    Resize(ResizeEdge),
+    /// `Window::zoom_window`.
+    Zoom,
+    /// `Window::minimize_window`.
+    Minimize,
 }
 
 #[derive(Clone)]
@@ -167,6 +183,8 @@ impl TestWindow {
             scale_factor: 2.0,
             appearance: WindowAppearance::Light,
             decorations: Decorations::default(),
+            maximized: false,
+            requests: Vec::new(),
             external_drag_files: Vec::new(),
             start_external_drag_result: false,
             fast_popup_host: Default::default(),
@@ -442,7 +460,7 @@ impl PlatformWindow for TestWindow {
     }
 
     fn is_maximized(&self) -> bool {
-        false
+        self.0.lock().maximized
     }
 
     fn content_size(&self) -> Size<Pixels> {
@@ -573,11 +591,13 @@ impl PlatformWindow for TestWindow {
     }
 
     fn minimize(&self) {
-        unimplemented!()
+        self.0.lock().requests.push(TestWindowRequest::Minimize);
     }
 
     fn zoom(&self) {
-        unimplemented!()
+        let mut lock = self.0.lock();
+        lock.maximized = !lock.maximized;
+        lock.requests.push(TestWindowRequest::Zoom);
     }
 
     fn toggle_fullscreen(&self) {
@@ -756,7 +776,7 @@ impl PlatformWindow for TestWindow {
     }
 
     fn start_window_move(&self) {
-        unimplemented!()
+        self.0.lock().requests.push(TestWindowRequest::Move);
     }
 
     fn can_start_external_drag(&self) -> bool {
@@ -781,5 +801,17 @@ impl PlatformWindow for TestWindow {
 
     fn window_decorations(&self) -> Decorations {
         self.0.lock().decorations
+    }
+
+    // A platform that honors the request and reports it as an appearance change, as X11 with a compositor does.
+    fn request_decorations(&self, decorations: WindowDecorations) {
+        self.simulate_decorations_change(match decorations {
+            WindowDecorations::Client => Decorations::Client { tiling: Tiling::default() },
+            WindowDecorations::Server => Decorations::Server,
+        });
+    }
+
+    fn start_window_resize(&self, edge: ResizeEdge) {
+        self.0.lock().requests.push(TestWindowRequest::Resize(edge));
     }
 }

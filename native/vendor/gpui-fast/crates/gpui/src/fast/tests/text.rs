@@ -524,21 +524,22 @@ fn text_laid_out_from_the_cache_paints_the_lines_of_its_box() {
             })
             .unwrap();
         draw(&mut cx, window.into());
-        let (lines, bounds, line_height) = window
-            .update(&mut cx, |view, _, _| {
+        let (lines, bounds, line_height, scale) = window
+            .update(&mut cx, |view, window, _| {
                 let layout = view.layout.borrow().clone().unwrap();
                 (
                     layout.wrapped_text().lines().count(),
                     layout.bounds(),
                     layout.line_height(),
+                    window.scale_factor(),
                 )
             })
             .unwrap();
         assert!(lines > 1, "the text should wrap in its column: {lines}");
-        assert_eq!(
-            bounds.size.height,
-            line_height * lines as f32,
-            "frame {frame}: {lines} lines painted in {bounds:?}"
+        // The box snaps to device pixels; the lines keep their fractional height (d066288ea59).
+        assert!(
+            (bounds.size.height - line_height * lines as f32).abs() <= px(0.5 / scale),
+            "frame {frame}: {lines} lines of {line_height:?} painted in {bounds:?}"
         );
     }
 }

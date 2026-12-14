@@ -135,6 +135,7 @@ pub struct MetalRenderer {
     shows_native_views: bool,
     pub(crate) fast_layers: crate::fast::layers::TileCache,
     pub(crate) fast_missed_present: crate::fast::missed_present::MissedPresent,
+    pub(crate) backdrop: crate::fast::backdrop::Backdrop,
     pub(crate) command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     path_tiles_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     shadows_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
@@ -148,7 +149,7 @@ pub struct MetalRenderer {
     surfaces_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     native_views_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     depth_write_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
-    depth_test_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
+    pub(crate) depth_test_state: Retained<ProtocolObject<dyn MTLDepthStencilState>>,
     depth_texture: Option<Retained<ProtocolObject<dyn MTLTexture>>>,
     pub(crate) instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
     pub(crate) sprite_atlas: Arc<MetalAtlas>,
@@ -367,6 +368,8 @@ impl MetalRenderer {
             true, // fast rounded clips blend partially covered native-view holes.
         )?;
 
+        let backdrop = crate::fast::backdrop::Backdrop::new(&device, &library)?;
+
         let depth_write_state = build_depth_stencil_state(&device, true)?;
         let depth_test_state = build_depth_stencil_state(&device, false)?;
 
@@ -401,6 +404,7 @@ impl MetalRenderer {
             shows_native_views: false,
             fast_layers: Default::default(),
             fast_missed_present: crate::fast::missed_present::MissedPresent::default(),
+            backdrop,
             command_queue,
             path_tiles_pipeline_state,
             shadows_pipeline_state,
@@ -482,6 +486,10 @@ impl MetalRenderer {
         if shows_native_views != self.shows_native_views {
             self.shows_native_views = shows_native_views;
             layer.setOpaque(self.opaque && !shows_native_views);
+        }
+        // A backdrop blur reads the drawable, which a framebuffer-only drawable forbids.
+        if layer.framebufferOnly() && crate::fast::backdrop::has_backdrop_blur(scene) {
+            layer.setFramebufferOnly(false);
         }
         // A frame presented with the window's resize transaction first waits for
         // the frames already committed, so none drawn at an older size is
@@ -737,12 +745,12 @@ impl MetalRenderer {
             texture,
             &depth_texture,
             viewport_size,
-            MTLClearColor {
+            Some(MTLClearColor {
                 red: 0.,
                 green: 0.,
                 blue: 0.,
                 alpha,
-            },
+            }),
         )?;
         crate::fast::rounded_clip::default_mask(&command_encoder);
         let depth_scale = quad_depth_scale(scene.quads.len());
@@ -1313,12 +1321,12 @@ impl MetalRenderer {
     }
 }
 
-fn new_command_encoder_for_texture(
+pub(crate) fn new_command_encoder_for_texture(
     command_buffer: &ProtocolObject<dyn MTLCommandBuffer>,
     texture: &ProtocolObject<dyn MTLTexture>,
     depth_texture: &ProtocolObject<dyn MTLTexture>,
     viewport_size: Size<DevicePixels>,
-    clear_color: MTLClearColor,
+    clear_color: Option<MTLClearColor>,
 ) -> Result<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>> {
     let render_pass_descriptor = MTLRenderPassDescriptor::new();
     // SAFETY: Index zero is within the render pass's color attachment array.
@@ -1329,8 +1337,13 @@ fn new_command_encoder_for_texture(
     };
     color_attachment.setTexture(Some(texture));
     color_attachment.setStoreAction(MTLStoreAction::Store);
-    color_attachment.setLoadAction(MTLLoadAction::Clear);
-    color_attachment.setClearColor(clear_color);
+    match clear_color {
+        Some(clear_color) => {
+            color_attachment.setLoadAction(MTLLoadAction::Clear);
+            color_attachment.setClearColor(clear_color);
+        }
+        None => color_attachment.setLoadAction(MTLLoadAction::Load),
+    }
 
     let depth_attachment = render_pass_descriptor.depthAttachment();
     depth_attachment.setTexture(Some(depth_texture));
@@ -1385,7 +1398,7 @@ fn read_texture_to_image(texture: &ProtocolObject<dyn MTLTexture>) -> Result<Rgb
     RgbaImage::from_raw(width, height, pixels).context("creating RGBA image from pixel data")
 }
 
-fn build_pipeline_state(
+pub(crate) fn build_pipeline_state(
     device: &ProtocolObject<dyn MTLDevice>,
     library: &ProtocolObject<dyn MTLLibrary>,
     label: &str,
@@ -1627,7 +1640,7 @@ impl InstanceBufferWriter {
 /// Vertex buffer slots bound once per render pass and shared by every
 /// pipeline. Each primitive's own slots start after these.
 #[repr(C)]
-enum GlobalInputIndex {
+pub(crate) enum GlobalInputIndex {
     ViewportSize = 0,
     DepthScale = 1,
 }

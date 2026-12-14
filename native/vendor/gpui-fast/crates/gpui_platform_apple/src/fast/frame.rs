@@ -6,7 +6,9 @@ use super::{
     ProtocolObject, Result, Retained, Scene, Size, mem, new_command_encoder_for_texture, ptr,
     quad_depth, quad_depth_scale,
 };
+use crate::fast::backdrop::{EncoderState, Pass, has_backdrop_blur};
 use anyhow::Context as _;
+use gpui::BACKDROP_TEXTURE_INDEX;
 
 impl MetalRenderer {
     pub(super) fn fast_frame(
@@ -18,7 +20,9 @@ impl MetalRenderer {
         viewport_size: Size<DevicePixels>,
         surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>> {
-        if scene.layers.frames.is_empty() {
+        let blurs = has_backdrop_blur(scene);
+        self.backdrop.end_frame(blurs);
+        if scene.layers.frames.is_empty() && !blurs {
             return self.draw_primitives_to_texture(
                 scene,
                 instance_bindings,
@@ -69,20 +73,28 @@ impl MetalRenderer {
             texture,
             &depth_texture,
             viewport_size,
-            clear,
+            Some(clear),
         )?;
         crate::fast::rounded_clip::default_mask(&encoder);
+        let mut pass = Pass {
+            encoder,
+            command_buffer,
+            texture,
+            depth_texture,
+        };
+        // Without depth writes everything at depth 1 draws in paint order, which survives the pass a blur ends.
+        let depth = has_backdrop_blur(scene).then_some(1.0);
         let result = self.encode_fast_batches(
             scene,
             instance_bindings,
             writer,
             viewport_size,
-            &encoder,
+            &mut pass,
             &mut Vec::new(),
             surface_textures,
-            None,
+            depth,
         );
-        encoder.endEncoding();
+        pass.encoder.endEncoding();
         result
     }
 
@@ -93,7 +105,7 @@ impl MetalRenderer {
         instance_bindings: &InstanceBindings,
         writer: &mut InstanceBufferWriter,
         viewport_size: Size<DevicePixels>,
-        command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+        pass: &mut Pass,
         clips: &mut Vec<crate::fast::rounded_clip::Clip>,
         surface_textures: &mut Vec<CFRetained<CVMetalTexture>>,
         parent_depth: Option<f64>,
@@ -104,6 +116,7 @@ impl MetalRenderer {
         } else {
             quad_depth_scale(scene.quads.len())
         };
+        let command_encoder = &*pass.encoder;
         // SAFETY: Metal copies both values, which match every vertex shader's
         // `GlobalInputIndex_ViewportSize` and `GlobalInputIndex_DepthScale` arguments.
         unsafe {
@@ -127,6 +140,7 @@ impl MetalRenderer {
         let mut quad_cursor: u32 = 0;
         let mut path_tile_cursor = 0;
         for batch in scene.batches() {
+            let command_encoder = &*pass.encoder;
             // Quad shaders assign each quad its own depth.
             // In every other batch type, the depth is fixed to the position of the quad cursor.
             let (znear, zfar) = if let Some(depth) = parent_depth {
@@ -171,6 +185,24 @@ impl MetalRenderer {
                 }
                 PrimitiveBatch::MonochromeSprites { texture_id, range } => self
                     .draw_monochrome_sprites(texture_id, range, instance_bindings, command_encoder),
+                PrimitiveBatch::PolychromeSprites { texture_id, range }
+                    if texture_id.index == BACKDROP_TEXTURE_INDEX =>
+                {
+                    let state = EncoderState {
+                        viewport_size,
+                        depth_scale,
+                        depth: znear,
+                        clips,
+                    };
+                    crate::fast::backdrop::draw(
+                        self,
+                        &scene.polychrome_sprites,
+                        range,
+                        instance_bindings,
+                        pass,
+                        &state,
+                    )?;
+                }
                 PrimitiveBatch::PolychromeSprites { texture_id, range } => {
                     if crate::fast::rounded_clip::draw_group(
                         self,
@@ -179,14 +211,14 @@ impl MetalRenderer {
                         range.clone(),
                         writer,
                         viewport_size,
-                        command_encoder,
+                        pass,
                         clips,
                         surface_textures,
                         znear,
                     )? {
                         // The nested scene used its own depth constants and tile runs.
                         unsafe {
-                            command_encoder.setVertexBytes_length_atIndex(
+                            pass.encoder.setVertexBytes_length_atIndex(
                                 ptr::NonNull::from(&depth_scale).cast(),
                                 mem::size_of_val(&depth_scale),
                                 GlobalInputIndex::DepthScale as usize,
@@ -198,7 +230,7 @@ impl MetalRenderer {
                             texture_id,
                             range,
                             instance_bindings,
-                            command_encoder,
+                            &pass.encoder,
                         );
                     }
                 }

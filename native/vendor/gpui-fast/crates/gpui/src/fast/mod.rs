@@ -17,6 +17,7 @@
 pub(crate) mod a11y;
 pub(crate) mod animated_image;
 pub(crate) mod app_borrow;
+pub(crate) mod backdrop;
 pub(crate) mod beyond_window;
 pub(crate) mod bidi_wrap;
 pub(crate) mod composition;

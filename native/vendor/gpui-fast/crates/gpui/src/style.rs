@@ -480,6 +480,10 @@ pub struct TextStyle {
 
     /// The number of lines to display before truncating the text
     pub line_clamp: Option<usize>,
+
+    /// CSS's strut: the parent's font size, which sets the line's height and baseline when this text is an inline
+    /// span with its own `font-size`, so the span sits on the parent's baseline.
+    pub strut_size: Option<AbsoluteLength>,
 }
 
 impl Default for TextStyle {
@@ -501,6 +505,7 @@ impl Default for TextStyle {
             text_overflow: None,
             text_align: TextAlign::default(),
             line_clamp: None,
+            strut_size: None,
         }
     }
 }
@@ -552,7 +557,7 @@ impl TextStyle {
 
     /// Returns the rounded line height in pixels.
     pub fn line_height_in_pixels(&self, rem_size: Pixels) -> Pixels {
-        self.line_height.to_pixels(self.font_size, rem_size).round()
+        self.line_height.to_pixels(self.strut_size.unwrap_or(self.font_size), rem_size).round()
     }
 
     /// Convert this text style into a [`TextRun`], for the given length of the text.
@@ -736,9 +741,11 @@ impl Style {
                 None => Hsla::default(),
             };
             border_color.a = 0.;
+            let (background_bounds, background_radii) =
+                self.background_shape(bounds, corner_radii, rem_size);
             window.paint_quad(quad(
-                bounds,
-                corner_radii,
+                background_bounds,
+                background_radii,
                 background_color.unwrap_or_default(),
                 Edges::default(),
                 border_color,
@@ -768,6 +775,42 @@ impl Style {
         if self.debug_below {
             cx.remove_global::<DebugBelow>();
         }
+    }
+
+    /// Chromium's BackgroundBleedShrinkBackground: behind an opaque solid border on all four sides of a rounded box,
+    /// the background stops half the border widths inside, so the border's anti-aliased outer edge shows no background.
+    fn background_shape(
+        &self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        rem_size: Pixels,
+    ) -> (Bounds<Pixels>, Corners<Pixels>) {
+        let widths = self.border_widths.to_pixels(rem_size);
+        let rounded = [
+            corner_radii.top_left,
+            corner_radii.top_right,
+            corner_radii.bottom_right,
+            corner_radii.bottom_left,
+        ]
+        .iter()
+        .any(|radius| *radius > Pixels::ZERO);
+        let obscured = self.border_style == BorderStyle::Solid
+            && self.border_color.is_some_and(|color| color.is_opaque())
+            && !widths.any(|width| *width <= Pixels::ZERO);
+        if !rounded || !obscured {
+            return (bounds, corner_radii);
+        }
+        let inset = widths.map(|width| *width / 2.);
+        let shrink = |radius: Pixels, x: Pixels, y: Pixels| (radius - x.max(y)).max(Pixels::ZERO);
+        (
+            bounds.extend(inset.map(|width| -*width)),
+            Corners {
+                top_left: shrink(corner_radii.top_left, inset.left, inset.top),
+                top_right: shrink(corner_radii.top_right, inset.right, inset.top),
+                bottom_right: shrink(corner_radii.bottom_right, inset.right, inset.bottom),
+                bottom_left: shrink(corner_radii.bottom_left, inset.left, inset.bottom),
+            },
+        )
     }
 
     fn is_border_visible(&self) -> bool {

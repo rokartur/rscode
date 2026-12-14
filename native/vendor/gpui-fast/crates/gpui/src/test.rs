@@ -122,6 +122,7 @@ pub fn run_test(
                 test_fn(dispatcher, seed);
                 scheduler.end_test();
             });
+            crate::app::quit_unquit_contexts();
 
             match result {
                 Ok(_) => break,

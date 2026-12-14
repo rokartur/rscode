@@ -190,6 +190,14 @@ impl DisplayConnection {
         dispatch!(self, connection => connection.read_from_clipboard(), headless => None)
     }
 
+    pub(crate) fn write_clipboard_format(&self, format: &str, data: Vec<u8>, beside_text: bool) {
+        dispatch!(self, connection => connection.write_clipboard_format(format, data, beside_text), headless => ())
+    }
+
+    pub(crate) fn read_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
+        dispatch!(self, connection => connection.read_clipboard_format(format), headless => None)
+    }
+
     #[cfg(any(feature = "wayland", feature = "x11"))]
     pub(crate) fn window_identifier(
         &self,

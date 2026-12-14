@@ -136,9 +136,15 @@ pub(crate) fn round_half_toward_zero_f64(value: f64) -> f64 {
     (value.abs() - 0.5).ceil().copysign(value)
 }
 
+/// Chromium's LayoutUnit::Round, floor(x + 0.5): a .5 device px edge moves right or down, as in a web page.
+#[inline]
+pub(crate) fn round_half_up(value: f32) -> f32 {
+    (value + 0.5).floor()
+}
+
 #[inline]
 pub(crate) fn round_to_device_pixel(logical: f32, scale_factor: f32) -> f32 {
-    round_half_toward_zero(logical * scale_factor)
+    round_half_up(logical * scale_factor)
 }
 
 #[inline]
@@ -146,13 +152,19 @@ pub(crate) fn round_stroke_to_device_pixel(logical: f32, scale_factor: f32) -> f
     if logical == 0.0 {
         0.0
     } else {
-        round_to_device_pixel(logical.max(0.0), scale_factor).max(1.0)
+        round_half_toward_zero(logical.max(0.0) * scale_factor).max(1.0)
     }
 }
 
 #[inline]
 pub(crate) fn floor_to_device_pixel(logical: f32, scale_factor: f32) -> f32 {
     (logical * scale_factor).floor()
+}
+
+/// Chromium's LayoutUnit::FromFloatCeil in device px: LayoutNG keeps 1/64 px sizes and snaps only at paint.
+#[inline]
+pub(crate) fn ceil_to_layout_unit(logical: f32, scale_factor: f32) -> f32 {
+    (logical * scale_factor * 64.).ceil() / 64.
 }
 
 #[inline]
@@ -190,8 +202,11 @@ mod tests {
 
     #[test]
     fn test_device_pixel_helpers() {
-        // Snap uses half-toward-zero: 1.0 * 1.5 = 1.5 ties toward 1.0.
-        assert_eq!(round_to_device_pixel(1.0, 1.5), 1.0);
+        // Snap uses half-up: 1.0 * 1.5 = 1.5 ties toward 2.0, -0.5 toward 0.0.
+        assert_eq!(round_to_device_pixel(1.0, 1.5), 2.0);
+        assert_eq!(round_to_device_pixel(-0.25, 2.0), 0.0);
+        // A LayoutUnit is 1/64 device px, rounded up.
+        assert_eq!(ceil_to_layout_unit(5.85, 1.0), 375. / 64.);
         // Below the tie rounds down, above rounds up.
         assert_eq!(round_to_device_pixel(0.3, 2.0), 1.0);
         assert_eq!(round_to_device_pixel(1.4, 1.0), 1.0);

@@ -16,7 +16,7 @@ use windows::Win32::{
     },
     UI::Shell::{DragQueryFileW, HDROP},
 };
-use windows::core::{Owned, PCWSTR};
+use windows::core::{HSTRING, Owned, PCWSTR};
 
 use gpui::{
     ClipboardEntry, ClipboardItem, ClipboardString, ExternalPaths, Image, ImageFormat, hash,
@@ -87,6 +87,32 @@ pub(crate) fn write_to_clipboard(item: ClipboardItem) {
     if let Err(e) = result {
         log::error!("Failed to write to clipboard: {e}");
     }
+}
+
+/// Electron's `writeBuffer`: the bytes under the clipboard format registered for `format`, alone (the clipboard
+/// emptied first) or beside what the app wrote last.
+pub(crate) fn write_clipboard_format(format: &str, data: &[u8], beside_text: bool) {
+    let Some(_clip) = ClipboardGuard::open() else {
+        return;
+    };
+    let result: Result<()> = (|| {
+        if !beside_text {
+            unsafe { EmptyClipboard()? };
+        }
+        let name = HSTRING::from(format);
+        set_clipboard_bytes(data, register_clipboard_format(PCWSTR(name.as_ptr())))
+    })();
+    if let Err(e) = result {
+        log::error!("Failed to write {format} to clipboard: {e}");
+    }
+}
+
+/// Electron's `readBuffer`: the bytes under the clipboard format registered for `format`.
+pub(crate) fn read_clipboard_format(format: &str) -> Option<Vec<u8>> {
+    let name = HSTRING::from(format);
+    let format = register_clipboard_format(PCWSTR(name.as_ptr()));
+    let _clip = ClipboardGuard::open()?;
+    get_clipboard_data(format).map(|locked| locked.as_bytes().to_vec())
 }
 
 pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {

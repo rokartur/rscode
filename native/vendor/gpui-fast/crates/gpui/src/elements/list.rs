@@ -75,6 +75,7 @@ pub(crate) struct StateInner {
     pub(crate) follow_state: FollowState,
     pub(crate) version: crate::fast::dependencies::StateVersion,
     pub(crate) fast_measure: crate::fast::list_measure::DeferredMeasure,
+    pub(crate) whole_pixel_item_heights: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -330,6 +331,7 @@ impl ListState {
             follow_state: FollowState::default(),
             version: crate::fast::dependencies::StateVersion::default(),
             fast_measure: crate::fast::list_measure::DeferredMeasure::default(),
+            whole_pixel_item_heights: false,
         })))
     }
 
@@ -348,6 +350,12 @@ impl ListState {
     /// This is useful for ensuring that the scrollbar size is correct instead of based on only rendered elements.
     pub fn measure_all(self) -> Self {
         self.0.borrow_mut().measuring_behavior = ListMeasuringBehavior::Measure(false);
+        self
+    }
+
+    /// Rounds each measured item height to a whole pixel, as a DOM list that measures its rows with `offsetHeight`.
+    pub fn with_whole_pixel_item_heights(self) -> Self {
+        self.0.borrow_mut().whole_pixel_item_heights = true;
         self
     }
 
@@ -1104,6 +1112,7 @@ impl StateInner {
                     &mut element,
                     ix,
                     available_item_space,
+                    self.whole_pixel_item_heights,
                     window,
                     cx,
                 )
@@ -1187,6 +1196,7 @@ impl StateInner {
                     &mut element,
                     item_index,
                     available_item_space,
+                    self.whole_pixel_item_heights,
                     window,
                     cx,
                 );
@@ -1257,6 +1267,7 @@ impl StateInner {
                         &mut element,
                         item_index,
                         available_item_space,
+                        self.whole_pixel_item_heights,
                         window,
                         cx,
                     );
@@ -1320,6 +1331,7 @@ impl StateInner {
                             &mut element,
                             cursor.start().0,
                             available_item_space,
+                            self.whole_pixel_item_heights,
                             window,
                             cx,
                         )
@@ -1367,6 +1379,7 @@ impl StateInner {
                         &mut element,
                         item_index,
                         available_item_space,
+                        self.whole_pixel_item_heights,
                         window,
                         cx,
                     );
@@ -1466,6 +1479,7 @@ impl StateInner {
                                             &mut element,
                                             cursor.start().0,
                                             item_available_size,
+                                            self.whole_pixel_item_heights,
                                             window,
                                             cx,
                                         )
@@ -1500,6 +1514,7 @@ impl StateInner {
                                         &mut item,
                                         cursor.start().0,
                                         item_available_size,
+                                        self.whole_pixel_item_heights,
                                         window,
                                         cx,
                                     )

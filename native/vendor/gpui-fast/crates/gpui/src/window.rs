@@ -799,8 +799,8 @@ impl HitboxId {
 }
 
 impl HitboxId {
-    /// Checks if the hitbox with this ID is currently hovered. Returns `false` during keyboard
-    /// input modality so that keyboard navigation suppresses hover highlights. Except when handling
+    /// Checks if the hitbox with this ID is currently hovered, also during keyboard input modality
+    /// (RSCode: CSS `:hover` follows only the pointer). Except when handling
     /// `ScrollEvent`, this is typically what you want when determining whether to handle mouse
     /// events or paint hover styles.
     ///
@@ -870,15 +870,14 @@ pub struct Hitbox {
 }
 
 impl Hitbox {
-    /// Checks if the hitbox is currently hovered. Returns `false` during keyboard input modality
-    /// so that keyboard navigation suppresses hover highlights. Except when handling
+    /// Checks if the hitbox is currently hovered. Like CSS `:hover`, keyboard input does not
+    /// suppress it (RSCode: VS Code keeps hover styles while typing). Except when handling
     /// `ScrollEvent`, this is typically what you want when determining whether to handle mouse
     /// events or paint hover styles.
     ///
     /// This can return `false` even when the hitbox contains the mouse, if a hitbox in front of
     /// this sets `HitboxBehavior::BlockMouse` (`InteractiveElement::occlude`) or
-    /// `HitboxBehavior::BlockMouseExceptScroll` (`InteractiveElement::block_mouse_except_scroll`),
-    /// or if the current input modality is keyboard (see [`Window::last_input_was_keyboard`]).
+    /// `HitboxBehavior::BlockMouseExceptScroll` (`InteractiveElement::block_mouse_except_scroll`).
     ///
     /// Handling of `ScrollEvent` should typically use `should_handle_scroll` instead.
     /// Concretely, this is due to use-cases like overlays that cause the elements under to be
@@ -1704,8 +1703,10 @@ impl FramePacer {
             // Correct small dispatch delays without shifting subsequent deadlines,
             // but bound the correction to a quarter interval. Larger delays restart
             // the cadence so recovery cannot produce closely spaced catch-up frames.
+            // An early frame inside the tolerance counts from `now`: a 16,667 us cap over a 16,666.67 us
+            // display period would otherwise move the deadline 0.33 us later per frame and drop one after ~3000.
             self.last_frame = Some(if now.saturating_duration_since(deadline) <= interval / 4 {
-                deadline
+                deadline.min(now)
             } else {
                 now
             });
@@ -4459,6 +4460,12 @@ impl Window {
         self.reset_cursor_style(cx);
         self.refreshing = false;
         self.invalidator.set_phase(DrawPhase::None);
+        // RSCode: a view notified while this frame drew (a size measured in prepaint) waits in `dirty_views`, which
+        // only the next frame reads; without one it stays stale until an unrelated event draws. A requested animation
+        // frame draws them already, and tests, which deliver none, would otherwise draw an animation forever.
+        if !self.invalidator.inner.borrow().dirty_views.is_empty() && self.next_frame_callbacks.borrow().is_empty() {
+            self.invalidator.set_dirty(true);
+        }
         crate::fast::layers::hover_freeze::release_unhovered(self, cx);
         // Focus listeners may move focus (e.g. a dock forwarding focus to its active
         // panel). `Window::focus` suppresses `refresh` while a draw is in progress, so
@@ -5633,6 +5640,32 @@ impl Window {
         )
     }
 
+    /// Blur everything already painted beneath `bounds`, then paint `tint` over it; both take the rounded clip together.
+    /// Content painted afterwards stays sharp. Only Metal reads the backdrop: elsewhere, and inside a layer, whose
+    /// tiles do not hold what is under it, the tint is painted as a plain quad.
+    pub fn paint_backdrop_blur(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        blur_radius: Pixels,
+        tint: impl Into<Hsla>,
+    ) {
+        self.invalidator.debug_assert_paint();
+        if !cfg!(target_os = "macos") || !self.next_frame.scene.fast_top_level() {
+            self.paint_quad(fill(bounds, tint.into()).corner_radii(corner_radii));
+            return;
+        }
+        let scale_factor = self.scale_factor();
+        let sprite = crate::fast::backdrop::sprite(
+            bounds.scale(scale_factor),
+            self.content_mask().scale(scale_factor),
+            corner_radii.scale(scale_factor),
+            blur_radius.scale(scale_factor),
+            tint.into(),
+        );
+        self.next_frame.scene.insert_primitive(sprite);
+    }
+
     /// Paint one or more quads into the scene for the next frame at the current stacking context.
     /// Quads are colored rectangular regions with an optional background, border, and corner radius.
     /// see [`fill`], [`outline`], and [`quad`] to construct this type.
@@ -6459,6 +6492,13 @@ impl Window {
         let snapped_offset = self.pixel_snap_point(self.element_offset());
         bounds.origin += snapped_offset;
         bounds
+    }
+
+    /// How far right of its snapped `layout_bounds` the node's LayoutUnit origin lies. Chromium paints text and
+    /// icon glyphs there, positioned horizontally at subpixels, while the boxes around them snap to device pixels.
+    pub fn layout_subpixel_x(&mut self, layout_id: LayoutId) -> Pixels {
+        let scale_factor = self.scale_factor();
+        self.layout_engine.as_mut().unwrap().subpixel_x(layout_id, scale_factor)
     }
 
     /// This method should be called during `prepaint`. You can use
@@ -9863,8 +9903,8 @@ mod tests {
         for (power_mode, active_interval, thermal_interval) in [
             (
                 crate::PowerMode::LowPower,
-                Some(Duration::from_micros(33_333)),
-                Duration::from_micros(33_333),
+                Some(Duration::from_micros(16_667)),
+                Duration::from_micros(16_667),
             ),
             (
                 crate::PowerMode::Unknown,
@@ -9907,6 +9947,43 @@ mod tests {
                 Some(thermal_interval),
             );
         }
+    }
+
+    #[test]
+    fn low_power_scrolling_accepts_every_60hz_frame() {
+        let options = WindowOptions::default();
+        let interval = super::minimum_frame_interval(
+            true,
+            false,
+            options.inactive_frame_interval,
+            options.low_power_frame_interval,
+            options.thermal_frame_interval,
+            ThermalState::Nominal,
+            crate::PowerMode::LowPower,
+        );
+        let start = super::Instant::now();
+        let mut pacer = super::FramePacer::default();
+        // A minute of frames: the cap is 0.33 us longer than the period, so a drifting deadline defers a frame by ~3000.
+        for frame in 0..3600 {
+            assert!(
+                !pacer.should_defer(start + Duration::from_nanos(1_000_000_000 * frame / 60), interval),
+                "60 Hz frame {frame} was throttled in Low Power Mode",
+            );
+        }
+
+        // An inactive window without sustained input keeps its existing 30 fps limit.
+        assert_eq!(
+            super::minimum_frame_interval(
+                true,
+                true,
+                options.inactive_frame_interval,
+                options.low_power_frame_interval,
+                options.thermal_frame_interval,
+                ThermalState::Nominal,
+                crate::PowerMode::LowPower,
+            ),
+            Some(Duration::from_micros(33_333)),
+        );
     }
 
     #[test]
@@ -11324,18 +11401,18 @@ mod tests {
                 3.0 => (3, 1),
                 scale => panic!("unexpected scale {scale}"),
             };
+            // Origins round half up (floor(x + 0.5)), strokes half toward zero.
+            let divisor = 4 * denominator;
             let snap = |quarters: i32| {
-                let scaled = quarters * numerator;
-                let divisor = 4 * denominator;
-                let rounded =
-                    scaled.abs() / divisor + i32::from(2 * (scaled.abs() % divisor) > divisor);
-                ScaledPixels((scaled.signum() * rounded) as f32)
+                ScaledPixels((2 * quarters * numerator + divisor).div_euclid(2 * divisor) as f32)
             };
-            let stroke = |quarters| {
+            let stroke = |quarters: i32| {
+                let scaled = quarters * numerator;
+                let rounded = scaled / divisor + i32::from(2 * (scaled % divisor) > divisor);
                 if quarters == 0 {
                     ScaledPixels(0.)
                 } else {
-                    snap(quarters).max(ScaledPixels(1.))
+                    ScaledPixels(rounded as f32).max(ScaledPixels(1.))
                 }
             };
 

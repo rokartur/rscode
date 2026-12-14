@@ -7,3 +7,4 @@ pub use dispatcher::*;
 pub(crate) use display::*;
 pub(crate) use platform::*;
 pub(crate) use window::*;
+pub use window::TestWindowRequest;

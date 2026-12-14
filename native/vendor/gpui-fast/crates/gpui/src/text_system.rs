@@ -61,6 +61,19 @@ pub const SUBPIXEL_VARIANTS_Y: u8 = 1;
 // Leave enough room below the underline for its stroke while keeping it below the baseline.
 const UNDERLINE_DESCENT_OFFSET_FACTOR: f32 = 0.618;
 
+/// The baseline's offset from the top of a line, as Blink's `FontHeight::AddLeading` lays it out in device px: the
+/// font's ascent and descent rounded, then the half leading above them floored.
+pub fn chromium_baseline(
+    line_height: Pixels,
+    ascent: Pixels,
+    descent: Pixels,
+    scale_factor: f32,
+) -> Pixels {
+    let ascent = (ascent.0 * scale_factor).round();
+    let descent = (descent.0 * scale_factor).round();
+    px((((line_height.0 * scale_factor - ascent - descent) / 2.).floor() + ascent) / scale_factor)
+}
+
 /// Returns the vertical offset used to paint an underline within a line.
 pub fn underline_y_offset(line_height: Pixels, ascent: Pixels, descent: Pixels) -> Pixels {
     let padding_top = (line_height - ascent - descent) / 2.;

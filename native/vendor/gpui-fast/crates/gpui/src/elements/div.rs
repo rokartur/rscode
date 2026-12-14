@@ -4938,7 +4938,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn default_hover_listener_ends_after_key_press(cx: &mut TestAppContext) {
+    fn default_hover_listener_stays_hovered_after_key_press(cx: &mut TestAppContext) {
         let hover_transitions = Rc::new(RefCell::new(Vec::new()));
         let window = cx.add_window({
             let hover_transitions = hover_transitions.clone();
@@ -4959,7 +4959,8 @@ mod tests {
         key_down(cx, any_window, "a");
         cx.update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
             .unwrap();
-        assert_eq!(*hover_transitions.borrow(), [true, false]);
+        // RSCode: keyboard input no longer hides hover (hover_freeze.rs `hides_hover`).
+        assert_eq!(*hover_transitions.borrow(), [true]);
     }
 
     struct HoverListenerModeLayoutTestView {
@@ -6253,14 +6254,14 @@ mod tests {
                 _window: &mut Window,
                 _cx: &mut Context<Self>,
             ) -> impl IntoElement {
-                // 4.25px of padding snaps to 4px in layout, so a 42px child
+                // 4.2px of padding snaps to 4px in layout, so a 42px child
                 // fits the 50px box exactly.
                 div().size_full().child(
                     div()
                         .id("container")
                         .h(px(50.))
                         .w(px(100.))
-                        .py(px(4.25))
+                        .py(px(4.2))
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll_handle)
                         .child(div().w_full().h(px(42.))),

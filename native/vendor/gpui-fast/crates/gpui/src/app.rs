@@ -1790,7 +1790,9 @@ impl App {
         })
     }
 
-    pub(crate) fn open_window_sync<V: 'static + Render>(
+    /// Opens the window now, as `open_window` did before it became a task: the port's windows open as Electron's
+    /// `BrowserWindow` does, with the handle in hand.
+    pub fn open_window_sync<V: 'static + Render>(
         &mut self,
         options: crate::WindowOptions,
         build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
@@ -2138,6 +2140,21 @@ impl App {
         self.platform.write_to_primary(item)
     }
 
+    /// Writes `data` to the clipboard under the MIME type `format`: alone, or beside the text the app wrote last when
+    /// `beside_text` (Chromium's custom formats and `text/html`); on Windows the registered clipboard format of that
+    /// name. Only available on Linux and Windows.
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]
+    pub fn write_clipboard_format(&self, format: &str, data: Vec<u8>, beside_text: bool) {
+        self.platform.write_clipboard_format(format, data, beside_text)
+    }
+
+    /// Reads the clipboard's data under the MIME type (on Windows the clipboard format) `format`. Only available on
+    /// Linux and Windows.
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))]
+    pub fn read_clipboard_format(&self, format: &str) -> Option<Vec<u8>> {
+        self.platform.read_clipboard_format(format)
+    }
+
     /// Reads data from macOS's "Find" pasteboard.
     ///
     /// Used to share the current search string between apps.
@@ -2440,18 +2457,34 @@ impl App {
             } else {
                 #[cfg(any(test, feature = "test-support"))]
                 if matches!(self.mode, GpuiMode::Test { .. }) {
-                    for window in self
+                    let dirty_windows = self
                         .windows
                         .values()
                         .filter_map(|window| {
                             let window = window.as_deref()?;
                             window.invalidator.is_dirty().then_some(window.handle)
                         })
-                        .collect::<Vec<_>>()
-                    {
-                        self.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
-                            .unwrap();
+                        .collect::<Vec<_>>();
+                    let mut drawn_dirty_again = false;
+                    for window in dirty_windows {
+                        self.update_window(window, |_, window, cx| {
+                            window.draw(cx).clear(cx);
+                            crate::fast::retained::note_test_frame(window);
+                            drawn_dirty_again |= window.invalidator.is_dirty();
+                        })
+                        .unwrap();
                     }
+                    // RSCode: a frame that notified views while drawing asks for the next one (`Window::draw`).
+                    if drawn_dirty_again {
+                        continue;
+                    }
+                }
+
+                // RSCode: checked here, before the test runs on, since a change the test makes without a notify
+                // after the frame would show in the full render alone, a stale frame in either mode.
+                #[cfg(any(test, feature = "test-support"))]
+                if self.pending_effects.is_empty() && matches!(self.mode, GpuiMode::Test { .. }) {
+                    crate::fast::retained::check_settled_frames(self);
                 }
 
                 if self.pending_effects.is_empty() {

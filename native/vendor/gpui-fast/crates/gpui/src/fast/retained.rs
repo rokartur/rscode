@@ -278,6 +278,9 @@ pub(crate) struct RetainedState {
     /// nothing that was, is drawn again from what it drew then. See
     /// [`Window::set_view_retention`].
     pub(crate) view_retention: bool,
+    /// A test drew a frame that [`check_settled_frames`] has not compared yet.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) retention_check_pending: bool,
     /// Records reads of the pointer and modifier keys while views are drawn.
     pub(crate) ambient_reads: crate::fast::dependencies::AmbientReads,
     /// Room to sort out the layout keys a spliced view keeps, kept from one
@@ -314,6 +317,8 @@ impl RetainedState {
             prebuilt: FxHashMap::default(),
             notified_entities: FxHashSet::default(),
             view_retention: std::env::var("GPUI_VIEW_RETENTION").map_or(true, |value| value != "0"),
+            #[cfg(any(test, feature = "test-support"))]
+            retention_check_pending: false,
             splice_keys: FxHashSet::default(),
             rendering_since: FxHashMap::default(),
             render_writes: FxHashMap::default(),
@@ -2265,5 +2270,79 @@ impl HitboxId {
             return false;
         }
         self.hit_test(window)
+    }
+}
+
+/// What a frame drew and where it can be hit: its primitives in a canonical
+/// order (see [`Window::painted_primitives`]) and its hitboxes in order.
+#[cfg(any(test, feature = "test-support"))]
+fn frame_contents(window: &Window) -> Vec<String> {
+    let mut lines = window.painted_primitives();
+    lines.extend(window.rendered_frame.hitboxes.iter().map(|hitbox| {
+        format!("hitbox {:?} {:?} {:?}", hitbox.bounds, hitbox.content_mask, hitbox.behavior)
+    }));
+    lines
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static RETENTION_CHECK: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var("GPUI_RETENTION_CHECK").is_ok_and(|value| value == "1"));
+
+/// RSCode: with `GPUI_RETENTION_CHECK=1`, a frame a test draws with
+/// Retained Mode on waits for [`check_settled_frames`].
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn note_test_frame(window: &mut Window) {
+    window.retained_state.retention_check_pending = *RETENTION_CHECK && window.retained_state.view_retention;
+}
+
+/// RSCode: compares each window's last test frame with a full render by
+/// [`Window::retained_frame_difference`] once it is settled: no effect, dirty
+/// window or next-frame callback is left, so a value measured as it painted
+/// has already drawn the frame after it.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn check_settled_frames(cx: &mut App) {
+    let pending = cx
+        .windows
+        .values()
+        .filter_map(|window| window.as_deref())
+        .filter(|window| window.retained_state.retention_check_pending && window.next_frame_callbacks.borrow().is_empty())
+        .map(|window| window.handle)
+        .collect::<Vec<_>>();
+    for handle in pending {
+        let difference = handle
+            .update(cx, |_, window, cx| {
+                window.retained_state.retention_check_pending = false;
+                window.retained_frame_difference(cx)
+            })
+            .unwrap();
+        if let Some(difference) = difference {
+            panic!("retention check: the retained frame differs from a full render\n{difference}");
+        }
+    }
+}
+
+impl Window {
+    /// RSCode: draws the last frame again from scratch, as the retained
+    /// tests in `fast/tests/retained.rs` do, and returns what it painted or
+    /// hit differently, `None` when nothing. A difference is a view whose
+    /// state changed without telling GPUI.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn retained_frame_difference(&mut self, cx: &mut App) -> Option<String> {
+        let retained = frame_contents(self);
+        let was_dirty = self.invalidator.is_dirty();
+        let retention = mem::replace(&mut self.retained_state.view_retention, false);
+        self.refreshing = true;
+        self.draw(cx).clear(cx);
+        self.retained_state.view_retention = retention;
+        if was_dirty {
+            self.invalidator.set_dirty(true);
+        }
+        let full = frame_contents(self);
+        if retained == full {
+            return None;
+        }
+        let only_retained: Vec<&String> = retained.iter().filter(|line| !full.contains(line)).collect();
+        let only_full: Vec<&String> = full.iter().filter(|line| !retained.contains(line)).collect();
+        Some(format!("only retained: {only_retained:#?}\nonly full: {only_full:#?}"))
     }
 }

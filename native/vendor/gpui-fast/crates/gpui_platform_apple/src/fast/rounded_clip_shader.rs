@@ -12,6 +12,7 @@ pub fn source(source: &str) -> String {
         "path_tile_fragment",
         "surface_fragment",
         "native_view_fragment",
+        "backdrop_blur_fragment",
     ] {
         let start = source
             .find(&format!("fragment float4 {name}("))

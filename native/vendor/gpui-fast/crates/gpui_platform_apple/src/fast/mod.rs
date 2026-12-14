@@ -10,6 +10,7 @@
 
 #[cfg(all(test, feature = "font-kit"))]
 mod bidi_wrap_tests;
+pub(crate) mod backdrop;
 pub(crate) mod composition;
 pub(crate) mod dynamic_textures;
 #[cfg(feature = "font-kit")]
