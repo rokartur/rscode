@@ -351,6 +351,8 @@ pub struct Workbench {
     pub file_icons: Option<FileIconTheme>,
     /// `None` is the Default product icon theme: the codicons.
     pub product_icons: Option<crate::product_icons::ProductIconTheme>,
+    /// `iconExtensionPoint.ts`: icons contributed via `contributes.icons`.
+    pub extension_icons: crate::product_icons::ExtensionIcons,
     pub editors: EditorGroup,
     /// The window's settings, shared with the extension host thread that reloads them on file changes.
     pub settings: Arc<Mutex<Settings>>,
@@ -825,6 +827,7 @@ impl Workbench {
             languages,
             file_icons: None,
             product_icons: None,
+            extension_icons: crate::product_icons::ExtensionIcons::default(),
             editors: EditorGroup::default(),
             settings,
             host,
@@ -2391,8 +2394,13 @@ impl Workbench {
 
     /// An icon whose SVG `style` colors.
     fn styled_icon(&self, name: &str, box_size: f32, icon_size: f32, style: impl FnOnce(gpui::Svg) -> gpui::Svg) -> Div {
-        let ids = crate::codicons::icon_ids(name);
-        let icon = match self.product_icons.as_ref().and_then(|theme| theme.svg(&ids, icon_size)) {
+        let ids = self.extension_icons.resolve_ids(name);
+        let glyph = self
+            .product_icons
+            .as_ref()
+            .and_then(|theme| theme.svg(&ids, icon_size))
+            .or_else(|| self.extension_icons.svg(&ids, icon_size));
+        let icon = match glyph {
             Some(glyph) => svg().data(glyph.as_bytes()),
             None => {
                 let codicon = ids.last().expect("icon_ids starts with the id");

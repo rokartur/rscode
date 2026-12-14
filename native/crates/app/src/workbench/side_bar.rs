@@ -5,6 +5,7 @@ use gpui::{ClickEvent, Context, Div, InteractiveElement, ParentElement, Rgba, Sh
 
 use super::Workbench;
 use super::hover::{HoverOptions, HoverPosition};
+use super::panel::DragIcon;
 use super::search_view::SideBarView;
 use super::view_containers::ContainerIcon;
 
@@ -104,7 +105,7 @@ impl Workbench {
     }
 
     /// `compact_activity_icon`'s glyph as a drag image.
-    pub(super) fn compact_activity_drag_icon(&self, container: &'static str) -> SharedString {
+    pub(super) fn compact_activity_drag_icon(&self, container: &'static str) -> DragIcon {
         if let Some((_, icon, ..)) = VIEW_CONTAINERS.into_iter().find(|(_, _, _, command, _)| *command == container) {
             return self.codicon_svg(icon);
         }
@@ -112,7 +113,7 @@ impl Workbench {
             SideBarView::Testing => self.codicon_svg("beaker"),
             SideBarView::Contributed(id) => match &self.tree_views.containers.iter().find(|contributed| contributed.id == id).expect("a contributed container").icon {
                 ContainerIcon::Codicon(name) => self.codicon_svg(name),
-                ContainerIcon::File(path) => path.to_string_lossy().into_owned().into(),
+                ContainerIcon::File(path) => DragIcon::Path(path.to_string_lossy().into_owned().into()),
             },
             _ => self.codicon_svg(self.container_codicon(container)),
         }

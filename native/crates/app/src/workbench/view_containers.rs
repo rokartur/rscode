@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::hover::HoverOptions;
 use super::layout::Part;
+use super::panel::DragIcon;
 use super::search_view::SideBarView;
 use super::tree_view::static_id;
 use super::view_panes::{FILE_VIEW, OUTLINE_VIEW, PaneContainer, TIMELINE_VIEW};
@@ -396,7 +397,7 @@ impl Workbench {
             let title: &'static str = static_id(&container.title);
             let drag_icon = match &container.icon {
                 ContainerIcon::Codicon(name) => self.codicon_svg(name),
-                ContainerIcon::File(path) => path.to_string_lossy().into_owned().into(),
+                ContainerIcon::File(path) => DragIcon::Path(path.to_string_lossy().into_owned().into()),
             };
             items.push((id, self.activity_composite_item(self.action_bar_item("activity", id, icon.id(id), cx), "activity", id, title, drag_icon, active, cx).relative().children(self.container_activity_badge(id, false)).cursor_pointer().child(self.composite_hover(title, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, id, event, window, cx)))));
         }

@@ -6,13 +6,13 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use gpui::{App, AppContext, Bounds, Context, Div, DragMoveEvent, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px};
+use gpui::{App, AppContext, Bounds, Context, Div, DragMoveEvent, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Stateful, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px};
 use serde_json::{Value, json};
 use storage::Storage;
 
 use super::Workbench;
 use super::layout::Part;
-use super::panel::DraggedComposite;
+use super::panel::{DragIcon, DraggedComposite};
 use super::search_view::SideBarView;
 use super::side_bar::VIEW_CONTAINERS;
 use super::view_locations::{TESTING_CONTAINER, location_code};
@@ -441,7 +441,7 @@ impl Workbench {
 
     /// An item of the activity bar, or of the compact one in the side bar, with its context menu and its drag as a
     /// `composite`, which the panel and the secondary side bar take.
-    pub(super) fn activity_composite_item(&self, item: Stateful<Div>, bar: &'static str, id: &'static str, title: &'static str, icon: SharedString, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn activity_composite_item(&self, item: Stateful<Div>, bar: &'static str, id: &'static str, title: &'static str, icon: DragIcon, active: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = self.color(if active { "modernActivityBarItem.activeForeground" } else { "activityBar.inactiveForeground" });
         let dragged = DraggedComposite { id: composite_container(id), label: title.into(), icon: Some(icon), foreground, background: self.color("modernActivityBar.background") };
         let item = item.when(bar == "activity", |item| item.child(self.activity_item_focus_indicator(id, active, cx)));
@@ -449,11 +449,20 @@ impl Workbench {
         self.with_composite_drop(item, bar, id, Part::SideBar, cx).group(super::ACTIVITY_ITEM_GROUP)
     }
 
-    /// shortcut: the drag image draws the codicon, not a product icon theme's glyph; take `styled_icon`'s lookup when a
-    /// product icon theme's drag matters.
-    pub(super) fn codicon_svg(&self, name: &str) -> SharedString {
-        let codicon = crate::codicons::icon_ids(name).last().copied().expect("icon_ids starts with the id");
-        crate::codicons::svg_path(&self.app_root, crate::symbol_icons::svg_name(codicon)).to_string_lossy().into_owned().into()
+    /// Resolves an icon id for a drag image, checking the product icon theme and contributed extension icons
+    /// before falling back to the built-in codicon SVG path.
+    pub(super) fn codicon_svg(&self, name: &str) -> DragIcon {
+        let ids = self.extension_icons.resolve_ids(name);
+        if let Some(glyph) = self
+            .product_icons
+            .as_ref()
+            .and_then(|theme| theme.svg(&ids, 24.))
+            .or_else(|| self.extension_icons.svg(&ids, 24.))
+        {
+            return DragIcon::Data(glyph.into());
+        }
+        let codicon = ids.last().copied().expect("icon_ids starts with the id");
+        DragIcon::Path(crate::codicons::svg_path(&self.app_root, crate::symbol_icons::svg_name(codicon)).to_string_lossy().into_owned().into())
     }
 
     /// compositeBarActions.ts `onDrop` on an item: the composite goes to the side where the insert line shows.

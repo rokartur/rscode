@@ -112,13 +112,21 @@ type GlobalAction = (&'static str, &'static str, &'static str, bool);
 type TabLayoutKey = (Pixels, Vec<&'static str>, Option<&'static str>, bool);
 
 /// A composite bar item being dragged (`CompositeDragAndDropData` of type `composite`), drawn as the browser's drag
+/// An activity bar item's drag image: either a file path (codicon or contributed SVG) or inline SVG markup
+/// (a product icon theme or `contributes.icons` font glyph).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum DragIcon {
+    Path(SharedString),
+    Data(SharedString),
+}
+
 /// image of its element: an activity item's icon, a tab's label.
 #[derive(Clone)]
 pub(super) struct DraggedComposite {
     pub id: &'static str,
     pub label: SharedString,
     /// The SVG of an activity item's icon.
-    pub icon: Option<SharedString>,
+    pub icon: Option<DragIcon>,
     pub foreground: Rgba,
     pub background: Rgba,
 }
@@ -126,7 +134,11 @@ pub(super) struct DraggedComposite {
 impl Render for DraggedComposite {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         if let Some(icon) = &self.icon {
-            return div().debug_selector(|| "dragged-composite-icon".into()).size(px(36.)).flex().items_center().justify_center().opacity(0.8).child(svg().external_path(icon.clone()).size(px(24.)).text_color(self.foreground));
+            let graphic = match icon {
+                DragIcon::Path(path) => svg().external_path(path.clone()),
+                DragIcon::Data(data) => svg().data(data.as_bytes()),
+            };
+            return div().debug_selector(|| "dragged-composite-icon".into()).size(px(36.)).flex().items_center().justify_center().opacity(0.8).child(graphic.size(px(24.)).text_color(self.foreground));
         }
         div().h(px(TITLE_HEIGHT)).px(px(16.)).flex().items_center().text_size(px(13.)).text_color(self.foreground).bg(self.background).opacity(0.8).child(self.label.clone())
     }

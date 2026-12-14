@@ -611,3 +611,39 @@ fn side_bar_panes_use_the_full_content_height(cx: &mut TestAppContext) {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// iconExtensionPoint.ts: an activity bar container whose `icon` names a `contributes.icons` font glyph (such as
+/// GitLens's `$(gitlens-gitlens)`) renders its SVG glyph in both the activity bar and its drag image (rscode#336).
+#[gpui::test]
+fn a_contributed_activity_bar_icon_uses_its_extension_font_glyph(cx: &mut TestAppContext) {
+    use serde_json::json;
+
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/product-icons");
+    let description = json!({ "contributes": {
+        "icons": {
+            "ext-gitlens": {
+                "description": "Custom extension activity icon",
+                "default": { "fontPath": "./codicon.woff2", "fontCharacter": "\\EB05" }
+            }
+        },
+        "viewsContainers": { "activitybar": [{ "id": "extView", "title": "Ext View", "icon": "$(ext-gitlens)" }] },
+        "views": { "extView": [{ "id": "extView.tree", "name": "Tree" }] }
+    } });
+    let extension = exthost::scan::ScannedExtension { id: "test.ext-icon".into(), location: fixture_dir, description: description.into() };
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.extension_icons = crate::product_icons::ExtensionIcons::load(std::slice::from_ref(&extension));
+        workbench.set_tree_views(&[extension], cx);
+        workbench
+    });
+    cx.update(|window, cx| drop(window.draw(cx)));
+    assert!(cx.debug_bounds("codicon-ext-gitlens").is_some(), "activity bar renders the contributed icon");
+    let drag_icon = workbench.read_with(cx, |workbench, _| workbench.codicon_svg("ext-gitlens"));
+    let crate::workbench::panel::DragIcon::Data(svg_data) = drag_icon else {
+        panic!("expected inline SVG glyph for contributed icon, got {drag_icon:?}");
+    };
+    assert!(svg_data.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg""#));
+    assert!(svg_data.contains(r#"d="M"#));
+}

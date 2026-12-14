@@ -483,7 +483,8 @@ fn an_activity_item_drags_as_its_icon(cx: &mut TestAppContext) {
     cx.update(|window, cx| drop(window.draw(cx)));
     assert_eq!(cx.debug_bounds("dragged-composite-icon").map(|bounds| bounds.size), Some(gpui::size(gpui::px(36.), gpui::px(36.))));
     let icon = workbench.read_with(cx, |workbench, _| workbench.codicon_svg("explorer-view-icon"));
-    assert!(Path::new(icon.as_ref()).exists(), "{icon} is the registered icon's codicon");
+    let super::super::panel::DragIcon::Path(path) = icon else { panic!("expected codicon path, got {icon:?}") };
+    assert!(Path::new(path.as_ref()).exists(), "{path} is the registered icon's codicon");
 }
 
 /// paneCompositePart.ts: with `workbench.activityBar.location` `top`, the side bar's compact composite bar is the
