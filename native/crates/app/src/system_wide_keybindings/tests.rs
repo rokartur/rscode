@@ -106,11 +106,32 @@ fn binding(accelerator: &str, command: &str) -> Candidate {
     candidate(accelerator, "ctrl+cmd+a", command, None, false)
 }
 
+/// The window ids of upstream's tests.
+const W1: u64 = 1;
+const W2: u64 = 2;
+
+fn open(_: u64) -> bool {
+    true
+}
+
+fn routed<'a>(service: &'a GlobalShortcuts<FakeGlobalShortcut>, accelerator: &str, focused: Option<u64>, last_active: Option<u64>) -> Option<(u64, &'a str)> {
+    service.target(accelerator, focused, last_active, open).map(|(window, binding)| (window, binding.command.as_str()))
+}
+
+#[test]
+fn registers_desired_accelerators_and_reports_no_failures() {
+    let mut service = GlobalShortcuts::new(FakeGlobalShortcut::default());
+    let failed = service.update(W1, vec![binding("Control+Cmd+A", "a"), binding("Control+Cmd+B", "b")]);
+
+    assert_eq!(failed, Vec::<String>::new());
+    assert_eq!(service.registry.registered, ["Control+Cmd+A", "Control+Cmd+B"]);
+}
+
 #[test]
 fn unregisters_accelerators_removed_on_a_subsequent_update() {
     let mut service = GlobalShortcuts::new(FakeGlobalShortcut::default());
-    service.update(vec![binding("Control+Cmd+A", "a"), binding("Control+Cmd+B", "b")]);
-    service.update(vec![binding("Control+Cmd+A", "a")]);
+    service.update(W1, vec![binding("Control+Cmd+A", "a"), binding("Control+Cmd+B", "b")]);
+    service.update(W1, vec![binding("Control+Cmd+A", "a")]);
 
     assert_eq!(service.registry.registered, ["Control+Cmd+A"]);
     assert_eq!(service.registry.unregister_calls, ["Control+Cmd+B"]);
@@ -121,32 +142,127 @@ fn returns_the_labels_that_failed_to_register_and_retries_them_later() {
     let mut service = GlobalShortcuts::new(FakeGlobalShortcut::default());
     service.registry.fail_for.insert("Control+Cmd+A".into());
 
-    assert_eq!(service.update(vec![binding("Control+Cmd+A", "a")]), ["ctrl+cmd+a"]);
+    assert_eq!(service.update(W1, vec![binding("Control+Cmd+A", "a")]), ["ctrl+cmd+a"]);
     service.registry.fail_for.clear();
-    assert_eq!(service.update(vec![binding("Control+Cmd+A", "a")]), Vec::<String>::new());
+    assert_eq!(service.update(W1, vec![binding("Control+Cmd+A", "a")]), Vec::<String>::new());
     assert_eq!(service.registry.registered, ["Control+Cmd+A"]);
 }
 
 #[test]
-fn deduplicates_accelerators_within_one_payload() {
+fn deduplicates_accelerators_within_one_window_payload() {
     let mut service = GlobalShortcuts::new(FakeGlobalShortcut::default());
-    let failed = service.update(vec![binding("Control+Cmd+A", "first"), binding("Control+Cmd+A", "second")]);
+    let failed = service.update(W1, vec![binding("Control+Cmd+A", "first"), binding("Control+Cmd+A", "second")]);
 
     assert_eq!(failed, Vec::<String>::new());
     assert_eq!(service.registry.registered.len(), 1);
-    assert_eq!(service.binding("Control+Cmd+A").map(|binding| binding.command.as_str()), Some("first"));
+    assert_eq!(routed(&service, "Control+Cmd+A", None, None), Some((W1, "first")));
 }
 
 #[test]
 fn a_trigger_reads_the_current_binding_with_its_args() {
     let mut service = GlobalShortcuts::new(FakeGlobalShortcut::default());
-    service.update(vec![binding("Control+Cmd+A", "old")]);
+    service.update(W1, vec![binding("Control+Cmd+A", "old")]);
     let with_args = Candidate { args: Some(json!({ "foo": "bar" })), ..binding("Control+Cmd+A", "workbench.action.openAgentsWindow") };
-    service.update(vec![with_args.clone()]);
+    service.update(W1, vec![with_args.clone()]);
 
     assert_eq!(service.registry.registered, ["Control+Cmd+A"], "registered once, with a callback reading the current binding");
-    assert_eq!(service.binding("Control+Cmd+A"), Some(&with_args));
-    assert_eq!(service.binding("Control+Cmd+B"), None);
+    assert_eq!(service.target("Control+Cmd+A", None, None, open), Some((W1, &with_args)));
+    assert_eq!(service.target("Control+Cmd+B", None, None, open), None);
+}
+
+/// The press that used to panic on Windows (rscode#381): a second window registers the same accelerator once.
+#[test]
+fn a_second_window_shares_the_registration() {
+    let mut service = GlobalShortcuts::new(FakeGlobalShortcut::default());
+    service.update(W1, vec![binding("Control+Cmd+A", "from-window-1")]);
+
+    assert_eq!(service.update(W2, vec![binding("Control+Cmd+A", "from-window-2")]), Vec::<String>::new());
+    assert_eq!(service.registry.registered, ["Control+Cmd+A"]);
+}
+
+#[test]
+fn conflict_across_windows_resolves_to_the_focused_owner() {
+    let mut service = GlobalShortcuts::new(FakeGlobalShortcut::default());
+    service.update(W1, vec![binding("Control+Cmd+A", "from-window-1")]);
+    service.update(W2, vec![binding("Control+Cmd+A", "from-window-2")]);
+
+    assert_eq!(routed(&service, "Control+Cmd+A", Some(W2), Some(W1)), Some((W2, "from-window-2")));
+}
+
+#[test]
+fn conflict_without_a_focused_owner_resolves_to_the_owner_that_was_active_last() {
+    let mut service = GlobalShortcuts::new(FakeGlobalShortcut::default());
+    service.update(W1, vec![binding("Control+Cmd+A", "from-window-1")]);
+    service.update(W2, vec![binding("Control+Cmd+A", "from-window-2")]);
+
+    assert_eq!(routed(&service, "Control+Cmd+A", None, Some(W2)), Some((W2, "from-window-2")));
+}
+
+#[test]
+fn conflict_without_a_focused_owner_resolves_deterministically_to_the_lowest_window_id() {
+    let mut service = GlobalShortcuts::new(FakeGlobalShortcut::default());
+    service.update(W2, vec![binding("Control+Cmd+A", "from-window-2")]);
+    service.update(W1, vec![binding("Control+Cmd+A", "from-window-1")]);
+
+    assert_eq!(routed(&service, "Control+Cmd+A", None, None), Some((W1, "from-window-1")));
+}
+
+#[test]
+fn closing_windows_unregisters_accelerators_once_no_open_window_owns_them() {
+    let mut service = GlobalShortcuts::new(FakeGlobalShortcut::default());
+    service.update(W1, vec![binding("Control+Cmd+A", "a"), binding("Control+Cmd+B", "b")]);
+    service.update(W2, vec![binding("Control+Cmd+B", "b"), binding("Control+Cmd+C", "c")]);
+
+    service.remove_window(W1);
+    let mut registered_after_first_close = service.registry.registered.clone();
+    registered_after_first_close.sort();
+    service.remove_window(W2);
+
+    assert_eq!(registered_after_first_close, ["Control+Cmd+B", "Control+Cmd+C"]);
+    assert_eq!(service.registry.registered, Vec::<String>::new());
+}
+
+#[test]
+fn a_closed_window_routes_accelerators_to_a_surviving_owner() {
+    let mut service = GlobalShortcuts::new(FakeGlobalShortcut::default());
+    service.update(W1, vec![binding("Control+Cmd+A", "a")]);
+    service.update(W2, vec![binding("Control+Cmd+A", "a")]);
+
+    assert_eq!(service.target("Control+Cmd+A", None, None, |window| window != W1).map(|(window, _)| window), Some(W2), "a window whose workbench is not dropped yet");
+    service.remove_window(W1);
+    assert_eq!(service.registry.registered, ["Control+Cmd+A"]);
+    assert_eq!(routed(&service, "Control+Cmd+A", None, None), Some((W2, "a")));
+}
+
+/// GlobalAcceleratorListenerWin: each app makes its own message-only window, so a second one does not panic
+/// (rscode#334, rscode#381) and its presses reach its own receiver.
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_hot_keys_can_be_made_more_than_once() {
+    use futures::channel::mpsc::TryRecvError;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, WM_HOTKEY};
+
+    let (first_sender, mut first) = futures::channel::mpsc::unbounded();
+    let (second_sender, mut second) = futures::channel::mpsc::unbounded();
+    let first_keys = super::HotKeys::new(first_sender);
+    let second_keys = super::HotKeys::new(second_sender);
+    let (first_window, second_window) = (first_keys.window(), second_keys.window());
+    assert!(!first_window.is_null() && !second_window.is_null() && first_window != second_window);
+
+    // SAFETY: both windows were made on this thread; the message loop below runs on it too.
+    unsafe {
+        PostMessageW(second_window, WM_HOTKEY, 7, 0);
+        let mut message: MSG = std::mem::zeroed();
+        while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            DispatchMessageW(&message);
+        }
+    }
+    assert_eq!(second.try_recv(), Ok(7));
+    assert_eq!(first.try_recv(), Err(TryRecvError::Empty), "no press for the first window");
+
+    drop(second_keys);
+    assert_eq!(second.try_recv(), Err(TryRecvError::Closed), "dropping the hot keys drops their sender");
+    drop(first_keys);
 }
 
 /// Chromium's X11 listener: a grab another client holds fails, a press of a grabbed key (with Num Lock on too)
