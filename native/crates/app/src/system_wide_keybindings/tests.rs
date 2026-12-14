@@ -297,11 +297,11 @@ mod fake_portal {
     }
 }
 
-/// Every workbench window makes its own `HotKeys` (opening a folder makes a new one): a second one does not abort
-/// the app, and once the first is dropped its accelerator is free for the next window.
+/// RegisterHotKey gives an accelerator to one window system-wide, which is why the app shares one `HotKeys` across
+/// its workbench windows: a second `HotKeys` does not abort the app, and a dropped one frees its accelerators.
 #[cfg(target_os = "windows")]
 #[test]
-fn each_window_makes_its_own_hot_keys_and_frees_them_when_dropped() {
+fn a_hot_key_is_held_once_system_wide_and_freed_when_dropped() {
     let k = candidate("Ctrl+Alt+Shift+F9", "ctrl+alt+shift+f9", "cmd", None, false);
     let (first_sender, _first) = futures::channel::mpsc::unbounded();
     let mut first = super::HotKeys::new(first_sender);

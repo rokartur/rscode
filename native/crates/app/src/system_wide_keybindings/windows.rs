@@ -14,8 +14,8 @@ use windows_sys::w;
 use super::{Candidate, ShortcutRegistry};
 use crate::keybindings;
 
-/// The receiver of each live message-only window, by its handle: every workbench window makes its own `HotKeys`
-/// (opening a folder makes a new one), and a press goes to the workbench whose window it was registered on.
+/// The receiver of each live message-only window, by its handle: the app makes one `HotKeys` for all its workbench
+/// windows (`start_system_wide_keybindings`), and a press goes to the receiver of the window it was registered on.
 static PRESSES: Mutex<Vec<(usize, UnboundedSender<u32>)>> = Mutex::new(Vec::new());
 
 /// The hot keys registered on a message-only window; a press sends its id to the receiver `HotKeys::new` was given.
