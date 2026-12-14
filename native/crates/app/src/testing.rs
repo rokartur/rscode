@@ -148,6 +148,9 @@ impl TestItem {
 /// `sort_by` can panic on it. So the tests sort by name, then each file's tests take the places they got by line. The
 /// order is upstream's wherever its comparison is consistent.
 pub(crate) fn sort_tests(ids: &mut Vec<String>, items: &HashMap<String, TestItem>) {
+    if ids.len() < 2 {
+        return;
+    }
     let tests: Vec<&TestItem> = ids.iter().map(|id| &items[id]).collect();
     let file = |index: usize| Some(&tests[index].item["uri"]).filter(|uri| !uri.is_null() && !tests[index].item["range"].is_null());
     let unsorted_location = |index: usize| file(index).filter(|_| tests[index].sort_text().is_none()).map(|uri| (uri, tests[index].start_line()));
