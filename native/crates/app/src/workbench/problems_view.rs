@@ -772,15 +772,25 @@ impl Workbench {
             return div().flex_1().min_h_0().flex().flex_col().child(self.scrollable("problems-tree", None, list, cx).flex_1());
         }
         if let Some(items) = table {
-            return div().flex_1().min_h_0().flex().flex_col().child(self.problems_table(&items, list, cx));
+            return div().flex_1().min_h_0().flex().flex_col().child(self.problems_table(&items, list, window, cx));
         }
         let selected = |row: Row| self.problems.selection.contains(&row);
         let is_focus = |row: &Row| self.problems.selected.as_ref() == Some(row);
-        let mut rows = Vec::new();
+        // listView.ts renders only the rows in view: one built per marker made a frame of 3000 markers take 27 ms.
+        let view = self.list_view_range("problems-tree", window);
+        let mut top = 0.;
+        let mut in_view = |height: f32| {
+            let shown = top + height > view.start && top < view.end;
+            top += height;
+            shown
+        };
+        // (the row, or none out of view; its height; its depth; selected)
+        let mut rows: Vec<(Option<gpui::AnyElement>, f32, usize, bool)> = Vec::new();
         for resource in &shown {
             let collapsed = self.problems.collapsed.contains(&resource.resource.resource);
             let row = Row::Resource(resource.resource.resource.clone());
-            rows.push((self.list_row_selection(self.problems_resource_row(resource, collapsed, cx), selected(row.clone()), is_focus(&row), focused).into_any_element(), 1, selected(row)));
+            let element = in_view(ROW_HEIGHT).then(|| self.list_row_selection(self.problems_resource_row(resource, collapsed, cx), selected(row.clone()), is_focus(&row), focused).into_any_element());
+            rows.push((element, ROW_HEIGHT, 1, selected(row)));
             if collapsed {
                 continue;
             }
@@ -788,22 +798,41 @@ impl Workbench {
                 let key = (marker.marker.resource.clone(), marker.index);
                 let related_collapsed = self.problems.collapsed_markers.contains(&key);
                 let row = Row::Marker(key.0.clone(), key.1);
-                rows.push((self.list_row_selection(self.problems_marker_row(marker, related_collapsed, focused, cx), selected(row.clone()), is_focus(&row), focused).into_any_element(), 2, selected(row)));
+                let lines = if self.problems.shows_all_lines(&key) { marker_lines(&marker.marker.message).len() } else { 1 };
+                let height = ROW_HEIGHT * lines as f32;
+                let element = in_view(height).then(|| self.list_row_selection(self.problems_marker_row(marker, related_collapsed, focused, cx), selected(row.clone()), is_focus(&row), focused).into_any_element());
+                rows.push((element, height, 2, selected(row)));
                 if !related_collapsed {
                     for (index, (related, highlights)) in marker.related.iter().enumerate() {
                         let row = Row::Related(key.0.clone(), key.1, index);
-                        rows.push((self.list_row_selection(self.problems_related_row(&key, index, related, highlights, cx), selected(row.clone()), is_focus(&row), focused).into_any_element(), 3, selected(row)));
+                        let element = in_view(ROW_HEIGHT).then(|| self.list_row_selection(self.problems_related_row(&key, index, related, highlights, cx), selected(row.clone()), is_focus(&row), focused).into_any_element());
+                        rows.push((element, ROW_HEIGHT, 3, selected(row)));
                     }
                 }
             }
         }
-        let depths: Vec<usize> = rows.iter().map(|(_, depth, _)| *depth).collect();
-        let active: Vec<usize> = rows.iter().enumerate().filter(|(_, (_, _, selected))| *selected).map(|(index, _)| index).collect();
+        let depths: Vec<usize> = rows.iter().map(|(_, _, depth, _)| *depth).collect();
+        let active: Vec<usize> = rows.iter().enumerate().filter(|(_, (_, _, _, selected))| *selected).map(|(index, _)| index).collect();
         let group = gpui::SharedString::from("problems-tree");
         let guides = self.tree_guides_in_group(group.clone(), depths, &active);
-        // `.monaco-tl-row` starts at the rows' 4px margin, its guides 16px further (TreeGuides adds 3px to the inset).
-        let rows = rows.into_iter().enumerate().map(|(index, (row, _, _))| div().relative().flex_none().child(row).children(guides.row(index, 4.)));
-        div().flex_1().min_h_0().flex().flex_col().child(self.scrollable("problems-tree", None, list.group(group).children(rows), cx).flex_1())
+        let space = |height: f32| div().h(px(height)).flex_none().into_any_element();
+        let mut children = Vec::new();
+        let mut out_of_view = 0.;
+        for (index, (row, height, _, _)) in rows.into_iter().enumerate() {
+            let Some(row) = row else {
+                out_of_view += height;
+                continue;
+            };
+            if out_of_view > 0. {
+                children.push(space(std::mem::take(&mut out_of_view)));
+            }
+            // `.monaco-tl-row` starts at the rows' 4px margin, its guides 16px further (TreeGuides adds 3px to the inset).
+            children.push(div().relative().flex_none().child(row).children(guides.row(index, 4.)).into_any_element());
+        }
+        if out_of_view > 0. {
+            children.push(space(out_of_view));
+        }
+        div().flex_1().min_h_0().flex().flex_col().child(self.scrollable("problems-tree", None, list.group(group).children(children), cx).flex_1())
     }
 
     /// `renderMessage`: no problems at all, none in the active file, or none the filters let through with a Clear
@@ -1005,6 +1034,7 @@ impl Workbench {
         let selected_key = key.clone();
         div()
             .id(group.clone())
+            .debug_selector(|| format!("problems-marker-{}", shown.index))
             .group(group)
             .relative()
             .flex_none()
@@ -1195,6 +1225,34 @@ mod tests {
         let outline = cx.debug_bounds("list-focus-outline").expect("the focused row's outline");
         assert_eq!(f32::from(outline.origin.y - resource_row.origin.y), 22., "the unselected first marker has the focus");
         assert!(cx.debug_bounds("tree-guide").is_some());
+    }
+
+    #[gpui::test]
+    fn the_problems_draw_only_the_rows_in_view(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::goto_symbol::tests::{open, run};
+        use crate::workbench::list_scroll::ListId;
+        let (workbench, cx, _, _) = open(cx, "problems-rows-in-view", &"line\n".repeat(600));
+        workbench.update(cx, |workbench, cx| {
+            let resource = workbench.editors.active().unwrap().document().uri_string();
+            let markers: Vec<Value> = (1..=600).map(|line| json!({ "severity": ERROR, "message": "bad", "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2 })).collect();
+            workbench.diagnostics.service.change_one("test", &resource, &markers, false);
+            cx.notify();
+        });
+        run(&workbench, cx, "workbench.actions.view.problems");
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| drop(window.draw(cx)));
+        };
+        draw(cx);
+        assert!(cx.debug_bounds("problems-marker-0").is_some());
+        assert!(cx.debug_bounds("problems-marker-599").is_none(), "a row far below the view is not drawn");
+
+        workbench.update(cx, |workbench, cx| workbench.set_list_scroll(ListId::Scrollable("problems-tree"), gpui::point(0., 1e6), cx));
+        draw(cx);
+        let list = workbench.read_with(cx, |workbench, _| workbench.scrollable_handle("problems-tree").bounds());
+        let last = cx.debug_bounds("problems-marker-599").expect("the last row is drawn");
+        assert!(cx.debug_bounds("problems-marker-0").is_none(), "a row scrolled out of view is not drawn");
+        assert_eq!(last.bottom(), list.bottom(), "the rows out of view keep their height");
     }
 
     /// The resource row's name after the twistie (tree.css: 8px indent, 16px wide, 6px after, moved 3px right),

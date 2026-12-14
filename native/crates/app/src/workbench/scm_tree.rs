@@ -2,9 +2,11 @@
 //! `ResourceTree` folders, compressed with `scm.compactFolders`, folders before files. The mode is `scm.viewMode` in
 //! workspace storage, `scm.defaultViewMode` when unset.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use gpui::{Bounds, ClickEvent, Context, Div, MouseButton, MouseDownEvent, Stateful, Window, div, prelude::*, px};
+use gpui::{Bounds, ClickEvent, Context, Div, MouseButton, MouseDownEvent, Stateful, div, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -49,14 +51,13 @@ impl Workbench {
 
     /// `ResourceRenderer` of a folder node: twistie, folder icon, the compressed label and `MenuId.SCMResourceFolderContext`
     /// inline on hover and as its context menu, run with the folder's resources (`RepositoryPaneActionRunner`).
-    pub(super) fn scm_folder_row(&self, provider: &Provider, group: &Group, path: PathBuf, label: String, depth: usize, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn scm_folder_row(&self, provider: &Provider, group: &Group, path: PathBuf, label: String, depth: usize, context: Rc<HashMap<String, Value>>, cx: &mut Context<Self>) -> Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
         let key = (provider.handle, group.handle, path);
         let expanded = !self.scm.collapsed_folders.contains(&key);
         let icon = self.file_icons.as_ref().and_then(|icons| icons.folder_icon(FolderIcon { path: Path::new(&label), is_root: false, expanded }, self.theme.kind, 13., ROW_HEIGHT, foreground));
         let label_margin = if icon.is_some() { 6. } else { 3. };
         let id = gpui::SharedString::from(format!("scm-folder-{}-{}-{}", provider.handle, group.handle, key.2.display()));
-        let context = self.scm_context(provider, Some(group), None, window);
         let root = super::host_requests::uri_parts(&provider.root_uri).map(|(_, path)| path).unwrap_or_default();
         let paths: Vec<PathBuf> = group.resources.iter().map(resource_path).collect();
         let folder = root.join(&key.2);
@@ -93,7 +94,7 @@ impl Workbench {
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                let actions = crate::menus::menu_group_actions(&workbench.menus, MenuId::ScmResourceFolderContext, &context, |group| group != "inline");
+                let actions = crate::menus::menu_group_actions(&workbench.menus, MenuId::ScmResourceFolderContext, &*context, |group| group != "inline");
                 workbench.show_context_menu_actions(actions, &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
             }))
             .child(hover)
@@ -165,17 +166,17 @@ fn collect(nodes: &[(usize, &[String])], resources: &mut Vec<usize>) {
 
 /// `SCMTreeSorter` in list mode.
 pub fn list_rows(resources: &[Resource], sort_key: &str) -> Vec<TreeRow> {
+    let paths: Vec<PathBuf> = resources.iter().map(resource_path).collect();
     let mut order: Vec<usize> = (0..resources.len()).collect();
     order.sort_by(|&a, &b| {
-        let (one, other) = (&resources[a], &resources[b]);
-        let name = |resource: &Resource| resource_path(resource).file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let name = |index: usize| paths[index].file_name().unwrap_or_default().to_string_lossy();
         if sort_key == "name" {
-            return compare_file_names(&name(one), &name(other));
+            return compare_file_names(&name(a), &name(b));
         }
-        if sort_key == "status" && one.tooltip != other.tooltip {
-            return one.tooltip.cmp(&other.tooltip);
+        if sort_key == "status" && resources[a].tooltip != resources[b].tooltip {
+            return resources[a].tooltip.cmp(&resources[b].tooltip);
         }
-        compare_paths(&resource_path(one).to_string_lossy(), &resource_path(other).to_string_lossy())
+        compare_paths(&paths[a].to_string_lossy(), &paths[b].to_string_lossy())
     });
     order.into_iter().map(|index| TreeRow::Resource { index, depth: 0 }).collect()
 }

@@ -533,6 +533,46 @@ fn the_active_editor_reveals_its_scm_resource(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// listView.ts renders only the rows in view: of 600 changes the first screen draws the first rows, a scroll to the
+/// end the last ones in their place, and a reveal the selected one.
+#[gpui::test]
+fn the_changes_draw_only_the_rows_in_view(cx: &mut TestAppContext) {
+    use crate::workbench::list_scroll::ListId;
+
+    let (workbench, _receiver, cx) = workbench_in("scm-rows-in-view", cx);
+    let resource = |handle: u64| json!([handle, { "scheme": "file", "path": format!("/w/repo/file{handle:03}.txt") }, [null, null], "Modified", false, false, "", null, null, null]);
+    let resources: Vec<Value> = (1..=600).map(resource).collect();
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/repo"), window, cx));
+        drop(workbench.handle_scm_request("$registerGroups", &[json!(0), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, resources]]]])], window, cx));
+        drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
+    });
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+    };
+    draw(cx);
+    assert!(cx.debug_bounds("scm-resource-0-2-1").is_some());
+    assert!(cx.debug_bounds("scm-resource-0-2-600").is_none(), "a row far below the view is not drawn");
+
+    workbench.update(cx, |workbench, cx| workbench.set_list_scroll(ListId::Scrollable("scm-list"), gpui::point(0., 1e6), cx));
+    draw(cx);
+    let list = workbench.read_with(cx, |workbench, _| workbench.scrollable_handle("scm-list").bounds());
+    let last = cx.debug_bounds("scm-resource-0-2-600").expect("the last row is drawn");
+    assert!(cx.debug_bounds("scm-resource-0-2-1").is_none(), "a row scrolled out of view is not drawn");
+    assert_eq!(last.bottom(), list.bottom(), "the rows out of view keep their height");
+
+    workbench.update(cx, |workbench, cx| {
+        workbench.set_list_scroll(ListId::Scrollable("scm-list"), gpui::point(0., 0.), cx);
+        workbench.scm.selected = Some((0, 2, Some(300)));
+        workbench.scm.reveal_selected.set(true);
+        cx.notify();
+    });
+    draw(cx);
+    draw(cx);
+    assert!(cx.debug_bounds("scm-resource-0-2-300").is_some(), "the revealed row is drawn");
+}
+
 /// paneCompositePart.css: a compact Activity Bar tab keeps its badge while another view is active.
 #[gpui::test]
 fn the_horizontal_activity_bar_shows_scm_count_and_progress(cx: &mut TestAppContext) {

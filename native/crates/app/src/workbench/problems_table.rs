@@ -5,7 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{AnyElement, Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba, Stateful, Task, canvas, div, prelude::*, px};
+use gpui::{AnyElement, Bounds, Context, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Rgba, Stateful, Task, Window, canvas, div, prelude::*, px};
 use serde_json::json;
 
 use super::Workbench;
@@ -94,7 +94,7 @@ impl Default for ProblemsTable {
 
 impl Workbench {
     /// The header with the column sashes over the scrolling rows.
-    pub(super) fn problems_table(&mut self, items: &[TableItem], list: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn problems_table(&mut self, items: &[TableItem], list: Stateful<Div>, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let width = f32::from(self.problems.table_view.bounds.get().size.width);
         if width > 0. && self.problems.table_view.columns.size() != width {
             self.problems.table_view.columns.layout(width);
@@ -109,7 +109,14 @@ impl Workbench {
             .items_center()
             .font_weight(FontWeight::SEMIBOLD)
             .children(COLUMNS.iter().zip(&columns).map(|((title, ..), width)| div().w(px(*width)).flex_none().pl(px(10.)).truncate().child(*title)));
-        let rows: Vec<AnyElement> = items.iter().enumerate().map(|(index, item)| self.problems_table_row(index, item, &columns, cx)).collect();
+        // listView.ts renders only the rows in view; the rows out of it are one space of their height on each side.
+        let view = self.list_view_range("problems-tree", window);
+        let first = ((view.start / ROW_HEIGHT).floor().max(0.) as usize).min(items.len());
+        let end = ((view.end / ROW_HEIGHT).ceil().max(0.) as usize).clamp(first, items.len());
+        let space = |rows: usize| div().h(px(ROW_HEIGHT * rows as f32)).flex_none().into_any_element();
+        let mut rows: Vec<AnyElement> = vec![space(first)];
+        rows.extend(items[first..end].iter().enumerate().map(|(index, item)| self.problems_table_row(first + index, item, &columns, cx)));
+        rows.push(space(items.len() - end));
         let mut sashes = Vec::new();
         let mut x = 0.;
         for (index, state) in self.problems.table_view.columns.sash_states().into_iter().enumerate() {
