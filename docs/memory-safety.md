@@ -59,6 +59,7 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `app/src/ps.rs` | Toolhelp process snapshot, `OpenProcess`, `NtQueryInformationProcess`, memory and CPU times | Each handle is closed once. Entry structs have their size set. The command line is read from a buffer of the length the first call asked for. |
 | `app/src/shell_env.rs` | `pre_exec` with `setsid` | Only async-signal-safe calls between fork and exec. |
 | `app/src/system_wide_keybindings/macos.rs` | Carbon hot keys | The sender box is leaked for the life of the app. A hot key is unregistered once. |
+| `app/src/system_wide_keybindings/tests.rs` | `PostMessageW`, `PeekMessageW`, `DispatchMessageW` (Windows test) | The test thread made both windows and drains its own message queue. |
 | `app/src/system_wide_keybindings/windows.rs` | `RegisterHotKey` on a message-only window | Each `HotKeys` makes its window on the main thread, where its sender sits in a thread-local map; its drop unregisters its hot keys, removes the sender and destroys the window. A hot key is unregistered once. |
 | `app/src/terminal/profiles.rs` | `getpwuid_r` | The buffer belongs to the caller, so the call is safe on any thread. |
 | `app/src/terminal/pty.rs` | `openpty`, termios, `ioctl`, `kill`, `proc_pidinfo`, `pre_exec` | The fds are owned once. Kernel structs are valid when zeroed. Only async-signal-safe calls between fork and exec. |

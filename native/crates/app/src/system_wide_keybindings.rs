@@ -84,7 +84,7 @@ pub trait ShortcutRegistry {
 /// bindings, and the window a press runs in.
 pub struct GlobalShortcuts<R> {
     pub registry: R,
-    /// Each window's bindings by its id, in the order the windows first sent them.
+    /// Each window's bindings by its id.
     windows: Vec<(u64, Vec<Candidate>)>,
     registered: HashSet<String>,
     failed: HashSet<String>,
@@ -106,14 +106,9 @@ impl<R: ShortcutRegistry> GlobalShortcuts<R> {
             }
             bindings.push(candidate);
         }
-        let position = self.windows.iter().position(|(id, _)| *id == window);
-        match (position, bindings.is_empty()) {
-            (Some(position), true) => {
-                self.windows.remove(position);
-            }
-            (Some(position), false) => self.windows[position].1 = bindings,
-            (None, true) => {}
-            (None, false) => self.windows.push((window, bindings)),
+        self.windows.retain(|(id, _)| *id != window);
+        if !bindings.is_empty() {
+            self.windows.push((window, bindings));
         }
         self.reconcile();
         self.bindings(window).iter().filter(|binding| self.failed.contains(&binding.accelerator)).map(|binding| binding.user_settings_label.clone()).collect()
@@ -121,8 +116,9 @@ impl<R: ShortcutRegistry> GlobalShortcuts<R> {
 
     /// `removeWindowKeybindings`: a closed window's accelerators are unregistered once no other window wants them.
     pub fn remove_window(&mut self, window: u64) {
-        if let Some(position) = self.windows.iter().position(|(id, _)| *id == window) {
-            self.windows.remove(position);
+        let windows = self.windows.len();
+        self.windows.retain(|(id, _)| *id != window);
+        if self.windows.len() != windows {
             self.reconcile();
         }
     }

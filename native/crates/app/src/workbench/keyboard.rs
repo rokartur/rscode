@@ -862,9 +862,10 @@ fn shared_shortcuts(cx: &mut App) -> SharedShortcuts {
     let (sender, mut presses) = mpsc::unbounded();
     let shortcuts: SharedShortcuts = Rc::new(RefCell::new(GlobalShortcuts::new(HotKeys::new(sender))));
     cx.set_global(SystemWideService(shortcuts.clone()));
+    let listener = shortcuts.clone();
     cx.spawn(async move |cx| {
         while let Some(id) = presses.next().await {
-            cx.update(|cx| run_system_wide_press(id, cx));
+            cx.update(|cx| run_system_wide_press(&listener, id, cx));
         }
     })
     .detach();
@@ -873,8 +874,7 @@ fn shared_shortcuts(cx: &mut App) -> SharedShortcuts {
 
 /// `onTrigger`: runs the binding of the pressed hot key in the window it routes to, with `vscode:runAction`'s
 /// `executeCommand`.
-fn run_system_wide_press(id: u32, cx: &mut App) {
-    let Some(shortcuts) = cx.try_global::<SystemWideService>().map(|service| service.0.clone()) else { return };
+fn run_system_wide_press(shortcuts: &SharedShortcuts, id: u32, cx: &mut App) {
     let workbench_id = |handle: AnyWindowHandle| handle.downcast::<Workbench>().map(|handle| handle.window_id().as_u64());
     let focused = cx.active_window().and_then(workbench_id);
     let last_active = cx.window_stack().and_then(|stack| stack.into_iter().find_map(workbench_id));
