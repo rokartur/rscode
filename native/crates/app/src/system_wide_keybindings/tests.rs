@@ -149,6 +149,48 @@ fn a_trigger_reads_the_current_binding_with_its_args() {
     assert_eq!(service.binding("Control+Cmd+B"), None);
 }
 
+/// Every workbench window makes its own `HotKeys` (opening a folder makes a new one): a second one does not abort the
+/// app, a press goes to the window that registered it, ids do not repeat, and a dropped window frees its hot keys.
+#[cfg(target_os = "windows")]
+#[test]
+fn each_window_routes_its_presses_and_ids_do_not_repeat() {
+    use futures::StreamExt as _;
+
+    let (first_sender, mut first_presses) = futures::channel::mpsc::unbounded();
+    let mut first = super::HotKeys::new(first_sender);
+    let first_key = candidate("Ctrl+Alt+Shift+F9", "ctrl+alt+shift+f9", "noop.first", None, false);
+    if first.window_handle() == 0 || !first.register(&first_key) {
+        // No message window, or another application holds the key on this machine.
+        return;
+    }
+
+    let (second_sender, mut second_presses) = futures::channel::mpsc::unbounded();
+    let mut second = super::HotKeys::new(second_sender);
+    let second_key = candidate("Ctrl+Alt+Shift+F10", "ctrl+alt+shift+f10", "noop.second", None, false);
+    assert!(second.register(&second_key), "another window registers its own accelerator");
+    assert!(!second.register(&first_key), "a hot key is registered once system-wide");
+
+    let first_id = first.registered_id(&first_key.accelerator).unwrap();
+    let second_id = second.registered_id(&second_key.accelerator).unwrap();
+    assert_ne!(first_id, second_id, "hot key ids do not repeat in the process");
+    assert_eq!(first.accelerator(first_id), Some(first_key.accelerator.as_str()));
+    assert_eq!(second.accelerator(second_id), Some(second_key.accelerator.as_str()));
+
+    super::windows::deliver_press(first.window_handle(), first_id);
+    assert_eq!(futures::executor::block_on(first_presses.next()), Some(first_id));
+    assert!(second_presses.try_recv().is_err(), "a press goes only to the window that registered it");
+
+    super::windows::deliver_press(second.window_handle(), second_id);
+    assert_eq!(futures::executor::block_on(second_presses.next()), Some(second_id));
+    assert!(first_presses.try_recv().is_err());
+
+    drop(first);
+    assert!(second.register(&first_key), "the dropped window's hot key is free for the next one");
+    let freed_id = second.registered_id(&first_key.accelerator).unwrap();
+    assert_ne!(freed_id, second_id, "the freed hot key gets a new id");
+    drop(second);
+}
+
 /// Chromium's X11 listener: a grab another client holds fails, a press of a grabbed key (with Num Lock on too)
 /// reaches the receiver. Runs under Xvfb; without an X display every registration fails.
 #[cfg(target_os = "linux")]
