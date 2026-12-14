@@ -131,7 +131,7 @@ impl Workbench {
                     workbench.editors.activate(index);
                 }
                 let bounds = new_window_bounds(window.bounds(), None);
-                workbench.transfer_to_new_window(transfer, bounds, cx);
+                workbench.transfer_to_new_window(transfer, bounds, window.zoom_factor(), cx);
                 Outcome::done()
             });
         }
@@ -164,7 +164,7 @@ impl Workbench {
     /// `AUX_WINDOW_GROUP`: a new editor window with one empty group, the active one.
     pub(super) fn open_empty_editor_window(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.leave_panel_group();
-        self.transfer_to_new_window(Transfer::Nothing, new_window_bounds(window.bounds(), None), cx);
+        self.transfer_to_new_window(Transfer::Nothing, new_window_bounds(window.bounds(), None), window.zoom_factor(), cx);
     }
 
     pub(super) fn is_compact_part(&self, part: u32) -> bool {
@@ -203,7 +203,7 @@ impl Workbench {
 
     /// `transferToNewWindow`: a new part with one group in a new window, the editor or the group moved or copied
     /// into it; the window takes the focus.
-    fn transfer_to_new_window(&mut self, transfer: Transfer, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+    fn transfer_to_new_window(&mut self, transfer: Transfer, bounds: Bounds<Pixels>, zoom: f32, cx: &mut Context<Self>) {
         let source = self.editors.id;
         if matches!(transfer, Transfer::MoveEditor | Transfer::CopyEditor) && self.editors.active().is_none() {
             return;
@@ -219,7 +219,7 @@ impl Workbench {
             _ => Vec::new(),
         };
         let active = self.editors.active_index();
-        let group = self.create_auxiliary_part(bounds, cx);
+        let group = self.create_auxiliary_part(bounds, zoom, cx);
         self.activate_group(group);
         let copied: Vec<_> = copies.iter().map(|(source, copy)| (*source, copy.model_id)).collect();
         for editor in copies.into_iter().map(|(_, copy)| copy).chain(moved) {
@@ -276,7 +276,7 @@ impl Workbench {
 
     /// editorParts.ts `createAuxiliaryEditorPart`: the part and its one group now, its window after this update
     /// (the window's first frame reads the workbench).
-    fn create_auxiliary_part(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> u32 {
+    fn create_auxiliary_part(&mut self, bounds: Bounds<Pixels>, zoom: f32, cx: &mut Context<Self>) -> u32 {
         self.auxiliary_windows.last_part += 1;
         let part = self.auxiliary_windows.last_part;
         let group = self.editors.add_group(false);
@@ -284,11 +284,11 @@ impl Workbench {
         self.editor_groups.parked.push((part, layout));
         self.auxiliary_windows.windows.push(AuxiliaryWindowState { part, handle: None, bounds: Rc::new(Cell::new(bounds)), compact: None, focus_scrolled: false });
         self.auxiliary_windows.active = Some(part);
-        self.open_auxiliary_window(part, bounds, cx);
+        self.open_auxiliary_window(part, bounds, zoom, cx);
         group
     }
 
-    fn open_auxiliary_window(&mut self, part: u32, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+    fn open_auxiliary_window(&mut self, part: u32, bounds: Bounds<Pixels>, zoom: f32, cx: &mut Context<Self>) {
         let workbench = cx.entity().downgrade();
         let focus = self.editor_focus.clone();
         // Linux: the editor window takes the main window's title bar style (title_bar_style.rs).
@@ -298,6 +298,8 @@ impl Workbench {
             // window.ts `WindowMinimumSize`.
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size: Some(size(px(400.), px(270.))), app_id: crate::product::linux_desktop_name(), window_decorations, ..Default::default() };
             let opened = cx.open_window(options, |window, cx| {
+                // auxiliaryWindowService.ts takes the level of the window that opens it.
+                window.set_zoom_factor(zoom);
                 let closing = workbench.clone();
                 window.on_window_should_close(cx, move |_, cx| {
                     let _ = closing.update(cx, |workbench, cx| {
@@ -595,7 +597,8 @@ impl Workbench {
             self.activate_group(group);
             self.restore_part_state(part, &stored["state"]);
             self.set_compact(part, stored["compact"] == true);
-            self.open_auxiliary_window(part, bounds, cx);
+            // A restored window opens at its own stored default level.
+            self.open_auxiliary_window(part, bounds, 1.0, cx);
         }
         // The most recent part's active group is the active group, the main part's when it was.
         let most_recent = state["mru"].as_array().and_then(|mru| mru.first()).and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -654,7 +657,7 @@ impl Workbench {
                             forward(handle, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: event.modifiers, click_count: 1 }), cx);
                         }
                         None => {
-                            let screen = window.bounds().origin + event.position;
+                            let screen = screen_position(window, event.position);
                             if let Ok(Some(dragged)) = dragged {
                                 cx.stop_propagation();
                                 let _ = released.update(cx, |workbench, cx| workbench.drop_tab_outside_windows(&dragged, screen, event.modifiers, window, cx));
@@ -681,8 +684,9 @@ impl Workbench {
             return;
         }
         self.editors.activate(dragged.index);
-        let bounds = new_window_bounds(window.bounds(), Some(screen - dragged.offset));
-        self.transfer_to_new_window(Transfer::MoveEditor, bounds, cx);
+        // `dragged.offset` is in the source window's layout viewport; the drop point is in screen points.
+        let bounds = new_window_bounds(window.bounds(), Some(screen - dragged.offset.map(|value| value * window.zoom_factor())));
+        self.transfer_to_new_window(Transfer::MoveEditor, bounds, window.zoom_factor(), cx);
     }
 }
 
@@ -694,9 +698,15 @@ fn outside(window: &Window, position: Point<Pixels>) -> bool {
     !Bounds::new(Point::default(), window.viewport_size()).contains(&position)
 }
 
-/// The app's frontmost other window under `position` of `window`, with the position in it.
+/// A position in `window`'s layout viewport as the app's screen coordinates: `Window::bounds` is not zoomed.
+fn screen_position(window: &Window, position: Point<Pixels>) -> Point<Pixels> {
+    window.bounds().origin + position.map(|pixels| pixels * window.zoom_factor())
+}
+
+/// The app's frontmost other window under `position` of `window`, with the position as that window's physical offset,
+/// which `dispatch_event` scales into its layout viewport.
 fn window_under(window: &Window, position: Point<Pixels>, cx: &mut App) -> Option<(AnyWindowHandle, Point<Pixels>)> {
-    let screen = window.bounds().origin + position;
+    let screen = screen_position(window, position);
     let own = window.window_handle();
     let stack = cx.window_stack().unwrap_or_else(|| cx.windows());
     stack.into_iter().filter(|handle| *handle != own).find_map(|handle| {

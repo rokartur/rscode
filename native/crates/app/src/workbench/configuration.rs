@@ -11,7 +11,7 @@ use files::watcher::Watcher;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{Context, Window};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::editor::{Indentation, guess_indentation};
 use crate::workbench::Workbench;
@@ -264,6 +264,9 @@ impl Workbench {
         }
         if affects(change, "notebook.undoRedoPerCell") {
             self.update_cell_undo_redo_comparison_key();
+        }
+        if affects(change, "window.zoomLevel") || (affects(change, "window.zoomPerWindow") && self.setting("window.zoomPerWindow") == json!(false)) {
+            self.apply_configured_zoom_to_all_windows(cx);
         }
         if affects(change, "window.appIcon") {
             self.sync_app_icon();

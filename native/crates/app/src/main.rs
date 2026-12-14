@@ -372,6 +372,8 @@ pub(crate) struct WindowRequest {
     pub backup_folder: Option<PathBuf>,
     /// The size, place and mode of a restored window.
     pub ui: Option<windows_state::UiState>,
+    /// `IWindowState.zoomLevel`: the window's own zoom level from the last session.
+    pub zoom_level: Option<f64>,
     pub profile: CliProfile,
     /// windowsMainService.ts `noRecentEntry`: the window's folder and files stay out of the recently opened.
     pub no_recent_entry: bool,
@@ -414,7 +416,7 @@ pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
 /// windowsMainService.ts `openInBrowserWindow`: a window with its own settings, storage, trust, extension host and
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
-    let WindowRequest { workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile, no_recent_entry } = request;
+    let WindowRequest { workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, zoom_level, profile: cli_profile, no_recent_entry } = request;
     let app = cx.global::<AppState>();
     let (args, runtime, user_data, app_root, builtins, shared_storage) = (app.args.clone(), app.runtime, app.user_data.clone(), app.app_root.clone(), app.builtins.clone(), app.shared_storage.clone());
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
@@ -518,6 +520,9 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     };
     let file_icons = settings_file_icons(&extensions, &settings)?;
     let color_themes = theme::color_themes(&extensions)?;
+    // windowImpl.ts `getZoomLevel`: the window's own zoom from the last session, else `window.zoomLevel`.
+    let configured_zoom_level = settings.get_value(Some("window.zoomLevel"), &Overrides::default()).and_then(|value| value.as_f64()).unwrap_or(0.);
+    let zoom_level = zoom_level.unwrap_or(configured_zoom_level);
     let settings = Arc::new(Mutex::new(settings));
     let keybindings_file = profile.current.keybindings_resource.clone();
 
@@ -526,7 +531,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     // A half-point origin (an odd display height, e.g. 1650 px over screen sharing) makes the drawable 1 point taller.
     bounds.origin = point(bounds.origin.x.round(), bounds.origin.y.round());
     let open_windows: Vec<Bounds<gpui::Pixels>> = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.update(cx, |_, window, _| window.bounds()).ok()).collect();
-    let location = windows_state::WindowState::of(workspace.as_ref(), backup_folder.clone(), None);
+    let location = windows_state::WindowState::of(workspace.as_ref(), backup_folder.clone(), None, None);
     // Only a restored window of an exact restore asks for it; it must not take focus (windowImpl.ts `applyState`).
     let minimized = ui.is_some_and(|ui| ui.minimized);
     let ui = ui.or_else(|| windows_state::stored_ui_state(&user_data, &location, open_windows.is_empty(), cx).filter(|_| !extension_tests));
@@ -553,6 +558,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let window = {
         cx.open_window(options, |window, cx| {
             perf::mark("code/willStartWorkbench");
+            window.set_zoom_factor(workbench::zoom::factor(zoom_level));
             cx.new(|cx| {
                 let languages = Languages::new(&extensions);
                 let (host_start, mut host) = HostStart::new(theme.kind, &languages);
@@ -833,7 +839,7 @@ fn last_session_windows(user_data: &Path, cli_paths: bool, opens_documents: bool
 /// (`resolveOpenable`), with its empty window backup folder and its state.
 fn restored_request(window: windows_state::WindowState) -> WindowRequest {
     let workspace = window.workspace.map(Workspace::open).or_else(|| window.folder.map(Workspace::open_uri));
-    WindowRequest { workspace, backup_folder: window.backup_path, ui: window.ui, ..WindowRequest::default() }
+    WindowRequest { workspace, backup_folder: window.backup_path, ui: window.ui, zoom_level: window.zoom_level, ..WindowRequest::default() }
 }
 
 #[test]

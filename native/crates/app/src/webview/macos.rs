@@ -241,6 +241,8 @@ impl Drop for Native {
 /// Shows `view` over `bounds`, in GPUI window coordinates.
 pub fn place(view: &NSView, window: &Window, bounds: Bounds<Pixels>, _cx: &mut App) {
     let parent = gpui_view(window);
+    // GPUI's layout viewport shrinks by the window's zoom; AppKit frames are in window points.
+    let bounds = zoomed(window, bounds);
     let (x, width, height) = (f64::from(f32::from(bounds.origin.x)), f64::from(f32::from(bounds.size.width)), f64::from(f32::from(bounds.size.height)));
     let top = f64::from(f32::from(bounds.origin.y));
     let y = if parent.isFlipped() { top } else { parent.bounds().size.height - top - height };
@@ -315,15 +317,15 @@ impl ClipView {
     }
 
     /// Shows the clip over `bounds` in GPUI window coordinates, its webview at `webview` (relative to the clip's
-    /// origin, as `hit_rects` are).
+    /// origin, as `hit_rects` are), with every rect scaled from the layout viewport to window points.
     pub fn place(&self, webview: &WKWebView, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, cx: &mut App) {
         place(self, window, bounds, cx);
-        let frame = ns_rect(webview_frame);
+        let frame = ns_rect(zoomed(window, webview_frame));
         if webview.frame() != frame {
             webview.setFrame(frame);
         }
-        *self.ivars().hit_rects.borrow_mut() = hit_rects.into_iter().map(ns_rect).collect();
-        self.set_hole(hole.map(|hole| (ns_rect(hole), self.frame().size)));
+        *self.ivars().hit_rects.borrow_mut() = hit_rects.into_iter().map(|rect| ns_rect(zoomed(window, rect))).collect();
+        self.set_hole(hole.map(|hole| (ns_rect(zoomed(window, hole)), self.frame().size)));
     }
 
     /// Masks the clip's layer to all of it but `hole`: the part above the hole's bottom left and right of it, and the
@@ -378,6 +380,11 @@ struct CGColorRef(*const std::ffi::c_void);
 // SAFETY: a pointer to the opaque `CGColor` struct, as `^{CGColor=}`.
 unsafe impl objc2::Encode for CGColorRef {
     const ENCODING: objc2::Encoding = objc2::Encoding::Pointer(&objc2::Encoding::Struct("CGColor", &[]));
+}
+
+/// `bounds` in GPUI's layout viewport as the window points AppKit frames use.
+fn zoomed(window: &Window, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    bounds.map(|value| value * window.zoom_factor())
 }
 
 fn ns_rect(bounds: Bounds<Pixels>) -> NSRect {

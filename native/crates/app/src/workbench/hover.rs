@@ -65,6 +65,8 @@ pub enum HoverContent {
     LanguageStatus,
     /// updateTooltip.ts, pointing at the title bar's update entry.
     Update,
+    /// window.ts `ZoomStatusEntry`'s tooltip: the zoom level with Zoom Out, Zoom In, Reset and Settings.
+    Zoom,
     /// settingsEditorSettingIndicators.ts' policy indicator: the text, then the "View policy settings" action in the
     /// hover's status bar.
     Policy(String),
@@ -609,6 +611,7 @@ impl Workbench {
             HoverContent::Composite { title, container } => self.composite_title(title, container, window),
             HoverContent::LanguageStatus => self.language_status_hover_text(),
             HoverContent::Update => "Update".into(),
+            HoverContent::Zoom => "Window Zoom".into(),
             HoverContent::TreeItem { .. } => "Loading...".into(),
         }
     }
@@ -624,6 +627,7 @@ impl Workbench {
         let language_status = match &hover.target.content {
             HoverContent::LanguageStatus => Some(self.language_status_hover(window, cx)),
             HoverContent::Update => Some(self.update_tooltip(window, cx)),
+            HoverContent::Zoom => Some(self.zoom_hover(window, cx)),
             _ => None,
         };
         let policy = matches!(hover.target.content, HoverContent::Policy(_));

@@ -18,7 +18,7 @@ use crate::{
     PathHash, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
     PlatformWindow, Point, PolychromeSprite, Priority, PromptButton, PromptLevel, Quad, Render,
     RenderGlyphParams, RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge,
-    SMOOTH_SVG_SCALE_FACTOR, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation,
+    SMOOTH_SVG_SCALE_FACTOR, ScaledPixels, Scene, ScrollDelta, Shadow, SharedString, Size, SpriteAnimation,
     SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
     SystemWindowTabController, TabStopMap, Task, TextInputConfiguration, TextInputStateChange,
     TextRenderingMode, TextStyle, TextStyleRefinement, ThermalState, TransformationMatrix,
@@ -1302,6 +1302,9 @@ pub struct Window {
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
+    /// The window's UI zoom, applied on top of the display's scale factor. A value of 1 is the
+    /// display's own scale; see [`Window::set_zoom_factor`].
+    zoom_factor: f32,
     pub(crate) bounds_observers: SingleSubscriberSet<AnyObserver>,
     appearance: WindowAppearance,
     pub(crate) appearance_observers: SingleSubscriberSet<AnyObserver>,
@@ -2511,6 +2514,7 @@ impl Window {
             modifiers,
             capslock,
             scale_factor,
+            zoom_factor: 1.0,
             bounds_observers: SingleSubscriberSet::new(),
             appearance,
             appearance_observers: SingleSubscriberSet::new(),
@@ -3202,10 +3206,11 @@ impl Window {
                 layout_engine.clear_layout_cache();
             }
         }
-        self.viewport_size = self.platform_window.content_size();
+        let inverse = 1.0 / self.zoom_factor;
+        self.viewport_size = self.platform_window.content_size().map(|dimension| dimension * inverse);
         self.last_window_bounds = self.platform_window.window_bounds();
         cx.sync_window_update_entry(self);
-        self.mouse_position = self.platform_window.mouse_position();
+        self.mouse_position = self.platform_window.mouse_position().map(|dimension| dimension * inverse);
 
         self.refresh();
 
@@ -3529,11 +3534,36 @@ impl Window {
         self.platform_window.show_character_palette();
     }
 
-    /// The scale factor of the display associated with the window. For example, it could
-    /// return 2.0 for a "retina" display, indicating that each logical pixel should actually
-    /// be rendered as two pixels on screen.
+    /// The scale factor that maps the window's logical pixels to physical pixels. This is the
+    /// display's scale factor times [`Window::zoom_factor`]: 2.0 on a "retina" display, and 4.0
+    /// there while the window is zoomed in two levels of 100%.
     pub fn scale_factor(&self) -> f32 {
-        self.scale_factor
+        self.scale_factor * self.zoom_factor
+    }
+
+    /// The window's UI zoom, applied on top of the display's scale factor. `1.0` is the
+    /// display's own scale; `2.0` renders every logical pixel twice as large and halves the
+    /// layout viewport, like zooming a web page.
+    pub fn zoom_factor(&self) -> f32 {
+        self.zoom_factor
+    }
+
+    /// Sets the window's UI zoom. The window keeps its physical size; the layout viewport,
+    /// mouse positions and scroll deltas shrink by the same factor, and everything is painted
+    /// at `display scale * zoom`.
+    pub fn set_zoom_factor(&mut self, zoom_factor: f32) {
+        let zoom_factor = zoom_factor.clamp(0.1, 16.0);
+        if self.zoom_factor == zoom_factor {
+            return;
+        }
+        let inverse = 1.0 / zoom_factor;
+        self.zoom_factor = zoom_factor;
+        self.viewport_size = self.platform_window.content_size().map(|dimension| dimension * inverse);
+        self.mouse_position = self.platform_window.mouse_position().map(|dimension| dimension * inverse);
+        if let Some(layout_engine) = self.layout_engine.as_mut() {
+            layout_engine.clear_layout_cache();
+        }
+        self.refresh();
     }
 
     /// Overrides the display scale factor for tests.
@@ -6305,11 +6335,86 @@ impl Window {
             .unwrap_or_else(|| action.name().to_string())
     }
 
+    /// Maps a platform event's positions, and pixel scroll deltas, from physical-window
+    /// coordinates into the zoomed layout viewport.
+    fn scale_input_to_zoom(&self, event: PlatformInput) -> PlatformInput {
+        if self.zoom_factor == 1.0 {
+            return event;
+        }
+        let inverse = 1.0 / self.zoom_factor;
+        let scale = |position: Point<Pixels>| position.map(|dimension| dimension * inverse);
+        match event {
+            PlatformInput::MouseDown(mut event) => {
+                event.position = scale(event.position);
+                PlatformInput::MouseDown(event)
+            }
+            PlatformInput::MouseUp(mut event) => {
+                event.position = scale(event.position);
+                PlatformInput::MouseUp(event)
+            }
+            PlatformInput::MouseMove(mut event) => {
+                event.position = scale(event.position);
+                PlatformInput::MouseMove(event)
+            }
+            PlatformInput::MousePressure(mut event) => {
+                event.position = scale(event.position);
+                PlatformInput::MousePressure(event)
+            }
+            PlatformInput::MouseExited(mut event) => {
+                event.position = scale(event.position);
+                PlatformInput::MouseExited(event)
+            }
+            PlatformInput::Scroll(mut event) => {
+                event.position = scale(event.position);
+                if let ScrollDelta::Pixels(delta) = event.delta {
+                    event.delta = ScrollDelta::Pixels(delta.map(|dimension| dimension * inverse));
+                }
+                PlatformInput::Scroll(event)
+            }
+            PlatformInput::Pinch(mut event) => {
+                event.position = scale(event.position);
+                PlatformInput::Pinch(event)
+            }
+            PlatformInput::Touch(mut event) => {
+                event.position = scale(event.position);
+                event.predicted_position = event.predicted_position.map(scale);
+                PlatformInput::Touch(event)
+            }
+            PlatformInput::LongPress(mut event) => {
+                event.start_position = scale(event.start_position);
+                event.position = scale(event.position);
+                PlatformInput::LongPress(event)
+            }
+            PlatformInput::TouchDrag(mut event) => {
+                event.start_position = scale(event.start_position);
+                event.position = scale(event.position);
+                PlatformInput::TouchDrag(event)
+            }
+            PlatformInput::BackGesture(mut event) => {
+                event.start_position = scale(event.start_position);
+                PlatformInput::BackGesture(event)
+            }
+            PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }) => {
+                PlatformInput::FileDrop(FileDropEvent::Entered { position: scale(position), paths })
+            }
+            PlatformInput::FileDrop(FileDropEvent::Pending { position }) => {
+                PlatformInput::FileDrop(FileDropEvent::Pending { position: scale(position) })
+            }
+            PlatformInput::FileDrop(FileDropEvent::Submit { position }) => {
+                PlatformInput::FileDrop(FileDropEvent::Submit { position: scale(position) })
+            }
+            PlatformInput::FileDrop(FileDropEvent::Exited) => PlatformInput::FileDrop(FileDropEvent::Exited),
+            PlatformInput::FileDrop(FileDropEvent::Ended) => PlatformInput::FileDrop(FileDropEvent::Ended),
+            PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) | PlatformInput::ModifiersChanged(_) => event,
+        }
+    }
+
     /// Dispatch a mouse, keyboard, or touch event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
+        let event = self.scale_input_to_zoom(event);
         let update_count_before = self.invalidator.update_count();
         // Track input modality for focus-visible styling and hover suppression.
         // Hover is suppressed during keyboard modality so that keyboard navigation
