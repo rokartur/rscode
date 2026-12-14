@@ -32,7 +32,7 @@ use openssl::x509::X509;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 pub use std::rc::Rc as Retained;
 use webkit2gtk::{
-    HardwareAccelerationPolicy, NetworkProxyMode, NetworkProxySettings, SecurityManagerExt, SettingsExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebContext, WebContextExt, WebInspectorExt,
+    NetworkProxyMode, NetworkProxySettings, SecurityManagerExt, SettingsExt, UserContentInjectedFrames, UserContentManager, UserContentManagerExt, UserScript, UserScriptInjectionTime, WebContext, WebContextExt, WebInspectorExt,
     WebViewExt, WebsiteDataManagerExt,
 };
 use x11::xlib;
@@ -546,10 +546,6 @@ impl Native {
         content.add_script(&UserScript::new(BRIDGE_SCRIPT, UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
 
         let web = webkit2gtk::WebView::builder().web_context(&context).user_content_manager(&content).build();
-        if let Some(settings) = WebViewExt::settings(&web) {
-            // GtkOffscreenWindow has no GL; on Wayland GDK's g_error aborts the editor when WebKit asks for a context.
-            settings.set_hardware_acceleration_policy(HardwareAccelerationPolicy::Never);
-        }
         // The page background shows until the host page paints, as the transparent iframe does upstream.
         web.set_background_color(&gdk::RGBA::new(0., 0., 0., 0.));
         load_with_http_rules(&web, &content, url);
