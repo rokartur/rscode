@@ -64,7 +64,7 @@ use crate::{
     scene::{PaintOperation, Primitive},
     size,
 };
-use collections::FxHashMap;
+use gpui_util::collections::FxHashMap;
 use smallvec::SmallVec;
 use std::{
     any::TypeId,
@@ -697,7 +697,7 @@ fn stale_rows(
     let rows_at = range.start.hitboxes_index..range.end.hitboxes_index;
     let hit = foretold_hit_test(window, rows, rows_at, translation, viewport);
     let hovered = |id: HitboxId| {
-        window.captured_hitbox == Some(id) || hit.hovers(id)
+        window.captured_hitbox == Some(id) || (!window.last_input_was_keyboard() && hit.hovers(id))
     };
     rows.iter()
         .filter(|(_, row)| row.hovers.iter().any(|(id, was)| hovered(*id) != *was))
@@ -1428,7 +1428,7 @@ fn end_row(window: &mut Window, list: Option<usize>) {
         crate::fast::dependencies::write_generation_now(),
     ));
     // A row laid out more than once this frame used its states each time.
-    let mut seen = collections::FxHashSet::default();
+    let mut seen = gpui_util::collections::FxHashSet::default();
     let layout_states = frame
         .row_layouts
         .iter()
@@ -2162,14 +2162,8 @@ pub(crate) fn end_list(
             return height;
         }
         let mut element = render_item(row, window, cx);
-        let size = crate::fast::layout_key::layout_as_list_item(
-            &mut element,
-            row,
-            available,
-            state.whole_pixel_item_heights,
-            window,
-            cx,
-        );
+        let size =
+            crate::fast::layout_key::layout_as_list_item(&mut element, row, available, window, cx);
         rendered.insert(row, element);
         size.height
     };
@@ -2353,7 +2347,6 @@ pub(crate) fn end_list(
                     &mut element,
                     row,
                     available,
-                    state.whole_pixel_item_heights,
                     window,
                     cx,
                 );

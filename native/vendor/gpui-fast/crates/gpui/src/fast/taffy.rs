@@ -16,10 +16,11 @@ use crate::{
     AbsoluteLength, App, Bounds, DefiniteLength, Edges, GridTemplate, Length, Pixels, Point, Size,
     Style, Window, size,
     util::{
-        ceil_to_layout_unit, round_half_up, round_stroke_to_device_pixel,
+        ceil_to_device_pixel, round_half_toward_zero, round_stroke_to_device_pixel,
+        round_to_device_pixel,
     },
 };
-use collections::FxHashSet;
+use gpui_util::collections::FxHashSet;
 use std::{fmt::Debug, ops::Range};
 use taffy::{
     TaffyTree, TraversePartialTree as _,
@@ -303,14 +304,14 @@ impl TaffyLayoutEngine {
                                 known_dimensions,
                                 available_space,
                             );
-                            measured_size.map(|d| ceil_to_layout_unit(d.0.max(0.0), scale_factor)).into()
+                            snap_measured_size_to_device_pixels(measured_size, scale_factor).into()
                         },
                     )
                 },
             )
             .expect(EXPECT_MESSAGE);
         crate::fast::stats::finish_measure_tally(self, measures);
-        crate::fast::layout::settle_measured_leaves(self, window, cx);
+        crate::fast::layout::settle_measured_leaves(self, id.into(), window, cx);
     }
 
     // Pixel snapping
@@ -330,17 +331,17 @@ impl TaffyLayoutEngine {
     // by `scale_factor`, so that snapping targets physical pixels. Bounds
     // are divided by `scale_factor` before being returned to GPUI.
     //
-    // Midpoints round up, as Chromium's LayoutUnit::Round: authored lengths
-    // keep 1/64px, so a 0.25px offset at 2x reaches here as a 0.5 dp edge.
+    // Midpoints are rounded toward zero. This is a stylistic choice: a
+    // 1-logical-pixel line at 150% scale should render as 1 dp rather than
+    // 2 dp.
     //
     // Pixel snapping is done in two phases:
     //
     //  1. Pre-layout metric snapping. Before Taffy computes layout, all
-    //     authored absolute lengths go to 1/64 device px in `to_taffy`. This
+    //     authored absolute lengths are rounded in `to_taffy`. This
     //     includes borders, padding, gaps, and explicit sizes.
     //     Custom-measured leaf nodes have their measured sizes rounded up
-    //     to 1/64 device px, Chromium's LayoutUnit; whole px added up to
-    //     1 dp per leaf along a row (editor tabs drifted right).
+    //     to integer device-pixel lengths.
     //
     //  2. Post-layout edge snapping. After Taffy resolves the tree, layout
     //     relationships such as flex shares, grid tracks, percentages, and
@@ -415,24 +416,13 @@ impl TaffyLayoutEngine {
 
         let absolute_far = absolute_outer_origin + Point::from(Size::from(layout_size));
         let snapped_bounds = Bounds::from_corners(
-            absolute_outer_origin.map(round_half_up),
-            absolute_far.map(round_half_up),
+            absolute_outer_origin.map(round_half_toward_zero),
+            absolute_far.map(round_half_toward_zero),
         );
 
         let bounds = (snapped_bounds / scale_factor).map(Pixels);
         self.absolute_layout_bounds.insert(id, bounds);
         bounds
-    }
-
-    /// How far right of its snapped `layout_bounds` the node's unsnapped origin lies, in px.
-    pub fn subpixel_x(&mut self, id: LayoutId, scale_factor: f32) -> Pixels {
-        self.layout_bounds(id, scale_factor);
-        let origin = self
-            .absolute_outer_origins
-            .get(&id)
-            .expect("layout_bounds caches the absolute origin")
-            .x;
-        Pixels((origin - round_half_up(origin)) / scale_factor)
     }
 }
 
@@ -464,6 +454,10 @@ impl From<LayoutId> for NodeId {
     fn from(layout_id: LayoutId) -> NodeId {
         layout_id.0
     }
+}
+
+fn snap_measured_size_to_device_pixels(size: Size<Pixels>, scale_factor: f32) -> Size<f32> {
+    size.map(|d| ceil_to_device_pixel(d.0.max(0.0), scale_factor))
 }
 
 fn border_widths_to_taffy(
@@ -575,9 +569,7 @@ impl ToTaffy<taffy::style::Style> for Style {
 
 impl ToTaffy<f32> for AbsoluteLength {
     fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> f32 {
-        // Chromium keeps a margin or padding in 1/64px LayoutUnits; only box edges snap, in `layout_bounds`.
-        // A device pixel round here put a 5.85px description margin 0.15px late, on top of the edge snap.
-        ceil_to_layout_unit(self.to_pixels(rem_size).0, scale_factor)
+        round_to_device_pixel(self.to_pixels(rem_size).0, scale_factor)
     }
 }
 

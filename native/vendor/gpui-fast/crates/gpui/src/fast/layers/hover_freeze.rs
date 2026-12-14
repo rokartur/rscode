@@ -46,7 +46,7 @@
 //! without the freeze tells those no longer under the pointer. See
 //! [`HoveredListener`].
 
-use scheduler::Instant;
+use gpui_scheduler::Instant;
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use crate::{
@@ -103,6 +103,8 @@ impl Fingers {
         let moved = match delta {
             ScrollDelta::Pixels(delta) => delta.x != Pixels::ZERO || delta.y != Pixels::ZERO,
             ScrollDelta::Lines(delta) => delta.x != 0. || delta.y != 0.,
+            // Page ticks never belong to a continuous trackpad gesture.
+            ScrollDelta::Pages(_) => return Self::Lifted,
         };
         match phase {
             TouchPhase::Started if moved => Self::Scrolling,
@@ -321,14 +323,14 @@ fn within_slop(anchor: Point<Pixels>, position: Point<Pixels>) -> bool {
 
 /// Whether hover reads as nothing for a hitbox the pointer has not captured,
 /// for [`crate::HitboxId::is_hovered`] and what a retained subtree records of
-/// it: while a frame is drawn with hover held still. Keyboard input does not
-/// hide it (RSCode: CSS `:hover` follows only the pointer).
+/// it: after keyboard input, as upstream has it, and while a frame is drawn
+/// with hover held still.
 ///
 /// Event dispatch is not drawing. A mouse listener asks `is_hovered` before it
 /// runs, so holding hover there too would drop a click made under a still
 /// pointer right after the wheel.
 pub(crate) fn hides_hover(window: &Window) -> bool {
-    !window.invalidator.not_drawing() && frozen(window)
+    window.last_input_was_keyboard() || (!window.invalidator.not_drawing() && frozen(window))
 }
 
 /// Whether a frame being drawn leaves hover listeners as they were, for any

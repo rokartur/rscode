@@ -41,7 +41,7 @@
 
 use std::time::Duration;
 
-use scheduler::Instant;
+use gpui_scheduler::Instant;
 use sum_tree::{Bias, SumTree};
 
 use crate::geometry::Along as _;
@@ -268,7 +268,9 @@ fn measure_deferred_items(
     let mut resume = None;
     let mut cursor = state
         .items
-        .filter::<_, Count>((), |summary: &ListItemSummary| summary.unrendered_count > 0);
+        .filter::<_, Count>((), |summary: &ListItemSummary| {
+            summary.fast_unrendered.0 > 0
+        });
     cursor.next();
     while let Some(item) = cursor.item() {
         let ix = cursor.start().0;
@@ -283,7 +285,6 @@ fn measure_deferred_items(
                 &mut element,
                 ix,
                 available_item_space,
-                state.whole_pixel_item_heights,
                 window,
                 cx,
             );
@@ -300,7 +301,7 @@ fn measure_deferred_items(
     replace_items(state, measured);
 
     state.fast_measure.next = resume;
-    if resume.is_none() && state.items.summary().unrendered_count > 0 {
+    if resume.is_none() && state.items.summary().fast_unrendered.0 > 0 {
         // Measurements not ready yet are retried as a full measurement
         // retries them.
         state.measuring_behavior = ListMeasuringBehavior::Measure(false);
@@ -373,7 +374,6 @@ fn resolve_pending_reveal(
                     &mut element,
                     item_ix,
                     available_item_space,
-                    state.whole_pixel_item_heights,
                     window,
                     cx,
                 );
@@ -404,5 +404,18 @@ fn resolve_pending_reveal(
 
     if start.item_ix >= scroll_top.item_ix {
         state.set_scroll_anchor(Some(start));
+    }
+}
+
+/// How many of a list's items have not been rendered (measured) yet, kept in
+/// the list's sum tree summary so the deferred measure finds them without a
+/// walk over every item. Upstream dropped its own count (zed#67843).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Unrendered(pub(crate) usize);
+
+impl Unrendered {
+    /// Adds `other` into `self`, as the summary adds its children.
+    pub(crate) fn add(&mut self, other: &Self) {
+        self.0 += other.0;
     }
 }

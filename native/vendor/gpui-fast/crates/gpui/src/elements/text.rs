@@ -579,10 +579,7 @@ impl Element for StyledText {
 
 /// The Layout for TextElement. This can be used to map indices to pixels and vice versa.
 #[derive(Default, Clone)]
-pub struct TextLayout(
-    pub(crate) Rc<RefCell<Option<TextLayoutInner>>>,
-    pub(crate) Rc<Cell<Option<LayoutId>>>,
-);
+pub struct TextLayout(pub(crate) Rc<RefCell<Option<TextLayoutInner>>>);
 
 #[derive(Clone, Copy)]
 enum TextPaintPass {

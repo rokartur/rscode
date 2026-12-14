@@ -4,7 +4,7 @@ use crate::{
     AnyElement, App, AvailableSpace, ElementId, Pixels, SharedString, Size, Window,
     fast::stats::FramePhaseTimes,
 };
-use collections::FxHasher;
+use gpui_util::collections::FxHasher;
 use smallvec::SmallVec;
 use std::{
     hash::{Hash, Hasher},
@@ -274,19 +274,17 @@ pub(crate) fn pop_layout_key(window: &mut Window) {
 /// layout is keyed: element state, which nothing here claims to identify,
 /// is left as it was. An item with an id of its own keeps being matched by
 /// that, so one keyed by its data still keeps its nodes when items are
-/// inserted ahead of it. `whole_pixel_height` is the list's
-/// [`crate::ListState::with_whole_pixel_item_heights`].
+/// inserted ahead of it.
 #[inline(always)]
 pub(crate) fn layout_as_list_item(
     element: &mut AnyElement,
     index: usize,
     available_space: Size<AvailableSpace>,
-    whole_pixel_height: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> Size<Pixels> {
     let start = crate::fast::layers::lists::row_layout_start(window);
-    let mut size = crate::fast::layout::laying_out_list_row(window, |window| {
+    let size = crate::fast::layout::laying_out_list_row(window, |window| {
         if element.0.fast_element_id().is_some() {
             return element.layout_as_root(available_space, window, cx);
         }
@@ -295,8 +293,5 @@ pub(crate) fn layout_as_list_item(
         })
     });
     crate::fast::layers::lists::note_row_layout(window, index, start);
-    if whole_pixel_height {
-        size.height = size.height.round();
-    }
     size
 }
