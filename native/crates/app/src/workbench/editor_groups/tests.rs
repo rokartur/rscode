@@ -322,6 +322,28 @@ fn files_dropped_from_outside_open_in_the_group_the_overlay_shows(cx: &mut TestA
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// multiEditorTabsControl.ts `onDrop`: files from outside dropped on a tab open pinned at its index, a workspace file
+/// as a file (`allowWorkspaceOpen: false`), not as a workspace in a new window; on the bar's empty space after the last tab.
+#[gpui::test]
+fn a_workspace_file_dropped_on_a_tab_opens_as_a_file_at_that_tab(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("tab-drop", &["a.txt", "b.txt"], cx);
+    let workspace = dir.join("team.code-workspace");
+    std::fs::write(&workspace, "{ \"folders\": [] }").unwrap();
+    let notes = dir.join("notes.txt");
+    std::fs::write(&notes, "dropped").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let group = workbench.editor_group_id();
+        workbench.drop_external_paths_on_tabs(vec![workspace.clone()], group, 1, window, cx);
+        let end = workbench.editors.editors.len();
+        workbench.drop_external_paths_on_tabs(vec![notes.clone()], group, end, window, cx);
+    });
+    cx.run_until_parked();
+    let tabs = ["a.txt", "team.code-workspace", "b.txt", "notes.txt"].map(str::to_owned).to_vec();
+    assert_eq!(groups(&workbench, cx), (vec![tabs], 0));
+    assert!(workbench.read_with(cx, |workbench, _| !workbench.editors.active().unwrap().preview));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// terminalTabsList.ts `TerminalTabsDragAndDrop` with terminal.contribution.ts's `DragAndDropContributionRegistry`
 /// entry: a terminal dragged from the panel and dropped on a group leaves the panel's groups and opens there as a
 /// terminal editor, in a new group when the overlay showed an edge.
