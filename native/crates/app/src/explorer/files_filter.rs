@@ -9,8 +9,9 @@ use files::glob::{self, ExcludeExpression, ExcludeTreeEntry, Options};
 use search::ignore_file::IgnoreFile;
 use serde_json::Value;
 
-/// The macOS disk has no PathCaseSensitive, so upstream reads `.gitignore` case-insensitively.
-const IGNORE_CASE: bool = true;
+/// The disk has PathCaseSensitive on Linux only (diskFileSystemProvider.ts), so elsewhere upstream matches
+/// `files.exclude` and `.gitignore` case-insensitively (#352205).
+const IGNORE_CASE: bool = !cfg!(target_os = "linux");
 
 /// What a folder's filter is built from: a folder's entries are read again when it changes.
 #[derive(Clone, PartialEq)]
@@ -47,7 +48,7 @@ pub(super) struct FilesFilter {
 
 impl FilesFilter {
     pub(super) fn new(key: &FilterKey) -> Self {
-        let exclude = glob::parse_exclude_expression(&key.exclude.as_object().cloned().unwrap_or_default(), Options::default());
+        let exclude = glob::parse_exclude_expression(&key.exclude.as_object().cloned().unwrap_or_default(), Options { ignore_case: IGNORE_CASE, ..Options::default() });
         let ignore_files = key.gitignores.as_ref().map(|gitignores| {
             let mut files: Vec<(String, Arc<IgnoreFile>)> = Vec::new();
             for (file, _) in gitignores {

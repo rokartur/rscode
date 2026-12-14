@@ -4,7 +4,7 @@
 
 use std::cmp::Ordering;
 
-use gpui::{AnyElement, Context, Div, FontWeight, Rgba, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, FontWeight, Rgba, Window, div, prelude::*, px};
 use serde_json::Value;
 
 use super::Workbench;
@@ -533,47 +533,46 @@ const CODE_BACKGROUND: Rgba = Rgba { r: 128. / 255., g: 128. / 255., b: 128. / 2
 impl Workbench {
     pub(super) fn feature_markdown(&self, id: &str, markdown: &str, cx: &mut Context<Self>) -> Div {
         let blocks = crate::markdown::parse(&crate::markdown::MarkdownString { value: markdown, is_trusted: &Value::Bool(false), support_theme_icons: true });
-        let style = MarkdownStyle { font_size: 13., line_height: 19.5, foreground: self.foreground_or("foreground"), action_handler: None, code_foreground: None, code_background: None, selectable: false, code_font: None };
+        let style = MarkdownStyle { font_size: 13., line_height: 19.5, foreground: self.foreground_or("foreground"), link_foreground: self.color("textLink.foreground"), action_handler: None, code_foreground: None, code_background: None, selectable: false, code_font: None };
         self.markdown_blocks(id, &blocks, style, "", cx)
     }
 
     /// extensionFeaturesTab.ts `renderTable` with extensionEditor.css `table`: the header row and every other row
-    /// striped, the hovered data row highlighted.
-    pub(super) fn feature_table(&self, path: &std::path::Path, hovered: Option<usize>, headers: &[&str], rows: &[Vec<Cell>], cx: &mut Context<Self>) -> Div {
+    /// striped, the hovered data row highlighted, each column `widths` wide (`table_column_widths`).
+    pub(super) fn feature_table(&self, path: &std::path::Path, hovered: Option<usize>, headers: &[&str], rows: &[Vec<Cell>], widths: &[f32], cx: &mut Context<Self>) -> Div {
         let columns = headers.len();
-        let mut grid = div().w_full().grid().grid_cols_min_content(columns.max(1) as u16);
         // `th, td { padding: 2px 16px 2px 4px }`, the last column's `2px 4px`.
         let right_padding = |column: usize| if column + 1 == columns { px(4.) } else { px(16.) };
-        for (column, header) in headers.iter().enumerate() {
-            grid = grid.child(div().bg(ROW_STRIPE).pl(px(4.)).pr(right_padding(column)).py(px(2.)).font_weight(FontWeight::BOLD).whitespace_nowrap().child(header.to_string()));
-        }
+        let cell = |column: usize| div().flex_none().w(px(widths[column])).pl(px(4.)).pr(right_padding(column)).py(px(2.));
+        let mut table = div().flex().flex_col();
+        let header_cells = headers.iter().enumerate().map(|(column, header)| cell(column).debug_selector(move || format!("feature-header-{column}")).bg(ROW_STRIPE).font_weight(FontWeight::BOLD).child(header.to_string()));
+        table = table.child(div().flex().children(header_cells));
         for (index, row) in rows.iter().enumerate() {
             // `tr:nth-child(odd)` counts the header row first.
             let background = if hovered == Some(index) { Some(ROW_HOVER) } else if index % 2 == 1 { Some(ROW_STRIPE) } else { None };
-            for (column, cell) in row.iter().enumerate() {
+            let mut table_row = div().flex();
+            for (column, content) in row.iter().enumerate() {
                 let path = path.to_owned();
-                let content = self.feature_cell(&format!("feature-cell-{index}-{column}"), cell, cx);
-                let cell = div()
-                    .id(("feature-cell", index * columns + column))
-                    .min_w_0()
-                    .pl(px(4.))
-                    .pr(right_padding(column))
-                    .py(px(2.))
-                    .when_some(background, |cell, background| cell.bg(background))
-                    .child(content)
-                    .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
-                        let Some(editor) = workbench.extension_editors.iter_mut().find(|editor| editor.path == path) else { return };
-                        if *hovered {
-                            editor.hovered_feature_row = Some(index);
-                        } else if editor.hovered_feature_row == Some(index) {
-                            editor.hovered_feature_row = None;
-                        }
-                        cx.notify();
-                    }));
-                grid = grid.child(cell);
+                let content = self.feature_cell(&format!("feature-cell-{index}-{column}"), content, cx);
+                table_row = table_row.child(
+                    cell(column)
+                        .id(("feature-cell", index * columns + column))
+                        .when_some(background, |cell, background| cell.bg(background))
+                        .child(content)
+                        .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
+                            let Some(editor) = workbench.extension_editors.iter_mut().find(|editor| editor.path == path) else { return };
+                            if *hovered {
+                                editor.hovered_feature_row = Some(index);
+                            } else if editor.hovered_feature_row == Some(index) {
+                                editor.hovered_feature_row = None;
+                            }
+                            cx.notify();
+                        })),
+                );
             }
+            table = table.child(table_row);
         }
-        grid
+        table
     }
 
     fn feature_cell(&self, id: &str, cell: &Cell, cx: &mut Context<Self>) -> AnyElement {
@@ -597,6 +596,175 @@ impl Workbench {
             }
         }
     }
+}
+
+/// A table column's widths for CSS auto table layout: its widest unbreakable run and its widest cell on one line.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct ColumnWidths {
+    pub min: f32,
+    pub max: f32,
+}
+
+impl ColumnWidths {
+    fn widest(self, other: ColumnWidths) -> ColumnWidths {
+        ColumnWidths { min: self.min.max(other.min), max: self.max.max(other.max) }
+    }
+
+    fn padded(self, padding: f32) -> ColumnWidths {
+        ColumnWidths { min: self.min + padding, max: self.max + padding }
+    }
+}
+
+/// The widths auto table layout reads from each column of a feature table, the cells' padding included.
+pub(super) fn feature_column_widths(headers: &[&str], rows: &[Vec<Cell>], window: &Window) -> Vec<ColumnWidths> {
+    let ui_font = window.text_style().font();
+    let bold = gpui::Font { weight: FontWeight::BOLD, ..ui_font.clone() };
+    let mut columns: Vec<_> = headers.iter().map(|header| lines_widths(header, &bold, 13., window)).collect();
+    for row in rows {
+        for (column, cell) in row.iter().enumerate() {
+            columns[column] = columns[column].widest(cell_widths(cell, &ui_font, window));
+        }
+    }
+    // `th, td { padding: 2px 16px 2px 4px }`, the last column's `2px 4px`.
+    let count = columns.len();
+    columns.into_iter().enumerate().map(|(column, widths)| widths.padded(if column + 1 == count { 8. } else { 20. })).collect()
+}
+
+/// extensionFeaturesTab.ts: the list keeps its default 200px unless its widest row, `.features-list-measure`'s 24px
+/// padding and the item's 10px at each side, needs more (#351760).
+pub(super) fn features_list_width(labels: impl IntoIterator<Item = &'static str>, window: &Window) -> f32 {
+    let ui_font = window.text_style().font();
+    let widest = labels.into_iter().map(|label| lines_widths(label, &ui_font, 13., window).max).fold(0., f32::max);
+    (widest + 44.).ceil().max(200.)
+}
+
+fn cell_widths(cell: &Cell, ui_font: &gpui::Font, window: &Window) -> ColumnWidths {
+    match cell {
+        Cell::Text(text) => lines_widths(text, ui_font, 13., window),
+        Cell::Markdown(markdown) => {
+            let blocks = crate::markdown::parse(&crate::markdown::MarkdownString { value: markdown, is_trusted: &Value::Bool(false), support_theme_icons: true });
+            blocks_widths(&blocks, ui_font, window)
+        }
+        // quick_input_view.rs `key_cap`: 2px margins, 5px padding and a 1px border around 11px text, at least 24px wide.
+        Cell::Keybindings(keybindings) => {
+            let cap = |label: &str| 4. + (12. + run_widths(label, &[text_run(label.len(), ui_font.clone())], 11., window).max).max(24.);
+            let chords_width = |chords: &Vec<Vec<String>>| chords.iter().map(|caps| caps.iter().map(|label| cap(label)).sum::<f32>()).sum::<f32>() + 5. * chords.len().saturating_sub(1) as f32;
+            let width = keybindings.iter().map(chords_width).fold(0., f32::max);
+            ColumnWidths { min: width, max: width }
+        }
+        // The 10.4px swatch with its 2.6px margins, then the hex code with 4px of padding at each side.
+        Cell::Color(color) => {
+            let hex = format_hex(*color);
+            let width = 15.6 + 8. + run_widths(&hex, &[text_run(hex.len(), gpui::font("Menlo"))], 11.7, window).max;
+            ColumnWidths { min: width, max: width }
+        }
+    }
+}
+
+/// markdown_view.rs draws paragraphs in the UI font with `code` in Menlo and code blocks in Menlo 12px, unwrapped.
+fn blocks_widths(blocks: &[crate::markdown::Block], ui_font: &gpui::Font, window: &Window) -> ColumnWidths {
+    use crate::markdown::Block;
+    let mut widths = ColumnWidths::default();
+    for block in blocks {
+        let block_widths = match block {
+            Block::Paragraph(inline) | Block::Heading(_, inline) => inline_widths(inline, ui_font, window),
+            Block::Code { text, .. } => {
+                let width = text.lines().map(|line| run_widths(line, &[text_run(line.len(), gpui::font("Menlo"))], 12., window).max).fold(0., f32::max);
+                ColumnWidths { min: width, max: width }
+            }
+            Block::List { items, .. } => items.iter().map(|item| blocks_widths(item, ui_font, window)).fold(ColumnWidths::default(), ColumnWidths::widest),
+            Block::Quote(blocks) => blocks_widths(blocks, ui_font, window),
+            Block::Rule => ColumnWidths::default(),
+        };
+        widths = widths.widest(block_widths);
+    }
+    widths
+}
+
+fn inline_widths(inline: &crate::markdown::Inline, ui_font: &gpui::Font, window: &Window) -> ColumnWidths {
+    // A soft break draws as a space, and shaping takes one line.
+    let text = inline.text.replace('\n', " ");
+    let mut runs = Vec::new();
+    let mut offset = 0;
+    for span in &inline.spans {
+        if span.range.start > offset {
+            runs.push(text_run(span.range.start - offset, ui_font.clone()));
+        }
+        let mut font = if span.code { gpui::font("Menlo") } else { ui_font.clone() };
+        if span.bold {
+            font.weight = FontWeight::BOLD;
+        }
+        runs.push(text_run(span.range.len(), font));
+        offset = span.range.end;
+    }
+    if text.len() > offset {
+        runs.push(text_run(text.len() - offset, ui_font.clone()));
+    }
+    run_widths(&text, &runs, 13., window)
+}
+
+fn lines_widths(text: &str, font: &gpui::Font, size: f32, window: &Window) -> ColumnWidths {
+    text.lines().map(|line| run_widths(line, &[text_run(line.len(), font.clone())], size, window)).fold(ColumnWidths::default(), ColumnWidths::widest)
+}
+
+/// One shaped line's width and its widest run between whitespace.
+fn run_widths(text: &str, runs: &[gpui::TextRun], size: f32, window: &Window) -> ColumnWidths {
+    if text.is_empty() {
+        return ColumnWidths::default();
+    }
+    let line = window.text_system().shape_line(text.to_owned().into(), px(size), runs, None);
+    let mut min = 0f32;
+    let mut word_start = 0;
+    for (index, character) in text.char_indices().chain([(text.len(), ' ')]) {
+        if character.is_whitespace() {
+            if index > word_start {
+                min = min.max(f32::from(line.x_for_index(index) - line.x_for_index(word_start)));
+            }
+            word_start = index + character.len_utf8();
+        }
+    }
+    ColumnWidths { min, max: f32::from(line.width) }
+}
+
+fn text_run(len: usize, font: gpui::Font) -> gpui::TextRun {
+    gpui::TextRun { len, font, color: gpui::black(), background_color: None, underline: None, strikethrough: None }
+}
+
+/// The width of each column of a feature table in `width`: Chromium's auto layout of a `width: 100%` table, which
+/// shares the room over the narrowest columns by how much more each wants, and the room past the widest by their
+/// widths; extensionFeaturesTab.ts `fitTableToWidth` when even the narrowest columns are wider than `width`.
+pub(super) fn table_column_widths(columns: &[ColumnWidths], width: f32) -> Vec<f32> {
+    let min: f32 = columns.iter().map(|column| column.min).sum();
+    let max: f32 = columns.iter().map(|column| column.max).sum();
+    // Such as before the box is laid out: `fitTableToWidth` leaves the table to its natural layout.
+    if width <= 0. {
+        return columns.iter().map(|column| column.max).collect();
+    }
+    if min > width {
+        let minimum: Vec<_> = columns.iter().map(|column| column.min).collect();
+        return fit_columns_to_width(&minimum, width);
+    }
+    if max <= width {
+        return columns.iter().map(|column| column.max + (width - max) * column.max / max).collect();
+    }
+    columns.iter().map(|column| column.min + (width - min) * (column.max - column.min) / (max - min)).collect()
+}
+
+/// `fitTableToWidth`: columns that need no more than an equal share of `width` keep what they need, and the others
+/// share what remains equally, wrapping their long words.
+fn fit_columns_to_width(minimum: &[f32], width: f32) -> Vec<f32> {
+    let mut ascending = minimum.to_vec();
+    ascending.sort_by(f32::total_cmp);
+    let mut remaining = width;
+    let mut maximum = 0.;
+    for (index, column) in ascending.iter().enumerate() {
+        maximum = (remaining / (ascending.len() - index) as f32).floor();
+        if *column > maximum {
+            break;
+        }
+        remaining -= column;
+    }
+    minimum.iter().map(|column| column.min(maximum)).collect()
 }
 
 #[cfg(test)]

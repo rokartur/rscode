@@ -229,6 +229,9 @@ pub struct QuickInput {
     pub match_on_label_contiguous: bool,
     pub sort_by_label: bool,
     pub hide_input: bool,
+    /// The list, not the input box, has the keyboard focus: quickInput.ts `QuickPick.focus` moves it there in a pick
+    /// with checkboxes "to allow things like space to check/uncheck items", and the list's `onLeave` gives it back.
+    pub list_focused: bool,
     /// `hideCheckAll`: no "check all" checkbox in front of the input box.
     pub hide_check_all: bool,
     /// `keepScrollPosition`: setting items or active items leaves the list where it is scrolled.
@@ -292,6 +295,7 @@ impl QuickInput {
             match_on_label_contiguous: false,
             sort_by_label: true,
             hide_input: false,
+            list_focused: false,
             hide_check_all: false,
             keep_scroll_position: false,
             list_updates: 0,
@@ -410,6 +414,8 @@ impl QuickInput {
         self.rows.clear();
         self.order.clear();
         self.focused = None;
+        // quickInputController.ts `show` ends with `inputBox.setFocus()`.
+        self.list_focused = false;
         let end = self.input_box.len();
         self.input_box.select(self.value_selection.map_or(0, |(start, _)| start), self.value_selection.map_or(end, |(_, stop)| stop));
         self.update();
@@ -548,10 +554,21 @@ impl QuickInput {
             Focus::PreviousPage => last.map(|_| self.order[position.map_or(0, |at| at.saturating_sub(page_size.max(1) - 1))]),
             Focus::NextSeparator | Focus::PreviousSeparator => self.separator_target(what == Focus::NextSeparator, position),
         };
+        // quickInputList.ts `focus`: Next or Previous that cannot move fires `onLeave`; quickInputController.ts then
+        // focuses the input box and, in a pick with checkboxes, clears the list's focus.
+        if matches!(what, Focus::Next | Focus::Previous) && position.is_some() && target.is_none_or(|row| Some(row) == self.focused) {
+            self.list_focused = false;
+            if self.can_select_many {
+                self.focused = None;
+                self.on_focus_change();
+            }
+            return;
+        }
         if let Some(row) = target {
             self.focused = Some(row);
             self.on_focus_change();
         }
+        self.list_focused |= self.can_select_many;
     }
 
     /// `quickInputService.toggle()`: flips the checkbox of the focused item.
@@ -569,6 +586,8 @@ impl QuickInput {
 
     /// A click on a row: its checkbox with checkboxes, else the list selection.
     pub fn click_row(&mut self, row: usize) {
+        // quickInputList.ts `_registerOnContainerClick`: a click fires `onLeave`, which focuses the input box.
+        self.list_focused = false;
         if self.can_select_many {
             if self.rows[row].item.pickable {
                 self.rows[row].checked = !self.rows[row].checked;

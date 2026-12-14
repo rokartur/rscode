@@ -433,6 +433,7 @@ impl Workbench {
             .bg(self.color("editorSuggestWidget.background"))
             .text_color(self.foreground_or("editorSuggestWidget.foreground"))
             .font_family(font.family)
+            .font_weight(font.weight)
             .text_size(px(font.size))
             .line_height(px(item_height))
             .cursor_default()
@@ -584,7 +585,7 @@ impl Workbench {
         let docs = match &item.documentation {
             Value::String(text) => Some(div().px(px(5.)).py(px(4.)).when(detail.is_none(), |docs| docs.mr(px(24.))).whitespace_normal().child(text.clone())),
             Value::Object(_) => {
-                let style = super::markdown_view::MarkdownStyle { font_size: font.size, line_height: font.line_height, foreground: self.foreground_or("editorSuggestWidget.foreground"), action_handler: None, code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: Some(self.editor_font_info(editor)) };
+                let style = super::markdown_view::MarkdownStyle { font_size: font.size, line_height: font.line_height, foreground: self.foreground_or("editorSuggestWidget.foreground"), link_foreground: self.color("textLink.foreground"), action_handler: None, code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: Some(self.editor_font_info(editor)) };
                 let blocks = crate::markdown::parse(&crate::markdown::MarkdownString::from_value(&item.documentation));
                 Some(div().px(px(5.)).py(px(4.)).child(self.markdown_blocks("suggest-details", &blocks, style, &editor.document().language_id, cx)))
             }
@@ -641,7 +642,7 @@ impl Workbench {
                         // holds as many characters as fit left of the borders, padding and close button (299px at 330).
                         let columns = ((width - 2. * border - 5. - 24.) / char_width).floor().max(1.) as usize;
                         let lines = break_all(&detail, columns).into_iter().map(|line| div().whitespace_nowrap().child(line));
-                        div().font_family(font.family).opacity(0.7).mr(px(24.)).pl(px(5.)).pt(px(4.)).pb(px(if has_docs { 12. } else { 4. })).children(lines)
+                        div().font_family(font.family).font_weight(font.weight).opacity(0.7).mr(px(24.)).pl(px(5.)).pt(px(4.)).pb(px(if has_docs { 12. } else { 4. })).children(lines)
                     }))
                     .children(docs),
             ), cx).flex_1());

@@ -27,7 +27,7 @@ fn auto_guess_encoding_of_the_fixtures() {
 fn auto_guess_encoding_candidate_fallback() {
     let cp950 = [0xa4, 0x40, 0xaf, 0xeb, 0xa4, 0xa4, 0xa4, 0xe5, 0x0a];
     let mostly_ascii = [&cp950[..], "echo hello world\n".repeat(300).as_bytes()].concat();
-    let cases: [(&str, &[u8], &[&str], Option<&str>); 16] = [
+    let cases: [(&str, &[u8], &[&str], Option<&str>); 17] = [
         ("short CP950", &cp950, &["cp950"], Some("cp950")),
         ("UTF-8 and CP950", &cp950, &["utf8", "cp950"], Some("cp950")),
         ("normalized candidates", &cp950, &["utf-8", "CP950"], Some("cp950")),
@@ -41,6 +41,7 @@ fn auto_guess_encoding_candidate_fallback() {
         ("invalid CP950", &[0xff, 0xff], &["cp950"], None),
         ("incomplete CP950", &cp950[..7], &["cp950"], None),
         ("ambiguous candidates", &[0xa4, 0xa4], &["cp950", "eucjp"], None),
+        ("candidates that decode the same", &[0xd6, 0xd0, 0xce, 0xc4, 0x0a], &["gbk", "gb18030"], Some("gbk")),
         ("no candidates", &cp950, &[], Some("windows1252")),
         ("unsupported candidates", &cp950, &["unsupported"], Some("windows1252")),
         ("BOM takes precedence", &[0xef, 0xbb, 0xbf, 0x41], &["cp950"], Some("utf8bom")),
@@ -49,4 +50,23 @@ fn auto_guess_encoding_candidate_fallback() {
         assert_eq!(guessed(bytes, candidates).as_deref(), expected, "{name}");
     }
     assert_eq!(detect_from_buffer(&cp950, false, Some(json!(["cp950"]))), None, "disabled guessing");
+}
+
+/// encoding.test.ts "autoGuessEncoding (GB)" (1.150.0).
+#[test]
+fn auto_guess_encoding_gb() {
+    let hex = |text: &str| (0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap()).collect::<Vec<u8>>();
+    let gbk = hex("d6d0bbaac8cbc3f1b9b2bacdb9fa0a");
+    let gb18030 = hex("d6d0bbaac8cbc3f1b9b2bacdb9fa9839b3360a");
+    let rare_gb18030 = hex("9839b33682339c398139f531823591390a");
+    let cases: [(&str, &[u8], &[&str], &str); 5] = [
+        ("no candidates", &gb18030, &[], "gb18030"),
+        ("GB18030 candidate", &rare_gb18030, &["utf8", "gb18030"], "gb18030"),
+        ("first lossless candidate (GBK)", &gbk, &["gbk", "gb18030"], "gbk"),
+        ("first lossless candidate (GB18030)", &gb18030, &["gb2312", "gbk", "gb18030"], "gb18030"),
+        ("first lossless candidate (incomplete GB18030)", &gb18030[..17], &["gb2312", "gbk", "gb18030"], "gb18030"),
+    ];
+    for (name, bytes, candidates, expected) in cases {
+        assert_eq!(guessed(bytes, candidates).as_deref(), Some(expected), "{name}");
+    }
 }

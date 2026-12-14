@@ -134,7 +134,8 @@ impl Workbench {
             reply: Some(reply),
         };
         let mut pick = QuickInput::new(0, Kind::QuickPick);
-        pick.can_select_many = !save && dialog.multiple;
+        // A selectable folder row toggles in a multi-select pick instead of navigating, so folder pickers stay single-select.
+        pick.can_select_many = !save && dialog.multiple && !state.allow_folders;
         pick.match_on_label = false;
         pick.sort_by_label = false;
         pick.ignore_focus_out = true;

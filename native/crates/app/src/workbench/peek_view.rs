@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::Workbench;
 use super::model_events::Cursor;
 use crate::editor::Reveal;
-use crate::editor::{OpenEditor, PeekOwner, Position, Selection, TextDocument, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, column_x};
+use crate::editor::{OpenEditor, PeekOwner, Position, Selection, TextDocument, VerticalReveal, column_x};
 
 /// zoneWidget.ts: the arrow is a third of a line high.
 pub(super) const ARROW_HEIGHT: f32 = 6.;
@@ -126,7 +126,7 @@ impl Workbench {
         let viewport = self.editors.viewport;
         let zone = editor.view_zone(layout.zone_id)?;
         let top = editor.view_zone_top(layout.zone_id, viewport)? - editor.scroll.top;
-        let width = content_left + viewport.width - VERTICAL_SCROLLBAR_WIDTH;
+        let width = content_left + viewport.width - viewport.vertical_scrollbar_width;
         let frame = match kind {
             PeekKind::Testing => self.color("testing.peekBorder"),
             _ => self.color("peekView.border"),

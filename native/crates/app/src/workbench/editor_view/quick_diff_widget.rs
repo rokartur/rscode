@@ -9,7 +9,7 @@ use super::{EditorMetrics, LineNumbers, Workbench};
 use crate::editor::Reveal;
 use crate::workbench::model_events::Cursor;
 use crate::commands::Outcome;
-use crate::editor::{OpenEditor, PeekOwner, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_x};
+use crate::editor::{OpenEditor, PeekOwner, Position, Selection, VerticalReveal, Viewport, column_x};
 use crate::menus::{MenuAction, MenuId};
 use crate::workbench::hover::HoverOptions;
 
@@ -272,7 +272,8 @@ impl Workbench {
         deleted_zones
     }
 
-    /// `revealChange`: the embedded editor centers the lines around the change, in a peek `height` high.
+    /// `revealChange`: the embedded editor centers the lines around the change, in a peek `height` high, and puts its
+    /// cursor on the change's first line so that focusing it keeps the change in view.
     fn reveal_quick_diff_change(&mut self, change: &QuickDiffChange, height: f32) {
         let Some(embedded) = self.editors.peek_editor(PeekOwner::QuickDiff).map(|editor| editor.model_id) else { return };
         let body_height = height - 2. * ARROW_HEIGHT - 2. * FRAME_WIDTH - self.peek_head_height() - 1.;
@@ -287,6 +288,7 @@ impl Workbench {
         };
         let line = |line: usize| Position::new(line.clamp(1, last) - 1, 0);
         peek.editor.reveal_range(line(start), line(end), VerticalReveal::Center, viewport);
+        peek.editor.set_selections(vec![Selection::caret(line(change.start))]);
     }
 
     /// The embedded diff editor recomputes its diff after an edit that leaves the quick diff's changes as they were.
@@ -494,7 +496,7 @@ impl Workbench {
             .absolute()
             .left_0()
             .top(px(top))
-            .w(px(metrics.content_left() + viewport.width - VERTICAL_SCROLLBAR_WIDTH))
+            .w(px(metrics.content_left() + viewport.width - viewport.vertical_scrollbar_width))
             .h(px(zone.height))
             .cursor_default()
             .occlude()
@@ -627,6 +629,7 @@ impl Workbench {
             .relative()
             .overflow_hidden()
             .font_family(metrics.font_family)
+            .font_weight(metrics.font_weight)
             .text_size(px(metrics.font_size))
             .line_height(px(line_height))
             .children(rows)
@@ -754,7 +757,13 @@ mod tests {
             embedded.model_id
         });
         run("toggleQuickDiffWidgetFocus", cx);
-        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id), embedded);
+        // #351216: the embedded editor's cursor waits on the change.
+        let focused = workbench.read_with(cx, |workbench, _| {
+            let editor = workbench.editors.active().unwrap();
+            (editor.model_id, editor.selection().head)
+        });
+        assert_eq!(focused, (embedded, Position::new(1, 0)));
+        run("cursorTop", cx);
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("type", vec![json!({ "text": "x" })], window, cx)));
         cx.run_until_parked();
         workbench.read_with(cx, |workbench, _| {
@@ -765,6 +774,31 @@ mod tests {
         assert_ne!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id), embedded);
         run("closeQuickDiff", cx);
         assert!(workbench.read_with(cx, |workbench, _| workbench.editors.peek_editor(PeekOwner::QuickDiff).is_none()));
+    }
+
+    /// #349944: quickDiffWidget.ts `_fillBody` no longer pins `verticalScrollbarSize` to 14, the embedded diff editor
+    /// reads `editor.scrollbar.verticalScrollbarSize` and `horizontalScrollbarSize` as the editor it is shown in.
+    #[gpui::test]
+    fn the_quick_diff_peek_reads_the_scrollbar_sizes(cx: &mut gpui::TestAppContext) {
+        let originals = [("", "one\ntwo\nthree", QuickDiffKind::Primary, "git.quickDiffProvider")];
+        let (workbench, cx) = quick_diff_window(cx, "scrollbar-sizes", "one\nTWO\nthree", &originals);
+        workbench.update_in(cx, |workbench, window, cx| {
+            let mut settings = workbench.settings.lock().unwrap();
+            settings.update_value_derived("editor.scrollbar.verticalScrollbarSize", Some(&json!(30))).unwrap();
+            settings.update_value_derived("editor.scrollbar.horizontalScrollbarSize", Some(&json!(20))).unwrap();
+            drop(settings);
+            drop(workbench.execute_command("editor.action.dirtydiff.next", Vec::new(), window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let (outer, embedded) = workbench.read_with(cx, |workbench, _| {
+            let embedded = workbench.editors.peek_editor(PeekOwner::QuickDiff).expect("the peek is open").model_id;
+            (workbench.editors.viewport, workbench.code_editor_viewport(embedded))
+        });
+        assert_eq!((outer.vertical_scrollbar_width, outer.horizontal_scrollbar_height), (30., 20.));
+        assert_eq!((embedded.vertical_scrollbar_width, embedded.horizontal_scrollbar_height), (30., 20.));
+        assert_ne!(embedded.width, outer.width, "the embedded editor was laid out in the peek");
     }
 
     /// zoneWidget.ts `ZoneWidget.dispose` removes the zone from its own editor: the peek closed after its editor moved

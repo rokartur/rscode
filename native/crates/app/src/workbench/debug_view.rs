@@ -547,7 +547,7 @@ impl Workbench {
             let selection = selectable.map(|surface| self.selectable_text(surface, text.layout(), name, "\n"));
             label = label.child(div().relative().text_color(self.color("debugTokenExpression.name")).when(dimmed, |name| name.opacity(0.5)).children(selection).child(text));
         }
-        let value = gpui::SharedString::from(variable.value.clone());
+        let value = gpui::SharedString::from(crate::debug::ansi::truncate_long_lines(&variable.value, crate::debug::ansi::MAX_LINE_RENDER_LENGTH).into_owned());
         let text = gpui::StyledText::new(value.clone());
         let separator = if variable.name.is_empty() { "\n" } else { "" };
         let selection = selectable.map(|surface| self.selectable_text(surface, text.layout(), value, separator));

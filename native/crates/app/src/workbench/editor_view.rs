@@ -48,7 +48,7 @@ use super::model_events::Cursor;
 use crate::brackets::BracketRange;
 use crate::editor::minimap::MinimapLayoutInfo;
 use crate::editor::{
-    HORIZONTAL_SCROLLBAR_HEIGHT, Indentation, OpenEditor, Position, Reveal, Scrollbar, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_at_visible, commands,
+    Indentation, OpenEditor, PeekOwner, Position, Reveal, Scrollbar, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_at_visible, commands,
     expand_tabs, line_overflow, show_more_width, column_x,
 };
 use crate::editor::folding::FoldDecoration;
@@ -64,7 +64,6 @@ pub(super) const EDITOR_FONT: &str = "Menlo";
 const DECORATIONS_WIDTH: f32 = 26.;
 /// The workbench text editor sets lineNumbersMinChars to 3 (textEditor.ts).
 const LINE_NUMBERS_MIN_CHARS: usize = 3;
-const OVERVIEW_RULER_WIDTH: f32 = 14.;
 const TAB_STRIP_HEIGHT: f32 = 32.;
 /// editorTabsControl.ts `EDITOR_TAB_HEIGHT.normal`: the single tab's title, which has no modern UI tab row.
 const SINGLE_TAB_TITLE_HEIGHT: f32 = 35.;
@@ -123,7 +122,7 @@ impl Workbench {
                 WEBVIEW_PANEL_SCHEME if self.custom_editor_resource(&editor.document().path).is_none() => part,
                 _ if self.active_notebook_resource().is_some_and(|(scheme, _)| scheme == "untitled") => part,
                 super::modal_editor_group::PREFERENCES_EDITOR_SCHEME => part,
-                super::extension_editor::EXTENSION_EDITOR_SCHEME => part.child(self.extension_editor_body(&editor.document().path, cx)),
+                super::extension_editor::EXTENSION_EDITOR_SCHEME => part.child(self.extension_editor_body(&editor.document().path, window, cx)),
                 super::welcome_page::WALKTHROUGH_SCHEME => part.child(self.walkthrough_editor_body(&editor.document().path, window, cx)),
                 super::disassembly_view::DISASSEMBLY_SCHEME => part.child(self.disassembly_editor_body(cx)),
                 // searchEditor.ts draws its query widget where a text editor has its breadcrumbs.
@@ -234,6 +233,9 @@ impl Workbench {
             true => upper.h(px(UPPER_TAB_BAR_HEIGHT)).pt(px(2.)).bg(self.tab_strip_background()).child(self.tab_bar_tabs(0..sticky_count, true, UPPER_TAB_BAR_HEIGHT - 2., window, cx)),
             false => upper.h(px(TAB_STRIP_HEIGHT)).bg(self.pill_tab_strip_background()).child(self.tab_bar_tabs(0..sticky_count, true, TAB_STRIP_HEIGHT, window, cx)),
         };
+        // tabs.css: the last pinned border is the line between the two bars.
+        let last_pinned = self.theme.editor_tab_strokes(!self.editor_groups.drawing_inactive).last_pinned_border;
+        let upper = upper.relative().when_some(last_pinned, |upper, color| upper.child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(color)));
         div().flex_none().flex().flex_col().child(self.clip_to_part_corners(upper)).child(lower)
     }
 
@@ -419,13 +421,13 @@ impl Workbench {
         Some(description).filter(|description| !description.is_empty())
     }
 
-    /// floatingPanels.css: the floating part's `.content` clips the strip to its 8px corners (overflow hidden). GPUI
+    /// floatingPanels.css: the floating part's `.content` clips the strip to its 7px corners (overflow hidden). GPUI
     /// clips to rectangles only, so the strip rounds the corners it reaches itself.
     fn clip_to_part_corners(&self, strip: Div) -> Div {
         if self.editor_groups.part != super::editor_groups::MAIN_PART || self.compact_density() {
             return strip;
         }
-        let [inner_left, inner_right] = self.editor_groups.drawing_inner_corners;
+        let [inner_left, inner_right, ..] = self.editor_groups.drawing_inner_corners;
         strip.when(!inner_left, |strip| strip.rounded_tl(px(PART_CONTENT_RADIUS))).when(!inner_right, |strip| strip.rounded_tr(px(PART_CONTENT_RADIUS)))
     }
 
@@ -667,15 +669,16 @@ impl Workbench {
         let sticky_sizing = self.sticky_tab_width(index).or(cut);
         let compact = sticky_sizing == Some(28.);
         let readonly = self.readonly(&editor.document().scheme, &editor.document().path).is_some();
-        let action_foreground = match active {
-            true => self.foreground_or("modernEditorTab.activeForeground"),
-            // modernUI tabs.css: `color-mix(foreground 50%, transparent)`, which connected tabs outside high contrast
-            // replace with tab.inactiveForeground.
-            false if pill || self.theme.kind.is_high_contrast() => crate::theme::color_mix(self.color("foreground"), 0.5, gpui::transparent_black().into()),
-            false => self.foreground_or("tab.inactiveForeground"),
-        };
-        // modernUI tabs.css `.tab:hover:not(.active)`: the label and the action in modernEditorTab.hoverForeground.
-        let hover_foreground = self.foreground_or("modernEditorTab.hoverForeground");
+        // modernTabColorCustomizations.ts: the group's tab colors with the user's legacy `tab.*` customizations.
+        let colors = self.theme.editor_tab_colors(!self.editor_groups.drawing_inactive, !pill);
+        let strokes = self.theme.editor_tab_strokes(!self.editor_groups.drawing_inactive);
+        // tabs.css `.tab.sticky + .tab:not(.sticky) > .tab-fill`: the two bars are separate rows.
+        let after_last_pinned = !editor.sticky && index > 0 && self.editors.editors[index - 1].sticky && !self.two_tab_bars();
+        let last_pinned_border = strokes.last_pinned_border.filter(|_| after_last_pinned);
+        let or_foreground = |color: Option<Rgba>| color.unwrap_or(self.color("foreground"));
+        let action_foreground = or_foreground(if active { colors.active_foreground } else { colors.inactive_foreground });
+        // modernUI tabs.css `.tab:hover:not(.active)`: the label and the action in the hover foreground.
+        let hover_foreground = or_foreground(colors.hover_foreground);
         let tab_group = gpui::SharedString::from(format!("tab-{index}"));
         // tabs.css colors `.tab-label:not(.monaco-decoration-itemColor)`: a decorated label (read-only, no color of its
         // own) inherits the tab's color from multieditortabscontrol.css, `tab.activeForeground` when active.
@@ -749,6 +752,13 @@ impl Workbench {
             _ => action_icon,
         };
         let action_group = gpui::SharedString::from(format!("tab-action-{index}"));
+        // tabs.css `--modern-ui-editor-tab-action-button-background`, for connected tabs: hovering the action hovers its tab.
+        let button_background = match (pill, active) {
+            (false, true) => strokes.button_active_hover,
+            (false, false) => strokes.button_hover,
+            (true, _) => None,
+        }
+        .unwrap_or(self.color("toolbar.hoverBackground"));
         let action_icon_of = |name: &str| self.styled_icon(name, 20., 16., |icon| icon.text_color(action_foreground).when(!active, |icon| icon.group_hover(tab_group.clone(), |icon| icon.text_color(hover_foreground))));
         let close = div()
             .id(("close", index))
@@ -756,7 +766,7 @@ impl Workbench {
             .group(action_group.clone())
             .relative()
             .rounded(px(4.))
-            .hover(|action| action.bg(self.color("toolbar.hoverBackground")))
+            .hover(|action| action.bg(button_background))
             .child(action_icon_of(rest_icon).group_hover(action_group.clone(), |icon| icon.invisible()))
             .child(action_icon_of(action_icon).absolute().top_0().left_0().invisible().group_hover(action_group, |icon| icon.visible()))
             // The tab's ActionBar has no hover delegate, so it makes an instant one (actionbar.ts).
@@ -790,8 +800,8 @@ impl Workbench {
             .text_color(foreground)
             // GPUI lays text out before group hitboxes exist, so the label's hover color is the tab's own hover style.
             .when(!active && decoration_color.is_none() && !orphaned, |tab| tab.hover(move |tab| tab.text_color(hover_foreground)))
-            .when(!active && !upper && !pill, |tab| tab.child(self.inactive_tab_hover_fill(tab_group.clone())))
-            .when_some(pill_top, |tab, top| tab.child(self.pill_tab_fill(active, top, tab_group.clone()).debug_selector(move || format!("tab-pill-{index}"))))
+            .when(!active && !upper && !pill, |tab| tab.child(self.inactive_tab_hover_fill(colors, last_pinned_border, tab_group.clone())))
+            .when_some(pill_top, |tab, top| tab.child(self.pill_tab_fill(active, colors, strokes, last_pinned_border, top, tab_group.clone()).debug_selector(move || format!("tab-pill-{index}"))))
             .when(self.shows_tab_divider(index, active, row), |tab| {
                 // A pill's divider centers on its content box, inside the border-block.
                 let divider = self.tab_divider().when_some(pill_top, |divider, top| divider.top(px(top + 4.)).mt_0());
@@ -832,6 +842,7 @@ impl Workbench {
             .when(active && !self.editor_groups.drawing_inactive, |tab| self.focusable_editor_tab(tab, cx))
             // connectedEditorTabs.css: an inactive tab's close action is `opacity: 0` until the tab is hovered, still a tab stop.
             .group(tab_group.clone())
+            .when_some(pill_top.filter(|_| !compact), |tab, top| tab.child(self.pill_tab_action_overlay(active, !dirty && !sticky, close_focused, strokes, top, tab_group.clone())))
             .when(!compact, |tab| {
                 // tabs.css: a pill's `.tab-actions` is 24px wide, 2px from the tab's end, inside its border-block.
                 let (close_top, close_right) = match (pill_top, upper || wrapped) {
@@ -843,21 +854,36 @@ impl Workbench {
                     (None, true) => (4., 6.5),
                     (None, false) => (5.5, 6.5),
                 };
-                tab.child(div().absolute().top(px(close_top)).right(px(close_right)).when(!(active || dirty || sticky || close_focused), |close| close.opacity(0.).group_hover(tab_group, |close| close.opacity(1.))).child(close))
+                tab.child(div().absolute().top(px(close_top)).right(px(close_right)).when(!(active || dirty || sticky || close_focused), |close| close.opacity(0.).group_hover(tab_group.clone(), |close| close.opacity(1.))).child(close))
             });
         if !active || pill {
             return div().h_full().flex_none().child(tab);
         }
         // connectedEditorTabs.css: an active tab in the upper bar is not connected to the editor, only a 24px fill inset 2px.
+        // multiEditorTabsControl.ts `--tab-border-bottom-color`: the theme's active border, the connected surface where it
+        // has the editor's color at any opacity.
+        let editor_background = self.color("editor.background");
+        let active_border = self.theme.color(if self.editor_groups.drawing_inactive { "tab.unfocusedActiveBorder" } else { "tab.activeBorder" });
+        let active_border = active_border.map(|color| if (color.r, color.g, color.b) == (editor_background.r, editor_background.g, editor_background.b) { editor_background } else { color });
         if upper {
-            let fill = div().absolute().inset(px(2.)).rounded(px(4.)).bg(self.color("editor.background"));
+            // connectedEditorTabs.css: the upper pill's top accent only when customized, its bottom border inset 4px.
+            let fill = div()
+                .absolute()
+                .inset(px(2.))
+                .rounded(px(4.))
+                .bg(editor_background)
+                .when_some(strokes.custom_active_border_top, |fill, color| fill.border_t_1().border_color(color))
+                .when_some(active_border, |fill, color| fill.child(div().absolute().bottom_0().left(px(4.)).right(px(4.)).h(px(1.)).bg(color)));
             return div().h_full().flex_none().relative().child(fill).child(tab);
         }
         // The fill starts in the part's top border row; its caps and shoulders are cornerRadius-medium plus the stroke.
-        let surface = self.color("editor.background");
+        // connectedEditorTabs.css `--modern-ui-connected-tab-active-background`, its hover variant while hovered.
+        let surface = colors.active_background.unwrap_or(self.color("editor.background"));
+        let hover_surface = colors.active_hover_background.unwrap_or(surface);
         let border = self.connected_tab_border();
         let radius = px(7.);
-        let shoulder = |piece: Div| piece.absolute().bottom_0().size(radius).bg(surface);
+        let surface_bg = |piece: Div| piece.bg(surface).group_hover(tab_group.clone(), move |piece| piece.bg(hover_surface));
+        let shoulder = |piece: Div| surface_bg(piece.absolute().bottom_0().size(radius));
         let strip_corner = || div().size_full().bg(self.tab_strip_background()).border_b_1().border_color(border);
         let TabRow::Main { first, clip, after_sticky, .. } = row else { unreachable!("the upper bar's tab returned above") };
         // connectedEditorTabs.css: the first tab's top left corner is the part's, square in compact density.
@@ -871,51 +897,71 @@ impl Workbench {
         // (`.tab-connected-overflow-edge.connected-tab-right-clipped`).
         // A wrapped last row's fill starts in the tab's 2px border-block and reaches through the strip's bottom line.
         let (fill_top, fill_height) = if wrapped { (2., WRAPPED_TAB_ROW_HEIGHT - 1.) } else { (-1., TAB_STRIP_HEIGHT + 1.) };
-        let fill = || div().absolute().top(px(fill_top)).h(px(fill_height)).bg(surface).border_t_1().border_color(border);
-        // The part's `.content` clips the first tab's square top left corner to its 8px radius (connectedEditorTabs.css
+        let fill = || surface_bg(div().absolute().top(px(fill_top)).h(px(fill_height))).border_t_1().border_color(border);
+        // The part's `.content` clips the first tab's square top left corner to its 7px radius (connectedEditorTabs.css
         // rounds only the fill's top right). GPUI clips to rectangles only: the fill starts past the corner and a piece
         // of the clipped shape fills it.
         let part_corner = first && !wrapped && !square_corner && clip.left == 0. && self.editor_groups.part == super::editor_groups::MAIN_PART && !self.editor_groups.drawing_inner_corners[0];
         let content_radius = px(PART_CONTENT_RADIUS);
+        // connectedEditorTabs.css: a wrapped row's first active fill reaches into the strip's 2px padding, and is square
+        // (`.tab.last-in-row + .tab.active`).
+        let fill_left = if part_corner { PART_CONTENT_RADIUS } else if first && wrapped { -2. } else { clip.left };
+        let rounded_left = !square_corner && !part_corner && !(first && wrapped);
         div()
             .h_full()
             .flex_none()
             .relative()
             .when(part_corner, |tab| tab.child(div().absolute().left_0().top_0().w(content_radius).h(px(TAB_STRIP_HEIGHT)).bg(surface).rounded_tl(content_radius)))
+            // connectedEditorTabs.css `.tab-connected-edge`: a 1px border on every side but the bottom.
             .child(
-                fill()
-                    // connectedEditorTabs.css: a wrapped row's first active fill reaches into the strip's 2px padding.
-                    .left(px(if part_corner { PART_CONTENT_RADIUS } else if first && wrapped { -2. } else { clip.left }))
-                    .right(px(clip.right))
-                    .border_r_1()
-                    .rounded_tr(radius)
-                    // connectedEditorTabs.css `.tab.last-in-row + .tab.active`: a wrapped row's first fill is square.
-                    .when(!square_corner && !part_corner && !(first && wrapped), |fill| fill.rounded_tl(radius)),
+                fill().left(px(fill_left)).right(px(clip.right)).border_r_1().rounded_tr(radius).when(rounded_left, |fill| fill.border_l_1().rounded_tl(radius)),
             )
-            .when_some(self.theme.color("tab.activeBorder"), |tab, color| tab.child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(color)))
+            // connectedEditorTabs.css `.tab-connected-edge`: a customized top accent is the cap's top border and the
+            // stroke under it; over the part's corner piece too.
+            .when_some(strokes.custom_active_border_top, |tab, color| {
+                let accent = div().absolute().top(px(fill_top)).h(px(fill_height)).left(px(if part_corner { 0. } else { fill_left })).right(px(clip.right)).border_t(px(2.)).border_color(color).rounded_tr(radius);
+                tab.child(match (part_corner, rounded_left) {
+                    (true, _) => accent.rounded_tl(content_radius),
+                    (false, true) => accent.rounded_tl(radius),
+                    (false, false) => accent,
+                })
+            })
             // The first tab meets the part's own rounded corner, so it has no left shoulder; nor has one at the bar's start.
-            .when(!first && !clip.left_edge, |tab| tab.child(shoulder(div().left(-radius)).child(strip_corner().border_r_1().rounded_br(radius))))
+            // The shoulders overlap the fill by its stroke, so the fill's side border runs on into their curves.
+            .when(!first && !clip.left_edge, |tab| tab.child(shoulder(div().left(px(1.) - radius)).child(strip_corner().border_r_1().rounded_br(radius))))
             .child(tab)
             .when(clip.left > 0., |tab| tab.child(fill().left(px(clip.left)).w(radius).when(!after_sticky, |cap| cap.border_l_1()).rounded_tl(radius)))
             .when(clip.right > 0., |tab| {
                 tab.child(div().absolute().top_0().bottom_0().right(px(clip.right) - radius).w(radius).bg(self.tab_strip_background()))
                     .child(fill().right(px(clip.right)).w(radius).border_r_1().rounded_tr(radius))
             })
-            .child(shoulder(div().right(px(clip.right) - radius)).child(strip_corner().border_l_1().rounded_bl(radius)))
+            .child(shoulder(div().right(px(clip.right + 1.) - radius)).child(strip_corner().border_l_1().rounded_bl(radius)))
+            .when_some(active_border, |tab, color| tab.child(div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(color)))
     }
 
-    /// connectedEditorTabs.css: a hovered inactive tab's `.tab-fill` is inset 2px at the sides, reaches 1px below the
-    /// tab and takes `color-mix(foreground 6%, strip background)`.
-    fn inactive_tab_hover_fill(&self, tab_group: gpui::SharedString) -> Div {
-        let background = crate::theme::color_mix(self.color("foreground"), 0.06, self.tab_strip_background());
-        // shortcut: a theme's own tab hover colors (modernTabColorCustomizations.ts) are not read; port that module when a theme needs them.
-        div().absolute().left(px(2.)).right(px(2.)).top_0().bottom(px(-1.)).rounded(px(4.)).group_hover(tab_group, move |fill| fill.bg(background))
+    /// connectedEditorTabs.css: an inactive tab's `.tab-fill` is inset 2px at the sides and reaches 1px below the tab, in
+    /// the explicit inactive color, else the strip's; hovered, the explicit hover color, else `color-mix(foreground 6%,
+    /// strip background)`.
+    fn inactive_tab_hover_fill(&self, colors: crate::theme::EditorTabColors, last_pinned_border: Option<Rgba>, tab_group: gpui::SharedString) -> Div {
+        let hover = colors.hover_background.unwrap_or_else(|| crate::theme::color_mix(self.color("foreground"), 0.06, self.tab_strip_background()));
+        div()
+            .children(last_pinned_border.map(last_pinned_line))
+            .absolute()
+            .left(px(2.))
+            .right(px(2.))
+            .top_0()
+            .bottom(px(-1.))
+            .rounded(px(4.))
+            .when_some(colors.inactive_background, |fill, background| fill.bg(background))
+            .group_hover(tab_group, move |fill| fill.bg(hover))
     }
 
-    /// modernUI tabs.css `.tab-fill`: a 24px pill inset 2px at the sides, `top` below the tab's top, in the
-    /// modernEditorTab colors; high contrast strokes it instead, dashed while an inactive tab is hovered.
-    fn pill_tab_fill(&self, active: bool, top: f32, tab_group: gpui::SharedString) -> Div {
-        let fill = div().absolute().left(px(2.)).right(px(2.)).top(px(top)).h(px(24.)).rounded(px(4.));
+    /// modernUI tabs.css `.tab-fill`: a 24px pill inset 2px at the sides, `top` below the tab's top, in the group's
+    /// tab colors; high contrast strokes it instead, dashed while an inactive tab is hovered.
+    /// Without high contrast it is outlined in the tab border, the active one with a top and a bottom stroke inset by its
+    /// radius, a hovered inactive one with the hover border along its bottom.
+    fn pill_tab_fill(&self, active: bool, colors: crate::theme::EditorTabColors, strokes: crate::theme::EditorTabStrokes, last_pinned_border: Option<Rgba>, top: f32, tab_group: gpui::SharedString) -> Div {
+        let fill = div().absolute().left(px(2.)).right(px(2.)).top(px(top)).h(px(24.)).rounded(px(4.)).children(last_pinned_border.map(last_pinned_line));
         if self.theme.kind.is_high_contrast() {
             let contrast = self.color("contrastActiveBorder");
             return match active {
@@ -924,11 +970,32 @@ impl Workbench {
             };
         }
         let (rest, hover) = match active {
-            true => ("modernEditorTab.activeBackground", "modernEditorTab.activeHoverBackground"),
-            false => ("modernEditorTab.inactiveBackground", "modernEditorTab.hoverBackground"),
+            true => (colors.active_background, colors.active_hover_background),
+            false => (colors.inactive_background, colors.hover_background),
         };
-        let hover = self.color(hover);
-        fill.bg(self.color(rest)).group_hover(tab_group, move |fill| fill.bg(hover))
+        let transparent = gpui::transparent_black().into();
+        let hover = hover.unwrap_or(transparent);
+        // tabs.css `.tab-fill::before` and `::after`: 4px in from the padding box, on the border rows.
+        let stroke = |color: Rgba| div().absolute().left(px(5.)).right(px(5.)).h(px(1.)).bg(color);
+        fill.bg(rest.unwrap_or(transparent))
+            .when_some(strokes.border, |fill, color| fill.border_1().border_color(color))
+            .when(active, |fill| fill.children(strokes.active_border_top.map(|color| stroke(color).top_0())).children(strokes.active_border.map(|color| stroke(color).bottom_0())))
+            // shortcut: the hover border is a line over the bottom border, where tabs.css recolors that border; GPUI has
+            // one border color per box. Upgrade when the two borders are both customized and must match pixel for pixel.
+            .when(!active, |fill| fill.children(strokes.hover_border.map(|color| stroke(color).left(px(4.)).right(px(4.)).bottom_0().invisible().group_hover(tab_group.clone(), |line| line.visible()))))
+            .group_hover(tab_group, move |fill| fill.bg(hover))
+    }
+
+    /// tabs.css `.tab:hover > .tab-actions` and `.tab-actions:focus-within`: a pill's 24px action column in the opaque
+    /// tab color, inside its 1px border-block and end border, and on a clean tab a 16px fade over the label before it
+    /// (`::before`, not in high contrast). Connected tabs keep it transparent.
+    fn pill_tab_action_overlay(&self, active: bool, clean: bool, focused: bool, strokes: crate::theme::EditorTabStrokes, top: f32, tab_group: gpui::SharedString) -> Div {
+        let (rest, hover) = tab_action_overlay(active, strokes);
+        let fade = |color: Rgba| gpui::linear_gradient(90., gpui::linear_color_stop(Rgba { a: 0., ..color }, 0.), gpui::linear_color_stop(color, 1.));
+        let piece = || div().absolute().top(px(top + 1.)).h(px(22.)).invisible().group_hover(tab_group.clone(), |piece| piece.visible()).when(focused, |piece| piece.visible());
+        let column = piece().right(px(3.)).w(px(23.)).rounded_r(px(3.)).bg(if focused { rest } else { hover }).group_hover(tab_group.clone(), move |column| column.bg(hover));
+        let fades = clean && !self.theme.kind.is_high_contrast();
+        div().absolute().inset_0().child(column).when(fades, |overlay| overlay.child(piece().right(px(26.)).w(px(16.)).bg(fade(if focused { rest } else { hover })).group_hover(tab_group.clone(), move |piece| piece.bg(fade(hover)))))
     }
 
     /// connectedEditorTabs.css `.tab:not(.active) + .tab:not(.active) > .tab-divider`: 1x16px of tab.divider at the
@@ -1303,7 +1370,8 @@ impl Workbench {
     /// `HostSync::send_changes` with the options each text editor draws.
     pub(super) fn send_host_changes(&mut self) {
         let options: HashMap<String, Value> = self.host.text_editors(&self.editors).into_iter().map(|(_, editor, _)| (crate::host_sync::snapshot_id(editor), self.host_editor_options(editor))).collect();
-        self.host.send_changes(&self.editors, &|editor| options[&crate::host_sync::snapshot_id(editor)].clone());
+        let readonly = self.readonly_documents(|host, editor| !host.has_document(editor));
+        self.host.send_changes(&self.editors, &|editor| options[&crate::host_sync::snapshot_id(editor)].clone(), &|editor| readonly.contains(&editor.document().uri_string()));
     }
 
     /// One of several live code editors stacked in one scrolling view (`EditorGroup::stacked_editors`, a notebook's
@@ -1314,7 +1382,7 @@ impl Workbench {
         }
         let metrics = self.editor_metrics(editor, window);
         let rows = self.editor_lines(editor, 0..editor.view_line_count(), metrics, window, cx);
-        div().flex_1().flex().flex_col().font_family(metrics.font_family).text_size(px(metrics.font_size)).line_height(px(metrics.line_height)).children(rows)
+        div().flex_1().flex().flex_col().font_family(metrics.font_family).font_weight(metrics.font_weight).text_size(px(metrics.font_size)).line_height(px(metrics.line_height)).children(rows)
     }
 
     pub(super) fn text_area(&self, editor: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1329,6 +1397,7 @@ impl Workbench {
         let sticky_scroll_lines = if self.quick_diff_editor_diff(editor).is_some() { 0 } else { self.sticky_scroll_lines(editor) };
         let top_whitespace = self.editors.viewport.top_whitespace;
         let stop_rendering_line_after = self.stop_rendering_line_after;
+        let (vertical_scrollbar_width, horizontal_scrollbar_height) = self.editor_scrollbar_sizes(editor);
         let minimap_settings = self.minimap_settings(editor);
         let in_cell = self.in_cell_editor(editor);
         let minimap_enabled = self.minimap_enabled(editor);
@@ -1368,7 +1437,7 @@ impl Workbench {
         let middle_scrolling = middle_scroll_dot.is_some();
         let selecting = self.selecting_text.is_some() && self.text_drag.is_none();
         let drag_scrolling = self.drag_scrolling.is_some();
-        let content_right = metrics.content_left() + self.editors.viewport.width - if minimap_width > 0. && margin_shift == 0. { 0. } else { VERTICAL_SCROLLBAR_WIDTH };
+        let content_right = metrics.content_left() + self.editors.viewport.width - if minimap_width > 0. && margin_shift == 0. { 0. } else { vertical_scrollbar_width };
         let scrolled = cx.entity();
         let group = self.editors.id;
         let inactive = self.editor_groups.drawing_inactive;
@@ -1461,14 +1530,14 @@ impl Workbench {
                     move |bounds, window, cx| {
                         let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                         let pixel_ratio = window.scale_factor();
-                        let minimap = minimap_enabled.then(|| minimap_info(width, height, metrics.content_left(), metrics.char_width, metrics.line_height, view_line_count, pixel_ratio, minimap_settings.layout));
+                        let minimap = minimap_enabled.then(|| minimap_info(width, height, metrics.content_left(), metrics.char_width, metrics.line_height, view_line_count, pixel_ratio, vertical_scrollbar_width, minimap_settings.layout));
                         // The margin and content right of a left minimap: pointer positions count from there.
                         let shift = px(minimap.as_ref().map_or(0., |minimap| minimap.margin_shift() as f32));
                         area_left.set(f32::from(bounds.left() + shift));
                         area_bounds.set(Bounds::from_corners(point(bounds.left() + shift, bounds.top()), bounds.bottom_right()).map(f32::from));
                         // editorOptions.ts: contentWidth = remainingWidth - minimapWidth.
                         let minimap_width = minimap.as_ref().map_or(0., |minimap| minimap.width as f32);
-                        let viewport = Viewport { width: width - metrics.content_left() - minimap_width, height, char_width: metrics.char_width, line_height: metrics.line_height, sticky_scroll_lines, top_whitespace, stop_rendering_line_after };
+                        let viewport = Viewport { width: width - metrics.content_left() - minimap_width, height, char_width: metrics.char_width, line_height: metrics.line_height, sticky_scroll_lines, top_whitespace, stop_rendering_line_after, vertical_scrollbar_width, horizontal_scrollbar_height };
                         let minimap = minimap.map(|minimap| (minimap, pixel_ratio as f64));
                         laid_out.update(cx, |workbench, cx| {
                             workbench.group_laid_out(group, |workbench| match drawn {
@@ -1528,7 +1597,7 @@ impl Workbench {
                 shifted()
                     // .view-lines is monaco-mouse-cursor-text; the line numbers, glyph margin and the overview ruler over the
                     // vertical scrollbar keep the default cursor.
-                    .child(div().debug_selector(|| "editor-view-lines".into()).absolute().top_0().bottom_0().left(px(metrics.content_left())).right(px(OVERVIEW_RULER_WIDTH)).cursor(self.text_cursor_style()).on_mouse_down(
+                    .child(div().debug_selector(|| "editor-view-lines".into()).absolute().top_0().bottom_0().left(px(metrics.content_left())).right(px(vertical_scrollbar_width)).cursor(self.text_cursor_style()).on_mouse_down(
                         MouseButton::Right,
                         // Below the last line (MouseTargetType.CONTENT_EMPTY): the position is the end of the last line.
                         cx.listener(|workbench, event: &MouseDownEvent, window, cx| {
@@ -1545,7 +1614,7 @@ impl Workbench {
                         }),
                     ))
                     // editorScrollbar.ts clips the lines at contentWidth: the column right of the minimap stays empty.
-                    .child(div().absolute().left_0().right(px(minimap_width - margin_shift)).top_0().bottom_0().overflow_hidden().child(div().absolute().left_0().right_0().top(px(lines_top)).children(rows)))
+                    .child(div().absolute().left_0().right(px(minimap_width - margin_shift)).top_0().bottom_0().overflow_hidden().child(div().absolute().left_0().right_0().top(px(lines_top)).font_weight(metrics.font_weight).children(rows)))
                     .children(self.marker_navigation_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.quick_diff_widget(editor, metrics, window, cx))
                     .children(self.references_peek_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
@@ -1560,18 +1629,18 @@ impl Workbench {
                     )
                     // testResultsOutput.ts `commonEditorOptions`: `overviewRulerLanes: 0` in a result message's editor.
                     .when(!in_cell && editor.document().scheme != crate::testing::TEST_DATA_SCHEME && self.call_stack_frame(editor).is_none(), |area| area.child(div().debug_selector(move || format!("overview-ruler-{model_id}")).absolute().top_0().right_0().h_full().child(self.overview_ruler(editor).h_full())))
-                    .when(!in_multi_diff, |area| area.child(self.scrollbars_canvas(editor, metrics, cx).absolute().inset_0()))
+                    .when(!in_multi_diff, |area| area.child(self.scrollbars_canvas(editor, metrics, drawn.is_none().then_some(group), cx).absolute().inset_0()))
                     // contextmenu.ts: a right press on the scrollbar (MouseTargetType.SCROLLBAR) shows the minimap menu.
-                    .child(div().absolute().top_0().bottom_0().right_0().w(px(VERTICAL_SCROLLBAR_WIDTH)).on_mouse_down(
+                    .child(div().absolute().top_0().bottom_0().right_0().w(px(vertical_scrollbar_width)).on_mouse_down(
                         MouseButton::Right,
                         cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_scrollbar_context_menu(event.position, window, cx)),
                     )),
             )
-            .when(editor.scroll.top > 0. && !in_multi_diff, |area| area.child(div().absolute().top_0().left_0().right(px(VERTICAL_SCROLLBAR_WIDTH)).h(px(SCROLL_SHADOW_HEIGHT)).cursor_default().child(self.scroll_shadow().size_full())))
+            .when(editor.scroll.top > 0. && !in_multi_diff, |area| area.child(div().absolute().top_0().left_0().right(px(vertical_scrollbar_width)).h(px(SCROLL_SHADOW_HEIGHT)).cursor_default().child(self.scroll_shadow().size_full())))
             // minimap.css: the sticky scroll and the minimap share z-index 4, so the minimap, later in the DOM, paints over it.
             // testing.css: the coverage toolbar's z-index 1 is under the sticky scroll and the minimap.
             .children(self.coverage_toolbar(editor, window, cx))
-            .child(shifted().children(self.sticky_scroll_widget(editor, metrics, window, cx)))
+            .child(shifted().font_weight(metrics.font_weight).children(self.sticky_scroll_widget(editor, metrics, window, cx)))
             .children(self.minimap(editor, cx))
             .child(
                 shifted()
@@ -1584,7 +1653,7 @@ impl Workbench {
                         shifted
                             .children(self.editor_message_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                             .children(self.standalone_color_picker_widget(editor, metrics.content_left(), metrics.char_width, cx))
-                            .children(self.ghost_text_lines(editor, metrics.content_left()))
+                            .children(self.ghost_text_lines(editor, metrics.content_left(), metrics.font_weight))
                             .children(self.inline_completions_hints_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                             .children(self.inspect_tokens_widget(editor, metrics.content_left(), metrics.char_width, window))
                     }),
@@ -1673,6 +1742,7 @@ impl Workbench {
                 workbench.window_lost_focus_auto_save(cx);
             }
             workbench.trigger_code_actions_on_focus_change(cx);
+            workbench.cursor_blink_window_activation_changed(cx);
         });
         self.editor_focus_listeners = vec![blur, banner_blur, text_blur, text_focus, window_deactivated];
     }
@@ -1755,7 +1825,7 @@ impl Workbench {
     pub(super) fn editor_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (x, y) = match event.delta {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
-            ScrollDelta::Lines(delta) => (delta.x, delta.y),
+            ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => (delta.x, delta.y),
         };
         if self.active_editor_option(&MOUSE_WHEEL_ZOOM) {
             let modifiers = event.modifiers;
@@ -1774,7 +1844,7 @@ impl Workbench {
         let fast = event.modifiers.alt;
         let scrolled = match event.delta {
             // scrollableElement.ts: only a physical mouse wheel scrolls smoothly.
-            ScrollDelta::Lines(_) => self.scroll_smoothly(cx, |editor, viewport| {
+            ScrollDelta::Lines(_) | ScrollDelta::Pages(_) => self.scroll_smoothly(cx, |editor, viewport| {
                 editor.scroll_by_wheel(x, y, fast, viewport);
             }),
             ScrollDelta::Pixels(_) => {
@@ -1805,7 +1875,7 @@ impl Workbench {
     fn reveal_scrollbars(&mut self, cx: &mut Context<Self>) {
         self.scrollbars.set_shown(true, Instant::now());
         self.scrollbars.hide_timer = None;
-        if !self.scrollbars.mouse_over && self.scrollbars.drag.is_none() {
+        if !self.scrollbars.mouse_over && !self.scrollbars.edge_hover && self.scrollbars.drag.is_none() {
             self.scrollbars.hide_timer = Some(cx.spawn(async move |workbench, cx| {
                 cx.background_executor().timer(SCROLLBAR_HIDE_TIMEOUT).await;
                 workbench.update(cx, |workbench, cx| workbench.hide_scrollbars(cx)).ok();
@@ -1816,7 +1886,7 @@ impl Workbench {
 
     /// `_hide`: kept while the pointer is over the editor or drags a slider.
     fn hide_scrollbars(&mut self, cx: &mut Context<Self>) {
-        if !self.scrollbars.mouse_over && self.scrollbars.drag.is_none() {
+        if !self.scrollbars.mouse_over && !self.scrollbars.edge_hover && self.scrollbars.drag.is_none() {
             self.scrollbars.set_shown(false, Instant::now());
             self.notify_editor_view(cx);
         }
@@ -1864,7 +1934,8 @@ impl Workbench {
 
     /// The sliders over the overview ruler and along the bottom (scrollbars.css, abstractScrollbar.ts): a press
     /// on a track centers the slider on the pointer, then the slider follows the pointer until release.
-    fn scrollbars_canvas(&self, editor: &OpenEditor, metrics: EditorMetrics, cx: &mut Context<Self>) -> gpui::Canvas<Vec<(Hitbox, Bounds<Pixels>, Axis)>> {
+    /// A group's vertical track at the window's right edge is noted for the gutter beside it (edge_scrollbar.rs).
+    fn scrollbars_canvas(&self, editor: &OpenEditor, metrics: EditorMetrics, edge_group: Option<u32>, cx: &mut Context<Self>) -> gpui::Canvas<ScrollbarHitboxes> {
         let viewport = self.editors.viewport;
         let mut vertical = editor.vertical_scrollbar(viewport);
         let mut horizontal = editor.horizontal_scrollbar(viewport);
@@ -1889,17 +1960,25 @@ impl Workbench {
                 let mut tracks = Vec::new();
                 for (axis, bar) in bars {
                     let track = match axis {
-                        Axis::Vertical => Bounds::new(point(bounds.right() - px(VERTICAL_SCROLLBAR_WIDTH), bounds.top()), size(px(VERTICAL_SCROLLBAR_WIDTH), px(bar.track))),
-                        Axis::Horizontal => Bounds::new(point(bounds.left() + px(metrics.content_left()), bounds.bottom() - px(HORIZONTAL_SCROLLBAR_HEIGHT)), size(px(bar.track), px(HORIZONTAL_SCROLLBAR_HEIGHT))),
+                        Axis::Vertical => Bounds::new(point(bounds.right() - px(viewport.vertical_scrollbar_width), bounds.top()), size(px(viewport.vertical_scrollbar_width), px(bar.track))),
+                        Axis::Horizontal => Bounds::new(point(bounds.left() + px(metrics.content_left()), bounds.bottom() - px(viewport.horizontal_scrollbar_height)), size(px(bar.track), px(viewport.horizontal_scrollbar_height))),
                     };
                     // An invisible scrollbar takes no pointer events (.invisible { pointer-events: none }).
                     if bar.needed && shown {
                         tracks.push((window.insert_hitbox(track, HitboxBehavior::BlockMouse), track, axis));
                     }
                 }
-                tracks
+                // Above the tracks: a probe that does not block, for the edge's `elementFromPoint` check.
+                let vertical = Bounds::new(point(bounds.right() - px(viewport.vertical_scrollbar_width), bounds.top()), size(px(viewport.vertical_scrollbar_width), px(bars[0].1.track)));
+                let probe = (edge_group.is_some() && super::edge_scrollbar::at_window_edge(vertical, window)).then(|| window.insert_hitbox(vertical, HitboxBehavior::Normal));
+                (tracks, probe)
             },
-            move |_, tracks, window, _| {
+            move |bounds, (tracks, probe), window, cx| {
+                let vertical = bars[0].1;
+                let track = Bounds::new(point(bounds.right() - px(viewport.vertical_scrollbar_width), bounds.top()), size(px(viewport.vertical_scrollbar_width), px(vertical.track)));
+                if let Some(group) = edge_group {
+                    workbench.update(cx, |workbench, _| workbench.note_edge_track(super::edge_scrollbar::EdgeTarget::Editor(group), probe.map(|probe| (track, probe, vertical))));
+                }
                 let mut sliders = Vec::new();
                 for (axis, bar) in bars {
                     let Some((_, track, _)) = tracks.iter().find(|(_, _, track_axis)| *track_axis == axis) else { continue };
@@ -1962,7 +2041,7 @@ impl Workbench {
     }
 
     /// A press on a track: outside the slider it jumps to center the slider there, then a drag starts.
-    fn press_scrollbar(&mut self, axis: Axis, offset: f32, pointer: f32, cx: &mut Context<Self>) {
+    pub(super) fn press_scrollbar(&mut self, axis: Axis, offset: f32, pointer: f32, cx: &mut Context<Self>) {
         let viewport = self.editors.viewport;
         let editor = self.editors.active_mut().expect("scrollbars show only with an editor open");
         let bar = scrollbar(editor, axis, viewport);
@@ -1980,6 +2059,16 @@ impl Workbench {
         let editor = self.editors.active_mut().expect("scrollbars show only with an editor open");
         if set_axis_scroll(editor, drag.axis, drag.state.position_dragged(pointer - drag.pointer), viewport) {
             self.editor_scrolled(cx);
+        }
+    }
+
+    /// scrollableElement.ts `setEdgeHover`: the edge gutter beside the vertical track reveals the scrollbars as the
+    /// editor itself does, and keeps them while the pointer stays there.
+    pub(super) fn set_editor_edge_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.scrollbars.edge_hover = hovered;
+        match hovered {
+            true => self.reveal_scrollbars(cx),
+            false => self.hide_scrollbars(cx),
         }
     }
 
@@ -2008,7 +2097,10 @@ impl Workbench {
         // only the focused one has the code editor's focus.
         let in_cell = editor.document().scheme == crate::notebook::CELL_SCHEME;
         let stacked = in_cell || editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME || self.editors.active_diff().is_some() || self.editors.active_multi_diff().is_some() || self.editors.active_merge().is_some();
-        let focused = !self.editor_groups.drawing_inactive && self.editor_focus.is_focused(window) && (!stacked || self.editors.active().is_some_and(|active| std::ptr::eq(active, editor)));
+        // GPUI keeps the focused handle while another app is active, where the DOM blurs the textarea: the cursors hide
+        // and stop blinking, the selection and the current line take their inactive colors (viewCursors.ts
+        // `onFocusChanged`, selections.css `.focused`, currentLineHighlight.ts `_focused`).
+        let focused = !self.editor_groups.drawing_inactive && window.is_window_active() && self.editor_focus.is_focused(window) && (!stacked || self.editors.active().is_some_and(|active| std::ptr::eq(active, editor)));
         let layout = cursor_blink::Layout {
             width: self.editors.viewport.width,
             height: self.editors.viewport.height,
@@ -2903,6 +2995,18 @@ impl Workbench {
         editor.document().scheme == crate::notebook::CELL_SCHEME || self.is_interactive_input(editor)
     }
 
+    /// `editor.scrollbar` `verticalScrollbarSize` and `horizontalScrollbarSize`. referencesWidget.ts and the hierarchy
+    /// peeks, simpleCommentEditor.ts, walkThroughPart.ts and cellEditorOptions.ts pin the vertical size to 14.
+    pub(super) fn editor_scrollbar_sizes(&self, editor: &OpenEditor) -> (f32, f32) {
+        let horizontal = self.editor_option(editor, &super::editor_options::SCROLLBAR_HORIZONTAL_SCROLLBAR_SIZE) as f32;
+        let peek_owner = self.editors.peek_editors.iter().find(|peek| peek.editor.model_id == editor.model_id).map(|peek| peek.owner);
+        let pinned = matches!(peek_owner, Some(PeekOwner::References | PeekOwner::Hierarchy)) || is_comment_input(editor) || matches!(editor.document().scheme.as_str(), super::walkthrough_part::SNIPPET_SCHEME | crate::notebook::CELL_SCHEME);
+        if pinned {
+            return (VERTICAL_SCROLLBAR_WIDTH, horizontal);
+        }
+        (self.editor_option(editor, &super::editor_options::SCROLLBAR_VERTICAL_SCROLLBAR_SIZE) as f32, horizontal)
+    }
+
     /// diffEditorEditors.ts `_adjustOptionsForSubEditor` turns the minimap off in a diff's sides, mergeEditor.ts
     /// `applyOptions` in a merge editor's, walkThroughPart.ts `getEditorOptions` in the playground's editors,
     /// simpleCommentEditor.ts in a comment's, referencesWidget.ts in the peek's, testResultsOutput.ts in a result message's.
@@ -2921,8 +3025,8 @@ impl Workbench {
     }
 
     fn overview_ruler(&self, editor: &OpenEditor) -> gpui::Canvas<()> {
-        let line_count = editor.document().lines.len();
-        let [(highlight_lines, highlight), (read_lines, read_color), (write_lines, write_color)] = self.word_highlight_ruler_lines(editor);
+        let line_count = editor.view_line_count();
+        let [(mut highlight_lines, highlight), (mut read_lines, read_color), (mut write_lines, write_color)] = self.word_highlight_ruler_lines(editor);
         let mut bracket_lines = Vec::new();
         for ([open, close], in_ruler) in self.bracket_matches(editor) {
             if in_ruler {
@@ -2939,31 +3043,43 @@ impl Workbench {
                 (_, 0) => "editorMultiCursor.primary.foreground",
                 _ => "editorMultiCursor.secondary.foreground",
             };
-            cursors.push((selection.head.line, ruler_color(key)));
+            cursors.push((editor.position_view_line(selection.head, false), ruler_color(key)));
         }
         cursors.sort_by_key(|(line, _)| *line);
         bracket_lines.sort();
         let find_color = self.color("editorOverviewRuler.findMatchForeground");
-        let range_lines: Vec<(usize, usize)> = self.quick_access.goto_line.iter().filter_map(|state| state.highlight(editor.model_id)).collect();
+        let mut range_lines: Vec<(usize, usize)> = self.quick_access.goto_line.iter().filter_map(|state| state.highlight(editor.model_id)).collect();
         let range_color = self.color("editorOverviewRuler.rangeHighlightForeground");
         let (mut find_lines, mut current_find_lines) = (Vec::new(), Vec::new());
         for mark in self.find_marks(editor, self.editors.viewport.height) {
             let lines = if mark.current { &mut current_find_lines } else { &mut find_lines };
             lines.push((mark.range.start.line, mark.range.end.line));
         }
-        let [(info_lines, info_color), (error_lines, error_color)] = self.keybinding_ruler_marks(editor);
-        let [(marker_info_lines, marker_info), (marker_warning_lines, marker_warning), (marker_error_lines, marker_error)] = self.marker_ruler_lines(editor);
-        let quick_diff = self.quick_diff_ruler_lines(editor);
-        let [(resolved_lines, resolved), (unresolved_lines, unresolved), (draft_lines, draft)] = self.comment_ruler_lines(editor);
-        let decoration_marks = self.text_decoration_ruler_marks(editor);
+        let [(mut info_lines, info_color), (mut error_lines, error_color)] = self.keybinding_ruler_marks(editor);
+        let [(mut marker_info_lines, marker_info), (mut marker_warning_lines, marker_warning), (mut marker_error_lines, marker_error)] = self.marker_ruler_lines(editor);
+        let mut quick_diff = self.quick_diff_ruler_lines(editor);
+        let [(mut resolved_lines, resolved), (mut unresolved_lines, unresolved), (mut draft_lines, draft)] = self.comment_ruler_lines(editor);
+        let mut decoration_marks = self.text_decoration_ruler_marks(editor);
+        for lines in [&mut highlight_lines, &mut read_lines, &mut write_lines, &mut bracket_lines, &mut range_lines, &mut find_lines, &mut current_find_lines, &mut info_lines, &mut error_lines, &mut marker_info_lines, &mut marker_warning_lines, &mut marker_error_lines, &mut resolved_lines, &mut unresolved_lines, &mut draft_lines] {
+            for (start, end) in lines.iter_mut() {
+                (*start, *end) = editor.view_lines_of(*start, *end);
+            }
+        }
+        for (start, end, ..) in quick_diff.iter_mut() {
+            (*start, *end) = editor.view_lines_of(*start, *end);
+        }
+        for (start, end, ..) in decoration_marks.iter_mut() {
+            (*start, *end) = editor.view_lines_of(*start, *end);
+        }
         // diffEditorItemTemplate.ts: a multi diff file's editor has `overviewRulerBorder: false` and `scrollBeyondLastLine: false`.
         let in_multi_diff = self.editors.multi_diff_side(editor.model_id).is_some();
         // simpleCommentEditor.ts, referencesWidget.ts and testResultsOutput.ts also set `scrollBeyondLastLine: false`.
         let scroll_beyond_last_line = !in_multi_diff && !is_comment_input(editor) && editor.peek_preview.is_none() && editor.document().scheme != crate::testing::TEST_DATA_SCHEME;
         let border = self.theme.color("editorOverviewRuler.border").filter(|_| !in_multi_diff);
         let background = self.overview_ruler_background(editor);
-        let Viewport { top_whitespace, line_height, .. } = self.editors.viewport;
-        let zones: Vec<(usize, f32)> = editor.view_zones.iter().map(|zone| (zone.anchor.map_or(0, |anchor| anchor.line + usize::from(!zone.before)), zone.height)).collect();
+        // editorOptions.ts `computeLayout`: the overview ruler is as wide as the vertical scrollbar.
+        let Viewport { top_whitespace, line_height, vertical_scrollbar_width: ruler_width, .. } = self.editors.viewport;
+        let zones = editor.shown_zones();
         let line_top = move |line: usize| top_whitespace + line as f32 * line_height + zones.iter().filter(|zone| zone.0 <= line).map(|zone| zone.1).sum::<f32>();
         canvas(
             |_, _, _| {},
@@ -2974,7 +3090,7 @@ impl Workbench {
                 let paint = |window: &mut Window, x: f32, y: f32, width: f32, height: f32, color: Rgba| {
                     window.paint_quad(fill(Bounds::new(origin + point(device(x), device(y)), size(device(width), device(height))), color));
                 };
-                let canvas_width = (OVERVIEW_RULER_WIDTH * scale).floor();
+                let canvas_width = (ruler_width * scale).floor();
                 let canvas_height = (f32::from(bounds.size.height) * scale).floor();
                 let viewport_height = f32::from(bounds.size.height);
                 // scrollBeyondLastLine: the last line can scroll to the top of the viewport.
@@ -3075,7 +3191,7 @@ impl Workbench {
                 }
             },
         )
-        .w(px(OVERVIEW_RULER_WIDTH))
+        .w(px(ruler_width))
     }
 
     /// The column selection, tab focus and overtype mode items, then with an editor open its selection, indentation, encoding, end of line and
@@ -3269,6 +3385,7 @@ impl Workbench {
 #[derive(Clone, Copy)]
 pub(super) struct EditorMetrics {
     pub(super) font_family: &'static str,
+    pub(super) font_weight: gpui::FontWeight,
     pub(super) font_size: f32,
     pub(super) line_height: f32,
     pub(super) char_width: f32,
@@ -3336,18 +3453,19 @@ impl EditorMetrics {
     }
 
     pub(super) fn measure_with_min_chars(window: &Window, editor_font: EditorFont, line_count: usize, line_numbers: LineNumbers, min_chars: usize) -> Self {
-        let EditorFont { family, size: font_size, line_height } = editor_font;
+        let EditorFont { family, weight, size: font_size, line_height } = editor_font;
         let text_system = window.text_system();
-        let font_id = text_system.resolve_font(&font(family));
+        let text_font = gpui::Font { weight, ..font(family) };
+        let font_id = text_system.resolve_font(&text_font);
         let advance = |c: char| text_system.advance(font_id, px(font_size), c).expect("a monospace font has ASCII glyphs").width.into();
         let max_digit_width = ('0'..='9').map(advance).fold(0., f32::max);
         // fontMeasurements.ts measures U+FF4D, which the editor font lacks: shaping picks the fallback font.
         let full_width = "\u{ff4d}";
-        let run = gpui::TextRun { len: full_width.len(), font: font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let run = gpui::TextRun { len: full_width.len(), font: text_font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
         let full_width_advance = f32::from(text_system.shape_line(full_width.into(), px(font_size), &[run], None).width);
         crate::editor::set_full_width_columns(full_width_advance / advance('x'));
         let digits = if line_numbers == LineNumbers::Off { 0 } else { line_count.to_string().len().max(min_chars) };
-        EditorMetrics { font_family: family, font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH, glyph_margin: true }
+        EditorMetrics { font_family: family, font_weight: weight, font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH, glyph_margin: true }
     }
 }
 
@@ -3396,8 +3514,11 @@ fn selection_label(editor: &OpenEditor) -> String {
 }
 
 const ROUNDED_PIECE_WIDTH: f32 = 10.;
-/// cornerRadius.large of the floating editor part's `.content`, the box that clips the tab strip.
-const PART_CONTENT_RADIUS: f32 = 8.;
+/// cornerRadius.large of the floating editor card (editorBorder.css).
+pub(super) const EDITOR_CARD_RADIUS: f32 = 8.;
+/// The floating editor part's `.content`, the box that clips the tab strip: concentric with the card inside its 1px
+/// stroke (floatingPanels.css, #349847).
+pub(super) const PART_CONTENT_RADIUS: f32 = EDITOR_CARD_RADIUS - 1.;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Corner {
@@ -3545,6 +3666,8 @@ pub(super) struct Scrollbars {
     changed: Option<(Instant, f32)>,
     hide_timer: Option<Task<()>>,
     drag: Option<SliderDrag>,
+    /// modernUI edgeScrollbar.ts: the pointer is over the window's right card margin beside the vertical track.
+    pub(super) edge_hover: bool,
 }
 
 impl Scrollbars {
@@ -3613,6 +3736,24 @@ struct SliderDrag {
     state: Scrollbar,
 }
 
+/// The tracks a press reaches, and the vertical track's edge probe (edge_scrollbar.rs).
+type ScrollbarHitboxes = (Vec<(Hitbox, Bounds<Pixels>, Axis)>, Option<Hitbox>);
+
+/// tabs.css: the (focused, hovered) colors of a pill's action column, the active tab's while it is active.
+fn tab_action_overlay(active: bool, strokes: crate::theme::EditorTabStrokes) -> (Rgba, Rgba) {
+    let (focused, hovered) = match active {
+        true => (strokes.action_active, strokes.action_active_hover),
+        false => (strokes.action_hover, strokes.action_hover),
+    };
+    let transparent = gpui::transparent_black().into();
+    (focused.unwrap_or(transparent), hovered.unwrap_or(transparent))
+}
+
+/// tabs.css `box-shadow: inset 1px 0` in the last pinned border: the fill's leading edge inside its border.
+fn last_pinned_line(color: Rgba) -> Div {
+    div().absolute().left(px(1.)).top(px(1.)).bottom(px(1.)).w(px(1.)).bg(color)
+}
+
 fn scrollbar(editor: &OpenEditor, axis: Axis, viewport: Viewport) -> Scrollbar {
     match axis {
         Axis::Vertical => editor.vertical_scrollbar(viewport),
@@ -3643,13 +3784,18 @@ pub(super) fn erfc(x: f32) -> f32 {
 }
 
 
-/// textModelTokens.ts `DefaultBackgroundTokenizer`: the lines of a drawn model still waiting for tokens are tokenized
-/// in 1 ms chunks with input and frames let in between, then the editor is drawn again.
+/// textModelTokens.ts `DefaultBackgroundTokenizer`: the lines of a drawn model still waiting for tokens are tokenized,
+/// or with tree-sitter read again from the store, in 1 ms chunks with input and frames let in between, then the
+/// editor is drawn again; a tree-sitter step waiting starts the backend's loop.
 fn schedule_background_tokenization(model: &crate::editor::SharedModel, cx: &mut Context<Workbench>) {
-    let scheduled = {
+    let (jobs, scheduled) = {
         let model = model.borrow();
-        model.document.tokens.begin_background_tokenization(&model.document.lines)
+        let tokens = &model.document.tokens;
+        (tokens.begin_tree_sitter_jobs(), tokens.begin_background_tokenization(&model.document.lines))
     };
+    if jobs {
+        run_tree_sitter_jobs(model, cx);
+    }
     if !scheduled {
         return;
     }
@@ -3665,6 +3811,28 @@ fn schedule_background_tokenization(model: &crate::editor::SharedModel, cx: &mut
             }
         }
         let _ = workbench.update(cx, |_, cx| cx.notify());
+    })
+    .detach();
+}
+
+/// The tree-sitter backend's loop: each step runs on the background executor and its result is taken on the main
+/// thread, until no step is left or the document's backend changed.
+fn run_tree_sitter_jobs(model: &crate::editor::SharedModel, cx: &mut Context<Workbench>) {
+    let model = Rc::downgrade(model);
+    cx.spawn(async move |workbench, cx| {
+        loop {
+            let Some(job) = model.upgrade().and_then(|shared| shared.borrow().document.tokens.next_tree_sitter_job()) else { break };
+            let result = cx.background_spawn(async move { job.run() }).await;
+            let Some(shared) = model.upgrade() else { return };
+            let accepted = {
+                let model = shared.borrow();
+                model.document.tokens.accept_tree_sitter_result(&model.document.lines, result)
+            };
+            let Some(accepted) = accepted.filter(|accepted| accepted.current) else { break };
+            if !accepted.rows.is_empty() {
+                let _ = workbench.update(cx, |workbench, cx| workbench.notify_editor_view(cx));
+            }
+        }
     })
     .detach();
 }

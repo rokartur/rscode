@@ -570,6 +570,25 @@ mod tests {
         assert_eq!(model.message(&excluded, false, 1).as_deref(), Some("The active editor cannot provide timeline information."));
     }
 
+    /// timelinePane.test.ts `stops loading when the last provider to answer provides no timeline` and `removes the items
+    /// of a provider that provides no timeline after a change`.
+    #[test]
+    fn a_provider_without_a_timeline_ends_the_loading_and_drops_its_items() {
+        let excluded = HashSet::new();
+        for (items, expected) in [(vec![], (vec![], Some("No timeline information was provided. Source Control has not been configured."))), (vec![item("B", 1)], (vec!["B 1".to_owned()], None))] {
+            let mut model = model(&["A", "B"]);
+            let (a, b) = (model.request("A", true, None, 50, &excluded).unwrap(), model.request("B", true, None, 50, &excluded).unwrap());
+            model.respond(&b, TimelineResult::from_value(&json!({ "items": items })));
+            model.respond(&a, None);
+            assert_eq!((labels(&model), model.message(&excluded, false, 0).as_deref()), expected);
+        }
+        let mut model = model(&["B"]);
+        answer(&mut model, "B", vec![item("B", 1)], None);
+        let request = model.reload("B", 50, &excluded).unwrap();
+        model.respond(&request, None);
+        assert_eq!(labels(&model), Vec::<String>::new());
+    }
+
     #[test]
     fn an_item_without_a_label_is_named_after_its_resource() {
         let timeline = TimelineResult::from_value(&json!({ "items": [{ "handle": "h", "timestamp": 1, "resourceUri": { "scheme": "git", "path": "/w/a.txt" } }] })).unwrap();

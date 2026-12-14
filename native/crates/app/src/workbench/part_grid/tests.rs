@@ -12,12 +12,12 @@ use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
-struct Stores {
-    profile: Arc<Mutex<Storage>>,
-    workspace: Arc<Mutex<Storage>>,
+pub(in crate::workbench) struct Stores {
+    pub(in crate::workbench) profile: Arc<Mutex<Storage>>,
+    pub(in crate::workbench) workspace: Arc<Mutex<Storage>>,
 }
 
-fn open<'a>(folder: Option<PathBuf>, stores: &Stores, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+pub(in crate::workbench) fn open<'a>(folder: Option<PathBuf>, stores: &Stores, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let (profile, workspace) = (stores.profile.clone(), stores.workspace.clone());
@@ -32,7 +32,7 @@ fn open<'a>(folder: Option<PathBuf>, stores: &Stores, cx: &'a mut TestAppContext
     (workbench, cx)
 }
 
-fn stores() -> Stores {
+pub(in crate::workbench) fn stores() -> Stores {
     Stores { profile: Arc::new(Mutex::new(Storage::in_memory())), workspace: Arc::new(Mutex::new(Storage::in_memory())) }
 }
 
@@ -422,7 +422,7 @@ fn the_source_control_and_extensions_items_badge_their_counts(cx: &mut TestAppCo
     assert!(!badges("workbench.view.extensions", window_cx).iter().any(|badge| matches!(badge, Badge::Number(1..))));
 
     let input = json!({ "scheme": "vscode-scm", "path": "git/scm0/input" });
-    let register = [json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": "/w" }), Value::Null, json!(false), input];
+    let register = [json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": "/w" }), Value::Null, input];
     workbench.update_in(window_cx, |workbench, window, cx| {
         drop(workbench.handle_scm_request("$registerSourceControl", &register, window, cx));
         drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "count": 3 })], window, cx));

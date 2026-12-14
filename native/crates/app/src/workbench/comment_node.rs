@@ -4,10 +4,11 @@
 //! reactions with a count follow the body and toggle through the controller's reaction handler, whose picker lists
 //! the comment's reactions as `reaction.command.<label>` commands.
 
-use gpui::{AnyElement, Context, MouseButton, Window, div, img, prelude::*, px};
+use gpui::{AnyElement, Context, MouseButton, Window, div, img, linear_color_stop, linear_gradient, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::comment_thread_floating::COLLAPSED_BODY_LINES;
 use super::comment_thread_widget::{BODY_LINE, Place, ThreadWidget};
 use super::comments::Thread;
 use super::hover::{HoverContent, HoverOptions};
@@ -113,26 +114,38 @@ impl Workbench {
         let foreground = self.foreground_or("foreground");
         let floating = matches!(widget.place, Place::Floating(_));
         let author_weight = if floating { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::BOLD };
-        let (reactions, picker_only) = self.comment_reactions(widget, comment, cx);
+        let editing = comment["uniqueIdInThread"].as_u64().is_some_and(|id| self.comment_form(widget.controller, widget.thread, Some(id)).is_some());
+        // commentNode.ts `setFocus`: the comment the arrows moved to has the focus outline.
+        let focused = self.comments.focused_thread == Some((widget.controller, widget.thread, Some(index))) && self.comments.thread_focus.is_focused(window);
+        let group = gpui::SharedString::from(format!("comment-node-{}-{}-{index}", widget.controller, widget.thread));
+        // review.css 1.150.0 (#350534): a floating comment's actions and reaction picker show while the pointer or the
+        // focus is in it.
+        let hidden_actions = floating && !focused && !editing;
+        let (reactions, picker_only) = self.comment_reactions(widget, comment, hidden_actions.then_some(&group), cx);
         let (reactions, picker) = match picker_only && floating {
             true => (None, reactions),
             false => (reactions, None),
         };
+        let actions = div()
+            .flex_1()
+            .flex()
+            .justify_end()
+            .children(picker)
+            .child(self.comment_title_actions(widget, thread, comment, window, cx))
+            .when(hidden_actions, |actions| actions.invisible().group_hover(group.clone(), |actions| actions.visible()));
         let header = div()
             .h(px(22.))
             .flex()
             .items_center()
             .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().font_weight(author_weight).child(comment["userName"].as_str().unwrap_or_default().to_owned()))
             .children(comment["label"].as_str().map(|label| div().mx(px(5.)).px(px(2.)).italic().child(label.to_owned())))
-            .children(picker.map(|picker| div().flex_1().flex().justify_end().child(picker)))
-            .child(self.comment_title_actions(widget, thread, comment, window, cx));
-        let editing = comment["uniqueIdInThread"].as_u64().is_some_and(|id| self.comment_form(widget.controller, widget.thread, Some(id)).is_some());
+            .child(actions);
         let body = match (&comment["body"], editing) {
             (_, true) => self.comment_edit_form(widget, thread, comment, window, cx),
             (Value::String(text), false) => div().whitespace_normal().child(text.clone()).into_any_element(),
             (markdown, false) => {
                 let blocks = parse(&MarkdownString::from_value(markdown));
-                let style = MarkdownStyle { font_size: 13., line_height: BODY_LINE, foreground, action_handler: None, code_foreground: None, code_background: None, selectable: false, code_font: None };
+                let style = MarkdownStyle { font_size: 13., line_height: BODY_LINE, foreground, link_foreground: self.color("textLink.foreground"), action_handler: None, code_foreground: None, code_background: None, selectable: false, code_font: None };
                 self.markdown_blocks(&format!("comment-{}-{}-{index}", widget.controller, widget.thread), &blocks, style, "", cx).into_any_element()
             }
         };
@@ -140,11 +153,14 @@ impl Workbench {
             true => body,
             false => div().relative().child(body).child(self.comment_body_measure(widget, comment, cx)).into_any_element(),
         };
+        // review.css `.comment-body`: overflow is clipped, so a body never scrolls within itself.
+        let body = match self.long_comment_body(widget, comment, index) {
+            Some(collapsed) if !editing => self.collapsible_comment_body(widget, comment, index, collapsed, body, cx),
+            _ => body,
+        };
         // The edit container replaces the body and its 4px padding.
         let body = div().when(!editing, |body| body.pt(px(4.))).line_height(px(BODY_LINE)).child(body);
         let details = div().when(!floating, |details| details.pl(px(20.))).flex_1().min_w_0().overflow_hidden().child(header).child(body);
-        // commentNode.ts `setFocus`: the comment the arrows moved to has the focus outline.
-        let focused = self.comments.focused_thread == Some((widget.controller, widget.thread, Some(index))) && self.comments.thread_focus.is_focused(window);
         let context = self.comment_context(widget.controller, thread, comment, window);
         let args = Self::comment_node_args(widget.controller, widget.thread, comment);
         div()
@@ -163,9 +179,64 @@ impl Workbench {
             .pl(px(if floating { 12. } else { 20. }))
             .pr(px(if floating { 12. } else { 16. }))
             .flex()
+            // review.css 1.150.0: a floating comment's author without an avatar has the account icon, 6px before the comment.
+            .when(floating, |node| node.child(self.icon("review-comment-avatar", 20., 16., self.foreground_or("descriptionForeground")).flex_none().mr(px(6.))))
             .child(details.children(reactions))
-            .when(focused, |node| node.child(self.focus_outline()))
+            .when(focused && !floating, |node| node.child(self.focus_outline()))
+            // review.css 1.150.0: a floating comment's corners are rounded, its focus outline 4px inside it.
+            .when(floating, |node| node.group(group).rounded(px(6.)).when(focused, |node| node.child(div().absolute().top(px(4.)).left(px(4.)).right(px(4.)).bottom(px(4.)).rounded(px(6.)).border_1().border_color(self.color("focusBorder")))))
             .into_any_element()
+    }
+
+    /// commentNode.ts `updateBodyToggle`: Some(collapsed) for a long comment of a floating widget, which scrolls its
+    /// comments, so the comment shows its body in full with a toggle that collapses it (#350780).
+    fn long_comment_body(&self, widget: &ThreadWidget, comment: &Value, index: usize) -> Option<bool> {
+        let Place::Floating(floating) = &widget.place else { return None };
+        if !floating.long_bodies.get(index).copied().unwrap_or_default() {
+            return None;
+        }
+        let id = comment["uniqueIdInThread"].as_u64().unwrap_or_default();
+        Some(self.comments.floating.collapsed_bodies.contains(&(widget.controller, widget.thread, id)))
+    }
+
+    /// `createBodyToggle`: a long body, cut to its first lines fading out toward the toggle while collapsed, and the
+    /// toggle below it. Collapsing a comment whose start is above the comments scrolls to its start
+    /// (commentThreadBody.ts `_revealCollapsedComment`), so it doesn't shrink out of view.
+    fn collapsible_comment_body(&self, widget: &ThreadWidget, comment: &Value, index: usize, collapsed: bool, body: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let key = (widget.controller, widget.thread, comment["uniqueIdInThread"].as_u64().unwrap_or_default());
+        let scroll = self.floating_comments_scroll(widget.controller, widget.thread);
+        // review.css `mask-image`: the last line fades into the widget's background.
+        let background = self.color("peekViewResult.background");
+        let fade = linear_gradient(180., linear_color_stop(gpui::Rgba { a: 0., ..background }, 0.), linear_color_stop(background, 1.));
+        let body = div()
+            .relative()
+            .when(collapsed, |body| body.max_h(px(COLLAPSED_BODY_LINES * BODY_LINE)).overflow_hidden())
+            .child(body)
+            .when(collapsed, |body| body.child(div().absolute().left_0().right_0().bottom_0().h(px(BODY_LINE)).bg(fade)));
+        let hover = self.color("textLink.activeForeground");
+        let toggle = div()
+            .id(gpui::SharedString::from(format!("comment-body-toggle-{}-{}-{}", key.0, key.1, key.2)))
+            .debug_selector(move || format!("comment-body-toggle-{index}"))
+            .mt(px(4.))
+            .text_color(self.color("textLink.foreground"))
+            .cursor_pointer()
+            .hover(move |toggle| toggle.text_color(hover).underline())
+            .on_click(cx.listener(move |workbench, _, _, cx| {
+                // Focus stays where it is, rather than moving to the comment as clicking the comment does.
+                cx.stop_propagation();
+                let collapsed_bodies = &mut workbench.comments.floating.collapsed_bodies;
+                if collapsed_bodies.remove(&key) {
+                    cx.notify();
+                    return;
+                }
+                collapsed_bodies.insert(key);
+                if scroll.bounds_for_item(index).is_some_and(|item| item.top() < scroll.bounds().top()) {
+                    scroll.scroll_to_top_of_item(index);
+                }
+                cx.notify();
+            }))
+            .child(if collapsed { "Show More" } else { "Show Less" });
+        div().child(body).child(div().flex().child(toggle)).into_any_element()
     }
 
     /// commentThreadZoneWidget.ts `_refresh` on the body's mutations: a drawn height that differs from the recorded
@@ -242,7 +313,8 @@ impl Workbench {
     /// `createReactionsContainer`: each reaction with a count, its icon or label and the count, active when the user
     /// reacted; a click toggles it when the controller has a reaction handler. True with the row when it holds only the
     /// picker (`.picker-only`), which a floating widget shows among the comment's actions.
-    fn comment_reactions(&self, widget: &ThreadWidget, comment: &Value, cx: &mut Context<Self>) -> (Option<AnyElement>, bool) {
+    /// With `hidden_in`, the picker shows only while the pointer is over that group.
+    fn comment_reactions(&self, widget: &ThreadWidget, comment: &Value, hidden_in: Option<&gpui::SharedString>, cx: &mut Context<Self>) -> (Option<AnyElement>, bool) {
         let handler = self.comments.controllers.iter().any(|controller| controller.handle == widget.controller && controller.reaction_handler);
         let reactions: Vec<Value> = comment["commentReactions"].as_array().into_iter().flatten().filter(|reaction| reaction["count"].as_u64().unwrap_or_default() > 0).cloned().collect();
         if reactions.is_empty() && !handler {
@@ -250,7 +322,8 @@ impl Workbench {
         }
         let picker_only = reactions.is_empty();
         // review.css `.picker-only` in a floating widget: the picker has the geometry of the actions beside it.
-        let floating_picker = picker_only && matches!(widget.place, Place::Floating(_));
+        let floating = matches!(widget.place, Place::Floating(_));
+        let floating_picker = picker_only && floating;
         let mut row = div().when(!floating_picker, |row| row.mt(px(8.)).min_h(px(25.))).flex().items_center();
         for (index, reaction) in reactions.into_iter().enumerate() {
             let label = reaction["label"].as_str().unwrap_or_default().to_owned();
@@ -265,7 +338,8 @@ impl Workbench {
             let button = div()
                 .id(gpui::SharedString::from(format!("comment-reaction-{controller}-{thread}-{}-{index}", comment["uniqueIdInThread"])))
                 .debug_selector(move || format!("comment-reaction-{index}"))
-                .ml(px(ACTION_ITEM_MARGIN))
+                // review.css 1.150.0: a floating comment's first reaction has no margin.
+                .ml(px(if floating && index == 0 { 0. } else { ACTION_ITEM_MARGIN }))
                 .px(px(4.))
                 .py(px(1.))
                 .flex()
@@ -287,21 +361,30 @@ impl Workbench {
         }
         if handler {
             let (controller, thread, comment) = (widget.controller, widget.thread, comment.clone());
+            // reactionsAction.ts `ToggleReactionsAction`: enabled only with reactions to pick; review.css dims a disabled one.
+            let enabled = comment["commentReactions"].as_array().is_some_and(|reactions| !reactions.is_empty());
+            let color = if enabled { self.foreground_or("icon.foreground") } else { self.color("disabledForeground") };
             let picker = self
-                .icon("reactions", if floating_picker { 22. } else { 26. }, 16., self.foreground_or("icon.foreground"))
+                .icon("reactions", if floating_picker { 22. } else { 26. }, 16., color)
                 .id(gpui::SharedString::from(format!("comment-reaction-picker-{controller}-{thread}-{}", comment["uniqueIdInThread"])))
                 .debug_selector(|| "comment-reaction-picker".into())
                 .ml(px(ACTION_ITEM_MARGIN))
                 .h(px(16.))
                 .mt(px(3.))
-                .when(floating_picker, |picker| picker.h(px(22.)).mt(px(0.)).rounded(px(4.)).hover(|picker| picker.bg(self.color("toolbar.hoverBackground"))))
-                .cursor_pointer()
-                .child(self.hover_target("comment-reaction-picker-hover", HoverContent::Text("Pick Reactions...".into()), HoverOptions::mouse()))
-                .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
-                    let anchor = gpui::Bounds::new(event.position(), Default::default());
-                    workbench.show_reaction_picker(controller, thread, &comment, anchor, window, cx);
-                }));
-            row = row.child(picker);
+                .when(floating_picker, |picker| picker.h(px(22.)).mt(px(0.)).rounded(px(4.)))
+                .when(floating_picker && enabled, |picker| picker.hover(|picker| picker.bg(self.color("toolbar.hoverBackground"))))
+                .when(!enabled, |picker| picker.opacity(0.6))
+                .child(self.hover_target("comment-reaction-picker-hover", HoverContent::Text("Toggle Reaction".into()), HoverOptions::mouse()))
+                .when(enabled, |picker| {
+                    picker.cursor_pointer().on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
+                        let anchor = gpui::Bounds::new(event.position(), Default::default());
+                        workbench.show_reaction_picker(controller, thread, &comment, anchor, window, cx);
+                    }))
+                });
+            row = match hidden_in {
+                Some(group) if !picker_only => row.child(picker.invisible().group_hover(group.clone(), |picker| picker.visible())),
+                _ => row.child(picker),
+            };
         }
         (Some(row.into_any_element()), picker_only)
     }
@@ -325,7 +408,7 @@ impl Workbench {
             actions.push(MenuAction::Command { id, title: label, enabled: true, checked: false, alt: None });
         }
         let context = self.key_context(window);
-        self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
+        self.show_reaction_picker_menu(actions, &context, anchor, window, cx);
     }
 }
 

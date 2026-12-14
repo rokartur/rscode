@@ -131,7 +131,7 @@ impl Range {
         Range::from_positions(Position { line: start_line, column: start_column }, Position { line: end_line, column: end_column })
     }
 
-    fn from_positions(a: Position, b: Position) -> Self {
+    pub fn from_positions(a: Position, b: Position) -> Self {
         if b < a { Range { start: b, end: a } } else { Range { start: a, end: b } }
     }
 

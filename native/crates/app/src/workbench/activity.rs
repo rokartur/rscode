@@ -187,20 +187,23 @@ impl Workbench {
         text
     }
 
-    pub(super) fn container_activity_badge(&self, container: &str) -> Option<Div> {
+    pub(super) fn container_activity_badge(&self, container: &'static str, compact: bool) -> Option<Div> {
         if !self.badges_enabled(container) {
             return None;
         }
-        Some(self.activity_badge(visible_badge(&self.container_badges(container))?))
+        let content = visible_badge(&self.container_badges(container))?;
+        Some(self.activity_badge(content, compact).debug_selector(move || format!("badge-{container}")))
     }
 
-    pub(super) fn activity_badge(&self, content: BadgeContent) -> Div {
+    /// paneCompositePart.css and modernUI/tabs.css use a smaller badge on horizontal activity items.
+    pub(super) fn activity_badge(&self, content: BadgeContent, compact: bool) -> Div {
         let foreground = self.color("activityBarBadge.foreground");
+        let (top, right, size) = if compact { (13., 2., 13.) } else { (18., 3., 16.) };
         let badge = div()
             .absolute()
-            .top(px(18.))
-            .right(px(3.))
-            .h(px(16.))
+            .top(px(top))
+            .right(px(right))
+            .h(px(size))
             .rounded(px(20.))
             .flex()
             .items_center()
@@ -209,10 +212,19 @@ impl Workbench {
             .text_color(foreground)
             .when_some(self.theme.color("contrastBorder"), |badge, border| badge.border_1().border_color(border));
         match content {
-            BadgeContent::Text(text) => badge.min_w(px(16.)).px(px(4.)).text_size(px(9.)).font_weight(gpui::FontWeight::SEMIBOLD).line_height(px(16.)).child(text),
-            BadgeContent::Progress => badge.w(px(16.)).child(progress_badge_icon(foreground)),
-            // activityaction.css `.badge .codicon.badge-content`: the 13px glyph.
-            BadgeContent::Icon(icon) => badge.w(px(16.)).child(self.badge_icon(icon, 13., foreground)),
+            BadgeContent::Text(text) => {
+                // compositeBarActions.ts adds compact-content from three characters on.
+                let (font, padding) = match (compact, text.len()) {
+                    (true, 3..) => (8., 3.),
+                    (true, _) => (9., 2.),
+                    _ => (9., 4.),
+                };
+                badge.min_w(px(size)).px(px(padding)).text_size(px(font)).font_weight(gpui::FontWeight::SEMIBOLD).line_height(px(size)).child(text)
+            }
+            BadgeContent::Progress => badge.w(px(size)).child(progress_badge_icon(foreground)),
+            // activityaction.css `.codicon.badge-content` uses 13px. paneCompositePart.css `.badge.compact.icon-badge`
+            // uses `codiconFontSize.compact` from baseSizes.ts (12px).
+            BadgeContent::Icon(icon) => badge.w(px(size)).child(self.badge_icon(icon, if compact { 12. } else { 13. }, foreground)),
         }
     }
 

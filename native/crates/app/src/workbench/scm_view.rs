@@ -3,6 +3,7 @@
 //! `scm/title` actions, the activity bar badge and the status bar entries of the active repository.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, Rgba, Window, div, img, prelude::*, px};
 use serde_json::{Value, json};
@@ -26,11 +27,53 @@ pub(super) const ROW_HEIGHT: f32 = 22.;
 pub(super) const INDENT: f32 = 8.;
 pub(super) const TWISTIE: f32 = 16.;
 
-/// A row of the Changes view with its tree depth (abstractTree.ts, from 1) and whether it is the selected one.
+/// A row of the Changes view with its tree depth (abstractTree.ts, from 1) and whether it is the selected one; `None`
+/// for a 22px row out of view, drawn as empty space.
 struct ScmRow {
     depth: usize,
     selected: bool,
-    element: gpui::AnyElement,
+    element: Option<gpui::AnyElement>,
+}
+
+/// The rows of the Changes view as they are built. listView.ts renders only the rows in view: the 22px rows outside
+/// `view` take their place without being built, and the rows share one context per resource state, as a clone of the
+/// workbench's keys per row made a frame of 540 resources take 125 ms.
+struct ScmRows {
+    rows: Vec<ScmRow>,
+    /// Where the next row starts in the list.
+    top: f32,
+    view: std::ops::Range<f32>,
+    base_context: HashMap<String, Value>,
+    contexts: HashMap<(u64, Option<u64>, Option<String>), Rc<HashMap<String, Value>>>,
+}
+
+impl ScmRows {
+    fn push(&mut self, depth: usize, selected: bool, height: f32, element: gpui::AnyElement) {
+        self.rows.push(ScmRow { depth, selected, element: Some(element) });
+        self.top += height;
+    }
+
+    fn next_row_in_view(&self) -> bool {
+        self.top + ROW_HEIGHT > self.view.start && self.top < self.view.end
+    }
+
+    fn push_out_of_view(&mut self, depth: usize, selected: bool) {
+        self.rows.push(ScmRow { depth, selected, element: None });
+        self.top += ROW_HEIGHT;
+    }
+
+    fn context(&mut self, provider: &Provider, group: Option<&Group>, resource: Option<&Resource>) -> Rc<HashMap<String, Value>> {
+        let key = (provider.handle, group.map(|group| group.handle), resource.and_then(|resource| resource.context_value.clone()));
+        let base = &self.base_context;
+        self.contexts
+            .entry(key)
+            .or_insert_with(|| {
+                let mut context = base.clone();
+                insert_scm_context(&mut context, provider, group, resource);
+                Rc::new(context)
+            })
+            .clone()
+    }
 }
 
 /// scmViewService.ts `ISCMViewServiceState` but its sort key: the repositories by `getProviderStorageKey` and the
@@ -99,6 +142,13 @@ pub struct ScmView {
     did_select_repository: bool,
     pub(super) repositories: super::scm_repositories_view::RepositoriesView,
     pub(super) input_histories: super::scm_actions::InputHistories,
+    /// `scm.autoReveal`: whether the Changes view drew since the last frame and as of the last frame, the active
+    /// editor's resource and the shown repositories it last revealed for, and a selected row to scroll into view.
+    changes_drawn: std::cell::Cell<bool>,
+    changes_shown: bool,
+    revealed_editor: Option<(String, std::path::PathBuf)>,
+    revealed_repositories: Vec<u64>,
+    reveal_selected: std::cell::Cell<bool>,
 }
 
 impl ScmView {
@@ -126,6 +176,11 @@ impl ScmView {
             did_select_repository: false,
             repositories: super::scm_repositories_view::RepositoriesView::new(cx),
             input_histories: Default::default(),
+            changes_drawn: std::cell::Cell::new(false),
+            changes_shown: false,
+            revealed_editor: None,
+            revealed_repositories: Vec::new(),
+            reveal_selected: std::cell::Cell::new(false),
         }
     }
 }
@@ -184,16 +239,7 @@ impl Workbench {
         }
         match change {
             ScmChange::None => return Outcome::done(),
-            ScmChange::Registered(handle) => self.scm_registered(handle, args.get(7).cloned().unwrap_or(Value::Null), cx),
-            // scmViewService.ts `onDidAddRepository`'s autorun on `isHidden`, in the order of the changes.
-            ScmChange::HiddenChanged(changes) => {
-                for (handle, hidden) in changes {
-                    match hidden {
-                        true => self.remove_scm_repository_view(handle, cx),
-                        false => self.add_scm_repository_view(handle, cx),
-                    }
-                }
-            }
+            ScmChange::Registered(handle) => self.scm_registered(handle, args.get(6).cloned().unwrap_or(Value::Null), cx),
             ScmChange::Changed => {}
         }
         if method == "$spliceResourceStates" {
@@ -239,25 +285,23 @@ impl Workbench {
             self.scm.input_models.insert(handle, (scheme.to_string(), path));
             self.editors_changed(cx);
         }
-        if self.scm.model.provider(handle).is_some_and(|provider| !provider.hidden) {
-            self.add_scm_repository_view(handle, cx);
-        }
+        self.add_scm_repository_view(handle, cx);
         self.restore_scm_input(handle, cx);
         self.load_expanded_scm_artifacts(handle, cx);
     }
 
-    /// scmViewService.ts `addRepositoryView`: a repository registered or shown again, focused when nothing is.
+    /// scmViewService.ts `onDidAddRepository`: a repository registered, focused when nothing is.
     fn add_scm_repository_view(&mut self, handle: u64, cx: &mut Context<Self>) {
         self.eventually_finish_scm_loading(cx);
         let focus = self.show_added_scm_repository(handle);
         self.sync_scm_tree_selection();
         self.sync_scm_repository_menus();
-        if focus && self.focused_scm_provider().is_none_or(|focused| focused.hidden || self.scm.focused.is_none()) {
+        if focus && self.focused_scm_provider().is_none() {
             self.focus_scm_repository(Some(handle));
         }
     }
 
-    /// scmViewService.ts `removeRepositoryView`: a repository unregistered or hidden. With none left shown the first
+    /// scmViewService.ts `onDidRemoveRepository`: a repository unregistered. With none left shown the first
     /// repository shows, and the first shown repository takes the removed one's focus.
     fn remove_scm_repository_view(&mut self, handle: u64, cx: &mut Context<Self>) {
         self.eventually_finish_scm_loading(cx);
@@ -386,9 +430,9 @@ impl Workbench {
         }));
     }
 
-    /// scmViewService.ts `repositories`: every repository but hidden ones, in the sort key's order.
+    /// scmViewService.ts `repositories`: every repository, in the sort key's order.
     pub(in crate::workbench) fn scm_repositories(&self) -> Vec<&Provider> {
-        let mut providers: Vec<&Provider> = self.scm.model.providers.iter().filter(|provider| !provider.hidden).collect();
+        let mut providers: Vec<&Provider> = self.scm.model.providers.iter().collect();
         match self.scm_repository_sort_key() {
             "name" => providers.sort_by_key(|provider| self.scm_repository_name(provider)),
             "path" => providers.sort_by(|a, b| compare_repository_root_paths(a.root_uri["path"].as_str().unwrap_or_default(), b.root_uri["path"].as_str().unwrap_or_default())),
@@ -518,13 +562,113 @@ impl Workbench {
         }
     }
 
+    /// scmViewPane.ts `revealActiveEditorResource` with `scm.autoReveal`, run each frame before the parts draw, while
+    /// the Changes view drew in the frame before: a new active editor reveals its resource expanding its collapsed
+    /// ancestors; the view shown again or a change of the shown repositories reveals it only where no collapsed
+    /// ancestor hides it (#351225).
+    pub(in crate::workbench) fn auto_reveal_scm_resource(&mut self) {
+        let shown = self.scm.changes_drawn.replace(false);
+        let was_shown = std::mem::replace(&mut self.scm.changes_shown, shown);
+        if !shown {
+            return;
+        }
+        let editor_changed = !self.active_editor_scm_resource_is(self.scm.revealed_editor.as_ref());
+        let repositories_changed = self.scm.visible != self.scm.revealed_repositories;
+        if was_shown && !editor_changed && !repositories_changed {
+            return;
+        }
+        let editor = self.active_editor_scm_resource();
+        self.scm.revealed_editor = editor.clone();
+        self.scm.revealed_repositories = self.scm.visible.clone();
+        let Some(editor) = editor else { return };
+        if self.setting("scm.autoReveal") == json!(false) {
+            return;
+        }
+        self.reveal_scm_resource(&editor, was_shown && editor_changed);
+    }
+
+    /// `EditorResourceAccessor.getOriginalUri(activeEditor, { supportSideBySide: PRIMARY })`: a diff's modified side; a
+    /// multi diff editor has none.
+    fn active_editor_scm_resource(&self) -> Option<(String, std::path::PathBuf)> {
+        if self.editors.active_multi_diff().is_some() {
+            return None;
+        }
+        if let Some(diff) = self.editors.active_diff() {
+            return Some((diff.modified.scheme.clone(), diff.modified.path.clone()));
+        }
+        let document = self.editors.pane_editor()?.document();
+        Some((document.scheme.clone(), document.path.clone()))
+    }
+
+    /// `active_editor_scm_resource() == resource` without a copy, as it runs each frame.
+    fn active_editor_scm_resource_is(&self, resource: Option<&(String, std::path::PathBuf)>) -> bool {
+        let is = |scheme: &str, path: &std::path::Path| resource.is_some_and(|(other_scheme, other_path)| other_scheme == scheme && other_path == path);
+        if self.editors.active_multi_diff().is_some() {
+            return resource.is_none();
+        }
+        if let Some(diff) = self.editors.active_diff() {
+            return is(&diff.modified.scheme, &diff.modified.path);
+        }
+        match self.editors.pane_editor() {
+            Some(editor) => is(&editor.document().scheme, &editor.document().path),
+            None => resource.is_none(),
+        }
+    }
+
+    /// `revealResource`: the last group of a shown repository that lists the resource, by its source or, as a staged
+    /// change's diff, its `multiDiffEditorModifiedUri` (#349972), gets it selected and scrolled into view;
+    /// `expand_collapsed` expands the collapsed repository, group and folders above it, else such a resource is skipped.
+    fn reveal_scm_resource(&mut self, uri: &(String, std::path::PathBuf), expand_collapsed: bool) {
+        let matches = |resource: &Resource| {
+            let is_uri = |value: &Value| uri_parts(value).is_ok_and(|(scheme, path)| scheme == uri.0 && path == uri.1);
+            is_uri(&resource.uri) || resource.multi_diff_modified.as_ref().is_some_and(is_uri)
+        };
+        if let Some((provider, group, Some(resource))) = self.scm.selected
+            && self.scm.model.provider(provider).and_then(|provider| provider.groups.iter().find(|other| other.handle == group)).and_then(|group| group.resources.iter().find(|other| other.handle == resource)).is_some_and(matches)
+        {
+            return;
+        }
+        let providers = self.visible_scm_providers();
+        let show_repositories = providers.len() > 1 || self.setting("scm.alwaysShowRepositories") == json!(true);
+        let tree = self.scm_tree_mode();
+        let mut found = None;
+        'providers: for provider in providers {
+            for group in provider.groups.iter().rev() {
+                let Some(resource) = group.resources.iter().find(|resource| matches(resource)) else { continue };
+                let root = std::path::PathBuf::from(provider.root_uri["path"].as_str().unwrap_or_default());
+                let path = std::path::PathBuf::from(resource.uri["path"].as_str().unwrap_or_default());
+                let relative = path.strip_prefix(&root).unwrap_or(&path);
+                let folders: Vec<_> = match tree {
+                    true => self.scm.collapsed_folders.iter().filter(|(p, g, folder)| (*p, *g) == (provider.handle, group.handle) && relative != folder.as_path() && relative.starts_with(folder)).cloned().collect(),
+                    false => Vec::new(),
+                };
+                let hidden = (show_repositories && self.scm.collapsed_repositories.contains(&provider.handle)) || self.scm.collapsed.contains(&(provider.handle, group.handle)) || !folders.is_empty();
+                if hidden && !expand_collapsed {
+                    continue;
+                }
+                found = Some(((provider.handle, group.handle, resource.handle), folders));
+                break 'providers;
+            }
+        }
+        let Some(((provider, group, resource), folders)) = found else { return };
+        if show_repositories {
+            self.scm.collapsed_repositories.remove(&provider);
+        }
+        self.scm.collapsed.remove(&(provider, group));
+        for folder in folders {
+            self.scm.collapsed_folders.remove(&folder);
+        }
+        self.scm.selected = Some((provider, group, Some(resource)));
+        self.scm.reveal_selected.set(true);
+    }
+
     /// `scmService.getRepository`: the deepest repository root holding the resource.
     fn scm_repository_of(&self, scheme: &str, path: &std::path::Path) -> Option<&Provider> {
         self.scm
             .model
             .providers
             .iter()
-            .filter(|provider| !provider.hidden && provider.root_uri["scheme"] == json!(scheme) && provider.root_uri["path"].as_str().is_some_and(|root| path.starts_with(root)))
+            .filter(|provider| provider.root_uri["scheme"] == json!(scheme) && provider.root_uri["path"].as_str().is_some_and(|root| path.starts_with(root)))
             .max_by_key(|provider| provider.root_uri["path"].as_str().map_or(0, str::len))
     }
 
@@ -582,12 +726,13 @@ impl Workbench {
         }
     }
 
-    /// activity.ts: the badge of the Source Control view, `scm.countBadge` `all` (default), `focused` or `off`.
+    /// activity.ts: the badge of the Source Control view, `scm.countBadge` `all` (default, every repository, selected
+    /// or not), `focused` or `off`.
     pub(in crate::workbench) fn scm_badge(&self) -> u64 {
         match self.setting("scm.countBadge").as_str().unwrap_or("all") {
             "off" => 0,
             "focused" => self.active_scm_provider().map_or(0, Provider::count),
-            _ => self.visible_scm_providers().into_iter().map(Provider::count).sum(),
+            _ => self.scm.model.providers.iter().map(Provider::count).sum(),
         }
     }
 
@@ -641,16 +786,7 @@ impl Workbench {
     /// `scmResourceGroup`, `scmResourceState`), on top of the workbench's.
     pub(super) fn scm_context(&self, provider: &Provider, group: Option<&Group>, resource: Option<&Resource>, window: &Window) -> HashMap<String, Value> {
         let mut context = self.key_context(window);
-        context.insert("scmProvider".into(), json!(provider.id));
-        context.insert("scmProviderRootUri".into(), json!(provider.root_uri["path"]));
-        context.insert("scmProviderHasRootUri".into(), json!(!provider.root_uri.is_null()));
-        if let Some(group) = group {
-            context.insert("scmResourceGroup".into(), json!(group.id));
-            context.insert("scmResourceGroupState".into(), json!(group.context_value.clone().unwrap_or_default()));
-        }
-        if let Some(resource) = resource {
-            context.insert("scmResourceState".into(), json!(resource.context_value.clone().unwrap_or_default()));
-        }
+        insert_scm_context(&mut context, provider, group, resource);
         context
     }
 
@@ -697,6 +833,12 @@ impl Workbench {
     }
 
     pub(in crate::workbench) fn scm_changes_pane(&self, window: &Window, cx: &mut Context<Self>) -> ViewPane {
+        // `auto_reveal_scm_resource` sees the view shown in the next frame of the workbench.
+        self.scm.changes_drawn.set(true);
+        if !self.scm.changes_shown {
+            let workbench = cx.entity_id();
+            cx.defer(move |cx| cx.notify(workbench));
+        }
         let foreground = self.foreground_or("sideBarSectionHeader.foreground");
         let providers = self.visible_scm_providers();
         let show_repositories = providers.len() > 1 || self.setting("scm.alwaysShowRepositories") == json!(true);
@@ -715,24 +857,57 @@ impl Workbench {
         let body = match providers.is_empty() {
             true => div().flex().flex_col().children(self.view_welcome(super::views_welcome::SCM_VIEW, window, cx)).into_any_element(),
             false => {
-                let mut rows = Vec::new();
+                let handle = self.scrollable_handle("scm-list");
+                // A reveal scrolls to the selected row by its index among the children, so that frame builds every row.
+                let reveal = self.scm.reveal_selected.take();
+                // shortcut: the input rows count 34px without their validation message, which the margin above the view
+                // makes up for; measure the input rows if a longer one shows.
+                let view = match reveal {
+                    true => f32::MIN..f32::MAX,
+                    false => self.list_view_range("scm-list", window),
+                };
+                let mut rows = ScmRows { rows: Vec::new(), top: 0., view, base_context: self.key_context(window), contexts: HashMap::new() };
                 for provider in &providers {
                     if show_repositories {
-                        rows.push(ScmRow { depth: 1, selected: false, element: self.scm_repository_row(provider, providers.len(), window, cx).into_any_element() });
+                        if rows.next_row_in_view() {
+                            let context = rows.context(provider, None, None);
+                            rows.push(1, false, ROW_HEIGHT, self.scm_repository_row(provider, providers.len(), context, cx).into_any_element());
+                        } else {
+                            rows.push_out_of_view(1, false);
+                        }
                         if self.scm.collapsed_repositories.contains(&provider.handle) {
                             continue;
                         }
                     }
                     self.push_scm_repository_children(&mut rows, provider, providers.len(), usize::from(show_repositories), window, cx);
                 }
+                let rows = rows.rows;
                 let depths = rows.iter().map(|row| row.depth).collect();
                 let active: Vec<usize> = rows.iter().enumerate().filter(|(_, row)| row.selected).map(|(index, _)| index).collect();
+                if reveal && let Some(index) = active.first() {
+                    handle.scroll_to_item(*index);
+                }
                 let group = gpui::SharedString::from("scm-list");
                 let guides = self.tree_guides_in_group(group.clone(), depths, &active);
                 let inset = self.pane_row_inset();
-                // modernUI padding.css: the rows sit `pane_row_inset` in from the pane's edges, the guides from the row.
-                let rows = rows.into_iter().enumerate().map(|(index, row)| div().relative().mx(px(inset)).child(row.element).children(guides.row(index, 0.)));
-                self.scrollable("scm-list", None, div().id("scm-list").debug_selector(|| "scm-list".into()).group(group).track_focus(&self.scm.list_focus).children(rows), cx).flex_1().into_any_element()
+                let space = |rows: usize| div().h(px(ROW_HEIGHT * rows as f32)).flex_none();
+                let mut children = Vec::new();
+                let mut out_of_view = 0;
+                for (index, row) in rows.into_iter().enumerate() {
+                    let Some(element) = row.element else {
+                        out_of_view += 1;
+                        continue;
+                    };
+                    if out_of_view > 0 {
+                        children.push(space(std::mem::take(&mut out_of_view)));
+                    }
+                    // modernUI padding.css: the rows sit `pane_row_inset` in from the pane's edges, the guides from the row.
+                    children.push(div().relative().mx(px(inset)).child(element).children(guides.row(index, 0.)));
+                }
+                if out_of_view > 0 {
+                    children.push(space(out_of_view));
+                }
+                self.scrollable("scm-list", None, div().id("scm-list").debug_selector(|| "scm-list".into()).group(group).track_focus(&self.scm.list_focus).children(children), cx).flex_1().into_any_element()
             }
         };
         ViewPane { id: SCM_CHANGES_VIEW, title: "Changes".into(), description: None, actions: Some(actions.into_any_element()), draws_more: true, show_actions, body }
@@ -740,13 +915,13 @@ impl Workbench {
 
     /// A repository's input, action button (`scm.showActionButton`) and groups; the groups show when some has
     /// changes, or for the only repository without an action button.
-    fn push_scm_repository_children(&self, rows: &mut Vec<ScmRow>, provider: &Provider, repository_count: usize, level: usize, window: &Window, cx: &mut Context<Self>) {
+    fn push_scm_repository_children(&self, rows: &mut ScmRows, provider: &Provider, repository_count: usize, level: usize, window: &Window, cx: &mut Context<Self>) {
         if provider.input.visible {
-            rows.push(ScmRow { depth: 1 + level, selected: false, element: self.scm_input_row(provider, level, window, cx).into_any_element() });
+            rows.push(1 + level, false, 34., self.scm_input_row(provider, level, window, cx).into_any_element());
         }
         let button = provider.action_button.as_ref().filter(|button| button["command"].is_object() && self.setting("scm.showActionButton") != json!(false));
         if let Some(button) = button {
-            rows.push(ScmRow { depth: 1 + level, selected: false, element: self.scm_action_button(provider.handle, button, level, cx).into_any_element() });
+            rows.push(1 + level, false, 36., self.scm_action_button(provider.handle, button, level, cx).into_any_element());
         }
         let has_some_changes = provider.groups.iter().any(|group| !group.resources.is_empty());
         if !has_some_changes && !(repository_count == 1 && button.is_none()) {
@@ -754,7 +929,12 @@ impl Workbench {
         }
         for group in provider.groups.iter().filter(|group| !(group.hide_when_empty && group.resources.is_empty())) {
             let selected = self.scm.selected == Some((provider.handle, group.handle, None));
-            rows.push(ScmRow { depth: 1 + level, selected, element: self.scm_group_row(provider, group, level, window, cx).into_any_element() });
+            if rows.next_row_in_view() {
+                let context = rows.context(provider, Some(group), None);
+                rows.push(1 + level, selected, ROW_HEIGHT, self.scm_group_row(provider, group, level, context, window, cx).into_any_element());
+            } else {
+                rows.push_out_of_view(1 + level, selected);
+            }
             if self.scm.collapsed.contains(&(provider.handle, group.handle)) {
                 continue;
             }
@@ -762,21 +942,30 @@ impl Workbench {
             let collapsed = |folder: &std::path::Path| self.scm.collapsed_folders.contains(&(provider.handle, group.handle, folder.to_path_buf()));
             let tree = self.scm_tree_mode();
             for row in self.scm_rows(&root, &group.resources, &collapsed) {
-                rows.push(match row {
-                    TreeRow::Folder { path, label, depth } => ScmRow { depth: 2 + level + depth, selected: false, element: self.scm_folder_row(provider, group, path, label, depth + level, window, cx).into_any_element() },
+                match row {
+                    TreeRow::Folder { depth, .. } if !rows.next_row_in_view() => rows.push_out_of_view(2 + level + depth, false),
+                    TreeRow::Folder { path, label, depth } => {
+                        let context = rows.context(provider, Some(group), None);
+                        rows.push(2 + level + depth, false, ROW_HEIGHT, self.scm_folder_row(provider, group, path, label, depth + level, context, cx).into_any_element());
+                    }
                     TreeRow::Resource { index, depth } => {
                         let resource = &group.resources[index];
                         let selected = self.scm.selected == Some((provider.handle, group.handle, Some(resource.handle)));
-                        let element = self.scm_resource_row(provider, group, resource, tree.then_some(depth), level, window, cx).into_any_element();
-                        ScmRow { depth: 2 + level + if tree { depth } else { 0 }, selected, element }
+                        let row_depth = 2 + level + if tree { depth } else { 0 };
+                        if !rows.next_row_in_view() {
+                            rows.push_out_of_view(row_depth, selected);
+                            continue;
+                        }
+                        let context = rows.context(provider, Some(group), Some(resource));
+                        rows.push(row_depth, selected, ROW_HEIGHT, self.scm_resource_row(provider, group, resource, tree.then_some(depth), level, context, cx).into_any_element());
                     }
-                });
+                }
             }
         }
     }
 
     /// A repository row of the Changes view: the twistie, then `scm_repository_parts` with `MenuId.SCMTitle`.
-    fn scm_repository_row(&self, provider: &Provider, repository_count: usize, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn scm_repository_row(&self, provider: &Provider, repository_count: usize, context: Rc<HashMap<String, Value>>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
         let handle = provider.handle;
         let collapsed = self.scm.collapsed_repositories.contains(&handle);
@@ -801,13 +990,14 @@ impl Workbench {
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_scm_source_control_menu(handle, Vec::new(), event.position, window, cx)))
             .child(self.icon(if collapsed { "chevron-right" } else { "chevron-down" }, TWISTIE, 16., foreground))
-            .children(self.scm_repository_parts(provider, MenuId::ScmTitle, gpui::FontWeight::BOLD, foreground, window, cx))
+            .children(self.scm_repository_parts(provider, MenuId::ScmTitle, context, gpui::FontWeight::BOLD, foreground, cx))
     }
 
     /// scmRepositoryRenderer.ts `RepositoryRenderer`: the repository icon (`repo-selected` while shown among several),
     /// the name (`parent / name` in explorer mode) with a description telling same-named repositories apart,
     /// then the status bar commands and `menu`'s actions, and the count per `scm.providerCountBadge`.
-    pub(super) fn scm_repository_parts(&self, provider: &Provider, menu: MenuId, name_weight: gpui::FontWeight, foreground: Rgba, window: &Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    /// `context` is the provider's (`scm_context` without a group).
+    pub(super) fn scm_repository_parts(&self, provider: &Provider, menu: MenuId, context: Rc<HashMap<String, Value>>, name_weight: gpui::FontWeight, foreground: Rgba, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let handle = provider.handle;
         let repositories = self.scm_repositories();
         let icon = match provider.icon.as_deref() {
@@ -873,11 +1063,10 @@ impl Workbench {
                     .child(self.hover_target(id.clone(), HoverContent::Text(tooltip), HoverOptions::mouse())),
             );
         }
-        let context = self.scm_context(provider, None, None, window);
         toolbar = toolbar.child(self.inline_actions(menu, None, &context, vec![Self::provider_arg(provider)], foreground, cx));
         // `connectPrimaryMenu`: the actions outside the primary group are the toolbar's "...".
         let primary = if menu == MenuId::ScmTitle { "navigation" } else { "inline" };
-        let secondary = crate::menus::menu_group_actions(&self.menus, menu, &context, |group| group != primary);
+        let secondary = crate::menus::menu_group_actions(&self.menus, menu, &*context, |group| group != primary);
         if !secondary.is_empty() {
             let more = self.icon("toolbar-more", 22., 16., foreground);
             let args = vec![Self::provider_arg(provider)];
@@ -965,7 +1154,9 @@ impl Workbench {
         // modernUI roundedCorners.css: 4px when the SCM view sits in the panel.
         let container = self.movable_view(SCM_CHANGES_VIEW).map_or(PaneContainer::Scm.container_id(), |view| self.view_container(&view));
         let in_panel = self.container_location(container) == super::layout::Part::Panel;
+        let handle = provider.handle;
         let field = div()
+            .debug_selector(move || format!("scm-input-field-{handle}"))
             .h(px(26.))
             .px(px(6.))
             .flex()
@@ -987,10 +1178,9 @@ impl Workbench {
                 .text_color(self.foreground_or(&format!("inputValidation.{key}Foreground")))
                 .child(message)
         });
-        let handle = provider.handle;
         div()
             .id(gpui::SharedString::from(format!("scm-input-{handle}")))
-            .pl(px(INDENT * (1 + level) as f32 + TWISTIE - 4.))
+            .pl(px(scm_control_inset(level)))
             .pr(px(8.))
             .pt(px(4.))
             .pb(px(4.))
@@ -1043,15 +1233,14 @@ impl Workbench {
             .flex_none()
             .flex()
             .items_center()
-            .pl(px(INDENT * (1 + level) as f32 + TWISTIE - 4.))
+            .pl(px(scm_control_inset(level)))
             .pr(px(8.))
             .child(div().flex_1().h(px(26.)).flex().rounded(px(2.)).bg(background).text_color(foreground).when(!enabled, |button| button.opacity(0.4)).child(main).children(dropdown))
     }
 
-    fn scm_group_row(&self, provider: &Provider, group: &Group, level: usize, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn scm_group_row(&self, provider: &Provider, group: &Group, level: usize, context: Rc<HashMap<String, Value>>, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
         let collapsed = self.scm.collapsed.contains(&(provider.handle, group.handle));
-        let context = self.scm_context(provider, Some(group), None, window);
         // modernUI padding.css: 2px between a row's inline actions.
         let actions = self.inline_actions(MenuId::ScmResourceGroupContext, None, &context, vec![Self::group_arg(provider, group)], foreground, cx).gap(px(2.));
         let key = (provider.handle, group.handle);
@@ -1079,7 +1268,7 @@ impl Workbench {
             .justify_center()
             .text_size(px(10.))
             .line_height(px(11.))
-            .font_features(gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)])))
+            .font_features(gpui::FontFeatures::new([(gpui::FontFeatureTag::expect_valid(*b"tnum"), 1)]))
             .bg(self.color("badge.background"))
             .text_color(self.color("badge.foreground"))
             .child(count);
@@ -1111,7 +1300,7 @@ impl Workbench {
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                let actions = crate::menus::menu_group_actions(&workbench.menus, MenuId::ScmResourceGroupContext, &menu_context, |group| group != "inline");
+                let actions = crate::menus::menu_group_actions(&workbench.menus, MenuId::ScmResourceGroupContext, &*menu_context, |group| group != "inline");
                 workbench.show_context_menu_actions(actions, &menu_context, Bounds::new(event.position, Default::default()), menu_args.clone(), window, cx);
             }))
             .child(self.icon(if collapsed { "chevron-right" } else { "chevron-down" }, TWISTIE, 16., foreground))
@@ -1122,7 +1311,7 @@ impl Workbench {
 
     /// scmViewPane.ts `ResourceRenderer`: file icon, name, the folder as description, inline actions on hover and the
     /// decoration letter from the resource's tooltip and color (git's `letter` via its decoration provider).
-    fn scm_resource_row(&self, provider: &Provider, group: &Group, resource: &Resource, tree_depth: Option<usize>, level: usize, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn scm_resource_row(&self, provider: &Provider, group: &Group, resource: &Resource, tree_depth: Option<usize>, level: usize, context: Rc<HashMap<String, Value>>, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let foreground = self.foreground_or("sideBar.foreground");
         let path = super::host_requests::uri_parts(&resource.uri).map(|(_, path)| path).unwrap_or_default();
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -1132,7 +1321,6 @@ impl Workbench {
             Some(_) => String::new(),
             None => path.parent().and_then(|parent| parent.strip_prefix(&root).ok()).map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default(),
         };
-        let context = self.scm_context(provider, Some(group), Some(resource), window);
         let args = vec![Self::resource_arg(provider, group, resource)];
         let actions = self.inline_actions(MenuId::ScmResourceStateContext, None, &context, args.clone(), foreground, cx).gap(px(2.));
         let decoration = self.file_decoration(&path, false);
@@ -1182,7 +1370,7 @@ impl Workbench {
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
-                let actions = crate::menus::menu_group_actions(&workbench.menus, MenuId::ScmResourceStateContext, &context, |group| group != "inline");
+                let actions = crate::menus::menu_group_actions(&workbench.menus, MenuId::ScmResourceStateContext, &*context, |group| group != "inline");
                 workbench.show_context_menu_actions(actions, &context, Bounds::new(event.position, Default::default()), args.clone(), window, cx);
             }))
             .child(self.hover_target(gpui::SharedString::from(format!("{id}-hover")), HoverContent::Text(title), HoverOptions::mouse()))
@@ -1241,7 +1429,7 @@ impl Workbench {
     /// A submenu as a toolbar button (`SubmenuEntryActionViewItem`): its icon opens the submenu below it, whose
     /// commands get `args`.
     pub(in crate::workbench) fn submenu_button(&self, submenu: MenuId, icon: Option<&CommandIcon>, title: String, context: HashMap<String, Value>, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+        let bounds = Rc::new(std::cell::Cell::new(Bounds::default()));
         let measured = bounds.clone();
         let key = format!("{submenu:?}-{}", args.first().map(Value::to_string).unwrap_or_default());
         self.command_icon(icon, &title, foreground)
@@ -1298,7 +1486,7 @@ impl Workbench {
         let primary = self.command_button(id, title.clone(), args.clone(), foreground, cx).debug_selector(move || primary_selector);
         let primary_id = id.clone();
         let toggled = (exclude_primary && checked).then(|| self.theme.color("actionBar.toggledBackground").unwrap_or(self.color("inputOption.activeBackground")));
-        let bounds = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+        let bounds = Rc::new(std::cell::Cell::new(Bounds::default()));
         let measured = bounds.clone();
         let context = context.clone();
         // shortcut: every group's split button of this submenu shows open, upgrade when two groups show one.
@@ -1338,6 +1526,15 @@ impl Workbench {
 
 }
 
+/// scm.css `padding-left: 11px` of the input, the action button and the notice after their tree indent; modernUI
+/// padding.css drops it for a root row (`aria-level="1"`, no repository rows), which the tree inset already offsets.
+fn scm_control_inset(level: usize) -> f32 {
+    match level {
+        0 => 8.,
+        _ => INDENT * (1 + level) as f32 + TWISTIE - 4.,
+    }
+}
+
 /// `actions` without the command `id`, then `Separator.clean`: no separator first, last or after another.
 fn without_command(actions: Vec<crate::menus::MenuAction>, id: &str) -> Vec<crate::menus::MenuAction> {
     let mut cleaned = Vec::new();
@@ -1359,6 +1556,19 @@ fn without_command(actions: Vec<crate::menus::MenuAction>, id: &str) -> Vec<crat
 pub(super) fn stop_action_mouse_down(_: &MouseDownEvent, window: &mut Window, cx: &mut gpui::App) {
     window.prevent_default();
     cx.stop_propagation();
+}
+
+fn insert_scm_context(context: &mut HashMap<String, Value>, provider: &Provider, group: Option<&Group>, resource: Option<&Resource>) {
+    context.insert("scmProvider".into(), json!(provider.id));
+    context.insert("scmProviderRootUri".into(), json!(provider.root_uri["path"]));
+    context.insert("scmProviderHasRootUri".into(), json!(!provider.root_uri.is_null()));
+    if let Some(group) = group {
+        context.insert("scmResourceGroup".into(), json!(group.id));
+        context.insert("scmResourceGroupState".into(), json!(group.context_value.clone().unwrap_or_default()));
+    }
+    if let Some(resource) = resource {
+        context.insert("scmResourceState".into(), json!(resource.context_value.clone().unwrap_or_default()));
+    }
 }
 
 #[cfg(test)]

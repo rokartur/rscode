@@ -233,6 +233,8 @@ impl Workbench {
         context.insert("editorPartModal".into(), json!(true));
         context.insert("editorPartModalVisible".into(), json!(true));
         context.insert("editorPartModalMaximized".into(), json!(self.keybindings_editor.maximized));
+        // Only the removed sessions workspace editor sets `canMaximize: false` (1.150.0).
+        context.insert("editorPartModalCanMaximize".into(), json!(true));
         context.insert("editorPartModalCanMoveToEditorArea".into(), json!(self.modal_can_move_to_editor_area()));
     }
 

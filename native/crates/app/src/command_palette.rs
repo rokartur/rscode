@@ -3,6 +3,7 @@
 //! accent-insensitive substring or by exact id, then "similar commands" by TF-IDF; recently used first.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use exthost::scan::ScannedExtension;
@@ -140,7 +141,7 @@ struct Candidate<'a> {
     tf_idf_score: Option<f64>,
 }
 
-pub fn command_picks(commands: &[CommandPick], filter: &str, history: &CommandsHistory) -> Vec<PaletteEntry> {
+pub fn command_picks(commands: &[CommandPick], filter: &str, history: &CommandsHistory, tf_idf: &mut CommandsTfIdf) -> Vec<PaletteEntry> {
     let mut tf_idf_scores = None;
     let mut candidates = Vec::new();
     for command in commands {
@@ -149,7 +150,7 @@ pub fn command_picks(commands: &[CommandPick], filter: &str, history: &CommandsH
         } else if filter == command.id {
             candidates.push(Candidate { command, label_highlights: Vec::new(), tf_idf_score: None });
         } else if filter.encode_utf16().count() >= 3 {
-            let scores = tf_idf_scores.get_or_insert_with(|| tf_idf(commands, filter));
+            let scores = tf_idf_scores.get_or_insert_with(|| tf_idf.scores(commands, filter));
             if let Some(score) = scores.iter().find(|score| score.key == command.id) {
                 candidates.push(Candidate { command, label_highlights: Vec::new(), tf_idf_score: Some(score.score) });
             }
@@ -586,13 +587,47 @@ pub fn word_filter(filter: &str, label: &str) -> Option<Matches> {
     matches_base_contiguous_sub_string(filter, label).or_else(|| matches_words(filter, label))
 }
 
-fn tf_idf(commands: &[CommandPick], filter: &str) -> Vec<crate::tf_idf::Score> {
-    let mut calculator = TfIdfCalculator::default();
-    calculator.update_documents(commands.iter().map(|command| Document { key: command.id.clone(), text_chunks: vec![tf_idf_chunk(command)] }).collect());
-    let mut scores = normalize_scores(calculator.calculate_scores(filter));
-    scores.retain(|score| score.score > TFIDF_THRESHOLD);
-    scores.truncate(TFIDF_MAX_RESULTS);
-    scores
+/// The palette's TF-IDF index, kept between queries: `computeTfIdfScores` indexes only new or changed commands (#350404).
+#[derive(Default)]
+pub struct CommandsTfIdf {
+    calculator: TfIdfCalculator,
+    chunks: HashMap<String, String>,
+}
+
+impl CommandsTfIdf {
+    fn scores(&mut self, commands: &[CommandPick], filter: &str) -> Vec<crate::tf_idf::Score> {
+        // Upstream's `Map`: a duplicate id keeps its first place and the last pick's chunk.
+        let mut order: HashMap<String, usize> = HashMap::new();
+        let mut chunks: Vec<(String, String)> = Vec::new();
+        for command in commands {
+            let chunk = tf_idf_chunk(command);
+            match order.get(&command.id) {
+                Some(&index) => chunks[index].1 = chunk,
+                None => {
+                    order.insert(command.id.clone(), chunks.len());
+                    chunks.push((command.id.clone(), chunk));
+                }
+            }
+        }
+        for key in self.chunks.keys() {
+            if !order.contains_key(key) {
+                self.calculator.delete_document(key);
+            }
+        }
+        let changed = chunks.iter().filter(|(key, chunk)| self.chunks.get(key) != Some(chunk)).map(|(key, chunk)| Document { key: key.clone(), text_chunks: vec![chunk.clone()] }).collect();
+        self.calculator.update_documents(changed);
+        self.chunks = chunks.into_iter().collect();
+
+        let mut scores = self.calculator.calculate_scores(filter);
+        if scores.len() > TFIDF_MAX_RESULTS {
+            // The index keeps the order it was built in: cut equal scores in the commands' order, as a fresh index would.
+            scores.sort_by_key(|score| order[&score.key]);
+        }
+        let mut scores = normalize_scores(scores);
+        scores.retain(|score| score.score > TFIDF_THRESHOLD);
+        scores.truncate(TFIDF_MAX_RESULTS);
+        scores
+    }
 }
 
 /// `getTfIdfChunk`: the label, then the description when it is not the label.

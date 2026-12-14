@@ -13,7 +13,7 @@ use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::editor::marker_decorations::validate;
-use crate::editor::{OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, TextDocument, VerticalReveal, utf16_column, column_x};
+use crate::editor::{OpenEditor, Position, Selection, TextDocument, VerticalReveal, utf16_column, column_x};
 use crate::languages::Languages;
 use crate::markers::{ERROR, INFO, Marker, MarkerService, ReadOptions, WARNING};
 
@@ -348,7 +348,7 @@ impl Workbench {
         let viewport = self.editors.viewport;
         let zone = editor.view_zone(widget.zone_id)?;
         let top = editor.view_zone_top(widget.zone_id, viewport)? - editor.scroll.top;
-        let width = content_left + viewport.width - VERTICAL_SCROLLBAR_WIDTH;
+        let width = content_left + viewport.width - viewport.vertical_scrollbar_width;
         let (frame_key, header_key, icon) = match widget.marker.severity {
             WARNING => ("editorMarkerNavigationWarning.background", "editorMarkerNavigationWarning.headerBackground", "warning"),
             INFO => ("editorMarkerNavigationInfo.background", "editorMarkerNavigationInfo.headerBackground", "info"),
@@ -518,7 +518,7 @@ impl Workbench {
             .overflow_scroll()
             .track_scroll(&self.marker_navigation.scroll)
             .when(stale, |body| body.opacity(0.6).italic())
-            .child(div().pt(px(8.)).pr(px(12.)).pl(px(20.)).whitespace_nowrap().font_family(font.family).text_size(px(font.size)).line_height(px(font.line_height)).child(message).child(related_block));
+            .child(div().pt(px(8.)).pr(px(12.)).pl(px(20.)).whitespace_nowrap().font_family(font.family).font_weight(font.weight).text_size(px(font.size)).line_height(px(font.line_height)).child(message).child(related_block));
         div().relative().size_full().child(body).child(self.list_scroll_layer(super::list_scroll::ListId::MarkerMessage, cx))
     }
 

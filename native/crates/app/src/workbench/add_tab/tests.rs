@@ -83,6 +83,36 @@ fn a_second_press_on_the_add_tab_button_picks_the_first_entry_and_the_picked_one
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// multiEditorTabsControl.test.ts "Pill tabs keep the revealed Close action clear of the sticky Add Tab" (1.150.0): in
+/// an overflowing bar of pills the revealed last tab's Close action ends before the `+`. The port's tabs scroll in a
+/// box that ends where the button starts, so no tab scrolls beneath it to be clipped.
+#[gpui::test]
+fn pill_tabs_keep_the_revealed_close_action_clear_of_the_add_tab_button(cx: &mut TestAppContext) {
+    let files = ["first.ts", "second.ts", "third.ts", "fourth.ts", "fifth.ts", "sixth.ts", "last.ts"];
+    let (dir, workbench, cx) = workbench_with("add-tab-pill", &files, cx);
+    workbench.update(cx, |workbench, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let pills = r#"{ "workbench.editor.newTabButton": true, "workbench.experimental.modernUIEditorTabStyle": "pill", "workbench.editor.wrapTabs": false }"#;
+        std::fs::write(dir.join("User/settings.json"), pills).unwrap();
+        workbench.reload_changed_settings_files(cx);
+    });
+    cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(600.)));
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    let last = files.len() - 1;
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active_index()), Some(last));
+    let close = cx.debug_bounds(format!("tab-action-{last}").leak()).expect("the active tab's Close action");
+    let add = cx.debug_bounds("add-tab").expect("the add tab button");
+    let first = cx.debug_bounds("tab-name-0").expect("the first tab");
+    assert!(first.left() < cx.debug_bounds("editor-tab-strip").unwrap().left(), "the tabs overflow and scroll");
+    assert!(close.right() <= add.left(), "{close:?} ends before {add:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// multiEditorTabsControl.ts: a tab dropped on the add tab button goes after the group's last tab.
 #[gpui::test]
 fn a_tab_dropped_on_the_add_tab_button_goes_last(cx: &mut TestAppContext) {

@@ -12,7 +12,7 @@ impl OpenEditor {
         self.selection_anchor = Some(self.selection().head);
     }
 
-    /// `goToSelectionAnchor`: one cursor at the anchor (`setPosition`, which does not reveal).
+    /// `goToSelectionAnchor`: one cursor at the anchor (`setPosition`).
     pub fn go_to_selection_anchor(&mut self) {
         if let Some(anchor) = self.selection_anchor {
             self.set_selections(vec![Selection::caret(anchor)]);

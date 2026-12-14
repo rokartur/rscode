@@ -12,7 +12,7 @@ use crate::workbench::editor_options::WORD_WRAP_INDICATOR;
 use gpui::{Div, ParentElement, Styled, div, px};
 
 use crate::editor::word_wrap::{BREAK_AFTER, BREAK_BEFORE, Segment, WrapOptions, WrappingIndent};
-use crate::editor::{OpenEditor, VERTICAL_SCROLLBAR_WIDTH, Viewport, column_x};
+use crate::editor::{OpenEditor, Viewport, column_x};
 
 impl Workbench {
     pub(super) fn register_word_wrap_commands(&mut self) {
@@ -125,7 +125,7 @@ impl Workbench {
         };
         let word_wrap_column = value("editor.wordWrapColumn").as_u64().unwrap_or(80).max(1) as usize;
         let indicator = value("editor.wordWrapIndicator") == json!(true);
-        let viewport_column = (((viewport.width - VERTICAL_SCROLLBAR_WIDTH - 2.) / viewport.char_width).floor() as usize).max(1);
+        let viewport_column = (((viewport.width - viewport.vertical_scrollbar_width - 2.) / viewport.char_width).floor() as usize).max(1);
         let viewport_wrapping_column = viewport_column.saturating_sub(usize::from(indicator)).max(1);
         let (column, viewport_wrapping) = match word_wrap.as_str() {
             "on" => (viewport_wrapping_column, true),

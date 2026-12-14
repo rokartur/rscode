@@ -9,12 +9,13 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, AnyView, App, Bounds, BoxShadow, Context, DispatchPhase, ElementId, EntityId, FocusHandle, HitboxBehavior, MouseDownEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Size, Task,
-    Rgba, TextRun, Window, canvas, div, point, prelude::*, px, rgba,
+    Rgba, ScrollHandle, SharedString, TextRun, Window, canvas, div, point, prelude::*, px, rgba,
 };
 use serde_json::Value;
 
 use super::Workbench;
 use super::context_menu::{LayoutAnchorPosition, layout2d};
+use super::list_scroll::SCROLLBAR_SIZE;
 use super::markdown_view::MarkdownStyle;
 use crate::markdown::{Block, MarkdownString, Span, parse};
 use crate::notifications::{Node, parse_linked_text};
@@ -40,6 +41,8 @@ const MOUSE_OUT_DELAY: Duration = Duration::from_millis(200);
 /// `.with-pointer` has 3px corners; roundedCorners.css gives other hovers cornerRadius.large.
 const POINTER_RADIUS: f32 = 3.;
 const RADIUS: f32 = 8.;
+/// The `ScrollableElement` of a hover cut to its maximum height.
+pub(super) const HOVER_CONTENTS: &str = "workbench-hover-contents";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HoverPosition {
@@ -189,6 +192,8 @@ struct ShownHover {
     focused_link: Option<usize>,
     /// The markdown contents' size, measured by the first frame, which draws the hover hidden.
     measured: Rc<Cell<Option<Size<f32>>>>,
+    /// The contents' scroll position while the hover is cut to its maximum height.
+    scroll: ScrollHandle,
 }
 
 #[derive(Default)]
@@ -254,13 +259,31 @@ impl Workbench {
     /// `hover_target` whose hover places against the bounds `placed_at` holds, a delegate's `target` override, over
     /// its parent's.
     fn hover_target_placed_at(&self, id: impl Into<ElementId>, content: HoverContent, options: HoverOptions, placed_at: Option<Rc<Cell<Option<Bounds<Pixels>>>>>) -> impl IntoElement {
+        self.hover_target_with(id, move |_, _| content.clone(), options, placed_at)
+    }
+
+    /// commentThreadHeader.ts: a text's hover with the whole text while it is cut off (`scrollWidth > clientWidth`),
+    /// none while it fits. The target fills the text's box and measures the text in its style.
+    pub(super) fn cut_off_text_hover(&self, id: impl Into<ElementId>, text: SharedString, options: HoverOptions) -> impl IntoElement {
+        let content = move |bounds: Bounds<Pixels>, window: &mut Window| {
+            let style = window.text_style();
+            let run = TextRun { len: text.len(), font: style.font(), color: style.color, background_color: None, underline: None, strikethrough: None };
+            let width = window.text_system().shape_line(text.clone(), style.font_size.to_pixels(window.rem_size()), &[run], None).width;
+            // Whole pixels, as the DOM's widths: the layout snaps the box to device pixels, under a fitting text's width.
+            HoverContent::Text(if f32::from(width).ceil() > f32::from(bounds.size.width).ceil() { text.to_string() } else { String::new() })
+        };
+        self.hover_target_with(id, content, options, None)
+    }
+
+    /// `hover_target_placed_at` whose content `content` decides as the target paints, from its bounds.
+    fn hover_target_with(&self, id: impl Into<ElementId>, content: impl Fn(Bounds<Pixels>, &mut Window) -> HoverContent + 'static, options: HoverOptions, placed_at: Option<Rc<Cell<Option<Bounds<Pixels>>>>>) -> impl IntoElement {
         let id = id.into();
         let painted = self.hovers.painted.clone();
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
                 let bounds = placed_at.as_ref().and_then(|placed_at| placed_at.get()).unwrap_or(bounds);
-                let target = HoverTarget { id: id.clone(), content: content.clone(), options, bounds, mouse_x: None };
+                let target = HoverTarget { id: id.clone(), content: content(bounds, window), options, bounds, mouse_x: None };
                 painted.borrow_mut().insert(id.clone(), (window.current_view(), target.clone()));
                 let pressed = hitbox.clone();
                 // Capture phase, as the reference's listeners: a target's own handlers may stop the event.
@@ -414,7 +437,7 @@ impl Workbench {
         if let HoverContent::TreeItem { view, handle } = &target.content {
             self.resolve_tree_item_hover(view, handle.clone(), target.id.clone(), window, cx);
         }
-        self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None, focused_link: None, measured: Rc::default() });
+        self.hovers.shown = Some(ShownHover { target, text, fade_in, serial: self.hovers.shown_count, trap_focus: false, return_focus: None, focused_link: None, measured: Rc::default(), scroll: ScrollHandle::new() });
         cx.notify();
     }
 
@@ -638,8 +661,14 @@ impl Workbench {
             (content_width, content_height) = (measured.width, measured.height);
         }
         let padding_x = PADDING_X + hover.target.options.extra_padding_x;
-        let size = Size { width: (content_width + 2. * padding_x).min(MAX_WIDTH - HOVER_BORDER_WIDTH) + HOVER_BORDER_WIDTH, height: content_height + 2. * PADDING_Y + HOVER_BORDER_WIDTH };
         let viewport = window.viewport_size();
+        // adjustHoverMaxHeight: a markdown hover is at most `maxHeightRatio` of the window, its contents scrolling in that
+        // height with the scrollbar's width of padding on their right.
+        let max_height = f32::from(viewport.height) * hover.target.options.max_height_ratio;
+        let height = content_height + 2. * PADDING_Y + HOVER_BORDER_WIDTH;
+        let scrolls = is_markdown && !measuring && height > max_height;
+        let scrollbar = if scrolls { SCROLLBAR_SIZE } else { 0. };
+        let size = Size { width: (content_width + 2. * padding_x + scrollbar).min(MAX_WIDTH - HOVER_BORDER_WIDTH) + HOVER_BORDER_WIDTH, height: if scrolls { max_height } else { height } };
         // A tooltip shown by itself has no hovered target: it points at where the entry was laid out.
         let target = if update { self.update_entry_bounds()? } else { hover.target.bounds };
         let target = Bounds { origin: point(f32::from(target.origin.x), f32::from(target.origin.y)), size: Size { width: f32::from(target.size.width), height: f32::from(target.size.height) } };
@@ -662,6 +691,8 @@ impl Workbench {
             .when(measuring, |panel| panel.invisible())
             .when(!measuring, |panel| panel.w(px(size.width)))
             .when(!update && !measuring, |panel| panel.h(px(size.height)))
+            // The wheel over a scrolling hover moves its contents, not what is under it.
+            .when(scrolls, |panel| panel.occlude())
             .px(px(padding_x))
             .py(px(PADDING_Y))
             .border_1()
@@ -683,7 +714,19 @@ impl Workbench {
                 }])
             })
             .when_some(language_status.map(|(_, rows)| rows), |panel, rows| panel.child(rows))
-            .when_some(markdown, |panel, markdown| panel.child(self.hover_markdown(markdown, hover, cx)))
+            .when_some(markdown, |panel, markdown| {
+                let contents = self.hover_markdown(markdown, hover, cx);
+                match scrolls {
+                    false => panel.child(contents),
+                    // `.monaco-hover-content` in its DomScrollableElement: over the panel's padding, which scrolls with it.
+                    true => panel.child(
+                        self.scrollable(HOVER_CONTENTS, Some(&hover.scroll), div().id(HOVER_CONTENTS).pl(px(padding_x)).pr(px(padding_x + scrollbar)).py(px(PADDING_Y)).child(contents), cx)
+                            .mx(px(-padding_x))
+                            .my(px(-PADDING_Y))
+                            .h(px(size.height - HOVER_BORDER_WIDTH)),
+                    ),
+                }
+            })
             .when(wraps, |panel| panel.child(div().debug_selector(|| "workbench-hover-text".into()).when(overflows, |text| text.whitespace_normal()).child(hover.text.clone())))
             .when(policy, |panel| panel.child(self.policy_status_bar(cx)))
             .when(preview, |panel| panel.child(
@@ -699,7 +742,7 @@ impl Workbench {
                         div()
                             .id("configure-preview-mode")
                             .cursor_pointer()
-                            .child(gpui::svg().external_path(gear.to_string_lossy().into_owned()).size(px(FONT_SIZE)).text_color(self.color("textLink.foreground")))
+                            .child(gpui::svg().external_path(gear.to_string_lossy().into_owned()).size(px(FONT_SIZE)).text_color(self.hover_link_color("textLink.foreground")))
                             .on_click(cx.listener(|workbench, _, window, cx| {
                                 workbench.dismiss_hover(cx);
                                 workbench.execute_command("workbench.action.openSettings", vec![serde_json::json!("workbench.editor.enablePreview")], window, cx);
@@ -736,7 +779,7 @@ impl Workbench {
                 span.focused = true;
             }
         }
-        let style = MarkdownStyle { font_size: FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: Some(Self::open_hover_link), code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: None };
+        let style = MarkdownStyle { font_size: FONT_SIZE, line_height: LINE_HEIGHT, foreground: self.foreground_or("editorHoverWidget.foreground"), link_foreground: self.hover_link_color("textLink.foreground"), action_handler: Some(Self::open_hover_link), code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: None };
         let measured = hover.measured.clone();
         let measure = canvas(
             move |bounds, window, cx| {
@@ -762,7 +805,7 @@ impl Workbench {
             .debug_selector(|| "hover-policy-action".into())
             .mr(px(16.))
             .cursor_pointer()
-            .text_color(self.color("textLink.foreground"))
+            .text_color(self.hover_link_color("textLink.foreground"))
             .child(POLICY_ACTION)
             .on_click(cx.listener(|workbench, _, window, cx| {
                 workbench.dismiss_hover(cx);

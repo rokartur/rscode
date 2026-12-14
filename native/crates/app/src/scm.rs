@@ -12,8 +12,6 @@ pub struct Provider {
     pub label: String,
     /// `parentHandle`: the repository this one nests under (`parentId`).
     pub parent: Option<u64>,
-    /// `isHidden`: a repository the views leave out.
-    pub hidden: bool,
     /// `iconPath` when it is a `ThemeIcon`: its codicon id.
     pub icon: Option<String>,
     /// `rootUri` as `UriComponents`.
@@ -153,8 +151,6 @@ pub enum ScmChange {
     None,
     /// A source control was added: the host learns of the selection and of an input value set before.
     Registered(u64),
-    /// `$setSourceControlsHidden`: the source controls whose `isHidden` changed, in the order of the changes.
-    HiddenChanged(Vec<(u64, bool)>),
     Changed,
 }
 
@@ -172,24 +168,11 @@ impl Scm {
         let handle = args.first().and_then(Value::as_u64).unwrap_or_default();
         let text = |index: usize| args.get(index).and_then(Value::as_str).unwrap_or_default().to_string();
         if method == "$registerSourceControl" {
-            // `$registerSourceControl(handle, parentHandle, id, label, rootUri, iconPath, isHidden, inputBoxDocumentUri)`.
+            // `$registerSourceControl(handle, parentHandle, id, label, rootUri, iconPath, inputBoxDocumentUri)`.
             let icon = args.get(5).and_then(|icon| icon["id"].as_str()).map(str::to_string);
-            let hidden = args.get(6) == Some(&Value::Bool(true));
             let parent = args.get(1).and_then(Value::as_u64);
-            self.providers.push(Provider { handle, id: text(2), label: text(3), parent, hidden, icon, root_uri: args.get(4).cloned().unwrap_or(Value::Null), ..Default::default() });
+            self.providers.push(Provider { handle, id: text(2), label: text(3), parent, icon, root_uri: args.get(4).cloned().unwrap_or(Value::Null), ..Default::default() });
             return ScmChange::Registered(handle);
-        }
-        if method == "$setSourceControlsHidden" {
-            // Each handle registered before (the calls arrive in order); an unknown one was unregistered since.
-            let mut changed = Vec::new();
-            for change in args.first().and_then(Value::as_array).into_iter().flatten() {
-                let (Some(handle), Some(hidden)) = (change[0].as_u64(), change[1].as_bool()) else { continue };
-                if let Some(provider) = self.provider_mut(handle).filter(|provider| provider.hidden != hidden) {
-                    provider.hidden = hidden;
-                    changed.push((handle, hidden));
-                }
-            }
-            return ScmChange::HiddenChanged(changed);
         }
         if method == "$unregisterSourceControl" {
             self.providers.retain(|provider| provider.handle != handle);

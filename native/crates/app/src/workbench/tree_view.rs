@@ -143,7 +143,7 @@ pub(super) fn static_id(id: &str) -> &'static str {
 /// viewsExtensionPoint.ts: the tree and webview views of every container, in extension order.
 pub(super) fn contributed_views(extensions: &[exthost::scan::ScannedExtension]) -> Vec<ContributedView> {
     let mut known_containers: HashSet<String> = ["explorer", "debug", "scm", "remote"].map(String::from).into();
-    known_containers.extend(super::view_containers::valid_view_containers(extensions).into_iter().filter(|(_, location, _)| ["activitybar", "panel", "secondarySidebar"].contains(location)).filter_map(|(_, _, descriptor)| descriptor["id"].as_str().map(String::from)));
+    known_containers.extend(super::view_containers::valid_view_containers(extensions).into_iter().filter_map(|(_, _, descriptor)| descriptor["id"].as_str().map(String::from)));
     known_containers.extend(crate::command_palette::REFERENCE["viewContainers"].as_array().expect("an array").iter().filter_map(|id| id.as_str()?.strip_prefix("workbench.view.extension.").map(String::from)));
     let built_in_views = crate::command_palette::REFERENCE["viewIds"].as_array().expect("an array");
     let mut ids = HashSet::new();
@@ -248,9 +248,14 @@ impl Workbench {
         self.tree_views.containers = containers;
         self.dispose_removed_view_commands();
         self.register_view_container_commands();
-        for (part, active) in removed {
+        let mut shown = Vec::new();
+        for (part, id, active) in removed {
+            if active && self.is_part_visible(part) {
+                shown.push((part, id));
+            }
             self.view_container_deregistered(part, active, cx);
         }
+        self.named_layout_view_containers_removed(&shown);
     }
 
     /// The contributed views of the Explorer whose `when` holds, which it shows as panes.
@@ -591,7 +596,7 @@ impl Workbench {
         }
         let markdown = MarkdownString::from_value(message);
         let enablements = crate::keybindings::command_enablements(&self.extensions);
-        let style = MarkdownStyle { font_size: 13., line_height: 18.2, foreground: self.foreground_or("sideBar.foreground"), action_handler: None, code_foreground: None, code_background: None, selectable: false, code_font: None };
+        let style = MarkdownStyle { font_size: 13., line_height: 18.2, foreground: self.foreground_or("sideBar.foreground"), link_foreground: self.color("textLink.foreground"), action_handler: None, code_foreground: None, code_background: None, selectable: false, code_font: None };
         let lines = message_lines(markdown.value);
         let count = lines.len();
         let mut rendered = div().w_full().flex().flex_col();

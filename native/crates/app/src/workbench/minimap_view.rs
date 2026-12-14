@@ -21,7 +21,7 @@ use crate::editor::minimap::{
 };
 use crate::editor::folding::{FoldDecoration, hidden_range};
 use crate::editor::section_headers::{FindOptions, SectionHeader, find_section_headers, fit_section_header};
-use crate::editor::{OpenEditor, Position, TextModel, VERTICAL_SCROLLBAR_WIDTH, Viewport};
+use crate::editor::{OpenEditor, Position, TextModel, Viewport};
 use crate::theme::relative_luminance;
 use crate::workbench::editor_options::{
     MINIMAP_AUTOHIDE, MINIMAP_ENABLED, MINIMAP_MARK_SECTION_HEADER_REGEX, MINIMAP_MAX_COLUMN, MINIMAP_RENDER_CHARACTERS, MINIMAP_SCALE, MINIMAP_SECTION_HEADER_FONT_SIZE, MINIMAP_SECTION_HEADER_LETTER_SPACING,
@@ -148,11 +148,11 @@ pub(super) enum Autohide {
 
 /// `EditorLayoutInfoComputer` for the minimap: the text area's outer size, the gutter's width, the editor font's
 /// metrics and the view's line count.
-pub(super) fn minimap_info(outer_width: f32, outer_height: f32, content_left: f32, char_width: f32, line_height: f32, view_line_count: usize, pixel_ratio: f32, options: MinimapOptions) -> MinimapLayoutInfo {
-    compute_minimap_layout(&layout_input(outer_width, outer_height, content_left, char_width, line_height, view_line_count, pixel_ratio, options))
+pub(super) fn minimap_info(outer_width: f32, outer_height: f32, content_left: f32, char_width: f32, line_height: f32, view_line_count: usize, pixel_ratio: f32, vertical_scrollbar_width: f32, options: MinimapOptions) -> MinimapLayoutInfo {
+    compute_minimap_layout(&layout_input(outer_width, outer_height, content_left, char_width, line_height, view_line_count, pixel_ratio, vertical_scrollbar_width, options))
 }
 
-fn layout_input(outer_width: f32, outer_height: f32, content_left: f32, char_width: f32, line_height: f32, view_line_count: usize, pixel_ratio: f32, options: MinimapOptions) -> MinimapLayoutInput {
+fn layout_input(outer_width: f32, outer_height: f32, content_left: f32, char_width: f32, line_height: f32, view_line_count: usize, pixel_ratio: f32, vertical_scrollbar_width: f32, options: MinimapOptions) -> MinimapLayoutInput {
     MinimapLayoutInput {
         outer_width: outer_width as f64,
         outer_height: outer_height as f64,
@@ -162,7 +162,7 @@ fn layout_input(outer_width: f32, outer_height: f32, content_left: f32, char_wid
         scroll_beyond_last_line: true,
         padding_top: 0.,
         padding_bottom: 0.,
-        vertical_scrollbar_width: VERTICAL_SCROLLBAR_WIDTH as f64,
+        vertical_scrollbar_width: vertical_scrollbar_width as f64,
         view_line_count,
         remaining_width: (outer_width - content_left) as f64,
         options,
@@ -171,7 +171,7 @@ fn layout_input(outer_width: f32, outer_height: f32, content_left: f32, char_wid
 
 /// `MinimapSamplingState.compute` for the editor's view lines from `old`; only the heights count, the widths are 0.
 fn minimap_sampling(editor: &OpenEditor, viewport: Viewport, pixel_ratio: f64, options: MinimapOptions, old: Option<&MinimapSampling>) -> MinimapSampling {
-    let input = layout_input(0., viewport.height, 0., viewport.char_width, viewport.line_height, editor.view_line_count(), pixel_ratio as f32, options);
+    let input = layout_input(0., viewport.height, 0., viewport.char_width, viewport.line_height, editor.view_line_count(), pixel_ratio as f32, viewport.vertical_scrollbar_width, options);
     MinimapSampling::compute(editor.view_line_count(), contained_minimap_line_count(&input).minimap_line_count as usize, old)
 }
 

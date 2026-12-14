@@ -234,3 +234,163 @@ fn a_row_hovered_when_the_tabs_list_goes_shows_no_actions_when_it_comes_back(cx:
     cx.run_until_parked();
     assert_eq!(actions_shown(cx), [false, false], "after the panel closed");
 }
+
+fn cwd_pair(folder: &str, cwd: Option<&str>) -> super::WorkspaceFolderCwdPair {
+    let path = Path::new("/some-root").join(folder);
+    let cwd = cwd.map_or_else(|| path.clone(), |cwd| Path::new("/some-root").join(cwd));
+    let is_overridden = cwd != path;
+    super::WorkspaceFolderCwdPair { folder: config::workspace::WorkspaceFolder::file(path, folder.into()), cwd, is_absolute: false, is_overridden }
+}
+
+/// terminalActions.test.ts `shrinkWorkspaceFolderCwdPairs`.
+#[test]
+fn shrink_workspace_folder_cwd_pairs_keeps_one_pair_per_cwd() {
+    use super::shrink_workspace_folder_cwd_pairs as shrink;
+    let (a, b, c) = (cwd_pair("a", None), cwd_pair("b", None), cwd_pair("c", None));
+    assert_eq!(shrink(vec![]), vec![]);
+    assert_eq!(shrink(vec![a.clone()]), [a.clone()]);
+    assert_eq!(shrink(vec![a.clone(), b.clone(), c.clone()]), [a.clone(), b, c.clone()]);
+    let (b_in_a, c_in_a, d_in_c) = (cwd_pair("b", Some("a")), cwd_pair("c", Some("a")), cwd_pair("d", Some("c")));
+    assert_eq!(shrink(vec![a.clone(), b_in_a.clone(), c_in_a]), [a.clone()], "all repeated");
+    assert_eq!(shrink(vec![a.clone(), b_in_a.clone(), c.clone()]), [a.clone(), c.clone()], "two repeated + one different");
+    assert_eq!(shrink(vec![a.clone(), b_in_a.clone(), c.clone(), d_in_c.clone()]), [a.clone(), c.clone()], "two repeated + two repeated");
+    assert_eq!(shrink(vec![b_in_a, a.clone(), d_in_c, c.clone()]), [a, c], "two repeated + two repeated (reverse order)");
+}
+
+/// terminalActions.test.ts `createNewTerminal` 'should not fail with expired ServicesAccessor in multi-folder
+/// workspaces': the cwd is picked from the folders, and a canceled pick creates no terminal.
+#[gpui::test]
+fn a_new_terminal_in_a_multi_folder_workspace_starts_in_the_picked_folder(cx: &mut gpui::TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-terminal-pick-cwd-{}", std::process::id()));
+    let (a, b) = (dir.join("a"), dir.join("b"));
+    let mut workspace = config::workspace::Workspace::folder(a);
+    workspace.folders.push(config::workspace::WorkspaceFolder::file(b.clone(), "b".into()));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+    let run = |command: &str, cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command(command, Vec::new(), window, cx));
+        cx.run_until_parked();
+    };
+    run("workbench.action.terminal.new", cx);
+    let (placeholder, labels) = workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().expect("the cwd pick");
+        let labels: Vec<_> = input
+            .items()
+            .iter()
+            .filter_map(|entry| match entry {
+                crate::quick_input::Entry::Item(item) => Some(item.label.clone()),
+                _ => None,
+            })
+            .collect();
+        (input.placeholder.clone(), labels)
+    });
+    assert_eq!(placeholder.as_deref(), Some("Select current working directory for new terminal"));
+    assert_eq!(labels, ["a", "b"]);
+    run("quickInput.next", cx);
+    run("workbench.action.acceptSelectedQuickOpenItem", cx);
+    let cwds = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.terminal_view.group_instances().concat().into_iter().map(|id| workbench.terminal_view.instance(id).unwrap().launch.cwd.clone()).collect::<Vec<_>>());
+    assert_eq!(cwds(cx), [b]);
+
+    run("workbench.action.terminal.new", cx);
+    run("workbench.action.closeQuickOpen", cx);
+    assert_eq!(cwds(cx).len(), 1, "a canceled pick creates no terminal");
+}
+
+/// A terminal in a panel at the window's right edge, 200 lines written and scrolled to the top.
+fn terminal_with_output_at_the_right_edge(cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, u32, &mut gpui::VisualTestContext) {
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    let id = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.execute_command("workbench.action.positionPanelRight", Vec::new(), window, cx);
+        let id = workbench.terminal_view.group_instances()[0][0];
+        let output: String = (0..200).map(|line| format!("Line {line}\r\n")).collect();
+        workbench.terminal_data(id, output.as_bytes(), window, cx);
+        workbench.terminal_view.instance_mut(id).unwrap().scroll(ghostty_vt::Scroll::Top);
+        cx.notify();
+        id
+    });
+    cx.run_until_parked();
+    (workbench, id, cx)
+}
+
+/// xterm's `buffer.active.viewportY`: the first row shown, counted from the first scrollback line.
+fn viewport_y(workbench: &gpui::Entity<Workbench>, id: u32, cx: &mut gpui::VisualTestContext) -> usize {
+    workbench.read_with(cx, |workbench, _| {
+        let term = &workbench.terminal_view.instance(id).unwrap().term;
+        term.history_size() - term.display_offset()
+    })
+}
+
+/// The terminal's track and slider as they painted.
+fn scrollbar_bounds(workbench: &gpui::Entity<Workbench>, id: u32, cx: &mut gpui::VisualTestContext) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
+    workbench.read_with(cx, |workbench, _| {
+        let (track, bar) = workbench.terminal_scrollbar_at(id, workbench.terminal_view.pane_bounds[&id]).unwrap();
+        (track, super::grid::slider_bounds(track, bar))
+    })
+}
+
+/// xtermTerminal.test.ts `supports dragging and track clicks from the outer gutter` (edgeScrollbar.ts): the window's
+/// edge beside the panel reveals the terminal's scrollbar, a press there on the slider grabs it without a jump and
+/// the drag scrolls, and a press there on the track below the slider scrolls down.
+#[gpui::test]
+fn the_window_edge_drags_and_presses_the_terminal_scrollbar(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point};
+    let (workbench, id, cx) = terminal_with_output_at_the_right_edge(cx);
+    let gutter = cx.debug_bounds("edge-scrollbar-gutter").expect("the panel's card meets the window's right edge");
+    let (track, slider) = scrollbar_bounds(&workbench, id, cx);
+    let x = gutter.right() - px(1.);
+    cx.simulate_mouse_move(point(x, track.top() + px(10.)), None, Modifiers::none());
+    let revealed = workbench.read_with(cx, |workbench, _| workbench.terminal_view.scrollbar_edge_hovered == Some(id));
+
+    let thumb_y = slider.bottom() - px(1.);
+    let before_grab = viewport_y(&workbench, id, cx);
+    cx.simulate_mouse_down(point(x, thumb_y), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let after_grab = viewport_y(&workbench, id, cx);
+    cx.simulate_mouse_move(point(x, thumb_y + px(5.)), Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(point(x, thumb_y + px(5.)), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let after_drag = viewport_y(&workbench, id, cx);
+
+    let track_y = track.bottom() - px(1.);
+    cx.simulate_mouse_down(point(x, track_y), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let paged = viewport_y(&workbench, id, cx) > after_drag;
+    cx.simulate_mouse_up(point(x, track_y), MouseButton::Left, Modifiers::none());
+
+    assert_eq!((revealed, after_grab != before_grab, after_drag > after_grab, paged), (true, false, true, true), "revealed, jumped, scrolled, paged");
+}
+
+/// xterm's scrollbar in the terminal itself: shown while the pointer is over the terminal, the slider dragged, a press
+/// on the track centers the slider on the pointer (abstractScrollbar.ts `getDesiredScrollPositionFromOffset`) and
+/// takes no selection.
+#[gpui::test]
+fn the_terminal_scrollbar_drags_and_takes_track_presses(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point};
+    let (workbench, id, cx) = terminal_with_output_at_the_right_edge(cx);
+    let (track, slider) = scrollbar_bounds(&workbench, id, cx);
+    let x = track.center().x;
+    cx.simulate_mouse_move(point(x, slider.center().y), None, Modifiers::none());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.terminal_view.hovered), Some(id), "the pointer over the track is over the terminal");
+
+    cx.simulate_mouse_down(point(x, slider.center().y), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(viewport_y(&workbench, id, cx), 0, "a press on the slider does not jump");
+    cx.simulate_mouse_move(point(x, slider.center().y + px(40.)), Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(point(x, slider.center().y + px(40.)), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(viewport_y(&workbench, id, cx) > 0, "the drag scrolls down");
+
+    cx.simulate_mouse_down(point(x, track.bottom() - px(1.)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(point(x, track.bottom() - px(1.)), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let (offset, selected) = workbench.read_with(cx, |workbench, _| {
+        let term = &workbench.terminal_view.instance(id).unwrap().term;
+        (term.display_offset(), term.selection_range().is_some())
+    });
+    assert_eq!((offset, selected), (0, false), "a press at the track's end reaches the bottom and selects nothing");
+    cx.simulate_mouse_move(point(x, track.center().y), None, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(viewport_y(&workbench, id, cx), workbench.read_with(cx, |workbench, _| workbench.terminal_view.instance(id).unwrap().term.history_size()), "the release ended the drag");
+}

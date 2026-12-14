@@ -31,6 +31,33 @@ fn svg_path(outline: &[OutlineCorner]) -> String {
     commands.join(" ")
 }
 
+/// The open SVG path upstream's `getConnectorPath` returns.
+fn connector_svg(code: &[Rect], anchor: Point, direction: ConnectorDirection, corner_radius: f32) -> Option<String> {
+    connector_path(code, anchor, direction, corner_radius).map(|path| svg_path(&path).trim_end_matches(" Z").to_owned())
+}
+
+#[test]
+fn connector_routes_with_right_angles_that_enter_the_widget_in_the_anchor_direction() {
+    let code = [rect(100., 50., 200., 20.)];
+    let (horizontal, vertical) = (ConnectorDirection::Horizontal, ConnectorDirection::Vertical);
+    assert_eq!(connector_svg(&code, point(400., 300.), horizontal, 0.).as_deref(), Some("M 250 120 L 384 120 L 384 300 L 400 300"));
+    assert_eq!(connector_svg(&code, point(400., 110.), horizontal, 4.).as_deref(), Some("M 250 110 L 400 110"));
+    assert_eq!(connector_svg(&code, point(300., 200.), vertical, 0.).as_deref(), Some("M 250 120 L 250 160 L 300 160 L 300 200"));
+    assert_eq!(connector_svg(&code, point(120., 160.), vertical, 4.).as_deref(), Some("M 120 120 L 120 160"));
+    assert_eq!(connector_svg(&code, point(100., 110.), horizontal, 4.), None);
+}
+
+#[test]
+fn connector_rounds_both_bends_without_moving_the_endpoints() {
+    let code = [rect(100., 50., 200., 20.)];
+    let (horizontal, vertical) = (ConnectorDirection::Horizontal, ConnectorDirection::Vertical);
+    assert_eq!(connector_svg(&code, point(400., 300.), horizontal, 4.).as_deref(), Some("M 250 120 L 380 120 Q 384 120 384 124 L 384 296 Q 384 300 388 300 L 400 300"));
+    assert_eq!(connector_svg(&code, point(10., 40.), horizontal, 4.).as_deref(), Some("M 50 100 L 30 100 Q 26 100 26 96 L 26 44 Q 26 40 22 40 L 10 40"));
+    assert_eq!(connector_svg(&code, point(300., 200.), vertical, 4.).as_deref(), Some("M 250 120 L 250 156 Q 250 160 254 160 L 296 160 Q 300 160 300 164 L 300 200"));
+    // The radius fits short segments.
+    assert_eq!(connector_svg(&code, point(254., 124.), horizontal, 4.).as_deref(), Some("M 250 120 L 251 120 Q 252 120 252 121 L 252 123 Q 252 124 253 124 L 254 124"));
+}
+
 #[test]
 fn connector_connects_the_closest_point_of_the_code_to_the_anchor() {
     let code = [rect(100., 50., 200., 20.)];
@@ -223,6 +250,20 @@ fn reveal_shows_the_whole_widget_when_it_does_not_fit_with_the_code() {
     assert_eq!(reveal_scroll_top(tall_code, span(1500., 2200.), 0., 600.), Some(1492.));
 }
 
+#[test]
+fn should_dock_the_widgets_when_the_editor_is_too_narrow_for_them_to_leave_enough_columns_of_code_beside_them() {
+    // 20 columns of 8px characters, the gap after the code, the narrowest default width and the margin take 512px.
+    let docked = [should_dock_floating_widgets(511., 8.), should_dock_floating_widgets(512., 8.), should_dock_floating_widgets(500., 7.), should_dock_floating_widgets(540., 10.)];
+    assert_eq!(docked, [true, false, false, true]);
+}
+
+#[test]
+fn view_zone_offset_stacks_a_view_zone_below_the_zones_before_it_after_the_same_line() {
+    let zones = [(1, 3, 50.), (2, 5, 20.), (3, 5, 30.), (4, 5, 40.), (5, 8, 60.)];
+    let offsets = [view_zone_offset(&zones, 2), view_zone_offset(&zones, 4), view_zone_offset(&zones, 5), view_zone_offset(&zones, 6)];
+    assert_eq!(offsets, [Some((5, 0.)), Some((5, 50.)), Some((8, 0.)), None]);
+}
+
 const CODE: Span = Span { top: 1000., bottom: 1020. };
 const COLLAPSED_REPLY: ContentHeights = ContentHeights { fixed: 100., comments: 2000. };
 const EXPANDED_REPLY: ContentHeights = ContentHeights { fixed: 180., comments: 2000. };
@@ -256,10 +297,25 @@ fn size_can_be_as_wide_as_the_editor_and_shows_as_wide_as_its_content_but_not_to
 
 #[test]
 fn default_width_starts_a_new_comment_wider_than_other_widgets_when_the_editor_has_room_for_it() {
-    assert_eq!(default_floating_widget_width(1000., 1000., false), 400.);
-    assert_eq!(default_floating_widget_width(1000., 1000., true), 500.);
-    assert_eq!(default_floating_widget_width(2000., 2000., true), 640.);
-    assert_eq!(default_floating_widget_width(500., 500., true), 320.);
+    assert_eq!(default_floating_widget_width(1000., 1000., false, None), 400.);
+    assert_eq!(default_floating_widget_width(1000., 1000., true, None), 500.);
+    assert_eq!(default_floating_widget_width(2000., 2000., true, None), 640.);
+    assert_eq!(default_floating_widget_width(500., 500., true, None), 320.);
+}
+
+/// commentThreadFloatingWidget.test.ts "starts out as wide as the user last chose, as far as the editor has room for it" (#350411).
+#[test]
+fn default_width_is_the_width_the_user_last_chose_as_far_as_the_editor_has_room_for_it() {
+    assert_eq!(default_floating_widget_width(1000., 1000., false, Some(700.)), 700.);
+    assert_eq!(default_floating_widget_width(1000., 1000., true, Some(280.)), 280.);
+    assert_eq!(default_floating_widget_width(1000., 600., true, Some(700.)), 600.);
+}
+
+/// commentThreadFloatingWidget.test.ts "is placed no taller than the height the user chose, as far as the editor has room for it" (#350411).
+#[test]
+fn max_height_is_the_height_the_user_chose_as_far_as_the_editor_has_room_for_it() {
+    let model = model();
+    assert_eq!([model.max_height(None), model.max_height(Some(500.)), model.max_height(Some(900.)), model.max_height(Some(30.))], [360., 500., 584., 64.]);
 }
 
 #[test]

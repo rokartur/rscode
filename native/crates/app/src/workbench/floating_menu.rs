@@ -10,7 +10,7 @@ use gpui::{AnyElement, BoxShadow, ClickEvent, Context, Div, InteractiveElement, 
 use super::Workbench;
 use super::define_keybinding::DEFINE_KEYBINDING_COMMAND;
 use super::hover::{HoverContent, HoverOptions};
-use crate::editor::{HORIZONTAL_SCROLLBAR_HEIGHT, OpenEditor, VERTICAL_SCROLLBAR_WIDTH};
+use crate::editor::OpenEditor;
 use crate::keybindings;
 use crate::menus::{CommandIcon, MenuAction, MenuId, menu_actions};
 
@@ -32,7 +32,8 @@ impl Workbench {
         let actions = self.floating_menu_actions(editor, window);
         let widget_height = if actions.len() == 1 { 28. } else { 26. };
         let widget = self.floating_toolbar("floating-menu", actions, editor.document().uri(), window, cx)?;
-        Some(widget.right(px(2. * VERTICAL_SCROLLBAR_WIDTH + minimap_width)).top(px(height - widget_height - 2. * HORIZONTAL_SCROLLBAR_HEIGHT)).into_any_element())
+        let viewport = self.editors.viewport;
+        Some(widget.right(px(2. * viewport.vertical_scrollbar_width + minimap_width)).top(px(height - widget_height - 2. * viewport.horizontal_scrollbar_height)).into_any_element())
     }
 
     /// multiDiffEditor.ts `MultiDiffEditorContentMenuOverlay` over the diffs' root, shown while the menu has actions;

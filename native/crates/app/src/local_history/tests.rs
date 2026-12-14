@@ -53,7 +53,7 @@ fn entries_past_the_limit_are_deleted_oldest_first() {
     let limits = Limits { merge_window: 0., max_entries: 2 };
     let ids: Vec<String> = (0..3).map(|index| add_entry(&home, "file:///notes.txt", &file, None, None, index * 1000, &limits).unwrap().id).collect();
     let folder = entries_folder(&home, "file:///notes.txt");
-    let kept: Vec<String> = read_entries(&folder, &file).unwrap().into_iter().map(|entry| entry.id).collect();
+    let kept: Vec<String> = read_entries(&folder).unwrap().into_iter().map(|entry| entry.id).collect();
     assert_eq!(kept, ids[1..]);
     assert!(!folder.join(&ids[0]).exists());
     std::fs::remove_dir_all(dir).unwrap();
@@ -83,13 +83,28 @@ fn excluded_large_or_disabled_files_are_not_tracked() {
 
 #[test]
 fn entry_files_missing_from_the_listing_still_count() {
-    let (home, file, dir) = setup("unlisted");
+    let (home, _, dir) = setup("unlisted");
     let folder = entries_folder(&home, "file:///notes.txt");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("AbC1.txt"), "old").unwrap();
     std::fs::write(folder.join("other.md"), "not an entry").unwrap();
-    let entries = read_entries(&folder, &file).unwrap();
+    let entries = read_entries(&folder).unwrap();
     assert_eq!(entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), ["AbC1.txt"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// workingCopyHistoryService.test.ts "renaming a file extension preserves readable revisions after restart" (1.150.0).
+#[test]
+fn renaming_a_file_extension_keeps_its_entries() {
+    let (home, file, dir) = setup("extension");
+    let original = add_entry(&home, &uri_string("file", &file), &file, Some("original"), None, 1_000, &limits()).unwrap();
+    std::fs::write(&file, "updated").unwrap();
+    let renamed = dir.join("notes.md");
+    std::fs::rename(&file, &renamed).unwrap();
+    move_entries(&home, &file, &renamed, 50_000, |_| Some(limits())).unwrap();
+    let folder = entries_folder(&home, &uri_string("file", &renamed));
+    let entries: Vec<_> = read_entries(&folder).unwrap().into_iter().map(|entry| (entry.source, std::fs::read_to_string(folder.join(entry.id)).unwrap())).collect();
+    assert_eq!(entries, [(original.source, "one".to_owned()), (Some("renamed.source".to_owned()), "updated".to_owned())]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -104,7 +119,7 @@ fn entries_follow_a_renamed_file_and_a_moved_folder() {
     assert_eq!(moved, [renamed.clone()]);
     assert!(!entries_folder(&home, &resource).exists());
     let folder = entries_folder(&home, &uri_string("file", &renamed));
-    let entries = read_entries(&folder, &renamed).unwrap();
+    let entries = read_entries(&folder).unwrap();
     assert_eq!(entries[0].id, saved.id);
     assert_eq!(entries[1].source.as_deref(), Some("renamed.source"));
     assert_eq!(entries[1].source_description.as_deref(), Some(&*crate::quick_input::path_label(&file, None)));
@@ -114,7 +129,7 @@ fn entries_follow_a_renamed_file_and_a_moved_folder() {
     let in_sub = sub.join("renamed.txt");
     std::fs::rename(&renamed, &in_sub).unwrap();
     move_entries(&home, &renamed, &in_sub, 60_000, |_| Some(limits())).unwrap();
-    let entries = read_entries(&entries_folder(&home, &uri_string("file", &in_sub)), &in_sub).unwrap();
+    let entries = read_entries(&entries_folder(&home, &uri_string("file", &in_sub))).unwrap();
     assert_eq!(entries.last().unwrap().source.as_deref(), Some("moved.source"));
     // A moved folder takes the entries of the files under it.
     std::fs::rename(&sub, &other).unwrap();
@@ -122,7 +137,7 @@ fn entries_follow_a_renamed_file_and_a_moved_folder() {
     let moved = move_entries(&home, &sub, &other, 90_000, |_| Some(limits())).unwrap();
     let in_other = other.join("renamed.txt");
     assert_eq!(moved, [in_other.clone()]);
-    assert_eq!(read_entries(&entries_folder(&home, &uri_string("file", &in_other)), &in_other).unwrap().len(), 4);
+    assert_eq!(read_entries(&entries_folder(&home, &uri_string("file", &in_other))).unwrap().len(), 4);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

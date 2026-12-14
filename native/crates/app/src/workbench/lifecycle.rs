@@ -102,6 +102,11 @@ impl Workbench {
             if cx.windows().into_iter().filter(|handle| handle.downcast::<Workbench>().is_some()).count() == 1 {
                 let state = workbench.window_state(window, cx);
                 cx.set_global(LastClosedWindow(Some(state)));
+
+                // On Windows and Linux, closing the last window quits the app. Save state now.
+                if !cfg!(target_os = "macos") {
+                    save_windows_state(cx);
+                }
             }
             workbench.lifecycle.window_closed = true;
             workbench.delete_wait_markers();
@@ -302,7 +307,7 @@ async fn backup_tracker_before_shutdown(workbench: &WeakEntity<Workbench>, reaso
             workbench.discard_all_backups();
             return Some((true, Vec::new()));
         }
-        workbench.backs_up_on_shutdown(reason).then(|| (workbench.backup_before_shutdown(), workbench.backup_documents_before_shutdown(cx)))
+        workbench.backs_up_on_shutdown(reason, cx).then(|| (workbench.backup_before_shutdown(), workbench.backup_documents_before_shutdown(cx)))
     });
     let backed_up = match backed_up {
         Ok(Some((text, custom))) => Some(text && futures::future::join_all(custom).await.iter().all(|backup| matches!(backup, Ok(Some(_))))),

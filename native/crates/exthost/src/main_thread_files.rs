@@ -188,7 +188,7 @@ fn call(session: &mut Session, method: &str, args: &[Arg]) -> Result<Reply, File
             let (handle, scheme, capabilities) = (json(0).as_u64().unwrap_or_default(), json(1).as_str().unwrap_or_default().to_owned(), json(2).as_u64().unwrap_or_default() as u32);
             files(fs.session).providers.insert(scheme.clone(), ExtensionProvider { handle, capabilities });
             fs.session.notify("ExtHostFileSystemInfo", "$acceptProviderInfos", vec![json!({ "$mid": 1, "scheme": scheme, "path": "/dummy" }), json!(capabilities)]);
-            _ = fs.session.ask_workbench("workbench", "fileSystemProviderChanged", vec![json!(scheme), json!(true)]);
+            _ = fs.session.ask_workbench("workbench", "fileSystemProviderChanged", vec![json!(scheme), json!(true), json!(capabilities & files::PROVIDER_READONLY != 0)]);
             Ok(Reply::Empty)
         }
         "$unregisterProvider" => {
@@ -544,7 +544,7 @@ impl WorkingCopyFiles for Providers<'_> {
             }
         }
         eprintln!("[onWill-handler] applying additional workspace edit from extensions {}", data["extensionNames"]);
-        if let Err(error) = crate::main_thread_bulk_edits::apply(self, &edit, undo.undo_redo_group_id) {
+        if let Err(error) = crate::main_thread_bulk_edits::apply(self, &edit, undo.undo_redo_group_id, crate::main_thread_bulk_edits::UndoStops::BOTH) {
             eprintln!("[file participants] {error}");
         }
     }

@@ -38,6 +38,9 @@ jobs:
       - run: git config --global core.autocrlf false && git config --global core.eol lf && git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
+        with:
+          # Windows runs manually; saving its 1.6 GB Rust cache into the shared 10 GB pool evicts ci.yml's caches.
+          save-rust-cache: false
       - run: cargo build --release -p app --locked
         working-directory: native
       # Every failing test in one run, not only the first failing binary's.

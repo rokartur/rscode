@@ -758,7 +758,7 @@ pub fn format_loud_message_for_terminal(message: &str) -> String {
 /// message, `getTaskShellIntegrationOutputSequence` (E with `command_line`, `<serialized>;<nonce>`, then C), and
 /// `writeln`'s new line; without the echo it is written as is.
 pub fn task_initial_text(cwd: &std::path::Path, message: Option<&str>, command_line: Option<&str>) -> String {
-    let mut text = format!("\x1b]633;P;HasRichCommandDetection=True\x07\x1b]633;A\x07\x1b]633;P;Task=True\x07\x1b]633;P;Cwd={}\x07\x1b]633;B\x07", cwd.display());
+    let mut text = format!("\x1b]633;P;HasRichCommandDetection=True\x07\x1b]633;A\x07\x1b]633;P;Task=True\x07\x1b]633;P;Cwd={}\x07\x1b]633;B\x07", shell_integration::serialize_message(&cwd.to_string_lossy()));
     if let Some(message) = message {
         text.push_str(&format_message_for_terminal(message));
     }

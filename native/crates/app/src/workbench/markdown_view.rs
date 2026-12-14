@@ -19,6 +19,7 @@ pub(super) struct MarkdownStyle {
     pub font_size: f32,
     pub line_height: f32,
     pub foreground: Rgba,
+    pub link_foreground: Rgba,
     /// `MarkdownRenderOptions.actionHandler`: what a link click does in place of `open_markdown_link`.
     pub action_handler: Option<fn(&mut Workbench, &str, &mut Window, &mut Context<Workbench>)>,
     /// A `code` span's color, the text's when none.
@@ -88,9 +89,9 @@ impl Workbench {
         };
         let tokens = crate::syntax::Tokenization::new(self.languages.grammars.grammar(&language));
         let lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
-        let font = style.code_font.unwrap_or(EditorFont { family: EDITOR_FONT, size: EDITOR_FONT_SIZE, line_height: crate::editor::LINE_HEIGHT });
+        let font = style.code_font.unwrap_or(EditorFont { family: EDITOR_FONT, weight: gpui::FontWeight::NORMAL, size: EDITOR_FONT_SIZE, line_height: crate::editor::LINE_HEIGHT });
         let line_height = font.line_height;
-        let mut code = div().flex().flex_col().font_family(font.family).text_size(px(font.size)).line_height(px(line_height));
+        let mut code = div().flex().flex_col().font_family(font.family).font_weight(font.weight).text_size(px(font.size)).line_height(px(line_height));
         for index in 0..lines.len() {
             let separator = if index == 0 { "\n\n" } else { "\n" };
             let runs = tokens.token_styles(&self.theme, &lines, index, 4);
@@ -145,10 +146,10 @@ impl Workbench {
     }
 
     /// A paragraph's runs: bold, italic, strikethrough, `code` in the editor font with the style's code colors,
-    /// links in `textLink.foreground` that open on click, a focused one in a 1px `focusBorder` outline.
+    /// links in the style's link color that open on click, a focused one in a 1px `focusBorder` outline.
     /// `joined`: the text goes on in the row of the one before it.
     fn markdown_text(&self, id: &str, inline: &Inline, style: MarkdownStyle, joined: bool, cx: &mut Context<Self>) -> AnyElement {
-        let link_color = self.color("textLink.foreground");
+        let link_color = style.link_foreground;
         let mut runs = Vec::new();
         let mut links = Vec::new();
         let mut offset = 0;
@@ -251,6 +252,14 @@ impl Workbench {
         if target.starts_with("file:")
             && let Some(path) = crate::editor_history::file_path(target)
         {
+            // markdownRenderer.ts `openLinkFromMarkdown`: Alt opens the link to the side.
+            if window.modifiers().alt {
+                let options = serde_json::json!({ "position": -2 });
+                if let Err(error) = self.try_show_text_document(&config::uri::Uri::file(&path.to_string_lossy()).to_json(), &options, window, cx) {
+                    self.notify_error(error["message"].as_str().unwrap_or("Unable to open the editor").to_owned());
+                }
+                return;
+            }
             self.open_file(path, true, window, cx);
             return;
         }

@@ -1,6 +1,8 @@
 //! outlineModel.ts `OutlineModelService` and documentSymbols.ts: the document symbols of a model from every
 //! `DocumentSymbolProvider`, cached per model version, and the `_executeDocumentSymbolProvider` API command.
 
+use futures::FutureExt;
+use futures::future::Shared;
 use gpui::{Context, Task};
 use serde_json::{Value, json};
 
@@ -11,11 +13,14 @@ use crate::outline_model::{DocumentSymbol, OutlineModel, Range};
 
 pub(super) const REGISTER: &str = "$registerDocumentSymbolProvider";
 
+/// The outline of one model version, shared by every caller while the providers answer and after.
+pub(super) type PendingOutline = Shared<Task<Option<OutlineModel>>>;
+
 /// `LRUCache<string, CacheEntry>(15, 0.7)`: the model id, the version and the provider handles the outline was
-/// computed for, and the outline, the last used last.
+/// asked for, and its `promiseCnt`-shared outline, the last used last.
 #[derive(Default)]
 pub(super) struct DocumentSymbols {
-    cache: Vec<(u32, u32, Vec<u64>, OutlineModel)>,
+    cache: Vec<(u32, u32, Vec<u64>, PendingOutline)>,
 }
 
 const CACHE_LIMIT: usize = 15;
@@ -47,10 +52,11 @@ impl Workbench {
         !self.language_features.ordered(REGISTER, &Candidate { uri: &uri, language: &editor.document().language_id }).is_empty()
     }
 
-    /// `OutlineModelService.getOrCreate`: the cached model of this version, else every provider asked in score order
-    /// (a failing one gives no symbols), grouped by provider under its display name. `None` for a closed model.
-    pub(super) fn outline_model(&mut self, model_id: u32, cx: &mut Context<Self>) -> Task<Option<OutlineModel>> {
-        let Some(editor) = self.editors.editor_by_id(model_id).or_else(|| self.editors.all_tabs().find(|editor| editor.model_id == model_id)) else { return Task::ready(None) };
+    /// `OutlineModelService.getOrCreate`: the cached or pending model of this version, else every provider asked in
+    /// score order (a failing one gives no symbols), grouped by provider under its display name; sticky scroll, the
+    /// outline and Go to Symbol share one request per version (1.150.0, #350711). `None` for a closed model.
+    pub(super) fn outline_model(&mut self, model_id: u32, cx: &mut Context<Self>) -> PendingOutline {
+        let Some(editor) = self.editors.editor_by_id(model_id).or_else(|| self.editors.all_tabs().find(|editor| editor.model_id == model_id)) else { return Task::ready(None).shared() };
         let version = editor.text_model().version_id;
         let uri = editor.document().uri();
         let candidate = Candidate { uri: &uri, language: &editor.document().language_id };
@@ -61,33 +67,33 @@ impl Workbench {
             let entry = self.document_symbols.cache.remove(index);
             let outline = entry.3.clone();
             self.document_symbols.cache.push(entry);
-            return Task::ready(Some(outline));
+            return outline;
         }
         let mut calls = Vec::new();
         for registration in registrations {
             let label = registration.display_name.clone().unwrap_or_else(|| "Unknown Outline Provider".to_owned());
             calls.push((label, self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentSymbols", vec![json!(registration.handle), uri.clone()])));
         }
-        cx.spawn(async move |workbench, cx| {
-            let mut answers = Vec::new();
-            for (label, call) in calls {
-                let symbols = match call.await {
-                    Ok(Ok(Value::Array(symbols))) => symbols.iter().filter_map(DocumentSymbol::from_dto).collect(),
-                    _ => Vec::new(),
-                };
-                answers.push((label, symbols));
-            }
-            let outline = OutlineModel::new(answers);
-            let _ = workbench.update(cx, |workbench, _| {
-                let cache = &mut workbench.document_symbols.cache;
-                cache.retain(|(id, ..)| *id != model_id);
-                cache.push((model_id, version, providers, outline.clone()));
-                if cache.len() > CACHE_LIMIT {
-                    cache.drain(..cache.len() - CACHE_TRIM);
+        let outline = cx
+            .spawn(async move |_, _| {
+                let mut answers = Vec::new();
+                for (label, call) in calls {
+                    let symbols = match call.await {
+                        Ok(Ok(Value::Array(symbols))) => symbols.iter().filter_map(DocumentSymbol::from_dto).collect(),
+                        _ => Vec::new(),
+                    };
+                    answers.push((label, symbols));
                 }
-            });
-            Some(outline)
-        })
+                Some(OutlineModel::new(answers))
+            })
+            .shared();
+        let cache = &mut self.document_symbols.cache;
+        cache.retain(|(id, ..)| *id != model_id);
+        cache.push((model_id, version, providers, outline.clone()));
+        if cache.len() > CACHE_LIMIT {
+            cache.drain(..cache.len() - CACHE_TRIM);
+        }
+        outline
     }
 }
 

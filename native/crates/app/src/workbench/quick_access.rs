@@ -42,11 +42,12 @@ pub struct QuickAccess {
     pub workspace_symbol_results: std::collections::HashMap<u64, u64>,
     /// `quickAccess.pick` of Compare Active File With: the picker and the active editor's resource it compares.
     pub compare_with: Option<(i64, crate::diff_editor::Side)>,
+    tf_idf: command_palette::CommandsTfIdf,
 }
 
 impl Default for QuickAccess {
     fn default() -> Self {
-        QuickAccess { menu: command_palette::menu(&[]), history: CommandsHistory::new(command_palette::DEFAULT_HISTORY_LENGTH), editor_history: EditorHistory::default(), files: None, help_input: None, goto_line: None, symbols: None, workspace_symbols: None, workspace_symbol_results: Default::default(), compare_with: None }
+        QuickAccess { menu: command_palette::menu(&[]), history: CommandsHistory::new(command_palette::DEFAULT_HISTORY_LENGTH), editor_history: EditorHistory::default(), files: None, help_input: None, goto_line: None, symbols: None, workspace_symbols: None, workspace_symbol_results: Default::default(), compare_with: None, tf_idf: Default::default() }
     }
 }
 
@@ -401,7 +402,7 @@ impl Workbench {
     }
 
     /// `AbstractCommandsQuickAccessProvider._getPicks` and `toCommandPick`, with "No matching commands" for an empty result.
-    fn command_picks(&self, filter: &str, window: &Window) -> (Vec<Entry>, Vec<Accept>) {
+    fn command_picks(&mut self, filter: &str, window: &Window) -> (Vec<Entry>, Vec<Accept>) {
         let context = self.key_context(window);
         let mut commands = match self.editors.active() {
             Some(_) => command_palette::editor_action_picks(&context),
@@ -410,7 +411,7 @@ impl Workbench {
         commands.extend(command_palette::enabled_commands(&self.quick_access.menu, &context, &self.commands));
         let mut entries = Vec::new();
         let mut accepts = Vec::new();
-        for entry in command_palette::command_picks(&commands, filter, &self.quick_access.history) {
+        for entry in command_palette::command_picks(&commands, filter, &self.quick_access.history, &mut self.quick_access.tf_idf) {
             let pick = match entry {
                 PaletteEntry::Separator(label) => {
                     entries.push(Entry::Separator(Some(label.to_owned())));

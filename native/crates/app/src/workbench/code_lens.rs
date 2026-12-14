@@ -525,21 +525,31 @@ impl Workbench {
 
     /// A lens command runs; its failure is an error notification.
     pub(super) fn run_code_lens_command(&mut self, id: &str, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_command_until_done(id, args, window, cx).detach();
+    }
+
+    /// `run_code_lens_command` as a task that ends when the command is done, with whether it succeeded.
+    pub(super) fn run_command_until_done(&mut self, id: &str, args: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
         let outcome = self.execute_command(id, args, window, cx);
         let pending = match outcome {
-            Outcome::Ready(Ok(_)) => return,
-            Outcome::Ready(Err(error)) => return self.notify_error(error_message(&error)),
+            Outcome::Ready(Ok(_)) => return Task::ready(true),
+            Outcome::Ready(Err(error)) => {
+                self.notify_error(error_message(&error));
+                return Task::ready(false);
+            }
             Outcome::Pending(pending) => pending,
         };
-        cx.spawn(async move |workbench, cx| {
-            if let Ok(Err(error)) = pending.await {
+        cx.spawn(async move |workbench, cx| match pending.await {
+            Ok(Ok(_)) => true,
+            Ok(Err(error)) => {
                 let _ = workbench.update(cx, |workbench, cx| {
                     workbench.notify_error(error_message(&error));
                     cx.notify();
                 });
+                false
             }
+            Err(_) => false,
         })
-        .detach();
     }
 
     /// `ShowLensesInCurrentLine`: a pick of the resolved lens commands on the cursor's line.

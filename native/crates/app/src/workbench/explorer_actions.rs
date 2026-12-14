@@ -279,7 +279,7 @@ impl Workbench {
     }
 
     /// fileCommands.ts REMOVE_ROOT_FOLDER_COMMAND_ID: `getMultiSelectedResources` kept to the workspace folders, a
-    /// root of any scheme (`extUri.isEqual` with each folder's `uri`).
+    /// root of any scheme (`extUri.isEqual` with each folder's `uri`, as `folder_key` compares).
     pub(super) fn selected_roots(&self, args: &[Value], window: &Window) -> Vec<WorkspaceFolder> {
         let folders = self.workspace().map(|workspace| workspace.folders.clone()).unwrap_or_default();
         if let Some(tree) = self.folder.as_ref().filter(|_| self.explorer.focus.is_focused(window)) {
@@ -290,11 +290,12 @@ impl Workbench {
             }
         }
         let argument = args.first().filter(|uri| uri["path"].is_string()).and_then(|uri| Uri::from_json(uri).ok());
-        let is_selected = |folder: &WorkspaceFolder| match &argument {
-            Some(uri) => folder_key(folder) == folder_key(&WorkspaceFolder::new(uri.clone(), String::new())),
-            None => self.editors.active().is_some_and(|editor| editor.document().scheme == "file" && folder.local_path() == Some(editor.document().path.as_path())),
+        let argument = argument.map(|uri| WorkspaceFolder::new(uri, String::new()));
+        let Some(resource) = argument.or_else(|| self.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| WorkspaceFolder::file(editor.document().path.clone(), String::new()))) else {
+            return Vec::new();
         };
-        folders.into_iter().filter(|folder| is_selected(folder)).collect()
+        let key = folder_key(&resource);
+        folders.into_iter().filter(|folder| folder_key(folder) == key).collect()
     }
 
     /// fileCommands.ts `resourcesToClipboard`: one path per line, with `explorer.copyPathSeparator` or
@@ -333,7 +334,7 @@ impl Workbench {
 
     /// `fileService.hasProvider` for `scheme`: the disk's schemes and the extensions' registered providers.
     pub(super) fn has_file_system_provider(&self, scheme: &str) -> bool {
-        crate::editor::on_disk(scheme) || self.file_system_providers.contains(scheme)
+        crate::editor::on_disk(scheme) || self.file_system_providers.contains_key(scheme)
     }
 
     /// The Explorer's context keys (explorerView.ts `setContextKeys`, `onFocusChanged`, `itemsCopied`).
@@ -359,7 +360,8 @@ impl Workbench {
         context.insert("listSupportsMultiselect".into(), json!(true));
         context.insert("listHasSelectionOrFocus".into(), json!(tree.focused.is_some() || !tree.selected.is_empty()));
         context.insert("listDoubleSelection".into(), json!(tree.selected.len() == 2));
-        let rows = if tree.focused.is_some() { tree.rows() } else { Vec::new() };
+        // Every `key_context` reads these keys, a few per frame: only the rows on the way to the focused one are listed.
+        let rows = tree.focused.as_ref().map(|focused| tree.rows_to(focused)).unwrap_or_default();
         let focused_index = tree.focused.as_ref().and_then(|focused| rows.iter().position(|row| row.path == *focused));
         if let Some(index) = focused_index {
             let row = &rows[index];
@@ -553,19 +555,26 @@ impl Workbench {
     /// `openExplorerAndCreate`: the new item's row with the name editor, in the focused folder or the focused
     /// file's folder.
     fn new_explorer_item(&mut self, is_dir: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let Some(tree) = self.folder.as_mut() else {
+        let Some(tree) = self.folder.as_ref() else {
             if is_dir {
                 return Outcome::error("Open a folder or workspace first.");
             }
             return self.execute_command("workbench.action.files.newUntitledFile", Vec::new(), window, cx);
         };
-        let parent = match tree.context(false, false).first() {
-            Some(stat) => tree.folder_for(stat),
-            None => match tree.workspace.folders.first() {
-                Some(folder) => folder.fs_path().to_path_buf(),
-                None => return Outcome::done(),
+        // While a new item is named, the next one is created next to it.
+        let naming_new_item = self.explorer.edit.as_ref().is_some_and(|edit| edit.renamed.is_none());
+        let parent = match tree.new_item.as_ref().filter(|_| naming_new_item) {
+            Some(item) => item.parent.clone(),
+            None => match tree.context(false, false).first() {
+                Some(stat) => tree.folder_for(stat),
+                None => match tree.workspace.folders.first() {
+                    Some(folder) => folder.fs_path().to_path_buf(),
+                    None => return Outcome::done(),
+                },
             },
         };
+        self.cancel_replaced_explorer_edit(window, cx);
+        let tree = self.folder.as_mut().expect("checked above");
         tree.expand(&parent);
         tree.new_item = Some(NewItem { parent, is_dir });
         self.start_explorer_edit(None, InputBox::default(), window, cx);
@@ -584,8 +593,17 @@ impl Workbench {
         };
         let mut input = InputBox::new(name);
         input.select(0, end);
+        self.cancel_replaced_explorer_edit(window, cx);
         self.start_explorer_edit(Some(stat), input, window, cx);
         Outcome::done()
+    }
+
+    /// explorerService.ts `setEditable`: a new edit session cancels the one it replaces, which takes the placeholder of
+    /// a new item with it (1.150.0: a placeholder left behind has its parent's path, so deleting it deleted the parent).
+    fn cancel_replaced_explorer_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.explorer.edit.is_some() {
+            self.finish_explorer_edit(false, window, cx);
+        }
     }
 
     fn start_explorer_edit(&mut self, renamed: Option<PathBuf>, input: InputBox, window: &mut Window, cx: &mut Context<Self>) {

@@ -114,7 +114,7 @@ const LOCATIONS_ARGS: &[crate::commands::Constraint] = &[crate::commands::is_uri
 #[derive(Default)]
 pub(super) struct GotoSymbol {
     /// `symbol-navigate-action-highlight`: the model, the range, and the serial its 350ms timer clears.
-    highlight: Option<(u32, Position, Position, usize)>,
+    pub(super) highlight: Option<(u32, Position, Position, usize)>,
     serial: usize,
     /// `SymbolNavigationService`: the 'goto' results F12 walks through and the current index (`hasSymbols`).
     navigation: Option<(ReferencesModel, usize)>,
@@ -336,21 +336,27 @@ impl Workbench {
         if highlight {
             let editor = self.editors.active().expect("just shown");
             let (start, end) = super::host_requests::range(editor, &json!({ "startLineNumber": range.start.0, "startColumn": range.start.1, "endLineNumber": range.end.0, "endColumn": range.end.1 }));
-            self.goto_symbol.serial += 1;
-            let serial = self.goto_symbol.serial;
-            self.goto_symbol.highlight = Some((editor.model_id, start, end, serial));
-            self.goto_symbol._highlight_timer = Some(cx.spawn(async move |workbench, cx| {
-                cx.background_executor().timer(std::time::Duration::from_millis(350)).await;
-                let _ = workbench.update(cx, |workbench, cx| {
-                    if workbench.goto_symbol.highlight.is_some_and(|highlight| highlight.3 == serial) {
-                        workbench.goto_symbol.highlight = None;
-                        cx.notify();
-                    }
-                });
-            }));
+            let model_id = editor.model_id;
+            self.highlight_symbol_range(model_id, start, end, cx);
         }
         cx.notify();
         true
+    }
+
+    /// The `symbol-navigate-action-highlight` decoration on `start..end` of model `model_id`, for 350ms.
+    pub(super) fn highlight_symbol_range(&mut self, model_id: u32, start: Position, end: Position, cx: &mut Context<Self>) {
+        self.goto_symbol.serial += 1;
+        let serial = self.goto_symbol.serial;
+        self.goto_symbol.highlight = Some((model_id, start, end, serial));
+        self.goto_symbol._highlight_timer = Some(cx.spawn(async move |workbench, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(350)).await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                if workbench.goto_symbol.highlight.is_some_and(|highlight| highlight.3 == serial) {
+                    workbench.goto_symbol.highlight = None;
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// editor.css `.symbolHighlight` on a line: the go to highlight's part of it.

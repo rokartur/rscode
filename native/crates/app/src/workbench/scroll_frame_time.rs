@@ -13,7 +13,7 @@ use config::service::Settings;
 use config::workspace::Workspace;
 use exthost::extension_management::UserExtensions;
 use gpui::{AppContext, HeadlessAppContext, InputEvent, Modifiers, Pixels, Point, ScrollDelta, ScrollEvent, TouchPhase, WindowHandle, point, px, size};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::host_sync::HostSync;
@@ -28,8 +28,9 @@ struct Fixture {
     window: WindowHandle<Workbench>,
 }
 
-/// A folder of 800 files and a 20000-line TypeScript file, opened with the built-in extensions, as `code <folder>`.
-fn fixture(name: &str) -> Fixture {
+/// A folder of 800 files and a 20000-line TypeScript file, opened with the built-in extensions, as `code <folder>`,
+/// `user_settings` the user's settings.json.
+fn fixture(name: &str, user_settings: &str) -> Fixture {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let extensions = exthost::scan::scan_builtin_extensions(&app_root.join("extensions")).unwrap();
     let theme = load_theme(&extensions, "Dark Modern").unwrap();
@@ -39,6 +40,7 @@ fn fixture(name: &str) -> Fixture {
     let folder = dir.join("folder");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), user_settings).unwrap();
     for index in 0..800 {
         std::fs::write(folder.join(format!("file{index:03}.ts")), "").unwrap();
     }
@@ -103,7 +105,7 @@ impl Fixture {
 #[test]
 #[ignore]
 fn explorer_scroll_frame_time() {
-    let mut fixture = fixture("explorer");
+    let mut fixture = fixture("explorer", "{}");
     fixture.run("workbench.view.explorer", Vec::new());
     fixture.frame(None);
     let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.explorer.scroll.bounds().center()).unwrap();
@@ -113,7 +115,7 @@ fn explorer_scroll_frame_time() {
 #[test]
 #[ignore]
 fn extensions_scroll_frame_time() {
-    let mut fixture = fixture("extensions");
+    let mut fixture = fixture("extensions", "{}");
     fixture.run("workbench.extensions.search", vec![Value::from("@builtin")]);
     fixture.frame(None);
     let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.extensions_viewlet.panes[0].scroll.0.borrow().base_handle.bounds().center()).unwrap();
@@ -123,11 +125,24 @@ fn extensions_scroll_frame_time() {
 #[test]
 #[ignore]
 fn editor_scroll_frame_time() {
-    let mut fixture = fixture("editor");
+    let mut fixture = fixture("editor", "{}");
     let file = fixture.dir.join("folder/large.ts");
     fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.open_file(file, true, window, cx)).unwrap();
     fixture.cx.run_until_parked();
     fixture.measure("Editor, 20000 lines", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
+}
+
+/// The editor of `editor_scroll_frame_time` tokenized by VS Code's tree-sitter grammar, its parse done.
+#[test]
+#[ignore]
+fn tree_sitter_editor_scroll_frame_time() {
+    let mut fixture = fixture("tree-sitter-editor", r#"{ "editor.experimental.preferTreeSitter.typescript": true }"#);
+    let file = fixture.dir.join("folder/large.ts");
+    fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.open_file(file, true, window, cx)).unwrap();
+    fixture.cx.run_until_parked();
+    let tree_sitter = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.editors.active().unwrap().document().tokens.is_tree_sitter()).unwrap();
+    assert!(tree_sitter);
+    fixture.measure("Editor, 20000 lines, tree-sitter", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
 }
 
 /// The editor of `editor_scroll_frame_time` with an extension's decorations on every line: a blame gutter as
@@ -136,7 +151,7 @@ fn editor_scroll_frame_time() {
 #[test]
 #[ignore]
 fn decorated_editor_scroll_frame_time() {
-    let mut fixture = fixture("decorated-editor");
+    let mut fixture = fixture("decorated-editor", "{}");
     let file = fixture.dir.join("folder/large.ts");
     fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.open_file(file, true, window, cx)).unwrap();
     fixture.cx.run_until_parked();
@@ -162,7 +177,7 @@ fn decorated_editor_scroll_frame_time() {
 #[test]
 #[ignore]
 fn settings_scroll_frame_time() {
-    let mut fixture = fixture("settings");
+    let mut fixture = fixture("settings", "{}");
     fixture.run("workbench.action.openSettings2", Vec::new());
     fixture.window
         .update(&mut fixture.cx, |workbench, _, cx| {
@@ -175,12 +190,106 @@ fn settings_scroll_frame_time() {
     fixture.measure("Settings, whole tree", point(px(900.), px(500.)), 100., |workbench| workbench.settings_editor.tree.logical_scroll_top().item_ix as f32);
 }
 
+/// Five repositories of 150 changes each, registered as the git extension registers them.
+fn register_repositories(fixture: &mut Fixture) {
+    fixture
+        .window
+        .update(&mut fixture.cx, |workbench, window, cx| {
+            for handle in 0..5u64 {
+                let root = format!("/w/repo{handle}");
+                let input = json!({ "scheme": "vscode-scm", "path": format!("git/scm{handle}/input") });
+                drop(workbench.handle_scm_request("$registerSourceControl", &[json!(handle), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": root }), Value::Null, input], window, cx));
+                let resources: Vec<Value> = (1..=150).map(|index| json!([index, { "scheme": "file", "path": format!("{root}/src/file{index:03}.ts") }, [null, null], "Modified", false, false, "", null, null, null])).collect();
+                drop(workbench.handle_scm_request("$registerGroups", &[json!(handle), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, resources]]]])], window, cx));
+            }
+        })
+        .unwrap();
+    fixture.cx.run_until_parked();
+}
+
+#[test]
+#[ignore]
+fn scm_scroll_frame_time() {
+    let mut fixture = fixture("scm", "{}");
+    register_repositories(&mut fixture);
+    fixture.run("workbench.view.scm", Vec::new());
+    fixture.frame(None);
+    let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.scrollable_handle("scm-list").bounds().center()).unwrap();
+    fixture.measure("Source Control, 750 changes", position, 5000., |workbench| f32::from(-workbench.scrollable_handle("scm-list").offset().y));
+}
+
+/// The focused Explorer scrolled beside Source Control in the secondary side bar, which must not draw again.
+#[test]
+#[ignore]
+fn explorer_beside_scm_scroll_frame_time() {
+    let mut fixture = fixture("explorer-beside-scm", "{}");
+    register_repositories(&mut fixture);
+    fixture.window.update(&mut fixture.cx, |workbench, window, cx| workbench.move_view_container("workbench.view.scm", super::layout::Part::AuxiliaryBar, window, cx)).unwrap();
+    fixture.run("workbench.view.explorer", Vec::new());
+    fixture.window.update(&mut fixture.cx, |workbench, window, cx| window.focus(&workbench.explorer.focus.clone(), cx)).unwrap();
+    fixture.frame(None);
+    let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.explorer.scroll.bounds().center()).unwrap();
+    fixture.measure("Explorer beside Source Control, 801 files", position, 5000., |workbench| f32::from(-workbench.explorer.scroll.offset().y));
+}
+
+#[test]
+#[ignore]
+fn problems_scroll_frame_time() {
+    let mut fixture = fixture("problems", "{}");
+    let file = fixture.dir.join("folder/large.ts");
+    fixture
+        .window
+        .update(&mut fixture.cx, |workbench, window, cx| {
+            workbench.open_file(file, true, window, cx);
+            let resource = workbench.editors.active().unwrap().document().uri_string();
+            let markers: Vec<Value> = (1..=3000).map(|line| json!({ "severity": 8, "message": format!("Cannot find name 'f{line}'."), "source": "ts", "code": "2304", "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 7 })).collect();
+            workbench.diagnostics.service.change_one("typescript", &resource, &markers, false);
+        })
+        .unwrap();
+    fixture.run("workbench.actions.view.problems", Vec::new());
+    fixture.frame(None);
+    let position = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.scrollable_handle("problems-tree").bounds().center()).unwrap();
+    fixture.measure("Problems, 3000 markers", position, 5000., |workbench| f32::from(-workbench.scrollable_handle("problems-tree").offset().y));
+}
+
+/// The editor scrolled while the Explorer has its file focused, among 40 expanded folders of 40 files: every
+/// `key_context` of the frame reads the focused row's keys.
+#[test]
+#[ignore]
+fn editor_beside_expanded_explorer_scroll_frame_time() {
+    let mut fixture = fixture("editor-expanded-explorer", "{}");
+    let folder = fixture.dir.join("folder");
+    for index in 0..40 {
+        let dir = folder.join(format!("dir{index:02}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in 0..40 {
+            std::fs::write(dir.join(format!("file{file:02}.ts")), "").unwrap();
+        }
+    }
+    // Past the folders' racy mtime window, so the Explorer reads them from its cache as it would a minute later.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let file = folder.join("large.ts");
+    fixture
+        .window
+        .update(&mut fixture.cx, |workbench, window, cx| {
+            workbench.open_file(file.clone(), true, window, cx);
+            let tree = workbench.folder.as_mut().unwrap();
+            for index in 0..40 {
+                tree.toggle(&folder.join(format!("dir{index:02}")));
+            }
+            tree.click_select(&file, false, false);
+        })
+        .unwrap();
+    fixture.cx.run_until_parked();
+    fixture.measure("Editor, the Explorer's file focused", point(px(900.), px(500.)), 5000., |workbench| workbench.editors.active().unwrap().scroll.top);
+}
+
 /// A key typed in the terminal panel, echoed by the shell, then drawn: each frame is one byte of output through
 /// `terminal_data` and the draw, over a full 10000-line scrollback. The gate is 16 ms at p95, a 60 Hz frame.
 #[test]
 #[ignore]
 fn terminal_typing_frame_time() {
-    let mut fixture = fixture("terminal");
+    let mut fixture = fixture("terminal", "{}");
     fixture.run("workbench.action.terminal.new", Vec::new());
     let id = fixture.window.update(&mut fixture.cx, |workbench, _, _| workbench.terminal_view.active_instance_id().unwrap()).unwrap();
     let output = |fixture: &mut Fixture, bytes: &[u8]| {

@@ -40,7 +40,7 @@ fn a_test_rows_context_menu_shows_and_runs_the_test_item_actions(cx: &mut TestAp
         }).collect();
         (titles, menu.args.clone())
     });
-    assert_eq!(titles, ["Run Test", "Debug Test", "Go to Test", "Turn on Continuous Run", "---", "Hide Test", "Start Continous Run Using...", "Execute Using Profile..."]);
+    assert_eq!(titles, ["Run Test", "Debug Test", "Go to Test", "Turn on Continuous Run", "---", "Hide Test", "Start Continuous Run Using...", "Execute Using Profile..."]);
     assert_eq!(args, [json!({ "$mid": 16, "tests": [{ "expand": 0, "item": { "extId": "c\0t", "label": "t", "tags": [], "uri": { "scheme": "file", "path": "/a.test.js" } } }] })]);
 
     workbench.update_in(cx, |workbench, window, cx| {

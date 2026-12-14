@@ -65,3 +65,29 @@ fn the_worker_finds_urls_with_utf16_columns() {
     let lines = vec!["é see https://x.y/z now".to_string()];
     assert_eq!(worker_links(&lines), json!({ "links": [{ "range": { "startLineNumber": 1, "startColumn": 7, "endLineNumber": 1, "endColumn": 20 }, "url": "https://x.y/z" }] }));
 }
+
+/// languageSelector.ts `score` is 0 for a model the host was not given: a webview panel's placeholder (Claude Code's
+/// `*` link provider was asked for it and failed "Unable to retrieve document from URI 'webview-panel:...'").
+#[gpui::test]
+fn an_extension_link_provider_is_not_asked_for_a_webview_panel(cx: &mut gpui::TestAppContext) {
+    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-links-webview-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "a\n").unwrap();
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.open_file(file.clone(), true, window, cx);
+        workbench.language_features.register(REGISTER, vec![json!(42), json!([{ "language": "*" }])]);
+        workbench
+    });
+    cx.run_until_parked();
+    let asked = |cx: &mut gpui::VisualTestContext| workbench.update(cx, |workbench, _| workbench.request_links().map(|(_, _, calls)| calls.into_iter().map(|(handle, _)| handle).collect::<Vec<_>>()));
+    assert!(asked(cx).unwrap().contains(&42), "the text file asks the extension");
+    let init = json!({ "title": "Preview", "panelOptions": {}, "webviewOptions": {} });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_webview_request("$createWebviewPanel", &[json!({ "id": "ext" }), json!("h1"), json!("preview"), init, json!({ "viewColumn": 0 })], window, cx)));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().scheme.clone())).as_deref(), Some(super::super::webview_panels::WEBVIEW_PANEL_SCHEME));
+    assert!(!asked(cx).unwrap_or_default().contains(&42), "the webview panel does not");
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -29,6 +29,18 @@ fn a_boolean_option_reads_like_upstream() {
     assert!(!validate(&FOLDING, json!("")));
 }
 
+/// editorOptions.ts `EditorFontWeight.validate`: the keywords, else `clampedInt` to 1..1000 with "normal" as default.
+#[test]
+fn the_font_weight_takes_keywords_or_a_clamped_number() {
+    assert_eq!(validate(&FONT_WEIGHT, Value::Null), gpui::FontWeight::NORMAL);
+    assert_eq!(validate(&FONT_WEIGHT, json!("normal")), gpui::FontWeight::NORMAL);
+    assert_eq!(validate(&FONT_WEIGHT, json!("bold")), gpui::FontWeight::BOLD);
+    assert_eq!(validate(&FONT_WEIGHT, json!("300")), gpui::FontWeight(300.));
+    assert_eq!(validate(&FONT_WEIGHT, json!(600)), gpui::FontWeight(600.));
+    assert_eq!(validate(&FONT_WEIGHT, json!(5000)), gpui::FontWeight(1000.));
+    assert_eq!(validate(&FONT_WEIGHT, json!("heavy")), gpui::FontWeight::NORMAL);
+}
+
 /// editorOptions.ts `EditorIntOption.clampedInt`: a string is `parseInt`, a number is clamped, anything else is the
 /// default.
 #[test]

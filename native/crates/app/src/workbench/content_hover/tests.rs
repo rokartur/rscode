@@ -157,6 +157,18 @@ fn the_sashes_resize_the_hover_until_its_next_result(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// codeEditorWidget.test.ts "issue #271597: an overflowing content widget as wide as the window keeps clear of both
+/// window edges" (1.150.0): in a window narrower than the hover's 750px, it stays 15px in from each edge.
+#[gpui::test]
+fn a_hover_wider_than_the_window_keeps_clear_of_both_window_edges(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _) = open(cx, "narrow");
+    cx.simulate_resize(size(gpui::px(600.), gpui::px(900.)));
+    show_markdown(&workbench, cx, &"lorem ipsum ".repeat(200));
+    let hover = cx.debug_bounds("content-hover").expect("the hover draws");
+    assert_eq!((f32::from(hover.left()), f32::from(hover.right())), (15., 585.));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// hoverCopyButton.ts `_copyContent`: the part's text goes to the clipboard and aria.ts `status` reads it out.
 #[gpui::test]
 fn the_copy_button_copies_the_part_and_announces_it(cx: &mut TestAppContext) {
@@ -720,5 +732,22 @@ fn the_recursive_hover_command_leaves_out_an_exclusive_provider(cx: &mut TestApp
     };
     assert_eq!(asked("_executeHoverProvider"), [json!(4)]);
     assert_eq!(asked("_executeHoverProvider_recursive"), [json!(3)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// markdownRenderer.ts `openLinkFromMarkdown` with `event.altKey` (#351415): Alt+click on a hover's file link opens
+/// it to the side, a plain click in the active group.
+#[gpui::test]
+fn alt_click_on_a_markdown_file_link_opens_it_to_the_side(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _) = open(cx, "alt-link");
+    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+    let link = config::uri::Uri::file(&dir.join("b.txt").to_string_lossy()).to_string(false);
+    let groups = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.group_ids_mru().len());
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_markdown_link(&link, window, cx));
+    assert_eq!(groups(cx), 1);
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_markdown_link(&link, window, cx));
+    cx.run_until_parked();
+    assert_eq!(groups(cx), 2);
     std::fs::remove_dir_all(dir).unwrap();
 }

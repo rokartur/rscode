@@ -114,8 +114,9 @@ impl Settings {
     /// `load` in a profile: its settings, tasks and mcp files.
     pub fn load_with_profile(registry: Registry, user_home: PathBuf, user_files: UserFiles, workspace: Option<Workspace>) -> Settings {
         let defaults = registry.default_model();
+        let default_context_keys = registry.cached_context_keys();
         let has_workspace = workspace.is_some();
-        let configuration = Configuration { defaults, has_workspace, ..Configuration::default() };
+        let configuration = Configuration { defaults, has_workspace, default_context_keys, ..Configuration::default() };
         let mut settings = Settings { registry, configuration, user_home, user_files, workspace, stamps: Vec::new(), trusted: true, policy_values: PolicyValues::new(), provider_folders: HashMap::new() };
         settings.configuration.application = settings.load_application();
         settings.configuration.local_user = settings.load_user();
@@ -132,8 +133,10 @@ impl Settings {
     /// `onDefaultConfigurationChanged` after extensions were added or removed: the defaults of the new registry.
     pub fn set_registry(&mut self, registry: Registry) -> Change {
         let defaults = registry.default_model();
+        let default_context_keys = registry.cached_context_keys();
         let change = compare(Some(&self.configuration.defaults), Some(&defaults));
         self.configuration.defaults = defaults;
+        self.configuration.default_context_keys = default_context_keys;
         self.configuration.layers_changed();
         self.registry = registry;
         let policy = policy_model(&self.registry, &self.policy_values);
@@ -453,9 +456,17 @@ impl Settings {
     }
 
     /// The folder of the local `resource`, as `IWorkspaceContextService.getWorkspaceFolder` finds `URI.file` of it: a
-    /// `file` folder, also under a nearer folder of another scheme at its path.
+    /// `file` folder, also under a nearer folder of another scheme at its path. A folder target passes the folder's own
+    /// path (`{ resource: folder.uri }`): at the path of folders of other schemes only, it is one of them, whose settings
+    /// only its file system provider writes, so `None`. A `file` folder at that path too keeps it, as the folders'
+    /// settings layers are keyed by path.
     fn folder_of(&self, resource: Option<&Path>) -> Option<&Path> {
-        self.workspace.as_ref()?.folder_of_resource("file", resource?)?.local_path()
+        let (workspace, resource) = (self.workspace.as_ref()?, resource?);
+        let mut at_path = workspace.folders.iter().filter(|folder| folder.fs_path() == resource).peekable();
+        if at_path.peek().is_some() && at_path.all(|folder| folder.local_path().is_none()) {
+            return None;
+        }
+        workspace.folder_of_resource("file", resource)?.local_path()
     }
 
     /// The settings, tasks, launch and mcp files whose changes `reload_changed_files` reads.
@@ -1343,5 +1354,16 @@ mod tests {
         let resource = root.join("folder/vfs/a.txt");
         assert_eq!(fixture.settings.get_value(Some("files.trimFinalNewlines"), &Overrides { resource: Some(&resource), ..Overrides::default() }), Some(json!(true)));
         assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&resource)), Some(Ok(root.join("folder/.vscode/settings.json"))));
+        // preferences.contribution.ts `_workbench.action.openFolderSettings` of the vfs folder targets that folder, not the
+        // `file` folder around it.
+        let vfs = root.join("folder/vfs");
+        assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&vfs)), None);
+        let written = fixture.settings.update_value("files.trimFinalNewlines", Some(&json!(false)), Target::WorkspaceFolder, Some(&vfs), &[]);
+        assert_eq!(written.err().as_deref(), Some("Unable to write to Folder Settings because no resource is provided."));
+        // A `file` folder at the vfs folder's path too: the shared path is the `file` folder's.
+        let mut both = workspace(&root);
+        both.folders.push(WorkspaceFolder::file(vfs.clone(), "local".into()));
+        fixture.settings = Settings::load(Registry::with_extensions(&[]), root.join("User"), Some(both));
+        assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&vfs)), Some(Ok(vfs.join(".vscode/settings.json"))));
     }
 }

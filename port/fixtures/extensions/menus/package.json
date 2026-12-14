@@ -85,6 +85,10 @@
 				"title": "Port Open Multi Diff"
 			},
 			{
+				"command": "port.menus.openMultiDiffFiles",
+				"title": "Port Open Multi Diff Files"
+			},
+			{
 				"command": "port.menus.keepAll",
 				"title": "Port Keep All"
 			},

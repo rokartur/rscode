@@ -16,6 +16,11 @@ impl InvalidLines {
         self.ranges.is_empty()
     }
 
+    pub fn contains(&self, value: usize) -> bool {
+        let index = self.ranges.partition_point(|range| range.end <= value);
+        self.ranges.get(index).is_some_and(|range| range.start <= value)
+    }
+
     pub fn delete(&mut self, value: usize) {
         let Some(index) = self.ranges.iter().position(|range| range.contains(&value)) else { return };
         let range = self.ranges[index].clone();

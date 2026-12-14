@@ -2,6 +2,26 @@
 
 `port/tools/pixel-check` on the Mac Studio: the reference workbench captured through CDP (`port/tools/ref-screenshot`, 1024x768 at 2x, frozen: solid cursor, reduced motion, no startup editor, `chat.disableAIFeatures`) against the port's frame read back from Metal (`code-gpui --theme <id> --screenshot`, built with `--features screenshot`). Neither capture needs Screen Recording permission. Diff: `native/crates/pixeldiff`, threshold 0, anti-aliased pixels counted apart.
 
+## Completion check, milestone 29
+
+Full `port/tools/pixel-check` on the Studio host lane against `~/Developer/vscode-ref-1.150.0` at m29/integrate with every M29 session merged plus 3b78f1ff530, fresh release build, default 10 windows (2026-12-12).
+
+| window | dark | light | hc | hclight |
+|---|---|---|---|---|
+| empty | 129760 | 129583 | 126376 | 126348 |
+| folder | 130086 | 129863 | 126742 | 126620 |
+| file | 7864 | 4934 | 2933 | 3635 |
+| main | 8313 | 4836 | 2420 | 3450 |
+| multiroot | 130196 | 129903 | 126837 | 126661 |
+| folded | 73870 | 11952 | 4614 | 6331 |
+| find | 10775 | 17789 | 6523 | 19334 |
+| quickopen | 41994 | 61762 | 5040 | 16335 |
+| split | 13403 | 8474 | 4996 | 9719 |
+| panel | 13902 | 12665 | 19732 | 22408 |
+
+- Fixed: 1.150.0's floatingPanels.css gives the side bar part `surface.background` and only its `.content` `sideBar.background`, so the 1px transparent seam at the activity bar shows white in Light Modern; the port drew the whole card in the side bar's #F8F8F8 (3b78f1ff530, side_bar.rs `side_bar`). Before: file light 7728, main light 7630, folder light 132657 and about 2,800 more in every light window with a side bar.
+- No regression: every window is within about 400 pixels of the milestone 21 completion check; main hc is 1,550 lower. The causes recorded there (the RSCode letterpress, gpui-fast's 8-bit premultiplied fills in folded dark, the quick input's backdrop blur) are what is left.
+
 ## Completion check, milestone 21
 
 Full `port/tools/pixel-check` on the Studio host lane against `~/Developer/vscode-ref-1.148.0` (`REF` and `VSCODE_GPUI_EXTENSIONS` set to it) at 379a98dd13c (branch m21-uplift-rest, every M21 item in), fresh release build, default 10 windows (2026-12-10).

@@ -20,6 +20,17 @@ fn added_entries_come_first_and_replace_stored_ones_ignoring_case() {
     assert_eq!(recent.files, [json!({ "fileUri": "file:///One/a.txt", "label": "~/a.txt" })]);
 }
 
+/// The settings import keeps the port's own entries first and drops the imported ones it already has.
+#[test]
+fn appended_entries_come_after_the_stored_ones() {
+    let mut shared = Storage::in_memory();
+    add(&mut shared, vec![entry(Kind::Folder, Path::new("/Mine"), None)]);
+    append(&mut shared, vec![entry(Kind::Folder, Path::new("/Theirs"), None), entry(Kind::Folder, Path::new("/mine"), None), entry(Kind::File, Path::new("/Theirs/a.txt"), None)]);
+    let recent = load(&mut shared);
+    assert_eq!(recent.workspaces.iter().map(location).collect::<Vec<_>>(), ["file:///Mine", "file:///Theirs"]);
+    assert_eq!(recent.files.iter().map(location).collect::<Vec<_>>(), ["file:///Theirs/a.txt"]);
+}
+
 #[test]
 fn a_new_entry_without_label_keeps_the_stored_label() {
     let mut shared = Storage::in_memory();

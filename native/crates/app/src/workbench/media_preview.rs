@@ -72,6 +72,9 @@ pub(super) fn media_preview_contributions() -> Vec<Contribution> {
         patterns: vec![pattern.to_owned()],
         rank: RANK_BUILTIN,
         diff_rank: RANK_BUILTIN,
+        when: None,
+        max_file_size: None,
+        accessibility_help: None,
     };
     vec![
         contribution(IMAGE_PREVIEW_EDITOR_ID, "Image Preview", IMAGE_PREVIEW_FILE_PATTERN),

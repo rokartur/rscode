@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{Cell, FeatureData, feature_data, features};
+use super::{Cell, ColumnWidths, FeatureData, feature_data, features, table_column_widths};
 
 fn rows(data: FeatureData) -> (Vec<&'static str>, Vec<Vec<Cell>>) {
     match data {
@@ -150,4 +150,24 @@ fn views_list_every_location_by_id() {
     let (headers, rows) = rows(feature_data(&manifest, "views"));
     assert_eq!(headers, ["ID", "Name", "Where"]);
     assert_eq!(rows, [[text("a.view"), text("View"), text("test")], [text("z.tree"), text("Tree"), text("explorer")]]);
+}
+
+fn columns(widths: &[(f32, f32)]) -> Vec<ColumnWidths> {
+    widths.iter().map(|&(min, max)| ColumnWidths { min, max }).collect()
+}
+
+/// extensionEditor.test.ts "wraps the long words of the tables of the Features tab when they would hide columns, like
+/// in the extension pages of the Agents window, and lays them out naturally otherwise" (#351603): a table whose
+/// narrowest columns overflow narrows its widest ones to an equal share of what the others leave.
+#[test]
+fn a_table_too_narrow_for_its_long_words_narrows_its_widest_columns() {
+    assert_eq!(table_column_widths(&columns(&[(300., 320.), (50., 400.), (400., 420.)]), 600.), [275., 50., 275.]);
+}
+
+/// Chromium's auto layout of a `width: 100%` table, which `fitTableToWidth` leaves alone when the narrowest columns fit.
+#[test]
+fn a_table_that_fits_lays_its_columns_out_naturally() {
+    assert_eq!(table_column_widths(&columns(&[(10., 50.), (10., 150.)]), 400.), [100., 300.]);
+    assert_eq!(table_column_widths(&columns(&[(10., 110.), (10., 10.)]), 70.), [60., 10.]);
+    assert_eq!(table_column_widths(&columns(&[(10., 50.), (10., 150.)]), 0.), [50., 150.], "not laid out yet");
 }

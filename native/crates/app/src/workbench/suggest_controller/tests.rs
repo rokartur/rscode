@@ -432,3 +432,130 @@ fn the_list_and_the_details_scroll_with_scrollbars(cx: &mut TestAppContext) {
     assert_eq!(wheel(ListId::Scrollable("suggest-details-body"), cx), 50.);
     assert_eq!(wheel(ListId::Suggest, cx), (50. / crate::editor::LINE_HEIGHT).round() * crate::editor::LINE_HEIGHT);
 }
+
+/// A completion provider of the reopenOnDelete cases: its handle, trigger characters, labels and `incomplete`.
+struct TestProvider {
+    handle: u64,
+    trigger_characters: &'static [&'static str],
+    labels: &'static [&'static str],
+    incomplete: bool,
+}
+
+/// suggestModel.test.ts `mentionSupport`: `abc` and `index` for the word at the cursor, triggered by `@`, incomplete.
+const MENTIONS: TestProvider = TestProvider { handle: 20, trigger_characters: &["@"], labels: &["abc", "index"], incomplete: true };
+
+/// suggestModel.test.ts `recordSuggestions`: types the keys into an empty editor with the settings and records after
+/// each key the suggestions that show, or that they are closed.
+fn record_suggestions(cx: &mut TestAppContext, name: &str, providers: &[TestProvider], settings: &[(&str, Value)], keys: &[&str]) -> Vec<String> {
+    let (workbench, cx, receiver, _) = crate::workbench::goto_symbol::tests::open(cx, name, "");
+    workbench.update(cx, |workbench, _| {
+        for provider in providers {
+            workbench.language_features.register("$registerCompletionsProvider", vec![json!(provider.handle), json!("*"), json!(provider.trigger_characters), json!(false)]);
+        }
+        for (key, value) in settings {
+            workbench.update_setting(key, value.clone());
+        }
+    });
+    // `_currentSelection` starts at the editor's selection; a cursor command in the empty file moves nothing.
+    workbench.update(cx, |workbench, cx| workbench.suggest_editor_changed(false, "keyboard", cx));
+    let mut transcript = Vec::new();
+    for key in keys {
+        match *key {
+            "Backspace" => run(&workbench, cx, "deleteLeft"),
+            "Left" => run(&workbench, cx, "cursorLeft"),
+            "Right" => run(&workbench, cx, "cursorRight"),
+            "Escape" => run(&workbench, cx, "hideSuggestWidget"),
+            "TurnOffReopenOnDelete" => {
+                workbench.update(cx, |workbench, _| workbench.update_setting("editor.suggest.reopenOnDelete", json!(false)));
+                continue;
+            }
+            key => type_text(&workbench, cx, key),
+        }
+        answer_completions(&workbench, &receiver, providers, cx);
+        let shown = shown(&workbench, cx);
+        let text = text(&workbench, cx);
+        transcript.push(match shown.is_empty() {
+            true => format!("{text}: closed"),
+            false => format!("{text}: {}", shown.join(", ")),
+        });
+    }
+    transcript
+}
+
+/// Answers the `$provideCompletionItems` calls with the provider's labels over the word at the cursor, until none comes.
+fn answer_completions(workbench: &gpui::Entity<Workbench>, receiver: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, providers: &[TestProvider], cx: &mut VisualTestContext) {
+    loop {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        let messages: Vec<_> = receiver.try_iter().filter(|message| message.method == "$provideCompletionItems").collect();
+        if messages.is_empty() {
+            return;
+        }
+        let (head, word) = workbench.read_with(cx, |workbench, _| {
+            let editor = workbench.editors.active().unwrap();
+            let head = editor.selection().head.column;
+            (head, editor.document().word_at(&workbench.languages, 0, head).filter(|word| word.start < head).map_or(head, |word| word.start))
+        });
+        let at = |column: usize| json!({ "startLineNumber": 1, "startColumn": column + 1, "endLineNumber": 1, "endColumn": head + 1 });
+        for message in messages {
+            let provider = providers.iter().find(|provider| json!(provider.handle) == message.args[0]).expect("a test provider");
+            let items: Vec<Value> = provider.labels.iter().map(|label| json!({ "a": label, "b": crate::suggest::KIND_TEXT, "h": label, "j": at(word) })).collect();
+            _ = message.reply.expect("a call").send(Ok(json!({ "a": at(head), "b": items, "c": provider.incomplete })));
+        }
+        cx.run_until_parked();
+    }
+}
+
+/// suggestModel.test.ts "reopenOnDelete brings back suggestions on Backspace".
+#[gpui::test]
+fn reopen_on_delete_brings_back_suggestions_on_backspace(cx: &mut TestAppContext) {
+    let trigger = |reopen: bool| vec![("editor.quickSuggestions", json!(false)), ("editor.suggest.reopenOnDelete", json!(reopen))];
+    let quick = |reopen: bool| vec![("editor.quickSuggestions", json!(true)), ("editor.quickSuggestionsDelay", json!(0)), ("editor.suggest.reopenOnDelete", json!(reopen))];
+    let trigger_keys = ["@", "i", "q", "Backspace", "Backspace"];
+    assert_eq!(record_suggestions(cx, "reopen-trigger-off", &[MENTIONS], &trigger(false), &trigger_keys), ["@: abc, index", "@i: index", "@iq: closed", "@i: closed", "@: closed"]);
+    assert_eq!(record_suggestions(cx, "reopen-quick-off", &[MENTIONS], &quick(false), &["i", "q", "Backspace"]), ["i: index", "iq: closed", "i: closed"]);
+    // Backspace after nothing matched does what it does while suggestions show, and Backspace back to the trigger
+    // character retriggers it rather than closing suggestions.
+    assert_eq!(record_suggestions(cx, "reopen-trigger-on", &[MENTIONS], &trigger(true), &trigger_keys), ["@: abc, index", "@i: index", "@iq: closed", "@i: index", "@: abc, index"]);
+    assert_eq!(record_suggestions(cx, "reopen-quick-on", &[MENTIONS], &quick(true), &["i", "q", "Backspace"]), ["i: index", "iq: closed", "i: index"]);
+}
+
+/// suggestModel.test.ts "reopenOnDelete does not bring back suggestions after Escape, cursor keys, typing past the
+/// text, or turning it off".
+#[gpui::test]
+fn reopen_on_delete_does_not_bring_back_suggestions_after_escape_cursor_keys_typing_past_or_turning_it_off(cx: &mut TestAppContext) {
+    let settings = [("editor.quickSuggestions", json!(false)), ("editor.suggest.reopenOnDelete", json!(true))];
+    let mut record = |name: &str, keys: &[&str]| record_suggestions(cx, name, &[MENTIONS], &settings, keys);
+    assert_eq!(record("reopen-escape", &["@", "i", "Escape", "Backspace"]), ["@: abc, index", "@i: index", "@i: closed", "@: closed"]);
+    assert_eq!(record("reopen-cursor-keys", &["@", "i", "q", "Left", "Right", "Backspace"]), ["@: abc, index", "@i: index", "@iq: closed", "@iq: closed", "@iq: closed", "@i: closed"]);
+    assert_eq!(record("reopen-typed-past", &["@", "q", " ", "a", "b", "Backspace"]), ["@: abc, index", "@q: closed", "@q : closed", "@q a: closed", "@q ab: closed", "@q a: closed"]);
+    assert_eq!(record("reopen-cursor-key-back", &["@", "i", "Left"]), ["@: abc, index", "@i: index", "@i: closed"]);
+    assert_eq!(record("reopen-turned-off", &["@", "i", "q", "TurnOffReopenOnDelete", "Backspace"]), ["@: abc, index", "@i: index", "@iq: closed", "@i: closed"]);
+}
+
+/// suggestModel.test.ts "reopenOnDelete brings back only suggestions that showed, from the providers that they came
+/// from": trigger characters with nothing to suggest, and a provider of words without trigger characters.
+#[gpui::test]
+fn reopen_on_delete_brings_back_only_suggestions_that_showed_from_their_providers(cx: &mut TestAppContext) {
+    const NOTHING: TestProvider = TestProvider { handle: 21, trigger_characters: &[" ", "."], labels: &[], incomplete: false };
+    const WORDS: TestProvider = TestProvider { handle: 22, trigger_characters: &[], labels: &["these", "item"], incomplete: false };
+    let settings = [("editor.quickSuggestions", json!(false)), ("editor.suggest.reopenOnDelete", json!(true))];
+    let mut record = |name: &str, keys: &[&str]| record_suggestions(cx, name, &[NOTHING, WORDS, MENTIONS], &settings, keys);
+    let typed = ["t: closed", "te: closed", "tex: closed", "text: closed"];
+    assert_eq!(record("reopen-space", &["t", "e", "x", "t", " ", "Backspace", "Backspace", "Backspace"]), [&typed[..], &["text : closed", "text: closed", "tex: closed", "te: closed"]].concat());
+    assert_eq!(record("reopen-period", &["t", "e", "x", "t", ".", "Backspace", "Backspace", "Backspace"]), [&typed[..], &["text.: closed", "text: closed", "tex: closed", "te: closed"]].concat());
+    // The first Backspace finds nothing either, and the word provider never joins the mentions.
+    assert_eq!(record("reopen-typo", &["@", "i", "q", "x", "Backspace", "Backspace"]), ["@: abc, index", "@i: index", "@iq: closed", "@iqx: closed", "@iq: closed", "@i: index"]);
+}
+
+/// suggestModel.test.ts "reopenOnDelete brings back suggestions that another trigger character added to".
+#[gpui::test]
+fn reopen_on_delete_brings_back_suggestions_another_trigger_character_added_to(cx: &mut TestAppContext) {
+    const MEMBERS: TestProvider = TestProvider { handle: 23, trigger_characters: &["@"], labels: &["foo.bar"], incomplete: false };
+    const PROPERTIES: TestProvider = TestProvider { handle: 24, trigger_characters: &["."], labels: &["bar"], incomplete: false };
+    let settings = [("editor.quickSuggestions", json!(false)), ("editor.suggest.reopenOnDelete", json!(true))];
+    assert_eq!(
+        record_suggestions(cx, "reopen-added", &[MEMBERS, PROPERTIES], &settings, &["@", "f", ".", "b", "q", "Backspace"]),
+        ["@: foo.bar", "@f: foo.bar", "@f.: foo.bar, bar", "@f.b: foo.bar, bar", "@f.bq: closed", "@f.b: bar, foo.bar"]
+    );
+}

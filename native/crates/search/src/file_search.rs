@@ -287,7 +287,7 @@ fn rg_args(query: &Query, folder_query: &FolderQuery, exclude: &Expression, excl
     };
     let mut sibling_clauses = Expression::new();
     match exclude_exceptions {
-        Some(exceptions) => ripgrep::exclude_exception_globs(exceptions).into_iter().for_each(&mut push_glob),
+        Some(exceptions) => ripgrep::exclude_exception_globs(exceptions, query.ignore_glob_case).into_iter().for_each(&mut push_glob),
         None => {
             let mut include = query.include_pattern.clone().unwrap_or_default();
             include.extend(folder_query.include_pattern.clone().unwrap_or_default());

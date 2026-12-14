@@ -26,7 +26,7 @@ mod tests;
 
 /// listView.ts and the DomScrollableElements leave `verticalScrollbarSize` and `horizontalScrollbarSize` at
 /// scrollableElement.ts's global default, which modernUI.contribution.ts sets to `MODERN_UI_SCROLLBAR_SIZE`.
-const SCROLLBAR_SIZE: f32 = 8.;
+pub(super) const SCROLLBAR_SIZE: f32 = 8.;
 /// roundedCorners.css: cornerRadius.small on every `.scrollbar > .slider` under Modern UI.
 pub(super) const SLIDER_RADIUS: f32 = 4.;
 /// scrollableElement.ts `HIDE_TIMEOUT`.
@@ -208,13 +208,27 @@ impl Workbench {
             .child(self.list_scroll_layer(list, cx))
     }
 
+    /// The scroll layer of a page that scrolls in `handle` but takes no wheel of its own (`overflow_hidden`), as a
+    /// DomScrollableElement over an `overflow: hidden` element does.
+    pub(super) fn page_scroll_layer(&self, id: &'static str, handle: &ScrollHandle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        self.list_scrolls.handles.borrow_mut().insert(id, handle.clone());
+        self.list_scroll_layer(ListId::Page(id), cx)
+    }
+
     #[cfg(test)]
     pub(super) fn scrollable_drawn(&self, id: &str) -> bool {
         self.list_scrolls.handles.borrow().contains_key(id)
     }
 
-    fn scrollable_handle(&self, id: &'static str) -> ScrollHandle {
+    pub(super) fn scrollable_handle(&self, id: &'static str) -> ScrollHandle {
         self.list_scrolls.handles.borrow_mut().entry(id).or_default().clone()
+    }
+
+    /// The part of list `id`'s content to build rows for, listView.ts `render`'s range: the window's height bounds the
+    /// view, and 110px (five 22px rows) above it make up for content above the rows in the same scrollable (the SCM input).
+    pub(super) fn list_view_range(&self, id: &'static str, window: &Window) -> std::ops::Range<f32> {
+        let scroll_top = -f32::from(self.scrollable_handle(id).offset().y);
+        scroll_top - 110.0..scroll_top + f32::from(window.viewport_size().height)
     }
 
     /// `Scrollable.validateScrollPosition`: clamped to the content. Returns whether it moved.
@@ -291,7 +305,10 @@ impl Workbench {
 
     fn list_scrolled(&mut self, list: ListId, cx: &mut Context<Self>) {
         // Chromium's mouse move after a scroll leaves the row the content took from under the pointer; GPUI sends none.
-        self.leave_hover_target(cx);
+        // A hover's own contents take no target from under it.
+        if list != ListId::Scrollable(super::hover::HOVER_CONTENTS) {
+            self.leave_hover_target(cx);
+        }
         self.reveal_list_scrollbars(list, cx);
     }
 
@@ -300,7 +317,7 @@ impl Workbench {
         let scroll = self.list_scroll(list);
         scroll.bars.set_shown(true, Instant::now());
         scroll.hide_timer = None;
-        if !scroll.bars.mouse_over && scroll.drag.is_none() {
+        if !scroll.bars.mouse_over && !scroll.bars.edge_hover && scroll.drag.is_none() {
             scroll.hide_timer = Some(cx.spawn(async move |workbench, cx| {
                 cx.background_executor().timer(HIDE_TIMEOUT).await;
                 workbench.update(cx, |workbench, cx| workbench.hide_list_scrollbars(list, cx)).ok();
@@ -311,7 +328,7 @@ impl Workbench {
 
     fn hide_list_scrollbars(&mut self, list: ListId, cx: &mut Context<Self>) {
         let scroll = self.list_scroll(list);
-        if !scroll.bars.mouse_over && scroll.drag.is_none() {
+        if !scroll.bars.mouse_over && !scroll.bars.edge_hover && scroll.drag.is_none() {
             scroll.bars.set_shown(false, Instant::now());
             self.notify_list_view(list, cx);
         }
@@ -329,7 +346,7 @@ impl Workbench {
     pub(super) fn list_wheel(&mut self, list: ListId, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (x, y) = match event.delta {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
-            ScrollDelta::Lines(delta) => (delta.x, delta.y),
+            ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => (delta.x, delta.y),
         };
         if let ListId::EditorTabs { group, .. } = list
             && self.switch_tab_by_wheel(group, event, window, cx)
@@ -382,10 +399,10 @@ impl Workbench {
     }
 
     /// Whether the wheel would move the list from where it is.
-    fn list_takes_wheel(&self, list: ListId, event: &ScrollEvent) -> bool {
+    pub(super) fn list_takes_wheel(&self, list: ListId, event: &ScrollEvent) -> bool {
         let (x, y) = match event.delta {
             ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
-            ScrollDelta::Lines(delta) => (delta.x, delta.y),
+            ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => (delta.x, delta.y),
         };
         let (_, delta_top) = wheel_scroll_delta(x, y, event.modifiers.alt, 1., 5.);
         let scroller = self.list_scroller(list);
@@ -461,6 +478,8 @@ impl Workbench {
         let vertical_bar = (vertical_size > 0.).then(|| Scrollbar::new(horizontal_size, height, height + max.y, position.y));
         let horizontal_bar = horizontal.then(|| Scrollbar::new(vertical_size, width, width + max.x, position.x));
         let tabs = matches!(list, ListId::EditorTabs { .. });
+        // review.css (#350780): a floating comment thread's scrollbar keeps 4px clear of the window's border.
+        let bar_inset = if matches!(list, ListId::CommentThread { .. }) { 4. } else { 0. };
         let scroll_by_page = !tabs && self.setting("workbench.list.scrollByPage") == json!(true);
         // gotoErrorWidget.ts and compressedVirtualizedScrollView.ts create theirs with `useShadows: false`.
         let shadow = (position.y > 0. && !matches!(list, ListId::MarkerMessage | ListId::MultiDiff(_))).then(|| self.scroll_shadow());
@@ -489,7 +508,7 @@ impl Workbench {
                 for (axis, bar) in bars {
                     let Some(bar) = bar else { continue };
                     let track = match axis {
-                        Axis::Vertical => Bounds::new(point(bounds.right() - px(vertical_size), bounds.top()), size(px(vertical_size), px(bar.track))),
+                        Axis::Vertical => Bounds::new(point(bounds.right() - px(vertical_size + bar_inset), bounds.top()), size(px(vertical_size), px(bar.track))),
                         // tabs.css: the Modern UI tabs' scrollbar sits on the strip's top edge.
                         Axis::Horizontal if tabs => Bounds::new(bounds.origin, size(px(bar.track), px(horizontal_size))),
                         Axis::Horizontal => Bounds::new(point(bounds.left(), bounds.bottom() - px(horizontal_size)), size(px(bar.track), px(horizontal_size))),
@@ -499,16 +518,22 @@ impl Workbench {
                         tracks.push((window.insert_hitbox(track, HitboxBehavior::BlockMouse), track, axis, bar));
                     }
                 }
-                (list_hitbox, tracks)
+                // Above the tracks: the edge's probe of a vertical track at the window's right card margin.
+                let edge = vertical_bar.map(|bar| (Bounds::new(point(bounds.right() - px(vertical_size + bar_inset), bounds.top()), size(px(vertical_size), px(bar.track))), bar));
+                let edge = edge.filter(|(track, _)| super::edge_scrollbar::at_window_edge(*track, window)).map(|(track, bar)| (track, window.insert_hitbox(track, HitboxBehavior::Normal), bar));
+                (list_hitbox, tracks, edge)
             },
-            move |_, (list_hitbox, tracks), window, cx| {
+            move |_, (list_hitbox, tracks, edge), window, cx| {
                 // The bars are laid out from the list's bounds of the frame before, and a list may prepaint after this
                 // layer: one measured differently draws again.
                 if scroller.bounds() != bounds || scroller.max_position() != max {
                     super::part_view::redraw_after_frame(window, cx);
                 }
                 let view = window.current_view();
-                workbench.update(cx, |workbench, _| workbench.list_scroll(list).view = Some(view));
+                workbench.update(cx, |workbench, _| {
+                    workbench.list_scroll(list).view = Some(view);
+                    workbench.note_edge_track(super::edge_scrollbar::EdgeTarget::List(list), edge);
+                });
                 let mut sliders = Vec::new();
                 for (hitbox, track, axis, bar) in &tracks {
                     // multieditortabscontrol.css: the tabs' scrollbar is `cursor: default` in the pointer strip.
@@ -608,6 +633,16 @@ impl Workbench {
         Some((scroll.bars.mouse_over, scroll.hover_changed?))
     }
 
+    /// scrollableElement.ts `setEdgeHover`: the window's edge beside the vertical track reveals the scrollbars and keeps
+    /// them while the pointer stays there.
+    pub(super) fn set_list_edge_hover(&mut self, list: ListId, hovered: bool, cx: &mut Context<Self>) {
+        self.list_scroll(list).bars.edge_hover = hovered;
+        match hovered {
+            true => self.reveal_list_scrollbars(list, cx),
+            false => self.hide_list_scrollbars(list, cx),
+        }
+    }
+
     fn list_mouse_over(&mut self, list: ListId, over: bool, cx: &mut Context<Self>) {
         let scroll = self.list_scroll(list);
         scroll.bars.mouse_over = over;
@@ -620,7 +655,7 @@ impl Workbench {
 
     /// abstractScrollbar.ts `_onPointerDown`: off the slider the track jumps (a page with `scrollByPage`, else
     /// centering the slider on the pointer), then the slider follows the pointer.
-    fn press_list_scrollbar(&mut self, list: ListId, axis: Axis, bar: Scrollbar, offset: f32, pointer: f32, scroll_by_page: bool, cx: &mut Context<Self>) {
+    pub(super) fn press_list_scrollbar(&mut self, list: ListId, axis: Axis, bar: Scrollbar, offset: f32, pointer: f32, scroll_by_page: bool, cx: &mut Context<Self>) {
         let scroller = self.list_scroller(list);
         let position = scroller.position();
         let size = scroller.bounds().size;

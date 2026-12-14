@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -28,6 +29,8 @@ pub struct Configuration {
     pub(crate) consolidated: RefCell<HashMap<FolderAndLanguage, ConfigurationModel>>,
     /// `context_keys`, dropped with the merged models.
     pub(crate) context_keys: RefCell<Option<HashMap<String, Value>>>,
+    /// Precomputed `config.*` context keys for `defaults` when all override layers are empty.
+    pub(crate) default_context_keys: Option<Arc<HashMap<String, Value>>>,
 }
 
 type FolderAndLanguage = (Option<PathBuf>, Option<String>);
@@ -61,8 +64,17 @@ pub struct Layer {
 impl Configuration {
     /// `getValue(section, overrides)`.
     pub fn get_value(&self, section: Option<&str>, overrides: &Overrides) -> Option<Value> {
-        let folder = self.folder_for(overrides.resource).map(Path::to_path_buf);
-        let key = (folder, overrides.override_identifier.map(str::to_string));
+        let folder = self.folder_for(overrides.resource);
+        if overrides.override_identifier.is_none()
+            && self.application.keys.is_empty()
+            && self.local_user.keys.is_empty()
+            && self.workspace.keys.is_empty()
+            && self.policy.keys.is_empty()
+            && folder.and_then(|folder| self.folders.iter().find(|(path, _)| path == folder)).is_none_or(|(_, model)| model.keys.is_empty())
+        {
+            return self.defaults.get_value(section);
+        }
+        let key = (folder.map(Path::to_path_buf), overrides.override_identifier.map(str::to_string));
         let mut consolidated = self.consolidated.borrow_mut();
         consolidated.entry(key).or_insert_with(|| self.consolidated(overrides)).get_value(section)
     }
@@ -76,12 +88,21 @@ impl Configuration {
     /// contextKeyService.ts `ConfigAwareContextValuesContainer`: `config.<setting>` is the setting's value, one key per
     /// value that is not an object. Kept until a layer changes: the workbench asks for them several times a frame.
     pub fn context_keys(&self) -> HashMap<String, Value> {
+        let empty_overrides = self.application.keys.is_empty() && self.local_user.keys.is_empty() && self.workspace.keys.is_empty() && self.policy.keys.is_empty();
+        if empty_overrides && let Some(keys) = &self.default_context_keys {
+            return (**keys).clone();
+        }
         let mut cached = self.context_keys.borrow_mut();
         cached
             .get_or_insert_with(|| {
                 let mut keys = HashMap::new();
-                if let Some(Value::Object(sections)) = self.get_value(None, &Overrides::default()) {
-                    insert_context_keys("config", sections, &mut keys);
+                if empty_overrides {
+                    insert_context_keys("config", &self.defaults.contents, &mut keys);
+                } else {
+                    let key = (None, None);
+                    let mut consolidated = self.consolidated.borrow_mut();
+                    let model = consolidated.entry(key).or_insert_with(|| self.consolidated(&Overrides::default()));
+                    insert_context_keys("config", &model.contents, &mut keys);
                 }
                 keys
             })
@@ -113,11 +134,21 @@ impl Configuration {
     /// `getConsolidatedConfigurationModel`: defaults, then application, user, workspace and the folder the resource is in,
     /// then the `[language]` block, then the policy values.
     fn consolidated(&self, overrides: &Overrides) -> ConfigurationModel {
-        let mut layers = vec![self.application.clone(), self.local_user.clone(), self.workspace.clone()];
-        if let Some(folder) = self.folder_model_for(overrides.resource) {
+        let folder = self.folder_model_for(overrides.resource);
+        let mut layers = Vec::with_capacity(4);
+        if !self.application.keys.is_empty() {
+            layers.push(self.application.clone());
+        }
+        if !self.local_user.keys.is_empty() {
+            layers.push(self.local_user.clone());
+        }
+        if !self.workspace.keys.is_empty() {
+            layers.push(self.workspace.clone());
+        }
+        if let Some(folder) = folder.filter(|folder| !folder.keys.is_empty()) {
             layers.push(folder.clone());
         }
-        let merged = self.defaults.merge(&layers);
+        let merged = if layers.is_empty() { self.defaults.clone() } else { self.defaults.merge(&layers) };
         let mut merged = match overrides.override_identifier {
             Some(identifier) => merged.override_for(identifier),
             None => merged,
@@ -208,12 +239,12 @@ impl Configuration {
 }
 
 /// The settings below `prefix` as `prefix.<section>.<key>` context keys, one per value that is not an object.
-fn insert_context_keys(prefix: &str, sections: serde_json::Map<String, Value>, context: &mut HashMap<String, Value>) {
+pub(crate) fn insert_context_keys(prefix: &str, sections: &serde_json::Map<String, Value>, context: &mut HashMap<String, Value>) {
     for (key, value) in sections {
         let key = format!("{prefix}.{key}");
         match value {
             Value::Object(children) => insert_context_keys(&key, children, context),
-            value => drop(context.insert(key, value)),
+            value => drop(context.insert(key, value.clone())),
         }
     }
 }

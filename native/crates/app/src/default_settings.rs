@@ -177,7 +177,7 @@ fn parse_setting(key: &str, property: &Property, target: Target) -> Option<Setti
         value: property.default.clone(),
         description: description.split('\n').map(str::to_string).collect(),
         description_is_markdown: text("markdownDescription").is_some(),
-        schema: schema.clone(),
+        schema: (**schema).clone(),
         scope: Some(property.scope),
         restricted: property.restricted,
         extension_id: property.source.clone(),

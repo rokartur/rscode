@@ -1,7 +1,5 @@
 // src/vs/workbench/contrib/notebook/browser/view/renderers/webviewPreloads.ts
 async function webviewPreloads(ctx) {
-  const userAgent = navigator.userAgent;
-  const isChrome = userAgent.indexOf("Chrome") >= 0;
   const textEncoder = new TextEncoder;
   const textDecoder = new TextDecoder;
   function promiseWithResolvers() {
@@ -381,87 +379,94 @@ async function webviewPreloads(ctx) {
       }, 250);
     }
   };
-  let previousDelta;
-  let scrollTimeout;
-  let scrolledElement;
-  let lastTimeScrolled;
-  function flagRecentlyScrolled(node, deltaY) {
-    scrolledElement = node;
-    if (deltaY === undefined) {
-      lastTimeScrolled = Date.now();
-      previousDelta = undefined;
-      node.setAttribute("recentlyScrolled", "true");
-      clearTimeout(scrollTimeout);
-      scrollTimeout = setTimeout(() => {
-        scrolledElement?.removeAttribute("recentlyScrolled");
-      }, 300);
-      return true;
+  const RECENT_SCROLL_TIMEOUT_MS = 300;
+  const INERTIA_DETECTION_DELAY_MS = 400;
+  const INERTIA_TAIL_TIMEOUT_MS = 50;
+  const NEW_SCROLL_DELTA_THRESHOLD = 8;
+  const SUBPIXEL_SCROLL_TOLERANCE = 2;
+  let recentScroll;
+  function clearRecentScroll() {
+    if (recentScroll) {
+      clearTimeout(recentScroll.timeout);
+      recentScroll = undefined;
     }
-    if (node.hasAttribute("recentlyScrolled")) {
-      if (lastTimeScrolled && Date.now() - lastTimeScrolled > 400) {
-        if (!!previousDelta && deltaY < 0 && deltaY < previousDelta - 8) {
-          clearTimeout(scrollTimeout);
-          scrolledElement?.removeAttribute("recentlyScrolled");
-          return false;
-        } else if (!!previousDelta && deltaY > 0 && deltaY > previousDelta + 8) {
-          clearTimeout(scrollTimeout);
-          scrolledElement?.removeAttribute("recentlyScrolled");
-          return false;
-        }
-        clearTimeout(scrollTimeout);
-        scrollTimeout = setTimeout(() => {
-          scrolledElement?.removeAttribute("recentlyScrolled");
-        }, 50);
-      } else {
-        clearTimeout(scrollTimeout);
-        scrollTimeout = setTimeout(() => {
-          scrolledElement?.removeAttribute("recentlyScrolled");
-        }, 300);
-      }
-      previousDelta = deltaY;
-      return true;
-    }
-    return false;
   }
-  function eventTargetShouldHandleScroll(event) {
+  function rescheduleRecentScrollClear(delayMs) {
+    if (recentScroll) {
+      clearTimeout(recentScroll.timeout);
+      recentScroll.timeout = setTimeout(clearRecentScroll, delayMs);
+    }
+  }
+  function markRecentlyScrolled(node) {
+    clearRecentScroll();
+    recentScroll = {
+      element: node,
+      lastScrolledAt: Date.now(),
+      previousDelta: undefined,
+      timeout: setTimeout(clearRecentScroll, RECENT_SCROLL_TIMEOUT_MS)
+    };
+  }
+  function isNewScrollGesture(previousDelta, deltaY) {
+    return deltaY < 0 && deltaY < previousDelta - NEW_SCROLL_DELTA_THRESHOLD || deltaY > 0 && deltaY > previousDelta + NEW_SCROLL_DELTA_THRESHOLD;
+  }
+  function trySwallowRecentScroll(node, deltaY) {
+    if (recentScroll?.element !== node) {
+      return false;
+    }
+    if (Date.now() - recentScroll.lastScrolledAt > INERTIA_DETECTION_DELAY_MS) {
+      if (recentScroll.previousDelta !== undefined && isNewScrollGesture(recentScroll.previousDelta, deltaY)) {
+        clearRecentScroll();
+        return false;
+      }
+      rescheduleRecentScrollClear(INERTIA_TAIL_TIMEOUT_MS);
+    } else {
+      rescheduleRecentScrollClear(RECENT_SCROLL_TIMEOUT_MS);
+    }
+    if (deltaY !== 0) {
+      recentScroll.previousDelta = deltaY;
+    }
+    return true;
+  }
+  function hasScrollableOverflowY(node) {
+    const overflowY = window.getComputedStyle(node).overflowY;
+    return overflowY !== "hidden" && overflowY !== "visible" && overflowY !== "clip";
+  }
+  function tryHandleScrollInTarget(event) {
     for (let node = event.target;node; node = node.parentNode) {
       if (!(node instanceof Element) || node.id === "container" || node.classList.contains("cell_container") || node.classList.contains("markup") || node.classList.contains("output_container")) {
         return false;
       }
-      if (event.deltaY < 0 && node.scrollTop > 0) {
-        flagRecentlyScrolled(node);
+      if (event.deltaY < 0 && node.scrollTop > 0 && hasScrollableOverflowY(node)) {
+        markRecentlyScrolled(node);
         return true;
       }
-      if (event.deltaY > 0 && node.scrollTop + node.clientHeight < node.scrollHeight) {
-        if (node.scrollHeight - node.scrollTop - node.clientHeight < 2) {
-          continue;
-        }
-        const overflowY = window.getComputedStyle(node).overflowY;
-        if (overflowY === "hidden" || overflowY === "visible") {
-          continue;
-        }
-        flagRecentlyScrolled(node);
+      if (event.deltaY > 0 && node.scrollHeight - node.scrollTop - node.clientHeight >= SUBPIXEL_SCROLL_TOLERANCE && hasScrollableOverflowY(node)) {
+        markRecentlyScrolled(node);
         return true;
       }
-      if (flagRecentlyScrolled(node, event.deltaY)) {
+      if (trySwallowRecentScroll(node, event.deltaY)) {
         return true;
       }
     }
     return false;
   }
   const handleWheel = (event) => {
-    if (event.defaultPrevented || eventTargetShouldHandleScroll(event)) {
+    if (event.defaultPrevented) {
       return;
     }
+    if (tryHandleScrollInTarget(event)) {
+      return;
+    }
+    clearRecentScroll();
     postNotebookMessage("did-scroll-wheel", {
       payload: {
         deltaMode: event.deltaMode,
         deltaX: event.deltaX,
         deltaY: event.deltaY,
         deltaZ: event.deltaZ,
-        wheelDelta: event.wheelDelta && isChrome ? event.wheelDelta / window.devicePixelRatio : event.wheelDelta,
-        wheelDeltaX: event.wheelDeltaX && isChrome ? event.wheelDeltaX / window.devicePixelRatio : event.wheelDeltaX,
-        wheelDeltaY: event.wheelDeltaY && isChrome ? event.wheelDeltaY / window.devicePixelRatio : event.wheelDeltaY,
+        wheelDelta: event.wheelDelta,
+        wheelDeltaX: event.wheelDeltaX,
+        wheelDeltaY: event.wheelDeltaY,
         detail: event.detail,
         shiftKey: event.shiftKey,
         type: event.type

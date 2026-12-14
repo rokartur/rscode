@@ -48,7 +48,7 @@ impl Workbench {
             self.terminal_restart_blocker().map(|id| (id, None)),
             self.testing.is_running().then_some(("testing.runInProgress", None)),
             self.testing.is_continuous().then_some(("testing.continuousRun", None)),
-            self.webview_panels.panels.iter().any(|panel| panel.retain_context_when_hidden).then_some(("webview.retainedContext", None)),
+            self.webview_panels.panels.iter().any(|panel| panel.retain_context_when_hidden && !self.can_restore_on_restart(panel)).then_some(("webview.retainedContext", None)),
             self.notebook_kernel_selected().then_some(("notebook.kernelSelected", None)),
         ];
         let readiness = readiness(blockers.into_iter().flatten());

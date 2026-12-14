@@ -113,7 +113,7 @@ impl Workbench {
             let off = Toggled { condition: Expr::deserialize("testing.isContinuousModeOn").expect("a valid expression"), title: Some("Turn off Continuous Run".to_owned()), icon: None };
             add("testing.toggleContinuousRunForTest", "Turn on Continuous Run", group, f64::from(i32::MAX), "testing.supportsContinuousRun", Some("testing.isContinuousModeOn || !testing.isParentRunningContinuously"), Some(off));
         }
-        add("testing.continuousRunUsingForTest", "Start Continous Run Using...", "builtin@2", 14., "testing.supportsContinuousRun && !testing.isContinuousModeOn", None, None);
+        add("testing.continuousRunUsingForTest", "Start Continuous Run Using...", "builtin@2", 14., "testing.supportsContinuousRun && !testing.isContinuousModeOn", None, None);
         add("testing.runUsing", "Execute Using Profile...", "builtin@2", 15., "testing.hasNonDefaultProfile", None, None);
         add("testing.editFocusedTest", "Go to Test", "builtin@1", 20., "testing.testItemHasUri", None, None);
         add("testing.hideTest", "Hide Test", "builtin@2", 0., "testing.testItemIsHidden == false", None, None);

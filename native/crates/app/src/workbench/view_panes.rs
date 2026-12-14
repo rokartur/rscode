@@ -26,8 +26,8 @@ use crate::split_view::{SashState, SplitView, View};
 pub const HEADER_SIZE: f32 = 28.;
 /// paneview.ts: a vertical pane's default `minimumBodySize`.
 pub(super) const MINIMUM_BODY_SIZE: f32 = 120.;
-/// viewPaneContainer.ts `layout`: the modern layout's gap below the last pane, `FLOATING_PANEL_MARGIN` and the
-/// part's 1px border; compact density has no margin.
+/// viewPaneContainer.ts `layout`: the modern layout's gap below the last pane of a panel, `FLOATING_PANEL_MARGIN`
+/// and the part's 1px border; compact density has no margin.
 const BOTTOM_GAP: f32 = 5.;
 const COMPACT_BOTTOM_GAP: f32 = 1.;
 pub const FILE_VIEW: &str = "workbench.explorer.fileView";
@@ -349,15 +349,20 @@ impl Workbench {
         }
     }
 
-    /// The containers' pane views at the side bar's height: the card's borders, the composite title, the compact
-    /// activity bar, and the pane view's 5px less.
-    fn pane_view_bottom_gap(&self) -> f32 {
-        if self.compact_density() { COMPACT_BOTTOM_GAP } else { BOTTOM_GAP }
+    /// viewPaneContainer.ts `layout`: only a panel keeps a gap below its last pane; side bars use their full height.
+    fn pane_view_bottom_gap(&self, container: PaneContainer) -> f32 {
+        match self.container_location(container.container_id()) {
+            super::layout::Part::Panel if self.compact_density() => COMPACT_BOTTOM_GAP,
+            super::layout::Part::Panel => BOTTOM_GAP,
+            _ => 0.,
+        }
     }
 
+    /// The containers' pane views at the side bar's height less the card's borders, the composite title and the
+    /// compact activity bar.
     pub(super) fn layout_view_panes(&mut self, side_bar_height: f32, cx: &mut Context<Self>) {
         let compact = if self.compact_activity_bar_location().is_some() { 32. } else { 0. };
-        let height = side_bar_height - 2. - 32. - compact - self.pane_view_bottom_gap();
+        let height = side_bar_height - 2. - 32. - compact;
         self.layout_container_panes(height, cx);
     }
 
@@ -396,7 +401,7 @@ impl Workbench {
         self.limit_breakpoints_pane();
         // breakpointsView.ts `layoutBody` sets the pane's limits in the first layout, before `restoreViewSizes`.
         if created {
-            let bottom_gap = self.pane_view_bottom_gap();
+            let bottom_gap = self.pane_view_bottom_gap(PaneContainer::Debug);
             let panes = self.panes_mut(PaneContainer::Debug);
             let view = panes.view.as_mut().expect("created above");
             let stored: Vec<_> = view.ids().iter().map(|&id| panes.stored_sizes.get(id).copied()).collect();
@@ -460,7 +465,7 @@ impl Workbench {
         let global_state = self.views_visibility_state(container.key());
         let order = |id: &str| global_state.iter().find(|view| view["id"] == id).and_then(|view| view["order"].as_f64());
         descriptors.sort_by(|a, b| order(a.0).unwrap_or(f64::MAX).total_cmp(&order(b.0).unwrap_or(f64::MAX)));
-        let bottom_gap = self.pane_view_bottom_gap();
+        let bottom_gap = self.pane_view_bottom_gap(container);
         let panes = self.panes_mut(container);
         panes.stored_sizes.clear();
         let mut pane_states = Vec::new();
@@ -813,7 +818,8 @@ impl Workbench {
         let foreground = self.foreground_or("sideBarSectionHeader.foreground");
         // modernUI paneHeaders.css: in the panel the header takes the panel's background and separator colors.
         let in_panel = self.container_location(container.container_id()) == super::layout::Part::Panel;
-        let background = self.color(if in_panel { "panel.background" } else { "sideBar.background" });
+        // paneHeaders.css: a side bar's headers keep the theme's sideBar.background under a modernSideBar.background.
+        let background = self.theme.color(if in_panel { "panel.background" } else { "sideBar.background" }).unwrap_or(gpui::transparent_black().into());
         let horizontal = self.panes(container).view.as_ref().is_some_and(PaneView::is_horizontal);
         // paneview.ts `style`: side by side the border is the pane's left one, not the header's top one.
         let border = match in_panel {

@@ -34,6 +34,10 @@ const SIGNALS: [(&str, &str); 9] = [
 impl Workbench {
     pub(super) fn register_terminal_contrib_actions(&mut self) {
         self.commands.register("workbench.action.terminal.sendSequence", |workbench, args, window, cx| {
+            // terminal.sendSequence.contribution.ts: the whole command, input prompt included, runs only `if (instance)`.
+            if workbench.terminal_view.active_instance_id().is_none() {
+                return Outcome::done();
+            }
             match args.first().and_then(|arg| arg["text"].as_str()).filter(|text| !text.is_empty()) {
                 Some(text) => workbench.send_sequence(text),
                 None => workbench.show_send_sequence_input(window, cx),
@@ -139,7 +143,7 @@ impl Workbench {
     /// one point per 5 pixels.
     pub(super) fn terminal_wheel_zoom(&mut self, delta: ScrollDelta) {
         let steps = match delta {
-            ScrollDelta::Lines(lines) => lines.y.signum(),
+            ScrollDelta::Lines(lines) | ScrollDelta::Pages(lines) => lines.y.signum(),
             ScrollDelta::Pixels(pixels) => {
                 let total = self.terminal_view.zoom_remainder + f32::from(pixels.y) / 5.;
                 self.terminal_view.zoom_remainder = total.fract();
@@ -151,9 +155,10 @@ impl Workbench {
         }
     }
 
-    /// `terminalSendSequenceCommand`: the text with its variables resolved against the first folder.
+    /// `terminalSendSequenceCommand`: the text with its variables resolved against
+    /// `getLastActiveWorkspaceRoot(Schemas.file)`, a folder on the local disk.
     fn send_sequence(&mut self, text: &str) {
-        let resolved = match self.resolve_variables(&json!(text), None) {
+        let resolved = match self.resolve_variables(&json!(text), self.last_active_root()) {
             Ok(resolved) => resolved.as_str().unwrap_or(text).to_owned(),
             Err(message) => return self.notify_error(message),
         };

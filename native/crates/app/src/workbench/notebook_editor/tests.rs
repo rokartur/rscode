@@ -46,6 +46,21 @@ fn workbench_with_cells(cells: serde_json::Value, cx: &mut TestAppContext) -> (g
     (workbench, cx, receiver)
 }
 
+#[gpui::test]
+fn a_notebook_tab_is_named_by_its_decoded_file_name(cx: &mut TestAppContext) {
+    let (workbench, cx, _) = workbench_with_cells(json!([]), cx);
+    let uri = json!({ "scheme": "file", "authority": "", "path": "/notes/Лабораторна 10.ipynb", "query": "", "fragment": "" });
+    let name = workbench.update_in(cx, |workbench, window, cx| {
+        let key = crate::notebook::uri_string(&uri);
+        workbench.host.notebooks.held.push(key.clone());
+        workbench.add_notebook(uri.clone(), "jupyter-notebook", &json!({ "cells": [], "metadata": {} }), false, cx);
+        workbench.show_notebook(&key, &json!({}), window, cx).unwrap();
+        workbench.host.notebooks.held.clear();
+        workbench.editor_name(workbench.editors.active_tab().unwrap())
+    });
+    assert_eq!(name, "Лабораторна 10.ipynb");
+}
+
 fn run(workbench: &gpui::Entity<Workbench>, id: &str, cx: &mut VisualTestContext) {
     let args = match id {
         "type" => vec![json!({ "text": "1" })],
@@ -452,6 +467,27 @@ fn the_notebook_list_scrolls_beyond_its_last_cell_with_the_wheel(cx: &mut TestAp
     cx.simulate_event(gpui::ScrollEvent { position: bounds.center(), delta: gpui::ScrollDelta::Lines(gpui::point(0., -1.)), ..Default::default() });
     cx.run_until_parked();
     assert_eq!(scroller(cx).position().y, 50.);
+}
+
+/// edgeScrollbar.test.ts `drags a scrollbar in an overlay anchored to the outer card`: upstream's notebook list draws in
+/// an overlay anchored to the editor card (notebookEditorWidget.ts `OverlayLayoutElement`), the port's in the card; the
+/// window's edge beside its track takes a press that scrolls the list.
+#[gpui::test]
+fn the_window_edge_presses_the_notebook_list_scrollbar(cx: &mut TestAppContext) {
+    use crate::workbench::list_scroll::ListId;
+    let cells: Vec<_> = (0..40).map(|i| json!({ "cellKind": 2, "language": "python", "source": format!("x = {i}"), "outputs": [], "metadata": {} })).collect();
+    let (workbench, cx, _) = workbench_with_cells(json!(cells), cx);
+    let tab = workbench.read_with(cx, |workbench, _| workbench.active_notebook_tab().unwrap().0);
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let gutter = cx.debug_bounds("edge-scrollbar-gutter").expect("the editor card meets the window's right edge");
+    let list = workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Notebook(tab)).bounds());
+    let edge = gpui::point(gutter.right() - gpui::px(1.), list.bottom() - gpui::px(20.));
+    cx.simulate_mouse_move(edge, None, gpui::Modifiers::none());
+    cx.simulate_mouse_down(edge, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(edge, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Notebook(tab)).position().y) > 0., "a press below the slider scrolls the list");
 }
 
 #[gpui::test]

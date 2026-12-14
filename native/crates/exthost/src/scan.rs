@@ -44,6 +44,19 @@ pub fn scan_dev_system_extensions<'a>(app_root: &Path, names: impl IntoIterator<
 }
 
 pub fn scan_extension(folder: &Path, is_builtin: bool) -> anyhow::Result<ScannedExtension> {
+    if is_builtin && crate::language_packs::nls().translations.is_empty() && folder.starts_with(env!("VSCODE_SRC")) {
+        static CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, ScannedExtension>>> = std::sync::LazyLock::new(Default::default);
+        if let Some(extension) = CACHE.lock().unwrap().get(folder).cloned() {
+            return Ok(extension);
+        }
+        let extension = scan_extension_uncached(folder, is_builtin)?;
+        CACHE.lock().unwrap().insert(folder.to_path_buf(), extension.clone());
+        return Ok(extension);
+    }
+    scan_extension_uncached(folder, is_builtin)
+}
+
+fn scan_extension_uncached(folder: &Path, is_builtin: bool) -> anyhow::Result<ScannedExtension> {
     let mut manifest: Value = serde_json::from_slice(&std::fs::read(folder.join("package.json"))?)?;
     let publisher = manifest["publisher"].as_str().unwrap_or("undefined_publisher");
     let name = manifest["name"].as_str().ok_or_else(|| anyhow::anyhow!("{} has no name", folder.display()))?;

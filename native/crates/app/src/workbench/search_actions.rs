@@ -900,7 +900,8 @@ impl Workbench {
             "maxResults": self.setting("search.maxResults"),
             "disregardIgnoreFiles": (!use_excludes).then_some(true),
             "disregardExcludeSettings": (!use_excludes).then_some(true),
-            "ignoreGlobCase": true,
+            // queryBuilder.ts `ignoreGlobCaseForResources` (#350373): the local disk is case-sensitive on Linux only.
+            "ignoreGlobCase": !cfg!(target_os = "linux"),
             "previewOptions": { "matchLines": 1, "charsPerLine": if config.is_regexp { 10000 } else { 1000 } },
             "surroundingContext": config.context_lines,
             "isSmartCase": self.setting("search.smartCase"),

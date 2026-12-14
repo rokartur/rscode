@@ -148,6 +148,14 @@ fn word_filter() {
     assert!(matches_words("foo bar", "123 foo-bar 456").is_some());
     assert!(matches_words("foo-bar", "foo bar").is_some());
     assert!(matches_words("foo:bar", "foo:bar").is_some());
+
+    // filters.test.ts 1.150.0 (#350472): the cases around the `canMatchWords` pre-check.
+    ok(matches_words("git:pull", "Git-Pull"), &[0..3, 4..8]);
+    ok(matches_words("cafe", "Café: Menu"), &[0..4]);
+    ok(matches_words("café", "Cafe: Menu"), &[0..4]);
+    ok(matches_words("한국", "gksrnr"), &[0..6]);
+    assert!(matches_contiguous_words("gipu", "Category: Git: Pull").is_none());
+    assert_eq!(matches_contiguous_words("pu", "Category: Git: Pull"), Some(vec![15..17]));
 }
 
 #[test]

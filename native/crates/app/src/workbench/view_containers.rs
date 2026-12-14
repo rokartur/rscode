@@ -1,4 +1,4 @@
-//! The view containers extensions contribute (viewsExtensionPoint.ts `viewsContainers.activitybar` and `panel`) and
+//! The view containers extensions contribute (viewsExtensionPoint.ts `viewsContainers.activitybar`, `panel` and `secondarySidebar`) and
 //! the tree views of every container (viewsService.ts): the activity bar items of side bar containers with an active
 //! view, their side bar, the panel tabs of panel containers (panel.rs), and the `<view id>.focus` and
 //! `workbench.view.extension.<id>` commands.
@@ -27,7 +27,7 @@ pub(super) struct ViewContainer {
     pub key: String,
     pub title: String,
     pub icon: ContainerIcon,
-    /// The contributed location: `Part::SideBar` for `activitybar`, `Part::Panel` for `panel`.
+    /// The default part from `viewsContainers`, before any user moves.
     pub location: Part,
 }
 
@@ -36,15 +36,10 @@ pub(super) enum ContainerIcon {
     File(PathBuf),
 }
 
-/// `registerCustomViewContainers` for the activity bar and the panel, in extension order.
+/// `registerCustomViewContainers` for the two side bars and the panel, in extension order.
 pub(super) fn contributed_view_containers(extensions: &[exthost::scan::ScannedExtension]) -> Vec<ViewContainer> {
     let mut containers = Vec::new();
     for (extension, location, descriptor) in valid_view_containers(extensions) {
-        let location = match location {
-            "activitybar" => Part::SideBar,
-            "panel" => Part::Panel,
-            _ => continue,
-        };
         let (Some(key), Some(title), Some(icon)) = (descriptor["id"].as_str(), descriptor["title"].as_str(), descriptor["icon"].as_str()) else { continue };
         let icon = match icon.strip_prefix("$(").and_then(|name| name.strip_suffix(')')) {
             Some(name) => ContainerIcon::Codicon(name.to_owned()),
@@ -57,7 +52,7 @@ pub(super) fn contributed_view_containers(extensions: &[exthost::scan::ScannedEx
 
 /// viewsExtensionPoint.ts `addCustomViewContainers`: the descriptors of every location whose array passes
 /// `isValidViewsContainer`, which reports why the others do not.
-pub(super) fn valid_view_containers(extensions: &[exthost::scan::ScannedExtension]) -> Vec<(&exthost::scan::ScannedExtension, &str, &Value)> {
+pub(super) fn valid_view_containers(extensions: &[exthost::scan::ScannedExtension]) -> Vec<(&exthost::scan::ScannedExtension, Part, &Value)> {
     let mut valid = Vec::new();
     for extension in extensions {
         let Some(locations) = extension.description["contributes"]["viewsContainers"].as_object() else { continue };
@@ -68,7 +63,13 @@ pub(super) fn valid_view_containers(extensions: &[exthost::scan::ScannedExtensio
                     continue;
                 }
             }
-            valid.extend(descriptors.as_array().into_iter().flatten().map(|descriptor| (extension, location.as_str(), descriptor)));
+            let location = match location.as_str() {
+                "activitybar" => Part::SideBar,
+                "panel" => Part::Panel,
+                "secondarySidebar" => Part::AuxiliaryBar,
+                _ => continue,
+            };
+            valid.extend(descriptors.as_array().into_iter().flatten().map(|descriptor| (extension, location, descriptor)));
         }
     }
     valid
@@ -148,7 +149,7 @@ impl Workbench {
 
     /// viewDescriptorService.ts `onDidChangeViewContainers`' `removed`: each container of `containers`' predecessor that
     /// is not in `containers`, with its location as it goes and whether it is its part's active container.
-    pub(super) fn removed_view_containers(&self, containers: &[ViewContainer]) -> Vec<(Part, bool)> {
+    pub(super) fn removed_view_containers(&self, containers: &[ViewContainer]) -> Vec<(Part, &'static str, bool)> {
         let removed = self.tree_views.containers.iter().filter(|container| containers.iter().all(|other| other.id != container.id));
         removed
             .map(|container| {
@@ -157,7 +158,7 @@ impl Workbench {
                     Part::SideBar => self.side_bar_container() == Some(container.id),
                     _ => self.active_container_in(part) == Some(container.id),
                 };
-                (part, active)
+                (part, container.id, active)
             })
             .collect()
     }
@@ -249,8 +250,8 @@ impl Workbench {
         }
     }
 
-    /// `openViewContainer(id, true)` of a contributed container; a panel one that shows with the focus in the panel
-    /// closes (`OpenViewContainerAction.run`).
+    /// `OpenViewContainerAction.run` opens a contributed container. Invoking it again with focus in the part
+    /// closes the panel or gives focus back to the editor while keeping the secondary side bar open.
     fn open_view_container(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let part = self.container_location(id);
         if part != Part::SideBar {
@@ -260,6 +261,9 @@ impl Workbench {
                 _ => Part::SideBar,
             };
             if self.panel_view_visible(id) && focused == part {
+                if part == Part::AuxiliaryBar {
+                    return self.focus_group(self.editors.id, window, cx);
+                }
                 return self.close_panel_view(id, cx);
             }
             self.show_view_container(id, cx);
@@ -394,7 +398,7 @@ impl Workbench {
                 ContainerIcon::Codicon(name) => self.codicon_svg(name),
                 ContainerIcon::File(path) => path.to_string_lossy().into_owned().into(),
             };
-            items.push((id, self.activity_composite_item(self.action_bar_item("activity", id, icon.id(id), cx), "activity", id, title, drag_icon, active, cx).relative().children(self.container_activity_badge(id)).cursor_pointer().child(self.composite_hover(title, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, id, event, window, cx)))));
+            items.push((id, self.activity_composite_item(self.action_bar_item("activity", id, icon.id(id), cx), "activity", id, title, drag_icon, active, cx).relative().children(self.container_activity_badge(id, false)).cursor_pointer().child(self.composite_hover(title, id, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, id, event, window, cx)))));
         }
         items
     }

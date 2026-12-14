@@ -133,6 +133,7 @@ impl Workbench {
                 self.set_do_not_disturb(false, window, cx);
             }
             toggle_full_screen = exit_info["transitionedToFullScreen"] == json!(true) && window.is_fullscreen();
+            self.named_layout_zen_mode_ended(window, cx);
         }
         if toggle_full_screen {
             window.toggle_fullscreen();

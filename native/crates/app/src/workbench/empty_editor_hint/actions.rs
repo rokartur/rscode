@@ -13,7 +13,6 @@ use crate::editor::OpenEditor;
 use crate::workbench::Workbench;
 use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::workbench::custom_editors::TEXT_EDITOR_ID;
-use crate::editor::VERTICAL_SCROLLBAR_WIDTH;
 use crate::main_thread_quick_open::Owner;
 
 pub(in crate::workbench) const ACTIONS_SETTING: &str = "workbench.editor.experimental.emptyEditorHintActions";
@@ -102,7 +101,7 @@ impl Workbench {
         let groups = self.empty_editor_hint_entry_groups(editor);
         let rows = groups.iter().map(Vec::len).sum::<usize>() as f32;
         let content_height = 2. * PADDING + rows * ROW_HEIGHT + (groups.len() - 1) as f32 * SEPARATOR_HEIGHT + FOOTER_HEIGHT;
-        actions_layout(editor_width - VERTICAL_SCROLLBAR_WIDTH, self.editors.viewport.height, self.editors.viewport.line_height, content_height)
+        actions_layout(editor_width - self.editors.viewport.vertical_scrollbar_width, self.editors.viewport.height, self.editors.viewport.line_height, content_height)
     }
 
     /// `_getEntryGroups`: Select a Language, then the editor last picked from the hint or the Markdown Editor, else
@@ -199,7 +198,7 @@ impl Workbench {
     /// `EmptyEditorHintActionsWidget`: centered over the editor (without its vertical scrollbar) at `top`.
     pub(super) fn empty_editor_hint_actions(&self, editor: &OpenEditor, editor_width: f32, width: f32, top: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         self.empty_editor_hint.shown_for_model.set(Some(editor.model_id));
-        let center = ((editor_width - VERTICAL_SCROLLBAR_WIDTH) / 2.).round();
+        let center = ((editor_width - self.editors.viewport.vertical_scrollbar_width) / 2.).round();
         let description = self.color("descriptionForeground");
         let mut rows = div().flex().flex_col();
         for (index, group) in self.empty_editor_hint_entry_groups(editor).into_iter().enumerate() {

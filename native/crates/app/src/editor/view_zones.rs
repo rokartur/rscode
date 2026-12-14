@@ -12,12 +12,22 @@ pub struct ViewZone {
     pub height: f32,
     /// The zone sits above its anchor's line instead (`afterLineNumber` of the line before, 0 above the first).
     pub before: bool,
+    /// `ordinal: 0`: the zone goes before the zones of the default ordinal after the same line.
+    pub first: bool,
 }
 
 impl OpenEditor {
     pub fn add_view_zone(&mut self, anchor: Option<Position>, height: f32) -> u32 {
         let id = self.view_zones.iter().map(|zone| zone.id + 1).max().unwrap_or(1);
-        self.view_zones.push(ViewZone { id, anchor, height, before: false });
+        self.view_zones.push(ViewZone { id, anchor, height, before: false, first: false });
+        id
+    }
+
+    /// A zone of `ordinal: 0`, after the other such zones and before the rest.
+    pub fn add_view_zone_first(&mut self, anchor: Option<Position>, height: f32) -> u32 {
+        let id = self.view_zones.iter().map(|zone| zone.id + 1).max().unwrap_or(1);
+        let index = self.view_zones.iter().position(|zone| !zone.first).unwrap_or(self.view_zones.len());
+        self.view_zones.insert(index, ViewZone { id, anchor, height, before: false, first: true });
         id
     }
 
@@ -50,7 +60,7 @@ impl OpenEditor {
     }
 
     /// The shown zones as (view lines above, height), in the order linesLayout.ts sorts them.
-    fn shown_zones(&self) -> Vec<(usize, f32)> {
+    pub fn shown_zones(&self) -> Vec<(usize, f32)> {
         let mut zones: Vec<(usize, f32)> = self.view_zones.iter().filter_map(|zone| Some((self.zone_view_position(zone)?, zone.height))).collect();
         zones.sort_by_key(|zone| zone.0);
         zones
@@ -116,7 +126,7 @@ mod tests {
     use crate::editor::LINE_HEIGHT;
     use crate::editor::edit::tests::editor;
 
-    const VIEWPORT: Viewport = Viewport { width: 400., height: 360., char_width: 7.2, line_height: LINE_HEIGHT, sticky_scroll_lines: 0, top_whitespace: 0., stop_rendering_line_after: None };
+    const VIEWPORT: Viewport = Viewport { width: 400., height: 360., char_width: 7.2, line_height: LINE_HEIGHT, sticky_scroll_lines: 0, top_whitespace: 0., stop_rendering_line_after: None, vertical_scrollbar_width: 14., horizontal_scrollbar_height: 12. };
 
     #[test]
     fn a_zone_pushes_the_lines_below_it_down() {

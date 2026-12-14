@@ -13,6 +13,8 @@ pub const GLOBSTAR: &str = "**";
 pub const GLOB_SPLIT: char = '/';
 
 const PATH_REGEX: &str = r"[/\\]";
+/// glob.ts `MAX_REGEX_LENGTH`: a longer pattern, or one whose regex grows past it, matches nothing (#352206).
+const MAX_REGEX_LENGTH: usize = 8192;
 const NO_PATH_REGEX: &str = r"[^/\\]";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -41,6 +43,8 @@ enum Matcher {
     AnyOf { globs: Vec<Glob>, pattern: String },
     Path { target: String, match_path_ends: bool, pattern: String },
     Regex { regex: Regex, pattern: String },
+    /// A pattern without metacharacters, or `{a,b}` of them: the path equals one of the targets.
+    Literal { targets: Vec<String>, pattern: String },
     Aggregate,
     Sibling { inner: Box<Glob>, when: String, pattern: String },
     Expression { globs: Vec<Glob>, requires_siblings: bool },
@@ -129,6 +133,9 @@ impl Glob {
                 hit.then_some(pattern.as_str())
             }
             Matcher::Regex { regex, pattern } => regex.is_match(path).then_some(pattern.as_str()),
+            Matcher::Literal { targets, pattern } => {
+                targets.iter().any(|target| matches_literal(target, path, self.ignore_case)).then_some(pattern.as_str())
+            }
             Matcher::Aggregate => {
                 let basename = basename.unwrap_or_else(|| path.rsplit(['/', '\\']).next().unwrap_or(path));
                 let index = self.basenames.iter().position(|candidate| self.equals(candidate, basename))?;
@@ -224,13 +231,14 @@ fn escape_char(char: char) -> String {
     regex::escape(char.encode_utf8(&mut [0; 4]))
 }
 
-fn parse_regex(pattern: &str) -> String {
+/// The regex source, or None once it grows past `max_length` (#352206).
+fn parse_regex(pattern: &str, max_length: usize) -> Option<String> {
     if pattern.is_empty() {
-        return String::new();
+        return Some(String::new());
     }
     let segments = split_glob_aware(pattern, GLOB_SPLIT);
     if segments.iter().all(|segment| segment == GLOBSTAR) {
-        return ".*".to_string();
+        return Some(".*".to_string());
     }
     let mut regex = String::new();
     let mut previous_segment_was_globstar = false;
@@ -239,6 +247,9 @@ fn parse_regex(pattern: &str) -> String {
             if !previous_segment_was_globstar {
                 regex += &stars_to_regex(2, index == segments.len() - 1);
             }
+            if regex.len() > max_length {
+                return None;
+            }
             previous_segment_was_globstar = true;
             continue;
         }
@@ -246,6 +257,7 @@ fn parse_regex(pattern: &str) -> String {
         let mut brace_value = String::new();
         let mut in_brackets = false;
         let mut bracket_value = String::new();
+        let mut previous_char_was_star = false;
         for char in segment.chars() {
             if char != '}' && in_braces {
                 brace_value.push(char);
@@ -261,12 +273,33 @@ fn parse_regex(pattern: &str) -> String {
                 };
                 continue;
             }
+            // `a*****z` is one star: each would add a lazy quantifier to backtrack through.
+            if char == '*' {
+                if !previous_char_was_star {
+                    regex += &stars_to_regex(1, false);
+                    previous_char_was_star = true;
+                }
+                if regex.len() > max_length {
+                    return None;
+                }
+                continue;
+            }
+            previous_char_was_star = false;
             match char {
                 '{' => in_braces = true,
                 '[' => in_brackets = true,
                 '}' => {
-                    let choices: Vec<String> = split_glob_aware(&brace_value, ',').iter().map(|choice| parse_regex(choice)).collect();
-                    regex += &format!("(?:{})", choices.join("|"));
+                    let mut remaining = max_length.checked_sub(regex.len() + 4)?;
+                    let mut parts = Vec::new();
+                    for (index, choice) in split_glob_aware(&brace_value, ',').iter().enumerate() {
+                        if index > 0 {
+                            remaining = remaining.checked_sub(1)?;
+                        }
+                        let part = parse_regex(choice, remaining)?;
+                        remaining -= part.len();
+                        parts.push(part);
+                    }
+                    regex += &format!("(?:{})", parts.join("|"));
                     in_braces = false;
                     brace_value.clear();
                 }
@@ -276,8 +309,10 @@ fn parse_regex(pattern: &str) -> String {
                     bracket_value.clear();
                 }
                 '?' => regex += NO_PATH_REGEX,
-                '*' => regex += &stars_to_regex(1, false),
                 _ => regex += &escape_char(char),
+            }
+            if regex.len() > max_length {
+                return None;
             }
         }
         // The slash split on, unless only a trailing globstar follows: `some/**/*.js` must not match `something`.
@@ -285,9 +320,12 @@ fn parse_regex(pattern: &str) -> String {
         if more_follows {
             regex += PATH_REGEX;
         }
+        if regex.len() > max_length {
+            return None;
+        }
         previous_segment_was_globstar = false;
     }
-    regex
+    Some(regex)
 }
 
 /// JavaScript's `[]` matches nothing and `[^]` any character; Rust's regex rejects both.
@@ -312,11 +350,18 @@ static T5: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^({WORD}+(/{
 fn parse_pattern(pattern: &str, options: Options) -> Glob {
     // shortcut: emptied when full where upstream's LRUCache drops the oldest entry; LRU if a workspace nears 10000 patterns.
     static CACHE: LazyLock<Mutex<HashMap<(String, Options), Glob>>> = LazyLock::new(Mutex::default);
+    let pattern = pattern.trim();
+    if pattern.len() > MAX_REGEX_LENGTH {
+        return parse_uncached(pattern, options);
+    }
     let key = (pattern.to_string(), options);
     if let Some(glob) = CACHE.lock().unwrap().get(&key) {
         return glob.clone();
     }
     let glob = parse_uncached(pattern, options);
+    if glob.is_empty() {
+        return glob;
+    }
     let mut cache = CACHE.lock().unwrap();
     if cache.len() >= 10000 {
         cache.clear();
@@ -353,10 +398,53 @@ fn parse_uncached(pattern: &str, options: Options) -> Glob {
     if let Some(captures) = T5.captures(trimmed) {
         return path_glob(captures[1].to_string(), owned, false, ignore_case);
     }
+    parse_literal_or_regex(pattern, ignore_case)
+}
+
+/// `toLiteral`, `toLiteralBraces` or `toRegExp`: literals skip the regex and its length cap.
+fn parse_literal_or_regex(pattern: &str, ignore_case: bool) -> Glob {
+    let owned = pattern.to_string();
+    let has_metacharacters = |text: &str| text.contains(['*', '?', '{', '}', '[', ']']);
+    if !has_metacharacters(pattern) {
+        let target = pattern.strip_suffix(GLOB_SPLIT).unwrap_or(pattern).to_string();
+        return Glob::with(Matcher::Literal { targets: vec![target], pattern: owned }, ignore_case);
+    }
+    if pattern.len() >= 2 && pattern.starts_with('{') && pattern.ends_with('}') && !has_metacharacters(&pattern[1..pattern.len() - 1]) {
+        let mut choices = split_glob_aware(&pattern[1..pattern.len() - 1], ',');
+        if choices.is_empty() {
+            choices.push(String::new());
+        }
+        let targets = choices.iter().map(|choice| choice.strip_suffix(GLOB_SPLIT).unwrap_or(choice).to_string()).collect();
+        return Glob::with(Matcher::Literal { targets, pattern: owned }, ignore_case);
+    }
+    if pattern.len() > MAX_REGEX_LENGTH {
+        return Glob::null(ignore_case);
+    }
+    let Some(source) = parse_regex(pattern, MAX_REGEX_LENGTH) else { return Glob::null(ignore_case) };
     let flags = if ignore_case { "(?i)" } else { "" };
-    match Regex::new(&format!("{flags}^{}$", parse_regex(pattern))) {
+    match Regex::new(&format!("{flags}^{source}$")) {
         Ok(regex) => Glob::with(Matcher::Regex { regex, pattern: owned }, ignore_case),
         Err(_) => Glob::null(ignore_case),
+    }
+}
+
+/// `matchesLiteral`: a `/` of the target matches either separator; with `ignore_case` characters compare as
+/// `canonicalizeIgnoreCaseCode` does, so `ς` matches `Σ` but the Kelvin sign never matches `k`.
+fn matches_literal(target: &str, path: &str, ignore_case: bool) -> bool {
+    target.chars().count() == path.chars().count()
+        && target.chars().zip(path.chars()).all(|(target, path)| {
+            target == path || (target == '/' && path == '\\') || (ignore_case && canonical_ignore_case(target) == canonical_ignore_case(path))
+        })
+}
+
+fn canonical_ignore_case(char: char) -> char {
+    if char.is_ascii() {
+        return char.to_ascii_uppercase();
+    }
+    let mut upper = char.to_uppercase();
+    match (upper.next(), upper.next()) {
+        (Some(upper), None) if !upper.is_ascii() => upper,
+        _ => char,
     }
 }
 
@@ -454,10 +542,10 @@ pub fn get_exclude_exceptions(expression: &serde_json::Map<String, Value>) -> Ve
 }
 
 /// The version control folders exceptions do not look into, unless an exception names the folder.
-pub fn get_folders_skipped_by_exclude_exceptions(exceptions: &[String]) -> Vec<String> {
+pub fn get_folders_skipped_by_exclude_exceptions(exceptions: &[String], ignore_case: bool) -> Vec<String> {
     let named: HashSet<String> = exceptions
         .iter()
-        .flat_map(|exception| expand_braces(exception))
+        .flat_map(|exception| expand_braces(&if ignore_case { exception.to_lowercase() } else { exception.clone() }))
         .flat_map(|pattern| split_glob_aware(&pattern, GLOB_SPLIT))
         .collect();
     VERSION_CONTROL_FOLDERS.iter().filter(|folder| !named.contains(**folder)).map(|folder| folder.to_string()).collect()
@@ -487,15 +575,17 @@ pub struct ExcludeExpression {
     pub matches_exclude: Glob,
     pub exceptions: Vec<String>,
     matches_exception: Glob,
+    ancestor_fallbacks: Vec<Glob>,
     exception_segments: Vec<Vec<Segment>>,
     skipped_folders: HashSet<String>,
+    ignore_case: bool,
 }
 
 #[derive(Clone, Debug)]
 enum Segment {
     Globstar,
     Never,
-    Regex(Regex),
+    Glob(Glob),
 }
 
 pub fn parse_exclude_expression(expression: &serde_json::Map<String, Value>, options: Options) -> ExcludeExpression {
@@ -503,15 +593,30 @@ pub fn parse_exclude_expression(expression: &serde_json::Map<String, Value>, opt
     let has_exception_keys = expression.keys().any(|key| is_exclude_exception(key));
     let matches_exclude =
         if has_exception_keys { parse_expression(&without_exclude_exceptions(expression), options) } else { parse_expression(expression, options) };
+    let exception_options = Options { trim_for_exclusions: false, ..options };
     let mut exception_expression = serde_json::Map::new();
-    for exception in &exceptions {
+    let mut matchable = Vec::new();
+    let mut ancestor_fallbacks = Vec::new();
+    // An exception past the regex cap is dropped; one whose `/**` alone is past it matches its descendants by ancestor.
+    for exception in exceptions {
+        let direct = parse_pattern(&exception, exception_options);
+        if direct.is_empty() {
+            continue;
+        }
         exception_expression.insert(exception.clone(), Value::Bool(true));
-        exception_expression.insert(format!("{exception}{GLOB_SPLIT}{GLOBSTAR}"), Value::Bool(true));
+        let sub_path = format!("{exception}{GLOB_SPLIT}{GLOBSTAR}");
+        if parse_pattern(&sub_path, exception_options).is_empty() {
+            ancestor_fallbacks.push(direct);
+        } else {
+            exception_expression.insert(sub_path, Value::Bool(true));
+        }
+        matchable.push(exception);
     }
-    let matches_exception = parse_expression(&exception_expression, Options { trim_for_exclusions: false, ..options });
+    let exceptions = matchable;
+    let matches_exception = parse_expression(&exception_expression, exception_options);
     let exception_segments = exceptions.iter().map(|exception| parse_segment_matchers(exception, options.ignore_case)).collect();
-    let skipped_folders = get_folders_skipped_by_exclude_exceptions(&exceptions).into_iter().collect();
-    ExcludeExpression { matches_exclude, exceptions, matches_exception, exception_segments, skipped_folders }
+    let skipped_folders = get_folders_skipped_by_exclude_exceptions(&exceptions, options.ignore_case).into_iter().collect();
+    ExcludeExpression { matches_exclude, exceptions, matches_exception, ancestor_fallbacks, exception_segments, skipped_folders, ignore_case: options.ignore_case }
 }
 
 impl ExcludeExpression {
@@ -522,7 +627,15 @@ impl ExcludeExpression {
 
     /// The path or a parent folder matches an exception; paths in version control folders are not excepted.
     pub fn is_excepted(&self, path: &str, basename: Option<&str>) -> bool {
-        !self.exceptions.is_empty() && self.matches_exception.matches(path, basename, None).is_some() && !self.is_in_skipped_folder(&to_segments(path))
+        !self.exceptions.is_empty()
+            && (self.matches_exception.matches(path, basename, None).is_some() || self.matches_ancestor_fallback(path))
+            && !self.is_in_skipped_folder(&to_segments(path))
+    }
+
+    fn matches_ancestor_fallback(&self, path: &str) -> bool {
+        path.char_indices().skip(1).any(|(index, char)| {
+            matches!(char, '/' | '\\') && self.ancestor_fallbacks.iter().any(|fallback| fallback.is_match(&path[..index]))
+        })
     }
 
     /// An exception could match below the folder, so the folder is walked even when excluded.
@@ -532,7 +645,10 @@ impl ExcludeExpression {
     }
 
     fn is_in_skipped_folder(&self, segments: &[&str]) -> bool {
-        segments.iter().any(|segment| self.skipped_folders.contains(*segment))
+        segments.iter().any(|segment| match self.ignore_case {
+            true => self.skipped_folders.contains(&segment.to_lowercase()),
+            false => self.skipped_folders.contains(*segment),
+        })
     }
 }
 
@@ -549,11 +665,8 @@ fn parse_segment_matchers(pattern: &str, ignore_case: bool) -> Vec<Segment> {
             if segment == GLOBSTAR || segment.contains(GLOB_SPLIT) || has_globstar_alternative(segment) {
                 return Segment::Globstar;
             }
-            let flags = if ignore_case { "(?i)" } else { "" };
-            match Regex::new(&format!("{flags}^{}$", parse_regex(segment))) {
-                Ok(regex) => Segment::Regex(regex),
-                Err(_) => Segment::Never,
-            }
+            let glob = parse_literal_or_regex(segment, ignore_case);
+            if glob.is_empty() { Segment::Never } else { Segment::Glob(glob) }
         })
         .collect()
 }
@@ -581,7 +694,7 @@ fn visit(matchers: &[Segment], folder: &[&str], matcher_index: usize, folder_ind
             visit(matchers, folder, matcher_index + 1, folder_index, visited) || visit(matchers, folder, matcher_index, folder_index + 1, visited)
         }
         Segment::Never => false,
-        Segment::Regex(regex) => regex.is_match(folder[folder_index]) && visit(matchers, folder, matcher_index + 1, folder_index + 1, visited),
+        Segment::Glob(glob) => glob.is_match(folder[folder_index]) && visit(matchers, folder, matcher_index + 1, folder_index + 1, visited),
     }
 }
 
@@ -1454,5 +1567,181 @@ mod tests {
         assert_eq!(beneath(json!({ "**/*": true, "!**/Scripts": true, "!.git/hooks": true }), &[".git", "a/.hg/b"]), [true, false]);
         assert_eq!(beneath(json!({ "**/*": true, "!{.git,.hg}/hooks": true }), &[".git", ".hg", ".svn"]), [true, true, false]);
         assert_eq!(beneath(json!({ "**/*": true, "!{*,src}/hooks": true }), &[".git", "src"]), [false, true]);
+    }
+
+    /// glob.test.ts (1.150.0 #352205) 'version control exception guards follow the glob casing'.
+    #[test]
+    fn version_control_exception_guards_follow_the_glob_casing() {
+        let check = |expression: Value, folder: &str, ignore_case: bool| {
+            let parsed = parse_exclude_expression(&expr(expression), Options { ignore_case, ..Options::default() });
+            [parsed.could_exception_match_beneath(folder), parsed.is_excepted(&format!("{folder}/hooks/pre-commit"), None)]
+        };
+        let named = || json!({ "**/.GIT": true, "!.GIT/hooks": true });
+        let unnamed = || json!({ "**/.git": true, "!**/hooks": true });
+        assert_eq!(
+            [check(named(), ".git", true), check(unnamed(), "src/.GiT", true), check(named(), ".git", false), check(unnamed(), "src/.GiT", false)],
+            [[true, true], [false, false], [false, false], [true, true]]
+        );
+    }
+
+    fn ci(pattern: &str, path: &str) -> bool {
+        match_pattern(pattern, path, Options { ignore_case: true, ..Options::default() })
+    }
+
+    fn cs(pattern: &str, path: &str) -> bool {
+        match_pattern(pattern, path, Options::default())
+    }
+
+    /// glob.test.ts (1.150.0 #352206) 'literal patterns without glob metacharacters'.
+    #[test]
+    fn literal_patterns_without_glob_metacharacters() {
+        let long_literal = format!("/users/userx/{}file (1).go", "segment/".repeat(5000));
+        assert_eq!(
+            [
+                cs("/users/userx/my app (1)/file.go", "/users/userx/my app (1)/file.go"),
+                cs("/users/userx/my app (1)/file.go", "\\users\\userx\\my app (1)\\file.go"),
+                cs("/users/userx/my app (1)/file.go", "/users/userx/my app (1)/other.go"),
+                cs("/users/userx/dir/", "/users/userx/dir"),
+                cs("a//", "a\\"),
+                cs("/", ""),
+                cs("/", "/"),
+                cs("a\\b", "a\\b"),
+                cs("a\\b", "a/b"),
+            ],
+            [true, true, false, true, true, true, false, true, false]
+        );
+        assert_eq!(
+            [
+                ci("/Users/UserX/File (1).GO", "/users/userx/file (1).go"),
+                cs("/Users/UserX/File (1).GO", "/users/userx/file (1).go"),
+                ci("/Users/CAFÉ/File.go", "\\users\\café\\file.go"),
+                ci("/Σ/file.go", "/ς/file.go"),
+                ci("/Σ/file.go", "\\ς\\file.go"),
+                ci("/\u{212A}/file.go", "/k/file.go"),
+                ci("/\u{17F}/file.go", "/s/file.go"),
+                ci("file (1).GO", "FILE (1).go"),
+                ci("Σ.go", "ς.go"),
+                ci("\u{212A}.go", "k.go"),
+                ci("\u{17F}.go", "s.go"),
+                cs("Σ.go", "ς.go"),
+                cs(&long_literal, &long_literal),
+                cs(&long_literal, "/users/userx/some/file.go"),
+            ],
+            [true, false, true, true, true, false, false, true, true, false, false, false, true, false]
+        );
+    }
+
+    /// glob.test.ts (1.150.0 #352206) 'literal brace groups match large path lists without regex limits'.
+    #[test]
+    fn literal_brace_groups_match_large_path_lists_without_regex_limits() {
+        let paths: Vec<String> = (0..200).map(|i| format!("src/vs/workbench/contrib/chat/browser/tools/usagesFile{i}.ts")).collect();
+        let large = format!("{{{}}}", paths.join(","));
+        let parsed = parse_expression(&expr(json!({ large.clone(): true })), Options::default());
+        assert!(large.len() > MAX_REGEX_LENGTH);
+        assert_eq!(
+            [
+                parsed.is_match(&paths[0]),
+                parsed.is_match(&paths[199]),
+                parsed.is_match(&paths[42].replace('/', "\\")),
+                parsed.is_match("src/vs/workbench/contrib/chat/browser/tools/other.ts"),
+            ],
+            [true, true, true, false]
+        );
+        assert_eq!(
+            [
+                cs("{}", ""),
+                cs("{}", "a"),
+                cs("{a,}", ""),
+                cs("{,a}", ""),
+                cs("{a/b/,c/d}", "a\\b"),
+                cs("{a\\b,c/d}", "a\\b"),
+                cs("{a\\b,c/d}", "a/b"),
+                ci("{Σ/file.go,\u{212A}/file.go}", "ς\\file.go"),
+                ci("{Σ/file.go,\u{212A}/file.go}", "k/file.go"),
+                ci("{Σ\\file.go,\u{212A}/file.go}", "ς\\file.go"),
+                ci("{Σ\\file.go,\u{212A}/file.go}", "ς/file.go"),
+                ci("{src/App.ts,src/Index.ts}", "SRC\\app.ts"),
+                ci("{s/file.go,i/file.go,k/file.go}", "\u{17F}/file.go"),
+                ci("{s/file.go,i/file.go,k/file.go}", "\u{131}/file.go"),
+                ci("{s/file.go,i/file.go,k/file.go}", "\u{212A}/file.go"),
+                ci("{s\\file.go,i/file.go}", "\u{17F}\\file.go"),
+                ci("{s\\file.go,i/file.go}", "S\\FILE.GO"),
+            ],
+            [true, false, false, true, true, true, false, true, false, true, false, true, false, false, false, false, true]
+        );
+    }
+
+    /// glob.test.ts (1.150.0 #352206) 'oversized wildcard patterns fail safe without throwing', without the
+    /// relative pattern the port does not have.
+    #[test]
+    fn oversized_wildcard_patterns_fail_safe() {
+        let long = format!("{}*.go", "a/".repeat(5000));
+        let expanded = format!("{}*.go", "a/".repeat(1800));
+        let braces = format!("{{{}}}", (0..500).map(|i| format!("pkg{i}/*.go")).collect::<Vec<_>>().join(","));
+        assert!(braces.len() <= MAX_REGEX_LENGTH);
+        let exclude = |value: Value| parse_exclude_expression(&expr(value), Options::default());
+        let oversized = exclude(json!({ "**/*": true, format!("!{}*", "a".repeat(9000)): true }));
+        let after_globstar = exclude(json!({ "node_modules": true, format!("!**/{}*", "a".repeat(9000)): true }));
+        let expanded_after_globstar = exclude(json!({ "node_modules": true, format!("!**/{}*.go", "a/".repeat(1800)): true }));
+        let mixed = exclude(json!({ "node_modules": true, "!node_modules/@types": true, format!("!**/{}*", "a".repeat(9000)): true }));
+        let padded = format!("{}src/*.js", " ".repeat(9000));
+        assert_eq!(
+            [
+                parse(&long, Options::default()).is_empty(),
+                parse(&expanded, Options::default()).is_empty(),
+                parse(&braces, Options::default()).is_empty(),
+                oversized.could_exception_match_beneath("a"),
+                after_globstar.could_exception_match_beneath("node_modules/react"),
+                expanded_after_globstar.could_exception_match_beneath("node_modules/react"),
+                mixed.could_exception_match_beneath("node_modules"),
+                mixed.could_exception_match_beneath("node_modules/react"),
+                cs(&format!("{}*.go", "a/".repeat(20)), &format!("{}main.go", "a/".repeat(20))),
+            ],
+            [true, true, true, false, false, false, true, false, true]
+        );
+        assert_eq!(parse_expression(&expr(json!({ padded: true })), Options::default()).matches("src/app.js", None, None), Some("src/*.js"));
+        assert_eq!([oversized.exceptions.len(), after_globstar.exceptions.len()], [0, 0]);
+        assert_eq!(mixed.exceptions, ["node_modules/@types"]);
+    }
+
+    /// glob.test.ts (1.150.0 #352206) 'accepted exclude exceptions preserve descendant coverage when subpath glob
+    /// exceeds regex limit'.
+    #[test]
+    fn accepted_exclude_exceptions_cover_descendants_past_the_regex_limit() {
+        let brace = format!("{{{}}}", (0..510).map(|i| format!("group{i:03}/ok")).collect::<Vec<_>>().join(","));
+        let brace_parsed = parse_exclude_expression(&expr(json!({ "**": true, format!("!{brace}"): true })), Options::default());
+        let boundary = format!("src/{}pkg*", "a/".repeat(1360));
+        let boundary_parsed = parse_exclude_expression(&expr(json!({ "**": true, format!("!{boundary}"): true })), Options::default());
+        let matching = format!("src/{}pkg1", "a/".repeat(1360));
+        let sibling = format!("src/{}other", "a/".repeat(1360));
+        let excluded = |parsed: &ExcludeExpression, path: &str| parsed.matches(path, None, None).is_some();
+        assert_eq!(
+            [
+                !parse(&brace, Options::default()).is_empty(),
+                parse(&format!("{brace}/**"), Options::default()).is_empty(),
+                excluded(&brace_parsed, "group000/ok"),
+                excluded(&brace_parsed, "group000/ok/index.js"),
+                excluded(&brace_parsed, "group000\\ok\\nested\\index.js"),
+                excluded(&brace_parsed, "group000/other/index.js"),
+                excluded(&brace_parsed, "group000/ok/.git/config"),
+                !parse(&boundary, Options::default()).is_empty(),
+                parse(&format!("{boundary}/**"), Options::default()).is_empty(),
+                excluded(&boundary_parsed, &matching),
+                excluded(&boundary_parsed, &format!("{matching}/index.js")),
+                excluded(&boundary_parsed, &format!("{sibling}/index.js")),
+            ],
+            [true, true, false, false, false, true, true, true, true, false, false, true]
+        );
+        assert_eq!(boundary_parsed.exceptions, [boundary]);
+    }
+
+    /// glob.test.ts (1.150.0 #352206) 'consecutive stars in a segment collapse without backtracking'.
+    #[test]
+    fn consecutive_stars_in_a_segment_collapse() {
+        let many = format!("a{}z", "*".repeat(25));
+        assert_eq!(
+            [cs(&many, "az"), cs(&many, "a_middle_z"), cs(&many, "a/z"), cs(&many, &"a".repeat(40)), cs("a*?b", "ab"), cs("a*?b", "axb"), cs("a*[*]*", "a1*2"), cs("a*[*]*", "a12")],
+            [true, true, false, false, false, true, true, false]
+        );
     }
 }

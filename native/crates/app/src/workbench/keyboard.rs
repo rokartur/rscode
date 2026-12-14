@@ -258,7 +258,7 @@ impl Workbench {
         let current: Vec<Chord> = self.keybindings.chords.iter().map(|(chord, _)| *chord).collect();
         let in_chord_mode = !current.is_empty();
         let mut log = Vec::new();
-        let resolution = self.keybindings.resolver.resolve_logged(&self.key_context(window), &current, chord, &mut log);
+        let resolution = self.keybindings.resolver.resolve_logged(&self.keybinding_context(window), &current, chord, &mut log);
         for line in &log {
             self.log_keybinding(line);
         }
@@ -372,7 +372,7 @@ impl Workbench {
         self.log_keybinding(&format!("/ Dispatching single modifier chord {modifier} {modifier}"));
         let in_chord_mode = !self.keybindings.chords.is_empty();
         let mut log = Vec::new();
-        let resolution = self.keybindings.resolver.resolve_dispatch(&self.key_context(window), &[modifier.to_string(), modifier.to_string()], &mut log);
+        let resolution = self.keybindings.resolver.resolve_dispatch(&self.keybinding_context(window), &[modifier.to_string(), modifier.to_string()], &mut log);
         for line in &log {
             self.log_keybinding(line);
         }
@@ -505,9 +505,19 @@ impl Workbench {
         cx.notify();
     }
 
+    /// `key_context` with `listScrollAtBoundary`, which only keybindings read (listCommands.ts,
+    /// widgetNavigationCommands.ts). A draw that read it would depend on the focused list's scroll offset, so every
+    /// part that evaluates a menu's `when` drew again on each frame of an Explorer scroll.
+    pub fn keybinding_context(&self, window: &Window) -> HashMap<String, Value> {
+        let mut context = self.key_context(window);
+        self.list_scroll_context(window, &mut context);
+        context
+    }
+
     /// The context keys the keybindings' `when` clauses see: the keys extensions set, then the focused part's.
     pub fn key_context(&self, window: &Window) -> HashMap<String, Value> {
         let mut context = self.settings.lock().unwrap().configuration.context_keys();
+        context.insert("isEditContextSupported".into(), json!(crate::webview::EDIT_CONTEXT_SUPPORTED));
         context.extend(self.context_keys.clone());
         // update.ts CONTEXT_UPDATE_STATE.
         context.insert("updateState".into(), json!(self.update_state.type_name()));
@@ -518,6 +528,12 @@ impl Workbench {
         }
         // contextkeys.ts ProductQualityContext.
         context.insert("productQualityType".into(), json!(crate::product::quality().unwrap_or_default()));
+        // extensions.contribution.ts: `CONTEXT_HAS_LOCAL_SERVER` and `CONTEXT_HAS_GALLERY`; no remote or web extension
+        // server, so `hasRemoteServer` and `hasWebServer` stay unset.
+        context.insert("hasLocalServer".into(), json!(true));
+        context.insert("hasGallery".into(), json!(self.stores.enabled().next().is_some()));
+        // extensions.contribution.ts `CONTEXT_GALLERY_FILTER_CAPABILITIES` from the default manifest's filters (extensionGalleryManifestService.ts).
+        context.insert("galleryFilterCapabilities".into(), json!("_Tag_ExtensionId_Category_ExtensionName_Target_Featured_SearchText_ExcludeWithFlags_"));
         // list.contribution.ts `ListContext`; listSupportsKeyboardNavigation is the deprecated name.
         for key in ["listSupportsTypeNavigation", "listSupportsKeyboardNavigation"] {
             context.entry(key.into()).or_insert(json!(true));
@@ -528,6 +544,9 @@ impl Workbench {
         let button_focused = self.find.button_focus.values().any(|focus| focus.is_focused(window));
         context.insert("editorFocus".into(), json!(editor_focused || self.sticky_scroll.is_focused(window) || self.content_hover_focused(window) || self.standalone_color_picker_focus.is_focused(window) || find_focused || replace_focused || button_focused || self.rename_input_focused(window) || self.action_widget_in_editor_focused(window)));
         context.insert("editorTextFocus".into(), json!(editor_focused));
+        // editorPart.ts `EditorAreaFocusContext`, which a focused webview editor sets too (webview_editor_context).
+        // shortcut: only the text editor's and a webview editor's focus count, not the notebook list, tabs or breadcrumbs; follow focused_part when a binding needs them.
+        context.insert("editorAreaFocus".into(), context["editorFocus"].clone());
         context.insert("textInputFocus".into(), json!(editor_focused));
         // simpleCommentEditor.ts `ctxCommentEditorFocused`.
         let comment_editor = self.editors.active().is_some_and(|editor| editor.document().scheme == super::comments::INPUT_SCHEME);
@@ -546,6 +565,7 @@ impl Workbench {
         self.banner_context(window, &mut context);
         self.host_context(window, &mut context);
         self.layout_context(&mut context);
+        self.named_layouts_context(&mut context);
         if let Some(alignment) = self.quick_input_alignment(window) {
             context.insert("quickInputAlignment".into(), json!(alignment));
         }
@@ -555,7 +575,6 @@ impl Workbench {
         self.editor_groups_context(&mut context);
         self.auxiliary_window_context(window, &mut context);
         self.history_context(&mut context);
-        self.list_scroll_context(window, &mut context);
         context.insert("editorIsOpen".into(), json!(self.editors.active().is_some()));
         // editorPart.ts: `editorTabsVisible` is `showTabs === 'multiple'`.
         context.insert("editorTabsVisible".into(), json!(self.editor_show_tabs() == "multiple"));

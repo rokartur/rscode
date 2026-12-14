@@ -33,6 +33,18 @@ fn outline_element_update_marker() {
     assert_eq!(counts(&model.groups[0].children), [None, None, None]);
 }
 
+/// outlineModel.test.ts "OutlineElement - updateMarker, elements without markers don't scan all markers" (1.150.0,
+/// #350792), without its count of array reads.
+#[test]
+fn outline_element_update_marker_markers_after_many_elements() {
+    let elements = (1..=1000).map(|line| element(&format!("e{line}"), Range::new(line, 1, line, 10))).collect();
+    let mut model = group(elements);
+    let mut data: Vec<_> = (901..=1000).map(|line| marker(Range::new(line, 2, line, 4))).collect();
+    update_markers(&mut model.groups[0].children, &mut data);
+    let with_marker: Vec<_> = model.groups[0].children.iter().filter(|element| element.marker.is_some_and(|(count, _)| count == 1)).map(|element| element.id.as_str()).collect();
+    assert_eq!((data.len(), with_marker.len(), with_marker[0], with_marker[99]), (0, 100, "e901", "e1000"));
+}
+
 #[test]
 fn outline_element_update_marker_2() {
     let mut parent = element("A", Range::new(1, 1, 11, 1));

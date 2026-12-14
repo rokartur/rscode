@@ -253,7 +253,7 @@ impl Workbench {
         // An added folder of another scheme waits for its provider's activation, then for its settings.
         if self.host.started {
             self.host.started = false;
-            self.extension_host_activated(cx);
+            self.extension_host_activated(self.extension_host_starts, cx);
         }
         if let Some(window) = window.filter(|_| first_changed && !std::env::args().any(|arg| arg.starts_with("--extensionTestsPath"))) {
             self.restart_extension_host("Changing workspace folders", window, cx);
@@ -660,7 +660,7 @@ fn same_folder(a: &WorkspaceFolder, b: &WorkspaceFolder) -> bool {
     folder_key(a) == folder_key(b)
 }
 
-pub(super) fn same_path(a: &Path, b: &Path) -> bool {
+fn same_path(a: &Path, b: &Path) -> bool {
     let separators = ['/', std::path::MAIN_SEPARATOR];
     a.to_string_lossy().to_lowercase().trim_end_matches(separators) == b.to_string_lossy().to_lowercase().trim_end_matches(separators)
 }

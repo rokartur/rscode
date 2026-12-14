@@ -94,7 +94,9 @@ impl Workbench {
         let top = if above { anchor_top - size.height } else { anchor_top + font.line_height };
         // contentHoverWidget.ts `_updateMaxDimensions` and `_findMaximumRenderingHeight`.
         let last_size = self.content_hover.last_size;
-        let max_width = (editor_bounds.size.width * 0.66).max(750.).max(last_size.0);
+        // contentWidgets.ts `_getMaxWidth`: an overflowing widget keeps OVERFLOWING_WIDGET_WINDOW_PADDING from both window edges.
+        let page_max_width = (window_size.width - 2. * 15.).max(0.);
+        let max_width = (editor_bounds.size.width * 0.66).max(750.).max(last_size.0).min(page_max_width);
         let space = if above { space_above } else { space_below };
         let max_height = (editor_bounds.size.height / 4.).max(250.).max(last_size.1).min(space);
         let limits = ResizeLimits {
@@ -134,7 +136,7 @@ impl Workbench {
             .top(px(top))
             .map(|widget| match user_size {
                 // `_setAdjustedHoverWidgetDimensions`: the dragged size without max dimensions.
-                Some((width, _)) => widget.w(px(width)),
+                Some((width, _)) => widget.w(px(width)).max_w(px(page_max_width)),
                 // `handleContentsChanged` sets the contents to their rounded `offsetWidth` + 2, inside the 1px border.
                 None => widget.max_w(px(max_width)).when_some(set_width, |widget, width| widget.w(px(width.round() + 4.))),
             })
@@ -405,7 +407,7 @@ impl Workbench {
         if let Some(details) = details {
             message = message.child(details.opacity(0.6).pl(px(6.)));
         }
-        let link = self.color("textLink.foreground");
+        let link = self.hover_link_color("textLink.foreground");
         for (related_index, related) in marker.related_information.as_array().into_iter().flatten().enumerate() {
             let resource = super::host_requests::uri_parts(&related["resource"]).ok().map(|(scheme, path)| crate::editor::uri_string(scheme, &path));
             let basename = resource.as_deref().and_then(|uri| uri.rsplit('/').next()).unwrap_or_default().to_string();
@@ -431,13 +433,14 @@ impl Workbench {
             .px(px(8.))
             .py(px(4.))
             .font_family(font.family)
+            .font_weight(font.weight)
             .child(div().flex_none().h(px(font.line_height)).flex().items_center().child(self.icon(icon, 16., 16., color)))
             .child(message)
     }
 
     /// markdownHoverParticipant.ts `renderMarkdown`: each non-empty markdown string in its own `.hover-contents`.
     fn markdown_hover_row(&self, contents: &[Value], index: usize, focused_link: Option<usize>, max_width: f32, model_language: &str, font: EditorFont, cx: &mut Context<Self>) -> (Div, String) {
-        let style = MarkdownStyle { font_size: font.size, line_height: font.line_height, foreground: self.foreground_or("editorHoverWidget.foreground"), action_handler: None, code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: Some(font) };
+        let style = MarkdownStyle { font_size: font.size, line_height: font.line_height, foreground: self.foreground_or("editorHoverWidget.foreground"), link_foreground: self.hover_link_color("textLink.foreground"), action_handler: None, code_foreground: None, code_background: Some(self.color("textCodeBlock.background")), selectable: false, code_font: Some(font) };
         let mut row = div().min_w_0().flex().flex_col();
         let mut texts = Vec::new();
         let mut links_before = 0;
@@ -553,7 +556,7 @@ impl Workbench {
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .text_ellipsis()
-                .text_color(self.color("textLink.foreground"))
+                .text_color(self.hover_link_color("textLink.foreground"))
                 .child(label)
                 .when(stop == Some(PartStop::ViewProblem), |action| action.child(self.focus_outline()))
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
@@ -575,7 +578,7 @@ impl Workbench {
                         .mr(px(16.))
                         .cursor_pointer()
                         .whitespace_nowrap()
-                        .text_color(self.color("textLink.foreground"))
+                        .text_color(self.hover_link_color("textLink.foreground"))
                         .child(measure)
                         .child(label)
                         .when(stop == Some(PartStop::QuickFix), |action| action.child(self.focus_outline()))

@@ -11,7 +11,7 @@ use crate::registry::{Registry, Scope};
 
 /// The schemas the settings schemas `$ref`, as the reference serves them (compressed), dumped by port/tools/dump-settings
 /// with its built-in extensions; `referenced_schema` adds the installed extensions' contributions.
-pub const REFERENCED_SCHEMAS: [(&str, &str); 9] = [
+pub const REFERENCED_SCHEMAS: [(&str, &str); 10] = [
     ("vscode://schemas/workbench-colors", include_str!("../schemas/workbench-colors.json")),
     ("vscode://schemas/token-styling", include_str!("../schemas/token-styling.json")),
     ("vscode://schemas/textmate-colors", include_str!("../schemas/textmate-colors.json")),
@@ -24,6 +24,8 @@ pub const REFERENCED_SCHEMAS: [(&str, &str); 9] = [
     // snippets.contribution.ts: configuration-editing's jsonValidation names them for snippets files.
     ("vscode://schemas/snippets", include_str!("../schemas/snippets.json")),
     ("vscode://schemas/global-snippets", include_str!("../schemas/global-snippets.json")),
+    // extensionsFileTemplate.ts `ExtensionsConfigurationSchema`: configuration-editing's jsonValidation names it for .vscode/extensions.json.
+    ("vscode://schemas/extensions", include_str!("../schemas/extensions.json")),
 ];
 
 /// The `REFERENCED_SCHEMAS` schema at `uri`. Its colors, token types and modifiers and debuggers include the ones
@@ -372,7 +374,7 @@ pub fn settings_schemas(registry: &Registry, in_workspace: bool) -> Vec<(&'stati
             insert_language_override(&mut all, &mut by_scope, key, &language_override, property.default.clone());
             continue;
         }
-        let mut schema = property.schema.clone();
+        let mut schema = (*property.schema).clone();
         schema["default"] = property.default.clone();
         all.insert(key.clone(), schema.clone());
         if property.scope == Scope::LanguageOverridable {

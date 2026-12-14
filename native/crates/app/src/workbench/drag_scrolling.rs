@@ -7,7 +7,7 @@ use std::time::Instant;
 use gpui::{Context, Modifiers, Pixels, Point};
 
 use super::Workbench;
-use crate::editor::{HORIZONTAL_SCROLLBAR_HEIGHT, Position, VERTICAL_SCROLLBAR_WIDTH, column_x};
+use crate::editor::{Position, column_x};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Outside {
@@ -88,7 +88,7 @@ impl Workbench {
             Outside::Left | Outside::Right => {
                 // typicalFullwidthCharacterWidth: two half-width columns (`columns_for_full_width_char`).
                 let char_width = viewport.char_width * 2.;
-                let content_width = viewport.width - VERTICAL_SCROLLBAR_WIDTH;
+                let content_width = viewport.width - viewport.vertical_scrollbar_width;
                 let pixels = scroll_speed(content_width / char_width, scrolling.distance / char_width) * elapsed * char_width * 0.5;
                 (editor.scroll.top, editor.scroll.left + if outside == Outside::Left { -pixels } else { pixels })
             }
@@ -116,7 +116,7 @@ impl Workbench {
         let edge = if above { lines.start } else { lines.end - 1 };
         let cannot_scroll = if above { lines.start == 0 } else { lines.end - 1 == last };
         // The reference hit tests 0.1px above the horizontal scrollbar for both directions.
-        let hit = editor.view_line_at(editor.scroll.top + viewport.height - HORIZONTAL_SCROLLBAR_HEIGHT - 0.1, viewport).min(last);
+        let hit = editor.view_line_at(editor.scroll.top + viewport.height - viewport.horizontal_scrollbar_height - 0.1, viewport).min(last);
         let segment = editor.segment(edge);
         if hit != edge || cannot_scroll {
             let position = if above { Position::new(segment.line, segment.start) } else { Position::new(segment.line, segment.end) };

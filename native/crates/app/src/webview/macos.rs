@@ -87,14 +87,24 @@ impl Native {
     }
 
     /// WebKit's own editing commands in the page, as Cmd+C runs them.
-    pub(super) fn clipboard_command(&self, command: &str) {
+    pub(super) fn edit_command(&self, command: &str) {
         let nil = std::ptr::null::<objc2::runtime::AnyObject>();
-        // SAFETY: WKWebView answers the NSResponder editing actions, whose sender may be nil.
+        // SAFETY: WKWebView answers the NSResponder editing actions, whose sender may be nil; it does not answer `undo:`
+        // and `redo:`, which its NSResponder `undoManager` (an NSUndoManager, or nil) runs.
         unsafe {
             match command {
                 "cut" => msg_send![&*self.view, cut: nil],
                 "copy" => msg_send![&*self.view, copy: nil],
-                _ => msg_send![&*self.view, paste: nil],
+                "paste" => msg_send![&*self.view, paste: nil],
+                "selectAll" => msg_send![&*self.view, selectAll: nil],
+                "undo" | "redo" => {
+                    let Some(manager): Option<Retained<NSObject>> = msg_send![&*self.view, undoManager] else { return };
+                    match command {
+                        "undo" => msg_send![&*manager, undo],
+                        _ => msg_send![&*manager, redo],
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -191,8 +201,8 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     unsafe {
         // The page background shows until the host page paints, as the transparent iframe does upstream.
         view.setValue_forKey(Some(no), &NSString::from_str("drawsBackground"));
-        view.setInspectable(true);
     }
+    set_inspectable(&view);
 
     let url = objc2_foundation::NSURL::URLWithString(&NSString::from_str(&url)).expect("host page URL");
     let request = objc2_foundation::NSURLRequest::requestWithURL(&url);
@@ -212,6 +222,18 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     unsafe { store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str("http-loopback-only")), Some(&NSString::from_str(HTTP_LOOPBACK_ONLY_RULES)), Some(&loaded)) };
     // The scheme and message handlers are retained by the configuration the view copied.
     view
+}
+
+/// Lets Safari's Web Inspector attach to `view`. WKWebView has `setInspectable:` from macOS 13.3 (WKWebView.h), and the
+/// app runs from 13.0, where the message raises an unrecognized selector exception that ends the app (rscode#351,
+/// rscode#353); there the view stays inspectable through `open_inspector` only.
+fn set_inspectable(view: &NSObject) {
+    if !view.respondsToSelector(sel!(setInspectable:)) {
+        return;
+    }
+    // SAFETY: the object answers `setInspectable:`, WKWebView's `- (void)setInspectable:(BOOL)`; a view is on the main
+    // thread (`web_view` holds a MainThreadMarker).
+    unsafe { msg_send![view, setInspectable: true] }
 }
 
 impl Drop for Native {
@@ -543,4 +565,28 @@ extern "C-unwind" fn handles_url_scheme(class: &AnyClass, selector: Sel, scheme:
     // SAFETY: the original implementation of the same method.
     let original: extern "C-unwind" fn(&AnyClass, Sel, &NSString) -> Bool = unsafe { std::mem::transmute(original) };
     original(class, selector, scheme)
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2::runtime::NSObject;
+    use objc2::{ClassType, sel};
+    use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
+    use objc2_web_kit::WKWebView;
+
+    use super::set_inspectable;
+
+    /// WKWebView on macOS 13.0 to 13.2 has no `setInspectable:`, as a plain NSObject has none: the message would raise
+    /// and abort the test (rscode#351, rscode#353).
+    #[test]
+    fn set_inspectable_skips_a_view_without_the_selector() {
+        set_inspectable(&NSObject::new());
+    }
+
+    /// The check keeps remote inspection on from macOS 13.3, where WKWebView has the selector.
+    #[test]
+    fn web_view_has_set_inspectable_from_macos_13_3() {
+        let from_13_3 = NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion { majorVersion: 13, minorVersion: 3, patchVersion: 0 });
+        assert_eq!(WKWebView::class().instance_method(sel!(setInspectable:)).is_some(), from_13_3);
+    }
 }

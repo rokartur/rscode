@@ -84,6 +84,35 @@ fn the_simple_dialog_lists_a_folder_and_picks_a_typed_file(cx: &mut gpui::TestAp
     let _ = std::fs::remove_dir_all(settings);
 }
 
+/// simpleFileDialog.test.ts "folder pickers stay single-select so folder rows navigate".
+#[gpui::test]
+#[cfg_attr(windows, ignore = "the simple dialog has no drive paths or `\\` separator yet (port/ledger.md M24)")]
+fn the_simple_dialog_folder_picker_stays_single_select_so_folder_rows_navigate(cx: &mut gpui::TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("code-gpui-simple-dialog-folders-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("child")).unwrap();
+    std::fs::create_dir_all(dir.join("another")).unwrap();
+    let (workbench, cx) = workbench(&dir.join("settings"), cx);
+
+    let dialog = FileDialog { folders: true, multiple: true, default_path: Some(dir.clone()), ..FileDialog::default() };
+    let picked = workbench.update(cx, |workbench, cx| workbench.show_open_dialog(dialog, cx));
+    cx.run_until_parked();
+    let child = workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().unwrap();
+        assert!(!input.can_select_many);
+        input.items().iter().find_map(|entry| match entry {
+            Entry::Item(item) if item.label == "child" => Some(item.handle),
+            _ => None,
+        })
+        .unwrap()
+    });
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.with_current_quick_input(window, cx, |input| input.set_active_items(&[child])));
+    accept(&workbench, cx);
+    assert_eq!(shown(&workbench, cx).0, format!("{}/child/", dir.to_string_lossy()));
+    drop(picked);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn paths_split_and_join_as_posix_uris() {
     assert_eq!(dirname("/a/b/"), "/a");

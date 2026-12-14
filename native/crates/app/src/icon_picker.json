@@ -655,5 +655,9 @@
 	"report-question",
 	"trophy",
 	"compare",
-	"git-branch-checkout"
+	"git-branch-checkout",
+	"mcp-compact",
+	"terminal-secure-compact",
+	"thinking-compact",
+	"tools-compact"
 ]

@@ -99,7 +99,7 @@ impl Workbench {
     }
 
     /// The document a custom editor's placeholder model shows.
-    fn custom_document_of(&self, path: &Path) -> Option<usize> {
+    pub(super) fn custom_document_of(&self, path: &Path) -> Option<usize> {
         let panel = self.webview_panels.panels.iter().find(|panel| panel.scheme == WEBVIEW_PANEL_SCHEME && panel.path == path)?;
         self.custom_document_index(&panel.custom.as_ref()?.resource, &panel.view_type)
     }

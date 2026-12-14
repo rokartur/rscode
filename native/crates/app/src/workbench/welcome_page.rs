@@ -293,9 +293,20 @@ impl Workbench {
             .child(slide)
             .on_key_down(cx.listener(|workbench, event: &KeyDownEvent, window, cx| workbench.welcome_key_down(event, window, cx)));
         if let Some(focus) = &self.welcome.focus {
-            page = page.track_focus(focus);
+            let outlined = focus.is_focused(window);
+            page = page.track_focus(focus).when(outlined, |page| page.child(self.welcome_focus_outline()));
         }
         div().flex_1().min_h_0().flex().child(page)
+    }
+
+    /// gettingStarted.css `.gettingStartedContainer:focus-visible`: the 1px focusBorder outline inside the page, its
+    /// corners rounded where the editor card's are exposed (gettingStartedFocusOutline.ts, 1.150.0). The page fills its
+    /// group below the tabs, so only the bottom corners can meet the card's.
+    fn welcome_focus_outline(&self) -> Div {
+        let rounded = self.editor_groups.part == super::editor_groups::MAIN_PART && !self.compact_density();
+        let [_, _, inner_bottom_right, inner_bottom_left] = self.editor_groups.drawing_inner_corners;
+        let radius = px(super::editor_view::PART_CONTENT_RADIUS);
+        self.focus_outline().debug_selector(|| "welcome-focus-outline".into()).when(rounded && !inner_bottom_right, |outline| outline.rounded_br(radius)).when(rounded && !inner_bottom_left, |outline| outline.rounded_bl(radius))
     }
 }
 
@@ -1793,6 +1804,47 @@ mod tests {
         cx.run_until_parked();
         let selector = format!("welcome-word {:?} {:?}", "b", TextFormat { bold: true, ..TextFormat::default() });
         assert!(cx.debug_bounds(selector.leak()).is_some());
+    }
+
+    /// gettingStarted.test.ts "Getting started slide focus" (1.150.0 `setSlide` makes the hidden slide `inert`): the
+    /// page draws the shown slide alone, so nothing of the hidden one is in the focus order or the accessibility tree.
+    #[gpui::test]
+    fn getting_started_hidden_slide_is_not_drawn_so_it_takes_no_focus(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let manifest = json!({ "contributes": { "walkthroughs": [{ "id": "tour", "title": "Tour", "description": "D", "steps": [
+            { "id": "one", "title": "One", "description": "a **b**", "media": { "image": "x.png", "altText": "x" } },
+        ] }] } });
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.extensions = vec![exthost::scan::ScannedExtension { id: "pub.ext".into(), location: "/ext".into(), description: manifest.into() }];
+            workbench
+        });
+        let step_word = format!("welcome-word {:?} {:?}", "b", TextFormat { bold: true, ..TextFormat::default() }).leak();
+        cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_walkthrough(Some(&json!("pub.ext#tour")), window, cx)));
+        cx.run_until_parked();
+        assert_eq!((cx.debug_bounds(step_word).is_some(), cx.debug_bounds("welcome-left-column").is_some()), (true, false), "details shown");
+        workbench.update_in(cx, |workbench, window, cx| workbench.welcome_escape(window, cx));
+        cx.run_until_parked();
+        assert_eq!((cx.debug_bounds(step_word).is_some(), cx.debug_bounds("welcome-left-column").is_some()), (false, true), "categories shown");
+    }
+
+    /// gettingStarted.css `.gettingStartedContainer:focus-visible`: the focused page draws its focus outline.
+    #[gpui::test]
+    fn getting_started_page_draws_its_focus_outline_while_focused(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.open_welcome_page(false, window, cx);
+            let focus = workbench.welcome.focus.clone().expect("the page has its focus handle");
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("welcome-focus-outline").is_some());
+        workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_focus, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("welcome-focus-outline").is_none());
     }
 
     #[gpui::test]

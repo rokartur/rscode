@@ -55,6 +55,38 @@ fn the_input_keeps_its_caret_keys_and_the_grid_takes_the_arrows() {
     assert_eq!(key(&picker, "shift-down"), None);
 }
 
+/// iconPicker.test.ts "searches names, aliases, tags, categories, and descriptions for deduplicated codicons"
+/// (1.150.0, #351989): a term matches without highlighting the id.
+#[test]
+fn the_search_matches_codicon_metadata() {
+    let mut picker = IconSelectBox::new(IconTarget::Terminal(1));
+    for value in ["add", "repo-create", "COMBINE", "action", "create new item"] {
+        picker.search = crate::input_box::InputBox::new(value.into());
+        picker.filter();
+        assert!(picker.rendered.contains(&"add"), "missing add for {value}");
+    }
+    picker.search = crate::input_box::InputBox::new("repo-create".into());
+    picker.filter();
+    picker.focus_icon(picker.rendered.iter().position(|icon| *icon == "add").unwrap() as isize);
+    assert_eq!(picker.icon_info(), ("Icon name: add".to_string(), Vec::new()));
+    picker.search = crate::input_box::InputBox::new("no matching icon".into());
+    picker.filter();
+    assert!(picker.rendered.is_empty());
+}
+
+/// iconPicker.test.ts "searches metadata through registered icon aliases": an icon registered over a codicon takes
+/// that codicon's terms.
+#[test]
+fn a_registered_icon_takes_its_codicons_search_terms() {
+    let mut picker = IconSelectBox::new(IconTarget::NewProfile);
+    picker.icons = vec![super::DEFAULT_ICON, "vm"];
+    for value in ["preferences", "gear"] {
+        picker.search = crate::input_box::InputBox::new(value.into());
+        picker.filter();
+        assert_eq!(picker.rendered, [super::DEFAULT_ICON], "{value}");
+    }
+}
+
 /// The icon-picker ui-pair drew 15px X glyphs where the reference draws 12px: the codicon span's font wins.
 #[test]
 fn the_grid_draws_glyphs_at_the_codicon_font_size() {

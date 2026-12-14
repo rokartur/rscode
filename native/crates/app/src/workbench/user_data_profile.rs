@@ -127,7 +127,7 @@ impl Workbench {
     /// The global activity's badge (the update's), else the profile badge.
     pub(super) fn manage_activity_badge(&self) -> Option<gpui::Div> {
         match self.update_badge() {
-            Some((badge, _)) => super::activity::visible_badge(&[badge]).map(|content| self.activity_badge(content)),
+            Some((badge, _)) => super::activity::visible_badge(&[badge]).map(|content| self.activity_badge(content, false)),
             None => self.profile_badge(),
         }
     }

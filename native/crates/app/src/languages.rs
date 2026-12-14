@@ -14,6 +14,9 @@ use crate::editor::auto_indent::LanguageRules;
 use crate::editor::folding::FoldingMarkers;
 use crate::theme::strip_jsonc;
 
+pub(crate) mod grammars;
+pub use grammars::{PREFER_TREE_SITTER, TreeSitterGrammar, set_app_root, tree_sitter_grammar};
+
 pub const PLAINTEXT: &str = "plaintext";
 pub const BINARY_TEXT_FILE_MODE: &str = "code-text-binary";
 
@@ -64,6 +67,10 @@ impl Languages {
     pub fn new(extensions: &[ScannedExtension]) -> Self {
         let mut languages = Languages { associations: Vec::new(), ids: Vec::new(), names: HashMap::new(), lowercase_names: HashMap::new(), off_side: HashMap::new(), folding_markers: HashMap::new(), block_comments: HashMap::new(), line_comments: HashMap::new(), first_lines: Vec::new(), grammars: textmate::Registry::default(), brackets: HashMap::new(), rules: HashMap::new(), file_configurations: HashMap::new(), api_configurations: Vec::new() };
         languages.register(&serde_json::json!({ "id": PLAINTEXT, "extensions": [".txt"], "aliases": ["Plain Text", "text"] }), None);
+        // languageConfigurationRegistry.ts registers plaintext's configuration itself.
+        let pairs = ["{}", "[]", "()", "<>", "\"\"", "''", "``"].map(|pair| serde_json::json!({ "open": &pair[..1], "close": &pair[1..] }));
+        let plaintext = serde_json::json!({ "brackets": [["(", ")"], ["[", "]"], ["{", "}"]], "surroundingPairs": pairs, "colorizedBracketPairs": [], "folding": { "offSide": true } });
+        languages.configure(PLAINTEXT, &plaintext);
         // files.contribution.ts: BINARY_TEXT_FILE_MODE, the language of a binary file opened as text anyway.
         languages.register(&serde_json::json!({ "id": BINARY_TEXT_FILE_MODE, "aliases": ["Binary"], "mimetypes": ["text/x-code-binary"] }), None);
         for extension in extensions {
@@ -95,6 +102,18 @@ impl Languages {
             }
         }
         languages
+    }
+
+    /// tokenizationTextModelPart.ts `_createTokenBackend`: tree-sitter's backend where `tree_sitter_grammar` gives one,
+    /// else TextMate's; none for a document too large to tokenize.
+    pub fn tokenization(&self, language_id: &str, settings: &config::service::Settings, too_large: bool, lines: &[String]) -> crate::syntax::Tokenization {
+        if too_large {
+            return crate::syntax::Tokenization::new(None);
+        }
+        match tree_sitter_grammar(language_id, settings) {
+            Some(grammar) => crate::syntax::Tokenization::tree_sitter(grammar, lines),
+            None => crate::syntax::Tokenization::new(self.grammars.grammar(language_id)),
+        }
     }
 
     /// textMateTokenizationFeatureImpl.ts `validateGrammarExtensionPoint`: the error that rejects the grammar, or

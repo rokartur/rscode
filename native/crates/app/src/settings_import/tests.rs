@@ -106,7 +106,7 @@ fn finds_an_extensions_folder_by_extensions_json_else_by_its_manifest() {
 fn reads_the_disabled_extensions() {
     let home = std::env::temp_dir().join(format!("app-settings-import-disabled-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
-    let source = Source { name: "VS Code", user_dir: home.join("Code/User"), extensions_dir: home.join(".vscode/extensions") };
+    let source = Source { name: "VS Code", user_dir: home.join("Code/User"), extensions_dir: home.join(".vscode/extensions"), shared_dir: home.join(".vscode-shared") };
     std::fs::create_dir_all(source.user_dir.join("globalStorage")).unwrap();
     std::fs::create_dir_all(&source.extensions_dir).unwrap();
     std::fs::write(source.extensions_dir.join("extensions.json"), r#"[{ "identifier": { "id": "alpha.one" } }, { "identifier": { "id": "Beta.Two" } }]"#).unwrap();
@@ -118,5 +118,24 @@ fn reads_the_disabled_extensions() {
     assert_eq!(import.extensions, ["alpha.one", "beta.two"]);
     assert_eq!(import.disabled_extensions, ["beta.two"]);
     assert_eq!(std::fs::metadata(&database).unwrap().modified().unwrap(), modified);
+    std::fs::remove_dir_all(&home).unwrap();
+}
+
+/// The recently opened list comes from the shared storage (`~/.vscode-shared`, VS Code 1.150), else from the global
+/// storage, where Cursor's older VS Code keeps it; remote entries and ones of no known kind are left out.
+#[test]
+fn reads_the_recently_opened_from_the_shared_storage_else_the_global_one() {
+    let home = std::env::temp_dir().join(format!("app-settings-import-recent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let source = Source { name: "VS Code", user_dir: home.join("Code/User"), extensions_dir: home.join(".vscode/extensions"), shared_dir: home.join(".vscode-shared") };
+    std::fs::create_dir_all(source.user_dir.join("globalStorage")).unwrap();
+    std::fs::create_dir_all(source.shared_dir.join("sharedStorage")).unwrap();
+    let key = crate::recently_opened::STORAGE_KEY;
+    storage::Storage::open(&source.user_dir.join("globalStorage/state.vscdb")).set(key, r#"{ "entries": [{ "folderUri": "file:///old" }] }"#.into());
+    assert_eq!(read(&source).recently_opened, [json!({ "folderUri": "file:///old" })]);
+
+    let shared = r#"{ "entries": [{ "folderUri": "file:///a" }, { "fileUri": "file:///a/b.rs" }, { "folderUri": "vscode-remote://ssh-remote+box/srv" }, { "other": 1 }] }"#;
+    storage::Storage::open(&source.shared_dir.join("sharedStorage/state.vscdb")).set(key, shared.into());
+    assert_eq!(read(&source).recently_opened, [json!({ "folderUri": "file:///a" }), json!({ "fileUri": "file:///a/b.rs" })]);
     std::fs::remove_dir_all(&home).unwrap();
 }

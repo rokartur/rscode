@@ -6,6 +6,8 @@ mod tests;
 
 /// Room kept between an automatically placed widget and the edges of the editor or other widgets.
 pub(super) const EDGE_MARGIN: f32 = 8.;
+/// How far from a widget beside the code the connector turns toward it.
+const CONNECTOR_BEND_INSET: f32 = 2. * EDGE_MARGIN;
 /// Room kept between the commented code and a widget that is placed next to it.
 const CODE_GAP: f32 = 24.;
 pub(super) const MIN_WIDTH: f32 = 240.;
@@ -24,6 +26,8 @@ const COVERABLE_LINES: usize = 2;
 const MAX_WIDTH_BESIDE_LINES: f32 = 640.;
 /// Portion of the editor height that a widget sizing itself to its content may take up.
 const AUTO_HEIGHT_RATIO: f32 = 0.6;
+/// How many columns of code a floating widget leaves in view beside it, at least; a narrower editor docks its widgets.
+const MIN_COLUMNS_BESIDE_WIDGET: f32 = 20.;
 
 /// numbers.ts `clamp`: `max` wins over `min`, where `f32::clamp` panics.
 pub(super) fn clamp(value: f32, min: f32, max: f32) -> f32 {
@@ -64,8 +68,10 @@ pub(super) struct Layout {
     /// Distance from the editor's left edge to the widget's left edge.
     pub left: f32,
     pub width: f32,
-    /// The height the user chose; None sizes the widget to its content.
+    /// The height the user chose while the widget floats; None sizes the widget to its content.
     pub height: Option<f32>,
+    /// The height the user chose while the widget is docked below its code, kept apart from the floating size.
+    pub docked_height: Option<f32>,
     /// The user moved or resized the widget: others are placed around it instead of keeping code order.
     pub is_chosen_by_user: bool,
 }
@@ -86,6 +92,30 @@ pub(super) fn connector_points(code_lines: &[Rect], anchor: Point) -> Option<(Po
         return None;
     }
     from.map(|from| (from, anchor))
+}
+
+/// `IConnectorAnchor.direction`: the connector enters a widget through a side edge, or through its top or bottom edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ConnectorDirection {
+    Horizontal,
+    Vertical,
+}
+
+/// `getConnectorPath` as its corners: the rounded, right-angled connector from the outline point closest to `anchor`,
+/// turning close to a widget beside the code or halfway to one above or below it. None when the anchor is inside.
+pub(super) fn connector_path(code_lines: &[Rect], anchor: Point, direction: ConnectorDirection, corner_radius: f32) -> Option<Vec<OutlineCorner>> {
+    let (from, to) = connector_points(code_lines, anchor)?;
+    let corners = if from.x == to.x || from.y == to.y {
+        vec![from, to]
+    } else if direction == ConnectorDirection::Horizontal {
+        // The long run of the connector is beside the widget rather than over the code.
+        let middle_x = (to.x - (to.x - from.x).signum() * CONNECTOR_BEND_INSET.min((to.x - from.x).abs() / 2.)).round();
+        vec![from, Point { x: middle_x, y: from.y }, Point { x: middle_x, y: to.y }, to]
+    } else {
+        let middle_y = (from.y + (to.y - from.y) / 2.).round();
+        vec![from, Point { x: from.x, y: middle_y }, Point { x: to.x, y: middle_y }, to]
+    };
+    Some(rounded_path(&corners, corner_radius, false))
 }
 
 fn round_coordinate(value: f32) -> f32 {
@@ -131,12 +161,18 @@ pub(super) fn rows_outline(rows: &[Rect], corner_radius: f32) -> Vec<OutlineCorn
         }
     }
 
+    rounded_path(&corners, corner_radius, true)
+}
+
+/// `getRoundedPath`: the corners rounded, except the two ends of an open path.
+fn rounded_path(corners: &[Point], corner_radius: f32, closed: bool) -> Vec<OutlineCorner> {
     let mut outline = Vec::new();
     for i in 0..corners.len() {
         let previous = corners[(i + corners.len() - 1) % corners.len()];
         let current = corners[i];
         let next = corners[(i + 1) % corners.len()];
-        let radius = corner_radius.min((current.x - previous.x).hypot(current.y - previous.y) / 2.).min((next.x - current.x).hypot(next.y - current.y) / 2.);
+        let is_end = !closed && (i == 0 || i == corners.len() - 1);
+        let radius = if is_end { 0. } else { corner_radius.min((current.x - previous.x).hypot(current.y - previous.y) / 2.).min((next.x - current.x).hypot(next.y - current.y) / 2.) };
         if radius <= 0. {
             outline.push(OutlineCorner::Sharp(current));
             continue;
@@ -155,9 +191,36 @@ pub(super) fn centered_top(code_top: f32, code_bottom: f32, height: f32) -> f32 
     ((code_top + code_bottom - height) / 2.).max(0.)
 }
 
-/// `getDefaultFloatingWidgetWidth`: the width a widget starts with in an editor whose code area is this wide, wider
-/// for a new comment.
-pub(super) fn default_floating_widget_width(editor_content_width: f32, available_width: f32, is_new_comment: bool) -> f32 {
+/// `IFloatingWidgetChosenSize`: the size the user last resized a floating widget to, in each dimension the user resized
+/// one in, and the height of a docked one; the widgets placed or docked after that start out at it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct ChosenSize {
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub docked_height: Option<f32>,
+}
+
+/// `shouldDockFloatingWidgets`: the code area is too narrow for a widget at the narrowest default width to leave
+/// `MIN_COLUMNS_BESIDE_WIDGET` columns of code in view beside it, so the widgets dock below their code.
+pub(super) fn should_dock_floating_widgets(code_area_width: f32, character_width: f32) -> bool {
+    code_area_width < MIN_COLUMNS_BESIDE_WIDGET * character_width + CODE_GAP + DEFAULT_MIN_WIDTH + EDGE_MARGIN
+}
+
+/// `getViewZoneOffset`: the 1-based line zone `id` is after and how far below that line's end it starts, below the
+/// zones before it after the same line. `zones` are (id, after line, height) in their order.
+pub(super) fn view_zone_offset(zones: &[(u32, usize, f32)], id: u32) -> Option<(usize, f32)> {
+    let index = zones.iter().position(|zone| zone.0 == id)?;
+    let after_line = zones[index].1;
+    let offset = zones[..index].iter().rev().take_while(|zone| zone.1 == after_line).map(|zone| zone.2).sum();
+    Some((after_line, offset))
+}
+
+/// `getDefaultFloatingWidgetWidth`: the width a widget starts with in an editor whose code area is this wide: the
+/// width the user last chose as far as there is room, else one wider for a new comment.
+pub(super) fn default_floating_widget_width(editor_content_width: f32, available_width: f32, is_new_comment: bool, chosen_width: Option<f32>) -> f32 {
+    if let Some(chosen_width) = chosen_width {
+        return chosen_width.min(available_width);
+    }
     let (ratio, max_width) = if is_new_comment { (NEW_COMMENT_WIDTH_RATIO, NEW_COMMENT_MAX_WIDTH) } else { (DEFAULT_WIDTH_RATIO, DEFAULT_MAX_WIDTH) };
     clamp((editor_content_width * ratio).round(), DEFAULT_MIN_WIDTH, max_width).min(available_width)
 }
@@ -435,6 +498,15 @@ impl SizeModel {
     /// The tallest a widget sizes itself to without a chosen height, before its reply grows.
     pub fn max_auto_height(&self) -> f32 {
         MIN_HEIGHT.max((self.editor_size.height * AUTO_HEIGHT_RATIO).floor())
+    }
+
+    /// `getMaxHeight`: the tallest the widget is at the chosen height, as far as the editor has room, else
+    /// `max_auto_height`.
+    pub fn max_height(&self, chosen_height: Option<f32>) -> f32 {
+        match chosen_height {
+            Some(chosen) => MIN_HEIGHT.max(chosen.min(self.editor_size.height - 2. * EDGE_MARGIN)),
+            None => self.max_auto_height(),
+        }
     }
 
     /// The chosen height, or the content's; the reply's growth adds to it rather than taking from the comments.

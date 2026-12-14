@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use serde_json::{Map, Value, json};
 
@@ -64,7 +65,7 @@ pub enum CollectorMessage {
 /// `IRegisteredConfigurationPropertySchema`: the schema as registered, plus what the registry derives from it.
 #[derive(Clone, Debug)]
 pub struct Property {
-    pub schema: Value,
+    pub schema: Arc<Value>,
     /// WINDOW for `[lang]` properties, whose scope upstream leaves unset.
     pub scope: Scope,
     pub restricted: bool,
@@ -75,7 +76,7 @@ pub struct Property {
     pub source: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Registry {
     keys: Vec<String>,
     properties: HashMap<String, Property>,
@@ -84,7 +85,7 @@ pub struct Registry {
     /// `registerOverrideIdentifiers`: the language ids languagesRegistry.ts registers.
     pub override_identifiers: Vec<String>,
     /// `getExcludedConfigurationProperties`: the schemas of `included: false` properties, which only policies read.
-    pub excluded: HashMap<String, Value>,
+    pub excluded: HashMap<String, Arc<Value>>,
     /// The extensions' `contributes.commands`, id and title, which keybindings.json may name.
     pub extension_commands: Vec<(String, String)>,
     /// codeActionsContribution.ts `_allProvidedCodeActionKinds`, for the keybindings schema's `kind` suggestions.
@@ -99,6 +100,10 @@ pub struct Registry {
     pub debuggers: Vec<crate::debuggers::Debugger>,
     /// The `configuration` and `configurationDefaults` points' collector messages, by extension id.
     pub messages: Vec<(String, CollectorMessage)>,
+    /// Cached `default_model()` for the immutable empty-extensions core registry; cleared on any mutation.
+    cached_default_model: Option<Arc<ConfigurationModel>>,
+    /// Cached `config.*` context keys for `cached_default_model`.
+    cached_context_keys: Option<Arc<HashMap<String, Value>>>,
 }
 
 /// The core settings of VS Code 1.147.0 as its registry holds them, dumped with port/tools/dump-settings.
@@ -123,6 +128,12 @@ impl Registry {
     }
 
     fn core_of_quality(stable: bool) -> Registry {
+        static CORE_OSS: LazyLock<Registry> = LazyLock::new(|| Registry::build_core(false));
+        static CORE_STABLE: LazyLock<Registry> = LazyLock::new(|| Registry::build_core(true));
+        if stable { CORE_STABLE.clone() } else { CORE_OSS.clone() }
+    }
+
+    fn build_core(stable: bool) -> Registry {
         let mut registry = Registry::default();
         let Value::Object(mut settings) = serde_json::from_str(CORE_SETTINGS).expect("core-settings.json is JSON") else {
             unreachable!("core-settings.json holds an object")
@@ -150,13 +161,13 @@ impl Registry {
         }
         for (key, schema) in settings {
             if schema["included"] == false {
-                registry.excluded.insert(key, schema);
+                registry.excluded.insert(key, Arc::new(schema));
                 continue;
             }
             let scope = Scope::from_number(&schema["scope"]).unwrap_or(Scope::Window);
             let restricted = schema["restricted"].as_bool().unwrap_or(false);
             let default = schema.get("default").cloned();
-            registry.insert(key, Property { scope, restricted, default: Value::Null, default_default: default, source: None, schema });
+            registry.insert(key, Property { scope, restricted, default: Value::Null, default_default: default, source: None, schema: Arc::new(schema) });
         }
         // Port addition (port/notes.md "Update feed"): upstream's channel is the build's quality, so it is the default.
         let channel = if stable { "latest" } else { "pre-release" };
@@ -171,7 +182,7 @@ impl Registry {
             "section": { "id": "update", "title": "Update", "order": 15 },
             "restricted": false,
         });
-        registry.insert("update.releaseChannel".into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(json!(channel)), source: None, schema });
+        registry.insert("update.releaseChannel".into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(json!(channel)), source: None, schema: Arc::new(schema) });
         registry.register_defaults(
             &json!({
                 "[plaintext]": { "editor.unicodeHighlight.ambiguousCharacters": false, "editor.unicodeHighlight.invisibleCharacters": false },
@@ -187,7 +198,16 @@ impl Registry {
 
     /// The core settings plus what each extension (id, package.json) contributes, defaults resolved.
     pub fn with_extensions(extensions: &[(&str, &Value)]) -> Registry {
-        let mut registry = Registry::core();
+        if extensions.is_empty() {
+            static EMPTY_OSS: LazyLock<Registry> = LazyLock::new(|| Registry::build_with_extensions(false, &[]));
+            static EMPTY_STABLE: LazyLock<Registry> = LazyLock::new(|| Registry::build_with_extensions(true, &[]));
+            return if STABLE_QUALITY.load(Ordering::Relaxed) { EMPTY_STABLE.clone() } else { EMPTY_OSS.clone() };
+        }
+        Registry::build_with_extensions(STABLE_QUALITY.load(Ordering::Relaxed), extensions)
+    }
+
+    fn build_with_extensions(stable: bool, extensions: &[(&str, &Value)]) -> Registry {
+        let mut registry = Registry::core_of_quality(stable);
         for (id, description) in extensions {
             registry.register_configuration(id, description);
         }
@@ -221,6 +241,13 @@ impl Registry {
         registry.list_folding_range_providers(extensions);
         registry.list_default_formatters(extensions, &[]);
         registry.finish();
+        if extensions.is_empty() {
+            let model = registry.default_model();
+            let mut keys = HashMap::new();
+            crate::configuration::insert_context_keys("config", &model.contents, &mut keys);
+            registry.cached_default_model = Some(Arc::new(model));
+            registry.cached_context_keys = Some(Arc::new(keys));
+        }
         registry
     }
 
@@ -240,9 +267,10 @@ impl Registry {
             labels.push(json!(description["displayName"].as_str().unwrap_or_default()));
             descriptions.push(json!(description["description"].as_str().unwrap_or_default()));
         }
-        property.schema["enum"] = Value::Array(ids);
-        property.schema["enumItemLabels"] = Value::Array(labels);
-        property.schema["markdownEnumDescriptions"] = Value::Array(descriptions);
+        let schema = Arc::make_mut(&mut property.schema);
+        schema["enum"] = Value::Array(ids);
+        schema["enumItemLabels"] = Value::Array(labels);
+        schema["markdownEnumDescriptions"] = Value::Array(descriptions);
     }
 
     /// codeActionsContribution.ts `updateConfigurationSchema`: each provided `source` kind gets its own property in
@@ -253,7 +281,7 @@ impl Registry {
             if let Some(property) = self.properties.get_mut("editor.codeActionsOnSave")
                 && property.schema["properties"].get(*kind).is_none()
             {
-                property.schema["properties"][*kind] = json!({
+                Arc::make_mut(&mut property.schema)["properties"][*kind] = json!({
                     "type": "string",
                     "enum": ["always", "explicit", "never", true, false],
                     "enumDescriptions": [
@@ -270,7 +298,7 @@ impl Registry {
             if let Some(property) = self.properties.get_mut("notebook.codeActionsOnSave")
                 && property.schema["properties"].get(*kind).is_none()
             {
-                property.schema["properties"][*kind] = json!({
+                Arc::make_mut(&mut property.schema)["properties"][*kind] = json!({
                     "type": ["string", "boolean"],
                     "enum": ["explicit", "never", true, false],
                     "enumDescriptions": [
@@ -301,9 +329,10 @@ impl Registry {
             labels.push(json!(description["displayName"].as_str().unwrap_or_default()));
             descriptions.push(json!(description["description"].as_str().unwrap_or_default()));
         }
-        property.schema["enum"] = Value::Array(ids);
-        property.schema["enumItemLabels"] = Value::Array(labels);
-        property.schema["markdownEnumDescriptions"] = Value::Array(descriptions);
+        let schema = Arc::make_mut(&mut property.schema);
+        schema["enum"] = Value::Array(ids);
+        schema["enumItemLabels"] = Value::Array(labels);
+        schema["markdownEnumDescriptions"] = Value::Array(descriptions);
     }
 
     /// The `configuration` contribution of one extension's package.json (`configurationExtPoint` handler).
@@ -378,7 +407,7 @@ impl Registry {
         for (key, schema) in accepted {
             // `included: false` goes to the excluded properties, which only policies and experiments read.
             if schema["included"] == false {
-                self.excluded.insert(key, schema.clone());
+                self.excluded.insert(key, Arc::new(schema.clone()));
                 continue;
             }
             let mut schema = schema.clone();
@@ -386,7 +415,7 @@ impl Registry {
             let scope = schema["scope"].as_str().map_or(Scope::Window, Scope::parse);
             let restricted = schema["restricted"].as_bool().unwrap_or_else(|| restricted.contains(&key.as_str()));
             let default = schema.get("default").cloned();
-            self.insert(key, Property { scope, restricted, default: Value::Null, default_default: default, source: Some(extension_id.to_owned()), schema });
+            self.insert(key, Property { scope, restricted, default: Value::Null, default_default: default, source: Some(extension_id.to_owned()), schema: Arc::new(schema) });
         }
         for sub_node in sub_nodes.as_array().into_iter().flatten() {
             self.register_properties(extension_id, description, sub_node, section, restricted);
@@ -453,6 +482,8 @@ impl Registry {
     }
 
     fn insert(&mut self, key: String, property: Property) {
+        self.cached_default_model = None;
+        self.cached_context_keys = None;
         if !self.properties.contains_key(&key) {
             self.keys.push(key.clone());
         }
@@ -462,6 +493,8 @@ impl Registry {
     /// Resolves every default (`updatePropertyDefaultValue`) and adds a `[lang]` property per language default
     /// (`updateDefaultOverrideProperty`). Call once all contributions are in.
     pub fn finish(&mut self) {
+        self.cached_default_model = None;
+        self.cached_context_keys = None;
         for (key, value, source) in self.default_overrides.clone() {
             if is_override_key(&key) {
                 // `getLanguageTagSettingPlainKey`: `[a][b]` reads `a, b`.
@@ -473,7 +506,7 @@ impl Registry {
                     "$ref": "vscode://schemas/settings/resourceLanguage",
                     "section": { "id": "defaultOverrides", "title": "Default Language Configuration Overrides" },
                 });
-                self.insert(key, Property { schema, scope: Scope::Window, restricted: false, default: Value::Null, default_default: Some(value), source });
+                self.insert(key, Property { schema: Arc::new(schema), scope: Scope::Window, restricted: false, default: Value::Null, default_default: Some(value), source });
             }
         }
         for property in self.properties.values_mut() {
@@ -498,11 +531,19 @@ impl Registry {
 
     /// `DefaultConfiguration.configurationModel`: every property's default, `[lang]` defaults as overrides.
     pub fn default_model(&self) -> ConfigurationModel {
+        if let Some(model) = &self.cached_default_model {
+            return (**model).clone();
+        }
         let mut model = ConfigurationModel::default();
         for key in &self.keys {
             model.set_value(key, self.properties[key].default.clone());
         }
         model
+    }
+
+    /// Precomputed `config.*` context keys for `default_model()`, when cached.
+    pub(crate) fn cached_context_keys(&self) -> Option<Arc<HashMap<String, Value>>> {
+        self.cached_context_keys.clone()
     }
 
     /// `getScopes()`: what `$initializeConfiguration` sends as `configurationScopes` in a development build.

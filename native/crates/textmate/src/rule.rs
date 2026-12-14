@@ -371,4 +371,15 @@ mod tests {
         assert_eq!(scanner.find_next_match("xxabbb", 1, 3), Some((1, vec![(3, 6)])));
         assert_eq!(scanner.find_next_match("xxabbb", 1, 6), None);
     }
+
+    #[test]
+    fn scanner_treats_a_search_error_as_no_match() {
+        let mut list = RegExpSourceList::default();
+        // rscode#311: exponential backtracking hits Oniguruma's retry limit, an error the vendored onig reads as no match.
+        list.push(RegExpSource::new("(?:a|aa)*(?!a)(?<!a)", 1));
+        list.push(RegExpSource::new("x", 2));
+        let scanner = list.compile_ag(false, false).unwrap();
+        let line = format!("{}x", "a".repeat(40));
+        assert_eq!(scanner.find_next_match(&line, 1, 0), Some((2, vec![(40, 41)])));
+    }
 }

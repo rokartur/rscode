@@ -141,6 +141,23 @@ fn first_line_indentation_adjust_to_0() {
     move_with_rules(move_lines_indent_rules(), false, &["class X {", "\tz = 2", "}"], (2, 1, 2, 1), &["z = 2", "class X {", "}"], (1, 1, 1, 1));
 }
 
+/// moveLinesCommand.test.ts "issue #117255: moving lines preserves a selection ending at the next line" (1.150.0).
+#[test]
+fn issue_117255_moving_lines_preserves_a_selection_ending_at_the_next_line() {
+    let (original, moved) = (["foo;", "", "foo: {", "}"], ["foo: {", "    foo;", "    ", "}"]);
+    for (original_selection, moved_selection) in [((1, 1, 3, 1), (2, 5, 4, 1)), ((3, 1, 1, 1), (4, 1, 2, 5))] {
+        move_with_rules(move_lines_indent_rules(), true, &original, original_selection, &moved, moved_selection);
+        move_with_rules(move_lines_indent_rules(), false, &moved, moved_selection, &original, original_selection);
+    }
+}
+
+/// moveLinesCommand.test.ts "moving lines preserves a selection ending within removed indentation" (1.150.0).
+#[test]
+fn moving_lines_preserves_a_selection_ending_within_removed_indentation() {
+    let lines = ["if (true) {", "    foo;", "    bar;", "}"];
+    move_with_rules(move_lines_indent_rules(), false, &lines, (2, 5, 3, 3), &["foo;", "bar;", "if (true) {", "}"], (1, 1, 2, 2));
+}
+
 #[test]
 fn move_lines_across_block() {
     let lines = ["const value = 2;", "const standardLanguageDescriptions = [", "    {", "        diagnosticSource: 'js',", "    }", "];"];

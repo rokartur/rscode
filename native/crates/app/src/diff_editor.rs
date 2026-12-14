@@ -162,6 +162,17 @@ impl DiffInput {
     }
 }
 
+/// diffEditorSash.ts `SashLayout._computeSashLeft` with diffEditor.ts `splitViewDefaultRatio: 0.5`: the sash's left
+/// in `width` at `ratio` (`None`: the default), each side at least 100px wide unless there is no room for both.
+pub fn sash_left(ratio: Option<f32>, width: f32) -> f32 {
+    const MINIMUM_EDITOR_WIDTH: f32 = 100.;
+    let midpoint = (0.5 * width).floor();
+    if width <= MINIMUM_EDITOR_WIDTH * 2. {
+        return midpoint;
+    }
+    ratio.map_or(midpoint, |ratio| (ratio * width).floor()).clamp(MINIMUM_EDITOR_WIDTH, width - MINIMUM_EDITOR_WIDTH)
+}
+
 /// `diffEditor.*` settings the view reads, with diffEditor.ts defaults.
 pub fn diff_options(setting: impl Fn(&str) -> serde_json::Value) -> DiffOptions {
     DiffOptions {
@@ -364,7 +375,7 @@ pub fn map_to_other_side(selection: Selection, mappings: &[LineRangeMapping]) ->
 
 /// utils.ts `translatePosition`: the range on the mappings' modified side that 1-based `position` of their original
 /// side lands on.
-fn translate_position(position: diff::Position, mappings: &[LineRangeMapping]) -> (diff::Position, diff::Position) {
+pub(crate) fn translate_position(position: diff::Position, mappings: &[LineRangeMapping]) -> (diff::Position, diff::Position) {
     let at = |line, column| (diff::Position { line, column }, diff::Position { line, column });
     let Some(mapping) = mappings.iter().rfind(|mapping| mapping.original.start <= position.line) else {
         return (position, position);

@@ -29,7 +29,7 @@ fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Wor
 
 fn register(handle: u64, root: &str) -> Vec<Value> {
     let input = json!({ "scheme": "vscode-scm", "path": format!("git/scm{handle}/input") });
-    vec![json!(handle), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": root }), Value::Null, json!(false), input]
+    vec![json!(handle), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": root }), Value::Null, input]
 }
 
 fn request(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, method: &str, args: Vec<Value>) {
@@ -525,28 +525,6 @@ fn git_1_148_scm_welcome_and_open_merge_editor_follow_their_context_keys() {
     assert!(!shown(false));
     let palette = git.description["contributes"]["menus"]["commandPalette"].as_array().unwrap().iter().find(|item| item["command"] == "git.openMergeEditor").unwrap();
     assert!(crate::contextkey::Expr::deserialize(palette["when"].as_str().unwrap()).unwrap().evaluate(&context(false)));
-}
-
-/// mainThreadSCM.ts `$setSourceControlsHidden` and scmViewService.ts `addRepositoryView`/`removeRepositoryView`: a
-/// repository registered hidden is left out until it shows; hiding the focused one hands the focus on.
-#[gpui::test]
-fn scm_repositories_hide_and_show_as_their_providers_say(cx: &mut TestAppContext) {
-    let (workbench, _receiver, cx) = workbench_in("scm-hidden", cx);
-    request(&workbench, cx, "$registerSourceControl", register(0, "/w/a"));
-    let mut hidden = register(1, "/w/b");
-    hidden[6] = json!(true);
-    request(&workbench, cx, "$registerSourceControl", hidden);
-    let state = |cx: &mut VisualTestContext| {
-        workbench.read_with(cx, |workbench, _| {
-            let repositories: Vec<u64> = workbench.scm_repositories().iter().map(|provider| provider.handle).collect();
-            (repositories, workbench.visible_scm_providers().iter().map(|provider| provider.handle).collect::<Vec<_>>(), workbench.scm.focused)
-        })
-    };
-    assert_eq!(state(cx), (vec![0], vec![0], Some(0)));
-    request(&workbench, cx, "$setSourceControlsHidden", vec![json!([[1, false], [0, true]])]);
-    assert_eq!(state(cx), (vec![1], vec![1], Some(1)), "one change: b shows, a hides and hands the focus on");
-    request(&workbench, cx, "$setSourceControlsHidden", vec![json!([[0, false], [7, true]])]);
-    assert_eq!(state(cx).0, [0, 1], "an unknown handle is skipped");
 }
 
 /// scmViewService.ts `compareRepositoryRootPaths`: sorted by path, a repository comes right before its nested ones.

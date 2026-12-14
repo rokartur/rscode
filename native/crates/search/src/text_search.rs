@@ -256,7 +256,7 @@ fn rg_args(pattern: &PatternInfo, options: &FolderOptions, max_file_size: Option
     }
     let push_glob = |args: &mut Vec<String>, glob: String| args.extend(["-g".to_string(), glob]);
     match exclude_exceptions {
-        Some(exceptions) => ripgrep::exclude_exception_globs(exceptions).into_iter().for_each(|glob| push_glob(&mut args, glob)),
+        Some(exceptions) => ripgrep::exclude_exception_globs(exceptions, options.ignore_glob_case).into_iter().for_each(|glob| push_glob(&mut args, glob)),
         None => {
             let (double_star, others): (Vec<&String>, Vec<&String>) = options.includes.iter().partition(|include| include.starts_with("**"));
             if !others.is_empty() {

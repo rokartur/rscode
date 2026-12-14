@@ -44,6 +44,8 @@ fn markdown_editor_files_offer_their_editors_in_the_breadcrumbs(cx: &mut TestApp
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.extensions = vec![markdown];
+        // The Markdown Editor's `when`: only WebView2 has EditContext.
+        workbench.context_keys.insert("isEditContextSupported".into(), json!(true));
         workbench
     });
     let menu = |cx: &mut gpui::VisualTestContext| {

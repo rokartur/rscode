@@ -131,7 +131,7 @@ pub fn anchor_glob(glob: &str) -> String {
 
 /// `getExcludeExceptionGlobs`: the globs of a run that lists only what `!` exceptions re-include, since ripgrep does
 /// not descend into excluded folders.
-pub fn exclude_exception_globs(exclude_exceptions: &[String]) -> Vec<String> {
+pub fn exclude_exception_globs(exclude_exceptions: &[String], ignore_case: bool) -> Vec<String> {
     let exceptions: Vec<String> = exclude_exceptions.iter().flat_map(|exception| perform_brace_expansion_for_ripgrep(exception)).collect();
     let mut globs: Vec<String> = Vec::new();
     let mut add = |glob: String| {
@@ -153,7 +153,7 @@ pub fn exclude_exception_globs(exclude_exceptions: &[String]) -> Vec<String> {
         add(anchor_glob(exception));
         add(anchor_glob(&format!("{exception}/**")));
     }
-    for folder in glob::get_folders_skipped_by_exclude_exceptions(exclude_exceptions) {
+    for folder in glob::get_folders_skipped_by_exclude_exceptions(exclude_exceptions, ignore_case) {
         add(format!("!**/{folder}"));
     }
     globs
@@ -285,7 +285,7 @@ mod tests {
 
     #[test]
     fn exclude_exception_globs_walk_only_the_folders_leading_to_anchored_exceptions() {
-        let globs = |exceptions: &[&str]| exclude_exception_globs(&exceptions.iter().map(|exception| exception.to_string()).collect::<Vec<_>>());
+        let globs = |exceptions: &[&str]| exclude_exception_globs(&exceptions.iter().map(|exception| exception.to_string()).collect::<Vec<_>>(), false);
         assert_eq!(
             globs(&["node_modules/{@types,typescript}", "src/**/keep.js", "gulpfile.js"]),
             [
@@ -301,6 +301,11 @@ mod tests {
         assert_eq!(
             globs(&["{.git,.hg}/hooks"]),
             ["!*", "/.git/", "/.hg/", "/.git/hooks", "/.git/hooks/**", "/.hg/hooks", "/.hg/hooks/**", "!**/.svn", "!**/.jj"]
+        );
+        // ripgrepTextSearchEngineUtils.test.ts (1.150.0 #352205): with ignoreGlobCase `.GIT` names `.git`.
+        assert_eq!(
+            exclude_exception_globs(&[".GIT/hooks".to_string()], true),
+            ["!*", "/.GIT/", "/.GIT/hooks", "/.GIT/hooks/**", "!**/.svn", "!**/.hg", "!**/.jj"]
         );
     }
 }

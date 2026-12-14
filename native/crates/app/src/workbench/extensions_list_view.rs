@@ -598,7 +598,6 @@ impl Workbench {
         context.insert("extensionHasProductIconThemes".into(), json!(has_themes(ThemeType::ProductIcon)));
         context.insert("extension".into(), json!(id));
         context.insert("isBuiltinExtension".into(), json!(extension.is_builtin()));
-        context.insert("hasGallery".into(), json!(self.stores.enabled().next().is_some()));
         context.insert("isGalleryExtension".into(), json!(extension.identifier().uuid.is_some()));
         // The port has no `extensions.allowed` policy nor a malicious or deprecated list, so every extension is allowed.
         context.insert("isExtensionAllowed".into(), json!(true));

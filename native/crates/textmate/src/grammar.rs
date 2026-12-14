@@ -4,10 +4,14 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use crate::matcher::{Matcher, create_matchers};
 use crate::raw::{RawCaptures, RawGrammar, RawRule, Repository};
 use crate::rule::{Captures, END_RULE_ID, RegExpSource, RegExpSourceList, Rule, RuleKind, Scanner, WHILE_RULE_ID, escape_regexp};
+
+/// textMateTokenizationSupport.ts `tokenizeEncoded`: `this._grammar.tokenizeLine2(line, state, 500)`.
+const TOKENIZE_LINE_TIME_LIMIT: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StandardTokenType {
@@ -270,7 +274,9 @@ impl Grammar {
         self.rules[id].as_ref().expect("rule ids are registered once the grammar is built")
     }
 
-    /// `tokenizeLine`: the tokens of `line` (without its line break) and the state for the next line.
+    /// `tokenizeLine2` with textMateTokenizationSupport.ts's 500 ms limit: the tokens of `line` (without its line
+    /// break) and the state for the next line. A line that runs past the limit keeps its tokens so far and the state it
+    /// started in, as `TextMateTokenizationSupport.tokenizeEncoded` does with `stoppedEarly`.
     pub fn tokenize_line(&self, line: &str, previous: Option<&State>) -> Result<(Vec<Token>, State), onig::Error> {
         let (state, is_first_line) = match previous {
             Some(state) => {
@@ -282,7 +288,8 @@ impl Grammar {
         let text = format!("{line}\n");
         let mut tokens = LineTokens { tokens: Vec::new(), last_end: 0 };
         let mut line = Line { text: &text, id: self.new_line_id() };
-        let state = self.tokenize_string(&mut line, is_first_line, 0, state, &mut tokens, true)?;
+        let start_state = state.clone();
+        let (state, stopped_early) = self.tokenize_string(&mut line, is_first_line, 0, state, &mut tokens, true, Some(TOKENIZE_LINE_TIME_LIMIT))?;
         let line_length = text.len();
         if tokens.tokens.last().is_some_and(|token| token.start == line_length - 1) {
             tokens.tokens.pop();
@@ -296,6 +303,10 @@ impl Grammar {
         }
         // A document keeps every line's tokens: without the growth slack they take a third less.
         tokens.tokens.shrink_to_fit();
+        if stopped_early {
+            eprintln!("Time limit reached when tokenizing line: {}", text[..line_length - 1].chars().take(100).collect::<String>());
+            return Ok((tokens.tokens, start_state));
+        }
         Ok((tokens.tokens, state))
     }
 
@@ -342,7 +353,8 @@ impl Grammar {
         result
     }
 
-    fn tokenize_string(&self, line: &mut Line, mut is_first_line: bool, mut line_pos: usize, mut stack: State, tokens: &mut LineTokens, check_while_conditions: bool) -> Result<State, onig::Error> {
+    /// `_tokenizeString`: the state after the line and whether `time_limit` stopped it early.
+    fn tokenize_string(&self, line: &mut Line, mut is_first_line: bool, mut line_pos: usize, mut stack: State, tokens: &mut LineTokens, check_while_conditions: bool, time_limit: Option<Duration>) -> Result<(State, bool), onig::Error> {
         let line_length = line.text.len();
         let mut anchor_position: isize = -1;
         if check_while_conditions {
@@ -352,10 +364,14 @@ impl Grammar {
             is_first_line = result.2;
             anchor_position = result.3;
         }
+        let started = Instant::now();
         loop {
+            if time_limit.is_some_and(|limit| started.elapsed() > limit) {
+                return Ok((stack, true));
+            }
             let Some((rule_id, captures)) = self.match_rule_or_injections(line, is_first_line, line_pos, &stack, anchor_position)? else {
                 tokens.produce(self, &stack.content_name_scopes, line_length);
-                return Ok(stack);
+                return Ok((stack, false));
             };
             let (match_start, match_end) = captures[0];
             let has_advanced = match_end > line_pos;
@@ -372,7 +388,7 @@ impl Grammar {
                 if !has_advanced && popped.enter_pos.get() == line_pos as isize {
                     // vscode-textmate issue 12: a rule pushed and popped without advancing keeps its state.
                     tokens.produce(self, &popped.content_name_scopes, line_length);
-                    return Ok(popped);
+                    return Ok((popped, false));
                 }
             } else {
                 let rule_id = rule_id as usize;
@@ -394,7 +410,7 @@ impl Grammar {
                         if !has_advanced && before_push.has_same_rule_as(&stack) {
                             stack = stack.parent.clone().unwrap();
                             tokens.produce(self, &stack.content_name_scopes, line_length);
-                            return Ok(stack);
+                            return Ok((stack, false));
                         }
                     }
                     RuleKind::Match { captures: match_captures, .. } => {
@@ -404,7 +420,7 @@ impl Grammar {
                         if !has_advanced {
                             stack = stack.safe_pop();
                             tokens.produce(self, &stack.content_name_scopes, line_length);
-                            return Ok(stack);
+                            return Ok((stack, false));
                         }
                     }
                     RuleKind::Capture { .. } | RuleKind::IncludeOnly { .. } => unreachable!("scanners only hold match, begin and end patterns"),
@@ -570,7 +586,7 @@ impl Grammar {
                 let content_scopes = self.push_scopes(&name_scopes, capture_rule.content_name(line.text, indices));
                 let stack_clone = stack.push(retokenize_rule, start as isize, -1, false, None, name_scopes, content_scopes);
                 let mut sub_line = Line { text: &line.text[..end], id: self.new_line_id() };
-                self.tokenize_string(&mut sub_line, is_first_line && start == 0, start, stack_clone, tokens, false)?;
+                self.tokenize_string(&mut sub_line, is_first_line && start == 0, start, stack_clone, tokens, false, None)?;
                 continue;
             }
             if let Some(name) = capture_rule.name(Some(line.text), Some(indices)) {
@@ -797,5 +813,25 @@ impl Builder<'_> {
         let grammar = self.external_grammar(scope_name, Some(repository))?;
         let rule = grammar.repository.get(rule_name.unwrap_or("$self"))?.clone();
         Some(self.compiled_rule_id(&rule, &grammar.repository))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Registry;
+    use crate::raw::RawGrammarSource;
+
+    // rscode#311: each `b` costs one scan that backtracks over the 27 `a` before it (47 ms on the Studio, under
+    // Oniguruma's retry limit), so the 60 runs pass the limit long before the `{` that would open the block.
+    #[test]
+    fn a_line_past_the_time_limit_keeps_its_tokens_so_far_and_its_start_state() {
+        let source = r#"{"scopeName": "source.slow", "patterns": [{"match": "(?:a|aa)*(?!a)(?<!a)|b", "name": "slow"}, {"begin": "\\{", "end": "\\}", "name": "block"}]}"#;
+        let raw = RawGrammarSource::parse(source, "slow.json").unwrap().instantiate(None);
+        let grammar = Grammar::new(raw, &GrammarConfiguration::default(), &Registry::default());
+        let line = format!("{}{{", format!("{}b", "a".repeat(27)).repeat(60));
+        let (tokens, state) = grammar.tokenize_line(&line, None).unwrap();
+        assert!(state.equals(&grammar.initial_state()));
+        assert!(tokens.last().unwrap().end < line.len() - 1, "the line stopped before the `{{`");
     }
 }

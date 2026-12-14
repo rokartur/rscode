@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::channel::oneshot;
-use gpui::{Context, Task, Window};
+use gpui::{App, Context, Task, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -347,10 +347,11 @@ impl Workbench {
         }
     }
 
-    /// `shouldBackupBeforeShutdown`: whether hot exit backs up the modified editors instead of asking. On macOS a
-    /// closed window does not quit the app, so only quit, reload and (with `onExitAndWindowClose` in a folder)
-    /// closing or loading another workspace back up.
-    pub(super) fn backs_up_on_shutdown(&self, reason: ShutdownReason) -> bool {
+    /// `shouldBackupBeforeShutdown`: whether hot exit backs up the modified editors instead of asking. Quit, reload
+    /// and (with `onExitAndWindowClose` in a folder) closing or loading another workspace back up, and so does closing
+    /// the last window on Windows and Linux, where the app quits right after. On macOS a closed window does not quit
+    /// the app.
+    pub(super) fn backs_up_on_shutdown(&self, reason: ShutdownReason, cx: &App) -> bool {
         let hot_exit = self.setting("files.hotExit");
         if hot_exit == "off" {
             return false;
@@ -361,7 +362,9 @@ impl Workbench {
         let in_workspace = self.workspace().is_some();
         match reason {
             ShutdownReason::Quit | ShutdownReason::Reload => true,
-            ShutdownReason::Close | ShutdownReason::Load => in_workspace && hot_exit == "onExitAndWindowClose",
+            ShutdownReason::Close if in_workspace && hot_exit == "onExitAndWindowClose" => true,
+            ShutdownReason::Close => cfg!(not(target_os = "macos")) && cx.windows().into_iter().filter(|handle| handle.downcast::<Workbench>().is_some()).count() <= 1,
+            ShutdownReason::Load => in_workspace && hot_exit == "onExitAndWindowClose",
         }
     }
 

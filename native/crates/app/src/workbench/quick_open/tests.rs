@@ -128,6 +128,12 @@ fn quick_open_lists_history_and_files_and_opens_at_the_line(cx: &mut TestAppCont
     cx.simulate_input("zzz");
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, labels), ["No matching results"]);
+    // rawSearchService.integrationTest.ts (1.150.0 #351881): a recent filter's ranking is reused, not scored again.
+    let reused = workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.quick_access.files.as_ref().unwrap().input;
+        workbench.file_picks(id, "util", window, cx).map(|(entries, _, _)| entries.len())
+    });
+    assert_eq!(reused, Some(2), "the separator and util.ts, without a background scoring");
     cx.simulate_keystrokes("enter");
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()), "no matching results keeps the picker");
     cx.simulate_keystrokes("escape");

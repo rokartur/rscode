@@ -88,8 +88,30 @@ fn open_document(workbench: &gpui::Entity<Workbench>, receiver: &Receiver<HostMe
     let resource = resource(dir);
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_with_resolver(&resource, Some(VIEW_TYPE), json!({ "pinned": true }), window, cx)));
     cx.run_until_parked();
-    answer(next(receiver, "$createCustomDocument"), json!({ "editable": true }), cx);
-    answer(next(receiver, "$resolveCustomEditor"), Value::Null, cx);
+    let create = next(receiver, "$createCustomDocument");
+    assert!(create.cancellable, "openCustomDocument receives a CancellationToken");
+    answer(create, json!({ "editable": true }), cx);
+    let resolve = next(receiver, "$resolveCustomEditor");
+    assert!(resolve.cancellable, "resolveCustomEditor receives a CancellationToken");
+    answer(resolve, Value::Null, cx);
+}
+
+/// mainThreadCustomEditors.ts passes its CancellationToken last; the Markdown Editor's `resolveCustomTextEditor` reads it.
+#[gpui::test]
+fn the_host_gets_a_cancellation_token_to_create_and_resolve_a_custom_editor(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    register_provider(&workbench, cx);
+    let resource = resource(&dir);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_with_resolver(&resource, Some(VIEW_TYPE), json!({ "pinned": true }), window, cx)));
+    cx.run_until_parked();
+    let created = next(&receiver, "$createCustomDocument");
+    assert!(created.cancellable, "$createCustomDocument gets a token");
+    answer(created, json!({ "editable": true }), cx);
+    let resolved = next(&receiver, "$resolveCustomEditor");
+    assert!(resolved.cancellable, "$resolveCustomEditor gets a token");
+    answer(resolved, Value::Null, cx);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[gpui::test]
@@ -296,6 +318,7 @@ fn each_group_s_custom_text_editor_has_its_own_webview(cx: &mut TestAppContext) 
     let mut resolved = Vec::new();
     let mut resolve = |cx: &mut VisualTestContext| {
         let message = next(&receiver, "$resolveCustomEditor");
+        assert!(message.cancellable, "resolveCustomTextEditor receives a CancellationToken");
         resolved.push(message.args[1].clone());
         answer(message, Value::Null, cx);
     };
@@ -401,6 +424,7 @@ fn reopen_as_text_turns_an_inline_custom_diff_into_the_text_diff(cx: &mut TestAp
     });
     cx.run_until_parked();
     let message = next(&receiver, "$resolveCustomEditorInlineDiff");
+    assert!(message.cancellable, "the inline diff provider receives a CancellationToken");
     answer(message, Value::Null, cx);
     let shown = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| {
         let diff = workbench.editors.active_diff().expect("an active diff");
@@ -432,5 +456,167 @@ fn the_modal_header_of_a_custom_diff_offers_reopen_as_text(cx: &mut TestAppConte
     answer(next(&receiver, "$resolveCustomEditorInlineDiff"), Value::Null, cx);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), crate::editor::MODAL_GROUP);
     assert!(cx.debug_bounds("modal-editor-action-workbench.action.reopenTextEditor").is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Stores one `CustomEditorInfo` as contributedCustomEditors.ts keeps it, and reads it back as on startup.
+fn store_custom_editor_memento(workbench: &gpui::Entity<Workbench>, editor: Value, cx: &mut VisualTestContext) {
+    workbench.update(cx, |workbench, _| {
+        workbench.profile_storage.lock().unwrap().set("memento/customEditors", json!({ "editors": [editor] }).to_string());
+        workbench.restore_custom_editors_memento();
+    });
+}
+
+/// customEditorResolverContribution.test.ts "Passes the when clause and maxFileSize of contributed custom editors to
+/// the editor resolver", with editorResolverService.ts `isUnavailableEditor`: an association with an editor whose
+/// `when` does not hold opens the text editor.
+#[gpui::test]
+fn a_custom_editor_s_when_clause_hides_it_from_the_resolver(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    let editor = json!({ "id": "test.markdownEditor", "displayName": "Test Markdown Editor", "providerDisplayName": "Test", "selector": [{ "filenamePattern": "*.md" }], "priority": { "editor": "default", "diff": "explicit" }, "when": "testCondition", "maxFileSize": 1024 });
+    store_custom_editor_memento(&workbench, editor, cx);
+    let readme = dir.join("folder/readme.md");
+    let offered = |cx: &mut VisualTestContext, condition: bool| {
+        workbench.update(cx, |workbench, _| {
+            workbench.context_keys.insert("testCondition".into(), json!(condition));
+            let listed = workbench.resource_editors("file", &readme, false).into_iter().any(|(id, ..)| id == "test.markdownEditor");
+            (listed, workbench.custom_editor_for("file", &readme))
+        })
+    };
+    assert_eq!(offered(cx, true), (true, Some("test.markdownEditor".to_owned())));
+    assert_eq!(offered(cx, false), (false, None));
+    workbench.update(cx, |workbench, _| workbench.update_setting("workbench.editorAssociations", json!({ "*.md": "test.markdownEditor" })));
+    assert_eq!(offered(cx, false), (false, None), "the association falls back to the text editor");
+    assert_eq!(offered(cx, true), (true, Some("test.markdownEditor".to_owned())));
+    let max_file_size = workbench.read_with(cx, |workbench, _| workbench.registered_editor_contributions().into_iter().find(|editor| editor.view_type == "test.markdownEditor").and_then(|editor| editor.max_file_size));
+    assert_eq!(max_file_size, Some(1024));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The Markdown Editor's `when` is `isEditContextSupported`: WebView2 has EditContext, WebKit gets `edit_context.js`.
+#[gpui::test]
+fn the_markdown_custom_editor_needs_edit_context(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, _receiver, cx) = open(cx, &dir);
+    let markdown = scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/markdown-language-features"), true).unwrap();
+    let readme = dir.join("folder/readme.md");
+    let offered = workbench.update(cx, |workbench, _| {
+        workbench.extensions = vec![markdown];
+        workbench.resource_editors("file", &readme, false).into_iter().any(|(id, ..)| id == "vscode.markdown.editor")
+    });
+    assert!(offered, "Markdown Editor is offered for a .md file");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// editorResolverService.ts `resolveEditor` with `maxFileSize`: a file over it opens in the text editor with a silent
+/// notification; one under it, and an explicit pick, open in the custom editor.
+#[gpui::test]
+fn a_custom_editor_falls_back_to_the_text_editor_over_its_max_file_size(cx: &mut TestAppContext) {
+    let dir = scratch();
+    std::fs::write(dir.join("folder/big.bin"), "abcdefgh").unwrap();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    register_provider(&workbench, cx);
+    let editor = json!({ "id": VIEW_TYPE, "displayName": "Test Editor", "providerDisplayName": "Test", "selector": [{ "filenamePattern": "*.bin" }], "priority": { "editor": "default", "diff": "explicit" }, "maxFileSize": 4 });
+    store_custom_editor_memento(&workbench, editor, cx);
+    let open_file = |cx: &mut VisualTestContext, name: &str| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("folder").join(name), true, window, cx));
+        cx.run_until_parked();
+        receiver.try_iter().any(|message| message.method == "$createCustomDocument")
+    };
+    assert!(open_file(cx, "a.bin"), "1 byte opens in the custom editor");
+    assert!(!open_file(cx, "big.bin"), "8 bytes open in the text editor");
+    let (active, messages) = workbench.read_with(cx, |workbench, _| {
+        let active = workbench.editors.active().map(|editor| (editor.document().scheme.clone(), editor.document().path.clone()));
+        let messages: Vec<_> = workbench.notifications.model.items.iter().map(|item| (item.message.raw.clone(), item.priority)).collect();
+        (active, messages)
+    });
+    assert_eq!(active, Some(("file".to_owned(), dir.join("folder/big.bin"))));
+    let message = "Opened this file in the Text Editor because it is larger than 4B, the limit for the Test Editor. Use Reopen Editor With to open it in the Test Editor anyway.";
+    assert_eq!(messages, [(message.to_owned(), crate::notifications::Priority::Silent)]);
+    let big = Uri::file(&dir.join("folder/big.bin").to_string_lossy()).to_json();
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_with_resolver(&big, Some(VIEW_TYPE), json!({ "pinned": true }), window, cx)));
+    cx.run_until_parked();
+    assert!(receiver.try_iter().any(|message| message.method == "$createCustomDocument"), "an explicit pick ignores the limit");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// customEditorService.test.ts "blocks workbench undo and redo when active custom editor is read-only".
+#[gpui::test]
+fn undo_in_a_read_only_custom_editor_does_nothing(cx: &mut TestAppContext) {
+    let dir = scratch();
+    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
+    let args = [extension, json!("test.text"), json!({}), json!({}), json!(false)];
+    let b = dir.join("folder/b.txt");
+    let uri = Uri::file(&b.to_string_lossy()).to_json();
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_custom_editors_request("$registerTextEditorProvider", &args, window, cx));
+        drop(workbench.open_with_resolver(&uri, Some("test.text"), json!({ "pinned": true }), window, cx));
+    });
+    cx.run_until_parked();
+    answer(next(&receiver, "$resolveCustomEditor"), Value::Null, cx);
+    let text = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &b).unwrap().document().lines.join("\n"));
+    workbench.update(cx, |workbench, _| drop(workbench.editors.model_mut("file", &b).unwrap().type_text("x")));
+    assert_eq!(text(cx), "xb");
+    workbench.update(cx, |workbench, _| workbench.update_setting("files.readonlyInclude", json!({ "**/b.txt": true })));
+    run(&workbench, "undo", cx);
+    assert_eq!(text(cx), "xb");
+    workbench.update(cx, |workbench, _| workbench.update_setting("files.readonlyInclude", json!({})));
+    run(&workbench, "undo", cx);
+    assert_eq!(text(cx), "b");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// mainThreadCustomEditors.test.ts: a custom text editor's retained webview does not block an unattended restart, a
+/// custom document's does.
+#[gpui::test]
+fn a_custom_editor_of_text_restores_on_restart(cx: &mut TestAppContext) {
+    let dir = scratch();
+    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
+    let text_args = [extension.clone(), json!("test.text"), json!({ "retainContextWhenHidden": true }), json!({}), json!(false)];
+    let document_args = [extension, json!(VIEW_TYPE), json!({ "retainContextWhenHidden": true }), json!({}), json!(false), json!(false)];
+    let b = Uri::file(&dir.join("folder/b.txt").to_string_lossy()).to_json();
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_custom_editors_request("$registerTextEditorProvider", &text_args, window, cx));
+        drop(workbench.handle_custom_editors_request("$registerCustomEditorProvider", &document_args, window, cx));
+        drop(workbench.open_with_resolver(&b, Some("test.text"), json!({ "pinned": true }), window, cx));
+    });
+    cx.run_until_parked();
+    answer(next(&receiver, "$resolveCustomEditor"), Value::Null, cx);
+    let restorable = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels.iter().map(|panel| workbench.can_restore_on_restart(panel)).collect::<Vec<_>>());
+    assert_eq!(restorable(cx), [true]);
+    open_document(&workbench, &receiver, &dir, cx);
+    assert_eq!(restorable(cx), [true, false]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A moved custom text editor reopens in a new webview (`CustomEditorInput.rename`), which keeps the provider's first
+/// messages until it loads, as the first webview did (customEditor.test.ts "Should update custom editor on file move").
+#[gpui::test]
+fn a_moved_custom_text_editor_keeps_the_messages_posted_before_its_new_webview_loads(cx: &mut TestAppContext) {
+    let dir = scratch();
+    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    let (workbench, receiver, cx) = open(cx, &dir);
+    let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
+    let text_args = [extension, json!("test.text"), json!({}), json!({}), json!(false)];
+    let (source, target) = (dir.join("folder/b.txt"), dir.join("folder/y.txt"));
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_custom_editors_request("$registerTextEditorProvider", &text_args, window, cx));
+        drop(workbench.open_with_resolver(&Uri::file(&source.to_string_lossy()).to_json(), Some("test.text"), json!({ "pinned": true }), window, cx));
+    });
+    cx.run_until_parked();
+    answer(next(&receiver, "$resolveCustomEditor"), Value::Null, cx);
+    // The first webview loaded and sent what was posted before.
+    workbench.update(cx, |workbench, _| workbench.webview_panels.panels[0].first_load_messages = None);
+    std::fs::rename(&source, &target).unwrap();
+    let pair = json!([{ "source": Uri::file(&source.to_string_lossy()).to_json(), "target": Uri::file(&target.to_string_lossy()).to_json() }]);
+    workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(2, &pair, cx));
+    let handle = workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels[0].handle.clone());
+    let posted = workbench.update_in(cx, |workbench, window, cx| workbench.handle_webview_request("$postMessage", &[json!(handle), json!("{}")], window, cx));
+    assert!(matches!(posted, Outcome::Ready(Ok(Value::Bool(true)))));
     let _ = std::fs::remove_dir_all(dir);
 }

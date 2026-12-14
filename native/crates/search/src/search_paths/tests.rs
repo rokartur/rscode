@@ -258,6 +258,27 @@ fn open_editor_outside_the_folders_passes_include_and_exclude() {
     assert!(!included("./src", "", "/elsewhere/src/a.ts"));
 }
 
+/// search.test.ts (1.150.0 #351568) 'folder excludes apply to open files and their ancestors without crossing roots or
+/// overriding exceptions' and 'returns booleans for a global include outside the workspace'.
+#[test]
+fn folder_excludes_apply_to_open_files_and_their_ancestors() {
+    let exclude = serde_json::json!({ "**/node_modules/**": true, "out": true, "!out/keep": true });
+    let folder_query = crate::query::FolderQuery { folder: PathBuf::from("/workspace"), exclude_pattern: exclude.as_object().cloned(), ..Default::default() };
+    let query = |ignore_glob_case| crate::query::Query { folder_queries: vec![folder_query.clone()], ignore_glob_case, ..Default::default() };
+    let files = ["node_modules/App.JS", "Node_Modules/App.JS", "out/nested/app.js", "src/out/app.js", "out/keep/app.js"];
+    let results = |ignore_glob_case| {
+        let query = query(ignore_glob_case);
+        files.iter().filter(|file| crate::query::path_included_in_query(&query, &Path::new("/workspace").join(file))).copied().collect::<Vec<_>>()
+    };
+    assert_eq!(results(false), ["Node_Modules/App.JS", "src/out/app.js", "out/keep/app.js"]);
+    assert_eq!(results(true), ["src/out/app.js", "out/keep/app.js"]);
+    assert!(crate::query::path_included_in_query(&query(false), Path::new("/other/workspace/node_modules/App.JS")));
+
+    let include = serde_json::json!({ "**/*.ts": true });
+    let query = crate::query::Query { folder_queries: vec![folder_query], include_pattern: include.as_object().cloned(), ..Default::default() };
+    assert_eq!(["a.ts", "b.js"].map(|file| crate::query::path_included_in_query(&query, &Path::new("/outside").join(file))), [true, false]);
+}
+
 #[test]
 fn only_open_editors_searches_the_open_files_under_their_roots() {
     let folders = [WorkspaceFolder { path: Path::new("/r"), name: "r" }];

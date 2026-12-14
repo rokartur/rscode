@@ -1186,7 +1186,7 @@ impl Workbench {
         if let Some(markdown) = self.markdown_message() {
             let blocks = crate::markdown::parse(&markdown);
             // `line-height: normal` of the 13px system font.
-            let style = MarkdownStyle { font_size: 13., line_height: 15., foreground: self.color("foreground"), action_handler: None, code_foreground: None, code_background: None, selectable: true, code_font: None };
+            let style = MarkdownStyle { font_size: 13., line_height: 15., foreground: self.color("foreground"), link_foreground: self.color("textLink.foreground"), action_handler: None, code_foreground: None, code_background: None, selectable: true, code_font: None };
             // testing.css `.preview-text`: 8px 12px 8px 20px of padding; paragraphs 1em apart, none at the ends.
             let text = self.selectable_markdown_blocks("test-results-markdown", &blocks, style, cx).gap(px(13.)).pt(px(8.)).pr(px(12.)).pb(px(8.)).pl(px(20.));
             let output = div().id("test-results-output").px(px(self.pane_row_inset())).child(text);

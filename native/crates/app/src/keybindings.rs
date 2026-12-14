@@ -888,19 +888,25 @@ fn default_table(os: Os) -> &'static str {
     }
 }
 
+#[derive(Clone)]
 struct Weighted {
     weight: u64,
     order: usize,
     item: Item,
 }
 
-pub fn default_keybindings(extensions: &[ScannedExtension]) -> Vec<Item> {
-    default_keybindings_in(OS, extensions)
+fn base_default_keybindings(os: Os) -> &'static (Vec<Item>, Vec<Weighted>) {
+    static MAC: std::sync::LazyLock<(Vec<Item>, Vec<Weighted>)> = std::sync::LazyLock::new(|| parse_default_table(Os::Macintosh));
+    static LINUX: std::sync::LazyLock<(Vec<Item>, Vec<Weighted>)> = std::sync::LazyLock::new(|| parse_default_table(Os::Linux));
+    static WIN: std::sync::LazyLock<(Vec<Item>, Vec<Weighted>)> = std::sync::LazyLock::new(|| parse_default_table(Os::Windows));
+    match os {
+        Os::Macintosh => &MAC,
+        Os::Linux => &LINUX,
+        Os::Windows => &WIN,
+    }
 }
 
-/// `KeybindingsRegistry.getDefaultKeybindings()` plus the extensions' `contributes.keybindings` on `os`, sorted as
-/// upstream's `sorter`: by weight, then command, then registration order.
-pub fn default_keybindings_in(os: Os, extensions: &[ScannedExtension]) -> Vec<Item> {
+fn parse_default_table(os: Os) -> (Vec<Item>, Vec<Weighted>) {
     let rows: Vec<Value> = serde_json::from_str(default_table(os)).expect("the bundled default keybindings are JSON");
     let mut items = Vec::new();
     let mut weighted = Vec::new();
@@ -911,6 +917,33 @@ pub fn default_keybindings_in(os: Os, extensions: &[ScannedExtension]) -> Vec<It
             Some(weight) => weighted.push(Weighted { weight, order: weighted.len(), item }),
         }
     }
+    (items, weighted)
+}
+
+pub fn default_keybindings(extensions: &[ScannedExtension]) -> Vec<Item> {
+    default_keybindings_in(OS, extensions)
+}
+
+/// `KeybindingsRegistry.getDefaultKeybindings()` plus the extensions' `contributes.keybindings` on `os`, sorted as
+/// upstream's `sorter`: by weight, then command, then registration order.
+pub fn default_keybindings_in(os: Os, extensions: &[ScannedExtension]) -> Vec<Item> {
+    if extensions.is_empty() {
+        static MAC: std::sync::LazyLock<Vec<Item>> = std::sync::LazyLock::new(|| build_default_keybindings(Os::Macintosh, &[]));
+        static LINUX: std::sync::LazyLock<Vec<Item>> = std::sync::LazyLock::new(|| build_default_keybindings(Os::Linux, &[]));
+        static WIN: std::sync::LazyLock<Vec<Item>> = std::sync::LazyLock::new(|| build_default_keybindings(Os::Windows, &[]));
+        return match os {
+            Os::Macintosh => MAC.clone(),
+            Os::Linux => LINUX.clone(),
+            Os::Windows => WIN.clone(),
+        };
+    }
+    build_default_keybindings(os, extensions)
+}
+
+fn build_default_keybindings(os: Os, extensions: &[ScannedExtension]) -> Vec<Item> {
+    let (base_items, base_weighted) = base_default_keybindings(os);
+    let mut items = base_items.clone();
+    let mut weighted = base_weighted.clone();
     let enablements = command_enablements(extensions);
     for extension in extensions {
         weighted.extend(extension_keybindings(os, extension, &enablements).into_iter().map(|(weight, item)| Weighted { weight, order: 0, item }));

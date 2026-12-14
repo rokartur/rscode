@@ -468,6 +468,33 @@ fn the_original_side_draws_its_removed_lines_and_scrolls_both_sides(cx: &mut Tes
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// diffEditorEditors.ts `_adjustOptionsForSubEditor` keeps the `scrollbar` options: both sides read
+/// `editor.scrollbar.verticalScrollbarSize` and `horizontalScrollbarSize`.
+#[gpui::test]
+fn both_diff_sides_read_the_scrollbar_sizes(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("diff-scrollbar-sizes", cx);
+    let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
+    workbench.update(cx, |workbench, _| {
+        let mut settings = workbench.settings.lock().unwrap();
+        settings.update_value_derived("diffEditor.useInlineViewWhenSpaceIsLimited", Some(&json!(false))).unwrap();
+        settings.update_value_derived("editor.scrollbar.verticalScrollbarSize", Some(&json!(30))).unwrap();
+        settings.update_value_derived("editor.scrollbar.horizontalScrollbarSize", Some(&json!(20))).unwrap();
+    });
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let sizes = workbench.read_with(cx, |workbench, _| {
+        let diff = workbench.editors.active_diff().unwrap();
+        let original = workbench.code_editor_viewport(diff.original_editor.as_ref().unwrap().model_id);
+        let modified = workbench.editors.viewport;
+        assert_eq!(workbench.editors.active().unwrap().model_id, diff.modified_editor.as_ref().unwrap().model_id, "the modified side has the focus");
+        [original, modified].map(|viewport| (viewport.vertical_scrollbar_width, viewport.horizontal_scrollbar_height))
+    });
+    assert_eq!(sizes, [(30., 20.), (30., 20.)]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// textModelResolverService.ts keys models by the whole URI: git's index and HEAD of one file are two models.
 #[gpui::test]
 fn two_refs_of_one_file_diff_as_two_models(cx: &mut TestAppContext) {

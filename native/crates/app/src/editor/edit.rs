@@ -1089,7 +1089,9 @@ impl OpenEditor {
         if replaces.is_empty() {
             return None;
         }
-        replaces.sort_by_key(|replace| Reverse(replace.start));
+        // pieceTreeTextBuffer.ts `_sortOpsAscending` by end, applied last first: of an insert and a delete at one
+        // start, the delete goes first and the inserted text stays.
+        replaces.sort_by_key(|replace| Reverse((replace.start, replace.end)));
         let was_dirty = self.is_dirty();
         let selections_before = self.selections.clone();
         let mut edits = Vec::new();
@@ -1263,10 +1265,12 @@ impl OpenEditor {
         let lines = &mut model.document.lines;
         let prefix: String = lines[start.line].chars().take(start.column).collect();
         let suffix: String = lines[end.line].chars().skip(end.column).collect();
+        let start_byte = prefix.len();
         let joined = prefix + text + &suffix;
         lines.splice(start.line..=end.line, joined.split('\n').map(String::from));
         self.word_wrap.lines_replaced(lines, start.line, end.line, text.split('\n').count(), &self.injected_text);
-        model.document.tokens.accept_edit(start.line, end.line, text.split('\n').count());
+        let document = &mut model.document;
+        document.tokens.accept_edit(&document.lines, start.line, start_byte, &removed, text);
         model.semantic_tokens.accept_edit(&change);
         drop(model);
         change

@@ -234,8 +234,14 @@ impl Workbench {
         ];
         context.extend(editor_keys.map(|(key, value)| (key.to_string(), value)));
         let args = vec![document_uri(&editors[index]), json!({ "groupId": 0, "editorIndex": index })];
+        let terminal = super::terminal_editor::terminal_editor_id(&editors[index]);
         window.focus(&self.editor_focus, cx);
-        self.show_context_menu(MenuId::EditorTitleContext, &context, anchor, args, window, cx);
+        let mut actions = crate::menus::menu_actions(&self.menus, MenuId::EditorTitleContext, &context);
+        // terminalActions.ts `TerminalEditorTabContextMenuAdapter`: the clicked terminal's Appearance item.
+        if let Some(terminal) = terminal.filter(|_| self.appearance_customization_enabled()) {
+            actions = self.open_terminal_appearance_menu(terminal, actions);
+        }
+        self.show_context_menu_actions(actions, &context, anchor, args, window, cx);
     }
 
     /// `_showScrollbarContextMenu`: on the scrollbar or the minimap, the `editor.minimap.*` toggles and choices, each

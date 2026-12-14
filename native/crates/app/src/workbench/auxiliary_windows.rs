@@ -297,7 +297,7 @@ impl Workbench {
             let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
             // window.ts `WindowMinimumSize`.
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size: Some(size(px(400.), px(270.))), app_id: crate::product::linux_desktop_name(), window_decorations, ..Default::default() };
-            let opened = cx.open_window(options, |window, cx| {
+            let opened = cx.open_window_sync(options, |window, cx| {
                 let closing = workbench.clone();
                 window.on_window_should_close(cx, move |_, cx| {
                     let _ = closing.update(cx, |workbench, cx| {
@@ -535,7 +535,7 @@ impl Workbench {
     /// active one, else the editor window's.
     pub(super) fn window_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let quick_input = self.quick_input_widget(window, cx);
-        let context_menu = self.context_menu_widget(cx);
+        let context_menu = self.context_menu_widget(window, cx);
         let dialog = self.custom_dialog_widget(window, cx);
         let action_widget = self.action_widget(window, cx);
         let hover = self.hover_widget(window, cx);

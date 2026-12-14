@@ -327,6 +327,116 @@ fn the_comment_editor_actions_and_context_menus_run_their_menus(cx: &mut TestApp
     workbench.read_with(cx, |workbench, _| assert!(workbench.comments.forms.iter().any(|form| form.comment == Some(1)), "the edit form stays open"));
 }
 
+/// commentReply.test.ts (#350755): an editor action that takes the focus while it runs, such as to show a file dialog,
+/// leaves an empty reply open; once it is done, leaving the reply collapses it again.
+#[gpui::test]
+fn a_running_editor_action_keeps_an_empty_reply_open(cx: &mut TestAppContext) {
+    let (workbench, cx, _host, dir) = open(cx, "comment-editor-action-running", "one\ntwo\nthree\n");
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
+    request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
+    request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource, json!({ "comments": [comment], "collapseState": 1 })], cx);
+    let upload = Arc::new(Mutex::new(None));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let pending = upload.clone();
+        workbench.commands.register("test.uploadFile", move |_, _, _, _| {
+            let (done, receiver) = futures::channel::oneshot::channel();
+            *pending.lock().unwrap() = Some(done);
+            crate::commands::Outcome::Pending(receiver)
+        });
+        let entry = Entry::Command { id: "test.uploadFile".into(), precondition: None, toggled: None, alt: None };
+        workbench.menus.push(MenuItem { menu: MenuId::CommentEditorActions, entry, title: "Upload File".into(), group: "inline".into(), order: 0., when: None });
+        workbench.watch_comment_reply_blur(window, cx);
+        workbench.expand_comment_reply(1, 7, window, cx);
+    });
+    cx.run_until_parked();
+    let leave_reply = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            let text_editor = workbench.editors.pane_editor().unwrap().model_id;
+            workbench.focus_code_editor(text_editor, window, cx);
+        });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| workbench.comments.forms.len())
+    };
+    let action = cx.debug_bounds("comment-reply-editor-action-test.uploadFile").expect("the reply form shows the editor action");
+    cx.simulate_click(action.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(leave_reply(cx), 1, "the reply stays open while its action runs");
+
+    upload.lock().unwrap().take().expect("the action ran").send(Ok(Value::Null)).unwrap();
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let reply_editor = workbench.form_editor(&workbench.comments.forms[0]).unwrap().model_id;
+        workbench.focus_code_editor(reply_editor, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(leave_reply(cx), 0, "the empty reply collapses once its action is done");
+}
+
+/// commentReply.test.ts (#350396): while an action of the form runs, the form takes no other input: its buttons and
+/// Cmd+Enter don't run it again, its editor is read-only, and its progress shows after 200 ms. The form hides once
+/// the action is done, and stays with its text when the action fails.
+#[gpui::test]
+fn a_reply_takes_no_other_input_while_an_action_of_its_form_runs(cx: &mut TestAppContext) {
+    let (workbench, cx, _host, dir) = open(cx, "comment-reply-busy", "one\ntwo\nthree\n");
+    workbench.update_in(cx, |workbench, _, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json")));
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
+    request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
+    request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource, json!({ "comments": [comment], "collapseState": 1 })], cx);
+    let submissions = Arc::new(Mutex::new(Vec::new()));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let pending = submissions.clone();
+        workbench.commands.register("test.submit", move |_, args, _, _| {
+            let (done, receiver) = futures::channel::oneshot::channel();
+            pending.lock().unwrap().push((args[0]["text"].clone(), done));
+            crate::commands::Outcome::Pending(receiver)
+        });
+        let entry = Entry::Command { id: "test.submit".into(), precondition: None, toggled: None, alt: None };
+        workbench.menus.push(MenuItem { menu: MenuId::CommentThreadActions, entry, title: "Submit".into(), group: "inline".into(), order: 0., when: None });
+        workbench.expand_comment_reply(1, 7, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("Draft comment");
+    let submit = cx.debug_bounds("comment-reply-action-test.submit").expect("the reply form shows its action").center();
+    cx.simulate_click(submit, gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_click(submit, gpui::Modifiers::none());
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-enter"));
+    cx.simulate_input("!");
+    cx.run_until_parked();
+    let texts = || submissions.lock().unwrap().iter().map(|(text, _)| text.clone()).collect::<Vec<_>>();
+    let state = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.comments.forms.first().map(|form| (form.busy.is_some(), workbench.form_text(form))));
+    assert_eq!(texts(), vec![json!("Draft comment")]);
+    assert_eq!(state(cx), Some((true, "Draft comment".into())));
+    assert!(cx.debug_bounds("comment-form-progress").is_none(), "a quick action doesn't flash its progress");
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("comment-form-progress").is_some());
+
+    // A failed action leaves the reply with its text, taking input again.
+    submissions.lock().unwrap().pop().unwrap().1.send(Err(json!("offline"))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(state(cx), Some((false, "Draft comment".into())));
+    assert!(cx.debug_bounds("comment-form-progress").is_none());
+
+    cx.simulate_click(submit, gpui::Modifiers::none());
+    cx.run_until_parked();
+    submissions.lock().unwrap().pop().unwrap().1.send(Ok(Value::Null)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(state(cx), None, "the reply hides once its action is done");
+}
+
 /// commentThreadAdditionalActions.ts: the `comments/commentThread/additionalActions` items show under the reply form,
 /// grow the zone by the separator and button row, and run with the `CommentThreadInstance`; a submenu's chevron opens
 /// its actions.

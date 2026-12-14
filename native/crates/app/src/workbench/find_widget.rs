@@ -19,7 +19,7 @@ use crate::commands::Outcome;
 use crate::editor::find::controller::{AutoFindInSelection, FindController, FindOptions, FocusAction, QueryOptions, SeedFromSelection};
 use crate::editor::find::multicursor::{self, MultiCursorContext, SelectionHighlightOptions, SelectionHighlightQuery};
 use crate::editor::find::state::{MATCHES_LIMIT, NewFindState};
-use crate::editor::{ContentChanged, OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, Viewport, expand_tabs, column_x, word_operations};
+use crate::editor::{ContentChanged, OpenEditor, Position, Selection, Viewport, expand_tabs, column_x, word_operations};
 use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
 use crate::main_thread_quick_open::Owner;
@@ -959,7 +959,7 @@ impl Workbench {
                 })
         });
 
-        let left = area_width - 2. * VERTICAL_SCROLLBAR_WIDTH - minimap_width - width;
+        let left = area_width - 2. * self.editors.viewport.vertical_scrollbar_width - minimap_width - width;
         self.find.widget_left.set(left - content_left);
         let sash_color = self.theme.color("editorWidget.resizeBorder").unwrap_or(self.color("editorWidget.border"));
         Some(

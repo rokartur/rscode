@@ -101,7 +101,7 @@ mod tests {
     fn sticky_lines_come_from_the_document_symbols(cx: &mut TestAppContext) {
         let text = (1..=40).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n");
         let (workbench, cx, receiver, _) = open(cx, "sticky-outline", &text);
-        let viewport = Viewport { width: 400., height: 360., char_width: 7.2, line_height: 18., sticky_scroll_lines: 5, top_whitespace: 0., stop_rendering_line_after: None };
+        let viewport = Viewport { width: 400., height: 360., char_width: 7.2, line_height: 18., sticky_scroll_lines: 5, top_whitespace: 0., stop_rendering_line_after: None, vertical_scrollbar_width: 14., horizontal_scrollbar_height: 12. };
         let sticky_lines = |cx: &mut gpui::VisualTestContext| {
             workbench.update(cx, |workbench, _| {
                 let editor = workbench.editors.active_mut().unwrap();
@@ -119,5 +119,29 @@ mod tests {
         let lines = |start: usize, end: usize| json!({ "startLineNumber": start, "startColumn": 1, "endLineNumber": end, "endColumn": 1 });
         answer(&receiver, "$provideDocumentSymbols", json!([{ "name": "A", "detail": "", "kind": 5, "range": lines(1, 30), "selectionRange": lines(2, 2), "children": [] }]), cx);
         assert_eq!(sticky_lines(cx), vec![2]);
+    }
+
+    /// outlineModel.test.ts (1.150.0, #350711): the callers of one model version share one provider request, and
+    /// its answer.
+    #[gpui::test]
+    fn the_callers_of_one_version_share_one_document_symbols_request(cx: &mut TestAppContext) {
+        let (workbench, cx, receiver, _) = open(cx, "outline-shared", "a\nb");
+        let (first, second) = workbench.update(cx, |workbench, cx| {
+            workbench.language_features.register(crate::workbench::document_symbols::REGISTER, vec![json!(11), json!("*"), json!("Test")]);
+            let model_id = workbench.editors.active().unwrap().model_id;
+            (workbench.outline_model(model_id, cx), workbench.outline_model(model_id, cx))
+        });
+        cx.run_until_parked();
+        let requests: Vec<_> = receiver.try_iter().filter(|message| message.method == "$provideDocumentSymbols").collect();
+        assert_eq!(requests.len(), 1);
+        let lines = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 2, "endColumn": 2 });
+        let symbol = json!([{ "name": "A", "detail": "", "kind": 5, "range": lines, "selectionRange": lines, "children": [] }]);
+        for request in requests {
+            let _ = request.reply.expect("a call").send(Ok(symbol.clone()));
+        }
+        let both = cx.executor().spawn(async move { [first.await, second.await] });
+        cx.run_until_parked();
+        let symbols = futures::FutureExt::now_or_never(both).expect("answered").map(|outline| outline.unwrap().as_list_of_document_symbols().len());
+        assert_eq!(symbols, [1, 1]);
     }
 }

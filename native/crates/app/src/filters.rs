@@ -144,6 +144,9 @@ fn matches_words_with(word: &str, target: &str, contiguous: bool) -> Option<Matc
     }
     let word: Vec<char> = try_normalize_to_base(word).chars().collect();
     let target: Vec<char> = try_normalize_to_base(target).chars().collect();
+    if !can_match_words(&word, &target) {
+        return None;
+    }
     // Memoized per (word index, target index): separators match each other, so the search can branch a lot (#309582).
     let mut memo = HashMap::new();
     let mut target_index = 0;
@@ -154,6 +157,28 @@ fn matches_words_with(word: &str, target: &str, contiguous: bool) -> Option<Matc
         target_index = next_word(&target, target_index + 1);
     }
     None
+}
+
+/// `canMatchWords` (#350472): false only when `matches_words_from` cannot match either. Each ASCII lowercase letter
+/// and digit of `word` appears in `target` in order; any other char (a separator, a Korean char matched by its
+/// alternate codes) uses at least one target char.
+fn can_match_words(word: &[char], target: &[char]) -> bool {
+    if word.len() > target.len() {
+        return false;
+    }
+    let mut target_index = 0;
+    for &c in word {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            while target_index < target.len() && target[target_index] != c {
+                target_index += 1;
+            }
+            if target_index >= target.len() {
+                return false;
+            }
+        }
+        target_index += 1;
+    }
+    true
 }
 
 /// `tryNormalizeToBase`: lowercase, without combining accents unless dropping them changes the length.

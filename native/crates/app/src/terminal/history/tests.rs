@@ -211,6 +211,13 @@ fn sanitize_fish_history_cmd_valid_new_lines() {
     }
 }
 
+/// history.test.ts `escaped backslashes`.
+#[test]
+fn sanitize_fish_history_cmd_escaped_backslashes() {
+    let cases = ["ls my\\\\ dir", "echo C:\\\\\\\\Users", "printf '%s\\\\n' a b", "echo a \\\\\\nb"].map(sanitize_fish_history_cmd);
+    assert_eq!(cases, ["ls my\\ dir", "echo C:\\\\Users", "printf '%s\\n' a b", "echo a \\\nb"]);
+}
+
 #[test]
 fn sanitize_fish_history_cmd_invalid_new_lines() {
     let cases = [

@@ -64,6 +64,20 @@ struct ParsedRule {
     background: Option<String>,
 }
 
+impl Clone for Theme {
+    fn clone(&self) -> Self {
+        Theme {
+            color_map: self.color_map.clone(),
+            defaults: self.defaults,
+            root: self.root.clone(),
+            match_cache: RefCell::default(),
+            style_cache: RefCell::default(),
+            style_cache_limit: Cell::new(self.style_cache_limit.get()),
+            rules: self.rules.clone(),
+        }
+    }
+}
+
 impl Theme {
     /// `rules` are `IRawThemeSetting`s: `{ scope?, settings: { foreground?, background?, fontStyle? } }`.
     pub fn new(rules: &[Value]) -> Theme {
@@ -270,6 +284,7 @@ impl TrieRule {
     }
 }
 
+#[derive(Clone)]
 struct TrieElement {
     main_rule: TrieRule,
     rules_with_parent_scopes: Vec<TrieRule>,

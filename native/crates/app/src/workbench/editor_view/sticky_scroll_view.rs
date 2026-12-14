@@ -11,7 +11,7 @@ use crate::workbench::editor_options::{STICKY_SCROLL_ENABLED, STICKY_SCROLL_MAX_
 use crate::workbench::model_events::Cursor;
 use crate::commands::Outcome;
 use super::super::goto_symbol::DEFINITION;
-use crate::editor::{OpenEditor, Position, Reveal, Selection, VERTICAL_SCROLLBAR_WIDTH, expand_tabs, utf16_column, column_x};
+use crate::editor::{OpenEditor, Position, Reveal, Selection, expand_tabs, utf16_column, column_x};
 
 const ENABLED: &str = "editor.stickyScroll.enabled";
 
@@ -222,7 +222,7 @@ impl Workbench {
             .absolute()
             .top_0()
             .left_0()
-            .right(px(VERTICAL_SCROLLBAR_WIDTH))
+            .right(px(self.editors.viewport.vertical_scrollbar_width))
             .h(px(height + if border.is_some() { 1. } else { 0. }))
             .overflow_hidden()
             .track_focus(&self.sticky_scroll.focus)

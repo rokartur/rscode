@@ -36,24 +36,33 @@ impl Workbench {
         let activity_bar_visible = self.is_part_visible(super::layout::Part::ActivityBar);
         let left = self.arrangement().side_bar == super::layout::Position::Left;
         let compact = self.compact_activity_bar_location();
-        let card = div().flex_1().min_w_0().overflow_hidden().flex().flex_col().bg(self.color("sideBar.background"));
+        // floatingPanels.css (1.150.0): the part takes `surface.background`, its `.content` the side bar's color, so the
+        // transparent 1px edge at the activity bar shows the surface (white in Light Modern).
+        let part_background = self.theme.modern_side_bar_background().unwrap_or_else(|| self.color("surface.background"));
+        let card = div().flex_1().min_w_0().overflow_hidden().flex().flex_col().bg(part_background);
         let card = if self.compact_density() {
             // floatingPanels.css: a right rail draws the seam it shares with the side bar.
             let edges = [false, !(activity_bar_visible && !left), true, self.part_at_left_edge(super::layout::Part::SideBar)];
-            card.border_1().border_color(gpui::transparent_black()).child(self.compact_card_strokes("surface.border", edges, true))
+            card.border_1().border_color(gpui::transparent_black()).child(self.compact_card_strokes(self.theme.side_bar_card_border(), edges, true))
         } else {
             card.border_t_1()
                 .border_b_1()
-                .border_color(self.color("surface.border"))
+                .border_color(self.color(self.theme.side_bar_card_border()))
                 // The seam with the activity bar is the bar's border; the side bar keeps a transparent 1px edge there.
                 .when(activity_bar_visible && left, |card| card.border_r_1().pl(px(1.)).rounded_r(px(8.)))
                 .when(activity_bar_visible && !left, |card| card.border_l_1().pr(px(1.)).rounded_l(px(8.)))
                 .when(!activity_bar_visible, |card| card.border_l_1().border_r_1().rounded(px(8.)))
         };
-        card
-            .when(compact == Some(false), |card| card.child(self.compact_activity_bar(false, cx)))
+        let content = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(self.color("sideBar.background"))
+            .when(compact == Some(false), |content| content.child(self.compact_activity_bar(false, cx)))
             .child(self.side_bar_view(window, cx))
-            .when(compact == Some(true), |card| card.child(self.compact_activity_bar(true, cx)))
+            .when(compact == Some(true), |content| content.child(self.compact_activity_bar(true, cx)));
+        card.child(content)
     }
 
     /// The composite bar in the side bar's header or footer: 36x32 tabs with 16px icons on the tab strip's
@@ -72,7 +81,7 @@ impl Workbench {
                 .id(command)
                 .relative()
                 .h(px(32.))
-                .when(active, |tab| tab.child(self.connected_pane_tab_fill(index == 0, footer, "sideBar.background")))
+                .when(active, |tab| tab.child(self.connected_pane_tab_fill(index == 0, footer, super::layout::Part::SideBar)))
                 .when(!active, |tab| tab.child(self.inactive_pane_tab_hover(&hover_group, true)))
                 .child(self.compact_activity_icon(command, color, hover_color).h(px(32.)));
             let tab = self.action_bar_item(COMPACT_ACTIVITY_BAR, command, tab, cx);
@@ -80,13 +89,14 @@ impl Workbench {
                 .debug_selector(move || command.to_owned())
                 .cursor_pointer()
                 .child(self.composite_hover(title, command, hover))
+                .children(self.container_activity_badge(command, true))
                 .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| match view {
                     SideBarView::Generated(id) => workbench.generated_activity_item_clicked(active, id, event, cx),
                     _ => workbench.activity_item_clicked(active, command, event, window, cx),
                 }))
         }).collect();
         // connectedPaneTabs.css: the strip's line under a header, over a footer; tabs.css `gap: 0` wins over padding.css's 2px.
-        let line = div().absolute().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border());
+        let line = div().absolute().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border(super::layout::Part::SideBar));
         let line = if footer { line.top_0() } else { line.bottom_0() };
         let strip = div().relative().h(px(32.)).flex_none().flex().bg(self.tab_strip_background()).child(line);
         let bar = self.action_bar(COMPACT_ACTIVITY_BAR, false, strip, cx).children(tabs);

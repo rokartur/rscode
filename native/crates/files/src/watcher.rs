@@ -216,6 +216,11 @@ impl Watcher {
         Ok(())
     }
 
+    /// The requested paths of the watches, in no order.
+    pub fn roots(&self) -> Vec<PathBuf> {
+        self.watches.lock().unwrap().values().map(|watch| watch.root.clone()).collect()
+    }
+
     pub fn unwatch(&mut self, id: u64) {
         let mut watches = self.watches.lock().unwrap();
         // Under `watches`: `resume_appeared` inserts the root again while it holds them.

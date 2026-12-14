@@ -321,6 +321,17 @@ pub fn compare_items_by_fuzzy_score(item_a: &ScorerItem, item_b: &ScorerItem, qu
     compare_item_scores(item_a, &item_score_a, item_b, &item_score_b, query)
 }
 
+/// `createItemsByFuzzyScoreComparator` (#349718): sorts as `compare_items_by_fuzzy_score` does, scoring each item once.
+pub fn sort_items_by_fuzzy_score<T>(items: &mut Vec<T>, item: impl Fn(&T) -> ScorerItem<'_>, query: &PreparedQuery, allow_non_contiguous_matches: bool, cache: &mut FuzzyScorerCache) {
+    let mut scored: Vec<(T, ItemScore)> = Vec::with_capacity(items.len());
+    for value in items.drain(..) {
+        let score = score_item_fuzzy(Some(&item(&value)), query, allow_non_contiguous_matches, cache);
+        scored.push((value, score));
+    }
+    scored.sort_by(|(a, score_a), (b, score_b)| compare_item_scores(&item(a), score_a, &item(b), score_b, query));
+    items.extend(scored.into_iter().map(|(value, _)| value));
+}
+
 /// `compareItemsByFuzzyScore` with both items scored already.
 pub fn compare_item_scores(item_a: &ScorerItem, item_score_a: &ItemScore, item_b: &ScorerItem, item_score_b: &ItemScore, query: &PreparedQuery) -> Ordering {
     let score_a = item_score_a.score;

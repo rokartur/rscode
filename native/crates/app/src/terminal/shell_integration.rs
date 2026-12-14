@@ -391,6 +391,22 @@ mod tests {
         assert_eq!(run(&mut integration, "\x1b]7;file://host/d%20e\x07"), vec![ShellEvent::Cwd("/d e".into())]);
     }
 
+    /// terminalTaskSystem.test.ts `preserves task working directories in shell integration`.
+    #[test]
+    fn task_working_directories_survive_shell_integration() {
+        let mut integration = ShellIntegration::new(String::new());
+        let unc = r"\\wsl.localhost\Ubuntu\home\project";
+        let mut detected = Vec::new();
+        for cwd in [unc, "/workspace/task;directory"] {
+            let events = run(&mut integration, &crate::terminal::task_initial_text(std::path::Path::new(cwd), None, None));
+            detected.extend(events.into_iter().filter_map(|event| match event {
+                ShellEvent::Cwd(cwd) => Some(cwd),
+                _ => None,
+            }));
+        }
+        assert_eq!(detected, [unc, "/workspace/task;directory"]);
+    }
+
     #[test]
     fn messages_unescape_backslashes_and_hex() {
         assert_eq!(deserialize_message(r"a\\b\x3bc\x0Ad\q"), "a\\b;c\nd\\q");

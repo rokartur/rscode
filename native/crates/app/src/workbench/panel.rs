@@ -13,7 +13,6 @@ use gpui::{
 use serde_json::json;
 
 use super::Workbench;
-use crate::theme::ThemeKind;
 use super::activity::{BadgeContent, visible_badge};
 use super::hover::{HoverContent, HoverOptions, HoverPosition};
 use super::layout::{Alignment, Part, Position};
@@ -409,7 +408,8 @@ impl Workbench {
     pub(super) fn panel_title_icon_turns(&self) -> f32 {
         match self.arrangement().panel {
             Position::Bottom => 0.,
-            Position::Right => -0.25,
+            // A quarter turn back, as 0.75: gpui's `percentage` asserts 0 to 1 in a debug build.
+            Position::Right => 0.75,
             Position::Left => 0.25,
             Position::Top => 0.5,
         }
@@ -465,7 +465,7 @@ impl Workbench {
                     previous_inactive = !checked;
                     let tab_element = match icon_bar {
                         Some(footer) => self.icon_composite_tab(&tab, checked, tabs.is_empty(), footer, window, cx),
-                        None => self.panel_tab(&tab, checked, tabs.is_empty(), divider, background, window, cx),
+                        None => self.panel_tab(&tab, checked, tabs.is_empty(), divider, part, window, cx),
                     };
                     let item = self.action_bar_item(tabs_bar, tab.id, tab_element, cx);
                     let item = self.with_composite_menu(item, tabs_bar, tab.id, part, cx);
@@ -541,7 +541,7 @@ impl Workbench {
 
     /// The header or footer composite bar: the side bar's compact activity bar strip with the part's icon tabs.
     fn icon_composite_strip(&self, part: Part, tabs: Vec<AnyElement>, footer: bool, cx: &mut Context<Self>) -> Div {
-        let line = div().absolute().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border());
+        let line = div().absolute().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border(part));
         let line = if footer { line.top_0() } else { line.bottom_0() };
         let strip = div()
             .relative()
@@ -572,7 +572,7 @@ impl Workbench {
             .flex_none()
             .cursor_pointer()
             .group(hover_group.clone())
-            .when(active, |item| item.child(self.connected_pane_tab_fill(first, footer, "sideBar.background")))
+            .when(active, |item| item.child(self.connected_pane_tab_fill(first, footer, Part::AuxiliaryBar)))
             .when(!active, |item| item.child(self.inactive_pane_tab_hover(&hover_group, true)))
             .child(self.compact_activity_icon(id, color, hover_color).h(px(TITLE_HEIGHT)))
             .child(self.panel_tab_hover(tab, window))
@@ -656,9 +656,9 @@ impl Workbench {
     fn pane_composite_card(&self, part: Part, background: &str) -> Div {
         let card = div().flex_1().min_w_0().flex().flex_col().overflow_hidden().border_1().bg(self.color(background));
         if !self.compact_density() {
-            return card.rounded(px(8.)).border_color(self.color("surface.border"));
+            return card.rounded(px(8.)).border_color(self.color(if part == Part::Panel { "surface.border" } else { self.theme.side_bar_card_border() }));
         }
-        let stroke = if part == Part::Panel { "modernPanel.border" } else { "surface.border" };
+        let stroke = if part == Part::Panel { "modernPanel.border" } else { self.theme.side_bar_card_border() };
         card.border_color(gpui::transparent_black()).child(self.compact_card_strokes(stroke, [false, true, true, self.part_at_left_edge(part)], true))
     }
 
@@ -666,7 +666,7 @@ impl Workbench {
     /// title actions, a separator (actionbar.css `.separator`) and the global actions on the right: three tab stops.
     fn pane_composite_title(&self, part: Part, tabs: Vec<AnyElement>, view_actions: Option<(&'static str, AnyElement)>, actions: Vec<GlobalAction>, drop_feedback: bool, cx: &mut Context<Self>) -> Div {
         let tabs_bar = title_bars(part)[0];
-        let bottom_line = div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border());
+        let bottom_line = div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border(part));
         let bar = self.composite_bar(part);
         let background = if drop_feedback { self.color("editorGroup.dropBackground") } else { self.tab_strip_background() };
         // auxiliaryBarPart.css: `.composite-bar-container` and `.title-actions` share the room beside the global
@@ -721,7 +721,8 @@ impl Workbench {
     /// A composite bar tab (`.action-item` with 16px padding); the checked one is the part's own fill, connected to
     /// the content. Its width is the fractional one Chromium lays out: GPUI rounds a text element's width up, which
     /// made the Problems tab with its badge 2px wider than the reference's.
-    fn panel_tab(&self, view: &CompositeTab, active: bool, first: bool, divider: bool, background: &str, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn panel_tab(&self, view: &CompositeTab, active: bool, first: bool, divider: bool, part: Part, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let background = if part == Part::AuxiliaryBar { "sideBar.background" } else { "panel.background" };
         let foreground = if active { self.foreground_or("panelTitle.activeForeground") } else { self.foreground_or("panelTitle.inactiveForeground") };
         let id = view.id;
         let hover_group = SharedString::from(format!("panel-tab-{id}"));
@@ -771,7 +772,7 @@ impl Workbench {
             .items_center()
             .cursor_pointer()
             .text_color(foreground)
-            .when(active, |tab| tab.child(self.connected_pane_tab_fill(first, false, background)))
+            .when(active, |tab| tab.child(self.connected_pane_tab_fill(first, false, part)))
             .when(!active, |tab| tab.hover(|tab| tab.text_color(self.foreground_or("modernTab.hoverForeground"))).child(self.inactive_pane_tab_hover(&hover_group, false)).group(hover_group.clone()))
             // connectedPaneTabs.css `.tab-divider`: 1x16px between two inactive tabs, transparent without `tab.divider`.
             .when_some(self.theme.tab_divider().filter(|_| divider), |tab, color| {
@@ -788,12 +789,8 @@ impl Workbench {
             }))
     }
 
-    /// connectedPaneTabs.css `--modern-ui-connected-tab-border`: `modernPanel.border`, `contrastBorder` in high contrast.
-    pub(super) fn connected_pane_tab_border(&self) -> Rgba {
-        match self.theme.kind {
-            ThemeKind::HighContrastDark | ThemeKind::HighContrastLight => self.color("contrastBorder"),
-            _ => self.color("modernPanel.border"),
-        }
+    pub(super) fn connected_pane_tab_border(&self, part: Part) -> Rgba {
+        self.theme.connected_pane_tab_border(part == Part::Panel).unwrap_or(gpui::transparent_black().into())
     }
 
     /// modernUI tabs.css: a hovered inactive tab's `.active-item-indicator`, 24px high and inset 2px at the sides, in
@@ -814,9 +811,9 @@ impl Workbench {
     /// `.tab-connected-edge` and the 7px shoulders curving into the strip's bottom line. The first tab meets the part's
     /// corner: no left edge or shoulder, its outer left corner square in compact density. A footer's tab opens upward
     /// (`.footer`, `scaleY(-1)`).
-    pub(super) fn connected_pane_tab_fill(&self, first: bool, footer: bool, background: &str) -> Div {
-        let surface = self.color(background);
-        let border = self.connected_pane_tab_border();
+    pub(super) fn connected_pane_tab_fill(&self, first: bool, footer: bool, part: Part) -> Div {
+        let surface = self.color(if part == Part::Panel { "panel.background" } else { "sideBar.background" });
+        let border = self.connected_pane_tab_border(part);
         let radius = px(7.);
         let fill = div().absolute().left_0().right_0().bg(surface).border_r_1().border_color(border).when(!first, |fill| fill.border_l_1());
         let round_left = !(first && self.compact_density());
@@ -1103,7 +1100,7 @@ fn fitting_tabs(tabs: &[(&'static str, f32)], active: Option<&'static str>, limi
 }
 
 /// Records the painted bounds and draws again when the size changed, so a layout reading them catches up at once.
-fn size_tracker(bounds: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+pub(super) fn size_tracker(bounds: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
     gpui::canvas(
         move |painted, window, cx| {
             if bounds.get().size != painted.size {

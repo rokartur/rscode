@@ -623,11 +623,22 @@ impl Session {
             Message::Request { req, rpc_id, method, args, .. } if proxy_name(rpc_id) == "MainThreadConfiguration" && self.configuration.is_some() => {
                 self.host.send(rpc::encode(&Message::Acknowledged { req }));
                 *self.log.host_calls.entry(format!("MainThreadConfiguration.{method}")).or_default() += 1;
-                let (change, reply) = self.configuration.as_mut().expect("checked by the match guard").serve(req, &method, &args);
+                let configuration = self.configuration.as_mut().expect("checked by the match guard");
+                let request = configuration.write_request(&method, &args);
+                // The workbench writes it, so its own onDidChangeConfiguration listeners run and it tells the host.
+                let reply = match self.ask_workbench("workbench", "updateConfiguration", vec![request]) {
+                    Some(Ok(_)) => Message::ReplyOk { req, value: Reply::Empty },
+                    Some(Err(error)) => crate::main_thread_configuration::error_reply(req, error["message"].as_str().unwrap_or_default()),
+                    None => {
+                        let (change, reply) = self.configuration.as_mut().expect("checked by the match guard").serve(req, &method, &args);
+                        if let Some(args) = change {
+                            self.notify("ExtHostConfiguration", "$acceptConfigurationChanged", args);
+                        }
+                        reply
+                    }
+                };
                 // The change reaches the host before the reply, as upstream's change event fires before the update resolves.
-                if let Some(args) = change {
-                    self.notify("ExtHostConfiguration", "$acceptConfigurationChanged", args);
-                }
+                self.flush_main_thread();
                 self.host.send(rpc::encode(&reply));
             }
             Message::Request { req, rpc_id, method, args, .. } if proxy_name(rpc_id) == "MainThreadSecretState" && self.secrets.is_some() => {
@@ -651,7 +662,7 @@ impl Session {
             Message::Request { req, rpc_id, method, args, .. } if proxy_name(rpc_id) == "MainThreadBulkEdits" && self.files.is_some() => {
                 self.host.send(rpc::encode(&Message::Acknowledged { req }));
                 *self.log.host_calls.entry(format!("MainThreadBulkEdits.{method}")).or_default() += 1;
-                let reply = crate::main_thread_bulk_edits::serve(self, req, &args);
+                let reply = crate::main_thread_bulk_edits::serve(self, req, &method, &args);
                 self.host.send(rpc::encode(&reply));
             }
             Message::Request { req, rpc_id, method, args, .. }

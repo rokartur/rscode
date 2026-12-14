@@ -36,7 +36,8 @@ writeFileSync(join(out, 'bin', `${name}.cmd`), shellCommand.replace(/\r?\n/g, '\
 writeFileSync(join(app, 'product.json'), JSON.stringify(product, null, '\t'));
 await copyAppFiles(app, extensionsDir, platform, arch);
 
-// IMAGE_FILE_HEADER.Machine of a PE file: 0x8664 x64, 0xaa64 arm64.
+// IMAGE_FILE_HEADER.Machine of a PE file: 0x8664 x64, 0xaa64 arm64. A .NET assembly (1.150.0's PSReadLine DLLs) says
+// 0x14c whatever it runs on: one with a CLR header (data directory 14) is skipped.
 const machine = arch === 'arm64' ? 0xaa64 : 0x8664;
 const wrong = [];
 for (const file of new Bun.Glob('**/*.{exe,dll,node}').scanSync({ cwd: out, dot: true })) {
@@ -46,7 +47,7 @@ for (const file of new Bun.Glob('**/*.{exe,dll,node}').scanSync({ cwd: out, dot:
 	closeSync(fd);
 	const pe = header.readUInt32LE(0x3c);
 	const found = header.toString('latin1', 0, 2) === 'MZ' && pe + 6 <= header.length && header.toString('latin1', pe, pe + 4) === 'PE\0\0' ? header.readUInt16LE(pe + 4) : undefined;
-	if (found !== machine) {
+	if (found !== machine && !(found !== undefined && isManagedAssembly(header, pe))) {
 		wrong.push(`${file} (${found === undefined ? 'not a PE' : `machine 0x${found.toString(16)}`})`);
 	}
 }
@@ -62,3 +63,11 @@ await writeFeedEntries(archive, product, platform, arch);
 const size = (await Bun.$`du -sh ${out}`.text()).split('\t')[0];
 const archiveSize = (await Bun.$`du -sh ${archive}`.text()).split('\t')[0];
 console.log(`${out}: ${size}, ${basename(archive)}: ${archiveSize}, ${relative(process.cwd(), archive)}`);
+
+// The CLR runtime header's size in the optional header's data directories: PE32 (0x10b) has them at 96, PE32+ at 112.
+function isManagedAssembly(header: Buffer, pe: number) {
+	const optional = pe + 24;
+	const directories = optional + (header.readUInt16LE(optional) === 0x20b ? 112 : 96);
+	const clrSize = directories + 14 * 8 + 4;
+	return clrSize + 4 <= header.length && header.readUInt32LE(clrSize) !== 0;
+}

@@ -180,3 +180,13 @@ fn a_history_item_hover_is_its_tooltip_else_its_message() {
     let tooltip = json!([{ "value": "$(account) **Ana**" }, { "value": "[abc1234](command:git.viewCommit)", "isTrusted": { "enabledCommands": ["git.viewCommit"] } }]);
     assert_eq!(history_item_hover(&HistoryItem { tooltip: Some(tooltip.clone()), ..commit }), HoverContent::Markdown(tooltip));
 }
+
+/// scmHistoryViewPane.test.ts "sorts history item changes by path in list mode" (#349929).
+#[test]
+fn sorts_history_item_changes_by_path_in_list_mode() {
+    let paths = ["Hausgeist.UnitTests/Tests.cs", "Hausgeist/Program.cs", "Zeta.md", "alpha.md", "docs/readme.md"];
+    let mut changes: Vec<Value> = paths.iter().map(|path| json!({ "uri": { "path": format!("/repo/{path}") } })).collect();
+    sort_history_item_changes(&mut changes);
+    let sorted: Vec<&str> = changes.iter().map(|change| &change["uri"]["path"].as_str().unwrap()["/repo/".len()..]).collect();
+    assert_eq!(sorted, ["alpha.md", "Zeta.md", "docs/readme.md", "Hausgeist/Program.cs", "Hausgeist.UnitTests/Tests.cs"]);
+}

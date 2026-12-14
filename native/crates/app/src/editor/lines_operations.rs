@@ -548,8 +548,7 @@ fn move_lines_command(model: &Model, selection: Selection, down: bool) -> (Comma
         let mut tracked = tracked.expect("tracked");
         if move_end_down {
             tracked = with_end(tracked, Position::new(tracked.end().line + 1, 0));
-        }
-        if shrink_end && tracked.start().line < tracked.end().line {
+        } else if shrink_end && tracked.start().line < tracked.end().line {
             tracked = with_end(tracked, Position::new(tracked.end().line, 1));
         }
         tracked

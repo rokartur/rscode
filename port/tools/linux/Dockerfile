@@ -2,13 +2,13 @@
 # Packages: GPUI's Linux platform (wu script/linux: xkbcommon, wayland, x11/xcb, fontconfig, freetype, vulkan, alsa),
 # WebKitGTK 4.1 and libsecret for the webview and secrets, Xvfb, sway and grim (a headless Wayland session and its screenshots) and Mesa's Vulkan driver to run the app headless,
 # squashfs-tools for port/tools/package-linux's AppImage, jq for port/tools/fetch-builtin-extensions, ripgrep for the
-# output filters of commands run here.
+# output filters of commands run here, cmake for wasmtime-c-api-impl (tree-sitter's wasm grammars).
 FROM node:24-trixie-slim AS node
 FROM oven/bun:1.4.5-debian AS bun
 FROM rust:1-trixie
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      pkg-config clang \
+      pkg-config clang cmake \
       libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-x11-dev \
       libvulkan1 mesa-vulkan-drivers libssl-dev libzstd-dev libdbus-1-dev \
       libwebkit2gtk-4.1-dev libsecret-1-dev \

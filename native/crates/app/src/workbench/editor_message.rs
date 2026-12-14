@@ -168,8 +168,8 @@ impl Workbench {
 
     fn message_box(&self, message: &EditorMessage, below: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let border = self.color("inputValidation.infoBorder");
-        let link = self.color("textLink.foreground");
-        let link_hover = self.color("textLink.activeForeground");
+        let link = self.hover_link_color("textLink.foreground");
+        let link_hover = self.hover_link_color("textLink.activeForeground");
         let mut text = div().flex().whitespace_nowrap();
         for (index, part) in message.parts.iter().enumerate() {
             let Some((command, args)) = part.command.clone() else {

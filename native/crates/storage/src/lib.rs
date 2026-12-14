@@ -38,8 +38,7 @@ impl Storage {
     }
 
     pub fn in_memory() -> Storage {
-        let connection = do_connect(Path::new(":memory:")).expect("SQLite opens an in-memory database");
-        Storage { items: BTreeMap::new(), connection: Some(connection), path: None, in_memory_fallback: false, erroneous: false }
+        Storage { items: BTreeMap::new(), connection: None, path: None, in_memory_fallback: false, erroneous: false }
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -50,14 +49,20 @@ impl Storage {
         self.items.iter().map(|(key, value)| (key.as_str(), value))
     }
 
+    /// The items whose keys start with `prefix`, in key order, without walking the others.
+    pub fn items_with_prefix<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a String)> {
+        self.items.range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded)).take_while(move |(key, _)| key.starts_with(prefix)).map(|(key, value)| (key.as_str(), value))
+    }
+
     pub fn set(&mut self, key: &str, value: String) {
         if self.items.get(key) == Some(&value) {
             return;
         }
         self.items.insert(key.to_owned(), value);
+        let Some(connection) = self.connection.as_ref() else { return };
         let value = &self.items[key];
         let sql = "INSERT INTO ItemTable VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE value != excluded.value";
-        let result = self.connection().execute(sql, params![key, value]);
+        let result = connection.execute(sql, params![key, value]);
         self.check(result, "updateItems()");
     }
 
@@ -65,19 +70,34 @@ impl Storage {
         if self.items.remove(key).is_none() {
             return;
         }
-        let result = self.connection().execute("DELETE FROM ItemTable WHERE key = ?1", params![key]);
+        let Some(connection) = self.connection.as_ref() else { return };
+        let result = connection.execute("DELETE FROM ItemTable WHERE key = ?1", params![key]);
         self.check(result, "updateItems()");
+    }
+
+    /// The database file; `None` for a storage in memory.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// The cache takes a value that another window's `Storage` of the same file already wrote (storage.ts
+    /// `onDidChangeValue` of another window).
+    pub fn take_written(&mut self, key: &str, value: String) {
+        self.items.insert(key.to_owned(), value);
     }
 
     /// Rereads the cache from the file, which another process may have written.
     pub fn refresh(&mut self) {
-        self.items = self.stored_items();
+        if self.connection.is_some() {
+            self.items = self.stored_items();
+        }
     }
 
     /// `checkIntegrity(full)`: SQLite's verdict, `ok` for a healthy file.
     pub fn check_integrity(&mut self, full: bool) -> String {
+        let Some(connection) = self.connection.as_ref() else { return "ok".into() };
         let sql = if full { "PRAGMA integrity_check" } else { "PRAGMA quick_check" };
-        let result = self.connection().query_row(sql, [], |row| row.get::<_, String>(0));
+        let result = connection.query_row(sql, [], |row| row.get::<_, String>(0));
         self.check(result, "checkIntegrity()").unwrap_or_else(|| "error".into())
     }
 
@@ -112,7 +132,7 @@ impl Storage {
 /// is written to a fresh file from the cache.
 impl Drop for Storage {
     fn drop(&mut self) {
-        let connection = self.connection.take().expect("dropped once");
+        let Some(connection) = self.connection.take() else { return };
         let closed = connection.close();
         let Some(path) = self.path.clone() else { return };
         if let Err((_, error)) = closed {

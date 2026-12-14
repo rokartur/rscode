@@ -642,6 +642,10 @@ impl Workbench {
     /// A press in the input text puts the caret there; a double press selects the word, a triple one all.
     fn input_mouse_down(&mut self, id: InputId, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.input_focus(id).clone(), cx);
+        // A click in the quick input box moves the DOM focus there from the list.
+        if let (InputId::QuickInput, Some(input)) = (id, self.quick_inputs.current_mut()) {
+            input.list_focused = false;
+        }
         let index = self.input_view(id).text.borrow().index_at(f32::from(event.position.x), f32::from(event.position.y));
         self.input_view_mut(id).selecting = true;
         let extend = event.modifiers.shift;

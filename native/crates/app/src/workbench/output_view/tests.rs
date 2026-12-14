@@ -131,6 +131,13 @@ fn open_output_in_editor_shows_the_channel_in_an_editor_group(cx: &mut TestAppCo
     });
     assert_eq!(opened, (true, OUTPUT_SCHEME.into(), id.as_str().unwrap().into(), "one\ntwo".into(), false, true));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.active_editor_readonly()), Some(crate::workbench::readonly::Readonly::Editor));
+    // outputChannelModel.test.ts `loadModel`: opening the channel again reuses its one model.
+    run(&workbench, cx, "workbench.action.openActiveLogOutputFile");
+    let editors = workbench.read_with(cx, |workbench, _| {
+        let (editors, _) = workbench.editors.group_tabs(workbench.editor_group_id());
+        editors.iter().filter(|editor| editor.document().scheme == OUTPUT_SCHEME).map(|editor| (editor.document().path.clone(), editor.model_id)).collect::<Vec<_>>()
+    });
+    assert_eq!(editors.len(), 1, "{editors:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

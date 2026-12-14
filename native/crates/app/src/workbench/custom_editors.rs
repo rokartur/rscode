@@ -199,7 +199,7 @@ impl Workbench {
             (Some("default"), _) | (None, Err(_)) => None,
             (Some(view_type), _) => Some(view_type.to_owned()),
             (None, Ok((scheme, path))) => {
-                let view_type = self.custom_editor_for(scheme, &path);
+                let view_type = self.custom_editor_for(scheme, &path).filter(|view_type| !self.exceeds_max_file_size(view_type, &[(scheme, &path)]));
                 if let Some(view_type) = &view_type
                     && self.conflicting_default(scheme, &path)
                 {
@@ -289,7 +289,7 @@ impl Workbench {
     /// and of the user's associations, whose resources the next start opens only after the extensions registered.
     pub(super) fn store_editor_resolver_cache(&self) {
         let mut patterns: Vec<String> = Vec::new();
-        for contribution in self.editor_contributions().into_iter().filter(|contribution| contribution.rank != RANK_OPTION) {
+        for contribution in self.registered_editor_contributions().into_iter().filter(|contribution| contribution.rank != RANK_OPTION) {
             patterns.extend(contribution.patterns);
         }
         patterns.extend(self.editor_associations().into_iter().map(|(pattern, _)| pattern));
@@ -319,6 +319,9 @@ impl Workbench {
                     "providerDisplayName": provider,
                     "selector": contribution.get("selector").cloned().unwrap_or_else(|| json!([])),
                     "priority": { "editor": editor, "diff": diff },
+                    "when": contribution["when"],
+                    "maxFileSize": contribution["maxFileSize"],
+                    "accessibilityHelpContent": accessibility_help_content(extension, contribution),
                 }));
             }
         }
@@ -380,14 +383,68 @@ impl Workbench {
         }
     }
 
-    /// The contributed custom editors, then the built-in media previews.
+    /// The contributed custom editors whose `when` holds, then the built-in media previews
+    /// (editorResolverService.ts `isEditorAvailable`).
     fn editor_contributions(&self) -> Vec<Contribution> {
+        let mut contributions = self.registered_editor_contributions();
+        if contributions.iter().any(|contribution| contribution.when.is_some()) {
+            let context = self.resolver_context();
+            contributions.retain(|contribution| crate::walkthroughs::when_holds(contribution.when.as_deref(), &context));
+        }
+        contributions
+    }
+
+    pub(super) fn registered_editor_contributions(&self) -> Vec<Contribution> {
         let mut contributions = match &self.memento_custom_editors {
             Some(memento) => memento.clone(),
             None => custom_editor_contributions(&self.extensions),
         };
         contributions.extend(media_preview_contributions());
         contributions
+    }
+
+    /// The root context service's keys an editor's `when` reads: the configuration's, the extensions' and
+    /// `isEditContextSupported`. The focus-scoped keys of `key_context` live in scoped services upstream.
+    fn resolver_context(&self) -> std::collections::HashMap<String, Value> {
+        let mut context = self.settings.lock().unwrap().configuration.context_keys();
+        context.insert("isEditContextSupported".into(), json!(crate::webview::EDIT_CONTEXT_SUPPORTED));
+        // `setContext` writes the same global service, so it overrides a built-in key.
+        context.extend(self.context_keys.clone());
+        context
+    }
+
+    /// `isUnavailableEditor`: the editor is registered, but its `when` does not hold.
+    fn is_unavailable_editor(&self, view_type: &str) -> bool {
+        self.registered_editor_contributions().iter().any(|contribution| contribution.view_type == view_type) && !self.editor_contributions().iter().any(|contribution| contribution.view_type == view_type)
+    }
+
+    /// editorResolverService.ts `resolveEditor`: an automatic open of a resource (either side of a diff) larger than
+    /// the picked editor's `maxFileSize` takes the text editor and says so in the notification center.
+    pub(super) fn exceeds_max_file_size(&mut self, view_type: &str, resources: &[(&str, &Path)]) -> bool {
+        let Some((max_file_size, label)) = self.editor_contributions().into_iter().find(|contribution| contribution.view_type == view_type).and_then(|contribution| Some((contribution.max_file_size?, contribution.display_name))) else {
+            return false;
+        };
+        if !resources.iter().any(|(scheme, path)| self.resource_size(scheme, path).is_some_and(|size| size > max_file_size)) {
+            return false;
+        }
+        let size = super::media_preview::format_size(max_file_size);
+        let message = format!("Opened this file in the Text Editor because it is larger than {size}, the limit for the {label}. Use Reopen Editor With to open it in the {label} anyway.");
+        let mut notification = crate::notifications::Notification::new(crate::notifications::Severity::Info, message);
+        notification.priority = crate::notifications::Priority::Silent;
+        self.notify(notification);
+        true
+    }
+
+    /// `isLargerThan`'s size: a loaded model's UTF-8 length, else the file's size on disk.
+    fn resource_size(&self, scheme: &str, path: &Path) -> Option<u64> {
+        if let Some(model) = self.editors.model(scheme, path) {
+            let model = model.text_model();
+            let lines = &model.document.lines;
+            let text: usize = lines.iter().map(String::len).sum::<usize>() + model.document.eol.len() * lines.len().saturating_sub(1);
+            return Some(text as u64);
+        }
+        // shortcut: only disk files are stat'ed, other providers' resources never fall back; stat them through files::FileSystem when one matters.
+        (scheme == "file").then(|| std::fs::metadata(path).ok().map(|metadata| metadata.len())).flatten()
     }
 
     /// `getEditorMatches(resource).defaultRule`: the id of the editor that opens the resource, `default` for the text
@@ -399,7 +456,11 @@ impl Workbench {
         let text_editor = (TEXT_EDITOR_ID.to_owned(), extension_pattern.clone());
         let Some(matches) = resource_matcher(scheme, path) else { return text_editor };
         if associations && let Some((pattern, view_type)) = self.matching_associations(&matches, diff).into_iter().next() {
-            return (view_type, pattern);
+            // An association with an unavailable editor falls back to the text editor, not to another default.
+            return match self.is_unavailable_editor(&view_type) {
+                true => (TEXT_EDITOR_ID.to_owned(), pattern),
+                false => (view_type, pattern),
+            };
         }
         let mut best: Option<(u8, &str, String)> = None;
         let contributions = self.editor_contributions();
@@ -423,12 +484,22 @@ impl Workbench {
             _ => return None,
         };
         let editor = self.editors.active()?;
+        // `withActiveCustomEditor`: a read-only editor (a custom document that is not editable, a custom text editor's
+        // read-only model) takes the command and does nothing.
+        let readonly = match editor.document().scheme == WEBVIEW_PANEL_SCHEME {
+            true => self.custom_document_of(&editor.document().path).is_some_and(|index| !self.webview_panels.custom_editors.documents[index].editable),
+            false => self.custom_editor_over(editor)?.custom.as_ref().is_some_and(|custom| uri_parts(&custom.resource).is_ok_and(|(scheme, path)| self.readonly(scheme, &path).is_some())),
+        };
+        if readonly {
+            return Some(Outcome::done());
+        }
         if editor.document().scheme == WEBVIEW_PANEL_SCHEME {
+            // A webview panel that is not a custom editor leaves undo to its webview (`overrideCommandForWebview`).
             let path = editor.document().path.clone();
+            self.webview_panel(&path)?.custom.as_ref()?;
             return Some(self.undo_custom_document(&path, direction, window, cx));
         }
-        let custom_text = self.custom_editor_over(editor).is_some();
-        custom_text.then(|| self.run_on_active_editor(command, cx))
+        Some(self.run_on_active_editor(command, cx))
     }
 
     /// editorCommands.ts `reopenEditorWith` on the active editor: `override_id` is an editor id, None asks with the
@@ -836,6 +907,25 @@ impl Workbench {
         Ok(handle)
     }
 
+    /// customEditors.ts `CustomEditorResolverContribution`: the active custom editor whose webview has the focus
+    /// (`editorAreaFocus && activeCustomEditorId == <viewType>`) and that has an accessibility help.
+    pub(super) fn focused_custom_editor_with_help(&self) -> Option<&'static str> {
+        let active = self.editors.active()?;
+        let panel = self.webview_panels.panels.iter().find(|panel| panel.custom.is_some() && panel.focused && panel.shows(active))?;
+        self.custom_editor_accessibility_help(&panel.view_type)?;
+        Some(super::tree_view::static_id(&panel.view_type))
+    }
+
+    pub(super) fn custom_editor_accessibility_help(&self, view_type: &str) -> Option<String> {
+        self.editor_contributions().into_iter().find(|contribution| contribution.view_type == view_type)?.accessibility_help
+    }
+
+    /// mainThreadCustomEditors.ts `canRestoreOnRestart`: a custom text editor's document comes back from its text
+    /// model and its backups, so its retained webview does not block an unattended restart.
+    pub(super) fn can_restore_on_restart(&self, panel: &WebviewPanel) -> bool {
+        panel.custom.is_some() && self.webview_panels.custom_editors.providers.get(&panel.view_type).is_some_and(|provider| provider.text)
+    }
+
     /// customEditors.ts `getActiveCustomEditorTextDiff`: the active diff is a custom text editor's own diff.
     pub(super) fn active_custom_editor_text_diff(&self) -> bool {
         let Some(custom) = self.editors.active_diff().and_then(|diff| diff.custom.as_ref()) else { return false };
@@ -1015,7 +1105,7 @@ impl Workbench {
             self.webview_panels.panels[index].custom.as_mut().expect("a diff side").resolved = true;
         }
         for (handle, view_type, creates, method, resolve, navigate) in resolves {
-            let created: Vec<_> = creates.into_iter().map(|args| ((args[0].clone(), args[2].is_string()), self.host.call("ExtHostCustomEditors", "$createCustomDocument", args))).collect();
+            let created: Vec<_> = creates.into_iter().map(|args| ((args[0].clone(), args[2].is_string()), self.host.call_cancellable("ExtHostCustomEditors", "$createCustomDocument", args))).collect();
             // mainThreadCustomEditors.ts resolves the editor once `$createCustomDocument` answered: the host's
             // `$resolveCustomEditor` looks the document up.
             cx.spawn(async move |workbench, cx| {
@@ -1034,7 +1124,7 @@ impl Workbench {
                     }
                 }
                 let result = match result {
-                    Ok(_) => match workbench.update(cx, |workbench, _| workbench.host.call("ExtHostCustomEditors", method, resolve)) {
+                    Ok(_) => match workbench.update(cx, |workbench, _| workbench.host.call_cancellable("ExtHostCustomEditors", method, resolve)) {
                         Ok(resolved) => resolved.await.unwrap_or_else(canceled),
                         Err(_) => return,
                     },
@@ -1066,7 +1156,7 @@ impl Workbench {
     /// Asks the host for the navigation of a custom text editor still open.
     fn resolve_custom_text_editor_navigation(&mut self, handle: &str, view_type: &str, resource: Value) -> Option<oneshot::Receiver<Result<Value, Value>>> {
         self.webview_panel_mut(handle)?.custom.as_mut()?.navigation = Navigation::Resolving(None);
-        Some(self.host.call("ExtHostCustomEditors", "$resolveCustomTextEditorNavigation", vec![json!(handle), json!(view_type), resource]))
+        Some(self.host.call_cancellable("ExtHostCustomEditors", "$resolveCustomTextEditorNavigation", vec![json!(handle), json!(view_type), resource]))
     }
 
     /// The host's answer: the selection it reported since wins over the one answered, and the outline follows the
@@ -1156,6 +1246,7 @@ impl Workbench {
                     custom.resolved = false;
                     custom.navigation = Navigation::None;
                     panel.webview = None;
+                    panel.first_load_messages = Some(Vec::new());
                     panel.html.clear();
                     panel.state = Value::Null;
                     self.host.send("ExtHostWebviewPanels", "$onDidDisposeWebviewPanel", vec![json!(old_handle)]);
@@ -1192,6 +1283,12 @@ pub(super) struct Contribution {
     pub(super) rank: u8,
     /// The rank in a diff editor: `priority.diffEditor`, `explicit` when only `textEditor` is given.
     pub(super) diff_rank: u8,
+    /// The serialized `when` under which the editor is offered at all.
+    pub(super) when: Option<String>,
+    /// `maxFileSize`: larger resources open in the text editor unless the editor is picked explicitly.
+    pub(super) max_file_size: Option<u64>,
+    /// `accessibilityHelpContent`, read only with the `contribAccessibilityHelpContent` proposal enabled.
+    pub(super) accessibility_help: Option<String>,
 }
 
 impl Contribution {
@@ -1236,6 +1333,9 @@ fn memento_contributions(memento: &Value) -> Vec<Contribution> {
             patterns: selectors.filter_map(|selector| selector["filenamePattern"].as_str()).map(str::to_owned).collect(),
             rank: rank_of(editor["priority"]["editor"].as_str(), true),
             diff_rank: rank_of(editor["priority"]["diff"].as_str(), true),
+            when: editor["when"].as_str().map(str::to_owned),
+            max_file_size: editor["maxFileSize"].as_u64(),
+            accessibility_help: editor["accessibilityHelpContent"].as_str().map(str::to_owned),
         });
     }
     contributions
@@ -1260,11 +1360,19 @@ fn custom_editor_contributions(extensions: &[exthost::scan::ScannedExtension]) -
             let selectors = contribution["selector"].as_array().into_iter().flatten();
             let patterns = selectors.filter_map(|selector| selector["filenamePattern"].as_str()).map(str::to_owned).collect();
             let display_name = contribution["displayName"].as_str().unwrap_or_default().to_owned();
-            contributions.push(Contribution { view_type: view_type.to_owned(), display_name, provider: provider.clone(), patterns, rank, diff_rank });
+            let (when, max_file_size) = (contribution["when"].as_str().map(str::to_owned), contribution["maxFileSize"].as_u64());
+            let accessibility_help = accessibility_help_content(extension, contribution);
+            contributions.push(Contribution { view_type: view_type.to_owned(), display_name, provider: provider.clone(), patterns, rank, diff_rank, when, max_file_size, accessibility_help });
         }
     }
     contributions.extend(notebook_contributions(extensions));
     contributions
+}
+
+/// contributedCustomEditors.ts: `accessibilityHelpContent` with the `contribAccessibilityHelpContent` proposal only.
+fn accessibility_help_content(extension: &exthost::scan::ScannedExtension, contribution: &Value) -> Option<String> {
+    let proposals = extension.description["enabledApiProposals"].as_array()?;
+    proposals.iter().any(|proposal| proposal == "contribAccessibilityHelpContent").then(|| contribution["accessibilityHelpContent"].as_str().map(str::to_owned))?
 }
 
 /// notebookServiceImpl.ts `_registerContributionPoint`: each notebook type is an editor, `default` unless it says otherwise;
@@ -1296,7 +1404,7 @@ fn notebook_contribution(view_type: Option<&str>, entry: &Value, selectors: &Val
     let selectors = selectors.as_array().into_iter().flatten();
     let patterns = selectors.filter_map(|selector| selector["filenamePattern"].as_str().or(selector["filenamePattern"]["include"].as_str())).map(str::to_owned).collect();
     let display_name = entry["displayName"].as_str().unwrap_or_default().to_owned();
-    Some(Contribution { view_type: view_type?.to_owned(), display_name, provider: provider.to_owned(), patterns, rank, diff_rank: rank })
+    Some(Contribution { view_type: view_type?.to_owned(), display_name, provider: provider.to_owned(), patterns, rank, diff_rank: rank, when: None, max_file_size: None, accessibility_help: None })
 }
 
 #[cfg(test)]

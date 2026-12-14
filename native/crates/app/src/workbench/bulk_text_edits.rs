@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use exthost::main_thread::serialized_error;
+use exthost::main_thread_bulk_edits::UndoStops;
 use gpui::Context;
 use serde_json::{Value, json};
 
@@ -19,6 +20,26 @@ impl Workbench {
     /// the model; nothing applies when a model moved past the version the host edited. The undo joins `undo_group`
     /// under `label`, "Workspace Edit" without one (bulkEditService.ts).
     pub fn apply_workspace_text_edits(&mut self, edits: &Value, provider_files: &Value, undo_group: u64, label: Option<&str>, cx: &mut Context<Self>) -> Result<Value, Value> {
+        self.apply_text_edits_with_undo_stops(edits, provider_files, undo_group, label, UndoStops::BOTH, cx).map(|_| Value::Null)
+    }
+
+    /// bulkEditService.ts `applySequence` (`$tryApplyWorkspaceEditSequence`): the `IWorkspaceEditStepDto`s of one
+    /// document in one go, each with its own undo stops, outside any undo group. Only the first step carries the
+    /// version the host edited, so a competing edit rejects the sequence before anything is written. `true` when a
+    /// step changed the model.
+    pub fn apply_workspace_text_edit_sequence(&mut self, steps: &Value, provider_files: &Value, cx: &mut Context<Self>) -> Result<Value, Value> {
+        let mut applied = false;
+        for step in steps.as_array().into_iter().flatten() {
+            let stops = UndoStops { before: step["undoStopBefore"].as_bool().unwrap_or(true), after: step["undoStopAfter"].as_bool().unwrap_or(true) };
+            applied |= self.apply_text_edits_with_undo_stops(&step["edit"]["edits"], provider_files, 0, None, stops, cx)?;
+        }
+        Ok(json!(applied))
+    }
+
+    /// `BulkTextEdits.apply` with `undoStopBefore` and `undoStopAfter`, which only an edit of one model honors: without
+    /// the stop before, the model's open element takes the edit; without the stop after, it stays open for the next.
+    /// `true` when the edit changed a model.
+    pub(crate) fn apply_text_edits_with_undo_stops(&mut self, edits: &Value, provider_files: &Value, undo_group: u64, label: Option<&str>, stops: UndoStops, cx: &mut Context<Self>) -> Result<bool, Value> {
         let mut resources: Vec<(&str, PathBuf, Vec<&Value>)> = Vec::new();
         for edit in edits.as_array().into_iter().flatten() {
             let (scheme, path) = uri_parts(&edit["resource"])?;
@@ -70,18 +91,27 @@ impl Workbench {
             let model = self.editors.model(scheme, path).expect("resolved above");
             let is_no_op = replaces.is_empty() && eol.is_none_or(|sequence| model.document().eol == if sequence == 1 { "\r\n" } else { "\n" });
             if tasks.len() == 1 && is_no_op {
-                return Ok(Value::Null);
+                return Ok(false);
             }
             elements.push(SingleModelEditStackElement::new(ModelResource::new(model.undo_key(), scheme, path.clone()), model.alternative_version_id(), model.document().eol, model.selections.clone()));
         }
-        let Some(first) = elements.first() else { return Ok(Value::Null) };
-        let first_key = first.resource.key.clone();
-        let element = match elements.len() {
-            1 => UndoElement::Model(elements.pop().expect("one element")),
-            _ => UndoElement::MultiModel(MultiModelEditStackElement::new(elements)),
-        };
+        let Some(first) = elements.first() else { return Ok(false) };
+        let (first_key, first_uri) = (first.resource.key.clone(), first.resource.uri.clone());
+        let stops = if elements.len() == 1 { stops } else { UndoStops::BOTH };
+        if stops.before {
+            for (scheme, path, _, _) in &tasks {
+                self.editors.model_mut(scheme, path).expect("resolved above").push_undo_stop();
+            }
+        }
         let undo_redo = self.editors.undo_redo.clone();
-        undo_redo.borrow_mut().push(label.unwrap_or("Workspace Edit").to_owned(), element.resources(), undo_group, 0, false, element);
+        let appends = !stops.before && undo_redo.borrow().last_element(&first_key).is_some_and(|last| last.is_open_model_element_of(&first_uri));
+        if !appends {
+            let element = match elements.len() {
+                1 => UndoElement::Model(elements.pop().expect("one element")),
+                _ => UndoElement::MultiModel(MultiModelEditStackElement::new(elements)),
+            };
+            undo_redo.borrow_mut().push(label.unwrap_or("Workspace Edit").to_owned(), element.resources(), undo_group, 0, false, element);
+        }
         let clipboard = cx.read_from_clipboard().and_then(|item| item.text());
         for (scheme, ref path, replaces, eol) in tasks {
             let in_active_editor = self.editors.active().is_some_and(|editor| editor.document().is(scheme, path));
@@ -127,12 +157,14 @@ impl Workbench {
                 self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
             }
         }
-        if let Some(element) = undo_redo.borrow_mut().last_element_mut(&first_key) {
+        if stops.after
+            && let Some(element) = undo_redo.borrow_mut().last_element_mut(&first_key)
+        {
             element.close();
         }
         self.host.send_visible_ranges(&self.editors);
         cx.notify();
-        Ok(Value::Null)
+        Ok(true)
     }
 
     /// `ITextModelService.createModelReference`: a file from disk, or what the session read from an extension's provider.

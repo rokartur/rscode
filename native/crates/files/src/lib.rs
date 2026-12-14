@@ -481,6 +481,8 @@ pub fn move_or_copy(fs: &mut impl FileSystem, source: &Resource, target: &Resour
     let Some(check) = check_move_or_copy(fs, source, target, mode, overwrite)? else { return resolve(fs, target).map(|_| ()) };
     let (source_capabilities, same_provider) = (check.source_capabilities, source.scheme == target.scheme);
     if check.exists && !check.same_with_different_case {
+        // The source must exist before the target is deleted (1.150.0 fileService.ts).
+        fs.stat(source)?;
         delete(fs, target, true, false)?;
     }
     mkdirp(fs, &target.dirname())?;
@@ -584,6 +586,21 @@ mod tests {
         assert_eq!(read_dir(fs, &dir).unwrap().into_iter().filter(|(name, _)| name == "SRC").count(), 1);
         delete(fs, &dir.join("deep"), true, false).unwrap();
         assert!(stat(fs, &dir.join("deep")).is_err());
+        std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
+    }
+
+    /// diskFileService.integrationTest.ts "move|copy - missing source preserves existing file|folder".
+    #[test]
+    fn overwrite_with_a_missing_source_keeps_the_target() {
+        let dir = scratch("missing-source");
+        let fs = &mut Disk;
+        write_file(fs, &dir.join("index.html"), b"index").unwrap();
+        write_file(fs, &dir.join("deep/conway.js"), b"conway").unwrap();
+        for mode in [Mode::Move, Mode::Copy] {
+            assert!(move_or_copy(fs, &dir.join("missing"), &dir.join("index.html"), mode, true).is_err());
+            assert!(move_or_copy(fs, &dir.join("missing"), &dir.join("deep"), mode, true).is_err());
+            assert_eq!((read_file(fs, &dir.join("index.html")).unwrap(), read_file(fs, &dir.join("deep/conway.js")).unwrap()), (b"index".to_vec(), b"conway".to_vec()));
+        }
         std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
 

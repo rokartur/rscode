@@ -252,15 +252,23 @@ fn the_host_color_scheme_picks_the_preferred_theme_setting(cx: &mut TestAppConte
 /// Where the last frame drew: the bounds of every debug selector, then of every hitbox and icon sprite.
 /// The test platform's text system draws no glyphs: text shows through the hitboxes of its rows and buttons.
 fn drawn_layout(cx: &mut gpui::VisualTestContext) -> (Vec<String>, Vec<String>) {
-    let mut selectors: Vec<String> = cx.all_debug_bounds().into_iter().map(|(selector, bounds)| format!("{selector} {bounds:?}")).collect();
+    drawn_layout_above(cx, gpui::Pixels::MAX)
+}
+
+/// `drawn_layout` of what starts above `bottom`.
+fn drawn_layout_above(cx: &mut gpui::VisualTestContext, bottom: gpui::Pixels) -> (Vec<String>, Vec<String>) {
+    let scale = cx.update(|window, _| window.scale_factor());
+    let mut selectors: Vec<String> = cx.all_debug_bounds().into_iter().filter(|(_, bounds)| bounds.origin.y < bottom).map(|(selector, bounds)| format!("{selector} {bounds:?}")).collect();
     selectors.sort();
     let mut boxes = cx.read_rendered_frame(|scene, hitboxes| {
         let mut boxes = Vec::new();
-        for hitbox in hitboxes {
+        for hitbox in hitboxes.iter().filter(|hitbox| hitbox.origin.y < bottom) {
             boxes.push(format!("hitbox y {} x {} {}x{}", hitbox.origin.y, hitbox.origin.x, hitbox.size.width, hitbox.size.height));
         }
         for bounds in scene.monochrome_sprites.iter().map(|sprite| sprite.bounds).chain(scene.polychrome_sprites.iter().map(|sprite| sprite.bounds)) {
-            boxes.push(format!("icon y {} x {} {}x{} (device px)", bounds.origin.y.0, bounds.origin.x.0, bounds.size.width.0, bounds.size.height.0));
+            if bounds.origin.y.0 < f32::from(bottom) * scale {
+                boxes.push(format!("icon y {} x {} {}x{} (device px)", bounds.origin.y.0, bounds.origin.x.0, bounds.size.width.0, bounds.size.height.0));
+            }
         }
         boxes
     });
@@ -343,12 +351,19 @@ fn switching_the_color_theme_moves_nothing(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = laid_out_workbench(cx);
     let dark_modern = drawn_layout(cx);
     assert!(dark_modern.1.len() > 50, "{:?}", dark_modern.1);
+    let status_bar_top = workbench.update_in(cx, |workbench, window, _| window.viewport_size().height - gpui::px(workbench.status_bar_height()));
+    let dark_modern_above_status_bar = drawn_layout_above(cx, status_bar_top);
     let themes = workbench.read_with(cx, |workbench, _| workbench.color_themes.iter().filter(|theme| !theme.kind.is_high_contrast()).map(|theme| theme.settings_id.clone()).collect::<Vec<_>>());
     let mut moves = Vec::new();
     for theme in themes.iter().chain(["Dark Modern".to_string()].iter()) {
         workbench.update(cx, |workbench, cx| workbench.set_color_theme(theme, SettingTarget::Preview, cx));
         cx.run_until_parked();
-        let diff = moved(&dark_modern, &drawn_layout(cx));
+        // floatingPanels.css `.matches-shell-background` (#350004): a status bar of the shell's color centers its items in its band and the gap above it.
+        let status_bar_moves = workbench.update_in(cx, |workbench, window, _| workbench.status_bar_matches_shell(workbench.color("statusBar.background"), window.is_window_active()));
+        let diff = match status_bar_moves {
+            true => moved(&dark_modern_above_status_bar, &drawn_layout_above(cx, status_bar_top)),
+            false => moved(&dark_modern, &drawn_layout(cx)),
+        };
         if !diff.is_empty() {
             moves.push(format!("{theme}:{diff}"));
         }

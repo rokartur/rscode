@@ -238,7 +238,7 @@ impl Workbench {
         let mut items = Vec::new();
         let mut menus = Vec::new();
         for setting in &settings {
-            let schema = self.settings.lock().unwrap().registry.property(&setting.key).map(|property| property.schema.clone()).unwrap_or_default();
+            let schema = self.settings.lock().unwrap().registry.property(&setting.key).map(|property| (*property.schema).clone()).unwrap_or_default();
             let mut actions = Vec::new();
             for (label, value) in setting_values(&schema) {
                 actions.push(MenuAction::Command { id: format!("editSetting.value.{}", items.len()), title: label, enabled: true, checked: false, alt: None });

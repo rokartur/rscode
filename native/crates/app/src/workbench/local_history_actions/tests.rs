@@ -61,7 +61,7 @@ fn create_entry(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext,
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let folder = local_history::entries_folder(&history_home(file), &uri_string("file", file));
-    local_history::read_entries(&folder, file).unwrap()
+    local_history::read_entries(&folder).unwrap()
 }
 
 #[gpui::test]
@@ -120,7 +120,7 @@ fn the_timeline_lists_the_entries_and_their_commands_run(cx: &mut TestAppContext
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
     let folder = local_history::entries_folder(&history_home(&file), &uri_string("file", &file));
-    let sources = || local_history::read_entries(&folder, &file).unwrap().into_iter().map(|entry| entry.source.unwrap_or_default()).collect::<Vec<_>>();
+    let sources = || local_history::read_entries(&folder).unwrap().into_iter().map(|entry| entry.source.unwrap_or_default()).collect::<Vec<_>>();
     assert_eq!(sources(), ["First", "Renamed"]);
     std::fs::remove_dir_all(test_dir(&file)).unwrap();
 }
@@ -154,7 +154,7 @@ fn a_save_after_an_undo_is_an_undo_redo_entry(cx: &mut TestAppContext) {
         run(&workbench, cx, "workbench.action.files.save");
     }
     let folder = local_history::entries_folder(&history_home(&file), &uri_string("file", &file));
-    let sources = local_history::read_entries(&folder, &file).unwrap().into_iter().map(|entry| entry.source).collect::<Vec<_>>();
+    let sources = local_history::read_entries(&folder).unwrap().into_iter().map(|entry| entry.source).collect::<Vec<_>>();
     assert_eq!(sources, [None, Some("undoRedo.source".to_owned()), None]);
     std::fs::remove_dir_all(test_dir(&file)).unwrap();
 }
@@ -171,7 +171,7 @@ fn a_save_after_a_workspace_edit_is_named_by_its_label(cx: &mut TestAppContext) 
         run(&workbench, cx, "workbench.action.files.save");
     }
     let folder = local_history::entries_folder(&history_home(&file), &uri_string("file", &file));
-    let sources = local_history::read_entries(&folder, &file).unwrap().into_iter().map(|entry| entry.source).collect::<Vec<_>>();
+    let sources = local_history::read_entries(&folder).unwrap().into_iter().map(|entry| entry.source).collect::<Vec<_>>();
     assert_eq!(sources, [Some("Renaming saved to kept".to_owned()), Some("Workspace Edit".to_owned())]);
     std::fs::remove_dir_all(test_dir(&file)).unwrap();
 }

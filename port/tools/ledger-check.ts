@@ -72,7 +72,9 @@ for (const [milestone, status] of milestones) {
 	if (status === 'done' && open > 0) {
 		errors.push(`${milestone}: done, but ${open} of its unit rows are not verified`);
 	}
-	if (status !== 'done' && units.length > 0 && open === 0) {
+	// A milestone's own Work rows ("M29 uplift") keep it open after its units are verified.
+	const openItems = openWork.filter(line => line.startsWith(`| ${milestone} `)).length;
+	if (status !== 'done' && units.length > 0 && open === 0 && openItems === 0) {
 		errors.push(`${milestone}: ${status}, but every unit row is verified, removed or n/a`);
 	}
 }

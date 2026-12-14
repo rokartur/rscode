@@ -74,6 +74,22 @@ fn sorted(resources: &[&Resource], query: &str) -> Vec<Resource> {
     resources
 }
 
+/// fuzzyScorer.test.ts (1.150.0 #349718) 'createItemsByFuzzyScoreComparator - sorts like compareItemsByFuzzyScore and
+/// scores each item once'.
+#[test]
+fn sort_items_by_fuzzy_score_sorts_like_compare_items_by_fuzzy_score() {
+    let paths = ["/xyz/some/path/someFile123.txt", "/xyz/some/path/other/someFile.txt", "/xyz/some/path/aFile.txt", "/abc/some/fileSome.txt", "/abc/foo/bar.txt", "/abc/foo/barSome.txt"];
+    let resources: Vec<Resource> = paths.iter().map(|path| resource(path)).collect();
+    let mut shared_cache = FuzzyScorerCache::default();
+    for query in ["some", "xyz sm", "xyz \"sm\"", "file", ""] {
+        let refs: Vec<&Resource> = resources.iter().collect();
+        let expected: Vec<String> = sorted(&refs, query).into_iter().map(|resource| resource.path).collect();
+        let mut actual = resources.clone();
+        sort_items_by_fuzzy_score(&mut actual, item, &prepare_query(query), true, &mut shared_cache);
+        assert_eq!(actual.into_iter().map(|resource| resource.path).collect::<Vec<_>>(), expected, "{query}");
+    }
+}
+
 fn item(resource: &Resource) -> ScorerItem<'_> {
     ScorerItem { label: &resource.label, description: Some(&resource.description), path: Some(&resource.path) }
 }

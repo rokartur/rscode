@@ -62,3 +62,19 @@ for (const [id, code] of fontCharacters) {
 }
 await Bun.write('native/crates/app/src/icon_picker.json', JSON.stringify(picker, null, '\t') + '\n');
 console.log(`${picker.length} picker icons`);
+
+// workbench iconSelectBox.ts `getIconSearchTerms`: codiconsMetadata.ts' terms of each codicon id's code point.
+const metadata = await Bun.file(join(vscodeSrc, 'src/vs/base/common/codiconsMetadata.ts')).text();
+const termsByCode = new Map<string, string[]>();
+for (const [, code, terms] of metadata.matchAll(/'\\\\([0-9a-f]+)': \[(.*)\],/g)) {
+	termsByCode.set(code, JSON.parse(`[${terms.replaceAll(/'((?:[^'\\]|\\.)*)'/g, (_, term: string) => JSON.stringify(term.replaceAll("\\'", "'")))}]`));
+}
+const searchTerms: Record<string, string[]> = {};
+for (const [id, code] of [...fontCharacters].sort(([a], [b]) => a.localeCompare(b))) {
+	const terms = termsByCode.get(Number(code).toString(16));
+	if (terms) {
+		searchTerms[id] = terms;
+	}
+}
+await Bun.write('native/crates/app/src/icon_search_terms.json', JSON.stringify(searchTerms) + '\n');
+console.log(`${termsByCode.size} code points with search terms, ${Object.keys(searchTerms).length} ids`);

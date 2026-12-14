@@ -6,7 +6,7 @@ pub(super) mod grid;
 mod tests;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -16,6 +16,7 @@ use ghostty_vt::{Config, CursorShape, CursorStyle, Scroll, SelectionType, Side, 
 use gpui::{Bounds, ClipboardItem, Context, Div, FocusHandle, FontWeight, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Size, Window, canvas, div, prelude::*, px};
 use config::configuration::Overrides;
 use config::service::Target;
+use config::workspace::WorkspaceFolder;
 use serde_json::{Value, json};
 
 use self::grid::{CellMetrics, GUTTER, Look, SCROLLBAR_WIDTH, SCROLLBAR_WIDTH_MODERN};
@@ -73,7 +74,10 @@ pub struct TerminalView {
     pub(super) metrics: Option<CellMetrics>,
     /// Where each instance's pane painted, for its mouse events.
     pub(super) pane_bounds: HashMap<u32, Bounds<Pixels>>,
-    hovered: Option<u32>,
+    pub(super) hovered: Option<u32>,
+    /// The terminal whose scrollbar the window's edge gutter hovers (edgeScrollbar.ts `setHovered`).
+    pub(super) scrollbar_edge_hovered: Option<u32>,
+    pub(super) scrollbar_drag: Option<super::terminal_scrollbar::TerminalSliderDrag>,
     /// The tab row under the pointer, whose inline actions show: gpui `group_hover` toggling their display panics.
     tab_hovered: Option<u32>,
     /// The instance a left button drag selects in.
@@ -211,6 +215,8 @@ impl TerminalView {
             metrics: None,
             pane_bounds: HashMap::new(),
             hovered: None,
+            scrollbar_edge_hovered: None,
+            scrollbar_drag: None,
             tab_hovered: None,
             selecting: None,
             scroll_remainder: 0.,
@@ -357,7 +363,7 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("workbench.action.terminal.new", |workbench, _, window, cx| {
-            workbench.create_terminal(None, false, window, cx);
+            workbench.create_new_terminal(window, cx);
             Outcome::done()
         });
         self.commands.register("workbench.action.terminal.split", |workbench, _, window, cx| {
@@ -415,15 +421,20 @@ impl Workbench {
             }
             Outcome::done()
         });
+        // terminalActions.ts `registerTerminalAppearanceActions`: with the appearance items, the panel on its own.
         self.commands.register("workbench.action.terminal.changeColor", |workbench, _, window, cx| {
-            if let Some(id) = workbench.terminal_view.active_instance_id() {
-                workbench.show_terminal_color_picker(id, window, cx);
+            match workbench.terminal_view.active_instance_id() {
+                Some(id) if workbench.appearance_customization_enabled() => workbench.show_terminal_appearance(id, super::appearance_customization::Row::Color, window, cx),
+                Some(id) => workbench.show_terminal_color_picker(id, window, cx),
+                None => {}
             }
             Outcome::done()
         });
         self.commands.register("workbench.action.terminal.changeIcon", |workbench, _, window, cx| {
-            if let Some(id) = workbench.terminal_view.active_instance_id() {
-                workbench.show_terminal_icon_picker(id, window, cx);
+            match workbench.terminal_view.active_instance_id() {
+                Some(id) if workbench.appearance_customization_enabled() => workbench.show_terminal_appearance(id, super::appearance_customization::Row::Icon, window, cx),
+                Some(id) => workbench.show_terminal_icon_picker(id, window, cx),
+                None => {}
             }
             Outcome::done()
         });
@@ -608,6 +619,56 @@ impl Workbench {
     /// `createTerminal({ config: { cwd } })` of externalTerminal.contribution.ts `openInIntegratedTerminal`.
     pub(super) fn create_terminal_in(&mut self, cwd: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.create_terminal_with_cwd(None, false, Some(cwd), window, cx);
+    }
+
+    /// terminalActions.ts `createNewTerminal`: a workspace of several folders picks the cwd with `pickTerminalCwd`,
+    /// and a canceled pick creates no terminal.
+    fn create_new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace().filter(|workspace| workspace.folders.len() > 1).cloned() else {
+            return self.create_terminal(None, false, window, cx);
+        };
+        let pairs = shrink_workspace_folder_cwd_pairs(workspace.folders.iter().filter_map(|folder| self.workspace_folder_cwd(folder)).collect());
+        if let [pair] = pairs.as_slice() {
+            return self.create_terminal_in(pair.cwd.clone(), window, cx);
+        }
+        let mut entries = Vec::new();
+        for (index, pair) in pairs.iter().enumerate() {
+            let description = match (pair.is_overridden, pair.is_absolute) {
+                (true, absolute) => format!("(Overridden) {}", crate::quick_input::path_label(&pair.cwd, Some(&workspace).filter(|_| !absolute))),
+                (false, _) => pair.cwd.parent().map(|parent| crate::quick_input::path_label(parent, Some(&workspace))).unwrap_or_default(),
+            };
+            let label = pair.folder.name.clone();
+            let description = (description != label).then_some(description);
+            entries.push(Entry::Item(Item { handle: index as i64, label, description, file_icon: Some(pair.cwd.clone()), root_folder_icon: true, ..Item::default() }));
+        }
+        let mut input = QuickInput::new(0, Kind::QuickPick);
+        input.placeholder = Some("Select current working directory for new terminal".into());
+        input.match_on_description = true;
+        input.set_items(entries);
+        let picked = self.choose(input, window, cx);
+        cx.spawn_in(window, async move |workbench, cx| {
+            let Ok(Ok(Value::Number(index))) = picked.await else { return };
+            let Some(pair) = index.as_u64().and_then(|index| pairs.into_iter().nth(index as usize)) else { return };
+            let _ = workbench.update_in(cx, |workbench, window, cx| workbench.create_terminal_in(pair.cwd, window, cx));
+        })
+        .detach();
+    }
+
+    /// terminalActions.ts `resolveWorkspaceFolderCwd`: `terminal.integrated.cwd` of the folder's resource, its variables
+    /// resolved against the folder; a local folder only, as the pty starts on this machine.
+    fn workspace_folder_cwd(&self, folder: &WorkspaceFolder) -> Option<WorkspaceFolderCwdPair> {
+        let root = folder.local_path()?.to_path_buf();
+        let configured = self.settings.lock().unwrap().get_value(Some("terminal.integrated.cwd"), &Overrides { resource: Some(&root), override_identifier: None });
+        let Some(configured) = configured.as_ref().and_then(Value::as_str).filter(|cwd| !cwd.is_empty()).map(str::to_owned) else {
+            return Some(WorkspaceFolderCwdPair { folder: folder.clone(), cwd: root, is_absolute: false, is_overridden: false });
+        };
+        let resolved = match self.resolve_variables(&Value::String(configured.clone()), Some(root.clone())) {
+            Ok(Value::String(resolved)) => resolved,
+            _ => configured,
+        };
+        let is_absolute = Path::new(&resolved).is_absolute() || resolved.starts_with("${");
+        let cwd = if is_absolute { PathBuf::from(resolved) } else { root.join(resolved) };
+        Some(WorkspaceFolderCwdPair { folder: folder.clone(), cwd, is_absolute, is_overridden: true })
     }
 
     fn create_terminal_with_cwd(&mut self, profile: Option<Profile>, split: bool, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1665,6 +1726,7 @@ impl Workbench {
             .cursor_text()
             .when(border_left, |pane| pane.border_l_1().border_color(border))
             .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| entity.update(cx, |workbench, cx| workbench.paint_terminal_pane(id, bounds, window, cx))).size_full())
+            .child(self.terminal_scrollbar(id, cx))
             .children(self.terminal_sticky_scroll_hit_area(id, cx))
             .children(self.terminal_resize_overlay(id))
             .children(self.terminal_command_guide(id))
@@ -1853,14 +1915,19 @@ impl Workbench {
         self.show_context_menu(menu, &context, anchor, Vec::new(), window, cx);
     }
 
-    /// terminalTabbedView.ts `_onContextMenu`: the right-clicked row is selected, then the TerminalTabContext menu opens.
-    fn terminal_tab_right_click(&mut self, id: u32, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// terminalTabbedView.ts `_onContextMenu`: the right-clicked row is selected, then the TerminalTabContext menu opens,
+    /// with the Appearance item when `workbench.appearanceCustomization.enabled` is on.
+    pub(super) fn terminal_tab_right_click(&mut self, id: u32, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         self.terminal_view.set_active(id);
         self.sync_terminals_to_host();
         let context = self.key_context(window);
         let anchor = Bounds { origin: position, size: Size::default() };
-        self.show_context_menu(MenuId::TerminalTabContext, &context, anchor, Vec::new(), window, cx);
+        let mut actions = crate::menus::menu_actions(&self.menus, MenuId::TerminalTabContext, &context);
+        if self.appearance_customization_enabled() {
+            actions = self.open_terminal_appearance_menu(id, actions);
+        }
+        self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
     }
 
     fn terminal_mouse_down(&mut self, id: u32, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1995,7 +2062,7 @@ impl Workbench {
         }
         let units = match event.delta {
             ScrollDelta::Pixels(delta) => f32::from(delta.y) / 40.,
-            ScrollDelta::Lines(delta) => delta.y,
+            ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => delta.y,
         };
         let key = if event.modifiers.alt { "terminal.integrated.fastScrollSensitivity" } else { "terminal.integrated.mouseWheelScrollSensitivity" };
         let sensitivity = self.setting(key).as_f64().unwrap_or(1.) as f32;
@@ -2155,5 +2222,27 @@ fn profile_description(profile: &Profile) -> String {
     }
     let args: Vec<String> = profile.args.iter().map(|arg| if arg.contains(' ') { format!("\"{}\"", arg.replace('"', "\\\"")) } else { arg.clone() }).collect();
     format!("{path} {}", args.join(" "))
+}
+
+/// terminalActions.ts `WorkspaceFolderCwdPair`.
+#[derive(Clone, Debug, PartialEq)]
+struct WorkspaceFolderCwdPair {
+    folder: WorkspaceFolder,
+    cwd: PathBuf,
+    is_absolute: bool,
+    is_overridden: bool,
+}
+
+/// terminalActions.ts `shrinkWorkspaceFolderCwdPairs`: one pair per cwd, the folder's own when it is one of them, in
+/// the given order.
+fn shrink_workspace_folder_cwd_pairs(pairs: Vec<WorkspaceFolderCwdPair>) -> Vec<WorkspaceFolderCwdPair> {
+    let mut chosen: HashMap<&Path, usize> = HashMap::new();
+    for (index, pair) in pairs.iter().enumerate() {
+        if !chosen.contains_key(pair.cwd.as_path()) || pair.cwd == pair.folder.fs_path() {
+            chosen.insert(&pair.cwd, index);
+        }
+    }
+    let kept: std::collections::HashSet<usize> = chosen.into_values().collect();
+    pairs.into_iter().enumerate().filter(|(index, _)| kept.contains(index)).map(|(_, pair)| pair).collect()
 }
 

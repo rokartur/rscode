@@ -39,3 +39,22 @@ fn non_basic_ascii_marks_every_other_character_and_stops_at_the_cap() {
     let result = compute_unicode_highlights(&["\u{200b}".repeat(1001)], 0, &options());
     assert_eq!((result.ranges.len(), result.invisible_character_count, result.has_more), (1000, 1001, true));
 }
+
+// unicodeTextModelHighlighter.test.ts "matches whole code points when highlighting non-basic ASCII (#269591)" (1.150.0).
+// The port's columns are chars, so a column is a whole code point; upstream's sixth line, lone surrogates, cannot be
+// a Rust string.
+#[test]
+fn matches_whole_code_points_when_highlighting_non_basic_ascii() {
+    let allowed = UnicodeHighlighterOptions { non_basic_ascii: true, include_comments: true, include_strings: true, allowed_code_points: vec!['\u{1D448}', '\u{1D703}', '\u{2018}', '\u{B0}'], ..options() };
+    let lines = ["𝑈", "𝑈a", "𝑈𝜃", "‘°", "𝑈😀😀"].map(String::from);
+    let result = compute_unicode_highlights(&lines, 0, &allowed);
+    assert_eq!((ranges(&result), result.non_basic_ascii_character_count, result.ambiguous_character_count, result.invisible_character_count), (vec!["[5,2 -> 5,3]".to_string(), "[5,3 -> 5,4]".to_string()], 2, 0, 0));
+}
+
+// unicodeTextModelHighlighter.test.ts "matches supplementary ambiguous characters once in the candidate scan" (1.150.0).
+#[test]
+fn matches_supplementary_ambiguous_characters_once() {
+    let allowed = UnicodeHighlighterOptions { invisible_characters: false, include_comments: true, include_strings: true, allowed_code_points: vec!['\u{1D448}'], ..options() };
+    let result = compute_unicode_highlights(&["a𝑈𝐀b".into()], 0, &allowed);
+    assert_eq!((ranges(&result), result.ambiguous_character_count), (vec!["[1,3 -> 1,4]".to_string()], 1));
+}

@@ -92,6 +92,8 @@ pub enum Owner {
     TaskTemplates(std::path::PathBuf),
     /// `workbench.action.customizeLayout`.
     CustomizeLayout(crate::workbench::customize_layout::CustomizeLayoutPicker),
+    /// The name input of New Layout... and Rename Layout...
+    LayoutName(crate::workbench::named_layouts::LayoutNameInput),
 }
 
 impl Workbench {
@@ -283,6 +285,7 @@ impl Workbench {
             Owner::Tasks(_) => self.task_pick_event(id, event, window, cx),
             Owner::TaskTemplates(_) => self.task_template_event(id, event, window, cx),
             Owner::CustomizeLayout(_) => self.customize_layout_event(id, event, window, cx),
+            Owner::LayoutName(_) => self.layout_name_event(id, event, window, cx),
             Owner::ProfileTemplateImport => self.profile_template_import_event(id, event, window, cx),
             Owner::Snippets(_) => self.snippet_picker_event(id, event, window, cx),
             Owner::SnippetFileName(_) => self.snippet_file_name_event(id, event, window, cx),

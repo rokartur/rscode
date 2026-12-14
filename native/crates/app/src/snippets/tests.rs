@@ -262,6 +262,117 @@ fn autocomplete_suggests_based_on_the_last_letter_of_a_word_and_it_depends_on_th
     }
 }
 
+const CSS_LIKE: &str = r"(#?-?\d*\.\d\w*%?)|(::?[\w-]*(?=[^,{;]*[,{]))|(([@#.!])?[\w\-?]+%?|[@#!.])";
+
+/// Languages with `fooLang` of `word_pattern`, the default one when none.
+fn foo_lang(word_pattern: Option<&str>) -> Languages {
+    let mut languages = Languages::new(&[]);
+    languages.configure("fooLang", &json!({ "wordPattern": word_pattern }));
+    languages
+}
+
+fn foo_lang_model(languages: &Languages, line: &str) -> TextDocument {
+    let mut document = TextDocument::untitled(Path::new("Untitled-1"), line, Some("plaintext"), languages, &crate::default_settings().lock().unwrap());
+    document.language_id = "fooLang".into();
+    document
+}
+
+/// `provideCompletionItems` at the 1-based `column` of a one-line model, and the regex runs of the anchor scan.
+fn provide_at(languages: &Languages, document: &TextDocument, snippets: &[Snippet], column: usize) -> (Vec<Value>, usize) {
+    let snippets: Vec<&Snippet> = snippets.iter().collect();
+    anchors::REGEX_RUNS.with(|runs| runs.set(0));
+    let items = snippet_completions(document, languages, 0, column - 1, None, &[], &snippets)["b"].as_array().unwrap().clone();
+    (items, anchors::REGEX_RUNS.with(|runs| runs.get()))
+}
+
+fn provide_in(word_pattern: Option<&str>, snippets: &[Snippet], line: &str, column: usize) -> (Vec<Value>, usize) {
+    let languages = foo_lang(word_pattern);
+    provide_at(&languages, &foo_lang_model(&languages, line), snippets, column)
+}
+
+fn prefixed(prefix: &str) -> Snippet {
+    user(prefix, prefix, prefix)
+}
+
+/// snippetsService.test.ts "Typing on a very long line does not look up the word at every column #350738".
+#[test]
+fn typing_on_a_very_long_line_does_not_look_up_the_word_at_every_column_350738() {
+    let snippets = [prefixed("bar"), prefixed("<<")];
+    let measure = |repeats: usize| {
+        let line = format!("{}ba <", r#"{"a":1},"#.repeat(repeats));
+        let mut runs = 0;
+        let mut ranges = Vec::new();
+        for column in [line.len() - 1, line.len() + 1] {
+            let (items, count) = provide_in(Some("[a-z]+"), &snippets, &line, column);
+            runs += count;
+            ranges.push(items.iter().map(|item| (label(item).to_owned(), self::column(item, "insert", "startColumn") as i64 - line.len() as i64)).collect::<Vec<_>>());
+        }
+        assert_eq!(ranges, [vec![("bar".to_owned(), -3)], vec![("<<".to_owned(), 0)]]);
+        runs
+    };
+    let shorter = measure(1000);
+    assert!(shorter > 0);
+    assert_eq!(measure(10_000), shorter);
+}
+
+/// snippetsService.test.ts "Skipping anchors beyond the longest snippet prefix does not change suggestions #350738":
+/// a snippet as long as the line makes the scan start at the line's start, as before #350738.
+#[test]
+fn skipping_anchors_beyond_the_longest_snippet_prefix_does_not_change_suggestions_350738() {
+    let prefixes = ["bar", "oo.b", "<<", "p-a", "-a-bug", "#region", " leading", "{}"];
+    let lines = ["xzoo.b yy", "foo.bar ba", "x<< a <", "zp-a p-", "x-a-b .-a-bu", "##region #reg", "a  leading lea", "x{} {"];
+    let mut mismatches = Vec::new();
+    for word_pattern in [None, Some(CSS_LIKE)] {
+        let languages = foo_lang(word_pattern);
+        for line in lines {
+            let document = foo_lang_model(&languages, line);
+            for prefix in prefixes {
+                for column in 1..=line.len() + 1 {
+                    let ranges = |snippets: &[Snippet]| {
+                        let (items, _) = provide_at(&languages, &document, snippets, column);
+                        items.iter().filter(|item| label(item) == prefix).map(|item| item["j"].clone()).collect::<Vec<_>>()
+                    };
+                    let actual = ranges(&[prefixed(prefix)]);
+                    let expected = ranges(&[prefixed(prefix), prefixed(&format!("~{line}~"))]);
+                    if actual != expected {
+                        mismatches.push(format!("{word_pattern:?} '{line}' column {column} prefix '{prefix}': {actual:?} != {expected:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(mismatches, Vec::<String>::new());
+}
+
+/// snippetsService.test.ts "bounded snippet acceptance preserves adjacent, interior and clipped word anchors".
+#[test]
+fn bounded_snippet_acceptance_preserves_adjacent_interior_and_clipped_word_anchors() {
+    let cases = [
+        ("foo.12.b".to_owned(), "12.b".to_owned(), 5, None),
+        ("xzoo.b".to_owned(), "oo.b".to_owned(), 5, None),
+        (format!("{}a", ":".repeat(600)), format!("{}abc", ":".repeat(600)), 1, None),
+        ("a".repeat(2000), "a".repeat(800), 1506, None),
+        (format!("{}'a'xx$", ":".repeat(2000)), "x$".to_owned(), 2005, Some(r"'[^']+'(?=x)|\w+")),
+    ];
+    for (text, prefix, start, word_pattern) in cases {
+        let (items, _) = provide_in(word_pattern, &[prefixed(&prefix)], &text, text.len() + 1);
+        assert_eq!(items.len(), 1, "{prefix}");
+        assert_eq!((column(&items[0], "replace", "startColumn"), column(&items[0], "replace", "endColumn")), (start, text.len() as u64 + 1), "{prefix}");
+    }
+}
+
+/// snippetsService.test.ts "bounded snippet anchor recovery does not grow with long word runs or separator runs".
+#[test]
+fn bounded_snippet_anchor_recovery_does_not_grow_with_long_word_runs_or_separator_runs() {
+    let cases: [(&str, &str, fn(usize) -> String); 3] = [("[a-z]+", "bar", |length| "a".repeat(length)), (CSS_LIKE, "abc", |length| format!("{}a", ";".repeat(length))), (CSS_LIKE, "abc", |length| "a".repeat(length))];
+    let mut runs = Vec::new();
+    for (word_pattern, prefix, text) in cases {
+        let counts: Vec<usize> = [5_000, 50_000].into_iter().map(|length| provide_in(Some(word_pattern), &[prefixed(prefix)], &text(length), text(length).len() + 1).1).collect();
+        runs.push(counts);
+    }
+    assert!(runs.iter().all(|counts| counts[0] == counts[1] && counts[1] < 5_000), "{runs:?}");
+}
+
 #[test]
 fn snippet_completion_carries_detail_kind_rules_and_command() {
     let mut with_description = user("name", "pre", "body");

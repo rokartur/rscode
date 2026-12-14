@@ -340,3 +340,9 @@ fn issue_100134_zero_length_matches_step_over_surrogate_pairs() {
     let hacker_cat = "1\u{1F431}\u{200D}\u{1F4BB}1";
     assert_find_matches(hacker_cat, "()", true, false, None, &[[1, 1, 1, 1], [1, 2, 1, 2], [1, 3, 1, 3], [1, 4, 1, 4], [1, 5, 1, 5], [1, 6, 1, 6]]);
 }
+
+/// rscode#311: a pattern past Oniguruma's retry limit finds nothing, where the onig crate panicked.
+#[test]
+fn a_regex_past_the_backtracking_limit_finds_nothing() {
+    assert_find_matches(&"a".repeat(40), "(?:a|aa)*(?!a)(?<!a)", true, false, None, &[]);
+}

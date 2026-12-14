@@ -9,6 +9,20 @@ Not reached: tests of the reference run (402 folder, 4 workspace) the port did n
 | api-folder | 35 | 41 | 133 | 193 | timed out after 1800s |
 | api-workspace | 0 | 0 | 4 | 0 | exit 1 after 0s |
 
+## Completion check, milestone 29
+
+On the Studio host lane, branch m29/integrate with every M29 session merged, `port/tools/build-exthost && port/tools/api-tests`, no MOCHA_GREP, against the 1.150.0 reference's extensions (2026-12-12).
+
+| suites | passing | pending | failing |
+|--------|---------|---------|---------|
+| api-folder, all (exit 1 after 100 s) | 323 | 46 | 40 |
+| removed features: chat, chat - browser tools, chat - run_in_terminal, lm, vscode API - browser, browser CDP | 3 | 19 | 39 |
+| `env.remoteName` (asserts the removed `vscode.github-authentication`) | 0 | 0 | 1 |
+| the target's suites | 320 | 27 | 0 |
+| api-workspace (exit 0 after 1 s) | 4 | 0 | 0 |
+
+The 319/27/0 target is met: no test of the target's suites fails, and #49125 passes where the reference run failed it.
+
 ## Milestone 20 sweep: the whole folder suite
 
 `MOCHA_GREP='^(?!(chat|lm |vscode API - browser|Notebook|ipynb|Interactive Window))' SUITE_TIMEOUT=780 port/tools/api-tests` on the Studio (branch port-m20-sweep): every suite except the removed features (chat, lm, the integrated browser) and notebooks (session m17b).

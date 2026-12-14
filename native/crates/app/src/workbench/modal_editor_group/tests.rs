@@ -181,6 +181,17 @@ fn the_modal_header_shows_the_modal_editor_title_menu(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// editorCommands.ts (1.150.0): Maximize Modal Editor shows and runs while `editorPartModalCanMaximize`, true for
+/// every modal editor the port has.
+#[gpui::test]
+fn the_modal_editor_can_maximize(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = preferences_window(cx, "can-maximize");
+    run(&workbench, "workbench.action.openGlobalKeybindingsFile", cx);
+    let when = crate::contextkey::Expr::deserialize("editorPartModal && editorPartModalCanMaximize").unwrap();
+    assert!(workbench.update_in(cx, |workbench, window, _| when.evaluate(&workbench.key_context(window))));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn run(workbench: &gpui::Entity<Workbench>, command: &str, cx: &mut gpui::VisualTestContext) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, vec![], window, cx)));
     cx.run_until_parked();

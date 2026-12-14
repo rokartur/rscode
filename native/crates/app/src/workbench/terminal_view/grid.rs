@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use ghostty_vt::{Cell, Color, ColorOverrides, Column, CursorShape, Flags, Line, Point, Side};
 use gpui::{BoxShadow, Corners, Bounds, Font, FontStyle, FontWeight, Hsla, Pixels, Rgba, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, Window, fill, font, outline, point, px, size};
 
+use crate::editor::Scrollbar;
 use crate::terminal::TerminalInstance;
 use crate::terminal::sticky_scroll::StickyScroll;
 use crate::terminal::colors::{TerminalColors, ensure_contrast_ratio};
@@ -100,7 +101,7 @@ pub struct Look<'a> {
     pub minimum_contrast_ratio: f64,
     pub draw_bold_text_in_bright_colors: bool,
     pub scrollbar_width: f32,
-    /// The scrollbar shows while the pointer is over the terminal (`ScrollbarVisibility.Auto`).
+    /// A fixed width xterm's horizontal scrollbar shows while the pointer is over the terminal.
     pub hovered: bool,
     pub scrollbar_slider: Rgba,
     /// `shellIntegration.decorationsEnabled` with the overview ruler: its border color and the command marks.
@@ -236,9 +237,6 @@ pub fn paint(bounds: Bounds<Pixels>, instance: &TerminalInstance, look: &Look, w
     if let Some(ruler) = look.overview_ruler.as_ref().filter(|_| !term.mode().contains(ghostty_vt::TermMode::ALT_SCREEN)) {
         let canvas = Bounds::new(point(bounds.right() - px(look.scrollbar_width), origin.y), size(px(look.scrollbar_width), px(rows as f32 * metrics.cell_height)));
         paint_overview_ruler(canvas, history + rows, ruler, window);
-    }
-    if look.hovered && history > 0 {
-        paint_scrollbar(bounds, rows, history, display_offset, look, window);
     }
 }
 
@@ -387,16 +385,22 @@ fn inactive_shape(style: &str) -> Option<CursorShape> {
     }
 }
 
-/// The monaco scrollbar xterm.js 6 uses for its viewport: the slider over the right edge, sized to the rows shown.
-fn paint_scrollbar(bounds: Bounds<Pixels>, rows: usize, history: usize, display_offset: usize, look: &Look, window: &mut Window) {
-    let track = f32::from(bounds.size.height);
-    let total = (rows + history) as f32;
-    let slider_height = (track * rows as f32 / total).max(20.).min(track);
-    let first_row = (history - display_offset) as f32;
-    let top = (track - slider_height) * first_row / history as f32;
-    let slider = Bounds::new(point(bounds.right() - px(look.scrollbar_width), bounds.origin.y + px(top)), size(px(look.scrollbar_width), px(slider_height)));
-    // roundedCorners.css: Modern UI rounds the xterm slider 4px too.
-    window.paint_quad(fill(slider, look.scrollbar_slider).corner_radii(px(4.)));
+/// The monaco scrollbar xterm.js 6 uses for its viewport (Viewport.ts `_sync`): the canvas is the visible size,
+/// every buffer line the scroll size.
+pub fn scrollbar(instance: &TerminalInstance, cell_height: f32) -> Scrollbar {
+    let term = &instance.term;
+    let (rows, history) = (term.screen_lines() as f32, term.history_size());
+    let top_row = history.saturating_sub(term.display_offset()) as f32;
+    Scrollbar::new(0., rows * cell_height, (rows + history as f32) * cell_height, top_row * cell_height)
+}
+
+/// The track over the grid's rows at the right edge of the xterm element.
+pub fn scrollbar_track(xterm: Bounds<Pixels>, instance: &TerminalInstance, bar: Scrollbar, width: f32) -> Bounds<Pixels> {
+    Bounds::new(point(xterm.right() - px(width), xterm.origin.y + px(instance.grid_top)), size(px(width), px(bar.track)))
+}
+
+pub fn slider_bounds(track: Bounds<Pixels>, bar: Scrollbar) -> Bounds<Pixels> {
+    Bounds::new(point(track.origin.x, track.origin.y + px(bar.slider_position)), size(track.size.width, px(bar.slider_size)))
 }
 
 /// `_addScrollbar`'s DomScrollableElement: a 10px horizontal slider over the pane's bottom, sized to the part of

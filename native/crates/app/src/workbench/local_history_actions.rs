@@ -131,7 +131,7 @@ impl Workbench {
             Ok((scheme, path)) if on_disk(scheme) => Some((scheme.to_string(), path)),
             Ok((LOCAL_HISTORY_SCHEME, path)) => entry_parts(&path).map(|(_, file)| file),
             // A provider's resource maps to the `file` resource of its path, the likely workspace file.
-            Ok((scheme, _)) if self.file_system_providers.contains(scheme) => uri["path"].as_str().map(|path| ("file".to_string(), PathBuf::from(path))),
+            Ok((scheme, _)) if self.file_system_providers.contains_key(scheme) => uri["path"].as_str().map(|path| ("file".to_string(), PathBuf::from(path))),
             _ => None,
         };
         let items: Vec<Value> = file.map(|file| self.local_history_entries(&file).iter().map(|entry| self.local_history_timeline_item(&file, entry)).collect()).unwrap_or_default();
@@ -158,7 +158,7 @@ impl Workbench {
     /// `getEntries`: the file's entries, oldest first.
     fn local_history_entries(&self, file: &Resource) -> Vec<HistoryEntry> {
         let folder = local_history::entries_folder(&self.history_home(), &uri_string(&file.0, &file.1));
-        local_history::read_entries(&folder, &file.1).unwrap_or_else(|error| {
+        local_history::read_entries(&folder).unwrap_or_else(|error| {
             eprintln!("local history of {}: {error}", file.1.display());
             Vec::new()
         })
@@ -285,7 +285,7 @@ impl Workbench {
                 if name.is_empty() {
                     return;
                 }
-                if let Err(error) = local_history::rename_entry(&self.history_home(), &uri_string(&file.0, &file.1), &file.1, &entry_id, &name) {
+                if let Err(error) = local_history::rename_entry(&self.history_home(), &uri_string(&file.0, &file.1), &entry_id, &name) {
                     eprintln!("local history of {}: {error}", file.1.display());
                 }
                 self.local_history_changed(cx);
@@ -312,7 +312,7 @@ impl Workbench {
             let Ok((0, _)) = answer.await else { return };
             let _ = workbench.update_in(cx, |workbench, window, cx| {
                 for (file, entry) in &entries {
-                    if let Err(error) = local_history::remove_entry(&workbench.history_home(), &uri_string(&file.0, &file.1), &file.1, &entry.id) {
+                    if let Err(error) = local_history::remove_entry(&workbench.history_home(), &uri_string(&file.0, &file.1), &entry.id) {
                         eprintln!("local history of {}: {error}", file.1.display());
                     }
                     workbench.close_local_history_entry(file, entry, window, cx);

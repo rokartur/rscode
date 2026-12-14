@@ -99,6 +99,8 @@ pub struct LanguageRules {
     pub character_pairs: CharacterPairs,
     /// `wordPattern`: `getWordAtPosition` falls back to the default word pattern without one.
     pub word_pattern: Option<std::sync::Arc<onig::Regex>>,
+    /// `word_pattern`'s JavaScript source and flags, which the snippet anchor scan reads (`wordCharacters`).
+    pub word_pattern_source: Option<(String, String)>,
 }
 
 fn is_match(regex: &onig::Regex, text: &str) -> bool {
@@ -129,7 +131,8 @@ impl LanguageRules {
         let auto_closing_pairs: Vec<(String, String)> = character_pairs.pairs.iter().map(|pair| (pair.open.clone(), pair.close.clone())).collect();
         let auto_closing_open_ends = auto_closing_pairs.iter().filter_map(|(open, _)| open.chars().last()).collect();
         let word_pattern = (!config["wordPattern"].is_null()).then(|| parse_regex(language, "wordPattern", &config["wordPattern"])).flatten().map(std::sync::Arc::new);
-        LanguageRules { on_enter, indent, electric, auto_closing_open_ends, auto_closing_pairs, character_pairs, word_pattern }
+        let word_pattern_source = word_pattern.as_ref().and_then(|_| crate::languages::marker_pattern(&config["wordPattern"])).map(|(pattern, flags)| (pattern.to_owned(), flags.to_owned()));
+        LanguageRules { on_enter, indent, electric, auto_closing_open_ends, auto_closing_pairs, character_pairs, word_pattern, word_pattern_source }
     }
 
     /// `OnEnterSupport.onEnter`.
@@ -463,9 +466,9 @@ impl<'a> Model<'a> {
             if increases(line) {
                 return at(line, Some(IndentAction::Indent));
             }
-            // Upstream's inner loop tests line `i` instead of `j`, so it always ends on the first line.
             if indents_next(line) {
-                return at(0, None);
+                let stop = (0..line).rev().find(|&above| !indents_next(above));
+                return at(stop.map_or(0, |stop| stop + 1), None);
             }
             if decreases(line) {
                 return at(line, None);
@@ -630,7 +633,7 @@ impl<'a> Model<'a> {
         }
         let mut edits = Vec::new();
         for line in start + 1..=end {
-            if self.line_tokens(line).0[0].2 == StandardTokenType::String {
+            if self.line_start_inside_string(line) {
                 continue;
             }
             let old_indent = leading_whitespace(&self.lines[line]);
@@ -656,6 +659,23 @@ impl<'a> Model<'a> {
             }
         }
         edits
+    }
+
+    /// `isLineStartInsideString`: the line starts inside a string that began on a line above, which reindenting
+    /// would change; a line that starts a string of its own (`"key": 1`) tells apart by tokenizing it after a space.
+    fn line_start_inside_string(&self, line: usize) -> bool {
+        if !self.tokens.is_cheap_to_tokenize(self.lines, line) {
+            return false;
+        }
+        let text = &self.lines[line];
+        let starts_with_string = self.line_tokens(line).0[0].2 == StandardTokenType::String;
+        if !text.is_empty() && !starts_with_string {
+            return false;
+        }
+        if starts_with_string && !leading_whitespace(text).is_empty() {
+            return true;
+        }
+        self.tokens.token_type_if_inserting(self.lines, line, 0, ' ') == StandardTokenType::String
     }
 
     /// The edits of `AutoIndentOnPaste.trigger` as `reindent_edits` gives them: the first pasted line takes
@@ -977,6 +997,9 @@ impl Model<'_> {
     /// `InterceptorElectricCharOperation`: a closing bracket typed as the first text of its line takes
     /// the indentation of the line of its opening bracket.
     pub fn electric_edit(&self, position: Position, ch: &str) -> Option<Edit> {
+        if self.strategy < Strategy::Brackets {
+            return None;
+        }
         let typed = ch.chars().next()?;
         if !self.rules(self.language_id).is_some_and(|rules| rules.electric_chars().contains(&typed)) {
             return None;

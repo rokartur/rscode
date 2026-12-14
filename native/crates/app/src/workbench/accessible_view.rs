@@ -69,6 +69,8 @@ enum Provider {
     TerminalHelp(u32),
     /// extensionAccesibilityHelp.contribution.ts: a contributed view's `accessibilityHelpContent`.
     ExtensionHelp(&'static str),
+    /// customEditors.ts: a custom editor's `accessibilityHelpContent`, by view type.
+    CustomEditorHelp(&'static str),
 }
 
 impl Provider {
@@ -81,7 +83,7 @@ impl Provider {
             Provider::Comments => "comments",
             Provider::Terminal(_) => "terminal",
             Provider::TerminalHelp(_) => "terminal-help",
-            Provider::ExtensionHelp(view) => view,
+            Provider::ExtensionHelp(view) | Provider::CustomEditorHelp(view) => view,
         }
     }
 
@@ -93,7 +95,7 @@ impl Provider {
             Provider::Notification(_) => Some("accessibility.verbosity.notification"),
             Provider::Comments => Some("accessibility.verbosity.comments"),
             Provider::Terminal(_) | Provider::TerminalHelp(_) => Some("accessibility.verbosity.terminal"),
-            Provider::ExtensionHelp(_) => None,
+            Provider::ExtensionHelp(_) | Provider::CustomEditorHelp(_) => None,
         }
     }
 }
@@ -148,6 +150,8 @@ impl Workbench {
                 }
             } else if let Some(view) = workbench.focused_movable_view(window).filter(|&view| workbench.view_accessibility_help_content(view).is_some()) {
                 workbench.show_accessible_view(Provider::ExtensionHelp(view), true, window, cx);
+            } else if let Some(view_type) = workbench.focused_custom_editor_with_help() {
+                workbench.show_accessible_view(Provider::CustomEditorHelp(view_type), true, window, cx);
             } else {
                 if workbench.editors.active().is_none() {
                     let outcome = workbench.execute_command("workbench.action.files.newUntitledFile", Vec::new(), window, cx);
@@ -280,7 +284,7 @@ impl Workbench {
         };
         let position = position.filter(|position| position.line < lines.len()).map(|position| Position::new(position.line, position.column.min(cursor::line_len(&lines, position.line)))).unwrap_or_default();
         self.accessibility.view.shown = Some(Shown { provider, help, view_help, lines, selection: Selection::caret(position), leftover: 0, top_line: 0, left_column: 0, unassigned, assigned, toolbar_index: 0 });
-        if let Provider::ExtensionHelp(view) = provider {
+        if let Provider::ExtensionHelp(view) | Provider::CustomEditorHelp(view) = provider {
             self.application_storage.lock().unwrap().set(&format!("{SHOWN_STORAGE_PREFIX}{view}"), "true".into());
         }
         self.reveal_accessible_view_cursor(window);
@@ -306,6 +310,7 @@ impl Workbench {
             (Provider::Comments, _) => super::commenting_ranges::COMMENTS_ACCESSIBILITY_HELP.join("\n"),
             (Provider::Notification(key), _) => self.notification_accessible_content(key)?,
             (Provider::ExtensionHelp(view), _) => self.view_accessibility_help_content(view)?,
+            (Provider::CustomEditorHelp(view_type), _) => self.custom_editor_accessibility_help(view_type)?,
         };
         if !help {
             return Some((content, Vec::new(), Vec::new()));
@@ -607,6 +612,11 @@ impl Workbench {
             Provider::Terminal(_) | Provider::TerminalHelp(_) => window.focus(&self.terminal_view.focus, cx),
             Provider::ExtensionHelp(view) if self.tree_views.views.iter().any(|contributed| contributed.id == view) => self.open_tree_view(view, true, window, cx),
             Provider::ExtensionHelp(view) => self.open_webview_view(view, false, window, cx),
+            Provider::CustomEditorHelp(_) => {
+                if let Some(handle) = self.editors.active().and_then(|active| self.webview_panels.panels.iter().find(|panel| panel.custom.is_some() && panel.shows(active))).map(|panel| panel.handle.clone()) {
+                    self.focus_webview_panel(&handle, window, cx);
+                }
+            }
         }
     }
 
@@ -1151,6 +1161,35 @@ mod tests {
         let notifications_focused = workbench.update_in(cx, |workbench, window, _| workbench.notifications.focus.is_focused(window));
         assert_eq!((state(cx).0.is_none(), notifications_focused), (true, true));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// customEditorResolverContribution.test.ts "Registers the accessibility help of custom editors for when they have
+    /// focus": Alt+F1 in the focused webview of a custom editor whose extension enables `contribAccessibilityHelpContent`.
+    #[gpui::test]
+    fn alt_f1_in_a_custom_editor_shows_its_accessibility_help_content(cx: &mut gpui::TestAppContext) {
+        use crate::workbench::custom_editors::{CustomEditor, Navigation};
+        let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+        let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+        let editor = json!({ "viewType": "test.pdfEditor", "displayName": "Test PDF Editor", "priority": "builtin", "selector": [{ "filenamePattern": "*.pdf" }], "accessibilityHelpContent": "Find with <keybinding:test.find>." });
+        let extension = |proposals: Value| exthost::scan::ScannedExtension { id: "test.pdf".into(), location: "/x".into(), description: json!({ "enabledApiProposals": proposals, "contributes": { "customEditors": [editor] } }).into() };
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        cx.update(|window, _| window.activate_window());
+        let help = |cx: &mut gpui::VisualTestContext, proposals: Value, focused: bool| {
+            workbench.update_in(cx, |workbench, window, cx| {
+                workbench.extensions = vec![extension(proposals)];
+                let custom = CustomEditor { resource: json!({ "scheme": "file", "path": "/w/a.pdf" }), resolved: true, backup_id: None, navigation: Navigation::None, diff: None };
+                let handle = workbench.add_custom_document_editor("test.pdfEditor", "a.pdf".into(), &Value::Null, false, Some(custom), false);
+                workbench.webview_panel_mut(&handle).unwrap().focused = focused;
+                drop(workbench.execute_command("editor.action.accessibilityHelp", Vec::new(), window, cx));
+                let shown = workbench.accessibility.view.shown.take().map(|shown| (shown.provider, shown.lines.iter().any(|line| line.starts_with("Find with"))));
+                workbench.webview_panels.panels.clear();
+                shown
+            })
+        };
+        assert_eq!(help(cx, json!(["contribAccessibilityHelpContent"]), true), Some((Provider::CustomEditorHelp("test.pdfEditor"), true)));
+        assert_ne!(help(cx, json!(["contribAccessibilityHelpContent"]), false).map(|shown| shown.0), Some(Provider::CustomEditorHelp("test.pdfEditor")), "only while its webview has focus");
+        assert_ne!(help(cx, json!([]), true).map(|shown| shown.0), Some(Provider::CustomEditorHelp("test.pdfEditor")), "only with the proposal");
     }
 
     #[test]

@@ -844,7 +844,7 @@ const WORKBENCH_MENUS: &[Row] = &[
 /// windowActions.ts, layoutActions.ts, auxiliaryBarActions.ts, panelActions.ts, activitybarPart.ts, toggleMinimap.ts, stickyScrollActions.ts and
 /// toggleRenderControlCharacter.ts: the Appearance items the port has, checked by their `toggled`.
 type ToggleRow = (MenuId, &'static str, &'static str, &'static str, f64, &'static str, &'static str);
-const APPEARANCE_TOGGLES: [ToggleRow; 34] = [
+const APPEARANCE_TOGGLES: [ToggleRow; 35] = [
     (MenuId::MenubarAppearanceMenu, "workbench.action.toggleZenMode", "Zen Mode", "1_toggle_view", 2., "!isSessionsWindow", "inZenMode"),
     (MenuId::MenubarAppearanceMenu, "workbench.action.toggleCenteredLayout", "&&Centered Layout", "1_toggle_view", 3., "!isSessionsWindow", "isCenteredLayout"),
     (MenuId::MenubarAppearanceMenu, "workbench.action.toggleStatusbarVisibility", "S&&tatus Bar", "2_workbench_layout", 3., "!isSessionsWindow", "config.workbench.statusBar.visible == true"),
@@ -889,6 +889,16 @@ const APPEARANCE_TOGGLES: [ToggleRow; 34] = [
         "config.workbench.editor.editorActionsLocation == 'titleBar' || config.workbench.editor.showTabs == 'none' && config.workbench.editor.editorActionsLocation == 'default'",
     ),
     (MenuId::EditorActionsPositionSubmenu, "workbench.action.hideEditorActions", "Hidden", "1_config", 30., "", "config.workbench.editor.editorActionsLocation == 'hidden'"),
+    // multiDiffEditor/browser/actions.ts `ToggleSyncSplitViewAction`.
+    (
+        MenuId::EditorTitle,
+        "multiDiffEditor.toggleSyncSplitView",
+        "Resize All Diffs Together",
+        "1_diff",
+        20.,
+        "activeEditor == 'multiDiffEditor' && !isSessionsWindow && config.diffEditor.renderSideBySide != false",
+        "config.multiDiffEditor.syncSplitView == true",
+    ),
 ];
 
 /// themes.contribution.ts: `ThemesSubMenu` items.
@@ -907,6 +917,12 @@ pub const TITLE_BAR_TOGGLES: [(&str, &str, f64, &str); 3] = [
 
 /// `MenuRegistry` with the workbench's items.
 pub fn workbench_menus() -> Vec<MenuItem> {
+    static OSS: std::sync::LazyLock<Vec<MenuItem>> = std::sync::LazyLock::new(|| build_workbench_menus(false));
+    static STABLE: std::sync::LazyLock<Vec<MenuItem>> = std::sync::LazyLock::new(|| build_workbench_menus(true));
+    if crate::product::is_stable() { STABLE.clone() } else { OSS.clone() }
+}
+
+fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
     let mut items = Vec::new();
     for (menu, submenu, id, title, group, order, when, precondition) in WORKBENCH_MENUS.iter().copied() {
         let entry = match submenu {
@@ -928,13 +944,12 @@ pub fn workbench_menus() -> Vec<MenuItem> {
     let entry = Entry::Command { id: "workbench.action.toggleAutoSave".into(), precondition: None, toggled: Toggled::when(Expr::deserialize("config.files.autoSave != 'off'")), alt: None };
     items.push(MenuItem { menu: MenuId::MenubarFileMenu, entry, title: "A&&uto Save".into(), group: "5_autosave".into(), order: 1., when: None });
     // update.ts `UpdateContribution`: Show Update Release Notes on a stable build only.
-    if crate::product::is_stable() {
+    if stable {
         let entry = Entry::Command { id: "update.showUpdateReleaseNotes".into(), precondition: None, toggled: None, alt: None };
         let when = Expr::deserialize("updateState == 'ready' && majorMinorUpdateAvailable");
         items.push(MenuItem { menu: MenuId::GlobalActivity, entry, title: "Show Update Release Notes".into(), group: "7_update".into(), order: 1., when });
     }
     // extensions.contribution.ts: Download VSIX comes first on a stable build, Download Pre-Release VSIX elsewhere.
-    let stable = crate::product::is_stable();
     let downloads = [
         ("workbench.extensions.action.download", "Download VSIX", if stable { 0. } else { 1. }, "!extensionDisallowInstall && isGalleryExtension"),
         ("workbench.extensions.action.downloadPreRelease", "Download Pre-Release VSIX", if stable { 1. } else { 0. }, "!extensionDisallowInstall && isGalleryExtension && extensionHasPreReleaseVersion"),

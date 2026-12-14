@@ -74,7 +74,7 @@ use folding::{FoldingMarkers, FoldingModel};
 pub use edit::{ContentChange, ContentChanged, CursorEdit, EditReason, History, Pasted, Replace, char_column, end_of, selections_after, text_between, utf16_column};
 pub use multicursor::{ANNOUNCES_CURSOR_CHANGE, ColumnSelectData, Reveal};
 pub use snippet::{SnippetText, expand as expand_snippet};
-pub use view::{HORIZONTAL_SCROLLBAR_HEIGHT, LINE_HEIGHT, Scrollbar, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport};
+pub use view::{LINE_HEIGHT, Scrollbar, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport};
 
 pub struct TextDocument {
     /// The URI scheme: "file", "untitled", or the scheme of an extension's file system provider.
@@ -188,7 +188,7 @@ impl TextDocument {
         let indentation = creation_indentation(&lines, settings, path, &language_id);
         let eol = found_eol.unwrap_or_else(|| default_eol(settings, path, &language_id));
         let too_large_for_tokenization = too_large_for_tokenization(text, lines.len(), settings, path, &language_id);
-        let tokens = Tokenization::new(languages.grammars.grammar(&language_id).filter(|_| !too_large_for_tokenization));
+        let tokens = languages.tokenization(&language_id, settings, too_large_for_tokenization, &lines);
         TextDocument { scheme: scheme.to_string(), path: path.to_path_buf(), lines, eol, encoding, language_id, indentation, off_side, folding_markers, word_pattern, block_comment, tokens, too_large_for_tokenization, open_error: None }
     }
 
@@ -505,16 +505,7 @@ impl TextDocument {
     pub fn word_at(&self, languages: &Languages, line: usize, column: usize) -> Option<Range<usize>> {
         let text = &self.lines[line];
         let column = column.min(text.chars().count());
-        let mut runs: Vec<(usize, usize, String)> = Vec::new();
-        let mut start = 0;
-        for (end, _, language) in self.tokens.line_tokens(&self.lines, line) {
-            let language = language.map_or_else(|| self.language_id.clone(), |language| language.to_string());
-            match runs.last_mut() {
-                Some(run) if run.2 == language => run.1 = end,
-                _ => runs.push((start, end, language)),
-            }
-            start = end;
-        }
+        let runs = self.language_runs(line);
         let offset = text.char_indices().nth(column).map_or(text.len(), |(offset, _)| offset);
         let run = runs.iter().position(|run| offset < run.1).unwrap_or(runs.len() - 1);
         let word_in = |run: usize| {
@@ -525,11 +516,31 @@ impl TextDocument {
         };
         word_in(run).or_else(|| if run > 0 && runs[run].0 == offset { word_in(run - 1) } else { None })
     }
+
+    /// `createScopedLineTokens` over `line`: its runs of one language as (start byte, end byte, language id).
+    pub fn language_runs(&self, line: usize) -> Vec<(usize, usize, String)> {
+        let mut runs: Vec<(usize, usize, String)> = Vec::new();
+        let mut start = 0;
+        for (end, _, language) in self.tokens.line_tokens(&self.lines, line) {
+            let language = language.map_or_else(|| self.language_id.clone(), |language| language.to_string());
+            match runs.last_mut() {
+                Some(run) if run.2 == language => run.1 = end,
+                _ => runs.push((start, end, language)),
+            }
+            start = end;
+        }
+        runs
+    }
 }
 
 /// `getLanguageConfiguration(language).getWordDefinition()`: the language's `wordPattern`, else `DEFAULT_WORD_REGEXP`.
 pub fn word_definition<'a>(languages: &'a Languages, language: &str) -> &'a onig::Regex {
     languages.rules(language).and_then(|rules| rules.word_pattern.as_deref()).unwrap_or(&in_place_replace::DEFAULT_WORD_REGEXP)
+}
+
+/// `word_definition`'s JavaScript source and flags.
+pub fn word_definition_source<'a>(languages: &'a Languages, language: &str) -> (&'a str, &'a str) {
+    languages.rules(language).and_then(|rules| rules.word_pattern_source.as_ref()).map_or((in_place_replace::DEFAULT_WORD_REGEXP_SOURCE, ""), |(pattern, flags)| (pattern, flags))
 }
 
 /// `_wordenize` (textModelSync.impl.ts): the char ranges of the matches of `pattern` in `line`, up to the first
@@ -882,7 +893,7 @@ impl OpenEditor {
             let new = creation_options(&settings.configuration, &document.path, language_id);
             document.language_id = language_id.to_string();
             document.read_language_configuration(languages);
-            document.tokens = Tokenization::new(languages.grammars.grammar(language_id).filter(|_| !document.too_large_for_tokenization));
+            document.tokens = languages.tokenization(language_id, settings, document.too_large_for_tokenization, &document.lines);
             match (old == new, new.detect_indentation) {
                 (true, _) => document.indentation,
                 (false, true) => guess_indentation(&document.lines, Indentation { tab_size: new.tab_size, indent_size: None, insert_spaces: new.insert_spaces }),

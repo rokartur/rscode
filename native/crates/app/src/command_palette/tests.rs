@@ -47,21 +47,21 @@ fn history_loads_old_caches_by_counter_and_keeps_the_newest_within_the_limit() {
 
 #[test]
 fn empty_filter_sorts_by_label_with_developer_commands_last() {
-    let entries = command_picks(&commands(), "", &CommandsHistory::new(DEFAULT_HISTORY_LENGTH));
+    let entries = command_picks(&commands(), "", &CommandsHistory::new(DEFAULT_HISTORY_LENGTH), &mut CommandsTfIdf::default());
     assert_eq!(labels(&entries), ["Copy", "File: Save", "File: Save All Files", "Undo", "View: Close All Editors", "Developer: Reload Window"]);
 }
 
 #[test]
 fn filter_matches_words_and_substrings_with_highlights() {
     let history = CommandsHistory::new(DEFAULT_HISTORY_LENGTH);
-    let entries = command_picks(&commands(), "fsa", &history);
+    let entries = command_picks(&commands(), "fsa", &history, &mut CommandsTfIdf::default());
     assert_eq!(labels(&entries), ["File: Save", "File: Save All Files"]);
-    let entries = command_picks(&commands(), "fsaf", &history);
+    let entries = command_picks(&commands(), "fsaf", &history, &mut CommandsTfIdf::default());
     assert_eq!(labels(&entries), ["File: Save All Files"]);
     let PaletteEntry::Pick(pick) = &entries[0] else { panic!("a pick") };
     assert_eq!(pick.label_highlights, [0..1, 6..8, 15..16]);
 
-    let entries = command_picks(&commands(), "save", &history);
+    let entries = command_picks(&commands(), "save", &history, &mut CommandsTfIdf::default());
     assert_eq!(labels(&entries), ["File: Save", "File: Save All Files"]);
     let PaletteEntry::Pick(pick) = &entries[0] else { panic!("a pick") };
     assert_eq!(pick.label_highlights, [6..10]);
@@ -69,9 +69,9 @@ fn filter_matches_words_and_substrings_with_highlights() {
 
 #[test]
 fn exact_command_id_matches() {
-    let entries = command_picks(&commands(), "undo", &CommandsHistory::new(DEFAULT_HISTORY_LENGTH));
+    let entries = command_picks(&commands(), "undo", &CommandsHistory::new(DEFAULT_HISTORY_LENGTH), &mut CommandsTfIdf::default());
     assert_eq!(labels(&entries), ["Undo"]);
-    let entries = command_picks(&commands(), "workbench.action.closeAllEditors", &CommandsHistory::new(DEFAULT_HISTORY_LENGTH));
+    let entries = command_picks(&commands(), "workbench.action.closeAllEditors", &CommandsHistory::new(DEFAULT_HISTORY_LENGTH), &mut CommandsTfIdf::default());
     assert_eq!(labels(&entries), ["View: Close All Editors"]);
 }
 
@@ -80,16 +80,16 @@ fn recently_used_come_first_under_separators() {
     let mut history = CommandsHistory::new(DEFAULT_HISTORY_LENGTH);
     history.push("undo");
     history.push("workbench.action.files.save");
-    let entries = command_picks(&commands(), "", &history);
+    let entries = command_picks(&commands(), "", &history, &mut CommandsTfIdf::default());
     assert_eq!(labels(&entries)[..5], ["--recently used", "File: Save", "Undo", "--other commands", "Copy"]);
     let PaletteEntry::Pick(pick) = &entries[1] else { panic!("a pick") };
     assert!(pick.recently_used);
 
     history.remove("workbench.action.files.save");
     history.push("undo");
-    assert_eq!(labels(&command_picks(&commands(), "", &history))[..3], ["--recently used", "Undo", "--other commands"]);
+    assert_eq!(labels(&command_picks(&commands(), "", &history, &mut CommandsTfIdf::default()))[..3], ["--recently used", "Undo", "--other commands"]);
     history.clear();
-    assert_eq!(labels(&command_picks(&commands(), "", &history))[0], "Copy");
+    assert_eq!(labels(&command_picks(&commands(), "", &history, &mut CommandsTfIdf::default()))[0], "Copy");
 }
 
 #[test]
@@ -107,8 +107,46 @@ fn history_keeps_the_most_recent_up_to_its_limit() {
 #[test]
 fn similar_commands_by_tf_idf_follow_the_matches() {
     let commands = vec![command("a", "Close Window", None), command("b", "Reopen Closed Editor", None), command("c", "Window: Zoom", None)];
-    let entries = command_picks(&commands, "shut window", &CommandsHistory::new(DEFAULT_HISTORY_LENGTH));
+    let entries = command_picks(&commands, "shut window", &CommandsHistory::new(DEFAULT_HISTORY_LENGTH), &mut CommandsTfIdf::default());
     assert_eq!(labels(&entries), ["--similar commands", "Close Window", "Window: Zoom"]);
+}
+
+fn described(id: &str, label: &str, description: Option<&str>) -> CommandPick {
+    CommandPick { description: description.map(Into::into), ..command(id, label, None) }
+}
+
+fn ids(entries: &[PaletteEntry]) -> Vec<String> {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            PaletteEntry::Separator(label) => format!("--- {label}"),
+            PaletteEntry::Pick(pick) => pick.id.clone(),
+        })
+        .collect()
+}
+
+/// commandsQuickAccess.test.ts "similar commands reflect added, removed and changed commands" (#350404).
+#[test]
+fn similar_commands_reflect_added_removed_and_changed_commands() {
+    let history = CommandsHistory::new(DEFAULT_HISTORY_LENGTH);
+    let mut tf_idf = CommandsTfIdf::default();
+    let first = [described("format", "Format Document", Some("Beautify the code")), described("prettify", "Prettify JSON", Some("Beautify beautify JSON")), described("wrap", "Toggle Word Wrap", None)];
+    let first = ids(&command_picks(&first, "beautify", &history, &mut tf_idf));
+    let second = [described("format", "Format Document", Some("Indent the code")), described("wrap", "Toggle Word Wrap", None), described("tidy", "Tidy Markup", Some("Beautify markup"))];
+    let second = ids(&command_picks(&second, "beautify", &history, &mut tf_idf));
+    assert_eq!((first, second), (vec!["--- similar commands".to_owned(), "prettify".to_owned()], vec!["--- similar commands".to_owned(), "tidy".to_owned()]));
+}
+
+/// commandsQuickAccess.test.ts "similar commands with equal scores are limited in command order" (#350404).
+#[test]
+fn similar_commands_with_equal_scores_are_limited_in_command_order() {
+    let history = CommandsHistory::new(DEFAULT_HISTORY_LENGTH);
+    let mut tf_idf = CommandsTfIdf::default();
+    let picks = |order: [u32; 6]| -> Vec<CommandPick> { order.iter().map(|id| described(&format!("command{id}"), &format!("Command {id}"), Some("Beautify"))).collect() };
+    let first = ids(&command_picks(&picks([1, 2, 3, 4, 5, 6]), "beautify", &history, &mut tf_idf));
+    let second = ids(&command_picks(&picks([6, 1, 2, 3, 4, 5]), "beautify", &history, &mut tf_idf));
+    assert_eq!(first, ["--- similar commands", "command1", "command2", "command3", "command4", "command5"]);
+    assert_eq!(second, ["--- similar commands", "command1", "command2", "command3", "command4", "command6"]);
 }
 
 /// `getTfIdfChunk`: the description counts with the label.
@@ -116,7 +154,7 @@ fn similar_commands_by_tf_idf_follow_the_matches() {
 fn tf_idf_reads_the_description() {
     let described = CommandPick { description: Some("Moves focus around the workbench, also called tab trapping.".into()), ..command("a", "Toggle Tab Key Moves Focus", None) };
     let commands = vec![described, command("b", "Reopen Closed Editor", None), command("c", "Close Window", None)];
-    let entries = command_picks(&commands, "trapping", &CommandsHistory::new(DEFAULT_HISTORY_LENGTH));
+    let entries = command_picks(&commands, "trapping", &CommandsHistory::new(DEFAULT_HISTORY_LENGTH), &mut CommandsTfIdf::default());
     assert_eq!(labels(&entries), ["--similar commands", "Toggle Tab Key Moves Focus"]);
     let PaletteEntry::Pick(pick) = &entries[1] else { panic!("a pick") };
     assert_eq!(pick.tooltip.as_deref(), Some("Moves focus around the workbench, also called tab trapping."), "toCommandPick: the description is the row's hover");
@@ -125,7 +163,7 @@ fn tf_idf_reads_the_description() {
 #[test]
 fn duplicate_labels_show_their_command_ids() {
     let commands = vec![command("one.run", "Run", None), command("two.run", "Run", None), command("stop", "Stop", None)];
-    let entries = command_picks(&commands, "", &CommandsHistory::new(DEFAULT_HISTORY_LENGTH));
+    let entries = command_picks(&commands, "", &CommandsHistory::new(DEFAULT_HISTORY_LENGTH), &mut CommandsTfIdf::default());
     let descriptions: Vec<Option<String>> = entries
         .iter()
         .map(|entry| match entry {
@@ -257,4 +295,22 @@ fn linux_lists_paste_selection() {
     let paste = menu.iter().find(|item| item.id == "workbench.action.terminal.paste").unwrap();
     assert_eq!((format!("{:?}", item.when), format!("{:?}", item.precondition)), (format!("{:?}", paste.when), format!("{:?}", paste.precondition)), "shown and enabled as Paste");
     assert_eq!(reference_label("workbench.action.terminal.pasteSelection"), Some("Terminal: Paste Selection into Active Terminal"));
+}
+
+// Typing "toggle word wrap" over the whole palette menu: each keystroke filters, scores and sorts every command.
+// cargo gc test --release -p app -- --ignored command_palette_keystroke_time --nocapture
+#[test]
+#[ignore]
+fn command_palette_keystroke_time() {
+    let commands: Vec<CommandPick> = menu(&[]).iter().map(|item| CommandPick { id: item.id.clone(), label: strip_icons(&item.label()), category: item.category.clone(), description: item.description.clone() }).collect();
+    let history = CommandsHistory::new(DEFAULT_HISTORY_LENGTH);
+    let mut tf_idf = CommandsTfIdf::default();
+    let query = "toggle word wrap";
+    let start = std::time::Instant::now();
+    for end in 1..=query.len() {
+        command_picks(&commands, &query[..end], &history, &mut tf_idf);
+    }
+    let per_keystroke = start.elapsed() / query.len() as u32;
+    println!("command palette, {} commands: {per_keystroke:?} per keystroke", commands.len());
+    assert!(per_keystroke < std::time::Duration::from_millis(16), "{per_keystroke:?} per keystroke");
 }

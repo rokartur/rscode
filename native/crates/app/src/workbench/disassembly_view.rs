@@ -265,7 +265,7 @@ impl Workbench {
     fn disassembly_text(&self, text: impl Into<gpui::SharedString>) -> Div {
         // `applyFontInfo` with the view's `fontInfo`, from the `editor` configuration.
         let font = self.global_editor_font_info();
-        div().font_family(font.family).text_size(px(font.size)).line_height(px(font.line_height)).whitespace_nowrap().child(text.into())
+        div().font_family(font.family).font_weight(font.weight).text_size(px(font.size)).line_height(px(font.line_height)).whitespace_nowrap().child(text.into())
     }
 
     fn disassembly_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {

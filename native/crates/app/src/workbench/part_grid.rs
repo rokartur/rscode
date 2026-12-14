@@ -444,6 +444,19 @@ impl Workbench {
         if self.compact_density() { 26. } else { 28. }
     }
 
+    /// floatingPanels.css `--modern-ui-statusbar-inline-inset`: 12px beside the activity bar, 8px beside a compact
+    /// one or in compact density, 4px without an activity bar or with a compact one in compact density.
+    pub(super) fn status_bar_inline_inset(&self) -> f32 {
+        if !self.is_part_visible(Part::ActivityBar) {
+            return 4.;
+        }
+        match (self.compact_density(), self.setting("workbench.activityBar.compact") == true) {
+            (true, true) => 4.,
+            (false, false) => 12.,
+            _ => 8.,
+        }
+    }
+
     /// modernUI padding.css: a pane's list rows sit 4px in from its edges, 2px in compact density.
     pub(super) fn pane_row_inset(&self) -> f32 {
         if self.compact_density() { 2. } else { 4. }
@@ -515,6 +528,7 @@ impl Workbench {
             let hidden: Vec<Part> = [Part::SideBar, Part::Editor, Part::Panel, Part::AuxiliaryBar].into_iter().filter(|&part| self.stored_part_hidden(part)).collect();
             self.part_grid.grid = Some(Grid::new(width, height, sizes, stored, |part| if part == Part::ActivityBar { activity_bar_visible } else { !hidden.contains(&part) }));
             self.restore_zen_mode(window, cx);
+            self.restore_named_layout(window, cx);
         }
         let grid = self.part_grid.grid.as_ref().expect("laid out above");
         if grid.arrangement().side_bar != stored.side_bar {
@@ -544,6 +558,14 @@ impl Workbench {
             let content = self.part_view(CachedPart::Grid(part), cx);
             let [x, y, w, h] = rect;
             section = section.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).flex().pl(px(left)).pt(px(top)).pr(px(right)).pb(px(bottom)).child(content));
+        }
+        // edgeScrollbar.ts: the margin and the card's 1px right border beside every outer right card, the editor's, a
+        // side bar's or the panel's; in compact density only the border (the event target is then the `.part` itself).
+        let outer_right = parts.iter().filter(|(_, [x, _, w, _])| x + w >= width - 0.5).map(|(_, [_, y, _, h])| (*y, y + h));
+        let span = outer_right.reduce(|(top, bottom), (y, end)| (top.min(y), bottom.max(end)));
+        if let Some((top, bottom)) = span {
+            let gutter = if compact { 1. } else { super::layout::CARD_MARGIN + 1. };
+            section = section.child(self.edge_scrollbar_gutter(width - gutter, top, gutter, bottom - top, cx));
         }
         let section = section
             .children(sashes.into_iter().map(|(sash, state, bounds)| self.part_sash(sash, state, bounds, cx)))
@@ -706,5 +728,8 @@ impl Workbench {
     }
 }
 
+mod parts_layout_state;
+pub(super) use parts_layout_state::PartsLayoutState;
+
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

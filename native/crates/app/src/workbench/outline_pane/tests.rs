@@ -339,6 +339,7 @@ fn a_custom_text_editor_s_navigation_drives_the_outline(cx: &mut TestAppContext)
     let navigation = receiver.try_iter().find(|message| message.method == "$resolveCustomTextEditorNavigation").expect("the navigation asked for");
     let handle = navigation.args[0].clone();
     assert_eq!(navigation.args[1..], [json!("test.preview"), resource]);
+    assert!(navigation.cancellable, "the host's navigation reads its token");
     let selection = |line: usize, column: usize| json!({ "selectionStartLineNumber": line, "selectionStartColumn": column, "positionLineNumber": line, "positionColumn": column });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_custom_editors_request("$onDidChangeCustomTextEditorSelection", &[handle.clone(), selection(2, 3)], window, cx)));
     let _ = navigation.reply.unwrap().send(Ok(json!({ "selection": selection(1, 1) })));

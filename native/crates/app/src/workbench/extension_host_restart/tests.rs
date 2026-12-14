@@ -1,4 +1,6 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 use exthost::proposed_api::{Environment, ProposedApi};
 use exthost::scan::{ScannedExtension, scan_extension};
@@ -57,29 +59,93 @@ fn a_host_restart_gives_the_extensions_the_proposals_its_window_allows(cx: &mut 
     assert_eq!(running[0].description["enabledApiProposals"], json!(["activeComment"]));
 }
 
-/// abstractExtensionService.ts `_startExtensionHostsIfNecessary`: a restarted host starts as the window's first one,
-/// with the window's user data folder (main.rs `--user-data-dir`), not one derived again from the settings path.
-#[gpui::test]
-fn a_host_restart_starts_the_host_as_the_window_did(cx: &mut TestAppContext) {
+/// A window whose host restarts run a silent host (`HostProcess::Silent`): each start sends its init data and the
+/// host's end of the connection to the returned receiver.
+fn silent_host_window<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, Receiver<(serde_json::Value, exthost::SilentPeer)>, PathBuf) {
     // The exthost-session thread wakes the window's status loop.
     cx.executor().allow_parking();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-restart-start-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-restart-{name}-{}", std::process::id()));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("settings/User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     let (opened, host_opened) = std::sync::mpsc::channel();
-    let user_data = dir.join("user-data");
     workbench.update(cx, |workbench, _| {
         workbench.extensions_viewlet.user = Some(exthost::extension_management::UserExtensions::new(dir.join("extensions"), "1.148.0"));
-        workbench.host_launch = Some(HostLaunch { process: HostProcess::Silent(opened), user_data: user_data.clone() });
+        workbench.host_launch = Some(HostLaunch { process: HostProcess::Silent(opened), user_data: dir.join("user-data") });
     });
+    (workbench, cx, host_opened, dir)
+}
+
+/// Restart Extension Host, and the started host's init data and end of the connection.
+fn restart_silent_host(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext, host_opened: &Receiver<(serde_json::Value, exthost::SilentPeer)>) -> (serde_json::Value, exthost::SilentPeer) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.restartExtensionHost", Vec::new(), window, cx)));
     cx.run_until_parked();
-    let (init, peer) = host_opened.recv_timeout(std::time::Duration::from_secs(10)).expect("the restart starts a host");
+    host_opened.recv_timeout(Duration::from_secs(10)).expect("the restart starts a host")
+}
+
+/// abstractExtensionService.ts `_startExtensionHostsIfNecessary`: a restarted host starts as the window's first one,
+/// with the window's user data folder (main.rs `--user-data-dir`), not one derived again from the settings path.
+#[gpui::test]
+fn a_host_restart_starts_the_host_as_the_window_did(cx: &mut TestAppContext) {
+    let (workbench, cx, host_opened, dir) = silent_host_window(cx, "start");
+    let (init, peer) = restart_silent_host(&workbench, cx, &host_opened);
     drop(peer);
-    assert_eq!(init["environment"]["globalStorageHome"], exthost::scan::file_uri(&user_data.join("User/globalStorage")));
+    assert_eq!(init["environment"]["globalStorageHome"], exthost::scan::file_uri(&dir.join("user-data/User/globalStorage")));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extension_host_starts), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// abstractExtensionService.ts `_onExtensionHostCrashed` -> `_doStopExtensionHosts`: a host whose session fails after
+/// the handshake has gone as an exited one has, and takes the commands it registered (MainThreadCommands) with it.
+#[gpui::test]
+fn a_failed_hosts_commands_go_with_it(cx: &mut TestAppContext) {
+    let (workbench, cx, host_opened, dir) = silent_host_window(cx, "failed");
+    let (_, peer) = restart_silent_host(&workbench, cx, &host_opened);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let register = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadCommands", method: "$registerCommand".into(), args: vec![json!("ext.cmd")] };
+        drop(workbench.handle_host_request(register, window, cx));
+    });
+    cx.run_until_parked();
+    let registered = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.commands.get("ext.cmd").is_some());
+    assert!(registered(cx));
+    // The host process goes: its end of the connection closes and the session fails.
+    drop(peer);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while registered(cx) {
+        assert!(Instant::now() < deadline, "the failed host's command is still registered");
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// localProcessExtensionHost.ts `start` listens for the process's exit only once it spawned it: a host that never
+/// started fires no exit, so an extension development window stays open.
+#[gpui::test]
+fn a_host_that_never_started_leaves_an_extension_development_window_open(cx: &mut TestAppContext) {
+    let (workbench, cx, host_opened, dir) = silent_host_window(cx, "unstarted");
+    workbench.update(cx, |workbench, _| workbench.extension_development = true);
+    // Nothing takes the host's end of the connection, so the start fails before any handshake.
+    drop(host_opened);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.restartExtensionHost", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extension_host_starts), 1, "the restart starts a host");
+    // The session thread sends its failure line, then ends: once it has, the status loop has the line.
+    let mut ended = workbench.update(cx, |workbench, _| workbench.lifecycle.session_ended.take()).expect("the host's session is watched");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let ended = loop {
+        match ended.try_recv() {
+            Ok(None) => {
+                assert!(Instant::now() < deadline, "the failed start's session did not end");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => break result,
+        }
+    };
+    assert_eq!(ended, Ok(Some(())), "the session thread ended without sending its line");
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1, "the failed start closed the window");
     let _ = std::fs::remove_dir_all(dir);
 }
 

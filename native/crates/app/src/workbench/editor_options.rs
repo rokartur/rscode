@@ -76,6 +76,15 @@ pub(super) const FOLDING: EditorOption<bool> = EditorOption { key: "editor.foldi
 pub(super) const FONT_FAMILY: EditorOption<String> = EditorOption { key: "editor.fontFamily", validate: |value| string(value, DEFAULT_FONT_FAMILY) };
 /// `EditorFontSize.validate`: 0 is the default, else clamped to 6 to 100.
 pub(super) const FONT_SIZE: EditorOption<f32> = EditorOption { key: "editor.fontSize", validate: |value| match float(value, DEFAULT_FONT_SIZE as f64) { 0. => DEFAULT_FONT_SIZE, size => size.clamp(6., 100.) as f32 } };
+/// `EditorFontWeight.validate`: "normal" (400), "bold" (700), else a number clamped to 1 to 1000; anything else is "normal".
+pub(super) const FONT_WEIGHT: EditorOption<gpui::FontWeight> = EditorOption {
+    key: "editor.fontWeight",
+    validate: |value| match value.as_str() {
+        Some("normal") => gpui::FontWeight::NORMAL,
+        Some("bold") => gpui::FontWeight::BOLD,
+        _ => gpui::FontWeight(clamped_int(value, 400, 1, 1000) as f32),
+    },
+};
 pub(super) const GLYPH_MARGIN: EditorOption<bool> = EditorOption { key: "editor.glyphMargin", validate: |value| boolean(value, true) };
 /// `GuideOptions.validate`: `true`, `false` or `active`.
 pub(super) const GUIDES_BRACKET_PAIRS: EditorOption<Value> = EditorOption { key: "editor.guides.bracketPairs", validate: |value| primitive_set(value, json!(false), &[json!(true), json!(false), json!("active")]) };
@@ -116,6 +125,9 @@ pub(super) const RENDER_WHITESPACE: EditorOption<&str> = EditorOption { key: "ed
 pub(super) const ROUNDED_SELECTION: EditorOption<bool> = EditorOption { key: "editor.roundedSelection", validate: |value| boolean(value, true) };
 pub(super) const SCROLL_BEYOND_LAST_LINE: EditorOption<bool> = EditorOption { key: "editor.scrollBeyondLastLine", validate: |value| boolean(value, true) };
 pub(super) const SCROLL_ON_MIDDLE_CLICK: EditorOption<bool> = EditorOption { key: "editor.scrollOnMiddleClick", validate: |value| boolean(value, false) };
+/// `EditorScrollbar.validate`: clamped to 0 to 1000.
+pub(super) const SCROLLBAR_HORIZONTAL_SCROLLBAR_SIZE: EditorOption<usize> = EditorOption { key: "editor.scrollbar.horizontalScrollbarSize", validate: |value| clamped_int(value, 12, 0, 1000) };
+pub(super) const SCROLLBAR_VERTICAL_SCROLLBAR_SIZE: EditorOption<usize> = EditorOption { key: "editor.scrollbar.verticalScrollbarSize", validate: |value| clamped_int(value, 14, 0, 1000) };
 pub(super) const SELECTED_TEXT_MATCH_MODE: EditorOption<&str> = EditorOption { key: "editor.selectedTextMatchMode", validate: |value| string_set(value, "findOptions", &["findOptions", "caseSensitive", "caseInsensitive"]) };
 pub(super) const SELECTION_HIGHLIGHT: EditorOption<bool> = EditorOption { key: "editor.selectionHighlight", validate: |value| boolean(value, true) };
 pub(super) const SELECTION_HIGHLIGHT_MAX_LENGTH: EditorOption<usize> = EditorOption { key: "editor.selectionHighlightMaxLength", validate: |value| clamped_int(value, 200, 0, MAX_SAFE_SMALL_INTEGER) };

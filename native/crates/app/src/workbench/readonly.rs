@@ -18,7 +18,7 @@ mod tests;
 /// Why a file is read-only (`READONLY_MESSAGES`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Readonly {
-    /// A file system provider with the `Readonly` capability: `vscode` (settingsFilesystemProvider.ts) and the local history's.
+    /// A file system provider with the `Readonly` capability: `vscode` (settingsFilesystemProvider.ts), the local history's and an extension's.
     Provider,
     Session,
     Configured,
@@ -89,6 +89,7 @@ impl Workbench {
         let resource = (editor.document().scheme.clone(), editor.document().path.clone());
         let state = state.unwrap_or_else(|| Some(self.readonly(&resource.0, &resource.1).is_none()));
         if apply_readonly(&mut self.readonly_overrides, resource, state) {
+            self.send_readonly_states();
             cx.notify();
         }
         Outcome::done()
@@ -108,7 +109,7 @@ impl Workbench {
         if scheme == crate::notebook::CELL_SCHEME && self.is_composite_history_cell(path) {
             return Some(Readonly::Editor);
         }
-        if scheme == "vscode" || scheme == super::local_history_actions::LOCAL_HISTORY_SCHEME || scheme == super::perf_view::PERF_SCHEME {
+        if scheme == "vscode" || scheme == super::local_history_actions::LOCAL_HISTORY_SCHEME || scheme == super::perf_view::PERF_SCHEME || self.file_system_providers.get(scheme) == Some(&true) {
             return Some(Readonly::Provider);
         }
         if let Some(&readonly) = self.readonly_overrides.get(&(scheme.to_owned(), path.to_path_buf())) {
@@ -128,6 +129,22 @@ impl Workbench {
         (scheme == "file" && self.setting("files.readonlyFromPermissions") == Value::Bool(true) && locked()).then_some(Readonly::Locked)
     }
 
+    /// mainThreadDocuments.ts `isDocumentReadonly`: the file's read-only state, not the editor's (`Readonly::Editor`).
+    pub(super) fn document_readonly(&self, editor: &crate::editor::OpenEditor) -> bool {
+        self.readonly(&editor.document().scheme, &editor.document().path).is_some_and(|readonly| readonly != Readonly::Editor)
+    }
+
+    /// mainThreadDocuments.ts `_updateReadonlyState` on `onDidChangeReadonly`.
+    pub(crate) fn send_readonly_states(&mut self) {
+        let readonly = self.readonly_documents(|host, editor| host.has_document(editor));
+        self.host.send_readonly_states(&self.editors, &|editor| readonly.contains(&editor.document().uri_string()));
+    }
+
+    /// The URI strings of the editors' documents that `include` picks and that are read-only.
+    pub(super) fn readonly_documents(&self, include: impl Fn(&crate::host_sync::HostSync, &crate::editor::OpenEditor) -> bool) -> std::collections::HashSet<String> {
+        self.editors.all_editors().filter(|editor| include(&self.host, editor) && self.document_readonly(editor)).map(|editor| editor.document().uri_string()).collect()
+    }
+
     pub(super) fn active_editor_readonly(&self) -> Option<Readonly> {
         // diffEditorOptions.ts `originalEditable` defaults to false: the original editor is read-only.
         if self.editors.active_diff().is_some_and(|diff| diff.original_focused) {
@@ -140,6 +157,10 @@ impl Workbench {
         let editor = self.editors.active()?;
         // callStackWidget.ts `editorOptions`: `readOnly: true`.
         if self.call_stack_frame(editor).is_some() {
+            return Some(Readonly::Editor);
+        }
+        // commentReply.ts `setFormBusy`: `readOnly` while an action of the reply's form runs.
+        if editor.document().scheme == super::comments::INPUT_SCHEME && self.comments.forms.iter().any(|form| form.busy.is_some() && editor.document().path == form.path) {
             return Some(Readonly::Editor);
         }
         self.readonly(&editor.document().scheme, &editor.document().path)
