@@ -182,8 +182,8 @@ impl Workbench {
     /// registrations, as the main process holds them for all of VS Code's windows.
     pub fn start_system_wide_keybindings(&mut self, cx: &mut Context<Self>) {
         if let Some(shared) = cx.try_global::<AppSystemWide>().map(|app| app.0.clone()) {
-            // Every window reads the same keybindings.json: the sync registers nothing new and reports only
-            // failures that changed.
+            // One shared set: the last window to sync wins, where upstream registers the union of every window's
+            // (port/ledger/units/platform.md platform/globalKeybindings).
             let warnings = shared.borrow_mut().set_keybindings(&self.keybindings.overrides);
             self.keybindings.system_wide = shared;
             for warning in warnings {
@@ -837,13 +837,13 @@ fn stringify_uris(value: Value) -> Value {
     }
 }
 
-/// `notificationService.warn(err)` of a failed keybinding command; the caller holds the workbench, so the warning waits a tick.
 /// The system-wide keybindings every workbench window shares (`start_system_wide_keybindings`).
 struct AppSystemWide(Rc<RefCell<SystemWide>>);
 
 impl Global for AppSystemWide {}
 
-/// globalKeybindingsMainService.ts `onTrigger`: the press runs its current binding in the last active window.
+/// globalKeybindingsMainService.ts `onTrigger`: the press runs its current binding in the top workbench of the window stack;
+/// GPUI has no stack on macOS, Windows and Wayland, so there it runs in the first open workbench.
 fn run_system_wide_press(system_wide: &RefCell<SystemWide>, id: u32, cx: &mut App) {
     let Some(binding) = system_wide.borrow().pressed(id).cloned() else { return };
     let Some(window) = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|handle| handle.downcast::<Workbench>()) else { return };
@@ -853,6 +853,7 @@ fn run_system_wide_press(system_wide: &RefCell<SystemWide>, id: u32, cx: &mut Ap
     });
 }
 
+/// `notificationService.warn(err)` of a failed keybinding command; the caller holds the workbench, so the warning waits a tick.
 pub(super) fn report_failure(outcome: Outcome, cx: &mut Context<Workbench>) {
     cx.spawn(async move |workbench, cx| {
         let result = match outcome {
