@@ -30,31 +30,44 @@ Builds for macOS, Linux and Windows.
 
 ## Benchmark
 
-Opening the VS Code 1.148.0 source (21,627 files) with warm caches, median of 5 runs:
+Opening the VS Code 1.150.0 source (22,408 files) with warm caches, median of 5 runs, RSCode at commit 434858bad42 (PR #511):
 
-| | RSCode | VS Code 1.150.0 | Zed 1.32.0 |
+| | RSCode 434858bad42 | VS Code 1.150.0 | Zed 1.32.0 |
 |---|---|---|---|
-| Window with the folder | **0.83 s** | 1.10 s | 1.07 s |
-| Ready (CPU settled) | **1.9 s** | 12.6 s | 2.7 s |
-| Peak memory (footprint, all processes) | **199 MiB** | 1153 MiB | 326 MiB |
-| Peak memory (RSS, all processes) | **339 MiB** | 1956 MiB | 564 MiB |
-| Memory at 90 s (footprint, all processes) | **176 MiB** | 747 MiB | 185 MiB |
-| CPU time until ready | **1.3 s** | 10.0 s | 3.2 s |
-| Idle CPU, 60 to 90 s after launch | **0.0 %** of a core | 0.3 % of a core | 0.4 % of a core |
-| Quit | **0.14 s** | 0.98 s | 0.35 s |
+| Window with the folder | **0.57 s** | 0.72 s | 0.66 s |
+| Ready (CPU settled) | **2.3 s** | 12.2 s | 2.4 s |
+| Peak memory (footprint, all processes) | 223 MiB | 1203 MiB | **162 MiB** |
+| Peak memory (RSS, all processes) | 343 MiB | 2024 MiB | **276 MiB** |
+| Memory at 90 s (footprint, all processes) | 200 MiB | 716 MiB | **146 MiB** |
+| CPU time until ready | **1.3 s** | 9.2 s | 1.9 s |
+| Idle CPU, 60 to 90 s after launch | 0.7 % of a core | **0.6 %** of a core | 0.7 % of a core |
+| Quit | **0.14 s** | 1.20 s | 0.28 s |
 
-Release builds of all three with default settings, the same built-in extensions in RSCode and VS Code, AI features off in VS Code and Zed (RSCode leaves them out), on a Mac Studio (M1 Max, 32 GB, macOS 27), RSCode from `main`, VS Code and Zed their newest releases on 2026-12-11. All are measured from outside the same way: [`port/tools/bench`](port/tools/bench) runs it, and [port/results/benchmark.md](port/results/benchmark.md) has the method, the raw samples and the command. The machine ran other jobs (1-minute load 9 to 24), so the times are slower than on a quiet machine, for all three alike.
+The latest release, RSCode 1.150.0.1, in the same run:
+
+| | RSCode 1.150.0.1 | VS Code 1.150.0 | Zed 1.32.0 |
+|---|---|---|---|
+| Window with the folder | **0.56 s** | 0.72 s | 0.66 s |
+| Ready (CPU settled) | **2.3 s** | 12.2 s | 2.4 s |
+| Peak memory (footprint, all processes) | 232 MiB | 1203 MiB | **162 MiB** |
+| Peak memory (RSS, all processes) | 342 MiB | 2024 MiB | **276 MiB** |
+| Memory at 90 s (footprint, all processes) | 208 MiB | 716 MiB | **146 MiB** |
+| CPU time until ready | **1.3 s** | 9.2 s | 1.9 s |
+| Idle CPU, 60 to 90 s after launch | **0.4 %** of a core | 0.6 % of a core | 0.7 % of a core |
+| Quit | **0.13 s** | 1.20 s | 0.28 s |
+
+Release builds with default settings, the same built-in extensions in RSCode and VS Code, AI features off in VS Code and Zed (RSCode leaves them out), on a Mac Studio (M1 Max, 32 GB, macOS 27) with no other build running (1-minute load 2.9 to 8.3), VS Code and Zed their newest releases on 2026-12-14. All are measured from outside the same way: [`port/tools/bench`](port/tools/bench) runs it, and [port/results/benchmark.md](port/results/benchmark.md) has the method, the raw samples and the command. RSCode's ready is bimodal, about 1.1 or 2.8 s, so its median moves between runs.
 
 ## Coverage
 
 <!-- coverage:start -->
-**633 of 633 items done (100%).** 442 of the 442 parts of VS Code 1.150.0 the port covers match upstream 1:1. 156 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
+**632 of 633 items done (99%).** 441 of the 442 parts of VS Code 1.150.0 the port covers match upstream 1:1. The other one works, with open gaps listed below. 156 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
 pie showData
-    "Matches VS Code 1:1" : 442
-    "Works, with open gaps" : 0
+    "Matches VS Code 1:1" : 441
+    "Works, with open gaps" : 1
     "Work items still open" : 0
     "Left out on purpose" : 156
 ```
@@ -63,7 +76,7 @@ pie showData
 
 | What | Matches 1:1 | With gaps | Left out | Done |
 |---|---:|---:|---:|---|
-| Platform services: files, configuration, keybindings, windows, updates | 69 | 0 | 43 | `████████████████████` 100% |
+| Platform services: files, configuration, keybindings, windows, updates | 68 | 1 | 43 | `███████████████████░` 98% |
 | Workbench features: debug, Git, terminal, search, settings, extensions view | 73 | 0 | 34 | `████████████████████` 100% |
 | Workbench services: editors, views, layout, themes, storage | 67 | 0 | 30 | `████████████████████` 100% |
 | Built-in extensions: languages, themes, Git, Markdown, npm | 90 | 0 | 6 | `████████████████████` 100% |
@@ -75,9 +88,11 @@ pie showData
 | Whole-app checks: look, memory, no telemetry, Open VSX gallery | 5 | 0 | 0 | `████████████████████` 100% |
 | Text editor core: model, view, cursor | 2 | 0 | 2 | `████████████████████` 100% |
 | Port-only features: settings import from VS Code | 1 | 0 | 0 | `████████████████████` 100% |
-| **All** | **442** | **0** | **156** | `████████████████████` 100% |
+| **All** | **441** | **1** | **156** | `███████████████████░` 99% |
 
-"Matches 1:1" means upstream's tests or a named check against VS Code pass. No part works with open gaps.
+"Matches 1:1" means upstream's tests or a named check against VS Code pass. Parts that work with open gaps, by gap count:
+
+`platform/globalKeybindings` 2.
 
 | Milestone work | Done | Open | Progress |
 |---|---:|---:|---|
@@ -94,23 +109,23 @@ Left out on purpose: AI features, Microsoft services, telemetry, remote and tunn
 ## Translation
 
 <!-- translation:start -->
-**1534 of 3162 UI strings of the port go through the display language (48%).** The port takes its translations from the language packs of the 13 languages VS Code 1.150.0 ships, the latest on Open VSX. The rest of the UI shows English in every language. A UI string is a string the port shows that equals one of upstream's `localize` messages.
+**1553 of 3177 UI strings of the port go through the display language (48%).** The port takes its translations from the language packs of the 13 languages VS Code 1.150.0 ships, the latest on Open VSX. The rest of the UI shows English in every language. A UI string is a string the port shows that equals one of upstream's `localize` messages.
 
 | Language | Pack | Translated |
 |---|---|---|
-| 中文(繁體) (zh-tw) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
-| 中文(简体) (zh-cn) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
-| 日本語 (ja) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
-| 한국어 (ko) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
-| Deutsch (de) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
-| français (fr) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
-| español (es) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
-| русский (ru) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
-| italiano (it) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
-| português (Brasil) (pt-br) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
-| Türkçe (tr) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
-| čeština (cs) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
-| polski (pl) | 1.148.0 | `█████████░░░░░░░░░░░` 47% |
+| 中文(繁體) (zh-tw) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| 中文(简体) (zh-cn) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| 日本語 (ja) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| 한국어 (ko) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| Deutsch (de) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| français (fr) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| español (es) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| русский (ru) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| italiano (it) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| português (Brasil) (pt-br) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| Türkçe (tr) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| čeština (cs) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+| polski (pl) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
 <!-- translation:end -->
 
 ## Cost
@@ -159,6 +174,3 @@ native/target/release/rscode
 [Apache-2.0](LICENSE.txt): the port by Artur Rok, derived from VS Code by Microsoft, whose MIT notice [NOTICE.txt](NOTICE.txt) keeps. Third-party notices: VS Code's `ThirdPartyNotices.txt` in `upstream/`, which the packaged app ships with the licenses of the packages it adds.
 
 <sub>Not affiliated with Microsoft. Visual Studio Code is a trademark of Microsoft.</sub>
-
-
-Unmerged paths: README.md, native/crates/app/src/workbench/scm_view/tests.rs. Read the resolving-merge-conflicts skill and follow it to the end.
