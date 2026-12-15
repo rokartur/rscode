@@ -1,0 +1,33 @@
+--- a/lib/esm/services/scssNavigation.js
++++ b/lib/esm/services/scssNavigation.js
+@@ -3,6 +3,7 @@
+  *  Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+ 'use strict';
++import { FileType } from '../cssLanguageTypes.js';
+ import { CSSNavigation, getModuleNameFromPath } from './cssNavigation.js';
+ import * as nodes from '../parser/cssNodes.js';
+ import { URI, Utils } from 'vscode-uri';
+@@ -38,7 +39,21 @@
+         if (target.startsWith('pkg:')) {
+             return this.resolvePkgModulePath(target, documentUri, documentContext);
+         }
+-        return super.resolveReference(target, documentUri, documentContext, isRawLink);
++        const resolved = await super.resolveReference(target, documentUri, documentContext, isRawLink);
++        // CSSNavigation falls back to a relative URI even after all lookup attempts failed.
++        // Only check local Sass imports. Keep url() assets and other providers' links intact.
++        if (isRawLink && target.startsWith('@') && target.includes('/') && resolved?.startsWith('file:') && this.fileSystemProvider) {
++            try {
++                const stat = await this.fileSystemProvider.stat(resolved);
++                if (stat.type === FileType.Directory || (stat.type === FileType.Unknown && stat.size === -1)) {
++                    return undefined;
++                }
++            }
++            catch {
++                // A file system error does not prove the target is missing.
++            }
++        }
++        return resolved;
+     }
+     async resolvePkgModulePath(target, documentUri, documentContext) {
+         const bareTarget = target.replace('pkg:', '');

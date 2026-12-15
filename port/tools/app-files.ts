@@ -129,6 +129,9 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	for (const patch of new Bun.Glob('port/patches/extensions-*.patch').scanSync(root)) {
 		await Bun.$`patch -s -p1 -d ${app} -i ${join(root, patch)}`;
 	}
+	// Enter the package itself: the server's node_modules contains links on macOS and Linux.
+	const cssService = join(app, 'extensions/css-language-features/server/node_modules/vscode-css-languageservice');
+	await Bun.$`patch -s -p1 -d ${cssService} -i ${join(root, 'port/patches/scss-navigation.patch')}`;
 	// typescript-language-features runs the TypeScript the build puts in extensions/node_modules (typescript.tsdk default).
 	install(extensionsDir, ['typescript'], join(app, 'extensions'));
 	// The extension host bundle keeps its packages external; codicons and ripgrep are read by the workbench and search,

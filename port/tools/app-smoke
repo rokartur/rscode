@@ -42,6 +42,10 @@ for lang in html css json; do
   [[ $? != 124 && -z $out ]] || { echo "$lang language server did not load: $out"; code=1; }
 done
 
+tests=$repo/port/fixtures/extensions/scss-link-tests
+timeout 120 env -u VSCODE_GPUI_EXTENSIONS PATH=/usr/bin:/bin "$APP/Contents/MacOS/rscode" "$dir/workspace" --user-data-dir "$dir/scss-data" --extensions-dir "$dir/scss-extensions" --skip-welcome --disable-workspace-trust \
+  --extensionDevelopmentPath="$tests" --extensionTestsPath="$tests/tests" >"$dir/scss-log" 2>&1 || { tail -20 "$dir/scss-log"; code=1; }
+
 fixtures=$VSCODE_SRC/src/vs/workbench/services/textfile/test/node/encoding/fixtures
 cp "$fixtures/some.shiftjis.txt" "$fixtures/some.cp1252.txt" "$dir/workspace/"
 echo '{"workbench.startupEditor":"none","files.autoGuessEncoding":true}' >"$dir/user-data/User/settings.json"

@@ -91,3 +91,51 @@ fn an_extension_link_provider_is_not_asked_for_a_webview_panel(cx: &mut gpui::Te
     assert!(!asked(cx).unwrap_or_default().contains(&42), "the webview panel does not");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Open Link can reach the new model before its zero-delay link computation runs.
+#[gpui::test]
+fn open_link_waits_for_the_returned_tab_and_drops_stale_selections(cx: &mut gpui::TestAppContext) {
+    use crate::editor::Selection;
+
+    let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-links-return-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.txt");
+    let other = dir.join("b.txt");
+    std::fs::write(&file, "see https://example.com/a and https://example.com/b\n").unwrap();
+    std::fs::write(&other, "see https://example.com/c\n").unwrap();
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.open_file(file.clone(), true, window, cx);
+        workbench
+    });
+    cx.run_until_parked();
+    let open = |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>| {
+        workbench.open_file(other.clone(), true, window, cx);
+        workbench.open_file(file.clone(), true, window, cx);
+        workbench.editors.active_mut().unwrap().set_selections(vec![Selection::caret(Position::new(0, 8))]);
+        assert!(workbench.links.list.is_empty());
+        drop(workbench.execute_command("editor.action.openLink", vec![], window, cx));
+    };
+    workbench.update_in(cx, |workbench, window, cx| {
+        open(workbench, window, cx);
+        workbench.editors.active_mut().unwrap().set_selections(vec![Selection::caret(Position::new(0, 35))]);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url(), None, "the command must not follow a moved cursor");
+    workbench.update_in(cx, |workbench, window, cx| {
+        open(workbench, window, cx);
+        workbench.open_file(other.clone(), true, window, cx);
+        workbench.open_file(file.clone(), true, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url(), None, "leaving the tab cancels the command even on return");
+    workbench.update_in(cx, |workbench, window, cx| {
+        open(workbench, window, cx);
+        workbench.links_model_changed(cx); // A provider registered for the same document.
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/a"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -2,7 +2,7 @@
 //! multi-cursor modifier's opposite (Cmd with `editor.multiCursorModifier` alt) a link under the pointer turns
 //! `editorLink.activeForeground` with a pointer cursor and a click opens it (`ClickLinkGesture`).
 
-use gpui::{Context, HighlightStyle, Hsla, Modifiers, Task, UnderlineStyle, Window, px};
+use gpui::{AnyWindowHandle, Context, HighlightStyle, Hsla, Modifiers, Task, UnderlineStyle, Window, px};
 use serde_json::{Value, json};
 use std::ops::Range;
 use std::time::Duration;
@@ -11,7 +11,7 @@ use super::Workbench;
 use super::content_hover::{Anchor, Part, PartContent, Participant};
 use super::opener::{ContributedOpeners, OpenOptions, Target};
 use crate::commands::Outcome;
-use crate::editor::{ContentChanged, OpenEditor, Position, char_column, expand_tabs, utf16_column};
+use crate::editor::{ContentChanged, OpenEditor, Position, Selection, char_column, expand_tabs, utf16_column};
 use crate::language_features::Candidate;
 use crate::link_computer::compute_links;
 use crate::notifications::{Notification, Severity};
@@ -32,11 +32,19 @@ pub(super) struct Links {
     /// The providers' lists to release once replaced (`LinksList.dispose`).
     caches: Vec<(u64, u64)>,
     compute: Option<Task<()>>,
+    pending_open: Option<PendingOpen>,
     /// The link under the pointer while the trigger modifier is down (`activeLinkDecorationId`).
     active: Option<usize>,
     /// The pointer's text position (1-based line, UTF-16 column) and modifiers of the last move over the text.
     pointer: Option<(usize, usize)>,
     modifiers: Modifiers,
+}
+
+/// A command issued while a newly selected model's links are still being computed.
+struct PendingOpen {
+    window: AnyWindowHandle,
+    version_id: u32,
+    selections: Vec<Selection>,
 }
 
 /// A `Link` of `getLinks.ts`: the provider's `ILink` with its range tracked through edits, 1-based, UTF-16 columns.
@@ -67,6 +75,7 @@ impl Workbench {
     pub(super) fn links_model_changed(&mut self, cx: &mut Context<Self>) {
         let model_id = self.editors.active().map(|editor| editor.model_id);
         if self.links.model_id != model_id {
+            self.links.pending_open = None;
             self.release_links();
             self.links.model_id = model_id;
         }
@@ -76,6 +85,7 @@ impl Workbench {
     /// `onDidChangeModelContent`: the links follow the edit (`NeverGrowsWhenTypingAtEdges`), then are asked again
     /// after the debounce.
     pub(super) fn links_content_changed(&mut self, change: &ContentChanged, cx: &mut Context<Self>) {
+        self.links.pending_open = None;
         for content in &change.changes {
             let start = (content.start_line, content.start_column);
             let end = (content.end_line, content.end_column);
@@ -91,7 +101,14 @@ impl Workbench {
     fn schedule_links(&mut self, delay: Duration, cx: &mut Context<Self>) {
         self.links.compute = Some(cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(delay).await;
-            let Ok(request) = workbench.update(cx, |workbench, _| workbench.request_links()) else { return };
+            let Ok(request) = workbench.update(cx, |workbench, _| {
+                let request = workbench.request_links();
+                if request.is_none() {
+                    workbench.links.compute = None;
+                    workbench.links.pending_open = None;
+                }
+                request
+            }) else { return };
             let Some((model_id, version_id, calls)) = request else { return };
             let mut lists = Vec::new();
             for (handle, call) in calls {
@@ -101,7 +118,21 @@ impl Workbench {
                     lists.push((handle, list));
                 }
             }
-            let _ = workbench.update(cx, |workbench, cx| workbench.links_answered(model_id, version_id, lists, cx));
+            let pending = workbench.update(cx, |workbench, cx| {
+                workbench.links.compute = None;
+                workbench.links_answered(model_id, version_id, lists, cx);
+                workbench.links.pending_open.take()
+            });
+            if let Ok(Some(open)) = pending {
+                let _ = open.window.update(cx, |_, window, cx| workbench.update(cx, |workbench, cx| {
+                    if let Some(editor) = workbench.editors.active()
+                        && editor.model_id == model_id && editor.text_model().version_id == version_id
+                        && open.version_id == version_id && editor.selections == open.selections
+                    {
+                        workbench.open_links_at_selections(window, cx);
+                    }
+                }));
+            }
         }));
     }
 
@@ -245,6 +276,17 @@ impl Workbench {
     /// `OpenLinkAction`: the link at each selection's end.
     fn open_links_at_selections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
+        if !self.links_enabled(editor) {
+            return;
+        }
+        if self.links.list.is_empty() && self.links.compute.is_some() {
+            self.links.pending_open = Some(PendingOpen {
+                window: window.window_handle(),
+                version_id: editor.text_model().version_id,
+                selections: editor.selections.clone(),
+            });
+            return;
+        }
         let ends: Vec<(usize, usize)> = editor.selections.iter().map(|selection| {
             let end = selection.end();
             (end.line + 1, utf16_column(&editor.document().lines[end.line], end.column) + 1)
