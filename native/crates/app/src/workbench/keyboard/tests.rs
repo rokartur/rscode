@@ -292,3 +292,24 @@ fn a_single_modifier_chord_is_not_dispatched_while_an_ime_composition_is_in_prog
     assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
     assert_eq!(tap(gpui::Modifiers::shift(), cx, &calls), Vec::<String>::new());
 }
+
+/// Opening a folder replaces the workbench window in the same process. The replacement window shares the app-wide
+/// system-wide keybindings; creating another Windows `HotKeys` panicked inside the window procedure and aborted the
+/// app on `HotKeys::new runs once` (rscode#334).
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn a_second_workbench_window_starts_the_shared_system_wide_keybindings(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    for _ in 0..2 {
+        let (theme, app_root) = (theme.clone(), app_root.clone());
+        cx.add_window(|_, cx| {
+            let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+            workbench.set_user_keybindings(Vec::new());
+            workbench.start_system_wide_keybindings(cx);
+            workbench
+        });
+        cx.run_until_parked();
+    }
+}
