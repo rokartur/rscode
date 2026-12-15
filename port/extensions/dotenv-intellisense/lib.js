@@ -25,7 +25,8 @@ const expansion = /\$\{$/;
 // The variable name typed so far when the text before the cursor reads an environment variable, else undefined.
 function typedName(linePrefix, inEnvFile) {
 	if (!inEnvFile) {
-		const [quotedName] = /[\w.-]*$/.exec(linePrefix);
+		// Start at the key boundary so a long run of punctuation is scanned only once.
+		const [quotedName] = /(?<![\w.-])[\w.-]*$/.exec(linePrefix);
 		const beforeQuotedName = linePrefix.slice(0, linePrefix.length - quotedName.length);
 		if (quotedLookups.some(lookup => lookup.test(beforeQuotedName))) {
 			return quotedName;
