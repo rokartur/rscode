@@ -54,6 +54,24 @@ pub fn hide_console(command: &mut Command) {
     let _ = command;
 }
 
+/// On Linux, `setpriv --pdeathsig KILL` has the kernel kill the host when the spawning (session) thread ends,
+/// a killed app too: Bun cannot load native-watchdog (port/notes.md, "Bun (1.4.5) as the extension host runtime").
+fn host_command(program: PathBuf) -> Command {
+    #[cfg(target_os = "linux")]
+    if let Some(setpriv) = setpriv() {
+        let mut command = Command::new(setpriv);
+        command.args(["--pdeathsig", "KILL", "--"]).arg(program);
+        return command;
+    }
+    Command::new(program)
+}
+
+#[cfg(target_os = "linux")]
+fn setpriv() -> Option<&'static Path> {
+    static SETPRIV: std::sync::OnceLock<Option<&'static Path>> = std::sync::OnceLock::new();
+    *SETPRIV.get_or_init(|| ["/usr/bin/setpriv", "/bin/setpriv"].into_iter().map(Path::new).find(|path| path.is_file()))
+}
+
 /// The test's end of an `ExtensionHost::silent` socket.
 #[cfg(any(test, feature = "test-support"))]
 pub type SilentPeer = Stream;
@@ -273,7 +291,7 @@ impl ExtensionHost {
         let socket_path = PathBuf::from(pipe::random_ipc_handle());
         let mut listener = Listener::bind(&socket_path)?;
 
-        let mut command = Command::new(options.runtime.executable());
+        let mut command = host_command(options.runtime.executable());
         command
             .args(options.runtime.runtime_args())
             .args(options.extra_args)
@@ -433,6 +451,59 @@ fn unique() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use std::io::BufRead;
+
+    use super::*;
+
+    /// Set in the copy of this test binary that plays the app: it starts a host and waits to be killed.
+    const PARENT_ROLE: &str = "EXTHOST_TEST_PARENT_ROLE";
+
+    /// The state letter of /proc/<pid>/stat, None once the process is gone.
+    fn process_state(pid: u32) -> Option<char> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next())
+    }
+
+    /// A host whose app is killed (Force Quit, the OOM killer) goes with it, even when its event loop never runs again
+    /// to notice: a stuck host otherwise kept allocating, alone, until the OOM killer took it (rscode#562).
+    #[test]
+    fn a_host_dies_with_its_killed_parent() {
+        assert!(setpriv().is_some(), "util-linux's setpriv is installed");
+        if std::env::var_os(PARENT_ROLE).is_some() {
+            let host = host_command("sleep".into()).arg("60").spawn().unwrap();
+            // setpriv arms the signal before it execs the host: a parent killed earlier leaves the host to its own poll.
+            let exe = format!("/proc/{}/exe", host.id());
+            while std::fs::read_link(&exe).is_ok_and(|exe| exe.file_name().is_some_and(|name| name == "setpriv")) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            println!("host pid {}", host.id());
+            std::thread::sleep(Duration::from_secs(60));
+            return;
+        }
+        let mut parent = Command::new(std::env::current_exe().unwrap())
+            .args(["linux_tests::a_host_dies_with_its_killed_parent", "--exact", "--nocapture"])
+            .env(PARENT_ROLE, "1")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = std::io::BufReader::new(parent.stdout.take().unwrap()).lines();
+        let host: u32 = lines.map_while(Result::ok).find_map(|line| line.strip_prefix("host pid ").map(str::to_owned)).expect("the parent started a host").parse().unwrap();
+        parent.kill().unwrap();
+        parent.wait().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while matches!(process_state(host), Some(state) if state != 'Z') && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let state = process_state(host);
+        if matches!(state, Some(state) if state != 'Z') {
+            let _ = Command::new("kill").args(["-9", &host.to_string()]).status();
+        }
+        assert!(matches!(state, None | Some('Z')), "the host outlived its killed parent (state {state:?})");
+    }
 }
 
 #[cfg(test)]

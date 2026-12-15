@@ -778,12 +778,12 @@ impl Render for Workbench {
             .children(modal_editor)
             .children(profile_icon_picker)
             // The quick input lives in the workbench container, inside the window border as the grid.
-            .children(quick_input.map(|widget| div().absolute().left(px(inset)).top(px(inset)).child(widget)))
-            .children(notifications)
-            .children(accessible_view)
-            .children(context_menu)
-            .children(dialog)
-            .children(action_widget)
+            .children(quick_input.map(|widget| webview_panels::over_webviews(div().absolute().left(px(inset)).top(px(inset)).child(widget))))
+            .children(notifications.map(webview_panels::over_webviews))
+            .children(accessible_view.map(webview_panels::over_webviews))
+            .children(context_menu.map(webview_panels::over_webviews))
+            .children(dialog.map(webview_panels::over_webviews))
+            .children(action_widget.map(webview_panels::over_webviews))
             // Above the editor's deferred content widgets (priority 1), as the debug hover's eye button's "Click to expand".
             .children(hover.map(|hover| gpui::deferred(hover).with_priority(2)))
             .child(self.cross_window_drag(cx))
@@ -1220,6 +1220,10 @@ impl Workbench {
         cx.intercept_keystrokes(move |event, window, cx| {
             // Every window's keys come here: this workbench takes those of its own windows.
             if auxiliary_windows::window_workbench(window, cx).is_none_or(|owner| owner.entity_id() != entity.entity_id()) {
+                return;
+            }
+            // A key a webview's page takes comes back as its `did-keydown` (webview::page_takes_keystroke).
+            if crate::webview::page_takes_keystroke(&event.keystroke, window) {
                 return;
             }
             let _ = entity.update(cx, |workbench, cx| {
