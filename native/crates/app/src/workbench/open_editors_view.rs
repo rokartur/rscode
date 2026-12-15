@@ -369,10 +369,7 @@ impl Workbench {
         // `OpenEditorRenderer` passes `explorer.decorations` as the label's `fileDecorations`; the focused list's
         // selection foreground wins over the decoration's color.
         let decoration = (editor.document().scheme == "file").then(|| self.file_decoration(&editor.document().path, false)).flatten();
-        let decoration_color = self.decoration_color(decoration.as_ref(), self.setting("explorer.decorations.colors") != json!(false)).filter(|_| !(selected && list_focused));
-        let badge_color = decoration_color.unwrap_or(foreground);
-        let badge = self.decoration_badge(decoration.as_ref(), badge_color).filter(|_| self.setting("explorer.decorations.badges") != json!(false));
-        let badge = badge.map(|badge| if selected && list_focused { badge.text_color(foreground) } else { badge });
+        let (decoration_color, badge) = self.explorer_decoration(decoration.as_ref(), selected && list_focused, foreground, selection_foreground);
         let label = label.when_some(decoration_color, |label, color| label.text_color(color));
         // openeditors.css: a dirty row keeps its action bar, the close icon drawn as `circle-filled` until hovered; a
         // sticky row's unpin action (`pinned`, `pinned-dirty` while dirty) always shows.

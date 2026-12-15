@@ -51,6 +51,11 @@ pub struct Decorations {
     cache: HashMap<String, HashMap<u64, Entry>>,
     /// Resources a label asked for that are not requested yet, per provider.
     wanted: HashSet<(u64, String)>,
+    /// Folder paths (lowercased, no trailing separator) with a bubbling descendant, kept in step with `cache`
+    /// by every write (`set`, `answered`, `forget`), so a folder's bubble check is a set lookup, not a scan
+    /// of the whole cache per folder row per frame (extension trees draw every expanded row; the Explorer
+    /// only its few visible ones). `debug_assert`ed against the cache in tests.
+    bubble_folders: HashSet<String>,
     next_id: u64,
 }
 
@@ -74,7 +79,57 @@ impl Decorations {
 
     /// A synchronous provider's data for a resource (`_fetchData` of a provider that answers at once).
     pub fn set(&mut self, handle: u64, path: &str, data: Option<DecorationData>) {
+        let bubbles = data.as_ref().is_some_and(|data| data.bubble);
         self.cache.entry(key(path)).or_default().insert(handle, Some(data));
+        self.refresh_bubble(&key(path), bubbles);
+    }
+
+    /// Recomputes one path's folder entries in `bubble_folders` from the cache after a write to it.
+    fn refresh_bubble(&mut self, path_key: &str, bubbles: bool) {
+        if bubbles {
+            for folder in Self::ancestors(path_key) {
+                self.bubble_folders.insert(folder);
+            }
+            return;
+        }
+        // The path's own entry may still bubble through another provider; only an answer that still bubbles keeps the index.
+        let still_bubbles = self.cache.get(path_key).is_some_and(|entries| entries.values().any(|entry| entry.as_ref().and_then(|data| data.as_ref()).is_some_and(|data| data.bubble)));
+        if still_bubbles {
+            for folder in Self::ancestors(path_key) {
+                self.bubble_folders.insert(folder);
+            }
+            return;
+        }
+        for folder in Self::ancestors(path_key) {
+            if !self.has_bubbling_descendant(&folder) {
+                self.bubble_folders.remove(&folder);
+            }
+        }
+    }
+
+    /// The folder prefixes of a lowercased path key, `/w/src/a.ts` giving `/w/src` and `/w`.
+    fn ancestors(path_key: &str) -> Vec<String> {
+        let separators = ['/', std::path::MAIN_SEPARATOR];
+        let mut folders = Vec::new();
+        let mut rest = path_key;
+        while let Some((folder, _)) = rest.rsplit_once(|c| separators.contains(&c)) {
+            let folder = folder.trim_end_matches(separators);
+            if folder.is_empty() {
+                break;
+            }
+            folders.push(folder.to_owned());
+            rest = folder;
+        }
+        folders
+    }
+
+    /// Whether any cached resource under `folder` (lowercased) bubbles.
+    fn has_bubbling_descendant(&self, folder: &str) -> bool {
+        let folder = folder.trim_end_matches(['/', std::path::MAIN_SEPARATOR]);
+        self.cache.iter().any(|(child, entries)| {
+            child.strip_prefix(folder).is_some_and(|rest| rest.starts_with(['/', '\\']) || rest.starts_with(std::path::MAIN_SEPARATOR))
+                && entries.values().any(|entry| entry.as_ref().and_then(|data| data.as_ref()).is_some_and(|data| data.bubble))
+        })
     }
 
     /// `onDidChange`: the resources' entries are dropped and asked for again at once (so folders keep their
@@ -88,12 +143,17 @@ impl Decorations {
 
     fn forget(&mut self, handle: u64, paths: Option<&[String]>) {
         match paths {
-            None => self.cache.values_mut().for_each(|entries| drop(entries.remove(&handle))),
+            None => {
+                self.cache.values_mut().for_each(|entries| drop(entries.remove(&handle)));
+                self.bubble_folders.clear();
+            }
             Some(paths) => {
                 for path in paths {
-                    if let Some(entries) = self.cache.get_mut(&key(path)) {
+                    let path_key = key(path);
+                    if let Some(entries) = self.cache.get_mut(&path_key) {
                         entries.remove(&handle);
                     }
+                    self.refresh_bubble(&path_key, false);
                 }
             }
         }
@@ -116,16 +176,19 @@ impl Decorations {
         let mut bubbled = false;
         if include_children {
             let separators = ['/', std::path::MAIN_SEPARATOR];
-            let folder = key(path);
-            let folder = folder.trim_end_matches(separators);
-            for (child, entries) in &self.cache {
-                if !child.strip_prefix(folder).is_some_and(|rest| rest.starts_with(separators)) {
-                    continue;
-                }
-                for (handle, entry) in entries {
-                    if let Some(Some(child_data)) = entry.as_ref().map(Option::as_ref).filter(|data| data.is_some_and(|data| data.bubble)) {
-                        bubbled = true;
-                        data.push((rank(handle), child_data));
+            let folder = key(path).trim_end_matches(separators).to_owned();
+            // The bubble index answers "any descendant?" without scanning the cache; the scan below only runs
+            // for a folder that does bubble (its children's data still joins the merge).
+            bubbled = self.bubble_folders.contains(&folder);
+            if bubbled {
+                for (child, entries) in &self.cache {
+                    if !child.strip_prefix(&folder).is_some_and(|rest| rest.starts_with(separators)) {
+                        continue;
+                    }
+                    for (handle, entry) in entries {
+                        if let Some(Some(child_data)) = entry.as_ref().map(Option::as_ref).filter(|data| data.is_some_and(|data| data.bubble)) {
+                            data.push((rank(handle), child_data));
+                        }
                     }
                 }
             }
@@ -180,8 +243,25 @@ impl Decorations {
             if entries.get(&handle) != Some(&None) {
                 continue;
             }
-            entries.insert(handle, Some(DecorationData::from_reply(&reply[id.to_string()])));
+            let data = DecorationData::from_reply(&reply[id.to_string()]);
+            let bubbles = data.as_ref().is_some_and(|data| data.bubble);
+            entries.insert(handle, Some(data));
+            self.refresh_bubble(&key(path), bubbles);
         }
+    }
+}
+
+#[cfg(test)]
+impl Decorations {
+    /// `bubble_folders` rebuilt from the cache: the index every write keeps in step.
+    fn bubble_folders_from_cache(&self) -> HashSet<String> {
+        let mut folders = HashSet::new();
+        for (path, entries) in &self.cache {
+            if entries.values().any(|entry| entry.as_ref().and_then(|data| data.as_ref()).is_some_and(|data| data.bubble)) {
+                folders.extend(Self::ancestors(path));
+            }
+        }
+        folders
     }
 }
 
@@ -190,6 +270,27 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn bubble(color: &str) -> DecorationData {
+        DecorationData { weight: 10, bubble: true, tooltip: None, letter: Some("M".to_owned()), color: Some(color.to_owned()) }
+    }
+
+    #[test]
+    fn the_bubble_index_tracks_every_write() {
+        let mut decorations = Decorations::default();
+        decorations.register(1);
+        decorations.set(1, "/w/src/a.ts", Some(bubble("c1")));
+        assert_eq!(decorations.bubble_folders, decorations.bubble_folders_from_cache());
+        assert!(decorations.decoration("/w/src", true).unwrap().bubbled);
+        decorations.set(1, "/w/src/a.ts", None);
+        assert_eq!(decorations.bubble_folders, decorations.bubble_folders_from_cache());
+        assert_eq!(decorations.decoration("/w/src", true), None);
+        decorations.set(1, "/w/src/a.ts", Some(bubble("c1")));
+        decorations.set(1, "/w/src/b.ts", Some(bubble("c2")));
+        decorations.changed(1, None);
+        assert!(decorations.bubble_folders.is_empty(), "a change of everything forgets the bubbles");
+        assert_eq!(decorations.bubble_folders, decorations.bubble_folders_from_cache());
+    }
 
     fn answer(decorations: &mut Decorations, replies: &[(&str, Value)]) {
         for (handle, requests) in decorations.take_requests() {

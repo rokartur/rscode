@@ -656,9 +656,15 @@ impl Workbench {
     }
 
     fn tree_row(&self, id: &'static str, tree: &CustomTree, item: &TreeItem, depth: usize, index: usize, focused: bool, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let foreground = self.foreground_or("sideBar.foreground");
+        let side_foreground = self.foreground_or("sideBar.foreground");
         let handle = item.handle.clone();
         let selected = tree.selection.contains(&handle);
+        // A selected row's twistie, icon, fallback label and badge take its selection foreground, as in Open Editors.
+        let (selection, selection_foreground) = match focused {
+            true => (self.color("list.activeSelectionBackground"), self.theme.color("list.activeSelectionForeground")),
+            false => (self.color("list.inactiveSelectionBackground"), self.theme.color("list.inactiveSelectionForeground")),
+        };
+        let foreground = if selected { selection_foreground.unwrap_or(side_foreground) } else { side_foreground };
         let is_focus = focused && tree.focus.as_ref() == Some(&handle);
         let expanded = tree.expanded.contains(&handle);
         let mut context = self.key_context(window);
@@ -678,10 +684,6 @@ impl Workbench {
             cx.stop_propagation();
             workbench.toggle_tree_item(id, &toggled, cx);
         }));
-        let (selection, selection_foreground) = match focused {
-            true => (self.color("list.activeSelectionBackground"), self.theme.color("list.activeSelectionForeground")),
-            false => (self.color("list.inactiveSelectionBackground"), self.theme.color("list.inactiveSelectionForeground")),
-        };
         let hover = self.tree_item_hover(id, tree, item);
         let checkbox = item.checked().map(|checked| self.tree_item_checkbox(id, &handle, checked, selected, cx));
         let label = self.tree_item_label(item);
@@ -690,6 +692,17 @@ impl Workbench {
             Value::Bool(true) => super::host_requests::uri_parts(&item.dto["resourceUri"]).ok().and_then(|(_, path)| path.parent().map(|folder| crate::quick_input::path_label(folder, self.workspace()))),
             _ => item.description(),
         };
+        // treeView.ts `TreeRenderer.renderElement`: an item with a `resourceUri` draws as a resource label
+        // (`setResource` with `fileDecorations` from `explorer.decorations`), so the resource's file decorations
+        // color its label and badge it, as in the explorer and Open Editors; a folder's includes its bubbling
+        // children. The rows ask while they draw (`file_decoration` notes the ask); the frame's end sends them.
+        let decoration = match super::host_requests::uri_parts(&item.dto["resourceUri"]) {
+            Ok(("file", path)) => self.file_decoration(&path, super::file_decorations::tree_item_is_dir(item)),
+            _ => None,
+        };
+        let (decoration_color, badge) = self.explorer_decoration(decoration.as_ref(), selected && focused, foreground, selection_foreground);
+        let badge_handle = handle.clone();
+        let badge = badge.map(|badge| badge.debug_selector(move || format!("tree-badge-{badge_handle}")));
         let clicked = handle.clone();
         let context_menu = context.clone();
         let menu_args = args.clone();
@@ -734,8 +747,9 @@ impl Workbench {
             .children(checkbox)
             .children(self.tree_item_icon(item, foreground).map(|icon| icon.ml(px(3.)).mr(px(6.))))
             // iconLabel.ts: the label shrinks with an ellipsis once its description is gone.
-            .child(div().min_w_0().truncate().when(item.strikethrough(), |label| label.line_through()).child(label))
+            .child(div().min_w_0().truncate().when(item.strikethrough(), |label| label.line_through()).when_some(decoration_color, |label, color| label.text_color(color)).child(label))
             .children(description.map(|description| super::icon_label::label_description().flex_1().min_w_0().truncate().opacity(0.7).child(description)))
+            .children(badge)
             .child(div().flex_none().ml_auto().invisible().group_hover(row_id, |actions| actions.visible()).when(selected || is_focus, |actions| actions.visible()).child(actions))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| workbench.tree_item_clicked(id, &clicked, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {

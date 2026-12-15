@@ -113,6 +113,17 @@ impl Workbench {
         decorations.decoration(&path.to_string_lossy(), is_dir)
     }
 
+    /// treeView.ts `TreeRenderer.renderElement` passes `explorer.decorations` as the resource label's
+    /// `fileDecorations`: the label's color and badge under those settings, with the focused selection's
+    /// foreground winning on a selected row in a focused list (the label inherits it; the badge must take it too).
+    pub(super) fn explorer_decoration(&self, decoration: Option<&Decoration>, selected_focused: bool, foreground: Rgba, selection_foreground: Option<Rgba>) -> (Option<Rgba>, Option<Div>) {
+        let color = self.decoration_color(decoration, self.setting("explorer.decorations.colors") != json!(false)).filter(|_| !selected_focused);
+        let badge_color = color.unwrap_or(foreground);
+        let badge = self.decoration_badge(decoration, badge_color).filter(|_| self.setting("explorer.decorations.badges") != json!(false));
+        let badge = badge.map(|badge| if selected_focused { badge.text_color(selection_foreground.unwrap_or(foreground)) } else { badge });
+        (color, badge)
+    }
+
     /// The label color of a decoration, when the label's `colors` option is on.
     pub(super) fn decoration_color(&self, decoration: Option<&Decoration>, colors: bool) -> Option<Rgba> {
         decoration.filter(|_| colors)?.color.as_deref().and_then(|color| self.theme.color(color))
@@ -130,6 +141,16 @@ impl Workbench {
         }
         let letter = decoration.letter.clone()?;
         Some(div().flex_none().ml(px(5.)).mr(px(8.)).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).opacity(0.75).text_color(color).child(letter))
+    }
+}
+
+/// treeView.ts `getFileKind`: the `file`/`folder` theme icon decides the kind first, the collapsible state only
+/// as the fallback, so an empty folder item still bubbles and a file item with children does not.
+pub(super) fn tree_item_is_dir(item: &crate::custom_tree::TreeItem) -> bool {
+    match item.theme_icon() {
+        Some("file") => false,
+        Some("folder") => true,
+        _ => item.collapsible != crate::custom_tree::Collapsible::None,
     }
 }
 
