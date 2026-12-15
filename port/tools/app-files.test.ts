@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
-import { copyHoisted } from './app-files.ts';
+import { copyHoisted, linkPackage } from './app-files.ts';
 
 // A pnpm store: each package in .pnpm/<name>@<version>/node_modules/<name>, its dependencies linked beside it.
 function pnpmPackage(store: string, name: string, version: string, dependencies: Record<string, string>) {
@@ -14,6 +15,29 @@ function pnpmPackage(store: string, name: string, version: string, dependencies:
 		symlinkSync(relative(dirname(at), join(store, `${dependency}@${dependencyVersion}/node_modules/${dependency}`)), at);
 	}
 }
+
+test('each built-in resolves its own language client and shares its protocol dependency', () => {
+	const app = realpathSync(mkdtempSync(join(tmpdir(), 'client-')));
+	try {
+		const store = join(app, 'node_modules/.pnpm');
+		pnpmPackage(store, 'vscode-languageclient', '1', { 'vscode-languageserver-protocol': '2' });
+		pnpmPackage(store, 'vscode-languageserver-protocol', '2', {});
+		const client = join(store, 'vscode-languageclient@1/node_modules/vscode-languageclient');
+		const protocol = join(store, 'vscode-languageserver-protocol@2/node_modules/vscode-languageserver-protocol');
+		writeFileSync(join(client, 'node.js'), "require('vscode')");
+		mkdirSync(join(client, 'node_modules/.bin'), { recursive: true });
+		for (const builtin of ['css-language-features', 'html-language-features']) {
+			const root = join(app, 'extensions', builtin);
+			const local = join(root, 'node_modules/vscode-languageclient');
+			linkPackage(client, local);
+			const entry = createRequire(join(root, 'extension.js')).resolve('vscode-languageclient/node');
+			expect(realpathSync(entry)).toBe(join(local, 'node.js'));
+			expect(realpathSync(createRequire(entry).resolve('vscode-languageserver-protocol/package.json'))).toBe(join(protocol, 'package.json'));
+		}
+	} finally {
+		rmSync(app, { recursive: true, force: true });
+	}
+});
 
 test('copyHoisted lays out real folders as npm hoists them, nesting a second version and ending cycles', () => {
 	const tmp = mkdtempSync(join(tmpdir(), 'hoist-'));

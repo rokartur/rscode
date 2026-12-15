@@ -65,7 +65,7 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 		}
 		const copied = copyDependencies(source, names);
 		for (const [name, path] of copied) {
-			link(path, join(root, 'node_modules', name));
+			linkPackage(path, join(root, 'node_modules', name));
 		}
 		return copied;
 	};
@@ -335,6 +335,18 @@ function resolvePackage(name: string, from: string): string | undefined {
 		if (dir === dirname(dir)) {
 			return undefined;
 		}
+	}
+}
+
+export function linkPackage(target: string, at: string) {
+	// Upstream bundles vscode-languageclient into each built-in. VSCodeNodeModuleFactory identifies the
+	// extension calling require('vscode') by its real path, so only the client's dependencies can be shared.
+	if (basename(at) === 'vscode-languageclient') {
+		// Skip pnpm's local node_modules/.bin before linking the entry's dependency directory.
+		cpSync(target, at, { recursive: true, filter: source => basename(source) !== 'node_modules' });
+		link(dirname(target), join(at, 'node_modules'));
+	} else {
+		link(target, at);
 	}
 }
 
