@@ -298,7 +298,7 @@ impl Workbench {
         let (_, path) = super::host_requests::uri_parts(&link.resource).ok()?;
         let lines: Vec<String> = match open {
             Some(editor) => editor.document().lines.clone(),
-            None => std::fs::read_to_string(&path).ok()?.split('\n').map(|line| line.trim_end_matches('\r').to_string()).collect(),
+            None => vfs::fs::read_to_string(&path).ok()?.split('\n').map(|line| line.trim_end_matches('\r').to_string()).collect(),
         };
         let range = link.range;
         let start = range.start.0;

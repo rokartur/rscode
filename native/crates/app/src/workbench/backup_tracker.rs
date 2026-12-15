@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::channel::oneshot;
 use gpui::{App, Context, Task, Window};
@@ -107,7 +107,7 @@ pub(super) fn backup_home(user_data: &Path, workspace: BackupWorkspace) -> PathB
 }
 
 fn rand_below_1000() -> u32 {
-    std::collections::hash_map::RandomState::new().hash_one(std::process::id()) as u32 % 1000
+    std::collections::hash_map::RandomState::new().hash_one(vfs::process::id()) as u32 % 1000
 }
 
 fn file_uri(path: &Path) -> String {
@@ -429,7 +429,7 @@ impl Workbench {
         tracker.notebooks = DocumentBackups::default();
         if let Some(home) = &tracker.home {
             for backup in backups::list(home) {
-                let _ = std::fs::remove_file(backup);
+                let _ = vfs::fs::remove_file(backup);
             }
         }
     }
@@ -461,7 +461,7 @@ fn model_uri(model: &OpenEditor) -> Uri {
 
 /// textFileEditorModel.ts `backup` meta: the file's `mtime`, `ctime`, `size`, `etag` and whether it is orphaned.
 pub(super) fn file_meta(path: &Path, orphaned: bool) -> Option<Value> {
-    let metadata = std::fs::metadata(path).ok()?;
+    let metadata = vfs::fs::metadata(path).ok()?;
     let millis = |time: std::io::Result<SystemTime>| time.ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |since| since.as_millis() as u64);
     let (mtime, ctime, size) = (millis(metadata.modified()), millis(metadata.created()), metadata.len());
     Some(json!({ "mtime": mtime, "ctime": ctime, "size": size, "etag": etag(mtime, size), "orphaned": orphaned }))

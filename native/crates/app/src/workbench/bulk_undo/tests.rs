@@ -13,13 +13,13 @@ use crate::workbench::Workbench;
 fn one_undo_takes_back_a_workspace_edit_in_every_file(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-bulk-undo-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-bulk-undo-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
-    std::fs::write(&a, "alpha").unwrap();
-    std::fs::write(&b, "beta").unwrap();
+    vfs::fs::write(&a, "alpha").unwrap();
+    vfs::fs::write(&b, "beta").unwrap();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
@@ -56,7 +56,7 @@ fn one_undo_takes_back_a_workspace_edit_in_every_file(cx: &mut TestAppContext) {
     run("undo", cx);
     answer(1, cx);
     assert_eq!(texts(cx), ["alpha", "2beta"]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// bulkEditService.ts gives the file and text edits of one `workspace.applyEdit` one `UndoRedoGroup`: undo in the
@@ -67,11 +67,11 @@ fn undo_runs_the_file_edits_of_the_same_workspace_edit(cx: &mut TestAppContext) 
 
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-group-undo-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-group-undo-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let (a, c) = (dir.join("a.txt"), dir.join("c.txt"));
-    std::fs::write(&a, "alpha").unwrap();
+    vfs::fs::write(&a, "alpha").unwrap();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
@@ -91,7 +91,7 @@ fn undo_runs_the_file_edits_of_the_same_workspace_edit(cx: &mut TestAppContext) 
         workbench.apply_workspace_text_edits(&edit, &json!([]), group, None, cx).unwrap();
     });
     let text = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &a).unwrap().document().lines[0].clone());
-    assert_eq!((text(cx).as_str(), c.exists()), ("1alpha", true));
+    assert_eq!((text(cx).as_str(), vfs::exists(&c)), ("1alpha", true));
 
     let run = |id: &str, cx: &mut gpui::VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(id, Vec::new(), window, cx)));
@@ -99,10 +99,10 @@ fn undo_runs_the_file_edits_of_the_same_workspace_edit(cx: &mut TestAppContext) 
     };
     run("undo", cx);
     assert!(!cx.has_pending_prompt(), "an element of a group with others ready does not ask");
-    assert_eq!((text(cx).as_str(), c.exists()), ("alpha", false));
+    assert_eq!((text(cx).as_str(), vfs::exists(&c)), ("alpha", false));
     run("redo", cx);
-    assert_eq!((text(cx).as_str(), c.exists()), ("1alpha", true));
-    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!((text(cx).as_str(), vfs::exists(&c)), ("1alpha", true));
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Rename preview's `apply_workspace_edit`: file, text and file edits in one group. Undo runs them last first, the
@@ -113,11 +113,11 @@ fn a_text_element_between_two_file_elements_of_one_group(cx: &mut TestAppContext
 
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-mixed-group-undo-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-mixed-group-undo-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let (a, c, d) = (dir.join("a.txt"), dir.join("c.txt"), dir.join("d.txt"));
-    std::fs::write(&a, "alpha").unwrap();
+    vfs::fs::write(&a, "alpha").unwrap();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
@@ -135,7 +135,7 @@ fn a_text_element_between_two_file_elements_of_one_group(cx: &mut TestAppContext
         workbench.apply_workspace_text_edits(&edit, &json!([]), group, None, cx).unwrap();
         workbench.push_file_undo(operations::apply(&mut files::disk::Disk, vec![create(&d)], Some(group)).unwrap());
     });
-    let state = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.editors.model("file", &a).unwrap().document().lines[0].clone(), c.exists(), d.exists()));
+    let state = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.editors.model("file", &a).unwrap().document().lines[0].clone(), vfs::exists(&c), vfs::exists(&d)));
     assert_eq!(state(cx), ("1alpha".into(), true, true));
 
     let run = |id: &str, cx: &mut gpui::VisualTestContext| {
@@ -146,7 +146,7 @@ fn a_text_element_between_two_file_elements_of_one_group(cx: &mut TestAppContext
     assert_eq!(state(cx), ("alpha".into(), false, false));
     run("redo", cx);
     assert_eq!(state(cx), ("1alpha".into(), true, true));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// modelUndoRedoParticipant.ts `prepareUndoRedo`: a multi-model element whose file was closed (and saved) loads the
@@ -155,13 +155,13 @@ fn a_text_element_between_two_file_elements_of_one_group(cx: &mut TestAppContext
 fn undo_across_files_loads_the_closed_files_model_again(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-prepare-undo-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-prepare-undo-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
-    std::fs::write(&a, "alpha").unwrap();
-    std::fs::write(&b, "beta").unwrap();
+    vfs::fs::write(&a, "alpha").unwrap();
+    vfs::fs::write(&b, "beta").unwrap();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
@@ -176,7 +176,7 @@ fn undo_across_files_loads_the_closed_files_model_again(cx: &mut TestAppContext)
     let edits = json!([edit(&a, "1"), edit(&b, "2")]);
     workbench.update(cx, |workbench, cx| {
         workbench.apply_workspace_text_edits(&edits, &json!([]), files::operations::new_undo_group(), None, cx).unwrap();
-        std::fs::write(&b, "2beta").unwrap();
+        vfs::fs::write(&b, "2beta").unwrap();
         workbench.editors.model_mut("file", &b).unwrap().mark_saved();
         let index = workbench.editors.editors.iter().position(|editor| editor.document().is("file", &b)).unwrap();
         workbench.editors.close(index);
@@ -189,7 +189,7 @@ fn undo_across_files_loads_the_closed_files_model_again(cx: &mut TestAppContext)
     cx.run_until_parked();
     let text = |path: &Path, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.model("file", path).map(|model| model.document().lines[0].clone()));
     assert_eq!([text(&a, cx), text(&b, cx)], [Some("alpha".into()), Some("beta".into())]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// modelService.ts `_schemaShouldMaintainUndoRedoElements` keeps `vscode-userdata` stacks too, and
@@ -198,13 +198,13 @@ fn undo_across_files_loads_the_closed_files_model_again(cx: &mut TestAppContext)
 fn undo_across_files_loads_a_closed_user_data_model_again(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-prepare-undo-user-data-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-prepare-undo-user-data-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (a, b) = (dir.join("a.txt"), dir.join("User/b.txt"));
-    std::fs::write(&a, "alpha").unwrap();
-    std::fs::write(&b, "beta").unwrap();
+    vfs::fs::write(&a, "alpha").unwrap();
+    vfs::fs::write(&b, "beta").unwrap();
     let user_data = files::user_data::SCHEME;
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -220,7 +220,7 @@ fn undo_across_files_loads_a_closed_user_data_model_again(cx: &mut TestAppContex
     let edits = json!([edit("file", &a, "1"), edit(user_data, &b, "2")]);
     workbench.update(cx, |workbench, cx| {
         workbench.apply_workspace_text_edits(&edits, &json!([]), files::operations::new_undo_group(), None, cx).unwrap();
-        std::fs::write(&b, "2beta").unwrap();
+        vfs::fs::write(&b, "2beta").unwrap();
         workbench.editors.model_mut(user_data, &b).unwrap().mark_saved();
         let index = workbench.editors.editors.iter().position(|editor| editor.document().is(user_data, &b)).unwrap();
         workbench.editors.close(index);
@@ -233,5 +233,5 @@ fn undo_across_files_loads_a_closed_user_data_model_again(cx: &mut TestAppContex
     cx.run_until_parked();
     let text = |scheme: &str, path: &Path, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.model(scheme, path).map(|model| model.document().lines[0].clone()));
     assert_eq!([text("file", &a, cx), text(user_data, &b, cx)], [Some("alpha".into()), Some("beta".into())]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

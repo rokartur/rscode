@@ -4,7 +4,7 @@
 //! `keep_awake_until` is ahead. No telemetry is sent (port/notes.md Privacy), so with `update.restartWhenIdle` off
 //! nothing runs, as upstream's does at telemetry level NONE, and the outcomes upstream reports are not kept.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use crate::workbench::unattended_restart::{Readiness, describe_blockers};
 

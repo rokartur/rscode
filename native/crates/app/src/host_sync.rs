@@ -1098,12 +1098,12 @@ mod tests {
         use exthost::scan::scan_builtin_extensions;
         use exthost::session::{Session, SessionPaths, init_data, workspace_data};
         use exthost::{ExtensionHost, HostOptions, Runtime};
-        use std::time::{Duration, Instant};
+        use web_time::{Duration, Instant};
 
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-        let folder = std::env::temp_dir().join(format!("code-gpui-live-{}", std::process::id()));
-        std::fs::create_dir_all(folder.join("src")).unwrap();
-        std::fs::write(folder.join("src/main.ts"), "export const answer = 42;\n").unwrap();
+        let folder = vfs::env::temp_dir().join(format!("code-gpui-live-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(folder.join("src")).unwrap();
+        vfs::fs::write(folder.join("src/main.ts"), "export const answer = 42;\n").unwrap();
         // Built extensions, as main.rs reads them; port/tools/pixel-check points this at the reference checkout.
         let extensions_dir = std::env::var_os("VSCODE_GPUI_EXTENSIONS").map(PathBuf::from).unwrap_or_else(|| app_root.join("extensions"));
         let extensions = scan_builtin_extensions(&extensions_dir).unwrap();
@@ -1153,12 +1153,12 @@ mod tests {
 
         let was_dirty = group.active().unwrap().is_dirty();
         let editor = group.active_mut().unwrap();
-        std::fs::write(&editor.document().path, editor.saved_bytes()).unwrap();
+        vfs::fs::write(&editor.document().path, editor.saved_bytes()).unwrap();
         editor.mark_saved();
         sync.send_saved(&group, group.active().unwrap(), was_dirty);
         forward(&mut session);
         assert!(!session.log.console.iter().any(|line| line.starts_with("[unexpected]")), "{:#?}", session.log.console);
-        std::fs::remove_dir_all(folder).unwrap();
+        vfs::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

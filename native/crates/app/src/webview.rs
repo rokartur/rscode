@@ -33,6 +33,18 @@ mod windows;
 use windows::Native;
 #[cfg(target_os = "windows")]
 pub use windows::{ClipView, Retained, View, place, supported};
+#[cfg(target_family = "wasm")]
+mod web;
+#[cfg(target_family = "wasm")]
+use web::Native;
+#[cfg(target_family = "wasm")]
+pub use web::{ClipView, DomPreview, Retained, View, keep_preview_holes, place, preview_hole, supported};
+
+/// The browser's holes in a preview (`Workbench::preview_hole`): of the quick input, of the notifications, and of the first
+/// level of a menu (the next ones follow it).
+pub const QUICK_INPUT_HOLE: u32 = 1;
+pub const TOASTS_HOLE: u32 = 2;
+pub const MENU_HOLE: u32 = 10;
 
 /// A key the host page left unhandled (`did-keydown`), dispatched in GPUI.
 #[cfg(not(target_os = "linux"))]
@@ -61,11 +73,13 @@ const RESOURCE_AUTHORITY: &str = "vscode-resource.vscode-cdn.net";
 const HOST_SITE: &str = "vscode-webview.vscode-cdn.net";
 /// `window.origin` of the Electron workbench, which index.html hashes into the host name.
 const PARENT_ORIGIN: &str = "vscode-file://vscode-app";
+#[cfg_attr(target_family = "wasm", allow(dead_code, reason = "the browser has no native view to ask for a resource or post a message"))]
 const MESSAGE_HANDLER: &str = "vscodeWebviewHost";
 /// WebKit blocks every http load in the https host page, loopback included, where Chromium lets loopback through (the
 /// Simple Browser's dev servers). With `http` registered secure, these content rules block the rest: http stays loopback
 /// only. A rule ends at `(:port)?/` so `http://localhost:1@evil.com/` (a user name) does not match. WebView2 is Chromium.
 #[cfg(not(target_os = "windows"))]
+#[cfg_attr(target_family = "wasm", allow(dead_code, reason = "the browser has no native view to ask for a resource or post a message"))]
 const HTTP_LOOPBACK_ONLY_RULES: &str = r#"[
     { "trigger": { "url-filter": "^http:" }, "action": { "type": "block" } },
     { "trigger": { "url-filter": "^http://localhost(:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } },
@@ -253,6 +267,7 @@ struct Resources {
     events: UnboundedSender<WebviewEvent>,
 }
 
+#[cfg_attr(target_family = "wasm", allow(dead_code, reason = "the browser has no native view to ask for a resource or post a message"))]
 impl Resources {
     /// A `{ channel, data }` text the bridge script posted to the native message handler.
     fn receive(&self, text: &str) {
@@ -271,7 +286,7 @@ impl Resources {
             // `join` puts a drive (`C:/`) or UNC path in place of pre_dir: only plain names stay inside it.
             let inside = Path::new(name).components().all(|component| matches!(component, Component::Normal(_)));
             let file = self.pre_dir.join(name);
-            respond(match inside.then(|| std::fs::read(&file)) {
+            respond(match inside.then(|| vfs::fs::read(&file)) {
                 Some(Ok(bytes)) => (200, vec![("Content-Type", mime_type(&file).to_string())], bytes),
                 _ => (404, Vec::new(), Vec::new()),
             });
@@ -289,7 +304,7 @@ impl Resources {
             return true;
         }
         if resource.scheme == "file" {
-            let bytes = std::fs::read(crate::uri::fs_path(&resource.scheme, &resource.authority, &resource.path)).ok();
+            let bytes = vfs::fs::read(crate::uri::fs_path(&resource.scheme, &resource.authority, &resource.path)).ok();
             respond(resource_response(&resource.path, bytes, range.as_deref()));
             return true;
         }
@@ -303,6 +318,7 @@ impl Resources {
 
 /// The standard reason phrase of a status `Resources::serve` answers with; 405 is the Linux proxy's other answer.
 #[cfg(not(target_os = "macos"))]
+#[cfg_attr(target_family = "wasm", allow(dead_code, reason = "the browser has no native view to ask for a resource or post a message"))]
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
@@ -428,7 +444,7 @@ fn is_contained_on(resource: &files::Resource, roots: &[files::Resource], window
     if files::unc::check_unc_access(Path::new(&path)).is_err() {
         return false;
     }
-    match (std::fs::canonicalize(&path), std::fs::canonicalize(fs_path(root))) {
+    match (vfs::fs::canonicalize(&path), vfs::fs::canonicalize(fs_path(root))) {
         (Ok(real), Ok(real_root)) => real.starts_with(real_root),
         _ => true,
     }
@@ -646,6 +662,7 @@ const SIZES: [(&str, &str); 49] = [
 /// Extension messages travel as extHostWebviewMessaging.ts serializes them: JSON text with
 /// `$$vscode_array_buffer_reference$$` objects, the ArrayBuffers beside it as base64. `edit_context.js` adds the
 /// EditContext WebKit lacks to the extension frames.
+#[cfg_attr(target_family = "wasm", allow(dead_code, reason = "the browser has no native view to ask for a resource or post a message"))]
 const BRIDGE_SCRIPT: &str = concat!(
     r#"(() => {
   const native = window.webkit.messageHandlers.vscodeWebviewHost;
@@ -922,15 +939,15 @@ mod tests {
 
     #[test]
     fn serves_only_files_inside_pre_dir_and_the_roots() {
-        let dir = std::env::temp_dir().join(format!("rscode-webview-serve-{}", std::process::id()));
+        let dir = vfs::env::temp_dir().join(format!("rscode-webview-serve-{}", vfs::process::id()));
         let (pre_dir, root, outside) = (dir.join("pre"), dir.join("root"), dir.join("outside"));
         for folder in [&pre_dir, &root, &outside] {
-            std::fs::create_dir_all(folder).unwrap();
+            vfs::fs::create_dir_all(folder).unwrap();
         }
-        std::fs::write(pre_dir.join("index.html"), "host").unwrap();
-        std::fs::write(pre_dir.join("a..b.js"), "dots").unwrap();
-        std::fs::write(root.join("a.png"), "inside").unwrap();
-        std::fs::write(outside.join("secret"), "secret").unwrap();
+        vfs::fs::write(pre_dir.join("index.html"), "host").unwrap();
+        vfs::fs::write(pre_dir.join("a..b.js"), "dots").unwrap();
+        vfs::fs::write(root.join("a.png"), "inside").unwrap();
+        vfs::fs::write(outside.join("secret"), "secret").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(outside.join("secret"), root.join("link")).unwrap();
         let (events, _receiver) = futures::channel::mpsc::unbounded();
@@ -955,7 +972,7 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(status(&resource_host, &format!("/{}/link", root_path.trim_start_matches('/'))).map(|(status, _)| status), Some(401), "a link out of the root resolves outside it");
         assert_eq!(status("example.com", "/a"), None, "another host goes to the network");
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

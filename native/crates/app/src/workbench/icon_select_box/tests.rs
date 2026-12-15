@@ -90,6 +90,6 @@ fn a_registered_icon_takes_its_codicons_search_terms() {
 /// The icon-picker ui-pair drew 15px X glyphs where the reference draws 12px: the codicon span's font wins.
 #[test]
 fn the_grid_draws_glyphs_at_the_codicon_font_size() {
-    let css = std::fs::read_to_string(std::path::Path::new(env!("VSCODE_SRC")).join("src/vs/base/browser/ui/codicons/codicon/codicon.css")).unwrap();
+    let css = vfs::fs::read_to_string(std::path::Path::new(env!("VSCODE_SRC")).join("src/vs/base/browser/ui/codicons/codicon/codicon.css")).unwrap();
     assert!(css.contains(&format!("font: normal normal normal {GLYPH_SIZE}px/1 codicon;")));
 }

@@ -3,11 +3,13 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use web_time::SystemTime;
 
 #[cfg(unix)]
 use crate::EXECUTABLE;
-use crate::{DIRECTORY, FILE, FileSystem, LOCKED, Resource, Result, SYMBOLIC_LINK, Stat};
+#[cfg(not(target_family = "wasm"))]
+use crate::LOCKED;
+use crate::{DIRECTORY, FILE, FileSystem, Resource, Result, SYMBOLIC_LINK, Stat};
 use crate::{FILE_EXISTS, FILE_IS_A_DIRECTORY, FILE_NOT_A_DIRECTORY, FILE_NOT_FOUND, NO_PERMISSIONS, UNAVAILABLE, UNKNOWN, provider_error};
 
 /// diskFileSystemProviderClient.ts on macOS: FileReadWrite, FileOpenReadWriteClose, FileReadStream, FileFolderCopy,
@@ -58,10 +60,10 @@ fn path(resource: &Resource) -> Result<PathBuf> {
 
 /// `SymlinkSupport.stat`: follows a link and marks it; `ctime` is the birth time.
 pub fn stat_path(path: &Path) -> Result<Stat> {
-    let link = std::fs::symlink_metadata(path).map_err(|err| io_error(err, "lstat", path))?;
+    let link = vfs::fs::symlink_metadata(path).map_err(|err| io_error(err, "lstat", path))?;
     let is_link = link.file_type().is_symlink();
     let (metadata, dangling) = match is_link {
-        true => match std::fs::metadata(path) {
+        true => match vfs::fs::metadata(path) {
             Ok(target) => (target, false),
             Err(err) if err.kind() == ErrorKind::NotFound => (link, true),
             Err(err) => return Err(io_error(err, "stat", path)),
@@ -83,7 +85,7 @@ pub fn stat_path(path: &Path) -> Result<Stat> {
 }
 
 #[cfg(unix)]
-fn permissions(metadata: &std::fs::Metadata) -> Option<u32> {
+fn permissions(metadata: &vfs::fs::Metadata) -> Option<u32> {
     use std::os::unix::fs::PermissionsExt;
     let mode = metadata.permissions().mode();
     let mut permissions = None;
@@ -98,15 +100,21 @@ fn permissions(metadata: &std::fs::Metadata) -> Option<u32> {
 
 /// libuv maps only the read-only attribute into `mode`, and Node's `S_IX*` are undefined on win32: never Executable.
 #[cfg(windows)]
-fn permissions(metadata: &std::fs::Metadata) -> Option<u32> {
+fn permissions(metadata: &vfs::fs::Metadata) -> Option<u32> {
     write_locked(metadata).then_some(LOCKED)
 }
 
+/// A page's files carry no mode.
+#[cfg(target_family = "wasm")]
+fn permissions(_metadata: &vfs::fs::Metadata) -> Option<u32> {
+    None
+}
+
 /// diskFileSystemProvider.ts `stat`'s Locked: no owner write bit, on Windows the read-only attribute.
-pub fn write_locked(metadata: &std::fs::Metadata) -> bool {
+pub fn write_locked(metadata: &vfs::fs::Metadata) -> bool {
     #[cfg(unix)]
     return std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o200 == 0;
-    #[cfg(windows)]
+    #[cfg(not(unix))]
     return metadata.permissions().readonly();
 }
 
@@ -120,7 +128,7 @@ pub fn fs_path(resource: &Resource) -> PathBuf {
 }
 
 pub(crate) fn validate_write(file: &Path, create: bool, overwrite: bool) -> Result<()> {
-    match (file.exists(), overwrite, create) {
+    match (vfs::exists(&file), overwrite, create) {
         (true, false, _) => Err(provider_error(FILE_EXISTS, "File already exists")),
         (false, _, false) => Err(provider_error(FILE_NOT_FOUND, "File does not exist")),
         _ => Ok(()),
@@ -148,20 +156,20 @@ fn validate_move_copy(from: &Path, to: &Path, copy: bool, overwrite: bool) -> Re
 
 /// pfs.ts `copy` with `preserveSymlinks`: links are recreated, not followed.
 fn copy_entry(source: &Path, target: &Path) -> Result<()> {
-    let metadata = std::fs::symlink_metadata(source).map_err(|err| io_error(err, "lstat", source))?;
+    let metadata = vfs::fs::symlink_metadata(source).map_err(|err| io_error(err, "lstat", source))?;
     if metadata.file_type().is_symlink() {
-        let link = std::fs::read_link(source).map_err(|err| io_error(err, "readlink", source))?;
+        let link = vfs::fs::read_link(source).map_err(|err| io_error(err, "readlink", source))?;
         return symlink(&link, source, target).map_err(|err| io_error(err, "symlink", target));
     }
     if !metadata.is_dir() {
-        return std::fs::copy(source, target).map(|_| ()).map_err(|err| io_error(err, "copyfile", source));
+        return vfs::fs::copy(source, target).map(|_| ()).map_err(|err| io_error(err, "copyfile", source));
     }
-    match std::fs::create_dir(target) {
+    match vfs::fs::create_dir(target) {
         Err(err) if err.kind() != ErrorKind::AlreadyExists => return Err(io_error(err, "mkdir", target)),
         _ => {}
     }
-    std::fs::set_permissions(target, metadata.permissions()).map_err(|err| io_error(err, "chmod", target))?;
-    for entry in std::fs::read_dir(source).map_err(|err| io_error(err, "scandir", source))?.flatten() {
+    vfs::fs::set_permissions(target, metadata.permissions()).map_err(|err| io_error(err, "chmod", target))?;
+    for entry in vfs::fs::read_dir(source).map_err(|err| io_error(err, "scandir", source))?.flatten() {
         copy_entry(&entry.path(), &target.join(entry.file_name()))?;
     }
     Ok(())
@@ -170,6 +178,11 @@ fn copy_entry(source: &Path, target: &Path) -> Result<()> {
 #[cfg(unix)]
 fn symlink(link: &Path, _source: &Path, target: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(link, target)
+}
+
+#[cfg(target_family = "wasm")]
+fn symlink(_link: &Path, _source: &Path, _target: &Path) -> std::io::Result<()> {
+    Err(ErrorKind::Unsupported.into())
 }
 
 #[cfg(unix)]
@@ -182,7 +195,7 @@ const O_NONBLOCK: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
 fn read_named_pipe(file: &Path, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
-    let mut pipe = std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(file).map_err(|err| io_error(err, "open", file))?;
+    let mut pipe = vfs::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(file).map_err(|err| io_error(err, "open", file))?;
     let mut content = Vec::new();
     let mut chunk = vec![0; 64 * 1024];
     let mut retry_delay = 10;
@@ -214,7 +227,7 @@ fn write_named_pipe(file: &Path, content: &[u8]) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     const ENXIO: i32 = 6;
-    let opened = std::fs::OpenOptions::new().write(true).custom_flags(O_NONBLOCK).open(file);
+    let opened = vfs::fs::OpenOptions::new().write(true).custom_flags(O_NONBLOCK).open(file);
     let mut pipe = match opened {
         Ok(pipe) => pipe,
         Err(err) if err.raw_os_error() == Some(ENXIO) => return Err(provider_error(UNAVAILABLE, "Named pipe has no reader")),
@@ -241,7 +254,7 @@ fn write_named_pipe(file: &Path, content: &[u8]) -> Result<()> {
 /// Node's `fs.symlink` without a type on Windows: a directory link when the target is a directory.
 #[cfg(windows)]
 fn symlink(link: &Path, source: &Path, target: &Path) -> std::io::Result<()> {
-    match std::fs::metadata(source).is_ok_and(|metadata| metadata.is_dir()) {
+    match vfs::fs::metadata(source).is_ok_and(|metadata| metadata.is_dir()) {
         true => std::os::windows::fs::symlink_dir(link, target),
         false => std::os::windows::fs::symlink_file(link, target),
     }
@@ -259,7 +272,7 @@ impl FileSystem for Disk {
     /// Links report their target's type; entries that fail to stat are left out.
     fn read_dir(&mut self, resource: &Resource) -> Result<Vec<(String, u32)>> {
         let folder = &path(resource)?;
-        let entries = std::fs::read_dir(folder).map_err(|err| io_error(err, "scandir", folder))?;
+        let entries = vfs::fs::read_dir(folder).map_err(|err| io_error(err, "scandir", folder))?;
         let mut children = Vec::new();
         for entry in entries.flatten() {
             let Ok(child) = stat_path(&entry.path()) else { continue };
@@ -271,7 +284,7 @@ impl FileSystem for Disk {
     /// `openFileForRead`: a folder or anything but a regular file or a named pipe is refused.
     fn read_file(&mut self, resource: &Resource, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>> {
         let file = &path(resource)?;
-        let metadata = std::fs::metadata(file).map_err(|err| io_error(err, "open", file))?;
+        let metadata = vfs::fs::metadata(file).map_err(|err| io_error(err, "open", file))?;
         if metadata.is_dir() {
             return Err(provider_error(FILE_IS_A_DIRECTORY, "File is a directory"));
         }
@@ -284,28 +297,33 @@ impl FileSystem for Disk {
         if !metadata.is_file() {
             return Err(provider_error(UNAVAILABLE, "File is not a regular file"));
         }
-        std::fs::read(file).map_err(|err| io_error(err, "read", file))
+        vfs::fs::read(file).map_err(|err| io_error(err, "read", file))
     }
 
     fn write_file(&mut self, resource: &Resource, content: &[u8], create: bool, overwrite: bool) -> Result<()> {
         let file = &path(resource)?;
         validate_write(file, create, overwrite)?;
         #[cfg(unix)]
-        if std::fs::metadata(file).is_ok_and(|metadata| std::os::unix::fs::FileTypeExt::is_fifo(&metadata.file_type())) {
+        if vfs::fs::metadata(file).is_ok_and(|metadata| std::os::unix::fs::FileTypeExt::is_fifo(&metadata.file_type())) {
             return write_named_pipe(file, content);
         }
-        std::fs::write(file, content).map_err(|err| io_error(err, "open", file))
+        vfs::fs::write(file, content).map_err(|err| io_error(err, "open", file))
     }
 
     fn mkdir(&mut self, resource: &Resource) -> Result<()> {
         let folder = &path(resource)?;
-        std::fs::create_dir(folder).map_err(|err| io_error(err, "mkdir", folder))
+        vfs::fs::create_dir(folder).map_err(|err| io_error(err, "mkdir", folder))
     }
 
     /// `use_trash` moves the item to the Trash as Electron's `shell.trashItem` (NSFileManager `trashItemAtURL`;
     /// on Linux the freedesktop.org trash, as GIO's `g_file_trash` that Electron calls there).
     fn delete(&mut self, resource: &Resource, recursive: bool, use_trash: bool) -> Result<()> {
         let target = &path(resource)?;
+        #[cfg(target_family = "wasm")]
+        if use_trash {
+            return Err(provider_error(UNKNOWN, "the browser has no trash".to_owned()));
+        }
+        #[cfg(not(target_family = "wasm"))]
         if use_trash {
             #[cfg_attr(not(target_os = "macos"), allow(unused_mut, reason = "only macOS sets a delete method"))]
             let mut context = trash::TrashContext::default();
@@ -313,11 +331,11 @@ impl FileSystem for Disk {
             trash::macos::TrashContextExtMacos::set_delete_method(&mut context, trash::macos::DeleteMethod::NsFileManager);
             return context.delete(target).map_err(|err| provider_error(UNKNOWN, err.to_string()));
         }
-        let is_dir = std::fs::symlink_metadata(target).is_ok_and(|metadata| metadata.is_dir());
+        let is_dir = vfs::fs::symlink_metadata(target).is_ok_and(|metadata| metadata.is_dir());
         let removed = match (is_dir, recursive) {
-            (true, true) => std::fs::remove_dir_all(target),
-            (true, false) => std::fs::remove_dir(target),
-            (false, _) => std::fs::remove_file(target),
+            (true, true) => vfs::fs::remove_dir_all(target),
+            (true, false) => vfs::fs::remove_dir(target),
+            (false, _) => vfs::fs::remove_file(target),
         };
         removed.map_err(|err| io_error(err, if is_dir { "rmdir" } else { "unlink" }, target))
     }
@@ -328,7 +346,7 @@ impl FileSystem for Disk {
             return Ok(());
         }
         validate_move_copy(from, to, false, overwrite)?;
-        std::fs::rename(from, to).map_err(|err| io_error(err, "rename", from))
+        vfs::fs::rename(from, to).map_err(|err| io_error(err, "rename", from))
     }
 
     fn copy(&mut self, from: &Resource, to: &Resource, overwrite: bool) -> Result<()> {

@@ -24,11 +24,11 @@ fn open_with_host<'a>(cx: &'a mut TestAppContext, name: &str, text: &str, settin
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     static OPENED: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!("code-gpui-readonly-{}-{}", std::process::id(), OPENED.fetch_add(1, Ordering::Relaxed)));
-    std::fs::create_dir_all(dir.join(".vscode")).unwrap();
-    std::fs::write(dir.join(".vscode/settings.json"), settings_json).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-readonly-{}-{}", vfs::process::id(), OPENED.fetch_add(1, Ordering::Relaxed)));
+    vfs::fs::create_dir_all(dir.join(".vscode")).unwrap();
+    vfs::fs::write(dir.join(".vscode/settings.json"), settings_json).unwrap();
     let file = dir.join(name);
-    std::fs::write(&file, text).unwrap();
+    vfs::fs::write(&file, text).unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
@@ -67,19 +67,19 @@ fn the_session_commands_set_toggle_and_reset_the_override(cx: &mut TestAppContex
     assert_eq!(readonly_of(&workbench, cx, &file), None);
     run(&workbench, cx, "workbench.action.files.resetActiveEditorReadonlyInSession");
     assert_eq!(readonly_of(&workbench, cx, &file), None);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
 fn include_minus_exclude_then_permissions_decide_and_the_session_wins(cx: &mut TestAppContext) {
     let settings = r#"{"files.readonlyInclude": {"**/*.txt": true}, "files.readonlyExclude": {"keep.txt": true}, "files.readonlyFromPermissions": true}"#;
     let (workbench, cx, dir) = open(cx, "ro.txt", "a", settings);
-    std::fs::write(dir.join("keep.txt"), "").unwrap();
+    vfs::fs::write(dir.join("keep.txt"), "").unwrap();
     let locked = dir.join("locked.md");
-    std::fs::write(&locked, "").unwrap();
-    let mut permissions = std::fs::metadata(&locked).unwrap().permissions();
+    vfs::fs::write(&locked, "").unwrap();
+    let mut permissions = vfs::fs::metadata(&locked).unwrap().permissions();
     permissions.set_readonly(true);
-    std::fs::set_permissions(&locked, permissions.clone()).unwrap();
+    vfs::fs::set_permissions(&locked, permissions.clone()).unwrap();
     assert_eq!(readonly_of(&workbench, cx, &dir.join("ro.txt")), Some(Readonly::Configured));
     assert_eq!(readonly_of(&workbench, cx, &dir.join("keep.txt")), None, "readonlyExclude wins over readonlyInclude");
     assert_eq!(readonly_of(&workbench, cx, &dir.join(".vscode/settings.json")), None);
@@ -90,8 +90,8 @@ fn include_minus_exclude_then_permissions_decide_and_the_session_wins(cx: &mut T
     assert_eq!(readonly_of(&workbench, cx, &dir.join("ro.txt")), None, "the session override wins");
     #[expect(clippy::permissions_set_readonly_false, reason = "the test's own file")]
     permissions.set_readonly(false);
-    std::fs::set_permissions(&locked, permissions).unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::set_permissions(&locked, permissions).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// readonlyFileSystem.test.ts: a provider registered with `isReadonly` makes its files read-only.
@@ -105,7 +105,7 @@ fn a_read_only_extension_file_system_provider_makes_its_files_read_only(cx: &mut
     });
     assert_eq!(readonly(&workbench, cx, "ro-fs"), Some(Readonly::Provider));
     assert_eq!(readonly(&workbench, cx, "rw-fs"), None);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// mainThreadDocumentsAndEditors.test.ts "propagates initial and dynamic document read-only state": the added
@@ -134,7 +134,7 @@ fn the_host_gets_the_initial_and_changed_read_only_state_of_a_document(cx: &mut 
     let changes: Vec<_> = receiver.try_iter().filter(|message| message.method == "$acceptReadonlyStateChanged").map(|message| message.args[1].clone()).collect();
     let [writeable, reset, excluded] = [false, true, false].map(serde_json::Value::Bool);
     assert_eq!(changes, [writeable, reset, excluded], "the second writeable and the include no longer matching change nothing");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// markdownEditorBridge.test.ts "propagates document read-only state": an extension's `files.readonlyInclude` write
@@ -155,7 +155,7 @@ fn an_extension_s_configuration_write_reaches_the_workbench_listeners(cx: &mut T
     let methods: Vec<_> = receiver.try_iter().filter(|message| message.method != "$acceptDocumentsAndEditorsDelta").map(|message| (message.method, message.args.get(1).cloned())).collect();
     assert_eq!(methods.iter().filter(|(method, _)| *method == "$acceptConfigurationChanged").count(), 1);
     assert!(methods.iter().any(|(method, readonly)| *method == "$acceptReadonlyStateChanged" && *readonly == Some(serde_json::json!(true))), "{methods:?}");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -191,7 +191,7 @@ fn an_edit_in_a_read_only_editor_shows_why_and_escape_closes_it(cx: &mut TestApp
     cx.run_until_parked();
     assert_eq!(text(cx), "abc\nxdef");
     assert!(!visible(cx));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

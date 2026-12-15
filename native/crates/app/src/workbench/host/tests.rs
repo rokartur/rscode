@@ -22,7 +22,7 @@ fn empty_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, gpui::AnyW
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let user_data = std::env::temp_dir().join("rscode-switch-window-user");
+    let user_data = vfs::env::temp_dir().join("rscode-switch-window-user");
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), user_data.clone(), None)));
     // Closing the last window saves the windows state on Linux and Windows (lifecycle.rs `save_windows_state`), which reads AppState.
     cx.update(|cx| {
@@ -252,11 +252,11 @@ fn switch_window_lists_the_windows_and_closes_one_from_its_row(cx: &mut TestAppC
 /// in the window whose folder holds it (`findWindowOnFile`), the nearest folder first, not in the last active window.
 #[gpui::test]
 fn a_file_opens_in_the_window_whose_folder_holds_it(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("rscode-window-on-file-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("project/sub")).unwrap();
-    std::fs::write(dir.join("project/top.txt"), "").unwrap();
-    std::fs::write(dir.join("project/sub/deep.txt"), "").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-window-on-file-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("project/sub")).unwrap();
+    vfs::fs::write(dir.join("project/top.txt"), "").unwrap();
+    vfs::fs::write(dir.join("project/sub/deep.txt"), "").unwrap();
     empty_window(cx);
     for folder in ["project", "project/sub"] {
         cx.update(|cx| open_request_window(crate::WindowRequest { workspace: Some(config::workspace::Workspace::open(dir.join(folder))), ..Default::default() }, cx));
@@ -270,7 +270,7 @@ fn a_file_opens_in_the_window_whose_folder_holds_it(cx: &mut TestAppContext) {
         workbenches.map(|workbench| workbench.read(cx)).map(|workbench| (workbench.workspace().map(|workspace| workspace.folders[0].fs_path().to_path_buf()), workbench.editors.active().map(|editor| editor.document().path.file_name().unwrap().to_string_lossy().into_owned()))).collect()
     });
     assert_eq!(opened, [(None, None), (Some(dir.join("project")), Some("top.txt".into())), (Some(dir.join("project/sub")), Some("deep.txt".into()))]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Chromium keeps a Linux window's z-order level: the toggle sets `isWindowAlwaysOnTop` and toggles it back.
@@ -291,9 +291,9 @@ fn always_on_top_toggles_the_context_key_on_linux(cx: &mut TestAppContext) {
 /// when GPUI's `QuitMode::Default` resolves to `LastWindowClosed` on Linux and Windows.
 #[gpui::test]
 fn relaunching_the_last_window_does_not_quit_the_app(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("rscode-relaunch-folder-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-relaunch-folder-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let (workbench, window) = empty_window(cx);
     cx.update(|cx| cx.set_quit_mode(gpui::QuitMode::LastWindowClosed));
     window
@@ -324,15 +324,15 @@ fn relaunching_the_last_window_does_not_quit_the_app(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert!(cx.did_quit(), "closing the last window normally still quits on Linux and Windows");
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A scratch dir holding `p/sub/deep.txt`, a local folder on `p`, and a `vscode-vfs` folder at the same path.
 fn local_and_vfs(name: &str) -> (PathBuf, config::workspace::Workspace, config::workspace::Workspace) {
-    let dir = std::env::temp_dir().join(format!("rscode-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("p/sub")).unwrap();
-    std::fs::write(dir.join("p/sub/deep.txt"), "").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("p/sub")).unwrap();
+    vfs::fs::write(dir.join("p/sub/deep.txt"), "").unwrap();
     let vfs = crate::vfs(&dir.join("p"));
     (dir.clone(), config::workspace::Workspace::folder(dir.join("p")), config::workspace::Workspace::open_uri(vfs))
 }
@@ -364,7 +364,7 @@ fn reloading_a_window_reopens_its_folder_by_its_uri(cx: &mut TestAppContext) {
         }
         assert_eq!(open_workspaces(cx), [Some(local.clone()), Some(vfs.clone())]);
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// windowsFinder.ts `findWindowOnWorkspaceOrFolder` compares URIs: a command line folder opens a window of its own
@@ -378,7 +378,7 @@ fn a_command_line_folder_does_not_reuse_a_window_of_another_scheme(cx: &mut Test
         cx.run_until_parked();
         assert_eq!(open_workspaces(cx), [Some(vfs.clone()), Some(local.clone())]);
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// windowsFinder.ts `findWindowOnFile` (`isEqualOrParent` of URIs): a local file opens in the window of the local
@@ -395,7 +395,7 @@ fn a_file_opens_in_the_window_whose_local_folder_holds_it(cx: &mut TestAppContex
     let handles = workbenches(cx);
     let active: Vec<Option<PathBuf>> = cx.update(|cx| handles.into_iter().map(|handle| handle.read(cx).unwrap().editors.active().map(|editor| editor.document().path.clone())).collect());
     assert_eq!(active, [Some(dir.join("p/sub/deep.txt")), None]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// `findWindowOnWorkspaceOrFolder` compares folder URIs: a window on a path `URI.file` rejects (four leading slashes) is
@@ -414,7 +414,7 @@ fn a_folder_of_another_scheme_comes_back_from_the_last_session(cx: &mut TestAppC
     let (dir, local, _) = local_and_vfs("restore-uri");
     let gone = Uri::file(&dir.join("gone").to_string_lossy());
     let vfs = crate::vfs(&dir.join("gone"));
-    std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
+    vfs::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
     let window = |folder: &Uri| WindowState { folder: Some(folder.clone()), ..Default::default() };
     crate::windows_state::save(&dir, None, &[window(local.folders[0].uri()), window(&gone), window(&vfs)], None);
     for window in crate::last_session_windows(&dir, false, false) {
@@ -422,7 +422,7 @@ fn a_folder_of_another_scheme_comes_back_from_the_last_session(cx: &mut TestAppC
     }
     let folders: Vec<(Uri, String, bool)> = open_workspaces(cx).into_iter().flatten().map(|workspace| (workspace.folders[0].uri().clone(), workspace.folders[0].name.clone(), workspace.file.is_none())).collect();
     assert_eq!(folders, [(local.folders[0].uri().clone(), "p".into(), true), (vfs, "gone".into(), true)], "the name is `basenameOrAuthority`");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// windowsMainService.ts `doResolveFilePath` sanitizes a command line path (extpath.ts `sanitizeFilePath`): `code p/`
@@ -435,7 +435,7 @@ fn a_command_line_folder_with_a_trailing_separator_finds_its_window(cx: &mut Tes
         cx.run_until_parked();
     }
     assert_eq!(open_workspaces(cx), [Some(local)]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// `doGetPathsFromLastSession` resolves each window through `doResolveFilePath` before `doOpen` drops duplicates: a
@@ -444,9 +444,9 @@ fn a_command_line_folder_with_a_trailing_separator_finds_its_window(cx: &mut Tes
 #[test]
 fn a_window_of_the_last_session_comes_back_once_on_its_sanitized_path() {
     let (dir, local, _) = local_and_vfs("restore-sanitized");
-    std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
-    std::fs::write(dir.join("w.code-workspace"), "{}").unwrap();
-    std::fs::write(dir.join("v.code-workspace"), "{}").unwrap();
+    vfs::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
+    vfs::fs::write(dir.join("w.code-workspace"), "{}").unwrap();
+    vfs::fs::write(dir.join("v.code-workspace"), "{}").unwrap();
     let folder = |path: &Path| WindowState { folder: Some(Uri::file(&path.to_string_lossy())), ..Default::default() };
     let file = |path: PathBuf| WindowState { workspace: Some(path), ..Default::default() };
     let workspace = dir.join("w.code-workspace");
@@ -456,7 +456,7 @@ fn a_window_of_the_last_session_comes_back_once_on_its_sanitized_path() {
     let restored: Vec<_> = crate::last_session_windows(&dir, false, false).into_iter().map(|window| crate::restored_request(window).workspace.unwrap()).collect();
     let locations: Vec<_> = restored.iter().map(|workspace| (workspace.folders.first().map(|folder| folder.uri().clone()), workspace.file.clone().map(PathBuf::into_os_string))).collect();
     assert_eq!(locations, [(Some(local.folders[0].uri().clone()), None), (None, Some(workspace.into_os_string())), (None, Some(alone.into_os_string()))]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Before paths were sanitized `code .` stored `<cwd>/.`, and the window's id hashed those bytes: on restore its hot-exit
@@ -465,21 +465,21 @@ fn a_window_of_the_last_session_comes_back_once_on_its_sanitized_path() {
 fn a_window_stored_with_a_dot_keeps_its_hot_exit_backups() {
     let (dir, local, _) = local_and_vfs("restore-dot-backups");
     assert_eq!(super::super::command_line::USER_DATA.get_or_init(|| dir.clone()), &dir, "the one test that sets it");
-    std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
+    vfs::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
     let given = dir.join("p").join(".");
     let old = exthost::session::workspace_id(&config::workspace::Workspace::folder(given.clone()));
     let new = exthost::session::workspace_id(&local);
     assert_ne!(old, new);
     crate::backups::write(&dir.join("Backups").join(&old), &Uri::file(&dir.join("p/a.txt").to_string_lossy()), "", None, b"unsaved").unwrap();
     for (id, state) in [(&old, "old"), (&new, "new")] {
-        std::fs::create_dir_all(dir.join("User/workspaceStorage").join(id)).unwrap();
-        std::fs::write(dir.join("User/workspaceStorage").join(id).join("state.vscdb"), state).unwrap();
+        vfs::fs::create_dir_all(dir.join("User/workspaceStorage").join(id)).unwrap();
+        vfs::fs::write(dir.join("User/workspaceStorage").join(id).join("state.vscdb"), state).unwrap();
     }
     crate::windows_state::save(&dir, None, &[WindowState { folder: Some(Uri::file(&given.to_string_lossy())), ..Default::default() }], None);
     let restored: Vec<_> = crate::last_session_windows(&dir, false, false).into_iter().map(|window| crate::restored_request(window).workspace.unwrap()).collect();
     assert_eq!(restored, [local]);
     assert_eq!(crate::backups::list(&dir.join("Backups").join(&new)).len(), 1, "the backup is under the restored window's id");
-    let state = |id: &str| std::fs::read_to_string(dir.join("User/workspaceStorage").join(id).join("state.vscdb")).unwrap();
+    let state = |id: &str| vfs::fs::read_to_string(dir.join("User/workspaceStorage").join(id).join("state.vscdb")).unwrap();
     assert_eq!((state(&old), state(&new)), ("old".into(), "new".into()), "nothing is overwritten");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

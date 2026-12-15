@@ -197,9 +197,9 @@ fn an_activated_extensions_row_shows_its_activation_time(cx: &mut TestAppContext
 fn the_manage_menu_auto_updates_a_publisher_and_toggles_a_workspace_recommendation(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-workspace-recommendation-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-workspace-recommendation-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let folder = config::workspace::Workspace::folder(dir.clone());
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(folder.clone()));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
@@ -228,7 +228,7 @@ fn the_manage_menu_auto_updates_a_publisher_and_toggles_a_workspace_recommendati
     run("toggleAutoUpdatesForPublisher", cx);
     assert!(!auto_updated(cx));
 
-    let recommendations = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(dir.join(".vscode/extensions.json")).unwrap()).unwrap()["recommendations"].clone();
+    let recommendations = || serde_json::from_str::<serde_json::Value>(&vfs::fs::read_to_string(dir.join(".vscode/extensions.json")).unwrap()).unwrap()["recommendations"].clone();
     assert!(!menu(cx).contains(&"removeExtensionFromWorkspaceRecommendations".to_owned()));
     run("addExtensionToWorkspaceRecommendations", cx);
     assert_eq!(recommendations(), json!(["pub.ext"]));
@@ -236,7 +236,7 @@ fn the_manage_menu_auto_updates_a_publisher_and_toggles_a_workspace_recommendati
     assert!(!menu(cx).contains(&"addExtensionToWorkspaceRecommendations".to_owned()));
     run("removeExtensionFromWorkspaceRecommendations", cx);
     assert_eq!(recommendations(), json!([]));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// An unsigned extension asks for Install Anyway only in a store whose `verify` signs its repository.

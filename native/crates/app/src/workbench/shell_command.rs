@@ -54,7 +54,7 @@ fn application_name() -> &'static str {
 
 fn shell_command_link(app_root: &Path, bin: &Path) -> Result<ShellCommandLink, String> {
     let target = shell_script(app_root);
-    if !target.exists() {
+    if !vfs::exists(&target) {
         return Err(format!("Unable to find shell script in '{}'", target.display()));
     }
     Ok(ShellCommandLink { source: bin.join(application_name()), target })
@@ -103,7 +103,7 @@ async fn install_shell_command(link: &ShellCommandLink, cx: &mut AsyncWindowCont
 
 /// `uninstallShellCommand`; `Ok(false)` when the user cancelled the privileges prompt.
 async fn uninstall_shell_command(link: &ShellCommandLink, cx: &mut AsyncWindowContext) -> Result<bool, String> {
-    match std::fs::remove_file(&link.source) {
+    match vfs::fs::remove_file(&link.source) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
         Err(error) if cfg!(target_os = "macos") && error.kind() == ErrorKind::PermissionDenied => {
@@ -121,8 +121,8 @@ async fn uninstall_shell_command(link: &ShellCommandLink, cx: &mut AsyncWindowCo
 
 /// `source` is a symbolic link resolving to `target`.
 fn is_installed(link: &ShellCommandLink) -> std::io::Result<bool> {
-    match std::fs::symlink_metadata(&link.source) {
-        Ok(metadata) => Ok(metadata.is_symlink() && std::fs::canonicalize(&link.source).ok() == std::fs::canonicalize(&link.target).ok()),
+    match vfs::fs::symlink_metadata(&link.source) {
+        Ok(metadata) => Ok(metadata.is_symlink() && vfs::fs::canonicalize(&link.source).ok() == vfs::fs::canonicalize(&link.target).ok()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error),
     }

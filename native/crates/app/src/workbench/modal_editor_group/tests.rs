@@ -14,11 +14,11 @@ fn keybindings_json_opens_in_the_modal_group_and_escape_closes_it(cx: &mut TestA
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-modal-group-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-modal-group-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, "hello").unwrap();
+    vfs::fs::write(&file, "hello").unwrap();
     let keybindings = dir.join("keybindings.json");
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -50,12 +50,12 @@ fn use_modal_off_opens_keybindings_json_in_the_active_group(cx: &mut TestAppCont
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-modal-group-off-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-modal-group-off-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let keybindings = dir.join("keybindings.json");
     let (workbench, cx) = cx.add_window_view(|_, cx| {
-        std::fs::write(dir.join("settings.json"), r#"{ "workbench.editor.useModal": "off" }"#).unwrap();
+        vfs::fs::write(dir.join("settings.json"), r#"{ "workbench.editor.useModal": "off" }"#).unwrap();
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.clone(), None);
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), std::sync::Arc::new(std::sync::Mutex::new(settings)), HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings.clone());
@@ -87,12 +87,12 @@ fn open_default_keybindings_opens_keybindings_json_beside_the_defaults(cx: &mut 
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-default-keybindings-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-default-keybindings-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let keybindings = dir.join("keybindings.json");
     let (workbench, cx) = cx.add_window_view(|_, cx| {
-        std::fs::write(dir.join("settings.json"), r#"{ "workbench.settings.openDefaultKeybindings": true }"#).unwrap();
+        vfs::fs::write(dir.join("settings.json"), r#"{ "workbench.settings.openDefaultKeybindings": true }"#).unwrap();
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.clone(), None);
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), std::sync::Arc::new(std::sync::Mutex::new(settings)), HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), keybindings.clone());
@@ -113,9 +113,9 @@ fn preferences_window<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Enti
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-modal-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-modal-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.clone(), None);
     let keybindings = dir.join("keybindings.json");
     let (workbench, cx) = cx.add_window_view(|_, cx| {
@@ -178,7 +178,7 @@ fn the_modal_header_shows_the_modal_editor_title_menu(cx: &mut TestAppContext) {
     let json = cx.debug_bounds("workbench.action.openGlobalKeybindingsFile").expect("Open Keyboard Shortcuts (JSON) is drawn");
     let tie = cx.debug_bounds("modal-editor-action-port.tie").expect("port.tie is drawn");
     assert!(json.left() < tie.left(), "both order 0: Open Keyboard Shortcuts (JSON) sorts before port.tie by title");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// editorCommands.ts (1.150.0): Maximize Modal Editor shows and runs while `editorPartModalCanMaximize`, true for
@@ -189,7 +189,7 @@ fn the_modal_editor_can_maximize(cx: &mut TestAppContext) {
     run(&workbench, "workbench.action.openGlobalKeybindingsFile", cx);
     let when = crate::contextkey::Expr::deserialize("editorPartModal && editorPartModalCanMaximize").unwrap();
     assert!(workbench.update_in(cx, |workbench, window, _| when.evaluate(&workbench.key_context(window))));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 fn run(workbench: &gpui::Entity<Workbench>, command: &str, cx: &mut gpui::VisualTestContext) {
@@ -226,14 +226,14 @@ fn workspace_settings_files_get_open_settings_ui(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-modal-workspace-settings-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-modal-workspace-settings-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
     for folder in ["a", "b"] {
-        std::fs::create_dir_all(dir.join(folder).join(".vscode")).unwrap();
-        std::fs::write(dir.join(folder).join(".vscode/settings.json"), "{}").unwrap();
+        vfs::fs::create_dir_all(dir.join(folder).join(".vscode")).unwrap();
+        vfs::fs::write(dir.join(folder).join(".vscode/settings.json"), "{}").unwrap();
     }
     let workspace_file = dir.join("w.code-workspace");
-    std::fs::write(&workspace_file, r#"{ "folders": [{ "path": "a" }, { "path": "b" }] }"#).unwrap();
+    vfs::fs::write(&workspace_file, r#"{ "folders": [{ "path": "a" }, { "path": "b" }] }"#).unwrap();
     let workspace = config::workspace::Workspace::from_file(workspace_file.clone());
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
@@ -262,7 +262,7 @@ fn workspace_settings_files_get_open_settings_ui(cx: &mut TestAppContext) {
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| assert!(!workbench.modal_group_open()));
     assert!(cx.debug_bounds("_workbench.action.openFolderSettings").is_some(), "the editor title has Open Settings (UI) too");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// modalEditorPart.ts: the modal's overlay is in front of the main part, so a wheel over the Settings editor scrolls
@@ -271,7 +271,7 @@ fn workspace_settings_files_get_open_settings_ui(cx: &mut TestAppContext) {
 fn a_wheel_over_the_settings_modal_scrolls_the_settings_list(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = preferences_window(cx, "wheel");
     let file = dir.join("a.txt");
-    std::fs::write(&file, (0..400).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
+    vfs::fs::write(&file, (0..400).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file, true, window, cx));
     run(&workbench, "workbench.action.openSettings2", cx);
     let sash = cx.debug_bounds("settings-sash").expect("the Settings editor is drawn");
@@ -283,7 +283,7 @@ fn a_wheel_over_the_settings_modal_scrolls_the_settings_list(cx: &mut TestAppCon
         let top = workbench.settings_editor.tree.logical_scroll_top();
         assert!(top.item_ix > 0 || top.offset_in_item > gpui::px(0.), "the settings list scrolled");
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// editorCommands.ts `MoveModalEditorToMainWindowAction`: the modal's editors join the main part's group, its active
@@ -362,8 +362,8 @@ fn the_settings_editor_joins_the_keyboard_shortcuts_editor(cx: &mut TestAppConte
 #[gpui::test]
 fn use_modal_all_opens_editors_in_the_modal_part_with_the_diff_change_actions(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = preferences_window(cx, "use-modal-all");
-    std::fs::write(dir.join("a.txt"), "one\ntwo").unwrap();
-    std::fs::write(dir.join("b.txt"), "one\nTWO").unwrap();
+    vfs::fs::write(dir.join("a.txt"), "one\ntwo").unwrap();
+    vfs::fs::write(dir.join("b.txt"), "one\nTWO").unwrap();
     let uri = |name: &str| serde_json::json!({ "scheme": "file", "path": dir.join(name).to_string_lossy() });
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.update_setting("workbench.editor.useModal", serde_json::json!("all"));
@@ -386,14 +386,14 @@ fn use_modal_all_opens_editors_in_the_modal_part_with_the_diff_change_actions(cx
     });
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.id, 0));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
 fn use_modal_all_reveals_an_opened_editor_in_its_group_unless_an_index_is_given(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = preferences_window(cx, "use-modal-all-reveal");
-    std::fs::write(dir.join("a.txt"), "a").unwrap();
-    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    vfs::fs::write(dir.join("a.txt"), "a").unwrap();
+    vfs::fs::write(dir.join("b.txt"), "b").unwrap();
     let a = serde_json::json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.open_file(dir.join("a.txt"), true, window, cx);
@@ -410,7 +410,7 @@ fn use_modal_all_reveals_an_opened_editor_in_its_group_unless_an_index_is_given(
         workbench.open_file(dir.join("a.txt"), true, window, cx);
         assert_eq!(workbench.editors.id, 0, "workbench.editor.revealIfOpen reveals it in its group");
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// editorGroupFinder.ts `handleModalEditorPart`: the Welcome page opened over the Workspace Trust editor closes the
@@ -427,5 +427,5 @@ fn the_welcome_page_opened_over_a_modal_opens_in_the_main_part(cx: &mut TestAppC
         assert!(!workbench.modal_group_open());
         assert_eq!(workbench.editors.active().unwrap().document().scheme, crate::workbench::welcome_page::WALKTHROUGH_SCHEME);
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

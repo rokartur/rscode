@@ -61,9 +61,9 @@ fn dark_modern() -> Theme {
 #[gpui::test]
 fn the_delay_follows_the_providers_answer_time(cx: &mut TestAppContext) {
     let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let dir = std::env::temp_dir().join(format!("code-gpui-inlay-hints-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "let x = 1;\n").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-inlay-hints-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "let x = 1;\n").unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (sender, receiver) = std::sync::mpsc::channel::<HostMessage>();
@@ -117,9 +117,9 @@ fn the_delay_follows_the_providers_answer_time(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_scroll_redraws_the_editor_only(cx: &mut TestAppContext) {
     let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let dir = std::env::temp_dir().join(format!("code-gpui-inlay-hints-redraw-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "let x = 1;\n").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-inlay-hints-redraw-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "let x = 1;\n").unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (sender, receiver) = std::sync::mpsc::channel::<HostMessage>();
@@ -162,16 +162,16 @@ fn a_scroll_redraws_the_editor_only(cx: &mut TestAppContext) {
     }
     cx.run_until_parked();
     assert_eq!(notified.get(), 0, "the answer draws the editor part alone");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// `_update` returns while `editor.inlayHints.enabled` is `off` (inlayHintsController.ts:180), before its scroll listener.
 #[gpui::test]
 fn a_scroll_asks_nothing_while_hints_are_off(cx: &mut TestAppContext) {
     let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let dir = std::env::temp_dir().join(format!("code-gpui-inlay-hints-off-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "let x = 1;\n").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-inlay-hints-off-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "let x = 1;\n").unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (sender, receiver) = std::sync::mpsc::channel::<HostMessage>();
@@ -187,7 +187,7 @@ fn a_scroll_asks_nothing_while_hints_are_off(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert_eq!(receiver.try_iter().filter(|message| message.method == "$provideInlayHints").count(), 0);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// inlayHintsController.ts `_removeAllDecorations` clears the hints of the editor they were drawn in: hints drawn in an
@@ -215,5 +215,5 @@ fn the_hints_of_an_editor_in_another_group_go_when_the_focus_leaves_it(cx: &mut 
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.focusPreviousGroup", vec![], window, cx)));
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| shown(workbench)), 0);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

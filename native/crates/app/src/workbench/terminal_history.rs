@@ -409,7 +409,7 @@ pub(super) fn collapse_tilde_path(path: Option<&str>, home: &str) -> String {
 
 /// date.ts `fromNow(timestamp, true)` for the output editor's title.
 pub(super) fn from_now(timestamp: u64) -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);
     let seconds = now.saturating_sub(timestamp) / 1000;
     match seconds {
         0..30 => "now".into(),

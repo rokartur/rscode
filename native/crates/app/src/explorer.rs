@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
 use config::configuration::Overrides;
 use config::service::Settings;
@@ -208,7 +208,7 @@ impl FileTree {
         let rows = self.rows();
         // `CompressibleAsyncDataTree.getViewState`: a collapsed compact row lists none of its folders.
         let collapsed_compact: HashSet<&PathBuf> = rows.iter().filter(|row| !row.expanded).flat_map(|row| row.compressed.iter().map(|(path, _)| path)).collect();
-        let mut expanded: Vec<&PathBuf> = self.expanded.iter().filter(|path| path.exists() && !collapsed_compact.contains(path)).collect();
+        let mut expanded: Vec<&PathBuf> = self.expanded.iter().filter(|path| vfs::exists(&path) && !collapsed_compact.contains(path)).collect();
         expanded.extend(rows.iter().filter(|row| row.has_nests && row.expanded && !self.expanded.contains(&row.path)).map(|row| &row.path));
         json!({
             "focus": self.focused.iter().map(id).collect::<Vec<_>>(),
@@ -389,7 +389,7 @@ impl FileTree {
             if items.contains(&item) {
                 continue;
             }
-            let nested = match (respect_multi_selection && !ignore_nested_children, item.parent().filter(|_| !item.is_dir())) {
+            let nested = match (respect_multi_selection && !ignore_nested_children, item.parent().filter(|_| !vfs::is_dir(&item))) {
                 (true, Some(folder)) => self.entries(folder).iter().find(|entry| entry.child.path == item).filter(|_| !self.nest_expanded(&item)).map(|entry| entry.nested.clone()),
                 _ => None,
             };
@@ -483,7 +483,7 @@ impl FileTree {
     /// Whether an item is a folder: as its provider last listed it, else on the disk.
     pub fn is_folder(&self, path: &Path) -> bool {
         match self.provider_resource(path) {
-            None => path.is_dir(),
+            None => vfs::is_dir(&path),
             Some(_) => self.is_root(path) || self.provider_listed(path).is_some_and(|is_dir| is_dir),
         }
     }
@@ -491,7 +491,7 @@ impl FileTree {
     /// Whether an item exists: as its provider last listed it, else on the disk.
     pub fn exists(&self, path: &Path) -> bool {
         match self.provider_resource(path) {
-            None => path.exists(),
+            None => vfs::exists(&path),
             Some(_) => self.is_root(path) || self.provider_listed(path).is_some(),
         }
     }
@@ -594,7 +594,7 @@ impl FileTree {
     /// asyncDataTree.ts `shouldAutoExpandSingleChild` with `autoExpandCompressedChildren`: a folder's only child, a
     /// folder that compresses with it, is expanded with it, since the compact row shows its children only then.
     fn expand_single_child_folders(&mut self, folder: &Path) {
-        if !self.compact_folders() || self.is_root(folder) || !folder.is_dir() {
+        if !self.compact_folders() || self.is_root(folder) || !vfs::is_dir(&folder) {
             return;
         }
         let mut folder = folder.to_path_buf();
@@ -624,7 +624,7 @@ impl FileTree {
             None => (self.view_state(scroll_top), self.expanded.clone()),
         };
         self.expanded = expanded_before.clone();
-        self.expanded.extend(marked.iter().filter(|path| path.is_dir()).cloned());
+        self.expanded.extend(marked.iter().filter(|path| vfs::is_dir(&path)).cloned());
         self.filter = Some(Filter { marked, start_state, expanded_before });
     }
 
@@ -883,7 +883,7 @@ struct Child {
 
 /// The folder's mtime once it is old enough that a change within the file system's mtime granularity would show.
 fn settled_mtime(folder: &Path) -> Option<SystemTime> {
-    let mtime = std::fs::metadata(folder).and_then(|metadata| metadata.modified()).ok()?;
+    let mtime = vfs::fs::metadata(folder).and_then(|metadata| metadata.modified()).ok()?;
     let fine = mtime.duration_since(UNIX_EPOCH).is_ok_and(|since| since.subsec_nanos() != 0);
     let racy = if fine { Duration::from_millis(100) } else { Duration::from_secs(2) };
     SystemTime::now().duration_since(mtime).is_ok_and(|age| age >= racy).then_some(mtime)
@@ -891,11 +891,11 @@ fn settled_mtime(folder: &Path) -> Option<SystemTime> {
 
 /// The items of `folder` in no order, excluded names too.
 fn read_children(folder: &Path) -> Vec<Child> {
-    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+    let Ok(entries) = vfs::fs::read_dir(folder) else { return Vec::new() };
     let mut children = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        let metadata = std::fs::metadata(&path).ok();
+        let metadata = vfs::fs::metadata(&path).ok();
         children.push(Child {
             name: entry.file_name().to_string_lossy().into_owned(),
             is_dir: metadata.as_ref().is_some_and(|metadata| metadata.is_dir()),
@@ -1017,11 +1017,11 @@ mod tests {
     }
 
     /// Windows opens a folder handle only with FILE_FLAG_BACKUP_SEMANTICS, and sets its time only with write access.
-    fn open_folder(folder: &Path) -> std::fs::File {
+    fn open_folder(folder: &Path) -> vfs::fs::File {
         #[cfg(windows)]
-        return std::os::windows::fs::OpenOptionsExt::custom_flags(std::fs::OpenOptions::new().write(true), windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS).open(folder).unwrap();
+        return std::os::windows::fs::OpenOptionsExt::custom_flags(vfs::fs::OpenOptions::new().write(true), windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS).open(folder).unwrap();
         #[cfg(not(windows))]
-        std::fs::File::open(folder).unwrap()
+        vfs::fs::File::open(folder).unwrap()
     }
 
     /// explorerModel.ts: an item's resource is `joinPath(root.resource, ...)` from its own root. A `file` root below the
@@ -1029,7 +1029,7 @@ mod tests {
     /// path the first holds them (the rows are keyed by path), and the root's URI path and query carry over.
     #[test]
     fn an_item_belongs_to_its_nearest_root() {
-        let root = std::env::temp_dir().join(format!("explorer-nearest-root-test-{}", std::process::id()));
+        let root = vfs::env::temp_dir().join(format!("explorer-nearest-root-test-{}", vfs::process::id()));
         let item = root.join("a.txt");
         let folder = config::workspace::WorkspaceFolder::file(root.clone(), "folder".into());
         let other = |uri: &str| config::workspace::WorkspaceFolder::new(crate::uri::Uri::parse(uri).unwrap(), "other".into());
@@ -1049,7 +1049,7 @@ mod tests {
     /// parent.
     #[test]
     fn new_file_on_a_deleted_root_goes_into_the_root() {
-        let root = std::env::temp_dir().join(format!("explorer-deleted-root-test-{}", std::process::id())).join("gone");
+        let root = vfs::env::temp_dir().join(format!("explorer-deleted-root-test-{}", vfs::process::id())).join("gone");
         let folder = config::workspace::WorkspaceFolder::file(root.clone(), "gone".into());
         let tree = FileTree::new(Workspace { file: Some(root.with_file_name("w.code-workspace")), folders: vec![folder], transient: false }, crate::default_settings());
         assert_eq!(tree.folder_for(&root), root);
@@ -1060,10 +1060,10 @@ mod tests {
     /// single folder shows itself as the error item; in a workspace the expanded root has no children.
     #[test]
     fn a_root_of_another_scheme_shows_the_provider_error_and_no_children() {
-        let root = std::env::temp_dir().join(format!("explorer-vfs-root-test-{}", std::process::id()));
+        let root = vfs::env::temp_dir().join(format!("explorer-vfs-root-test-{}", vfs::process::id()));
         for folder in ["vfs", "folder"] {
-            std::fs::create_dir_all(root.join(folder)).unwrap();
-            std::fs::write(root.join(folder).join("a.txt"), "").unwrap();
+            vfs::fs::create_dir_all(root.join(folder)).unwrap();
+            vfs::fs::write(root.join(folder).join("a.txt"), "").unwrap();
         }
         let uri = crate::uri::Uri::new("vscode-vfs", "github", &crate::uri::Uri::file(&root.join("vfs").to_string_lossy()).path, "", "").unwrap();
         let vfs = config::workspace::WorkspaceFolder::new(uri.clone(), "vfs".into());
@@ -1096,35 +1096,35 @@ mod tests {
         tree.forget_provider_children();
         names(&tree);
         assert_eq!(tree.take_provider_reads().len(), 1, "read again after a change");
-        std::fs::remove_dir_all(root).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
     }
 
     /// A folder unchanged for 2 s is read from disk once while its mtime stays; a change to its mtime reads it again.
     #[test]
     fn reads_a_folder_again_when_its_mtime_changes() {
-        let root = std::env::temp_dir().join(format!("explorer-cache-test-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("a.txt"), "").unwrap();
+        let root = vfs::env::temp_dir().join(format!("explorer-cache-test-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&root).unwrap();
+        vfs::fs::write(root.join("a.txt"), "").unwrap();
         let set_mtime = |seconds_ago| open_folder(&root).set_modified(SystemTime::now() - std::time::Duration::from_secs(seconds_ago)).unwrap();
         set_mtime(10);
-        let mtime = std::fs::metadata(&root).unwrap().modified().unwrap();
+        let mtime = vfs::fs::metadata(&root).unwrap().modified().unwrap();
         let tree = FileTree::new(Workspace::folder(root.clone()), crate::default_settings());
         assert_eq!(names(&tree), [("a.txt".to_string(), 1)]);
-        std::fs::write(root.join("b.txt"), "").unwrap();
+        vfs::fs::write(root.join("b.txt"), "").unwrap();
         open_folder(&root).set_modified(mtime).unwrap();
         assert_eq!(names(&tree), [("a.txt".to_string(), 1)], "the mtime did not change, so the folder was not read");
         set_mtime(5);
         assert_eq!(names(&tree), [("a.txt".to_string(), 1), ("b.txt".to_string(), 1)]);
-        std::fs::remove_dir_all(root).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
     }
 
     /// A sub-second mtime marks a fine-grained file system, where a folder unchanged for 100 ms is cached; a
     /// whole-second mtime under 2 s old is read on every call.
     #[test]
     fn a_fine_grained_mtime_settles_after_100_ms() {
-        let root = std::env::temp_dir().join(format!("explorer-fine-mtime-test-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("a.txt"), "").unwrap();
+        let root = vfs::env::temp_dir().join(format!("explorer-fine-mtime-test-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&root).unwrap();
+        vfs::fs::write(root.join("a.txt"), "").unwrap();
         let second = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() - 1;
         let fine = UNIX_EPOCH + Duration::new(second, 500_000_000);
         let whole = UNIX_EPOCH + Duration::from_secs(second + 1);
@@ -1132,25 +1132,25 @@ mod tests {
         set_mtime(fine);
         let tree = FileTree::new(Workspace::folder(root.clone()), crate::default_settings());
         assert_eq!(names(&tree), [("a.txt".to_string(), 1)]);
-        std::fs::write(root.join("b.txt"), "").unwrap();
+        vfs::fs::write(root.join("b.txt"), "").unwrap();
         set_mtime(fine);
         assert_eq!(names(&tree), [("a.txt".to_string(), 1)], "the fine mtime is over 100 ms old, so the folder was cached");
         set_mtime(whole);
         assert_eq!(names(&tree), [("a.txt".to_string(), 1), ("b.txt".to_string(), 1)]);
-        std::fs::write(root.join("c.txt"), "").unwrap();
+        vfs::fs::write(root.join("c.txt"), "").unwrap();
         set_mtime(whole);
         assert_eq!(names(&tree).len(), 3, "a whole-second mtime under 2 s old is read on every call");
-        std::fs::remove_dir_all(root).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn lists_folders_first_and_expands_on_toggle() {
-        let root = std::env::temp_dir().join(format!("explorer-test-{}", std::process::id()));
+        let root = vfs::env::temp_dir().join(format!("explorer-test-{}", vfs::process::id()));
         for dir in ["src", "Docs", ".git"] {
-            std::fs::create_dir_all(root.join(dir)).unwrap();
+            vfs::fs::create_dir_all(root.join(dir)).unwrap();
         }
         for file in ["README.md", "notes.txt", "src/main.ts", ".DS_Store"] {
-            std::fs::write(root.join(file), "").unwrap();
+            vfs::fs::write(root.join(file), "").unwrap();
         }
         let mut tree = FileTree::new(Workspace::folder(root.clone()), crate::default_settings());
         let row = |name: &str, depth| (name.to_string(), depth);
@@ -1182,7 +1182,7 @@ mod tests {
         tree.click_select(&root.join("Docs"), true, false);
         tree.click_select(&root.join("Docs"), true, false);
         assert_eq!(tree.context(true, false), [root.join("src/main.ts"), root.join("Docs")]);
-        std::fs::remove_dir_all(root).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
     }
 
     /// fileService.ts `toFileStat`: a folder whose listing fails resolves with no children, without an error.
@@ -1190,15 +1190,15 @@ mod tests {
     #[test]
     fn an_unreadable_folder_expands_to_no_children() {
         use std::os::unix::fs::PermissionsExt;
-        let root = std::env::temp_dir().join(format!("explorer-unreadable-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("locked")).unwrap();
-        std::fs::write(root.join("locked/a.txt"), "").unwrap();
-        std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let root = vfs::env::temp_dir().join(format!("explorer-unreadable-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(root.join("locked")).unwrap();
+        vfs::fs::write(root.join("locked/a.txt"), "").unwrap();
+        vfs::fs::set_permissions(root.join("locked"), vfs::fs::Permissions::from_mode(0o000)).unwrap();
         let mut tree = FileTree::new(Workspace::folder(root.clone()), crate::default_settings());
         tree.toggle(&root.join("locked"));
         let rows = names(&tree);
-        std::fs::set_permissions(root.join("locked"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::remove_dir_all(root).unwrap();
+        vfs::fs::set_permissions(root.join("locked"), vfs::fs::Permissions::from_mode(0o755)).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
         assert_eq!(rows, [("locked".to_string(), 1)]);
     }
 
@@ -1244,14 +1244,14 @@ mod tests {
 
     #[test]
     fn rows_to_a_path_list_only_the_rows_on_its_way() {
-        let root = std::env::temp_dir().join(format!("explorer-rows-to-test-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("a/b/c")).unwrap();
-        std::fs::create_dir_all(root.join("lib")).unwrap();
-        std::fs::write(root.join("a/b/c/deep.txt"), "").unwrap();
-        std::fs::write(root.join("lib/one.ts"), "").unwrap();
-        std::fs::write(root.join("z.ts"), "").unwrap();
+        let root = vfs::env::temp_dir().join(format!("explorer-rows-to-test-{}", std::process::id()));
+        vfs::fs::create_dir_all(root.join("a/b/c")).unwrap();
+        vfs::fs::create_dir_all(root.join("lib")).unwrap();
+        vfs::fs::write(root.join("a/b/c/deep.txt"), "").unwrap();
+        vfs::fs::write(root.join("lib/one.ts"), "").unwrap();
+        vfs::fs::write(root.join("z.ts"), "").unwrap();
         let user = root.with_extension("user");
-        std::fs::create_dir_all(&user).unwrap();
+        vfs::fs::create_dir_all(&user).unwrap();
         let settings = Arc::new(Mutex::new(Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
         let mut tree = FileTree::new(Workspace::folder(root.clone()), settings);
         tree.toggle(&root.join("a"));
@@ -1261,19 +1261,19 @@ mod tests {
         assert_eq!(listed(tree.rows()), [row("c", 1), row("deep.txt", 2), row("lib", 1), row("one.ts", 2), row("z.ts", 1)]);
         assert_eq!(listed(tree.rows_to(&root.join("a/b/c"))), [row("c", 1), row("deep.txt", 2)], "the compact row and its children");
         assert_eq!(listed(tree.rows_to(&root.join("lib/one.ts"))), [row("lib", 1), row("one.ts", 2)]);
-        std::fs::remove_dir_all(&root).unwrap();
-        std::fs::remove_dir_all(&user).unwrap();
+        vfs::fs::remove_dir_all(&root).unwrap();
+        vfs::fs::remove_dir_all(&user).unwrap();
     }
 
     #[test]
     fn compacts_single_child_folders_into_one_row() {
-        let root = std::env::temp_dir().join(format!("explorer-compact-test-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("a/b/c")).unwrap();
-        std::fs::create_dir_all(root.join("lib")).unwrap();
-        std::fs::write(root.join("a/b/c/deep.txt"), "").unwrap();
-        std::fs::write(root.join("lib/one.ts"), "").unwrap();
+        let root = vfs::env::temp_dir().join(format!("explorer-compact-test-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(root.join("a/b/c")).unwrap();
+        vfs::fs::create_dir_all(root.join("lib")).unwrap();
+        vfs::fs::write(root.join("a/b/c/deep.txt"), "").unwrap();
+        vfs::fs::write(root.join("lib/one.ts"), "").unwrap();
         let user = root.with_extension("user");
-        std::fs::create_dir_all(&user).unwrap();
+        vfs::fs::create_dir_all(&user).unwrap();
         let settings = Arc::new(Mutex::new(Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
         let mut tree = FileTree::new(Workspace::folder(root.clone()), settings.clone());
         let row = |name: &str, depth| (name.to_string(), depth);
@@ -1305,7 +1305,7 @@ mod tests {
         assert_eq!(rows[0].compressed.iter().map(|(_, name)| name.as_str()).collect::<Vec<_>>(), ["a", "b"], "a new item splits the row");
         tree.new_item = None;
 
-        std::fs::write(root.join("a/b/side.txt"), "").unwrap();
+        vfs::fs::write(root.join("a/b/side.txt"), "").unwrap();
         assert_eq!(names(&tree)[..3], [row("b", 1), row("c", 2), row("deep.txt", 3)], "a second child ends the chain");
 
         tree.screen_reader_optimized = true;
@@ -1313,21 +1313,21 @@ mod tests {
         tree.screen_reader_optimized = false;
         settings.lock().unwrap().update_value_derived("explorer.compactFolders", Some(&json!(false))).unwrap();
         assert_eq!(names(&tree)[..2], [row("a", 1), row("b", 2)]);
-        std::fs::remove_dir_all(root).unwrap();
-        std::fs::remove_dir_all(user).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
+        vfs::fs::remove_dir_all(user).unwrap();
     }
 
     #[test]
     fn a_workspace_shows_its_folders_as_roots() {
-        let root = std::env::temp_dir().join(format!("explorer-roots-test-{}", std::process::id()));
+        let root = vfs::env::temp_dir().join(format!("explorer-roots-test-{}", vfs::process::id()));
         let folders: Vec<String> = (1..=6).map(|index| format!("folder{index}")).collect();
         for folder in &folders {
-            std::fs::create_dir_all(root.join(folder)).unwrap();
-            std::fs::write(root.join(folder).join("a.txt"), "").unwrap();
+            vfs::fs::create_dir_all(root.join(folder)).unwrap();
+            vfs::fs::write(root.join(folder).join("a.txt"), "").unwrap();
         }
         let configured: Vec<String> = folders.iter().map(|folder| format!(r#"{{ "path": "{folder}" }}"#)).collect();
         let file = root.join("test.code-workspace");
-        std::fs::write(&file, format!(r#"{{ "folders": [{}, {{ "path": "folder1/../folder1" }}] }}"#, configured.join(", "))).unwrap();
+        vfs::fs::write(&file, format!(r#"{{ "folders": [{}, {{ "path": "folder1/../folder1" }}] }}"#, configured.join(", "))).unwrap();
         let mut tree = FileTree::new(Workspace::from_file(file), crate::default_settings());
         let rows = names(&tree);
         let row = |name: &str, depth| (name.to_string(), depth);
@@ -1337,7 +1337,7 @@ mod tests {
         tree.toggle(&root.join("folder1"));
         tree.reveal(&root.join("folder1/a.txt"));
         assert!(tree.rows()[0].expanded, "revealing a file expands its root");
-        std::fs::remove_dir_all(root).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1355,13 +1355,13 @@ mod tests {
 
     #[test]
     fn nests_files_under_their_parent_with_file_nesting() {
-        let root = std::env::temp_dir().join(format!("explorer-nesting-test-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("src")).unwrap();
+        let root = vfs::env::temp_dir().join(format!("explorer-nesting-test-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(root.join("src")).unwrap();
         for file in ["a.ts", "a.js", "a.js.map", "b.js", "package.json", "Package-Lock.json", ".DS_Store"] {
-            std::fs::write(root.join(file), "").unwrap();
+            vfs::fs::write(root.join(file), "").unwrap();
         }
         let user = root.with_extension("user");
-        std::fs::create_dir_all(&user).unwrap();
+        vfs::fs::create_dir_all(&user).unwrap();
         let settings = Arc::new(Mutex::new(Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
         let mut tree = FileTree::new(Workspace::folder(root.clone()), settings.clone());
         assert_eq!(names(&tree).len(), 7, "nesting is off by default");
@@ -1386,23 +1386,23 @@ mod tests {
         settings.lock().unwrap().update_value_derived("explorer.fileNesting.expand", Some(&json!(false))).unwrap();
         tree.set_expanded(&root.join("a.ts"), true);
         assert_eq!(names(&tree).len(), 6, "package.json starts collapsed, a.ts is expanded again");
-        std::fs::remove_dir_all(root).unwrap();
-        std::fs::remove_dir_all(user).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
+        vfs::fs::remove_dir_all(user).unwrap();
     }
 
     /// explorerFilesFilter.test.ts: exclude exceptions show their folders, and `.gitignore` hides what no exception shows.
     #[test]
     fn hides_files_exclude_and_gitignore_matches_but_not_exceptions() {
-        let root = std::env::temp_dir().join(format!("explorer-filter-test-{}", std::process::id()));
+        let root = vfs::env::temp_dir().join(format!("explorer-filter-test-{}", vfs::process::id()));
         for dir in ["build", "out", "src", "node_modules/@types", "node_modules/react"] {
-            std::fs::create_dir_all(root.join(dir)).unwrap();
+            vfs::fs::create_dir_all(root.join(dir)).unwrap();
         }
         for file in ["build/keep.txt", "build/other.txt", "out/a.txt", "node_modules/@types/index.d.ts", "a.log", "gulpfile.js", "index.js"] {
-            std::fs::write(root.join(file), "").unwrap();
+            vfs::fs::write(root.join(file), "").unwrap();
         }
-        std::fs::write(root.join(".gitignore"), "build/\nout/\n*.log\n").unwrap();
+        vfs::fs::write(root.join(".gitignore"), "build/\nout/\n*.log\n").unwrap();
         let user = root.with_extension("user");
-        std::fs::create_dir_all(&user).unwrap();
+        vfs::fs::create_dir_all(&user).unwrap();
         let settings = Arc::new(Mutex::new(Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
         let exclude = json!({ "node_modules": true, "*.js": true, "!node_modules/@types": true, "!gulpfile.js": true, "!build/keep.txt": true });
         settings.lock().unwrap().update_value_derived("files.exclude", Some(&exclude)).unwrap();
@@ -1416,24 +1416,24 @@ mod tests {
         settings.lock().unwrap().update_value_derived("explorer.excludeGitIgnore", Some(&json!(true))).unwrap();
         assert_eq!(shown(&tree), ["build", "keep.txt", "node_modules", "@types", "index.d.ts", "src", ".gitignore", "gulpfile.js"], "build leads to an exception");
 
-        std::fs::write(root.join("src/.gitignore"), "!*.log\n").unwrap();
-        std::fs::write(root.join("src/b.log"), "").unwrap();
+        vfs::fs::write(root.join("src/.gitignore"), "!*.log\n").unwrap();
+        vfs::fs::write(root.join("src/b.log"), "").unwrap();
         tree.expand(&root.join("src"));
         assert_eq!(shown(&tree)[5..], ["src", ".gitignore", "b.log", ".gitignore", "gulpfile.js"], "a nested negation overrides the root's *.log");
-        std::fs::remove_dir_all(root).unwrap();
-        std::fs::remove_dir_all(user).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
+        vfs::fs::remove_dir_all(user).unwrap();
     }
 
     /// explorerFilesFilter.test.ts (1.150.0 #351425): a nested `.gitignore` inherits root rules found after it and
     /// stops inheriting them once the root file is deleted; a saved file replaces its earlier rules.
     #[test]
     fn nested_gitignore_follows_edits_and_deletes_of_its_parents() {
-        let root = std::env::temp_dir().join(format!("explorer-gitignore-edit-test-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("Node_Modules")).unwrap();
-        std::fs::write(root.join("Node_Modules/.gitignore"), "").unwrap();
-        std::fs::write(root.join("Node_Modules/test.txt"), "").unwrap();
+        let root = vfs::env::temp_dir().join(format!("explorer-gitignore-edit-test-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(root.join("Node_Modules")).unwrap();
+        vfs::fs::write(root.join("Node_Modules/.gitignore"), "").unwrap();
+        vfs::fs::write(root.join("Node_Modules/test.txt"), "").unwrap();
         let user = root.with_extension("user");
-        std::fs::create_dir_all(&user).unwrap();
+        vfs::fs::create_dir_all(&user).unwrap();
         let settings = Arc::new(Mutex::new(Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
         settings.lock().unwrap().update_value_derived("explorer.excludeGitIgnore", Some(&json!(true))).unwrap();
         let mut tree = FileTree::new(Workspace::folder(root.clone()), settings);
@@ -1441,42 +1441,42 @@ mod tests {
         let shows_test = |tree: &FileTree| names(tree).iter().any(|(name, _)| name == "test.txt");
         assert!(shows_test(&tree));
 
-        std::fs::write(root.join(".gitignore"), "test.txt").unwrap();
+        vfs::fs::write(root.join(".gitignore"), "test.txt").unwrap();
         let after_root_added = shows_test(&tree);
-        std::fs::remove_file(root.join(".gitignore")).unwrap();
+        vfs::fs::remove_file(root.join(".gitignore")).unwrap();
         let after_root_deleted = shows_test(&tree);
-        std::fs::write(root.join("Node_Modules/.gitignore"), "test.txt").unwrap();
+        vfs::fs::write(root.join("Node_Modules/.gitignore"), "test.txt").unwrap();
         let after_nested_saved = shows_test(&tree);
-        std::fs::write(root.join("Node_Modules/.gitignore"), "\nnode_modules").unwrap();
+        vfs::fs::write(root.join("Node_Modules/.gitignore"), "\nnode_modules").unwrap();
         assert_eq!([after_root_added, after_root_deleted, after_nested_saved, shows_test(&tree)], [false, true, false, true]);
-        std::fs::remove_dir_all(root).unwrap();
-        std::fs::remove_dir_all(user).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
+        vfs::fs::remove_dir_all(user).unwrap();
     }
 
     /// explorerFilesFilter.test.ts (1.150.0 #352205): exclude patterns and exceptions match with the disk's casing,
     /// case-insensitively off Linux.
     #[test]
     fn matches_exclude_patterns_and_exceptions_using_the_disk_casing() {
-        let root = std::env::temp_dir().join(format!("explorer-filter-case-test-{}", std::process::id()));
+        let root = vfs::env::temp_dir().join(format!("explorer-filter-case-test-{}", vfs::process::id()));
         for dir in ["foo", "Folder", "Favorite", "other"] {
-            std::fs::create_dir_all(root.join(dir)).unwrap();
+            vfs::fs::create_dir_all(root.join(dir)).unwrap();
         }
         let user = root.with_extension("user");
-        std::fs::create_dir_all(&user).unwrap();
+        vfs::fs::create_dir_all(&user).unwrap();
         let settings = Arc::new(Mutex::new(Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
         settings.lock().unwrap().update_value_derived("files.exclude", Some(&json!({ "F*": true, "!FAVORITE": true }))).unwrap();
         let tree = FileTree::new(Workspace::folder(root.clone()), settings);
         let shown: Vec<String> = names(&tree).into_iter().map(|(name, _)| name).collect();
         let expected = if cfg!(target_os = "linux") { ["foo", "other"] } else { ["Favorite", "other"] };
         assert_eq!(shown, expected);
-        std::fs::remove_dir_all(root).unwrap();
-        std::fs::remove_dir_all(user).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
+        vfs::fs::remove_dir_all(user).unwrap();
     }
     #[test]
     fn restores_the_stored_view_state() {
-        let root = std::env::temp_dir().join(format!("explorer-view-state-test-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("src/lib")).unwrap();
-        std::fs::write(root.join("src/lib/a b.ts"), "").unwrap();
+        let root = vfs::env::temp_dir().join(format!("explorer-view-state-test-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(root.join("src/lib")).unwrap();
+        vfs::fs::write(root.join("src/lib/a b.ts"), "").unwrap();
         let mut tree = FileTree::new(Workspace::folder(root.clone()), crate::default_settings());
         tree.reveal(&root.join("src/lib/a b.ts"));
         let state = tree.view_state(44.);
@@ -1490,11 +1490,11 @@ mod tests {
         assert_eq!(reopened.selected, [root.join("src/lib/a b.ts")]);
         assert_eq!(reopened.context(false, false), [root.join("src/lib/a b.ts")]);
 
-        std::fs::remove_dir_all(root.join("src/lib")).unwrap();
+        vfs::fs::remove_dir_all(root.join("src/lib")).unwrap();
         let mut reopened = FileTree::new(Workspace::folder(root.clone()), crate::default_settings());
         reopened.restore_view_state(&state);
         assert!(reopened.focused.is_none() && reopened.selected.is_empty(), "items no longer shown are dropped");
-        std::fs::remove_dir_all(root).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
     }
 
     /// Cases from src/vs/base/test/browser/comparers.test.ts `compareFileNamesDefault`.
@@ -1560,18 +1560,18 @@ mod tests {
 
     #[test]
     fn sorts_items_with_each_sort_order() {
-        let root = std::env::temp_dir().join(format!("explorer-sort-order-test-{}", std::process::id()));
+        let root = vfs::env::temp_dir().join(format!("explorer-sort-order-test-{}", vfs::process::id()));
         let now = SystemTime::now();
-        std::fs::create_dir_all(&root).unwrap();
+        vfs::fs::create_dir_all(&root).unwrap();
         for (age, file) in [(3, "a.ts"), (1, "a.js"), (2, "c.md"), (4, "z.css"), (5, "0.md"), (0, "b/"), (5, "x/")] {
             let file = match file.strip_suffix('/') {
-                Some(folder) => std::fs::create_dir_all(root.join(folder)).map(|_| open_folder(&root.join(folder))),
-                None => std::fs::File::create(root.join(file)),
+                Some(folder) => vfs::fs::create_dir_all(root.join(folder)).map(|_| open_folder(&root.join(folder))),
+                None => vfs::fs::File::create(root.join(file)),
             };
             file.unwrap().set_modified(now - std::time::Duration::from_secs(age * 60)).unwrap();
         }
         let user = root.with_extension("user");
-        std::fs::create_dir_all(&user).unwrap();
+        vfs::fs::create_dir_all(&user).unwrap();
         let settings = Arc::new(Mutex::new(Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
         let tree = FileTree::new(Workspace::folder(root.clone()), settings.clone());
         let sorted_with = |order: &str, reverse: bool| {
@@ -1591,7 +1591,7 @@ mod tests {
         settings.lock().unwrap().update_value_derived("explorer.fileNesting.enabled", Some(&json!(true))).unwrap();
         assert_eq!(sorted_with("default", false), ["b", "x", "0.md", "a.ts", "a.js", "c.md", "z.css"]);
         assert_eq!(sorted_with("foldersNestsFiles", false), ["b", "x", "a.ts", "a.js", "0.md", "c.md", "z.css"], "a.ts nests a.js and comes before the files without nests");
-        std::fs::remove_dir_all(root).unwrap();
-        std::fs::remove_dir_all(user).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
+        vfs::fs::remove_dir_all(user).unwrap();
     }
 }

@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 use exthost::pipe::{Listener, Stream};
+#[cfg(target_family = "wasm")]
+use web::{Listener, Stream};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::App;
@@ -43,7 +45,7 @@ fn windows_pipe_name(user_data: &Path, version: &str) -> PathBuf {
 pub fn send_to_running_instance(socket: &Path, args: &[String], cwd: &Path) -> bool {
     let Ok(mut stream) = Stream::connect(socket) else {
         #[cfg(unix)]
-        let _ = std::fs::remove_file(socket);
+        let _ = vfs::fs::remove_file(socket);
         return false;
     };
     // main.ts `windowsAllowSetForegroundWindow`: the running instance may bring its window to the front.
@@ -83,6 +85,8 @@ pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
                 let accepted = listener.accept().map(|(stream, _)| stream);
                 #[cfg(windows)]
                 let accepted = listener.accept(None);
+                #[cfg(target_family = "wasm")]
+                let accepted = listener.accept();
                 let Ok(stream) = accepted else { continue };
                 let mut line = String::new();
                 let mut reader = BufReader::new(&stream);
@@ -128,7 +132,7 @@ pub fn handle_launches(mut launches: UnboundedReceiver<Launch>, cx: &mut App) {
 
 /// `getMainDiagnostics`: the open windows with their titles and folders, and the extension hosts by name.
 fn main_diagnostics(cx: &mut App) -> crate::diagnostics::MainDiagnostics {
-    let main_pid = std::process::id();
+    let main_pid = vfs::process::id();
     let mut windows = Vec::new();
     for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<crate::workbench::Workbench>()) {
         let _ = handle.update(cx, |workbench, _, _| {
@@ -144,6 +148,66 @@ fn main_diagnostics(cx: &mut App) -> crate::diagnostics::MainDiagnostics {
     crate::diagnostics::MainDiagnostics { main_pid, main_arguments: std::env::args().skip(1).collect(), windows, pid_to_names, screen_reader }
 }
 
+/// The single-instance socket in the browser: a tab has no socket to listen on or connect to, so a start never finds
+/// a running instance and never becomes one for a later start.
+#[cfg(target_family = "wasm")]
+mod web {
+    use std::io::{Error, ErrorKind, Read, Result, Write};
+    use std::path::Path;
+
+    pub struct Stream;
+
+    impl Stream {
+        pub fn connect(_path: &Path) -> Result<Stream> {
+            Err(ErrorKind::Unsupported.into())
+        }
+    }
+
+    impl Read for Stream {
+        fn read(&mut self, _buffer: &mut [u8]) -> Result<usize> {
+            Err(ErrorKind::Unsupported.into())
+        }
+    }
+
+    impl Read for &Stream {
+        fn read(&mut self, _buffer: &mut [u8]) -> Result<usize> {
+            Err(ErrorKind::Unsupported.into())
+        }
+    }
+
+    impl Write for Stream {
+        fn write(&mut self, _buffer: &[u8]) -> Result<usize> {
+            Err(ErrorKind::Unsupported.into())
+        }
+
+        fn flush(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Write for &Stream {
+        fn write(&mut self, _buffer: &[u8]) -> Result<usize> {
+            Err(ErrorKind::Unsupported.into())
+        }
+
+        fn flush(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    pub struct Listener;
+
+    impl Listener {
+        pub fn bind(_path: &Path) -> Result<Listener> {
+            Err(ErrorKind::Unsupported.into())
+        }
+
+        pub fn accept(&mut self) -> Result<Stream> {
+            Err(Error::from(ErrorKind::Unsupported))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,15 +221,15 @@ mod tests {
 
     #[test]
     fn a_second_instance_hands_its_arguments_to_the_first() {
-        let dir = std::env::temp_dir().join(format!("rscode-launch-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("rscode-launch-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let socket = socket_path(&dir);
         assert!(!send_to_running_instance(&socket, &[], &dir), "nothing listens yet");
         #[cfg(unix)]
         {
-            std::fs::write(&socket, "").unwrap();
+            vfs::fs::write(&socket, "").unwrap();
             assert!(!send_to_running_instance(&socket, &[], &dir));
-            assert!(!socket.exists(), "a stale socket file is removed");
+            assert!(!vfs::exists(&socket), "a stale socket file is removed");
         }
         let mut launches = listen(&socket).unwrap();
         let args = vec!["rscode".to_owned(), "folder".to_owned()];
@@ -179,7 +243,7 @@ mod tests {
         let Some(Launch::Status(reply)) = futures::executor::block_on(launches.next()) else { panic!("a status request") };
         reply.send(crate::diagnostics::MainDiagnostics { main_pid: 7, ..Default::default() }).unwrap();
         assert_eq!(request.join().unwrap().map(|info| info.main_pid), Some(7));
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// diagnosticsMainService.ts `getMainDiagnostics`: each window with its title and folders.
@@ -187,13 +251,13 @@ mod tests {
     fn the_main_diagnostics_list_each_window_with_its_folders(cx: &mut gpui::TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let folder = std::env::temp_dir().join(format!("rscode-launch-diagnostics-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = vfs::env::temp_dir().join(format!("rscode-launch-diagnostics-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&folder).unwrap();
         let workspace = config::workspace::Workspace::folder(folder.clone());
         let (workbench, cx) = cx.add_window_view(|_, cx| crate::workbench::Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         let title = workbench.read_with(cx, |workbench, _| workbench.window_title());
         let windows: Vec<_> = cx.cx.update(main_diagnostics).windows.into_iter().map(|window| (window.pid, window.title, window.folders)).collect();
-        assert_eq!(windows, [(std::process::id(), title, vec![crate::diagnostics::DiagnosticsFolder::Local(folder.clone())])]);
-        std::fs::remove_dir_all(folder).unwrap();
+        assert_eq!(windows, [(vfs::process::id(), title, vec![crate::diagnostics::DiagnosticsFolder::Local(folder.clone())])]);
+        vfs::fs::remove_dir_all(folder).unwrap();
     }
 }

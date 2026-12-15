@@ -31,7 +31,7 @@ impl ContentProviders {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-    use std::time::Instant;
+    use web_time::Instant;
 
     use exthost::scan::scan_extension;
     use gpui::{TestAppContext, VisualTestContext};

@@ -38,21 +38,21 @@ fn insert_one_and_save(group: &mut EditorGroup) {
 
 #[test]
 fn the_eol_setting_of_a_models_folder_applies_to_it() {
-    let dir = std::env::temp_dir().join(format!("rscode-eol-root-{}", std::process::id()));
+    let dir = vfs::env::temp_dir().join(format!("rscode-eol-root-{}", vfs::process::id()));
     let root = dir.join("myroot");
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::create_dir_all(root.join(".vscode")).unwrap();
-    std::fs::create_dir_all(dir.join("other")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), r#"{ "files.eol": "\n" }"#).unwrap();
-    std::fs::write(root.join(".vscode/settings.json"), r#"{ "files.eol": "\r\n" }"#).unwrap();
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::create_dir_all(root.join(".vscode")).unwrap();
+    vfs::fs::create_dir_all(dir.join("other")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), r#"{ "files.eol": "\n" }"#).unwrap();
+    vfs::fs::write(root.join(".vscode/settings.json"), r#"{ "files.eol": "\r\n" }"#).unwrap();
     // Two roots: a single folder's settings are workspace settings and reach every resource.
-    std::fs::write(dir.join("w.code-workspace"), r#"{ "folders": [{ "path": "myroot" }, { "path": "other" }] }"#).unwrap();
+    vfs::fs::write(dir.join("w.code-workspace"), r#"{ "folders": [{ "path": "myroot" }, { "path": "other" }] }"#).unwrap();
     let settings = Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(Workspace::from_file(dir.join("w.code-workspace"))));
     let eol = |scheme: &str, path: PathBuf| TextDocument::from_text(scheme, &path, "farboo", "utf8".into(), None, &Languages::new(&[]), &settings).eol;
     assert_eq!(eol("untitled", PathBuf::from("Untitled-1")), "\n");
     assert_eq!(eol("file", root.join("myfile.txt")), "\r\n");
     assert_eq!(eol("file", dir.join("other/myfile.txt")), "\n");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -154,11 +154,11 @@ fn a_reopened_file_with_other_text_starts_a_new_undo_stack() {
 #[test]
 fn restore_undo_stack_off_keeps_nothing() {
     let mut group = EditorGroup::default();
-    let user = std::env::temp_dir().join(format!("rscode-restore-undo-{}", std::process::id()));
-    std::fs::create_dir_all(&user).unwrap();
-    std::fs::write(user.join("settings.json"), r#"{ "files.restoreUndoStack": false }"#).unwrap();
+    let user = vfs::env::temp_dir().join(format!("rscode-restore-undo-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&user).unwrap();
+    vfs::fs::write(user.join("settings.json"), r#"{ "files.restoreUndoStack": false }"#).unwrap();
     let settings = Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None);
-    std::fs::remove_dir_all(&user).unwrap();
+    vfs::fs::remove_dir_all(&user).unwrap();
     group.disposed.settings = Some(Arc::new(Mutex::new(settings)));
     group.open(file("text"), false);
     insert_one_and_save(&mut group);

@@ -133,7 +133,7 @@ impl Registry {
             return source.clone();
         }
         let source = self.definitions.get(scope_name).and_then(|definition| {
-            let loaded = std::fs::read_to_string(&definition.path).map_err(|e| e.to_string()).and_then(|content| RawGrammarSource::parse(&content, &definition.path.to_string_lossy()));
+            let loaded = vfs::fs::read_to_string(&definition.path).map_err(|e| e.to_string()).and_then(|content| RawGrammarSource::parse(&content, &definition.path.to_string_lossy()));
             match loaded {
                 Ok(source) => Some(Rc::new(source)),
                 Err(error) => {

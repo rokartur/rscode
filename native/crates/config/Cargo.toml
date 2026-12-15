@@ -8,6 +8,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+vfs = { path = "../vfs" }
+web-time = "1.1.0"
 regex = "1"
 serde.workspace = true
 serde_json.workspace = true

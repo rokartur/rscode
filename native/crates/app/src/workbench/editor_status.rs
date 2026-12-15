@@ -283,7 +283,7 @@ impl Workbench {
         let overrides = Overrides { resource, override_identifier: Some(&document.language_id) };
         let configured = encoding::configured(&settings, &overrides);
         // `readStream` with `autoGuessEncoding`.
-        let guessed = resource.and_then(|path| std::fs::read(path).ok()).map(|bytes| encoding::read_encoding(&settings, &overrides, None, crate::encoding_guess::detect(&bytes, &settings, resource, true).as_deref()));
+        let guessed = resource.and_then(|path| vfs::fs::read(path).ok()).map(|bytes| encoding::read_encoding(&settings, &overrides, None, crate::encoding_guess::detect(&bytes, &settings, resource, true).as_deref()));
         drop(settings);
         let mut sorted: Vec<_> = SUPPORTED_ENCODINGS.iter().collect();
         sorted.sort_by_key(|supported| supported.id != configured);
@@ -638,10 +638,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-editor-status-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-editor-status-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
-        std::fs::write(&file, "\tx  \n\ty\n").unwrap();
+        vfs::fs::write(&file, "\tx  \n\ty\n").unwrap();
         let rust = ScannedExtension { id: "port.rust".into(), location: dir.clone(), description: json!({ "contributes": { "languages": [{ "id": "rust", "aliases": ["Rust"], "extensions": [".rs"] }] } }).into() };
         let (sender, receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
@@ -727,7 +727,7 @@ mod tests {
         pick("Save with Encoding", cx);
         pick("UTF-16 LE", cx);
         assert_eq!(document(cx).4, "utf16le");
-        assert_eq!(std::fs::read(&file).unwrap()[..4], [0xFF, 0xFE, b' ', 0]);
+        assert_eq!(vfs::fs::read(&file).unwrap()[..4], [0xFF, 0xFE, b' ', 0]);
         run("workbench.action.editor.changeEncoding", cx);
         pick("Reopen with Encoding", cx);
         pick("UTF-8", cx);
@@ -745,7 +745,7 @@ mod tests {
         assert_eq!(labels(cx), ["The active code editor is read-only."]);
         run("workbench.action.editor.changeEOL", cx);
         assert_eq!(labels(cx), ["The active code editor is read-only."]);
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -594,7 +594,7 @@ impl Workbench {
         }
         let left = metrics.glyph_margin_width() + metrics.line_numbers_width + 5.;
         // dirtydiffDecorator.css: `.margin:hover` shows the glyphs with the fold controls' 0.5s opacity fade.
-        let opacity = if self.setting("scm.diffDecorationsGutterVisibility") == json!("hover") { self.fold_controls.opacity(std::time::Instant::now()) } else { 1. };
+        let opacity = if self.setting("scm.diffDecorationsGutterVisibility") == json!("hover") { self.fold_controls.opacity(web_time::Instant::now()) } else { 1. };
         let action = self.setting("scm.diffDecorationsGutterAction") != json!("none");
         let key = (editor.model_id, index);
         // quickDiffWidget.ts: the hovered glyph's `:before` grows from 0 to 6px wide, `left` from -2px to -6px, 80ms linear.
@@ -773,11 +773,11 @@ mod tests {
         let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-quick-diff-api-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = if cfg!(windows) { dir.join("a.md") } else { dir.canonicalize().unwrap().join("a.md") };
-        std::fs::write(&file, "one\nTWO").unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-quick-diff-api-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(&dir).unwrap();
+        let file = if cfg!(windows) { dir.join("a.md") } else { vfs::canonicalize(&dir).unwrap().join("a.md") };
+        vfs::fs::write(&file, "one\nTWO").unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx));

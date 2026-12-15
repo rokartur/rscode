@@ -622,20 +622,20 @@ mod tests {
     fn a_folder_that_cannot_be_watched_does_not_end_the_session() {
         use std::os::unix::fs::PermissionsExt;
         let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), PathBuf::from("/nonexistent/User"), None)));
-        let watched = std::env::temp_dir().join(format!("watch-error-{}", std::process::id()));
-        let denied = std::env::temp_dir().join(format!("watch-error-denied-{}", std::process::id()));
-        std::fs::create_dir_all(&watched).unwrap();
-        std::fs::create_dir_all(&denied).unwrap();
-        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let watched = vfs::env::temp_dir().join(format!("watch-error-{}", vfs::process::id()));
+        let denied = vfs::env::temp_dir().join(format!("watch-error-denied-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&watched).unwrap();
+        vfs::fs::create_dir_all(&denied).unwrap();
+        vfs::fs::set_permissions(&denied, vfs::fs::Permissions::from_mode(0o000)).unwrap();
         // A path it cannot stat (a NUL byte) or a missing one is suspended without an error (parcelWatcher.ts
         // `isPathValid`); inotify refuses a folder without read permission.
         let folders = [(PathBuf::from("/nonexistent/fol\0der"), Vec::new()), (denied.clone(), Vec::new()), (watched.clone(), Vec::new())];
         let (errors, reported) = channel();
         let on_error: OnError = Arc::new(move |error: &_| errors.send(error.to_string()).unwrap());
         let mut main_thread = MainThreadFiles::new(&folders, &[], settings, crate::Inbox::default().waker(), on_error);
-        let readable = std::fs::read_dir(&denied).is_ok();
-        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::remove_dir(&denied).unwrap();
+        let readable = vfs::fs::read_dir(&denied).is_ok();
+        vfs::fs::set_permissions(&denied, vfs::fs::Permissions::from_mode(0o755)).unwrap();
+        vfs::fs::remove_dir(&denied).unwrap();
         // The refused folder reaches the workbench's `onDidWatchError` (FSEvents, and root, watch it).
         if cfg!(target_os = "linux") && !readable {
             assert_eq!(reported.try_iter().count(), 1);
@@ -644,14 +644,14 @@ mod tests {
         let file = watched.join("a.txt");
         let mut seen = false;
         for _ in 0..100 {
-            std::fs::write(&file, "x").unwrap();
+            vfs::fs::write(&file, "x").unwrap();
             std::thread::sleep(Duration::from_millis(50));
             if main_thread.take_events().iter().any(|event| event.to_string().contains("a.txt")) {
                 seen = true;
                 break;
             }
         }
-        std::fs::remove_dir_all(&watched).unwrap();
+        vfs::fs::remove_dir_all(&watched).unwrap();
         assert!(seen);
     }
 

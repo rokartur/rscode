@@ -16,12 +16,12 @@ fn workbench_with<'a>(name: &str, files: &[&str], cx: &'a mut TestAppContext) ->
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let paths: Vec<PathBuf> = files.iter().map(|file| dir.join(file)).collect();
     for path in &paths {
-        std::fs::write(path, "hello world\nsecond line").unwrap();
+        vfs::fs::write(path, "hello world\nsecond line").unwrap();
     }
     let keybindings = dir.join("keybindings.json");
     let (workbench, cx) = cx.add_window_view(|window, cx| {
@@ -127,7 +127,7 @@ fn the_tab_menu_closes_around_the_right_clicked_editor(cx: &mut TestAppContext) 
     assert_eq!(open_names(&workbench, cx), ["a.txt"]);
     run("workbench.action.closeEditorsInGroup", 0, cx);
     assert!(open_names(&workbench, cx).is_empty());
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "hello world\nsecond line");
+    assert_eq!(vfs::fs::read_to_string(dir.join("a.txt")).unwrap(), "hello world\nsecond line");
 }
 
 /// editor.contribution.ts: the editor title's `...` and the empty group's context menu.
@@ -295,7 +295,7 @@ fn shift_f10_shows_the_editor_menu_below_the_cursor_without_moving_it(cx: &mut T
     let (origin, anchor, selections) = workbench.update_in(cx, |workbench, window, _| (workbench.context_menu.as_ref().unwrap().levels[0].origin, workbench.cursor_anchor(window).unwrap(), workbench.editors.active().unwrap().selections.clone()));
     assert_eq!(selections, [cursor]);
     assert!(origin.x >= anchor.x - px(1.) && origin.y >= anchor.y - px(1.), "{origin:?} at {anchor:?}");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -316,7 +316,7 @@ fn the_line_number_menu_selects_the_line_and_shows_contributed_items(cx: &mut Te
     let selections = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selections.clone());
     assert_eq!(selections, [Selection { anchor: Position::new(1, 0), head: Position::new(1, 11) }]);
     cx.simulate_keystrokes("escape");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// floatingMenu.ts: the floating toolbar shows the `editor/content` items whose `when` holds, from an extension with
@@ -337,7 +337,7 @@ fn the_floating_menu_shows_contributed_editor_content_items(cx: &mut TestAppCont
         workbench.floating_menu_actions(workbench.editors.active().unwrap(), window).into_iter().map(|action| action.command).collect::<Vec<_>>()
     });
     assert_eq!(commands, ["content.txt"]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -350,7 +350,7 @@ fn a_press_below_the_last_line_puts_the_cursor_at_its_end(cx: &mut TestAppContex
     assert_eq!(selections(cx), [Selection::caret(Position::new(0, 2))], "a press on a line stays on it");
     cx.simulate_click(point(lines.origin.x + px(16.), lines.origin.y + px(line_height * 5.)), gpui::Modifiers::none());
     assert_eq!(selections(cx), [Selection::caret(Position::new(1, 11))]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// 1.148 mouseTarget.ts `_hitTestMargin` and folding.css: a press in the line decorations lane off a decoration puts
@@ -381,7 +381,7 @@ fn a_press_in_the_empty_decorations_lane_places_the_caret_and_only_the_chevron_f
     let chevron = cx.debug_bounds("fold-chevron-0").expect("line 0 starts a region");
     cx.simulate_click(chevron.center(), gpui::Modifiers::none());
     assert!(collapsed(cx), "the chevron folds");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -408,7 +408,7 @@ fn gutter_presses_select_whole_lines_and_drags_extend_them(cx: &mut TestAppConte
         workbench.gutter_line_select(2, shift, true, true, cx);
     });
     assert_eq!(selections(cx), [Selection { anchor: Position::new(0, 2), head: Position::new(3, 0) }], "Shift extends from the cursor");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -431,7 +431,7 @@ fn text_clicks_select_words_lines_and_everything_and_drags_go_on_by_them(cx: &mu
     press(1, 2., 3, cx);
     drag(0, 2., cx);
     assert_eq!(selections(cx), [Selection { anchor: Position::new(1, 11), head: Position::new(0, 0) }], "a triple click's drag goes by lines");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -466,13 +466,13 @@ fn a_selecting_drag_below_the_editor_scrolls_and_selects_to_the_bottom_line(cx: 
         workbench.selecting_text = None;
         assert!(!workbench.drag_scroll_frame(cx), "a release ends the scrolling");
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
 fn a_drag_into_the_vertical_scrollbar_without_the_minimap_scrolls_right(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("drag-scroll-right", &["a.txt"], cx);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
     workbench.update(cx, |workbench, _| {
         *workbench.settings.lock().unwrap() = settings;
@@ -494,7 +494,7 @@ fn a_drag_into_the_vertical_scrollbar_without_the_minimap_scrolls_right(cx: &mut
     cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().scroll.left) > 0., "it scrolls right");
     cx.simulate_mouse_up(point(px(bounds.right() - 5.), y), MouseButton::Left, gpui::Modifiers::none());
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -535,7 +535,7 @@ fn a_drag_below_a_comment_reply_editor_scrolls_it(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().scroll.top) > 0., "the reply editor scrolls");
     cx.simulate_mouse_up(point(x, bounds.bottom() + px(40.)), MouseButton::Left, gpui::Modifiers::none());
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -557,13 +557,13 @@ fn the_bottom_edge_hit_test_leaves_out_the_horizontal_scrollbar(cx: &mut TestApp
         // dragScrolling.ts hit tests `editorPos.height - horizontalScrollbarHeight - 0.1`, the line above the bottom one.
         assert_eq!(workbench.vertical_drag_edge(false, 3.), (Position::new(bottom, format!("line {bottom}").len()), 3.));
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
 fn the_scrollbar_menu_writes_the_minimap_settings(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("scrollbar-menu", &["a.txt"], cx);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
     workbench.update(cx, |workbench, _| *workbench.settings.lock().unwrap() = settings);
     let pointer = point(px(700.), px(100.));
@@ -595,7 +595,7 @@ fn the_scrollbar_menu_writes_the_minimap_settings(cx: &mut TestAppContext) {
     assert_eq!(menu_titles(&workbench, cx), ["Minimap", "---", "(Render Characters)", "(Vertical size)", "(Slider)", "(Side)"]);
     assert_eq!(checked(cx), ["Render Characters"], "disabled, still checked as upstream");
     cx.simulate_keystrokes("escape");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// editorScrollbar.ts `listenOnDomNode: viewDomNode`: the minimap and the scrollbar track are the editor too, the
@@ -630,7 +630,7 @@ fn the_scrollbars_stay_shown_over_the_minimap_and_the_track(cx: &mut TestAppCont
     assert!(bounds.contains(&palette.center().map(f32::from)), "the palette covers the editor: {palette:?}");
     cx.simulate_mouse_move(palette.center(), None, gpui::Modifiers::none());
     assert!(!shown(cx), "the palette over the editor hides them");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// edgeScrollbar.test.ts (1.150.0, #351424): the floating editor card's margin at the window's right edge reveals the
@@ -658,7 +658,7 @@ fn the_window_edge_beside_the_editor_reveals_and_presses_its_vertical_scrollbar(
     cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().scroll.top) > 0., "a press beside the track scrolls toward it");
     cx.simulate_mouse_up(edge, MouseButton::Left, gpui::Modifiers::none());
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// edgeScrollbar.test.ts `drags from the compact card border with no left border`: in compact density the card meets
@@ -682,7 +682,7 @@ fn the_compact_card_border_at_the_window_edge_presses_the_editor_scrollbar(cx: &
     cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().scroll.top) > 0., "a press on the border scrolls toward it");
     cx.simulate_mouse_up(edge, MouseButton::Left, gpui::Modifiers::none());
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A buffer of 300 lines in `a.txt`, drawn.
@@ -722,7 +722,7 @@ fn the_window_edge_presses_the_scrollbar_of_the_group_that_is_not_active(cx: &mu
     assert_eq!(group, right, "the press activates the group beside the edge");
     assert!(top > 0., "and scrolls its editor toward the press");
     cx.simulate_mouse_up(edge, MouseButton::Left, gpui::Modifiers::none());
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// edgeScrollbar.test.ts `drags the modified scrollbar through the diff overview at the edge`: a diff editor's
@@ -731,8 +731,8 @@ fn the_window_edge_presses_the_scrollbar_of_the_group_that_is_not_active(cx: &mu
 fn the_window_edge_presses_the_modified_scrollbar_through_the_diff_overview(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("edge-scrollbar-diff", &["a.txt"], cx);
     let text: String = (1..=300).map(|line| format!("line {line}\n")).collect();
-    std::fs::write(dir.join("original.txt"), &text).unwrap();
-    std::fs::write(dir.join("modified.txt"), text.replace("line 150\n", "line 150 changed\n")).unwrap();
+    vfs::fs::write(dir.join("original.txt"), &text).unwrap();
+    vfs::fs::write(dir.join("modified.txt"), text.replace("line 150\n", "line 150 changed\n")).unwrap();
     let uri = |name: &str| exthost::scan::file_uri(&dir.join(name));
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![uri("original.txt"), uri("modified.txt")], window, cx)));
     cx.run_until_parked();
@@ -748,7 +748,7 @@ fn the_window_edge_presses_the_modified_scrollbar_through_the_diff_overview(cx: 
     cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().scroll.top) > 0., "the press scrolls the modified editor");
     cx.simulate_mouse_up(edge, MouseButton::Left, gpui::Modifiers::none());
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// editorOptions.ts `EditorLayoutInfoComputer`: `editor.scrollbar.verticalScrollbarSize` and `horizontalScrollbarSize`
@@ -772,7 +772,7 @@ fn the_code_editor_reads_the_scrollbar_sizes(cx: &mut TestAppContext) {
     assert_eq!(track, (viewport.width - 30.).round(), "the horizontal track ends at the vertical scrollbar");
     let lines = cx.debug_bounds("editor-view-lines").expect("the text area draws its lines");
     assert_eq!(f32::from(lines.right()), bounds.right() - 30., "the lines end at the overview ruler");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// contextmenu.ts `_onContextMenu` shows no menu for a target it cannot resolve to a position, and mouseTarget.ts

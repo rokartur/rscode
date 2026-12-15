@@ -102,6 +102,7 @@ pub fn volume_percent(setting: &Value) -> f64 {
 /// `AccessibilitySignalService.playSound`: one NSSound per file, kept and replayed from the start as the service
 /// keeps its `HTMLAudioElement`s.
 pub struct SoundPlayer {
+    #[cfg_attr(target_family = "wasm", allow(dead_code, reason = "the browser plays no sound file"))]
     media: PathBuf,
     #[cfg(target_os = "macos")]
     sounds: HashMap<&'static str, Retained<NSSound>>,
@@ -163,6 +164,10 @@ impl SoundPlayer {
         }
     }
 
+    /// The browser: no `HTMLAudioElement` is made yet, so a signal makes no sound.
+    #[cfg(target_family = "wasm")]
+    pub fn play(&mut self, _file_name: &'static str, _volume_percent: f64) {}
+
     #[cfg(target_os = "macos")]
     pub fn play(&mut self, file_name: &'static str, volume_percent: f64) {
         if !self.sounds.contains_key(file_name) {
@@ -220,7 +225,7 @@ mod tests {
         let media = Path::new(env!("VSCODE_SRC")).join("src/vs/platform/accessibilitySignal/browser/media");
         for signal in SIGNALS {
             for sound in signal.sounds {
-                assert!(media.join(sound).is_file(), "{sound}");
+                assert!(vfs::is_file(media.join(sound)), "{sound}");
             }
         }
     }

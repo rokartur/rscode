@@ -18,7 +18,7 @@ use super::{FileDialog, FileDialogLock, default_location};
 
 pub(super) fn show_open_dialog(mut dialog: FileDialog, cx: &App) -> oneshot::Receiver<Vec<PathBuf>> {
     // "Ensure the path exists (if provided)".
-    if dialog.default_path.as_ref().is_some_and(|path| !path.exists()) {
+    if dialog.default_path.as_ref().is_some_and(|path| !vfs::exists(&path)) {
         dialog.default_path = None;
     }
     let mtm = MainThreadMarker::new().expect("dialogs open on the main thread");

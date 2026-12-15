@@ -57,7 +57,7 @@ pub fn enabled_proposed_api(args: &[String]) -> Option<Vec<String>> {
 /// mainImpl.ts `configureCommandlineSwitchesSync`: the `--enable-proposed-api <id>` arguments that argv.json
 /// `enable-proposed-api` adds to the command line, none when the file or the key is missing.
 pub fn argv_json_arguments(argv_file: &Path) -> Vec<String> {
-    let Ok(content) = std::fs::read_to_string(argv_file) else { return Vec::new() };
+    let Ok(content) = vfs::fs::read_to_string(argv_file) else { return Vec::new() };
     let argv = json::parse(&content, &mut Vec::new(), ParseOptions::default()).unwrap_or(Value::Null);
     match argv.get("enable-proposed-api") {
         Some(Value::Array(ids)) => ids.iter().filter_map(Value::as_str).filter(|id| !id.is_empty()).flat_map(|id| ["--enable-proposed-api".to_owned(), id.to_owned()]).collect(),

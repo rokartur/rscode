@@ -19,16 +19,16 @@ fn workbench_with_settings<'a>(name: &str, files: &[&str], settings_json: &str, 
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-auxiliary-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-auxiliary-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let paths: Vec<PathBuf> = files.iter().map(|file| dir.join(file)).collect();
     for path in &paths {
-        std::fs::write(path, "hello world").unwrap();
+        vfs::fs::write(path, "hello world").unwrap();
     }
     let keybindings = dir.join("keybindings.json");
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), settings_json).unwrap();
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), settings_json).unwrap();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);

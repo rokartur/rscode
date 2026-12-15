@@ -20,22 +20,22 @@ struct TempHome(PathBuf);
 impl TempHome {
     fn new(name: &str) -> Self {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let path = std::env::temp_dir().join(format!("terminal-history-{name}-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&path).unwrap();
+        let path = vfs::env::temp_dir().join(format!("terminal-history-{name}-{}-{nanos}", vfs::process::id()));
+        vfs::fs::create_dir_all(&path).unwrap();
         TempHome(path)
     }
 
     fn write(&self, file: &str, content: &str) -> PathBuf {
         let path = self.0.join(file);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, content).unwrap();
+        vfs::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        vfs::fs::write(&path, content).unwrap();
         path
     }
 }
 
 impl Drop for TempHome {
     fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
+        vfs::fs::remove_dir_all(&self.0).unwrap();
     }
 }
 

@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use exthost::proposed_api::{Environment, ProposedApi};
 use exthost::scan::{ScannedExtension, scan_extension};
@@ -19,7 +19,7 @@ use crate::workbench::Workbench;
 fn a_changed_default_does_not_ask_to_restart(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-restart-default-{}", std::process::id()));
+    let dir = vfs::env::temp_dir().join(format!("rscode-restart-default-{}", vfs::process::id()));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value("window.dialogStyle", Some(&json!("custom")), config::service::Target::User, None, &[]).unwrap());
@@ -39,14 +39,14 @@ fn a_changed_default_does_not_ask_to_restart(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, _| workbench.update_setting("accessibility.verbosity.debug", json!(true)));
     render(cx);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.dialogs.len()), 1, "a user's change asks");
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 #[gpui::test]
 fn a_host_restart_gives_the_extensions_the_proposals_its_window_allows(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-restart-proposals-{}", std::process::id()));
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-restart-proposals-{}", vfs::process::id()));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     let running = workbench.update(cx, |workbench, _| {
@@ -66,7 +66,7 @@ fn silent_host_window<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Enti
     cx.executor().allow_parking();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-restart-{name}-{}", std::process::id()));
+    let dir = vfs::env::temp_dir().join(format!("rscode-restart-{name}-{}", vfs::process::id()));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("settings/User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     let (opened, host_opened) = std::sync::mpsc::channel();
@@ -93,7 +93,7 @@ fn a_host_restart_starts_the_host_as_the_window_did(cx: &mut TestAppContext) {
     drop(peer);
     assert_eq!(init["environment"]["globalStorageHome"], exthost::scan::file_uri(&dir.join("user-data/User/globalStorage")));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extension_host_starts), 1);
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// abstractExtensionService.ts `_onExtensionHostCrashed` -> `_doStopExtensionHosts`: a host whose session fails after
@@ -117,7 +117,7 @@ fn a_failed_hosts_commands_go_with_it(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(10));
         cx.run_until_parked();
     }
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// localProcessExtensionHost.ts `start` listens for the process's exit only once it spawned it: a host that never
@@ -146,7 +146,7 @@ fn a_host_that_never_started_leaves_an_extension_development_window_open(cx: &mu
     assert_eq!(ended, Ok(Some(())), "the session thread ended without sending its line");
     cx.run_until_parked();
     assert_eq!(cx.windows().len(), 1, "the failed start closed the window");
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// mainThreadLanguageFeatures.ts disposes only the host's providers: the editor worker's link and word-based providers
@@ -155,7 +155,7 @@ fn a_host_that_never_started_leaves_an_extension_development_window_open(cx: &mu
 fn a_host_stop_keeps_the_workbench_s_own_providers(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-restart-providers-{}", std::process::id()));
+    let dir = vfs::env::temp_dir().join(format!("rscode-restart-providers-{}", vfs::process::id()));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     workbench.update(cx, |workbench, cx| {
@@ -168,7 +168,7 @@ fn a_host_stop_keeps_the_workbench_s_own_providers(cx: &mut TestAppContext) {
             assert!(workbench.language_features.registration(handle).is_some(), "provider {handle} outlives the extension host");
         }
     });
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// abstractExtensionService.ts `_doStopExtensionHostsWithVeto`: a running debug session (debugService.ts `onWillStop`)
@@ -177,7 +177,7 @@ fn a_host_stop_keeps_the_workbench_s_own_providers(cx: &mut TestAppContext) {
 fn a_debug_session_vetoes_the_restart_until_confirmed(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-restart-veto-{}", std::process::id()));
+    let dir = vfs::env::temp_dir().join(format!("rscode-restart-veto-{}", vfs::process::id()));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (sender, receiver) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));

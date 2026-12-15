@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -187,7 +187,7 @@ fn fetch_file(folder: &Path, file: &str, source_label: &'static str, parse: fn(&
         return Ok(None);
     }
     let source_resource = folder.join(file);
-    let content = match std::fs::read(&source_resource) {
+    let content = match vfs::fs::read(&source_resource) {
         Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),

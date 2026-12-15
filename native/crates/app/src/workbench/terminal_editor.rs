@@ -286,7 +286,7 @@ impl Workbench {
             return;
         }
         let scrollback = self.setting("terminal.integrated.persistentSessionScrollback").as_u64().unwrap_or(100) as usize;
-        let timestamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);
+        let timestamp = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);
         let view = &self.terminal_view;
         let mut state = Vec::new();
         for id in view.groups.iter().flat_map(|group| &group.instances).chain(&view.editor_instances) {

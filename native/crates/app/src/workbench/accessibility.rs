@@ -7,9 +7,9 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use gpui::{A11ySubtreeBuilder, Context, Role, Task, Window, accesskit, div, prelude::*};
+use gpui::{A11ySubtreeBuilder, Context, Instant, Role, Task, Window, accesskit, div, prelude::*};
 #[cfg(target_os = "macos")]
 use objc2::ClassType;
 use serde_json::{Value, json};
@@ -560,6 +560,15 @@ pub(crate) fn screen_reader_running() -> bool {
 #[cfg(target_os = "windows")]
 pub(crate) fn watch_assistive_apps(_cx: &mut gpui::App) {}
 
+/// The browser does not tell a page whether a screen reader runs: never attached, nothing to watch.
+#[cfg(target_family = "wasm")]
+pub(crate) fn screen_reader_running() -> bool {
+    false
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) fn watch_assistive_apps(_cx: &mut gpui::App) {}
+
 #[cfg(target_os = "linux")]
 static SCREEN_READER_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -772,10 +781,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-line-signals-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-line-signals-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
-        std::fs::write(&file, "let x\nlet y").unwrap();
+        vfs::fs::write(&file, "let x\nlet y").unwrap();
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("user"), None);
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), std::sync::Arc::new(std::sync::Mutex::new(settings)), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -841,7 +850,7 @@ mod tests {
             (focused, workbench.unfocused_editor_opacity(window))
         });
         assert_eq!(opacities, (1., 0.75));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// commands.ts `ShowSignalSoundHelp` (`canSelectMany`): the signals are pickable, so toggling the first one in the
@@ -851,8 +860,8 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-sound-help-pick-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-sound-help-pick-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("user"), None);
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), std::sync::Arc::new(std::sync::Mutex::new(settings)), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("signals.sounds.help", vec![], window, cx)));
@@ -868,7 +877,7 @@ mod tests {
             cx.run_until_parked();
         }
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.signal_enabled(key, Modality::Sound)), !enabled, "{key}");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// multicursor.ts `announceCursorChange`: a multi-cursor command reads out the cursors it added through `status`.
@@ -877,10 +886,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-cursor-announcement-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-cursor-announcement-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
-        std::fs::write(&file, "the cat\nthe dog\nthe end").unwrap();
+        vfs::fs::write(&file, "the cat\nthe dog\nthe end").unwrap();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.open_file(file.clone(), true, window, cx);
@@ -895,7 +904,7 @@ mod tests {
         assert_eq!(run("editor.action.insertCursorBelow", cx).as_deref(), Some("Cursor added: line 2 column 1"));
         assert_eq!(run("removeSecondaryCursors", cx).as_deref(), Some("Cursor added: line 2 column 1"), "other commands announce nothing");
         assert_eq!(run("editor.action.selectHighlights", cx).as_deref(), Some("Cursors added: line 1 column 4, line 2 column 4, line 3 column 4"));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

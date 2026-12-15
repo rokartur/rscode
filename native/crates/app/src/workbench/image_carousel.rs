@@ -68,7 +68,7 @@ impl Workbench {
             return folder.map_or(Ok(Vec::new()), |folder| media_in_folder(&folder));
         }
         if let [file] = context
-            && !file.is_dir()
+            && !vfs::is_dir(&file)
             && is_media(file)
         {
             *start = Some(file.clone());
@@ -76,7 +76,7 @@ impl Workbench {
         }
         let mut images: Vec<PathBuf> = Vec::new();
         for item in context {
-            if item.is_dir() {
+            if vfs::is_dir(&item) {
                 for path in media_in_folder(item)? {
                     if !images.contains(&path) {
                         images.push(path);
@@ -135,7 +135,7 @@ impl Workbench {
         let picked = self.show_save_dialog(dialog, cx);
         cx.spawn(async move |workbench, cx| {
             let Some(target) = picked.await.ok().flatten() else { return };
-            if let Err(error) = std::fs::copy(&source, &target) {
+            if let Err(error) = vfs::fs::copy(&source, &target) {
                 let _ = workbench.update(cx, |workbench, cx| {
                     workbench.notify_error(format!("Failed to download {name}: {error}"));
                     cx.notify();
@@ -148,7 +148,7 @@ impl Workbench {
 
 /// `collectImageFilesFromFolder`: the folder's media files, by name (`localeCompare`).
 fn media_in_folder(folder: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let mut images: Vec<PathBuf> = std::fs::read_dir(folder)?.flatten().map(|entry| entry.path()).filter(|path| path.is_file() && is_media(path)).collect();
+    let mut images: Vec<PathBuf> = vfs::fs::read_dir(folder)?.flatten().map(|entry| entry.path()).filter(|path| vfs::is_file(&path) && is_media(path)).collect();
     let name = |path: &PathBuf| path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     images.sort_by(|a, b| crate::command_palette::locale_compare(&name(a), &name(b)));
     Ok(images)
@@ -172,7 +172,7 @@ fn carousel_page(app_root: &Path, images: &[PathBuf], start_index: usize) -> Str
         .collect();
     let mut icons = serde_json::Map::new();
     for name in ["chevron-left", "chevron-right", "play", "warning", "cloud-download"] {
-        icons.insert(name.into(), json!(std::fs::read_to_string(crate::codicons::svg_path(app_root, name)).unwrap_or_default()));
+        icons.insert(name.into(), json!(vfs::fs::read_to_string(crate::codicons::svg_path(app_root, name)).unwrap_or_default()));
     }
     // `<` escaped so a file named `</script>` stays inside the script's strings.
     let script_json = |value: Value| value.to_string().replace('<', "\\u003c");
@@ -184,7 +184,7 @@ fn carousel_page(app_root: &Path, images: &[PathBuf], start_index: usize) -> Str
 }
 
 fn rand_suffix() -> usize {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("the clock is past 1970").subsec_nanos() as usize
+    web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).expect("the clock is past 1970").subsec_nanos() as usize
 }
 
 #[cfg(test)]
@@ -193,17 +193,17 @@ mod tests {
 
     #[test]
     fn collects_a_folders_media_by_name() {
-        let dir = std::env::temp_dir().join(format!("code-gpui-carousel-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-carousel-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         for name in ["b.PNG", "a.mp4", "c.txt", "d.svg"] {
-            std::fs::write(dir.join(name), "").unwrap();
+            vfs::fs::write(dir.join(name), "").unwrap();
         }
         let names: Vec<String> = media_in_folder(&dir).unwrap().iter().map(|path| path.file_name().unwrap().to_string_lossy().into_owned()).collect();
         assert_eq!(names, ["a.mp4", "b.PNG", "d.svg"]);
         let page = carousel_page(Path::new(env!("VSCODE_SRC")).to_path_buf().as_path(), &[dir.join("</script>.png")], 0);
         assert!(!page.contains("{{"));
         assert!(!page.contains("\"</script>"));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]

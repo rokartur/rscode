@@ -5,7 +5,7 @@ const FIXTURES: &str = "src/vs/workbench/services/textfile/test/node/encoding/fi
 /// `readExactlyByFile(file, 512 * 8)` of encoding.test.ts.
 fn fixture(name: &str) -> Vec<u8> {
     set_app_root(Path::new(env!("VSCODE_SRC")));
-    let bytes = std::fs::read(Path::new(env!("VSCODE_SRC")).join(FIXTURES).join(name)).unwrap();
+    let bytes = vfs::fs::read(Path::new(env!("VSCODE_SRC")).join(FIXTURES).join(name)).unwrap();
     bytes[..bytes.len().min(512 * 8)].to_vec()
 }
 

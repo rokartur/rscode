@@ -139,7 +139,7 @@ pub(super) struct EditorGroups {
     /// Each group's tab widths as laid out, for wrapping its tabs.
     pub(super) tab_wraps: std::cell::RefCell<HashMap<u32, super::editor_view::tab_wrap::TabWrap>>,
     /// multiEditorTabsControl.ts `lastMouseWheelEventTime`.
-    pub(super) last_tab_wheel: Cell<Option<std::time::Instant>>,
+    pub(super) last_tab_wheel: Cell<Option<web_time::Instant>>,
     /// The group whose title `...` opened the context menu: its button keeps `.monaco-dropdown.active` while it shows.
     pub(super) title_menu_group: Option<u32>,
     /// modalEditorPart.ts `previousMainWindowActiveElement`: the focus before the modal part opened, back when it closes.
@@ -1199,7 +1199,7 @@ impl Workbench {
             }
             return None;
         };
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         let animate = !self.is_motion_reduced();
         let mut transition = match shown.take() {
             Some((shown_key, transition)) if shown_key == key => transition,
@@ -1246,9 +1246,9 @@ impl Workbench {
     /// opens in a new window, several folders enter an untitled workspace (`handleWorkspaceDrop`), the files open
     /// pinned in the target group and join the recently opened list.
     pub(super) fn drop_external_paths(&mut self, paths: Vec<PathBuf>, target: u32, window: &mut Window, cx: &mut Context<Self>) {
-        let workspaces: Vec<&PathBuf> = paths.iter().filter(|path| path.is_dir() || path.extension().is_some_and(|extension| extension == "code-workspace")).collect();
+        let workspaces: Vec<&PathBuf> = paths.iter().filter(|path| vfs::is_dir(&path) || path.extension().is_some_and(|extension| extension == "code-workspace")).collect();
         if !workspaces.is_empty() {
-            let folders: Vec<super::workspace_editing::FolderToAdd> = workspaces.iter().filter(|path| path.is_dir()).map(|path| super::workspace_editing::file_folder_to_add((*path).clone(), None)).collect();
+            let folders: Vec<super::workspace_editing::FolderToAdd> = workspaces.iter().filter(|path| vfs::is_dir(&path)).map(|path| super::workspace_editing::file_folder_to_add((*path).clone(), None)).collect();
             // Upstream's `isTemporaryWorkspace` branch is left out: the port has no `tmp:` workspaces.
             if workspaces.len() > folders.len() || folders.len() == 1 {
                 for path in workspaces {
@@ -1271,7 +1271,7 @@ impl Workbench {
     /// dnd.ts `ResourcesDropHandler.handleDrop` past the workspace check: the files join the recently opened list and
     /// open pinned in `target`, from `index` on when given (editorGroupView.ts `openEditors`).
     fn open_dropped_files(&mut self, paths: Vec<PathBuf>, target: u32, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let files: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_file()).collect();
+        let files: Vec<PathBuf> = paths.into_iter().filter(|path| vfs::is_file(path)).collect();
         if files.is_empty() {
             return;
         }

@@ -2,7 +2,7 @@
 //! mainThreadEditor.ts. `main_thread_commands.rs::route` names them; they arrive through `main_thread.rs`.
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use web_time::Instant;
 
 use config::configuration::Overrides;
 use config::indentation::creation_options;
@@ -173,12 +173,12 @@ impl Workbench {
             }
             (_, Value::String(text)) => TextDocument::from_text(scheme, path, text, encoding::UTF8.into(), None, &self.languages, &self.settings.lock().unwrap()),
             (scheme, _) if on_disk(scheme) => {
-                let bytes = std::fs::read(path)
+                let bytes = vfs::fs::read(path)
                     .map_err(|error| serialized_error(&format!("cannot open {}. Detail: Unable to read file '{}' ({error})", uri_string(scheme, path), path.display())))?;
                 TextDocument::from_bytes(scheme, path, &bytes, requested, &self.languages, &self.settings.lock().unwrap())
             }
             // mainThreadDocuments.ts `_handleUntitledScheme`: an untitled model for the path, never over an existing file.
-            ("untitled", _) if path.exists() => return Err(serialized_error(&format!("cannot open {}. Detail: file already exists", uri_string(scheme, path)))),
+            ("untitled", _) if vfs::exists(&path) => return Err(serialized_error(&format!("cannot open {}. Detail: file already exists", uri_string(scheme, path)))),
             ("untitled", _) => {
                 let mut document = TextDocument::untitled(path, "", None, &self.languages, &self.settings.lock().unwrap());
                 document.encoding = requested.map_or(document.encoding, str::to_string);
@@ -227,7 +227,7 @@ impl Workbench {
             return Err("Cannot re-open a dirty text document with different encoding. Save it first.".into());
         }
         let bytes = match on_disk(scheme) {
-            true => Some(std::fs::read(path).map_err(|error| format!("Unable to read file '{}' ({error})", path.display()))?),
+            true => Some(vfs::fs::read(path).map_err(|error| format!("Unable to read file '{}' ({error})", path.display()))?),
             false => provider_bytes,
         };
         let settings = self.settings.lock().unwrap();
@@ -402,7 +402,7 @@ impl Workbench {
         let (scheme, ref path) = uri_parts(uri)?;
         let Some(model) = self.editors.model_mut(scheme, path) else { return Ok(saved_already(false)) };
         // textFileService.ts `save`: an untitled model saves as its associated file, or as the path the save dialog picks.
-        if scheme == "untitled" && model.text_model().associated_file && (self.skip_dialogs || !path.exists()) {
+        if scheme == "untitled" && model.text_model().associated_file && (self.skip_dialogs || !vfs::exists(&path)) {
             return Ok(saved_already(self.do_save_as(scheme, path, path.clone(), Default::default(), cx)));
         }
         Ok(self.save_model(scheme.to_string(), path.clone(), SaveReason::Explicit, cx))

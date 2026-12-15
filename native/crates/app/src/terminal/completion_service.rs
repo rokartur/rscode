@@ -1,7 +1,7 @@
 //! terminalCompletionService.ts without the extension host round trip: the provider registry and its selection,
 //! file and folder completions read with `std::fs`, and the merge of a provider's items with them.
 
-use std::fs;
+use vfs::fs;
 
 use serde_json::Value;
 
@@ -372,6 +372,12 @@ fn executable(metadata: &fs::Metadata) -> bool {
 #[cfg(windows)]
 fn executable(_metadata: &fs::Metadata) -> bool {
     true
+}
+
+/// The browser's files carry no executable bit.
+#[cfg(target_family = "wasm")]
+fn executable(_metadata: &fs::Metadata) -> bool {
+    false
 }
 
 /// `getFriendlyPath`: `getUriLabel(uri, { noPrefix: true })`, which on macOS and Linux is the normalized path

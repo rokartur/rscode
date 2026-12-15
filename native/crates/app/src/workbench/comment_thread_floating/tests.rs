@@ -155,7 +155,7 @@ fn a_thread_shown_after_a_resize_starts_out_at_the_size_the_user_chose(cx: &mut 
 fn a_floating_thread_shows_on_a_diffs_original_side(cx: &mut TestAppContext) {
     let text: String = (1..=60).map(|line| format!("line {line}\n")).collect();
     let (workbench, cx, _, dir) = open(cx, "comment-thread-floating-original", &text);
-    std::fs::write(dir.join("b.txt"), text.replace("line 20\n", "line twenty\n")).unwrap();
+    vfs::fs::write(dir.join("b.txt"), text.replace("line 20\n", "line twenty\n")).unwrap();
     let uri = |name: &str| exthost::scan::file_uri(&dir.join(name));
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![uri("a.txt"), uri("b.txt")], window, cx)));
     cx.run_until_parked();
@@ -185,7 +185,7 @@ fn a_floating_thread_shows_on_a_diffs_original_side(cx: &mut TestAppContext) {
     let moved = moved.unwrap();
     assert!(moved.is_chosen_by_user);
     assert_eq!((moved.left, moved_top), (layout.left - 10., top + 30.));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// In the multi diff editor a file side's editor is as tall as its content: its floating widget is placed by its code
@@ -196,7 +196,7 @@ fn a_multi_diff_file_makes_room_for_its_floating_thread(cx: &mut TestAppContext)
     let text: String = (1..=60).map(|line| format!("line {line}\n")).collect();
     let (workbench, cx, _, dir) = open(cx, "comment-thread-floating-multi", &text);
     workbench.update(cx, |workbench, _| workbench.pin_editor_font());
-    std::fs::write(dir.join("b.txt"), text.replace("line 20\n", "line twenty\n")).unwrap();
+    vfs::fs::write(dir.join("b.txt"), text.replace("line 20\n", "line twenty\n")).unwrap();
     let uri = |name: &str| exthost::scan::file_uri(&dir.join(name));
     let options = json!({ "multiDiffSourceUri": { "scheme": "scm-history-item", "path": "/repo/1..2" }, "title": "Changes", "resources": [{ "originalUri": uri("a.txt"), "modifiedUri": uri("b.txt") }] });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
@@ -238,7 +238,7 @@ fn a_multi_diff_file_makes_room_for_its_floating_thread(cx: &mut TestAppContext)
     workbench.update(cx, |workbench, cx| workbench.toggle_comment_thread(1, 7, cx));
     cx.run_until_parked();
     assert_eq!(room(cx), (0., 0.));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The widget of a thread on line 20, expanded with one comment of `body`.
@@ -286,7 +286,7 @@ fn a_floating_thread_without_a_label_is_titled_discussion(cx: &mut TestAppContex
     cx.run_until_parked();
     let focused = workbench.update_in(cx, |workbench, window, _| (workbench.comments.focused_thread, workbench.comments.thread_focus.is_focused(window)));
     assert_eq!(focused, (Some((1, 7, None)), true));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// commentThreadHeader.ts (#350534): a floating thread's title shows its whole text in a hover only while it is cut off.
@@ -314,7 +314,7 @@ fn a_cut_off_floating_title_shows_its_whole_text_in_a_hover(cx: &mut TestAppCont
     let long = "A very long comment thread title that must not cover the actions of the thread at all, however wide it is";
     assert_eq!(hover(long, cx).as_deref(), Some(long));
     assert_eq!(hover("Review", cx), None);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// In an editor too narrow to leave 20 columns of code beside a widget, the widget docks right below its code, in a
@@ -366,7 +366,7 @@ fn a_floating_thread_docks_below_its_code_in_a_narrow_editor(cx: &mut TestAppCon
     assert_eq!((is_docked, zone, zones), (false, None, 0));
     assert_eq!(layout.unwrap().docked_height, Some(height - 10.));
     assert_eq!(top, centered_top(19. * line_height, 20. * line_height, floating_height));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// FloatingWidgetDockZone: the space goes right below the code, before the other zones after it and after the zones of
@@ -403,7 +403,7 @@ fn a_dock_zone_goes_below_the_code_before_the_other_zones_there(cx: &mut TestApp
         assert_eq!(changes, [true, false, true, true]);
         assert_eq!(editor.view_zone(zone.unwrap()).unwrap().height, 2.75 * l);
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// commentNode.test.ts (#350780): a floating thread scrolls its comments, so a comment shows its body in full; one
@@ -447,5 +447,5 @@ fn a_long_floating_comment_shows_in_full_with_a_toggle_that_collapses_it(cx: &mu
     assert_eq!(comments_height(cx).1, vec![false]);
     assert!(!collapsed(cx), "a short comment is expanded");
     assert!(cx.debug_bounds("comment-body-toggle-0").is_none(), "a short comment has no toggle");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

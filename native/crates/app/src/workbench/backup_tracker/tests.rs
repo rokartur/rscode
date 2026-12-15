@@ -24,9 +24,9 @@ fn etag_is_mtime_base_29_and_size_base_31() {
 
 fn scratch() -> PathBuf {
     static MADE: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!("rscode-backup-tracker-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
-    std::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
-    std::fs::write(dir.join("folder/a.txt"), "a").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-backup-tracker-{}-{}", vfs::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
+    vfs::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
+    vfs::fs::write(dir.join("folder/a.txt"), "a").unwrap();
     dir
 }
 
@@ -41,8 +41,8 @@ fn open_with_editor_part<'a>(cx: &'a mut TestAppContext, dir: &Path, settings_js
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let folder = dir.join("folder");
-    std::fs::create_dir_all(dir.join("user/User")).unwrap();
-    std::fs::write(dir.join("user/User/settings.json"), settings_json).unwrap();
+    vfs::fs::create_dir_all(dir.join("user/User")).unwrap();
+    vfs::fs::write(dir.join("user/User/settings.json"), settings_json).unwrap();
     let workspace = config::workspace::Workspace::folder(folder.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("user/User"), Some(workspace.clone()))));
     let user_data = dir.join("user");
@@ -85,7 +85,7 @@ fn a_dirty_file_is_backed_up_after_a_second_and_saving_discards_it(cx: &mut Test
     workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.files.save", vec![], window, cx));
     cx.run_until_parked();
     assert!(backups_of(&workbench, cx).is_empty());
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// workingCopyBackupTracker.test.ts 'onWillShutdown - no veto and backups saved' then 'Restore backups': a quit
@@ -101,7 +101,7 @@ fn quit_backs_up_and_the_next_window_restores(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert!(shut_down.get(), "no veto");
     assert_eq!(backups_of(&workbench, vcx).len(), 1);
-    assert_eq!(std::fs::read_to_string(dir.join("folder/a.txt")).unwrap(), "a", "nothing saved");
+    assert_eq!(vfs::fs::read_to_string(dir.join("folder/a.txt")).unwrap(), "a", "nothing saved");
 
     let (restored, vcx) = open(cx, &dir, "{}");
     let path = dir.join("folder/a.txt");
@@ -111,7 +111,7 @@ fn quit_backs_up_and_the_next_window_restores(cx: &mut TestAppContext) {
     });
     assert!(dirty);
     assert_eq!(text, "xa");
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// backupMainService.ts `registerFolderBackup`: a folder window backs up in the folder's own backup home, listed under
@@ -126,9 +126,9 @@ fn a_folder_window_backs_up_in_the_folders_backup_home(cx: &mut TestAppContext) 
     cx.executor().advance_clock(BACKUP_DELAY);
     cx.run_until_parked();
     assert_eq!(backups::list(&dir.join("user/Backups").join(id)).len(), 1);
-    let workspaces: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("user/Backups/workspaces.json")).unwrap()).unwrap();
+    let workspaces: Value = serde_json::from_str(&vfs::fs::read_to_string(dir.join("user/Backups/workspaces.json")).unwrap()).unwrap();
     assert_eq!(workspaces["folders"], json!([{ "folderUri": file_uri(&folder) }]));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// textFileEditorModel.ts `doResolveFromBackup`: the backup of a file that is gone still opens, dirty with the
@@ -148,7 +148,7 @@ fn a_backup_of_a_deleted_file_restores_as_an_orphaned_model(cx: &mut TestAppCont
         (model.is_dirty(), model.document().lines.join("\n"), workbench.text_files.orphaned.contains(&gone))
     });
     assert_eq!(state, (true, "kept".to_owned(), true));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// untitledTextEditorHandler.ts: with hot exit the editor part keeps an untitled editor in its place, and the
@@ -174,7 +174,7 @@ fn an_untitled_editor_comes_back_in_its_tab(cx: &mut TestAppContext) {
     });
     assert_eq!(tabs, vec![("Untitled-1".to_string(), true, "x".to_string()), ("a.txt".to_string(), false, "a".to_string())]);
     assert_eq!(restored.read_with(vcx, |workbench, _| workbench.dirty_working_copy_count()), 1, "the explorer's badge");
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `files.hotExit: off` asks instead; without dialogs that is Don't Save, which reverts and leaves no backup.
@@ -187,7 +187,7 @@ fn hot_exit_off_asks(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Quit, window, cx, |_, _, _| {}));
     cx.run_until_parked();
     assert!(backups_of(&workbench, cx).is_empty());
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// electron-browser workingCopyBackupTracker.ts `shouldBackupBeforeShutdown`: on Windows and Linux the app quits right
@@ -206,8 +206,8 @@ fn closing_the_last_window_backs_up_on_windows_and_linux(cx: &mut TestAppContext
     assert!(closed.get(), "no veto");
     let backed_up = backups_of(&workbench, cx).len() == 1;
     assert_eq!(backed_up, cfg!(not(target_os = "macos")), "the last window backs up everywhere but on macOS");
-    assert_eq!(std::fs::read_to_string(dir.join("folder/a.txt")).unwrap(), "a", "nothing saved");
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(vfs::fs::read_to_string(dir.join("folder/a.txt")).unwrap(), "a", "nothing saved");
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The same close with another window open does not quit the app, so it asks on every OS.
@@ -222,8 +222,8 @@ fn closing_a_window_while_another_stays_open_asks(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Close, window, cx, |_, _, _| {}));
     cx.run_until_parked();
     assert!(backups_of(&workbench, cx).is_empty());
-    std::fs::remove_dir_all(&dir).unwrap();
-    std::fs::remove_dir_all(&other).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&other).unwrap();
 }
 
 const NOTEBOOK: &str = "test-notebook";
@@ -235,7 +235,7 @@ fn open_with_notebooks<'a>(cx: &'a mut TestAppContext, dir: &Path) -> (gpui::Ent
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let folder = dir.join("folder");
-    std::fs::create_dir_all(dir.join("user/User")).unwrap();
+    vfs::fs::create_dir_all(dir.join("user/User")).unwrap();
     let workspace = config::workspace::Workspace::folder(folder.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("user/User"), Some(workspace.clone()))));
     let user_data = dir.join("user");
@@ -282,7 +282,7 @@ fn notebook_data(source: &str) -> Value {
 #[gpui::test]
 fn a_dirty_notebook_backs_up_through_its_serializer_and_opens_from_its_backup(cx: &mut TestAppContext) {
     let dir = scratch();
-    std::fs::write(dir.join("folder/a.tnb"), "saved").unwrap();
+    vfs::fs::write(dir.join("folder/a.tnb"), "saved").unwrap();
     let uri = crate::uri::Uri::file(&dir.join("folder/a.tnb").to_string_lossy());
     let key = crate::notebook::uri_string(&uri.to_json());
     let home;
@@ -332,7 +332,7 @@ fn a_dirty_notebook_backs_up_through_its_serializer_and_opens_from_its_backup(cx
     answer(next_message(&receiver, "resolveTextContent"), json!("saved"), cx);
     answer(next_message(&receiver, "$dataToNotebook"), notebook_data("x"), cx);
     assert!(backups::list(&home).is_empty());
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// repl.contribution.ts `ReplWindowWorkingCopyEditorHandler`: a `notebook/jupyter-notebook/repl` backup opens a REPL
@@ -366,7 +366,7 @@ fn a_repl_backup_opens_a_repl_editor(cx: &mut TestAppContext) {
     answer(next_message(&receiver, "$notebookToData"), json!({ "$vsbuffer": "QkFDS1VQ" }), cx);
     let backups: Vec<(String, Vec<u8>)> = backups::list(&home).iter().filter_map(|path| backups::resolve(path)).map(|backup| (backup.type_id, backup.content)).collect();
     assert_eq!(backups, [("notebook/jupyter-notebook/repl".to_owned(), b"BACKUP".to_vec())]);
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// interactive.contribution.ts `InteractiveWindowWorkingCopyEditorHandler`: a `notebook/interactive/interactive`
@@ -399,14 +399,14 @@ fn an_interactive_window_backup_opens_an_interactive_window(cx: &mut TestAppCont
     answer(next_message(&receiver, "$notebookToData"), json!({ "$vsbuffer": "QkFDS1VQ" }), cx);
     let backups: Vec<(String, Vec<u8>)> = backups::list(&home).iter().filter_map(|path| backups::resolve(path)).map(|backup| (backup.type_id, backup.content)).collect();
     assert_eq!(backups, [("notebook/interactive/interactive".to_owned(), b"BACKUP".to_vec())]);
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A dirty file whose only editor is in a group other than the active one keeps its backup.
 #[gpui::test]
 fn a_dirty_file_in_another_group_keeps_its_backup(cx: &mut TestAppContext) {
     let dir = scratch();
-    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    vfs::fs::write(dir.join("folder/b.txt"), "b").unwrap();
     let (workbench, cx) = open(cx, &dir, "{}");
     type_x(&workbench, cx);
     cx.executor().advance_clock(BACKUP_DELAY);
@@ -419,14 +419,14 @@ fn a_dirty_file_in_another_group_keeps_its_backup(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.has_several_groups()));
     assert_eq!(backups_of(&workbench, cx).len(), 1);
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A quit backs up a dirty file whose only editor is in a group other than the active one.
 #[gpui::test]
 fn quit_backs_up_a_dirty_file_in_another_group(cx: &mut TestAppContext) {
     let dir = scratch();
-    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    vfs::fs::write(dir.join("folder/b.txt"), "b").unwrap();
     let (workbench, cx) = open(cx, &dir, "{}");
     type_x(&workbench, cx);
     workbench.update_in(cx, |workbench, window, cx| {
@@ -438,7 +438,7 @@ fn quit_backs_up_a_dirty_file_in_another_group(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Quit, window, cx, |_, _, _| {}));
     cx.run_until_parked();
     assert_eq!(backups_of(&workbench, cx).len(), 1);
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// backupMainService.ts `registerFolderBackup` and `storeWorkspacesMetadata`: a folder is registered by its URI
@@ -462,8 +462,8 @@ fn a_folder_registers_its_backups_by_its_uri(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     let local = json!(file_uri(&dir.join("folder")));
     let expected = format!(r#"{{"rootURIWorkspaces":[],"folders":[{{"folderUri":{local}}},{{"folderUri":{}}}],"emptyWindows":[]}}"#, json!(vfs.to_string(false)));
-    assert_eq!(std::fs::read_to_string(backups::workspaces_file(&user_data)).unwrap(), expected);
+    assert_eq!(vfs::fs::read_to_string(backups::workspaces_file(&user_data)).unwrap(), expected);
     let home = workbench.read_with(vcx, |workbench, _| workbench.lifecycle.backups.home.clone()).unwrap();
     assert_eq!(home, user_data.join("Backups").join(exthost::session::workspace_id(&config::workspace::Workspace::open_uri(vfs))));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }

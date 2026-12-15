@@ -498,7 +498,7 @@ async fn read_sources(instructions: Vec<Value>) -> HashMap<PathBuf, Vec<String>>
         if sources.contains_key(&path) {
             continue;
         }
-        if let Ok(text) = std::fs::read_to_string(&path) {
+        if let Ok(text) = vfs::fs::read_to_string(&path) {
             sources.insert(path, text.lines().map(str::to_owned).collect());
         }
     }

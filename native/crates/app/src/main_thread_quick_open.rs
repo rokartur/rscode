@@ -42,6 +42,12 @@ pub enum Owner {
     OpenWith(crate::workbench::custom_editors::OpenWithPicker),
     /// The `imagePreview.selectZoomLevel` picker.
     ImageZoom,
+    /// The browser's menu search: the command and the menu of each item by handle.
+    #[cfg(target_family = "wasm")]
+    MenuSearch(Vec<(String, usize, Vec<usize>)>),
+    /// The browser's connection to a machine over Tailscale: the step its picker is at.
+    #[cfg(all(target_family = "wasm", feature = "tailnet"))]
+    Tailnet(crate::workbench::tailnet::TailnetInput),
     /// `workbench.action.openRecent`: the recently opened entry of each item by handle.
     RecentlyOpened(Vec<Value>),
     /// `workbench.action.switchWindow`: the window of each item by handle.
@@ -268,6 +274,10 @@ impl Workbench {
             Owner::Terminal(_) => self.terminal_input_event(id, event, window, cx),
             Owner::OpenWith(_) => self.open_with_picker_event(id, event, window, cx),
             Owner::ImageZoom => self.image_zoom_picker_event(id, event, window, cx),
+            #[cfg(target_family = "wasm")]
+            Owner::MenuSearch(_) => self.menu_search_event(id, event, window, cx),
+            #[cfg(all(target_family = "wasm", feature = "tailnet"))]
+            Owner::Tailnet(_) => self.tailnet_input_event(id, event, window, cx),
             Owner::RecentlyOpened(_) => self.recently_opened_event(id, event, window, cx),
             Owner::SwitchWindow(_) => self.switch_window_event(id, event, window, cx),
             Owner::LocalHistoryFiles(_) => self.local_history_files_event(id, event, window, cx),

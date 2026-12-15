@@ -19,10 +19,10 @@ use crate::workbench::Workbench;
 fn open<'a>(text: &str, settings: Value, registrations: &[(&str, Value)], cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, Receiver<HostMessage>, PathBuf) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-model-events-{}-{}", std::process::id(), crate::test_name()));
-    std::fs::create_dir_all(dir.join(".vscode")).unwrap();
-    std::fs::write(dir.join("a.ts"), text).unwrap();
-    std::fs::write(dir.join(".vscode/settings.json"), settings.to_string()).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-model-events-{}-{}", vfs::process::id(), crate::test_name()));
+    vfs::fs::create_dir_all(dir.join(".vscode")).unwrap();
+    vfs::fs::write(dir.join("a.ts"), text).unwrap();
+    vfs::fs::write(dir.join(".vscode/settings.json"), settings.to_string()).unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -91,7 +91,7 @@ fn a_workspace_edit_of_the_shown_model_asks_its_providers_again(cx: &mut TestApp
     assert_eq!(again, ["$provideCodeLenses", "$provideDocumentColors", "$provideInlayHints"]);
     // The editor worker's link provider found the new URL.
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.links.list.len(), 1));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// codeActionModel.ts `CodeActionOracle`, parameterHintsModel.ts `onCursorChange`, linkedEditing.ts and
@@ -118,7 +118,7 @@ fn a_cursor_move_wakes_the_cursor_listeners(cx: &mut TestAppContext) {
     workbench.read_with(cx, |workbench, _| assert!(workbench.editors.active().unwrap().snippet_session.is_some()));
     workbench.update(cx, |workbench, cx| workbench.click_text(1, 0., alt(), false, 1, cx));
     workbench.read_with(cx, |workbench, _| assert!(workbench.editors.active().unwrap().snippet_session.is_none(), "a cursor left the placeholders"));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 fn alt() -> gpui::Modifiers {
@@ -131,7 +131,7 @@ fn alt() -> gpui::Modifiers {
 fn a_click_in_the_output_view_locks_its_scroll(cx: &mut TestAppContext) {
     let (workbench, cx, _, dir) = open("", json!({}), &[], cx);
     let file = dir.join("exthost.log");
-    std::fs::write(&file, "one\ntwo\n").unwrap();
+    vfs::fs::write(&file, "one\ntwo\n").unwrap();
     let request = exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadLogger", method: "$registerLogger".into(), args: vec![json!({ "id": "exthost", "name": "Extension Host", "resource": file_uri(&file) })] };
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_host_request(request, window, cx)));
     run(&workbench, "workbench.action.output.toggleOutput", vec![], cx);
@@ -140,7 +140,7 @@ fn a_click_in_the_output_view_locks_its_scroll(cx: &mut TestAppContext) {
     workbench.read_with(cx, |workbench, _| assert!(!workbench.output_view.scroll_lock));
     workbench.update(cx, |workbench, cx| workbench.click_text(0, 0., gpui::Modifiers::default(), false, 1, cx));
     workbench.read_with(cx, |workbench, _| assert!(workbench.output_view.scroll_lock));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The one-character edit of each path, as the table test makes it.
@@ -200,11 +200,11 @@ fn every_path_of_an_edit_tells_the_host_first_and_wakes_the_shown_editor(cx: &mu
     let providers = ["$provideCodeLenses", "$provideDocumentColors", "$provideInlayHints"];
     for (path, shown, source) in table {
         let (workbench, cx, receiver, dir) = open("a", json!({ "files.insertFinalNewline": true }), &registrations, cx);
-        std::fs::write(dir.join("b.ts"), "b").unwrap();
+        vfs::fs::write(dir.join("b.ts"), "b").unwrap();
         let a = dir.join("a.ts");
         match path {
             EditPath::Undo => run(&workbench, "type", vec![json!({ "text": "x" })], cx),
-            EditPath::Revert => std::fs::write(&a, "ab").unwrap(),
+            EditPath::Revert => vfs::fs::write(&a, "ab").unwrap(),
             // findModel.ts `replace`: the first run selects the only match, the second replaces it. The code lens
             // answer comes first: asked after a find selection, the edit asks no lenses again (port/notes.md).
             EditPath::ReplaceTheLastMatch => {
@@ -257,6 +257,6 @@ fn every_path_of_an_edit_tells_the_host_first_and_wakes_the_shown_editor(cx: &mu
         asked.dedup();
         let expected: &[&str] = if shown { &providers } else { &[] };
         assert_eq!(asked, expected, "{path:?}");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -25,9 +25,9 @@ fn open<'a>(cx: &'a mut TestAppContext, name: &str, method: &str, handle: u64) -
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-semantic-tokens-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "let x = 1;\nfoo();\n").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-semantic-tokens-{}-{name}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "let x = 1;\nfoo();\n").unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -169,7 +169,7 @@ fn a_model_shown_again_keeps_its_tokens(cx: &mut TestAppContext) {
     answer(&receiver, "$provideDocumentSemanticTokens", full(1), cx);
     let a = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().path.clone());
     let b = a.with_file_name("b.txt");
-    std::fs::write(&b, "let y = 2;\n").unwrap();
+    vfs::fs::write(&b, "let y = 2;\n").unwrap();
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(b, true, window, cx));
     cx.executor().advance_clock(DOCUMENT_MAX_DELAY);
     let sent = answer(&receiver, "$provideDocumentSemanticTokens", Value::Null, cx);

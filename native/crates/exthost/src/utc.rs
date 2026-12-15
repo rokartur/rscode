@@ -1,6 +1,6 @@
 //! UTC calendar fields for the two date strings upstream builds from `Date`: the logs folder name and `toUTCString`.
 
-use std::time::SystemTime;
+use web_time::SystemTime;
 
 pub struct Utc {
     pub year: i64,

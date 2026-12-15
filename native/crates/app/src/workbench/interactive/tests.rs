@@ -46,9 +46,9 @@ fn the_interactive_window_executes_its_input_as_cells(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-interactive-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-interactive-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
     let (sender, receiver) = std::sync::mpsc::channel::<HostMessage>();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), Arc::new(Mutex::new(settings)), HostSync::new(sender), cx));

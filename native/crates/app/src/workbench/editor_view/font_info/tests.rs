@@ -40,12 +40,12 @@ fn the_code_editor_draws_with_the_configured_font(cx: &mut gpui::TestAppContext)
     let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-editor-font-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-editor-font-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let settings = r#"{ "editor.fontSize": 13.5, "editor.fontFamily": "'No Such Font', monospace", "editor.fontWeight": "bold", "[plaintext]": { "editor.lineHeight": 24, "editor.fontWeight": "300" } }"#;
-    std::fs::write(dir.join("User/settings.json"), settings).unwrap();
-    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), settings).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "a\n").unwrap();
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
     let settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
     let host = crate::host_sync::HostSync::new(std::sync::mpsc::channel().0);
@@ -64,5 +64,5 @@ fn the_code_editor_draws_with_the_configured_font(cx: &mut gpui::TestAppContext)
         assert_eq!(workbench.global_editor_font(window), EditorFont { family: metrics.font_family, weight: gpui::FontWeight::BOLD, size: 13.5, line_height: golden });
         assert_eq!(workbench.global_editor_font_info().line_height, golden);
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

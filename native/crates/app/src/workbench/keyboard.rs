@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use files::watcher::{Change, Watcher};
 use futures::StreamExt;
@@ -202,6 +202,26 @@ impl Workbench {
         cx.spawn(async move |_, cx| {
             while let Some(id) = presses.next().await {
                 cx.update(|cx| run_system_wide_press(&shared, id, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The browser's software keyboard: the keys it cannot express as an edit (touch_keys.rs) go the way of a
+    /// hardware keyboard's.
+    #[cfg(target_family = "wasm")]
+    pub fn start_touch_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut keys = crate::touch_keys::keys();
+        cx.intercept_keystrokes(|_, _, _| crate::touch_keys::dispatched()).detach();
+        cx.spawn_in(window, async move |_, cx| {
+            while let Some(key) = keys.next().await {
+                // Outside an update of the workbench: its own key listeners take the keystroke.
+                let sent = cx.update(|window, cx| {
+                    window.dispatch_keystroke(Keystroke { modifiers: Default::default(), key, key_char: None }, cx);
+                });
+                if sent.is_err() {
+                    return;
+                }
             }
         })
         .detach();
@@ -650,6 +670,7 @@ impl Workbench {
                 context.insert("activeEditorAvailableEditorIds".into(), json!(editor_id));
             }
             self.webview_editor_context(&mut context);
+            self.media_switch_context(&mut context);
             self.insert_diff_editor_context(&mut context);
             // diffEditorEditors.ts: set on the side's editor widget focus, cleared on its blur.
             if let Some(diff) = self.editors.active_diff().filter(|diff| diff.custom.is_none()) {
@@ -777,9 +798,9 @@ impl Workbench {
     /// keybindings.json opens in a group added to its right.
     pub(super) fn open_keybindings_file(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(file) = self.keybindings.user_file.clone() else { return Outcome::error("no keybindings.json") };
-        if !file.exists() {
-            let created = file.parent().map_or(Ok(()), std::fs::create_dir_all);
-            if let Err(error) = created.and_then(|_| std::fs::write(&file, "// Place your key bindings in this file to override the defaults\n[\n]")) {
+        if !vfs::exists(&file) {
+            let created = file.parent().map_or(Ok(()), vfs::fs::create_dir_all);
+            if let Err(error) = created.and_then(|_| vfs::fs::write(&file, "// Place your key bindings in this file to override the defaults\n[\n]")) {
                 return Outcome::error(format!("writing {}: {error}", file.display()));
             }
         }

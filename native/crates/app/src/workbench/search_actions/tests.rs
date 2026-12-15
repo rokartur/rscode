@@ -20,12 +20,12 @@ fn search<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("sub")).unwrap();
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("a.txt"), "alpha beta\nAlpha\n").unwrap();
-    std::fs::write(dir.join("sub/b.txt"), "alphabet alpha\n").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("sub")).unwrap();
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "alpha beta\nAlpha\n").unwrap();
+    vfs::fs::write(dir.join("sub/b.txt"), "alphabet alpha\n").unwrap();
     let host = HostSync::new(std::sync::mpsc::channel().0);
     let folder = dir.clone();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
@@ -80,7 +80,7 @@ fn find_in_files_searches_the_folder_with_the_options(cx: &mut TestAppContext) {
 
     run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "nothing here", "triggerSearch": true, "filesToInclude": "sub" })], cx);
     assert_eq!(message(&workbench, cx), "No results found in 'sub' - [Search again in all files]");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// queryBuilder.ts `commonQuery` with `onlyOpenEditors` takes the resources of `editorGroupsService.groups`, every
@@ -93,7 +93,7 @@ fn only_open_editors_searches_a_file_open_in_another_group(cx: &mut TestAppConte
     crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
     run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "triggerSearch": true, "onlyOpenEditors": true })], cx);
     assert_eq!(result_files(&workbench, &dir, cx), [("a.txt".to_string(), 2)]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -103,7 +103,7 @@ fn the_message_words_take_their_exact_width(cx: &mut TestAppContext) {
     let left = |selector: &'static str, cx: &mut VisualTestContext| f32::from(cx.debug_bounds(selector).unwrap().origin.x);
     // NoopTextSystem: "4 results in 2 files - " is 23 chars of 7.8px, 179.4, on the 0.5px device grid at 2x.
     assert_eq!(left("search-message-link-0", cx) - left("search-message", cx) - 22., 179.5);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -122,7 +122,7 @@ fn typing_searches_after_the_debounce_and_an_invalid_regex_does_not(cx: &mut Tes
     cx.run_until_parked();
     let validation = workbench.read_with(cx, |workbench, _| workbench.search.validation.clone());
     assert!(validation.is_some_and(|message| message.starts_with("Invalid regular expression: /beta(/")));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -130,11 +130,11 @@ fn replace_all_writes_every_file_and_clears_the_results(cx: &mut TestAppContext)
     let (dir, workbench, cx) = search("search-replace-all", cx);
     run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "alpha", "replace": "omega", "isCaseSensitive": true, "matchWholeWord": true, "triggerSearch": true })], cx);
     run(&workbench, "search.action.replaceAll", Vec::new(), cx);
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "omega beta\nAlpha\n");
-    assert_eq!(std::fs::read_to_string(dir.join("sub/b.txt")).unwrap(), "alphabet omega\n");
+    assert_eq!(vfs::fs::read_to_string(dir.join("a.txt")).unwrap(), "omega beta\nAlpha\n");
+    assert_eq!(vfs::fs::read_to_string(dir.join("sub/b.txt")).unwrap(), "alphabet omega\n");
     assert!(workbench.read_with(cx, |workbench, _| workbench.search.result.is_empty()));
     assert_eq!(message(&workbench, cx), "Replaced 2 occurrences across 2 files with 'omega'.");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -148,14 +148,14 @@ fn replacing_one_match_keeps_the_others_and_dismiss_drops_a_file(cx: &mut TestAp
     });
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-1"));
     cx.run_until_parked();
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "alpha beta\nOmega\n");
+    assert_eq!(vfs::fs::read_to_string(dir.join("a.txt")).unwrap(), "alpha beta\nOmega\n");
     assert_eq!(result_files(&workbench, &dir, cx), [("a.txt".to_string(), 1), ("sub/b.txt".to_string(), 2)]);
 
     workbench.update_in(cx, |workbench, _, _| workbench.search.focused = Some(RowKey::File(dir.join("sub/b.txt"))));
     cx.simulate_keystrokes(if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "cmd-backspace" } else { "delete" });
     assert_eq!(result_files(&workbench, &dir, cx), [("a.txt".to_string(), 1)]);
     assert_eq!(message(&workbench, cx), "1 result in 1 file - [Open in editor]");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -171,7 +171,7 @@ fn opening_a_result_selects_the_match_in_the_editor(cx: &mut TestAppContext) {
     });
     assert_eq!(selection.0, dir.join("a.txt"));
     assert_eq!((selection.1.line, selection.1.column, selection.2.line, selection.2.column), (0, 6, 0, 10));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -188,7 +188,7 @@ fn opening_a_result_with_a_replace_string_shows_the_replace_preview(cx: &mut Tes
         let preview = workbench.editors.model("private", &diff.modified.path).unwrap();
         assert_eq!(preview.document().lines, ["omega beta", "omega", ""]);
     });
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "alpha beta\nAlpha\n");
+    assert_eq!(vfs::fs::read_to_string(dir.join("a.txt")).unwrap(), "alpha beta\nAlpha\n");
 
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.edit_search_input(SearchField::Replace, |input| input.set_value("zeta".to_string()), window, cx);
@@ -197,7 +197,7 @@ fn opening_a_result_with_a_replace_string_shows_the_replace_preview(cx: &mut Tes
         let diff = workbench.editors.active_diff().unwrap();
         assert_eq!(workbench.editors.model("private", &diff.modified.path).unwrap().document().lines, ["zeta beta", "zeta", ""]);
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -207,7 +207,7 @@ fn search_finds_the_text_of_an_unsaved_editor_instead_of_the_file(cx: &mut TestA
     cx.simulate_input("gamma ");
     run(&workbench, "workbench.action.findInFiles", vec![json!({ "query": "gamma", "triggerSearch": true })], cx);
     assert_eq!(result_files(&workbench, &dir, cx), [("sub/b.txt".to_string(), 1)]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// listCommands.ts on the results (`multipleSelectionSupport: true`): Shift+Down and Up grow and shrink the selection,
@@ -244,7 +244,7 @@ fn the_results_select_several_rows(cx: &mut TestAppContext) {
         assert!(workbench.search_selection_click(&rows[4].key, Modifiers::shift(), cx));
     });
     assert_eq!(state(cx), (Some(4), vec![0, 1, 2, 3, 4]));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -264,7 +264,7 @@ fn find_in_files_seeds_the_query_from_the_editor_word(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-shift-f"));
     let query = workbench.read_with(cx, |workbench, _| workbench.search.value(SearchField::Query).to_string());
     assert_eq!(query, "alpha");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 fn menu_titles(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<String> {
@@ -306,7 +306,7 @@ fn the_context_menu_focuses_the_row_and_its_items_change_the_inputs(cx: &mut Tes
     workbench.update_in(cx, |workbench, _, _| workbench.search.focused = Some(RowKey::File(dir.join("sub/b.txt"))));
     run(&workbench, "search.action.revealInSideBar", Vec::new(), cx);
     assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.side_bar_view, workbench.folder.as_ref().unwrap().selected.clone())), (SideBarView::Explorer, vec![dir.join("sub/b.txt")]));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -330,7 +330,7 @@ fn up_and_down_walk_the_search_history_saved_for_the_workspace(cx: &mut TestAppC
     assert_eq!(query(cx), "");
     run(&workbench, "search.action.clearHistory", Vec::new(), cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get("workbench.search.history").is_none()));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -345,7 +345,7 @@ fn a_right_click_on_a_hovered_row_opens_the_menu_without_selecting_it(cx: &mut T
     cx.run_until_parked();
     let (menu, focused, selected) = workbench.read_with(cx, |workbench, _| (workbench.context_menu.is_some(), workbench.search.focused.clone(), workbench.search.selected.clone()));
     assert!(menu && focused.is_some() && selected.is_empty());
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 fn active_editor(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> (String, String, String) {
@@ -441,14 +441,14 @@ fn an_unreadable_code_search_file_opens_as_an_error_placeholder(cx: &mut TestApp
     assert_eq!(state(cx), ("search-editor".into(), Some(OpenError::NotFound), String::new()));
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window)), "the placeholder has the focus");
 
-    std::fs::write(&file, "# Query: a\\b\n\n").unwrap();
+    vfs::fs::write(&file, "# Query: a\\b\n\n").unwrap();
     workbench.update_in(cx, |workbench, window, cx| workbench.run_placeholder_action("Try Again", window, cx));
     assert_eq!(state(cx).1, Some(OpenError::Failed), "a lone backslash in the query does not parse");
 
-    std::fs::remove_file(&file).unwrap();
+    vfs::fs::remove_file(&file).unwrap();
     workbench.update_in(cx, |workbench, window, cx| workbench.run_placeholder_action("Try Again", window, cx));
     assert_eq!(state(cx).1, Some(OpenError::NotFound));
-    std::fs::write(&file, "# Query: alpha\n\n1 result - 1 file").unwrap();
+    vfs::fs::write(&file, "# Query: alpha\n\n1 result - 1 file").unwrap();
     let added = vec![files::watcher::Change { path: file.clone(), kind: files::watcher::ChangeType::Added }];
     workbench.update(cx, |workbench, cx| workbench.files_changed(added, cx));
     assert_eq!(state(cx), ("search-editor".into(), None, "1 result - 1 file".into()));
@@ -467,8 +467,8 @@ fn a_preview_keeps_its_space_and_punctuation_before_the_ellipsis() {
 fn the_history_hint_follows_the_history_keybindings(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = search("history-hint", cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.show_history_keybinding_hint()));
-    std::fs::write(dir.join("keybindings.json"), r#"[{ "key": "alt+up", "command": "history.showPrevious" }]"#).unwrap();
+    vfs::fs::write(dir.join("keybindings.json"), r#"[{ "key": "alt+up", "command": "history.showPrevious" }]"#).unwrap();
     workbench.update(cx, |workbench, _| workbench.set_user_keybindings(crate::keybindings::user_keybindings(&dir.join("keybindings.json"))));
     assert!(!workbench.read_with(cx, |workbench, _| workbench.show_history_keybinding_hint()));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }

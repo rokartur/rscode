@@ -90,10 +90,10 @@ fn shown(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Opt
 }
 
 fn temp_file(name: &str, text: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("rscode-debug-hover-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-debug-hover-{name}-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.js");
-    std::fs::write(&file, text).unwrap();
+    vfs::fs::write(&file, text).unwrap();
     file
 }
 
@@ -125,7 +125,7 @@ fn show_debug_hover_evaluates_the_expression_at_the_cursor(cx: &mut TestAppConte
     assert!(shown(&workbench, cx).is_none());
     let editor_hover = workbench.read_with(cx, |workbench, _| workbench.hover_settings(workbench.editors.active().unwrap()).enabled);
     assert_eq!(editor_hover, "on");
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    vfs::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
 /// Without `supportsEvaluateForHovers` the dotted names are looked up in the frame's cheap scopes; a name the
@@ -153,7 +153,7 @@ fn without_hover_evaluation_the_value_comes_from_the_scopes(cx: &mut TestAppCont
     respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "obj", "value": "Object", "variablesReference": 6 }] }))], cx);
     assert!(shown(&workbench, cx).is_none());
     assert!(!workbench.read_with(cx, |workbench, _| workbench.debug_hover.lockout), "the editor hover takes over");
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    vfs::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
 /// An `EvaluatableExpressionProvider` decides the range; without an expression its text is the range's.
@@ -181,7 +181,7 @@ fn a_provider_range_without_an_expression_evaluates_the_range_text(cx: &mut Test
     let requests = respond(&workbench, &host, &[("evaluate", json!({ "result": "3", "variablesReference": 0 }))], cx);
     assert_eq!(requests.iter().map(|request| request["arguments"]["expression"].clone()).collect::<Vec<_>>(), [json!("obj.b.c")]);
     assert_eq!(shown(&workbench, cx).map(|(range, value, _)| (range.start, range.end, value)), Some((9, 16, "3".to_owned())));
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    vfs::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
 /// debugHover.ts `layoutTree` in a 600px editor: the rows plus the 10px scrollbar, at most 55% of the editor, and at
@@ -208,7 +208,7 @@ fn the_hover_position_is_the_nearer_edge_of_a_tab(cx: &mut TestAppContext) {
         [1., 3., 4.2].map(|visible| hover_position(editor, 0, visible).map(|anchor| anchor.start))
     });
     assert_eq!(columns, [Some(0), Some(1), Some(1)]);
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    vfs::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
 /// debugEditorContribution.ts `onEditorMouseMove`: the glyph margin clears the editor hover lockout while stopped,
@@ -230,7 +230,7 @@ fn the_glyph_margin_lifts_the_editor_hover_lockout(cx: &mut TestAppContext) {
     };
     assert!(!lockout_after_move(false, cx));
     assert!(lockout_after_move(true, cx));
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    vfs::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 /// The focused tree takes the list keys: Down focuses the first row, Right expands it and then enters it, Left goes
 /// back and collapses, a typed name focuses its row, End and Home jump, Enter selects, and Escape clears the
@@ -274,7 +274,7 @@ fn the_focused_tree_moves_with_the_list_keys(cx: &mut TestAppContext) {
     assert!(shown(&workbench, cx).is_some(), "the first Escape only clears the selection");
     cx.simulate_keystrokes("escape");
     assert!(shown(&workbench, cx).is_none());
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    vfs::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
 /// abstractTree.ts: Alt+click toggles a row with every descendant whose children are loaded, the others stay
@@ -318,7 +318,7 @@ fn alt_click_toggles_the_loaded_subtree(cx: &mut TestAppContext) {
     assert_eq!(expanded(cx), ["hover/alpha", "hover/alpha/x"], "Alt+Space expands the focused row's loaded subtree");
     cx.simulate_keystrokes("alt-space");
     assert!(expanded(cx).is_empty());
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    vfs::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
 /// abstractTree.ts `TreeMouseController.onViewPointer`: a click focuses the tree, a twistie click only toggles, a
@@ -352,7 +352,7 @@ fn a_click_on_a_hover_row_focuses_the_tree(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), file.parent().unwrap().join("keybindings.json")));
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-alt-f"));
     assert!(workbench.read_with(cx, |workbench, _| workbench.debug_hover.find.open), "Cmd+Alt+F after the click opens the tree's find widget");
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    vfs::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
 /// abstractTree.ts `FindController` on the hover's tree: `list.find` opens the widget in highlight mode, a pattern
@@ -403,7 +403,7 @@ fn the_find_widget_filters_the_hover_tree(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     assert!(shown(&workbench, cx).is_none());
     assert!(workbench.read_with(cx, |workbench, _| !workbench.debug_hover.find.open && workbench.debug_hover.find.previous_pattern == "z"));
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    vfs::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
 /// A `presentationHint.lazy` child is not expandable until its eye button evaluates it: the `variables` request of
@@ -432,7 +432,7 @@ fn a_lazy_row_takes_its_value_from_the_eye_button(cx: &mut TestAppContext) {
     let requests = respond(&workbench, &host, &[], cx);
     assert_eq!(requests[0]["arguments"]["variablesReference"], 9, "the evaluated row expands");
     assert!(workbench.read_with(cx, |workbench, _| workbench.debug_hover.expanded.contains("hover/size")));
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    vfs::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
 /// debugHover.ts registers `VisualizedVariableRenderer`: a hover child offers its visualizers, a used tree
@@ -501,7 +501,7 @@ fn a_visualized_child_shows_its_tree_in_the_hover(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("right");
     drain(&[], cx);
     assert_eq!(rows(cx), ["hover/x x: tree", "hover/x/8 child: c", "hover/y y: 2"]);
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    vfs::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
 /// The eye button's "Click to expand" hover shows over the debug hover it sits in, so the mouse reaches it.
@@ -527,5 +527,5 @@ fn a_workbench_hover_draws_over_the_debug_hover(cx: &mut TestAppContext) {
     assert!(tree.intersects(&tooltip), "{tree:?} {tooltip:?}");
     cx.simulate_mouse_move(tooltip.center(), None, gpui::Modifiers::none());
     assert!(workbench.read_with(cx, |workbench, _| workbench.hovers.mouse_in_hover));
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    vfs::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }

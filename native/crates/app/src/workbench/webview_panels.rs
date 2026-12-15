@@ -289,6 +289,9 @@ impl Workbench {
         let view = webview.filter(|_| element.is_none()).map(Webview::view);
         let placed = panel.map(|panel| panel.bounds.clone());
         let shown = element.clone();
+        // The browser's media preview: the page's element follows the box.
+        #[cfg(target_family = "wasm")]
+        let dom = panel.filter(|panel| !panel.covered).and_then(|panel| panel.media.as_ref()).and_then(|media| media.dom.clone());
         div()
             .flex_1()
             .min_h_0()
@@ -305,6 +308,10 @@ impl Workbench {
                         if let Some(placed) = &placed {
                             placed.set(bounds);
                         }
+                        #[cfg(target_family = "wasm")]
+                        if let Some(dom) = &dom {
+                            dom.place(bounds);
+                        }
                     },
                     |_, _, _, _| {},
                 )
@@ -313,11 +320,27 @@ impl Workbench {
             .children(element.map(|element| div().absolute().top_0().left_0().size_full().child(element)))
     }
 
+    /// The browser's previews are elements of the page over the canvas: an overlay with this child shows through them.
+    /// `key` names the overlay: `webview::QUICK_INPUT_HOLE`, `TOASTS_HOLE`, or `MENU_HOLE` plus a menu's level.
+    pub(super) fn preview_hole(&self, key: u32) -> Option<gpui::AnyElement> {
+        #[cfg(target_family = "wasm")]
+        return Some(canvas(move |bounds, _, _| webview::preview_hole(key, bounds), |_, _, _, _| {}).absolute().inset_0().into_any_element());
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let _ = key;
+            None
+        }
+    }
+
     /// Native views draw over GPUI's layer: a quick input, menu or dialog on top of a webview would be hidden.
     /// shortcut: the webview hides under these overlays, where Electron draws them over its iframe. Where GPUI draws the
     /// views (`webview::DRAWN_BY_GPUI`) the overlays draw over them instead (`over_webviews`), so the webview stays: hiding
     /// it there blanked its area, white in a light theme, for as long as a context menu showed.
     pub(super) fn webview_covered(&self) -> bool {
+        // The browser's previews are cut away under a menu, the quick input and a notification (`preview_hole`).
+        if cfg!(target_family = "wasm") {
+            return self.keybindings_editor.open || !self.dialogs.is_empty();
+        }
         let overlay = self.quick_inputs.current().is_some() || self.context_menu.is_some() || !self.dialogs.is_empty();
         self.keybindings_editor.open || (overlay && !webview::DRAWN_BY_GPUI)
     }
@@ -327,6 +350,11 @@ impl Workbench {
     pub(super) fn update_webview_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.update_webview_views();
         self.sync_media_fullscreen();
+        #[cfg(target_family = "wasm")]
+        {
+            let menus = self.context_menu.as_ref().or(self.menu_search_preview.as_ref()).map_or(0, |menu| menu.levels.len());
+            webview::keep_preview_holes(self.quick_inputs.current().is_some(), self.notifications.toasts_visible(), menus);
+        }
         let visible_views = self.visible_webview_views();
         let visible_editors = self.visible_editor_documents();
         let covered = self.webview_covered();
@@ -349,6 +377,29 @@ impl Workbench {
             }
             // GPUI draws what it paints later over an element's view (macOS): only a native view placed over GPUI hides.
             panel.covered = !panel.has_element() && (covered || modal.as_ref().is_some_and(|modal| !panel.covers(modal)));
+            // The browser's media preview: made from the file when its editor first shows, hidden under an overlay
+            // (the body places it again), released with the hidden editor.
+            #[cfg(target_family = "wasm")]
+            if let Some(media) = &mut panel.media {
+                match (shown, &media.dom) {
+                    (true, None) => {
+                        let path = std::path::Path::new(&media.resource.path);
+                        match vfs::fs::read(path) {
+                            Ok(bytes) => {
+                                let dom = webview::DomPreview::new(webview::mime_type(path), &bytes);
+                                if let Some(page) = media.page {
+                                    dom.show_page(page);
+                                }
+                                media.dom = Some(std::rc::Rc::new(dom));
+                            }
+                            Err(error) => eprintln!("[media preview] {}: {error}", path.display()),
+                        }
+                    }
+                    (true, Some(dom)) if panel.covered => dom.hide(),
+                    (false, Some(_)) => media.dom = None,
+                    _ => {}
+                }
+            }
             match (&panel.webview, shown) {
                 (Some(webview), true) if panel.covered => webview.hide(),
                 (Some(webview), true) if gpui_focused => webview.release_keyboard(),
@@ -719,7 +770,7 @@ impl Workbench {
     pub(super) fn register_webview_actions(&mut self) {
         self.commands.register("editor.action.webvieweditor.showFind", |workbench, _, _, _| {
             let styles = workbench.webview_styles();
-            let icon = |name: &str| std::fs::read_to_string(crate::codicons::svg_path(&workbench.app_root, name)).unwrap_or_default();
+            let icon = |name: &str| vfs::fs::read_to_string(crate::codicons::svg_path(&workbench.app_root, name)).unwrap_or_default();
             let icons = [icon("arrow-up"), icon("arrow-down"), icon("close")];
             if let Some(panel) = workbench.active_webview_panel_mut().filter(|panel| panel.find_enabled) {
                 panel.find_visible = true;
@@ -1057,9 +1108,9 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-webview-columns-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.md"), "# a").unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-webview-columns-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
+        vfs::fs::write(dir.join("a.md"), "# a").unwrap();
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         let file = json!({ "scheme": "file", "path": dir.join("a.md").to_string_lossy() });
         workbench.update_in(cx, |workbench, window, cx| workbench.api_open_editor(&[file], window, cx)).unwrap();
@@ -1090,7 +1141,7 @@ mod tests {
 
         request("$disposeWebview", vec![json!("h1")], cx);
         assert!(workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels.is_empty()));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A custom dialog covers the webviews: their native views would draw over its modal block (rscode#135). Where GPUI
@@ -1201,9 +1252,9 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-webview-read-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.css"), "body {}").unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-webview-read-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
+        vfs::fs::write(dir.join("a.css"), "body {}").unwrap();
         // With no extension host the file service's reads run on the disk.
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         let read = |name: &str, cx: &mut gpui::VisualTestContext| {
@@ -1220,7 +1271,7 @@ mod tests {
         };
         assert_eq!(read("a.css", cx), Some(Some(b"body {}".to_vec())));
         assert_eq!(read("missing.css", cx), Some(None), "a failed read answers, so the load gets its 404");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]

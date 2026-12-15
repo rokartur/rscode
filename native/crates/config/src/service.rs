@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use web_time::SystemTime;
 
 use serde_json::{Map, Value};
 
@@ -60,7 +60,7 @@ pub const FOLDER_CONFIG_DIRS: [&str; 3] = [".vscode", ".vsrustium", ".rscode"];
 
 /// Where UI writes a folder's configuration: `.rscode` when that folder exists, else `.vsrustium`, else `.vscode`.
 pub fn folder_config_dir(folder: &Path) -> PathBuf {
-    [".rscode", ".vsrustium"].map(|dir| folder.join(dir)).into_iter().find(|dir| dir.is_dir()).unwrap_or_else(|| folder.join(".vscode"))
+    [".rscode", ".vsrustium"].map(|dir| folder.join(dir)).into_iter().find(|dir| vfs::is_dir(&dir)).unwrap_or_else(|| folder.join(".vscode"))
 }
 
 /// `TASKS_DEFAULT`: what configurationEditing.ts writes into a new tasks.json before editing it.
@@ -160,10 +160,10 @@ impl Settings {
     /// `folders` and applies them. Errors without a workspace file or when the file cannot be written.
     pub fn write_workspace_folders(&mut self, folders: &[Value]) -> Result<Change, String> {
         let file = self.workspace_file().ok_or("Unable to write into workspace configuration file.")?.to_path_buf();
-        let content = std::fs::read_to_string(&file).map_err(|error| error.to_string())?;
+        let content = vfs::fs::read_to_string(&file).map_err(|error| error.to_string())?;
         let options = formatting_options(&content, &self.configuration, &file);
         let edits = set_property(&content, &[Segment::Key("folders".into())], Some(&Value::Array(folders.to_vec())), &options);
-        std::fs::write(&file, crate::json_edit::apply_edits(&content, &edits)).map_err(|error| error.to_string())?;
+        vfs::fs::write(&file, crate::json_edit::apply_edits(&content, &edits)).map_err(|error| error.to_string())?;
         Ok(self.set_workspace_folders(Workspace::from_file(file).folders))
     }
 
@@ -377,7 +377,7 @@ impl Settings {
             _ => self.file_for(editable, "settings.json", resource)?,
         };
         if self.is_workspace_file(Some(&path)) {
-            let content = std::fs::read_to_string(&path).unwrap_or_default();
+            let content = vfs::fs::read_to_string(&path).unwrap_or_default();
             let parsed = json::parse(&content, &mut Vec::new(), ParseOptions { allow_trailing_comma: true, allow_empty_content: true, ..ParseOptions::default() });
             if parsed.is_some_and(|workspace| workspace.get("settings").is_none()) {
                 let options = formatting_options(&content, &self.configuration, &path);
@@ -388,7 +388,7 @@ impl Settings {
             }
             return Some(Ok(path));
         }
-        if !path.exists()
+        if !vfs::exists(&path)
             && let Err(error) = self.write_settings_file(&path, "{\n}")
         {
             return Some(Err(format!("Unable to create '{}' ({error}).", path.display())));
@@ -521,7 +521,7 @@ impl Settings {
     /// `.vscode/settings.json` with WORKSPACE_SCOPES in a folder window and FOLDER_SCOPES in a workspace (the window
     /// is trusted, as the reference runs with workspace trust off), plus tasks.json, launch.json and mcp.json.
     fn load_folder_dir(&self, directory: &Path) -> ConfigurationModel {
-        self.folder_dir_model(&|name| std::fs::read_to_string(directory.join(name)).ok())
+        self.folder_dir_model(&|name| vfs::fs::read_to_string(directory.join(name)).ok())
     }
 
     /// `load_folder_dir` of the files `read` answers by name.
@@ -558,7 +558,7 @@ impl Settings {
         let Some(file) = self.workspace_file() else {
             return self.configuration.folders.first().map(|(_, model)| model.clone()).unwrap_or_default();
         };
-        let content = std::fs::read_to_string(file).unwrap_or_default();
+        let content = vfs::fs::read_to_string(file).unwrap_or_default();
         let raw = match json::parse(&content, &mut Vec::new(), ParseOptions { allow_trailing_comma: true, allow_empty_content: true, ..ParseOptions::default() }) {
             Some(Value::Object(raw)) => raw,
             _ => Map::new(),
@@ -671,7 +671,7 @@ impl Settings {
     /// `resolveModelReference`, `updateConfiguration` and `save`: creates the file if missing, edits it in place
     /// with the file's own indentation and line breaks, and saves only when the text changed.
     fn write(&self, path: &Path, operation: &Operation, value: Option<&Value>, editable: Editable) -> Result<(), String> {
-        let content = match std::fs::read_to_string(path) {
+        let content = match vfs::fs::read_to_string(path) {
             Ok(content) => content,
             Err(_) => {
                 let initial = if operation.standalone == Some("tasks") { TASKS_DEFAULT } else { "{}" };
@@ -779,7 +779,7 @@ fn target_name(editable: Editable) -> &'static str {
 
 /// `StandaloneConfigurationModelParser`: a tasks, launch or mcp file as the `name` section; `None` when missing.
 fn standalone_model(name: &str, path: &Path) -> Option<ConfigurationModel> {
-    Some(standalone_content(name, &std::fs::read_to_string(path).ok()?))
+    Some(standalone_content(name, &vfs::fs::read_to_string(path).ok()?))
 }
 
 fn standalone_content(name: &str, content: &str) -> ConfigurationModel {
@@ -806,34 +806,34 @@ fn string_list(value: Option<Value>) -> Vec<String> {
 }
 
 fn read_or_empty(path: &Path) -> String {
-    std::fs::read_to_string(path).ok().filter(|content| !content.is_empty()).unwrap_or_else(|| "{}".into())
+    vfs::fs::read_to_string(path).ok().filter(|content| !content.is_empty()).unwrap_or_else(|| "{}".into())
 }
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
-    let metadata = std::fs::metadata(path).ok()?;
+    let metadata = vfs::fs::metadata(path).ok()?;
     Some((metadata.modified().ok()?, metadata.len()))
 }
 
 fn write_file(path: &Path, content: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        vfs::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, content)
+    vfs::fs::write(path, content)
 }
 
 /// fileUserDataProvider.ts `enforceAtomicWriteFile` (`.vsctmp`) through diskFileSystemProvider.ts `doWriteFileAtomic`:
 /// a temporary file renamed over the target; a symbolic link is written in place (`canWriteFileAtomic`).
 pub fn write_user_data_file(path: &Path, content: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+        vfs::fs::create_dir_all(parent)?;
     }
-    if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
-        return std::fs::write(path, content);
+    if vfs::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+        return vfs::fs::write(path, content);
     }
     let temporary = PathBuf::from(format!("{}.vsctmp", path.display()));
-    std::fs::write(&temporary, content)?;
-    std::fs::rename(&temporary, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temporary);
+    vfs::fs::write(&temporary, content)?;
+    vfs::fs::rename(&temporary, path).inspect_err(|_| {
+        let _ = vfs::fs::remove_file(&temporary);
     })
 }
 
@@ -877,7 +877,7 @@ mod tests {
 
     impl Drop for Fixture {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
+            let _ = vfs::fs::remove_dir_all(&self.root);
         }
     }
 
@@ -887,9 +887,9 @@ mod tests {
         }
 
         fn with_workspace(name: &str, workspace: impl FnOnce(&Path) -> Option<Workspace>) -> Fixture {
-            let root = std::env::temp_dir().join(format!("config-service-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&root);
-            std::fs::create_dir_all(root.join("folder")).unwrap();
+            let root = vfs::env::temp_dir().join(format!("config-service-{name}-{}", vfs::process::id()));
+            let _ = vfs::fs::remove_dir_all(&root);
+            vfs::fs::create_dir_all(root.join("folder")).unwrap();
             let mut registry = Registry::core();
             let setting = json!({ "type": "string", "default": "isSet" });
             let properties = json!({
@@ -926,7 +926,7 @@ mod tests {
     }
 
     fn parsed(path: &Path) -> Value {
-        json::parse(&std::fs::read_to_string(path).unwrap(), &mut Vec::new(), ParseOptions::default()).unwrap()
+        json::parse(&vfs::fs::read_to_string(path).unwrap(), &mut Vec::new(), ParseOptions::default()).unwrap()
     }
 
     #[test]
@@ -945,20 +945,20 @@ mod tests {
         let mut fixture = Fixture::new("atomic", true);
         write_file(&fixture.user("settings.json"), "{}");
         write_file(&fixture.folder("settings.json"), "{}");
-        let inode = |path: &Path| std::fs::metadata(path).unwrap().ino();
+        let inode = |path: &Path| vfs::fs::metadata(path).unwrap().ino();
         let (user, folder) = (inode(&fixture.user("settings.json")), inode(&fixture.folder("settings.json")));
         fixture.write("configurationEditing.service.testSetting", Some(json!("value")), Target::UserLocal).unwrap();
         fixture.write("configurationEditing.service.testSetting", Some(json!("value")), Target::Workspace).unwrap();
         assert_ne!(inode(&fixture.user("settings.json")), user, "renamed over");
         assert_eq!(inode(&fixture.folder("settings.json")), folder, "written in place");
-        assert!(!fixture.user("settings.json.vsctmp").exists());
+        assert!(!vfs::exists(fixture.user("settings.json.vsctmp")));
 
         let target = fixture.root.join("linked.json");
         write_file(&target, "{}");
-        std::fs::remove_file(fixture.user("settings.json")).unwrap();
+        vfs::fs::remove_file(fixture.user("settings.json")).unwrap();
         std::os::unix::fs::symlink(&target, fixture.user("settings.json")).unwrap();
         fixture.write("configurationEditing.service.testSettingTwo", Some(json!("value")), Target::UserLocal).unwrap();
-        assert!(std::fs::symlink_metadata(fixture.user("settings.json")).unwrap().file_type().is_symlink());
+        assert!(vfs::fs::symlink_metadata(fixture.user("settings.json")).unwrap().file_type().is_symlink());
         assert_eq!(parsed(&target)["configurationEditing.service.testSettingTwo"], json!("value"));
     }
 
@@ -1096,7 +1096,7 @@ mod tests {
             for existing in [None, Some(r#"{ "my.super.setting": "my.super.value" }"#), Some(r#"{ "my.super.setting": "#)] {
                 match existing {
                     Some(content) => write_file(&path, content),
-                    None => std::fs::remove_file(&path).unwrap(),
+                    None => vfs::fs::remove_file(&path).unwrap(),
                 }
                 fixture.write("tasks", Some(tasks.clone()), target).unwrap();
                 assert_eq!(parsed(&path)["version"], "1.0.0");
@@ -1104,7 +1104,7 @@ mod tests {
             }
             write_file(&path, "{\n\t\"version\": \"1.0.0\",\n\t\"tasks\": [\n\t\t{\n\t\t\t\"taskName\": \"myTask1\"\n\t\t},\n\t\t{\n\t\t\t\"taskName\": \"myTask2\"\n\t\t}\n\t]\n}");
             fixture.write("tasks", Some(json!({ "version": "1.0.0", "tasks": [{ "taskName": "myTask1" }] })), target).unwrap();
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\n\t\"version\": \"1.0.0\",\n\t\"tasks\": [\n\t\t{\n\t\t\t\"taskName\": \"myTask1\"\n\t\t}\n\t]\n}");
+            assert_eq!(vfs::fs::read_to_string(&path).unwrap(), "{\n\t\"version\": \"1.0.0\",\n\t\"tasks\": [\n\t\t{\n\t\t\t\"taskName\": \"myTask1\"\n\t\t}\n\t]\n}");
         }
     }
 
@@ -1113,7 +1113,7 @@ mod tests {
         let mut fixture = Fixture::new("layout", false);
         write_file(&fixture.user("settings.json"), "{\n    // keep me\n    \"a.b\": 1\n}\n");
         fixture.write("configurationEditing.service.testSetting", Some(json!("value")), Target::User).unwrap();
-        assert_eq!(std::fs::read_to_string(fixture.user("settings.json")).unwrap(), "{\n    // keep me\n    \"a.b\": 1,\n    \"configurationEditing.service.testSetting\": \"value\"\n}\n");
+        assert_eq!(vfs::fs::read_to_string(fixture.user("settings.json")).unwrap(), "{\n    // keep me\n    \"a.b\": 1,\n    \"configurationEditing.service.testSetting\": \"value\"\n}\n");
     }
 
     #[test]
@@ -1121,7 +1121,7 @@ mod tests {
         let mut fixture = Fixture::new("tab-size", true);
         fixture.write("editor.tabSize", Some(json!(3)), Target::User).unwrap();
         fixture.write("configurationEditing.service.testSetting", Some(json!("value")), Target::Workspace).unwrap();
-        assert_eq!(std::fs::read_to_string(fixture.folder("settings.json")).unwrap(), "{\n   \"configurationEditing.service.testSetting\": \"value\"\n}");
+        assert_eq!(vfs::fs::read_to_string(fixture.folder("settings.json")).unwrap(), "{\n   \"configurationEditing.service.testSetting\": \"value\"\n}");
     }
 
     #[test]
@@ -1182,8 +1182,8 @@ mod tests {
     /// platform/configuration's configurationService.test.ts cases that read one user settings file.
     #[test]
     fn platform_configuration_service_cases() {
-        let root = std::env::temp_dir().join(format!("config-service-platform-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = vfs::env::temp_dir().join(format!("config-service-platform-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&root);
         let load = || {
             let mut registry = Registry::core();
             let properties = json!({
@@ -1222,7 +1222,7 @@ mod tests {
         settings.reload_changed_files().unwrap();
         let null = settings.configuration.inspect("lookup.service.testNullSetting", &Overrides::default());
         assert_eq!((null.value, null.default_value, null.user_local.value), (Some(Value::Null), Some(Value::Null), Some(Value::Null)), "lookup with null");
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = vfs::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1314,10 +1314,10 @@ mod tests {
         let workspace = |root: &Path| Workspace { file: Some(root.join("w.code-workspace")), folders: vec![vfs(root), file(root)], transient: false };
         let mut fixture = Fixture::with_workspace("vfs-folder", |root| Some(workspace(root)));
         let root = fixture.root.clone();
-        std::fs::create_dir_all(root.join("vfs/.vscode")).unwrap();
-        std::fs::write(root.join("vfs/.vscode/settings.json"), r#"{ "files.trimFinalNewlines": true }"#).unwrap();
-        std::fs::create_dir_all(root.join("folder/.vscode")).unwrap();
-        std::fs::write(root.join("folder/.vscode/settings.json"), r#"{ "files.trimFinalNewlines": true }"#).unwrap();
+        vfs::fs::create_dir_all(root.join("vfs/.vscode")).unwrap();
+        vfs::fs::write(root.join("vfs/.vscode/settings.json"), r#"{ "files.trimFinalNewlines": true }"#).unwrap();
+        vfs::fs::create_dir_all(root.join("folder/.vscode")).unwrap();
+        vfs::fs::write(root.join("folder/.vscode/settings.json"), r#"{ "files.trimFinalNewlines": true }"#).unwrap();
         let in_vfs = root.join("vfs/a.txt");
         let read = |settings: &Settings, resource: &Path| settings.get_value(Some("files.trimFinalNewlines"), &Overrides { resource: Some(resource), ..Overrides::default() });
         let check = |settings: &Settings, when: &str| {
@@ -1348,8 +1348,8 @@ mod tests {
         };
         let mut fixture = Fixture::with_workspace("nested-vfs-folder", |root| Some(workspace(root)));
         let root = fixture.root.clone();
-        std::fs::create_dir_all(root.join("folder/.vscode")).unwrap();
-        std::fs::write(root.join("folder/.vscode/settings.json"), r#"{ "files.trimFinalNewlines": true }"#).unwrap();
+        vfs::fs::create_dir_all(root.join("folder/.vscode")).unwrap();
+        vfs::fs::write(root.join("folder/.vscode/settings.json"), r#"{ "files.trimFinalNewlines": true }"#).unwrap();
         fixture.settings = Settings::load(Registry::with_extensions(&[]), root.join("User"), Some(workspace(&root)));
         let resource = root.join("folder/vfs/a.txt");
         assert_eq!(fixture.settings.get_value(Some("files.trimFinalNewlines"), &Overrides { resource: Some(&resource), ..Overrides::default() }), Some(json!(true)));

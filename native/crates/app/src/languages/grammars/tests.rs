@@ -6,11 +6,11 @@ use super::*;
 pub(crate) fn settings(name: &str, user: &str) -> Settings {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("rscode-settings-{}-{name}-{next}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("settings.json"), user).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-settings-{}-{name}-{next}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("settings.json"), user).unwrap();
     let settings = Settings::load(Registry::with_extensions(&[]), dir.clone(), None);
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
     settings
 }
 

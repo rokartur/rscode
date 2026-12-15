@@ -9,7 +9,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
-use std::time::UNIX_EPOCH;
+use web_time::UNIX_EPOCH;
 
 use config::configuration::Overrides;
 use config::service::Settings;
@@ -111,12 +111,12 @@ pub fn add_entry(history_home: &Path, resource: &str, file: &Path, source: Optio
             entry
         }
     };
-    std::fs::create_dir_all(&folder)?;
-    std::fs::copy(file, folder.join(&entry.id))?;
+    vfs::fs::create_dir_all(&folder)?;
+    vfs::fs::copy(file, folder.join(&entry.id))?;
     if entries.len() > limits.max_entries {
         for removed in entries.drain(..entries.len() - limits.max_entries) {
             // deleteEntry only traces a failed delete.
-            let _ = std::fs::remove_file(folder.join(removed.id));
+            let _ = vfs::fs::remove_file(folder.join(removed.id));
         }
     }
     write_listing(&folder, resource, entries)?;
@@ -139,14 +139,14 @@ pub fn remove_entry(history_home: &Path, resource: &str, id: &str) -> io::Result
     let folder = entries_folder(history_home, resource);
     let mut entries = read_entries(&folder)?;
     entries.retain(|entry| entry.id != id);
-    std::fs::remove_file(folder.join(id))?;
+    vfs::fs::remove_file(folder.join(id))?;
     write_listing(&folder, resource, entries)
 }
 
 /// `WorkingCopyHistoryService.removeAll`: the whole history folder.
 pub fn remove_all(history_home: &Path) -> io::Result<()> {
     let _writing = WRITING.lock().unwrap();
-    match std::fs::remove_dir_all(history_home) {
+    match vfs::fs::remove_dir_all(history_home) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
@@ -157,11 +157,11 @@ pub fn remove_all(history_home: &Path) -> io::Result<()> {
 /// (same parent) or "File Moved" entry of the moved file. Returns the moved files' new paths.
 /// The service moves the entries of the models it has loaded; the port reads every listing in the history instead.
 pub fn move_entries(history_home: &Path, source: &Path, target: &Path, timestamp: i64, limits: impl Fn(&Path) -> Option<Limits>) -> io::Result<Vec<PathBuf>> {
-    let Ok(folders) = std::fs::read_dir(history_home) else { return Ok(Vec::new()) };
+    let Ok(folders) = vfs::fs::read_dir(history_home) else { return Ok(Vec::new()) };
     let mut moved = Vec::new();
     for folder in folders {
         let folder = folder?.path();
-        let Some(listing) = std::fs::read(folder.join(ENTRIES_FILE)).ok().and_then(|bytes| serde_json::from_slice::<Listing>(&bytes).ok()) else { continue };
+        let Some(listing) = vfs::fs::read(folder.join(ENTRIES_FILE)).ok().and_then(|bytes| serde_json::from_slice::<Listing>(&bytes).ok()) else { continue };
         let Some(old_file) = editor_history::file_path(&listing.resource) else { continue };
         let Ok(rest) = old_file.strip_prefix(source) else { continue };
         let new_file = if rest.as_os_str().is_empty() { target.to_path_buf() } else { target.join(rest) };
@@ -179,11 +179,11 @@ fn move_model_entries(history_home: &Path, source_folder: &Path, old_file: &Path
         let _writing = WRITING.lock().unwrap();
         let mut entries = read_entries(source_folder)?;
         let target_folder = entries_folder(history_home, &new_resource);
-        std::fs::create_dir_all(&target_folder)?;
+        vfs::fs::create_dir_all(&target_folder)?;
         for entry in &entries {
-            std::fs::rename(source_folder.join(&entry.id), target_folder.join(&entry.id))?;
+            vfs::fs::rename(source_folder.join(&entry.id), target_folder.join(&entry.id))?;
         }
-        std::fs::remove_dir_all(source_folder)?;
+        vfs::fs::remove_dir_all(source_folder)?;
         for existing in read_entries(&target_folder)? {
             if !entries.iter().any(|entry| entry.id == existing.id) {
                 entries.push(existing);
@@ -216,11 +216,11 @@ pub fn parse_resource(uri: &str) -> Option<Resource> {
 
 /// `WorkingCopyHistoryService.getAll`: the resources whose listing in the history home has entries.
 pub fn all_files(history_home: &Path) -> Vec<Resource> {
-    let Ok(folders) = std::fs::read_dir(history_home) else { return Vec::new() };
+    let Ok(folders) = vfs::fs::read_dir(history_home) else { return Vec::new() };
     let mut files = Vec::new();
     for folder in folders.flatten() {
         // A missing or corrupt listing is skipped, as upstream ignores it.
-        let Some(listing) = std::fs::read(folder.path().join(ENTRIES_FILE)).ok().and_then(|bytes| serde_json::from_slice::<Listing>(&bytes).ok()) else { continue };
+        let Some(listing) = vfs::fs::read(folder.path().join(ENTRIES_FILE)).ok().and_then(|bytes| serde_json::from_slice::<Listing>(&bytes).ok()) else { continue };
         if let Some(resource) = parse_resource(&listing.resource).filter(|_| !listing.entries.is_empty()) {
             files.push(resource);
         }
@@ -238,7 +238,7 @@ pub fn date_label(timestamp: i64) -> String {
 
 fn write_listing(folder: &Path, resource: &str, entries: Vec<Entry>) -> io::Result<()> {
     let listing = Listing { version: 1, resource: resource.to_string(), entries };
-    std::fs::write(folder.join(ENTRIES_FILE), serde_json::to_vec(&listing).expect("entries serialize"))
+    vfs::fs::write(folder.join(ENTRIES_FILE), serde_json::to_vec(&listing).expect("entries serialize"))
 }
 
 /// SaveSourceRegistry `getSourceLabel`: the label of a registered source, else the source itself.
@@ -259,7 +259,7 @@ pub fn read_entries(folder: &Path) -> io::Result<Vec<Entry>> {
     // `ENTRY_NAME_MATCHER`: 4 random characters and the extension the file had when the entry was made, which a
     // rename can change.
     static NAME_MATCHER: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^[A-Za-z0-9]{4}(\.[^.]*)?$").unwrap());
-    let Ok(children) = std::fs::read_dir(folder) else { return Ok(Vec::new()) };
+    let Ok(children) = vfs::fs::read_dir(folder) else { return Ok(Vec::new()) };
     let mut entries = HashMap::new();
     for child in children {
         let child = child?;
@@ -271,7 +271,7 @@ pub fn read_entries(folder: &Path) -> io::Result<Vec<Entry>> {
         let timestamp = modified.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as i64);
         entries.insert(name.clone(), Entry { id: name, source: None, source_description: None, timestamp });
     }
-    let listing = std::fs::read(folder.join(ENTRIES_FILE)).ok().and_then(|bytes| serde_json::from_slice::<Listing>(&bytes).ok());
+    let listing = vfs::fs::read(folder.join(ENTRIES_FILE)).ok().and_then(|bytes| serde_json::from_slice::<Listing>(&bytes).ok());
     for listed in listing.map(|listing| listing.entries).unwrap_or_default() {
         if let Some(entry) = entries.get_mut(&listed.id) {
             entry.timestamp = listed.timestamp;

@@ -85,7 +85,7 @@ fn indent_levels_and_keybindings_of_kinds() {
 /// The test's own folder: tests run in parallel threads named after them, and share no files.
 fn test_dir() -> PathBuf {
     let test = std::thread::current().name().unwrap_or("main").replace("::", "-");
-    std::env::temp_dir().join(format!("code-gpui-code-actions-{}-{test}", std::process::id()))
+    vfs::env::temp_dir().join(format!("code-gpui-code-actions-{}-{test}", vfs::process::id()))
 }
 
 /// A folder with `a.ts` holding `text`, open with the cursor at its start, with one code action provider.
@@ -94,8 +94,8 @@ fn open<'a>(text: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>,
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let dir = test_dir();
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.ts"), text).unwrap();
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.ts"), text).unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -233,7 +233,7 @@ fn a_code_action_applies_its_file_edits(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open("let x\n", cx);
     answer(&receiver, json!([]), cx);
     let created = test_dir().join("created.ts");
-    let _ = std::fs::remove_file(&created);
+    let _ = vfs::fs::remove_file(&created);
     let mut action = edit_action("Add a and create a file", "a");
     action["edit"]["edits"].as_array_mut().unwrap().push(json!({ "newResource": { "scheme": "file", "path": created.to_string_lossy() } }));
     workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.quickFix", vec![], window, cx));
@@ -247,7 +247,7 @@ fn a_code_action_applies_its_file_edits(cx: &mut TestAppContext) {
         }
     }
     cx.run_until_parked();
-    assert!(created.exists(), "the file edit applies with the text edit");
+    assert!(vfs::exists(&created), "the file edit applies with the text edit");
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().lines[0], "alet x"));
 }
 
@@ -280,7 +280,7 @@ fn a_problems_marker_gets_its_quick_fixes_once_its_file_opens(cx: &mut TestAppCo
     let (workbench, cx, receiver) = open("let x\n", cx);
     answer(&receiver, json!([]), cx);
     let path = test_dir().join("b.ts");
-    std::fs::write(&path, "let y\n").unwrap();
+    vfs::fs::write(&path, "let y\n").unwrap();
     let uri = json!({ "scheme": "file", "path": path.to_string_lossy() });
     let marker = json!({ "severity": 8, "message": "bad", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 4 });
     let marker = workbench.update_in(cx, |workbench, _, cx| {
@@ -425,7 +425,7 @@ fn a_window_focus_change_runs_the_always_code_actions_on_save(cx: &mut TestAppCo
     assert_eq!(contexts, [json!({ "only": "source.organizeImports", "trigger": AUTO })]);
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().lines[0], "import a;let x"));
     let other = test_dir().join("b.ts");
-    std::fs::write(&other, "").unwrap();
+    vfs::fs::write(&other, "").unwrap();
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(other, true, window, cx));
     cx.run_until_parked();
     let contexts = answer(&receiver, json!([]), cx);

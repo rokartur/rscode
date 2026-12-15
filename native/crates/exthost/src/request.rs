@@ -20,6 +20,10 @@ use linux::{lookup_kerberos_authorization, resolve_proxy_with, send};
 use windows::{lookup_kerberos_authorization, resolve_proxy_with, send};
 #[cfg(target_os = "macos")]
 use macos::{lookup_kerberos_authorization, resolve_proxy_with, send};
+#[cfg(target_family = "wasm")]
+mod web;
+#[cfg(target_family = "wasm")]
+use web::{lookup_kerberos_authorization, resolve_proxy_with, send};
 
 /// Electron's `session.setProxy({ proxyRules, proxyBypassRules })`; never set means the system settings.
 static SESSION_PROXY: Mutex<Option<SessionProxy>> = Mutex::new(None);
@@ -177,7 +181,7 @@ pub fn download(url: &str, target: &std::path::Path) -> anyhow::Result<()> {
     if response.status != 200 {
         bail!("Expected 200, got back {} instead.\n\n{}", response.status, String::from_utf8_lossy(&response.body));
     }
-    Ok(std::fs::write(target, response.body)?)
+    Ok(vfs::fs::write(target, response.body)?)
 }
 
 #[cfg(test)]
@@ -257,8 +261,8 @@ mod tests {
     /// certificate the system does not trust fails the request whatever the setting.
     #[test]
     fn a_self_signed_server_certificate_fails_the_request() {
-        let dir = std::env::temp_dir().join(format!("rscode-request-tls-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("rscode-request-tls-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let openssl = |args: &[&str]| {
             let mut command = std::process::Command::new(if cfg!(windows) { "openssl" } else { "/usr/bin/openssl" });
             command.args(args).current_dir(&dir).stderr(std::process::Stdio::null()).stdout(std::process::Stdio::null());
@@ -274,7 +278,7 @@ mod tests {
         server.kill().unwrap();
         // Windows keeps cert.pem locked until the killed process exits (os error 32).
         server.wait().unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         assert!(result.is_err(), "{:?}", result.map(|response| response.status));
     }
 

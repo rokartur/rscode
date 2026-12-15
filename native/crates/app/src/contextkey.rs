@@ -32,6 +32,8 @@ fn constant_in(os: Os, key: &str) -> Option<bool> {
         "isMac" | "isMacNative" => Some(os == Os::Macintosh),
         "isWindows" => Some(os == Os::Windows),
         "isLinux" => Some(os == Os::Linux),
+        // The port's own: the browser build, which is the desktop workbench and not upstream's web one (`isWeb`).
+        "isBrowserBuild" => Some(cfg!(target_family = "wasm")),
         "false" | "isChromeOS" | "isWeb" | "isEdge" | "isFirefox" | "isChrome" | "isSafari" => Some(false),
         _ => None,
     }

@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod cursor_utils;
+#[cfg_attr(target_family = "wasm", path = "engine_web.rs")]
 mod engine;
 mod grammar;
 mod text;

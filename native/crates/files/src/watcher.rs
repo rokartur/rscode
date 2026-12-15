@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use notify::event::{EventKind, ModifyKind};
 
@@ -177,7 +177,11 @@ impl Watcher {
         let watcher = Watcher { fs_events, watches, on_changes, errors, recursive_roots, restart_target };
         let polled = watcher.polled();
         let _ = watcher.restart_target.set(polled.clone());
+        #[cfg(not(target_family = "wasm"))]
         std::thread::Builder::new().name("file-watcher".into()).spawn(move || deliver_batches(&receiver, &batch_watches, &batch_on_changes, &polled))?;
+        // No thread in the browser, and no change to deliver.
+        #[cfg(target_family = "wasm")]
+        drop((receiver, batch_watches, batch_on_changes, polled));
         Ok(watcher)
     }
 
@@ -196,7 +200,7 @@ impl Watcher {
     pub fn watch(&mut self, id: u64, path: &Path, recursive: bool, excludes: &[String]) -> notify::Result<()> {
         // parseWatcherPatterns: relative to the watched path, ignoring case as macOS does.
         let excludes = excludes.iter().map(|pattern| glob::parse(pattern, glob::Options { ignore_case: true, ..glob::Options::default() })).collect();
-        let real_root = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let real_root = vfs::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         // nodejsWatcherLib.ts `doWatchWithExistingWatcher`: notify restarts its one FSEvents stream, resolving every
         // path again, on each watch, so a language server watching thousands of files kept a core busy (issue 116).
         let mut watches = self.watches.lock().unwrap();
@@ -316,7 +320,7 @@ fn resume_appeared(polled: &Polled) -> bool {
     let mut watches = watches.lock().unwrap();
     let mut appeared = Vec::new();
     for (id, watch) in watches.iter_mut().filter(|(_, watch)| watch.suspended) {
-        let missing = std::fs::metadata(&watch.root).is_err();
+        let missing = vfs::fs::metadata(&watch.root).is_err();
         if watch.missing && !missing {
             appeared.push(*id);
         }
@@ -346,7 +350,7 @@ fn resume_appeared(polled: &Polled) -> bool {
 fn restart_watch(fs_events: &mut Backend, watches: &mut HashMap<u64, Watch>, id: u64, errors: &Errors, recursive_roots: &RecursiveRoots) -> Started {
     let watch = &watches[&id];
     let (root, recursive) = (watch.root.clone(), watch.recursive);
-    let real_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    let real_root = vfs::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
     let started = start(fs_events, watches, &root, &real_root, recursive, errors);
     if recursive {
         recursive_roots.lock().unwrap().insert(id, (root, real_root.clone()));
@@ -360,7 +364,7 @@ fn restart_watch(fs_events: &mut Backend, watches: &mut HashMap<u64, Watch>, id:
 /// parcelWatcher.ts `onWatchedPathDeleted`: a watch whose own path is deleted is suspended until the path is back.
 fn suspend_deleted_root(watches: &mut HashMap<u64, Watch>, path: &Path, fs_events: &Weak<Mutex<Backend>>) -> bool {
     let is_root = |watch: &Watch| watch.registered && (watch.real_root == path || watch.root == path);
-    if !watches.values().any(is_root) || !matches!(path.try_exists(), Ok(false)) {
+    if !watches.values().any(is_root) || !matches!(vfs::try_exists(&path), Ok(false)) {
         return false;
     }
     let mut suspended = false;
@@ -379,7 +383,7 @@ fn suspend_deleted_root(watches: &mut HashMap<u64, Watch>, path: &Path, fs_event
 /// parcelWatcher.ts `startWatching`: a recursive subscription that fails is `onUnexpectedError`; a path that is not a
 /// folder it can stat is not (`isPathValid` fails the watch first, and baseWatcher.ts watches it until it is).
 fn failed_watch(error: notify::Error, path: &Path, recursive: bool) -> notify::Error {
-    if recursive && path.is_dir() { unexpected(error) } else { error }
+    if recursive && vfs::is_dir(&path) { unexpected(error) } else { error }
 }
 
 /// Where `start` left a watch.
@@ -401,7 +405,7 @@ impl Started {
 /// A request as parcelWatcher.ts and nodejsWatcherLib.ts start it; one that fails is suspended (baseWatcher.ts
 /// `onDidWatchFail`).
 fn start(fs_events: &mut Backend, watches: &HashMap<u64, Watch>, root: &Path, real_root: &Path, recursive: bool, errors: &Errors) -> Started {
-    let metadata = match std::fs::metadata(root) {
+    let metadata = match vfs::fs::metadata(root) {
         Ok(metadata) => metadata,
         Err(error) => {
             let not_found = error.kind() == std::io::ErrorKind::NotFound;
@@ -505,7 +509,11 @@ fn mode(recursive: bool) -> RecursiveMode {
 /// followed when that path is itself a link. FSEvents ignores the flag.
 fn notify_backend(handler: Handler) -> notify::Result<Backend> {
     let config = notify::Config::default().with_follow_symlinks(false);
+    #[cfg(not(target_family = "wasm"))]
     let watcher = <notify::RecommendedWatcher as notify::Watcher>::new(handler, config)?;
+    // The browser's files are vfs's, which reports no change: the watches are kept, and nothing arrives.
+    #[cfg(target_family = "wasm")]
+    let watcher = <notify::NullWatcher as notify::Watcher>::new(handler, config)?;
     Ok(Box::new(watcher))
 }
 
@@ -651,7 +659,7 @@ fn forward(event: notify::Result<notify::Event>, sender: &Sender<Change>, errors
     };
     for path in event.paths {
         let kind = match event.kind {
-            EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) => match path.symlink_metadata().is_ok() {
+            EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) => match vfs::symlink_metadata(&path).is_ok() {
                 true => ChangeType::Added,
                 false => ChangeType::Deleted,
             },
@@ -744,13 +752,13 @@ mod tests {
         assert!(watcher.watch(2, Path::new("/nonexistent/folder"), false, &[]).is_ok());
         assert!(watcher.watch(3, Path::new("/nonexistent/fol\0der"), true, &[]).is_ok());
         // parcelWatcher.ts `isPathValid`: a recursive watch of a file.
-        let file = std::env::temp_dir().join(format!("files-watch-file-{}", std::process::id()));
-        std::fs::write(&file, "").unwrap();
+        let file = vfs::env::temp_dir().join(format!("files-watch-file-{}", vfs::process::id()));
+        vfs::fs::write(&file, "").unwrap();
         assert!(watcher.watch(4, &file, true, &[]).is_ok());
         // It exists, so the poller does not take it as created (baseWatcher.ts `doMonitorWithNodeJS`).
         std::thread::sleep(SUSPENDED_POLL * 4);
         assert_eq!(batches.try_iter().flatten().collect::<Vec<_>>(), []);
-        std::fs::remove_file(&file).unwrap();
+        vfs::fs::remove_file(&file).unwrap();
         assert_eq!(seen.try_iter().count(), 1);
         assert!(watcher.watches.lock().unwrap().values().all(|watch| watch.suspended));
     }
@@ -788,17 +796,17 @@ mod tests {
     #[ignore = "run by a_folder_created_past_the_watch_limit_reaches_on_error inside a user namespace"]
     fn a_folder_created_past_the_watch_limit_reaches_on_error_in_a_user_namespace() {
         assert!(std::env::var_os(UNSHARED).is_some(), "run only by the test above: it would lower the limit of this user namespace");
-        let dir = std::env::temp_dir().join(format!("files-watch-limit-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-watch-limit-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(&dir).unwrap();
         let (errors, seen) = channel();
         let mut watcher = Watcher::new(|_| {}).unwrap();
         watcher.on_error(Arc::new(move |error: &notify::Error| _ = errors.send(is_watch_limit(error))));
         watcher.watch(1, &dir, true, &[]).unwrap();
-        std::fs::write("/proc/sys/user/max_inotify_watches", "1").unwrap();
-        std::fs::create_dir(dir.join("new")).unwrap();
+        vfs::fs::write("/proc/sys/user/max_inotify_watches", "1").unwrap();
+        vfs::fs::create_dir(dir.join("new")).unwrap();
         let limit = seen.recv_timeout(Duration::from_secs(5));
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(limit, Ok(true));
     }
 
@@ -806,9 +814,9 @@ mod tests {
     /// and watched once the path is back (parcelWatcher.ts `removeDuplicateRequests`, baseWatcher.ts `onDidWatchFail`).
     #[test]
     fn a_covered_watch_whose_path_is_gone_after_unwatch_is_suspended() {
-        let dir = std::env::temp_dir().join(format!("files-unwatch-gone-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-unwatch-gone-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("sub")).unwrap();
         let (errors, seen) = channel();
         let (sender, receiver) = channel();
         let mut watcher = Watcher::new(move |changes| drop(sender.send(changes))).unwrap();
@@ -816,11 +824,11 @@ mod tests {
         watcher.watch(1, &dir, true, &[]).unwrap();
         watcher.watch(2, &dir.join("sub"), false, &[]).unwrap();
         // Only the covered folder goes, so the recursive root is not suspended before `unwatch`.
-        std::fs::remove_dir(dir.join("sub")).unwrap();
+        vfs::fs::remove_dir(dir.join("sub")).unwrap();
         watcher.unwatch(1);
         assert_eq!(seen.try_iter().collect::<Vec<_>>(), Vec::<String>::new());
         assert!(watcher.watches.lock().unwrap()[&2].suspended);
-        std::fs::create_dir(dir.join("sub")).unwrap();
+        vfs::fs::create_dir(dir.join("sub")).unwrap();
         let wanted = change(dir.join("sub").to_str().unwrap(), Added);
         let mut changes = Vec::new();
         while !changes.contains(&wanted)
@@ -830,30 +838,30 @@ mod tests {
         }
         assert!(changes.contains(&wanted), "{changes:?}");
         assert!(watcher.watches.lock().unwrap()[&2].registered);
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// baseWatcher.ts `doMonitorWithExistingWatcher`: a watch below a recursive one whose path does not exist is left to
     /// that watch, not polled. Its creation is reported once, by the recursive watch.
     #[test]
     fn a_missing_path_below_a_recursive_watch_is_covered() {
-        let dir = std::env::temp_dir().join(format!("files-watch-covered-missing-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-watch-covered-missing-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(&dir).unwrap();
         let (sender, batches) = channel();
         let mut watcher = Watcher::new(move |batch| sender.send(batch).unwrap()).unwrap();
         watcher.watch(1, &dir, true, &[]).unwrap();
         watcher.watch(2, &dir.join("later.txt"), false, &[]).unwrap();
         let (suspended, registered) = { let watches = watcher.watches.lock().unwrap(); (watches[&2].suspended, watches[&2].registered) };
         assert!(!suspended && !registered, "covered by the recursive watch");
-        std::fs::write(dir.join("later.txt"), "").unwrap();
+        vfs::fs::write(dir.join("later.txt"), "").unwrap();
         // Past the event batching.
         std::thread::sleep(Duration::from_millis(500));
         let added = Change { path: dir.join("later.txt"), kind: ChangeType::Added };
         let reported = batches.try_iter().flatten().filter(|change| *change == added).count();
         assert_eq!(reported, 1);
         drop(watcher);
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// parcelWatcher.ts `startWatching`: a covered recursive watch that cannot be watched once the one covering it
@@ -862,18 +870,18 @@ mod tests {
     #[test]
     fn a_covered_recursive_watch_that_fails_after_unwatch_reaches_on_error_as_unexpected() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("files-unwatch-denied-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-unwatch-denied-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("sub")).unwrap();
         let (errors, seen) = channel();
         let mut watcher = Watcher::new(|_| {}).unwrap();
         watcher.on_error(Arc::new(move |error: &notify::Error| errors.send(is_unexpected(error)).unwrap()));
         watcher.watch(1, &dir, true, &[]).unwrap();
         watcher.watch(2, &dir.join("sub"), true, &[]).unwrap();
-        std::fs::set_permissions(dir.join("sub"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        vfs::fs::set_permissions(dir.join("sub"), vfs::fs::Permissions::from_mode(0o000)).unwrap();
         watcher.unwatch(1);
-        std::fs::set_permissions(dir.join("sub"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::set_permissions(dir.join("sub"), vfs::fs::Permissions::from_mode(0o755)).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         let unexpected: Vec<bool> = seen.try_iter().collect();
         if unexpected.is_empty() && watcher.watches.lock().unwrap()[&2].registered {
             return eprintln!("skipped: a folder without read permission can be watched (root, or FSEvents on macOS)");
@@ -903,9 +911,9 @@ mod tests {
         let (sender, _receiver) = channel();
         let (errors, seen) = channel();
         let slot = reporting_to(Arc::new(move |error: &notify::Error| errors.send((is_unexpected(error), error.to_string())).unwrap()));
-        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("files-watch-unexpected-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::fs::canonicalize(vfs::env::temp_dir()).unwrap().join(format!("files-watch-unexpected-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(&dir).unwrap();
         let mut watcher = Watcher::new(|_| {}).unwrap();
         watcher.watch(1, &dir, true, &[]).unwrap();
         let roots = watcher.recursive_roots.clone();
@@ -928,7 +936,7 @@ mod tests {
         watcher.unwatch(1);
         forward(Err(failed(&dir.join("b"))), &sender, &slot, &roots);
         assert!(!seen.try_recv().unwrap().0, "no recursive watch");
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         assert!(!is_unexpected(&notify::Error::new(notify::ErrorKind::MaxFilesWatch)));
     }
 
@@ -938,16 +946,16 @@ mod tests {
         let (sender, _receiver) = channel();
         let (errors, seen) = channel();
         let slot = reporting_to(Arc::new(move |error: &notify::Error| errors.send(is_unexpected(error)).unwrap()));
-        let dir = std::env::temp_dir().join(format!("files-watch-covered-error-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-watch-covered-error-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("sub")).unwrap();
         let mut watcher = Watcher::new(|_| {}).unwrap();
         watcher.watch(1, &dir, true, &[]).unwrap();
         watcher.watch(2, &dir.join("sub"), true, &[]).unwrap();
         watcher.unwatch(1);
         forward(Err(notify::Error::io(std::io::Error::other("read failed")).add_path(dir.join("sub/b"))), &sender, &slot, &watcher.recursive_roots);
         drop(watcher);
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(seen.try_recv(), Ok(true));
     }
 
@@ -959,17 +967,17 @@ mod tests {
         let (sender, _receiver) = channel();
         let (errors, seen) = channel();
         let slot = reporting_to(Arc::new(move |error: &notify::Error| errors.send(is_unexpected(error)).unwrap()));
-        let dir = std::env::temp_dir().join(format!("files-watch-symlinked-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("real")).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-watch-symlinked-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("real")).unwrap();
         std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
         let mut watcher = Watcher::new(|_| {}).unwrap();
         watcher.watch(1, &dir.join("link"), true, &[]).unwrap();
         let failed = |path: PathBuf| Err(notify::Error::io(std::io::Error::other("read failed")).add_path(path));
         forward(failed(dir.join("link/b")), &sender, &slot, &watcher.recursive_roots);
-        forward(failed(std::fs::canonicalize(dir.join("real")).unwrap().join("b")), &sender, &slot, &watcher.recursive_roots);
+        forward(failed(vfs::fs::canonicalize(dir.join("real")).unwrap().join("b")), &sender, &slot, &watcher.recursive_roots);
         drop(watcher);
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(seen.try_iter().collect::<Vec<_>>(), [true, true]);
     }
 
@@ -1018,12 +1026,12 @@ mod tests {
     #[test]
     fn a_recursive_watch_that_fails_reaches_on_error_as_unexpected() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("files-watch-denied-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = vfs::env::temp_dir().join(format!("files-watch-denied-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
         let denied = dir.join("denied");
-        std::fs::create_dir_all(denied.join("inner")).unwrap();
-        std::fs::write(dir.join("file"), "").unwrap();
-        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
+        vfs::fs::create_dir_all(denied.join("inner")).unwrap();
+        vfs::fs::write(dir.join("file"), "").unwrap();
+        vfs::fs::set_permissions(&denied, vfs::fs::Permissions::from_mode(0o000)).unwrap();
         let (errors, seen) = channel();
         let mut watcher = Watcher::new(|_| {}).unwrap();
         watcher.on_error(Arc::new(move |error: &notify::Error| errors.send(is_unexpected(error)).unwrap()));
@@ -1032,8 +1040,8 @@ mod tests {
         let missing = watcher.watch(3, Path::new("/nonexistent/folder"), true, &[]);
         let below_a_file = watcher.watch(4, &dir.join("file/sub"), true, &[]);
         let below_denied = watcher.watch(5, &denied.join("inner"), true, &[]);
-        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::set_permissions(&denied, vfs::fs::Permissions::from_mode(0o755)).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         if watcher.watches.lock().unwrap()[&1].registered {
             return eprintln!("skipped: a folder without read permission can be watched (root, or FSEvents on macOS)");
         }
@@ -1048,21 +1056,21 @@ mod tests {
     #[test]
     fn a_suspended_watch_that_fails_once_its_folder_appears_reaches_on_error_as_unexpected() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("files-watch-resume-denied-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = vfs::env::temp_dir().join(format!("files-watch-resume-denied-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
         let (errors, seen) = channel();
         let mut watcher = Watcher::new(|_| {}).unwrap();
         watcher.on_error(Arc::new(move |error: &notify::Error| errors.send(is_unexpected(error)).unwrap()));
         watcher.watch(1, &dir, true, &[]).unwrap();
         // The folder appears without read permission at once, before the poller can see it readable.
         let staged = dir.with_extension("staged");
-        let _ = std::fs::remove_dir(&staged);
-        std::fs::create_dir(&staged).unwrap();
-        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o000)).unwrap();
-        std::fs::rename(&staged, &dir).unwrap();
+        let _ = vfs::fs::remove_dir(&staged);
+        vfs::fs::create_dir(&staged).unwrap();
+        vfs::fs::set_permissions(&staged, vfs::fs::Permissions::from_mode(0o000)).unwrap();
+        vfs::fs::rename(&staged, &dir).unwrap();
         let unexpected = seen.recv_timeout(Duration::from_secs(3));
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::set_permissions(&dir, vfs::fs::Permissions::from_mode(0o755)).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         if unexpected.is_err() && watcher.watches.lock().unwrap()[&1].registered {
             return eprintln!("skipped: a folder without read permission can be watched (root, or FSEvents on macOS)");
         }
@@ -1076,25 +1084,25 @@ mod tests {
     #[test]
     fn a_watch_that_fails_on_an_existing_folder_resumes_once_the_folder_is_created_again() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("files-watch-fail-existing-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-watch-fail-existing-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(&dir).unwrap();
+        vfs::fs::set_permissions(&dir, vfs::fs::Permissions::from_mode(0o000)).unwrap();
         let (sender, receiver) = channel();
         let mut watcher = Watcher::new(move |changes| drop(sender.send(changes))).unwrap();
         let watched = watcher.watch(1, &dir, true, &[]);
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        vfs::fs::set_permissions(&dir, vfs::fs::Permissions::from_mode(0o755)).unwrap();
         if watcher.watches.lock().unwrap()[&1].registered {
-            std::fs::remove_dir_all(&dir).unwrap();
+            vfs::fs::remove_dir_all(&dir).unwrap();
             return eprintln!("skipped: a folder without read permission can be watched (root)");
         }
         assert!(watched.is_ok() && watcher.watches.lock().unwrap()[&1].suspended);
         // Readable now, but it was not created again: several polls later the watch is still suspended.
         std::thread::sleep(SUSPENDED_POLL * 6);
         assert!(watcher.watches.lock().unwrap()[&1].suspended);
-        std::fs::remove_dir(&dir).unwrap();
+        vfs::fs::remove_dir(&dir).unwrap();
         std::thread::sleep(SUSPENDED_POLL * 3);
-        std::fs::create_dir(&dir).unwrap();
+        vfs::fs::create_dir(&dir).unwrap();
         let wanted = change(dir.to_str().unwrap(), Added);
         let mut changes = Vec::new();
         while !changes.contains(&wanted)
@@ -1104,7 +1112,7 @@ mod tests {
         }
         assert!(changes.contains(&wanted), "{changes:?}");
         assert!(watcher.watches.lock().unwrap()[&1].registered);
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// watcher.ts `canRestart`: only an error that names no request, and not the watch limit (ENOSPC) or the handle
@@ -1125,9 +1133,9 @@ mod tests {
     /// of one backend restart it once, and the error is reported once.
     #[test]
     fn an_unexpected_error_of_the_backend_restarts_the_watcher() {
-        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("files-watch-restart-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::fs::canonicalize(vfs::env::temp_dir()).unwrap().join(format!("files-watch-restart-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(&dir).unwrap();
         let failed = || Err(notify::Error::io(std::io::Error::other("read failed")));
         let mut flat = Watcher::new(|_| {}).unwrap();
         flat.watch(1, &dir.join("flat.txt"), false, &[]).unwrap();
@@ -1154,14 +1162,14 @@ mod tests {
         let file = dir.join("after.txt");
         let mut restarted = false;
         for _ in 0..60 {
-            std::fs::write(&file, "x").unwrap();
+            vfs::fs::write(&file, "x").unwrap();
             if let Ok(change) = receiver.recv_timeout(Duration::from_millis(50)) {
                 restarted = change.path.starts_with(&dir);
                 break;
             }
         }
         drop(watcher);
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         assert!(restarted);
     }
 
@@ -1179,25 +1187,25 @@ mod tests {
     #[ignore = "run by a_restart_releases_the_failed_backend_first inside a user namespace"]
     fn a_restart_releases_the_failed_backend_first_in_a_user_namespace() {
         assert!(std::env::var_os(UNSHARED).is_some(), "run only by the test above: it would lower the limit of this user namespace");
-        let dir = std::env::temp_dir().join(format!("files-watch-restart-one-instance-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-watch-restart-one-instance-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(&dir).unwrap();
         let mut watcher = Watcher::new(|_| {}).unwrap();
         watcher.watch(1, &dir, true, &[]).unwrap();
-        std::fs::write("/proc/sys/user/max_inotify_instances", "1").unwrap();
+        vfs::fs::write("/proc/sys/user/max_inotify_instances", "1").unwrap();
         let (sender, receiver) = channel();
         let mut handler = handler_of(&watcher, sender);
         handler.handle_event(Err(notify::Error::io(std::io::Error::other("read failed"))));
         let mut restarted = false;
         for _ in 0..60 {
-            std::fs::write(dir.join("after.txt"), "x").unwrap();
+            vfs::fs::write(dir.join("after.txt"), "x").unwrap();
             if receiver.recv_timeout(Duration::from_millis(50)).is_ok() {
                 restarted = true;
                 break;
             }
         }
         drop(watcher);
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         assert!(restarted);
     }
 
@@ -1207,15 +1215,15 @@ mod tests {
     #[test]
     fn a_restart_watches_a_suspended_watch_again() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("files-watch-restart-suspended-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("denied")).unwrap();
-        std::fs::set_permissions(dir.join("denied"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-watch-restart-suspended-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("denied")).unwrap();
+        vfs::fs::set_permissions(dir.join("denied"), vfs::fs::Permissions::from_mode(0o000)).unwrap();
         let mut watcher = Watcher::new(|_| {}).unwrap();
         watcher.watch(1, &dir.join("denied"), true, &[]).unwrap();
-        std::fs::set_permissions(dir.join("denied"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        vfs::fs::set_permissions(dir.join("denied"), vfs::fs::Permissions::from_mode(0o755)).unwrap();
         if watcher.watches.lock().unwrap()[&1].registered {
-            std::fs::remove_dir_all(&dir).unwrap();
+            vfs::fs::remove_dir_all(&dir).unwrap();
             return eprintln!("skipped: a folder without read permission can be watched (root)");
         }
         let mut handler = handler_of(&watcher, channel().0);
@@ -1226,7 +1234,7 @@ mod tests {
         }
         let registered = watcher.watches.lock().unwrap()[&1].registered;
         drop(watcher);
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         assert!(registered);
     }
 
@@ -1236,15 +1244,15 @@ mod tests {
     #[test]
     fn a_watcher_that_gave_up_does_not_restart() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("files-watch-gave-up-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("denied")).unwrap();
-        std::fs::set_permissions(dir.join("denied"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-watch-gave-up-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("denied")).unwrap();
+        vfs::fs::set_permissions(dir.join("denied"), vfs::fs::Permissions::from_mode(0o000)).unwrap();
         let mut watcher = Watcher::new(|_| {}).unwrap();
         watcher.watch(1, &dir.join("denied"), true, &[]).unwrap();
-        std::fs::set_permissions(dir.join("denied"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        vfs::fs::set_permissions(dir.join("denied"), vfs::fs::Permissions::from_mode(0o755)).unwrap();
         if watcher.watches.lock().unwrap()[&1].registered {
-            std::fs::remove_dir_all(&dir).unwrap();
+            vfs::fs::remove_dir_all(&dir).unwrap();
             return eprintln!("skipped: a folder without read permission can be watched (root)");
         }
         let handler = handler_of(&watcher, channel().0);
@@ -1253,7 +1261,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         let suspended = watcher.watches.lock().unwrap()[&1].suspended;
         drop(watcher);
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         assert!(suspended);
     }
 
@@ -1283,15 +1291,15 @@ mod tests {
 
     #[test]
     fn reports_changes_below_the_requested_path_minus_excludes() {
-        let dir = std::env::temp_dir().join(format!("files-watch-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join(".git/objects")).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-watch-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join(".git/objects")).unwrap();
         let (sender, receiver) = channel();
         let mut watcher = Watcher::new(move |changes| sender.send(changes).unwrap()).unwrap();
         watcher.watch(1, &dir, true, &[".git/objects/**".to_string()]).unwrap();
         std::thread::sleep(Duration::from_millis(200));
-        std::fs::write(dir.join(".git/objects/ignored"), "").unwrap();
-        std::fs::write(dir.join("seen.txt"), "").unwrap();
+        vfs::fs::write(dir.join(".git/objects/ignored"), "").unwrap();
+        vfs::fs::write(dir.join("seen.txt"), "").unwrap();
         let mut seen = Vec::new();
         while let Ok(changes) = receiver.recv_timeout(Duration::from_secs(3)) {
             seen.extend(changes);
@@ -1303,17 +1311,17 @@ mod tests {
         assert!(seen.contains(&change(dir.join("seen.txt").to_str().unwrap(), Added)), "{seen:?}");
         // FSEvents may still report the folders made just before the watch; only `.git/objects/**` is excluded.
         assert!(!seen.iter().any(|change| change.path.starts_with(dir.join(".git/objects"))), "{seen:?}");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     // tsserver watches each file it reads: 2000 watches below a workspace folder took seconds of a core.
     #[test]
     fn files_below_a_recursive_watch_do_not_restart_the_stream() {
-        let dir = std::env::temp_dir().join(format!("files-watch-many-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-watch-many-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(&dir).unwrap();
         for id in 1..=2000 {
-            std::fs::write(dir.join(format!("{id}.ts")), "").unwrap();
+            vfs::fs::write(dir.join(format!("{id}.ts")), "").unwrap();
         }
         let mut watcher = Watcher::new(|_| {}).unwrap();
         watcher.watch(0, &dir, true, &[]).unwrap();
@@ -1322,16 +1330,16 @@ mod tests {
             watcher.watch(id, &dir.join(format!("{id}.ts")), false, &[]).unwrap();
         }
         assert!(start.elapsed() < Duration::from_millis(500), "{:?}", start.elapsed());
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_file_below_a_recursive_watch_keeps_its_events_when_that_watch_goes() {
-        let dir = std::env::temp_dir().join(format!("files-watch-covered-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-watch-covered-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("watched.txt");
-        std::fs::write(&file, "").unwrap();
+        vfs::fs::write(&file, "").unwrap();
         let (sender, receiver) = channel();
         let mut watcher = Watcher::new(move |changes| sender.send(changes).unwrap()).unwrap();
         watcher.watch(1, &dir, true, &[]).unwrap();
@@ -1340,7 +1348,7 @@ mod tests {
         watcher.unwatch(1);
         assert!(watcher.watches.lock().unwrap()[&2].registered);
         std::thread::sleep(Duration::from_millis(200));
-        std::fs::write(&file, "changed").unwrap();
+        vfs::fs::write(&file, "changed").unwrap();
         let mut seen = Vec::new();
         while let Ok(changes) = receiver.recv_timeout(Duration::from_secs(3)) {
             seen.extend(changes);
@@ -1349,22 +1357,22 @@ mod tests {
             }
         }
         assert!(seen.iter().any(|change| change.path == file), "{seen:?}");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// nodejsWatcherLib.ts `doWatchWithNodeJS`: a watched file's change names the requested path, which a reload reads.
     #[test]
     fn a_watched_file_reports_its_own_path() {
-        let dir = std::env::temp_dir().join(format!("files-watch-single-file-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-watch-single-file-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("alone.txt");
-        std::fs::write(&file, "").unwrap();
+        vfs::fs::write(&file, "").unwrap();
         let (sender, receiver) = channel();
         let mut watcher = Watcher::new(move |changes| sender.send(changes).unwrap()).unwrap();
         watcher.watch(1, &file, false, &[]).unwrap();
         std::thread::sleep(Duration::from_millis(200));
-        std::fs::write(&file, "changed").unwrap();
+        vfs::fs::write(&file, "changed").unwrap();
         let mut seen: Vec<Change> = Vec::new();
         while let Ok(changes) = receiver.recv_timeout(Duration::from_secs(3)) {
             seen.extend(changes);
@@ -1374,7 +1382,7 @@ mod tests {
         }
         // `Path` equality ignores a trailing separator; its file Uri does not. FSEvents may also
         // report the file's creation just before the watch, as the same path.
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         let mut delivered: Vec<&OsStr> = seen.iter().map(|change| change.path.as_os_str()).collect();
         delivered.dedup();
         assert_eq!(delivered, [file.as_os_str()]);
@@ -1383,14 +1391,14 @@ mod tests {
     /// nodejsWatcherLib.ts `onWatchedPathDeleted(requestResource)`: a watched folder's own deletion names the folder.
     #[test]
     fn a_deleted_watched_folder_reports_its_own_path() {
-        let dir = std::env::temp_dir().join(format!("files-watch-own-folder-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-watch-own-folder-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(&dir).unwrap();
         let (sender, receiver) = channel();
         let mut watcher = Watcher::new(move |changes| sender.send(changes).unwrap()).unwrap();
         watcher.watch(1, &dir, true, &[]).unwrap();
         std::thread::sleep(Duration::from_millis(200));
-        std::fs::remove_dir(&dir).unwrap();
+        vfs::fs::remove_dir(&dir).unwrap();
         let mut seen: Vec<Change> = Vec::new();
         while let Ok(changes) = receiver.recv_timeout(Duration::from_secs(3)) {
             seen.extend(changes);
@@ -1409,23 +1417,23 @@ mod tests {
     #[test]
     fn a_watch_below_a_failed_recursive_watch_keeps_its_events() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("files-watch-failed-walk-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("a")).unwrap();
-        std::fs::create_dir_all(dir.join("denied")).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-watch-failed-walk-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("a")).unwrap();
+        vfs::fs::create_dir_all(dir.join("denied")).unwrap();
         let (sender, receiver) = channel();
         let mut watcher = Watcher::new(move |changes| sender.send(changes).unwrap()).unwrap();
         watcher.watch(1, &dir.join("a"), false, &[]).unwrap();
-        std::fs::set_permissions(dir.join("denied"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        vfs::fs::set_permissions(dir.join("denied"), vfs::fs::Permissions::from_mode(0o000)).unwrap();
         watcher.watch(2, &dir, true, &[]).unwrap();
-        std::fs::set_permissions(dir.join("denied"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        vfs::fs::set_permissions(dir.join("denied"), vfs::fs::Permissions::from_mode(0o755)).unwrap();
         if watcher.watches.lock().unwrap()[&2].registered {
-            std::fs::remove_dir_all(&dir).unwrap();
+            vfs::fs::remove_dir_all(&dir).unwrap();
             return eprintln!("skipped: a folder without read permission can be watched (root)");
         }
         std::thread::sleep(Duration::from_millis(200));
         let file = dir.join("a/file.txt");
-        std::fs::write(&file, "").unwrap();
+        vfs::fs::write(&file, "").unwrap();
         let mut seen = Vec::new();
         while let Ok(changes) = receiver.recv_timeout(Duration::from_secs(3)) {
             seen.extend(changes);
@@ -1433,19 +1441,19 @@ mod tests {
                 break;
             }
         }
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         assert!(seen.iter().any(|change| change.path == file), "{seen:?}");
     }
 
     /// baseWatcher.ts `onMonitoredPathAdded`: a folder missing when watched is reported added once it exists, then watched.
     #[test]
     fn a_missing_folder_is_watched_once_it_exists() {
-        let dir = std::env::temp_dir().join(format!("files-watch-missing-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = vfs::env::temp_dir().join(format!("files-watch-missing-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
         let (sender, receiver) = channel();
         let mut watcher = Watcher::new(move |changes| sender.send(changes).unwrap()).unwrap();
         watcher.watch(1, &dir, true, &[]).unwrap();
-        std::fs::create_dir_all(&dir).unwrap();
+        vfs::fs::create_dir_all(&dir).unwrap();
         let mut seen = Vec::new();
         while let Ok(changes) = receiver.recv_timeout(Duration::from_secs(3)) {
             seen.extend(changes);
@@ -1455,7 +1463,7 @@ mod tests {
         }
         assert!(seen.contains(&change(dir.to_str().unwrap(), Added)), "{seen:?}");
         std::thread::sleep(Duration::from_millis(200));
-        std::fs::write(dir.join("later.txt"), "").unwrap();
+        vfs::fs::write(dir.join("later.txt"), "").unwrap();
         while let Ok(changes) = receiver.recv_timeout(Duration::from_secs(3)) {
             seen.extend(changes);
             if seen.iter().any(|change| change.path == dir.join("later.txt")) {
@@ -1463,16 +1471,16 @@ mod tests {
             }
         }
         assert!(seen.iter().any(|change| change.path == dir.join("later.txt")), "{seen:?}");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// parcelWatcher.test.ts 'deleting watched path without correlation restarts watching'.
     #[test]
     #[cfg_attr(windows, ignore = "skipped on Windows upstream too, flaky there (parcelWatcher.test.ts)")]
     fn a_deleted_folder_is_watched_again_once_it_is_back() {
-        let dir = std::env::temp_dir().join(format!("files-watch-deleted-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-watch-deleted-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(&dir).unwrap();
         let (sender, receiver) = channel();
         let mut watcher = Watcher::new(move |changes| sender.send(changes).unwrap()).unwrap();
         watcher.watch(1, &dir, true, &[]).unwrap();
@@ -1486,13 +1494,13 @@ mod tests {
             assert!(seen.contains(wanted), "{seen:?}");
         };
         let mut seen = Vec::new();
-        std::fs::remove_dir(&dir).unwrap();
+        vfs::fs::remove_dir(&dir).unwrap();
         wait_for(&mut seen, &change(dir.to_str().unwrap(), Deleted));
-        std::fs::create_dir(&dir).unwrap();
+        vfs::fs::create_dir(&dir).unwrap();
         wait_for(&mut seen, &change(dir.to_str().unwrap(), Added));
         std::thread::sleep(Duration::from_millis(200));
-        std::fs::write(dir.join("back.txt"), "").unwrap();
+        vfs::fs::write(dir.join("back.txt"), "").unwrap();
         wait_for(&mut seen, &change(dir.join("back.txt").to_str().unwrap(), Added));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 }

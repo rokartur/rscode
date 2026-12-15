@@ -20,13 +20,13 @@ fn explorer<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entit
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-list-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("deep")).unwrap();
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-list-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("deep")).unwrap();
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "a").unwrap();
     for index in 0..200 {
-        std::fs::write(dir.join(format!("deep/f{index:03}.txt")), "").unwrap();
+        vfs::fs::write(dir.join(format!("deep/f{index:03}.txt")), "").unwrap();
     }
     let host = HostSync::new(std::sync::mpsc::channel().0);
     let folder = dir.clone();
@@ -79,7 +79,7 @@ fn the_wheel_and_the_scroll_commands_move_the_explorer(cx: &mut TestAppContext) 
     assert_eq!(scroll_top(&workbench, cx), 210.);
     run(&workbench, "list.scrollUp", cx);
     assert_eq!(scroll_top(&workbench, cx), 200.);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// edgeScrollbar.test.ts (1.150.0) `uses the scrollbar track behavior outside the thumb`: with the side bar on the
@@ -104,7 +104,7 @@ fn the_window_edge_beside_the_side_bar_presses_the_explorer_scrollbar(cx: &mut T
     cx.simulate_mouse_up(edge, gpui::MouseButton::Left, Modifiers::none());
     cx.run_until_parked();
     assert_eq!(scroll_top(&workbench, cx), f32::from(list.size.height), "a press below the slider scrolls a page");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// abstractTree.ts sticky scroll: the scrolled folder sticks at the top; a press on it scrolls it back under the
@@ -132,7 +132,7 @@ fn the_scrolled_folder_sticks_and_a_press_goes_back_to_it(cx: &mut TestAppContex
     run(&workbench, "tree.toggleStickyScroll", cx);
     workbench.update(cx, |workbench, cx| workbench.set_list_scroll(ListId::Explorer, point(0., 300.), cx));
     assert_eq!(sticky(cx), []);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// listCommands.ts `list.focusParent`, `list.showHover` and `list.collapseAllToFocus` on the Explorer.
@@ -152,7 +152,7 @@ fn the_tree_commands_move_to_the_parent_show_its_hover_and_collapse_it(cx: &mut 
     });
     // deep/, User/ and a.txt.
     assert_eq!((rows, selected), (3, vec![dir.join("deep")]));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The real ui-pair steps: a key press (GPUI's keyboard modality) and then the wheel, the pointer still.
@@ -162,7 +162,7 @@ fn the_wheel_scrolls_after_a_key_press(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down");
     wheel(&workbench, -1., Modifiers::none(), cx);
     assert_eq!(scroll_top(&workbench, cx), 50.);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A scroll moves the row out from under its hover: Chromium's mouse move after the scroll leaves the row.
@@ -177,7 +177,7 @@ fn scrolling_hides_the_rows_hover(cx: &mut TestAppContext) {
     cx.executor().advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
     assert_eq!(hover(cx), None);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// listView.ts renders the rows in the viewport only: 201 rows paint the first screen, and the last after a scroll.
@@ -189,7 +189,7 @@ fn the_explorer_paints_only_the_rows_in_view(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, cx| workbench.set_list_scroll(ListId::Explorer, point(0., 3300.), cx));
     cx.run_until_parked();
     assert!(painted(150, cx) && !painted(1, cx));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// markersView.ts puts the Problems tree in a ScrollableElement: the wheel scrolls it and the pointer over it
@@ -210,7 +210,7 @@ fn the_problems_tree_scrolls_with_a_scrollbar(cx: &mut TestAppContext) {
     cx.simulate_event(ScrollEvent { position: bounds.center(), delta: ScrollDelta::Lines(point(0., -1.)), ..Default::default() });
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.list_scroller(problems).position().y), 50.);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Each panel whose upstream body sits in a ScrollableElement draws it through `Workbench::scrollable`.
@@ -228,7 +228,7 @@ fn the_panels_draw_their_bodies_in_a_scrollable(cx: &mut TestAppContext) {
         let drawn = workbench.read_with(cx, |workbench, _| workbench.scrollable_drawn(id));
         assert!(drawn, "{command} draws {id} in a scrollable");
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The side views and editor pages whose upstream bodies sit in a ScrollableElement or a DomScrollableElement draw
@@ -247,7 +247,7 @@ fn the_views_and_pages_draw_their_bodies_in_a_scrollable(cx: &mut TestAppContext
         let drawn: Vec<_> = workbench.read_with(cx, |workbench, _| workbench.list_scrolls.handles.borrow().keys().copied().collect());
         assert!(drawn.contains(&id), "{command} draws {id} in a scrollable: {drawn:?}");
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A list's scroll layer is laid out from the list's bounds of the frame before: a list drawn for the first time, as
@@ -264,5 +264,5 @@ fn a_list_drawn_for_the_first_time_draws_again_once_measured(cx: &mut TestAppCon
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

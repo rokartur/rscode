@@ -2077,7 +2077,7 @@ fn rows_height(rows: &[Row], line_height: f32, placeholder_height: f32) -> f32 {
 mod tests;
 
 fn now_millis() -> u128 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis())
+    web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |since| since.as_millis())
 }
 
 /// multiDiffEditorLayoutDebug.ts `createJsonPatch`: arrays of another length and values of another kind are replaced

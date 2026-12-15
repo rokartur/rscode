@@ -1,0 +1,98 @@
+<!doctype html>
+<!-- The page of RSCode in the browser (port/tools/build-web): it downloads the app, its files and the display language,
+     puts the stored files back and starts the app. build-web replaces every ?v=0 with the stamp of the build. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RSCode</title>
+<style>
+html,body{margin:0;height:100%;background:#1e1e1e;overflow:hidden;color:#ccc;font:14px system-ui,sans-serif}
+#status{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:24px}
+#bar{width:280px;height:4px;background:#333;border-radius:2px;overflow:hidden}
+#fill{height:100%;width:0;background:#0078d4;transition:width .1s}
+a{color:#4daafc}
+</style>
+<div id="status"><div id="text">Loading RSCode…</div><div id="bar"><div id="fill"></div></div>
+<div style="color:#888;max-width:520px">Experimental browser build. Files are kept in this browser's storage, and extensions do not run.</div></div>
+<script type="module">
+const text = document.getElementById('text'), fill = document.getElementById('fill'), status = document.getElementById('status');
+const fail = message => { text.textContent = message; document.getElementById('bar').remove(); };
+// Downloads a file and reports its progress as a share of both downloads.
+const loaded = [0, 0], totals = [1, 1];
+async function download(url, index) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${url}: ${response.status}`);
+  totals[index] = Number(response.headers.get('content-length')) || 0;
+  const reader = response.body.getReader(), chunks = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value); loaded[index] += value.length;
+    const total = totals[0] + totals[1];
+    if (totals[0] && totals[1]) fill.style.width = Math.min(100, 100 * (loaded[0] + loaded[1]) / total) + '%';
+  }
+  return new Blob(chunks, { type: response.headers.get('content-type') || '' });
+}
+// The translations of `locale` or of its shorter form (nb-NO, then nb), fetched only for that language; English has none.
+async function localeBundle(locale) {
+  locale = locale.toLowerCase();
+  // Browsers report Norwegian as `no` as well as `nb`.
+  if (locale === 'no' || locale.startsWith('no-')) locale = 'nb';
+  while (locale && !locale.startsWith('en')) {
+    const response = await fetch(`locales/${locale}.bundle?v=0`);
+    if (response.ok) return response.arrayBuffer();
+    const dash = locale.lastIndexOf('-');
+    if (dash <= 0) break;
+    locale = locale.slice(0, dash);
+  }
+}
+// Every file of the app's storage (IndexedDB `rscode-files`, written by the app), as [path, bytes] pairs.
+function storedFiles() {
+  return new Promise(resolve => {
+    try {
+      const request = indexedDB.open('rscode-files', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('files');
+      request.onerror = () => resolve([]);
+      request.onsuccess = () => {
+        const files = [];
+        const cursor = request.result.transaction('files').objectStore('files').openCursor();
+        cursor.onerror = () => resolve(files);
+        cursor.onsuccess = () => {
+          const at = cursor.result;
+          if (!at) return resolve(files);
+          files.push([at.key, at.value]);
+          at.continue();
+        };
+      };
+    } catch { resolve([]); }
+  });
+}
+try {
+  if (!navigator.gpu) throw new Error('This browser has no WebGPU. Use a current Chrome, Edge, Safari or Firefox.');
+  // Every ?arg= of the address is a command line argument, as in ?arg=--locale&arg=de.
+  const args = new URLSearchParams(location.search).getAll('arg');
+  // The display language: --locale, else the one picked in the app (kept in localStorage), else English.
+  let stored = null;
+  try { stored = localStorage.getItem('rscode.locale'); } catch {}
+  const flag = args.includes('--locale') ? args[args.indexOf('--locale') + 1] : undefined;
+  if (!flag) args.push('--locale', stored ?? 'en');
+  const [wasm, bundle, translations, glue] = await Promise.all([download('rscode_bg.wasm?v=0', 0), download('app.bundle?v=0', 1), localeBundle(flag ?? stored ?? 'en'), import('./rscode.js?v=0')]);
+  text.textContent = 'Starting…';
+  await glue.default({ module_or_path: await wasm.arrayBuffer() });
+  if (translations) glue.mount(new Uint8Array(translations));
+  // The files kept in the browser's storage (the app's /files folder) go back into the app's tree, which opens that
+  // folder unless the address names another path.
+  for (const [path, bytes] of await storedFiles()) {
+    try { glue.restore_file(path, bytes); } catch (error) { console.error(error); }
+  }
+  if (!args.some(arg => arg.startsWith('/'))) args.push('/files', '--disable-workspace-trust');
+  // Ask the browser not to evict the storage under pressure; it may decline.
+  try { navigator.storage?.persist?.(); } catch {}
+  // The app stores changed files on a timer: store what is left as the page goes away.
+  addEventListener('pagehide', () => glue.store_files());
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') glue.store_files(); });
+  glue.start(new Uint8Array(await bundle.arrayBuffer()), args);
+  status.remove();
+} catch (error) { console.error(error); fail(String(error.message || error)); }
+</script>
+</html>

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime};
+use web_time::{Duration, Instant, SystemTime};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -55,7 +55,7 @@ pub fn init_data(paths: &SessionPaths, extensions: &[ScannedExtension], version:
     json!({
         "version": version,
         "quality": null,
-        "parentPid": std::process::id(),
+        "parentPid": vfs::process::id(),
         "environment": {
             "isExtensionDevelopmentDebug": false,
             "appName": crate::product_name(),
@@ -178,8 +178,8 @@ pub fn workspace_id(workspace: &Workspace) -> String {
         let digest = md5::Md5::new().chain_update(workspace.folders[0].uri().to_string(false).as_bytes()).finalize();
         return digest.iter().map(|byte| format!("{byte:02x}")).collect();
     };
-    let birth_time = std::fs::metadata(folder).and_then(|metadata| metadata.created()).ok();
-    let millis = birth_time.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|age| age.as_millis().to_string());
+    let birth_time = vfs::fs::metadata(folder).and_then(|metadata| metadata.created()).ok();
+    let millis = birth_time.and_then(|time| time.duration_since(web_time::UNIX_EPOCH).ok()).map(|age| age.as_millis().to_string());
     let digest = md5::Md5::new().chain_update(folder.to_string_lossy().as_bytes()).chain_update(millis.unwrap_or_default()).finalize();
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -379,7 +379,7 @@ impl Session {
             let Some(file_name_or_glob) = event.strip_prefix("workspaceContains:") else { continue };
             if file_name_or_glob.contains(['*', '?']) {
                 globs.push(file_name_or_glob.to_owned());
-            } else if workspace.file_folders().iter().any(|folder| folder.join(file_name_or_glob).exists()) {
+            } else if workspace.file_folders().iter().any(|folder| vfs::exists(folder.join(file_name_or_glob))) {
                 return Some(event.clone());
             }
         }
@@ -967,13 +967,13 @@ mod tests {
 
     #[test]
     fn workspace_data_lists_every_folder() {
-        let file = std::env::temp_dir().join(format!("session-test-{}.code-workspace", std::process::id()));
-        std::fs::write(&file, r#"{ "folders": [{ "path": "a" }, { "path": "b", "name": "Second" }] }"#).unwrap();
+        let file = vfs::env::temp_dir().join(format!("session-test-{}.code-workspace", vfs::process::id()));
+        vfs::fs::write(&file, r#"{ "folders": [{ "path": "a" }, { "path": "b", "name": "Second" }] }"#).unwrap();
         let workspace = Workspace::from_file(file.clone());
         let paths = SessionPaths { app_root: Path::new("/app"), user_data: Path::new("/user"), workspace: Some(&workspace) };
         let init = init_data(&paths, &[], "1.147.0");
         assert_eq!(init["environment"]["appName"], "RSCode");
-        let name = format!("session-test-{} (Workspace)", std::process::id());
+        let name = format!("session-test-{} (Workspace)", vfs::process::id());
         assert_eq!(init["workspace"]["name"], name);
         assert_eq!(init["workspace"]["configuration"], file_uri(&file));
         let data = workspace_data(&init, &workspace);
@@ -994,18 +994,18 @@ mod tests {
         let sent = if cfg!(windows) { json!({ "$mid": 1, "scheme": "file", "authority": "host", "path": "/share/p", "query": "", "fragment": "" }) } else { file_uri(Path::new("//host/share/p")) };
         assert_eq!(data["folders"][0]["uri"], sent, "a file folder goes with its fs path, on Windows as URI.file");
         assert_eq!(folder_of_data(&data["folders"][0]), Some(unc), "and reads back as the same file folder");
-        std::fs::remove_file(file).unwrap();
+        vfs::fs::remove_file(file).unwrap();
     }
 
     /// workspaceContains.ts: an added extension activates on a file of a `file` folder, not on one at the same path
     /// of a folder of another scheme.
     #[test]
     fn workspace_contains_looks_in_file_folders_only() {
-        let dir = std::env::temp_dir().join(format!("session-contains-{}", std::process::id()));
+        let dir = vfs::env::temp_dir().join(format!("session-contains-{}", vfs::process::id()));
         let (vfs_root, local_root) = (dir.join("vfs"), dir.join("local"));
-        std::fs::create_dir_all(&vfs_root).unwrap();
-        std::fs::create_dir_all(&local_root).unwrap();
-        std::fs::write(vfs_root.join("marker.json"), "{}").unwrap();
+        vfs::fs::create_dir_all(&vfs_root).unwrap();
+        vfs::fs::create_dir_all(&local_root).unwrap();
+        vfs::fs::write(vfs_root.join("marker.json"), "{}").unwrap();
         let vfs = Uri::new("vscode-vfs", "github", &Uri::file(&vfs_root.to_string_lossy()).path, "", "").unwrap();
         let folders = vec![WorkspaceFolder::new(vfs, "vfs".into()), WorkspaceFolder::file(local_root.clone(), "local".into())];
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
@@ -1014,9 +1014,9 @@ mod tests {
         session.workspace = Some(crate::main_thread_workspace::MainThreadWorkspace::new(folders, settings, Path::new("/app"), crate::Inbox::default().waker()));
         let extension = ScannedExtension { id: "pub.marker".into(), location: dir.clone(), description: json!({ "main": "./out/extension.js", "activationEvents": ["workspaceContains:marker.json"] }).into() };
         assert_eq!(session.activation_event_of_added(&extension), None, "the vscode-vfs folder's path is not searched on this disk");
-        std::fs::write(local_root.join("marker.json"), "{}").unwrap();
+        vfs::fs::write(local_root.join("marker.json"), "{}").unwrap();
         assert_eq!(session.activation_event_of_added(&extension).as_deref(), Some("workspaceContains:marker.json"));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The workbench answers only once its queued host call went out (a debug memory read's `readMemory`), so the

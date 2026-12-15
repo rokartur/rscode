@@ -7,7 +7,16 @@ use tree_sitter::{Language, Node, Query, QueryCursor, StreamingIterator, TextPro
 
 use crate::engine::Error;
 use crate::text::TextSource;
+#[cfg_attr(target_family = "wasm", allow(unused_imports, reason = "`base_scope` names a grammar only where one is made"))]
 use crate::tokens::{QueryCapture, TextRange, base_scope, bracket_indices};
+
+/// The language a grammar keeps. In the browser tree-sitter's `Language` is neither `Send` nor `Sync` and none ever
+/// loads (engine_web.rs), so there the field has a type without a value: no `Grammar` is made, and the type stays
+/// shareable between threads as the app's statics and background jobs need.
+#[cfg(not(target_family = "wasm"))]
+type HeldLanguage = Language;
+#[cfg(target_family = "wasm")]
+type HeldLanguage = std::convert::Infallible;
 
 pub struct GrammarOptions<'a> {
     pub language_id: &'a str,
@@ -21,13 +30,20 @@ pub struct Grammar {
     language_id: String,
     encoded_language_id: u32,
     base_scope: Arc<str>,
-    language: Language,
+    language: HeldLanguage,
     highlights: Query,
     /// The scope each capture gives a token, by capture index: its name, as VS Code's queries write scopes.
     capture_scopes: Vec<Arc<str>>,
 }
 
 impl Grammar {
+    /// The browser loads no language to make a grammar of.
+    #[cfg(target_family = "wasm")]
+    pub fn new(_options: GrammarOptions) -> Result<Self, Error> {
+        Err(Error::Unsupported)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     pub fn new(options: GrammarOptions) -> Result<Self, Error> {
         let highlights = Query::new(&options.language, options.highlights)?;
         let capture_scopes = highlights
@@ -57,8 +73,15 @@ impl Grammar {
         &self.base_scope
     }
 
+    #[cfg(not(target_family = "wasm"))]
     pub fn language(&self) -> &Language {
         &self.language
+    }
+
+    /// No grammar exists in the browser to ask.
+    #[cfg(target_family = "wasm")]
+    pub fn language(&self) -> &Language {
+        match self.language {}
     }
 
     /// `captureAtRange`: the highlight captures of the tree that overlap the range, in query order.

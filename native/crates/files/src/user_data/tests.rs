@@ -15,12 +15,12 @@ struct Setup {
 }
 
 fn setup(name: &str) -> Setup {
-    let root = std::env::temp_dir().join(format!("files-user-data-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = vfs::env::temp_dir().join(format!("files-user-data-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&root);
     let user_home = root.join("User");
     let backup_workspace_home = root.join("Backups/workspaceId");
-    std::fs::create_dir_all(&user_home).unwrap();
-    std::fs::create_dir_all(&backup_workspace_home).unwrap();
+    vfs::fs::create_dir_all(&user_home).unwrap();
+    vfs::fs::create_dir_all(&backup_workspace_home).unwrap();
     let fs = FileUserDataProvider::new(&user_home);
     Setup { root, user_home, backup_workspace_home, fs }
 }
@@ -39,13 +39,13 @@ impl Setup {
     }
 
     fn read(&self, path: &str) -> String {
-        std::fs::read_to_string(self.user_home.join(path)).unwrap()
+        vfs::fs::read_to_string(self.user_home.join(path)).unwrap()
     }
 }
 
 impl Drop for Setup {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        let _ = vfs::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -66,7 +66,7 @@ fn read_file_throws_error_if_not_exist() {
 #[test]
 fn read_existing_file() {
     let mut test = setup("read");
-    std::fs::write(test.user_home.join("settings.json"), "{}").unwrap();
+    vfs::fs::write(test.user_home.join("settings.json"), "{}").unwrap();
     let resource = test.settings_resource();
     assert_eq!(read_file(&mut test.fs, &resource).unwrap(), b"{}");
 }
@@ -77,7 +77,7 @@ fn create_file_and_write_file_create_the_file() {
     let resource = test.settings_resource();
     create_file(&mut test.fs, &resource, b"{}", false).unwrap();
     assert_eq!(test.read("settings.json"), "{}");
-    std::fs::remove_file(test.user_home.join("settings.json")).unwrap();
+    vfs::fs::remove_file(test.user_home.join("settings.json")).unwrap();
     write_file(&mut test.fs, &resource, b"{}").unwrap();
     assert_eq!(test.read("settings.json"), "{}");
 }
@@ -85,7 +85,7 @@ fn create_file_and_write_file_create_the_file() {
 #[test]
 fn write_to_existing_file() {
     let mut test = setup("write");
-    std::fs::write(test.user_home.join("settings.json"), "{}").unwrap();
+    vfs::fs::write(test.user_home.join("settings.json"), "{}").unwrap();
     let resource = test.settings_resource();
     write_file(&mut test.fs, &resource, b"{a:1}").unwrap();
     assert_eq!(test.read("settings.json"), "{a:1}");
@@ -94,10 +94,10 @@ fn write_to_existing_file() {
 #[test]
 fn delete_file() {
     let mut test = setup("delete");
-    std::fs::write(test.user_home.join("settings.json"), "").unwrap();
+    vfs::fs::write(test.user_home.join("settings.json"), "").unwrap();
     let resource = test.settings_resource();
     delete(&mut test.fs, &resource, false, false).unwrap();
-    assert!(!test.user_home.join("settings.json").exists());
+    assert!(!vfs::exists(test.user_home.join("settings.json")));
 }
 
 #[test]
@@ -105,14 +105,14 @@ fn exists_follows_the_folder_on_disk() {
     let mut test = setup("exists-folder");
     let snippets = test.snippets_home();
     assert!(!exists(&mut test.fs, &snippets).unwrap());
-    std::fs::create_dir(test.user_home.join("snippets")).unwrap();
+    vfs::fs::create_dir(test.user_home.join("snippets")).unwrap();
     assert!(exists(&mut test.fs, &snippets).unwrap());
 }
 
 #[test]
 fn read_file_throws_error_for_folder() {
     let mut test = setup("read-folder");
-    std::fs::create_dir(test.user_home.join("snippets")).unwrap();
+    vfs::fs::create_dir(test.user_home.join("snippets")).unwrap();
     let snippets = test.snippets_home();
     assert!(read_file(&mut test.fs, &snippets).is_err());
 }
@@ -120,9 +120,9 @@ fn read_file_throws_error_for_folder() {
 #[test]
 fn read_file_under_folder_and_sub_folder() {
     let mut test = setup("read-under");
-    std::fs::create_dir_all(test.user_home.join("snippets/java")).unwrap();
-    std::fs::write(test.user_home.join("snippets/settings.json"), "{}").unwrap();
-    std::fs::write(test.user_home.join("snippets/java/settings.json"), "{}").unwrap();
+    vfs::fs::create_dir_all(test.user_home.join("snippets/java")).unwrap();
+    vfs::fs::write(test.user_home.join("snippets/settings.json"), "{}").unwrap();
+    vfs::fs::write(test.user_home.join("snippets/java/settings.json"), "{}").unwrap();
     let snippets = test.snippets_home();
     assert_eq!(read_file(&mut test.fs, &snippets.join("settings.json")).unwrap(), b"{}");
     assert_eq!(read_file(&mut test.fs, &snippets.join("java/settings.json")).unwrap(), b"{}");
@@ -163,8 +163,8 @@ fn delete_throws_error_for_what_does_not_exist() {
 #[test]
 fn resolve_folder() {
     let mut test = setup("resolve-folder");
-    std::fs::create_dir(test.user_home.join("snippets")).unwrap();
-    std::fs::write(test.user_home.join("snippets/settings.json"), "{}").unwrap();
+    vfs::fs::create_dir(test.user_home.join("snippets")).unwrap();
+    vfs::fs::write(test.user_home.join("snippets/settings.json"), "{}").unwrap();
     let snippets = test.snippets_home();
     assert_eq!(stat(&mut test.fs, &snippets).unwrap().file_type, DIRECTORY);
     assert_eq!(read_dir(&mut test.fs, &snippets).unwrap(), vec![("settings.json".to_owned(), crate::FILE)]);
@@ -174,14 +174,14 @@ fn resolve_folder() {
 fn backup_files_read_write_and_resolve() {
     let mut test = setup("backup");
     let backup = user_data(&test.backup_workspace_home.join("backup.json"));
-    std::fs::write(test.backup_workspace_home.join("backup.json"), "{}").unwrap();
+    vfs::fs::write(test.backup_workspace_home.join("backup.json"), "{}").unwrap();
     assert_eq!(read_file(&mut test.fs, &backup).unwrap(), b"{}");
     write_file(&mut test.fs, &backup, b"{a:1}").unwrap();
-    assert_eq!(std::fs::read_to_string(test.backup_workspace_home.join("backup.json")).unwrap(), "{a:1}");
+    assert_eq!(vfs::fs::read_to_string(test.backup_workspace_home.join("backup.json")).unwrap(), "{a:1}");
     assert_eq!(read_dir(&mut test.fs, &backup.dirname()).unwrap(), vec![("backup.json".to_owned(), crate::FILE)]);
-    std::fs::remove_file(test.backup_workspace_home.join("backup.json")).unwrap();
+    vfs::fs::remove_file(test.backup_workspace_home.join("backup.json")).unwrap();
     create_file(&mut test.fs, &backup, b"{}", false).unwrap();
-    assert_eq!(std::fs::read_to_string(test.backup_workspace_home.join("backup.json")).unwrap(), "{}");
+    assert_eq!(vfs::fs::read_to_string(test.backup_workspace_home.join("backup.json")).unwrap(), "{}");
 }
 
 /// What `doWriteFileAtomic` leaves: a `.vsctmp` file renamed over the target replaces the file, so a hard link to it
@@ -190,21 +190,21 @@ fn backup_files_read_write_and_resolve() {
 fn writes_the_profile_files_atomically() {
     let mut test = setup("atomic");
     let profile = test.user_home.join("profiles/1a2b");
-    std::fs::create_dir_all(&profile).unwrap();
+    vfs::fs::create_dir_all(&profile).unwrap();
     for file in [test.user_home.join("settings.json"), test.user_home.join("tasks.json"), profile.join("extensions.json")] {
-        std::fs::write(&file, "old").unwrap();
+        vfs::fs::write(&file, "old").unwrap();
         let link = file.with_extension("link");
-        std::fs::hard_link(&file, &link).unwrap();
+        vfs::fs::hard_link(&file, &link).unwrap();
         write_file(&mut test.fs, &user_data(&file), b"new").unwrap();
-        assert_eq!((std::fs::read_to_string(&file).unwrap(), std::fs::read_to_string(&link).unwrap()), ("new".into(), "old".into()), "{}", file.display());
+        assert_eq!((vfs::fs::read_to_string(&file).unwrap(), vfs::fs::read_to_string(&link).unwrap()), ("new".into(), "old".into()), "{}", file.display());
     }
     for file in [test.user_home.join("extensions.json"), test.user_home.join("snippets/settings.json")] {
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, "old").unwrap();
+        vfs::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        vfs::fs::write(&file, "old").unwrap();
         let link = file.with_extension("link");
-        std::fs::hard_link(&file, &link).unwrap();
+        vfs::fs::hard_link(&file, &link).unwrap();
         write_file(&mut test.fs, &user_data(&file), b"new").unwrap();
-        assert_eq!(std::fs::read_to_string(&link).unwrap(), "new", "{}", file.display());
+        assert_eq!(vfs::fs::read_to_string(&link).unwrap(), "new", "{}", file.display());
     }
 }
 

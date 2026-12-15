@@ -537,7 +537,7 @@ impl Workbench {
         let picked = self.show_save_dialog(FileDialog { title: Some("Save Profile".into()), filters, default_path: Some(self.default_file_path().join(file_name)), ..FileDialog::default() }, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(Some(path)) = picked.await else { return };
-            let written = std::fs::write(&path, template.to_string());
+            let written = vfs::fs::write(&path, template.to_string());
             let _ = workbench.update(cx, |workbench, cx| {
                 match written {
                     Ok(()) => drop(workbench.prompt_notification(crate::notifications::Severity::Info, format!("Profile '{name}' was exported successfully."), &[])),
@@ -609,7 +609,7 @@ impl Workbench {
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(paths) = picked.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let template = std::fs::read_to_string(&path).map_err(|error| error.to_string()).and_then(|content| profile_template::parse_template(&content));
+            let template = vfs::fs::read_to_string(&path).map_err(|error| error.to_string()).and_then(|content| profile_template::parse_template(&content));
             let _ = workbench.update_in(cx, |workbench, window, cx| match template {
                 Ok(template) => workbench.start_new_profile(None, Some(template), window, cx),
                 Err(error) => workbench.notify_error(error),
@@ -1084,7 +1084,7 @@ impl Workbench {
                 continue;
             }
             let children: Vec<String> = match resource {
-                "snippets" => std::fs::read_dir(&profile.snippets_home).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect(),
+                "snippets" => vfs::fs::read_dir(&profile.snippets_home).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect(),
                 _ => self.profile_extensions(profile).iter().map(|extension| extension["displayName"].as_str().or(extension["identifier"]["id"].as_str()).unwrap_or_default().to_owned()).collect(),
             };
             for child in children {

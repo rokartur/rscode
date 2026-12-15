@@ -33,8 +33,8 @@ fn bounds(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Ve
 fn folder_stores(name: &str) -> (Stores, std::path::PathBuf) {
     let stores = stores();
     stores.workspace.lock().unwrap().set("workbench.panelpart.activepanelid", OUTPUT_VIEW_ID.to_string());
-    let dir = std::env::temp_dir().join(format!("code-gpui-parts-layout-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-parts-layout-{name}-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     (stores, dir)
 }
 
@@ -53,7 +53,7 @@ fn applies_an_arrangement_of_the_parts_at_once_as_the_window_starts_with_it_with
     let (started, started_cx) = open(Some(dir.clone()), &stores, cx);
 
     assert_eq!(applied, (state, bounds(&started, started_cx), Some(FocusPart::SideBar)));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[gpui::test]
@@ -70,7 +70,7 @@ fn a_maximized_secondary_side_bar_hides_the_other_parts_and_restoring_it_shows_t
 
     let restored_state = PartsLayoutState { auxiliary_bar: part(true, 300., false), ..state.clone() };
     assert_eq!((maximized, restored), (([false, false, false, true], state), ([true, true, true, true], restored_state)));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[gpui::test]
@@ -87,7 +87,7 @@ fn a_maximized_panel_hides_the_editor_area_and_restoring_it_gives_the_panel_its_
 
     let restored_state = PartsLayoutState { panel: part(true, 250., false), ..state.clone() };
     assert_eq!((maximized, restored), (((true, false), state), ((false, true), restored_state)));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[gpui::test]
@@ -100,7 +100,7 @@ fn restoring_a_maximized_panel_on_the_right_takes_its_room_back_from_the_panel_n
     workbench.update(window_cx, |workbench, cx| workbench.toggle_maximized_panel(cx));
 
     assert_eq!(layout_state(&workbench, window_cx), PartsLayoutState { panel: part(true, 320., false), ..state });
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[gpui::test]
@@ -118,7 +118,7 @@ fn a_state_that_applies_before_the_grid_exists_changes_nothing(cx: &mut TestAppC
     });
 
     assert_eq!(stored(&stores), before);
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[gpui::test]
@@ -128,7 +128,7 @@ fn describes_the_view_container_that_each_part_shows_or_that_it_showed_last_whil
     let state = workbench.read_with(window_cx, |workbench, _| workbench.parts_layout_state()).unwrap();
 
     assert_eq!([state.side_bar.view_container, state.panel.view_container], [Some("workbench.view.explorer".to_owned()), Some(OUTPUT_VIEW_ID.to_owned())]);
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The side bar that shows Explorer opens Search, the state's, and the focus stays in the editor.
@@ -144,5 +144,5 @@ fn a_part_that_shows_another_view_container_opens_the_one_of_the_state_without_f
     let (shown, focused) = workbench.update_in(window_cx, |workbench, window, cx| (workbench.side_bar_active_container(), workbench.focused_part(window, cx)));
 
     assert_eq!((shown, focused), (Some("workbench.view.search"), Some(FocusPart::Editor)));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }

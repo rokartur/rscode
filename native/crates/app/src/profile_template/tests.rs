@@ -17,8 +17,8 @@ fn profile(root: &Path, id: &str) -> Profile {
 
 #[test]
 fn a_template_carries_the_profile_without_machine_settings_and_applies_to_another() {
-    let root = std::env::temp_dir().join(format!("app-profile-template-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = vfs::env::temp_dir().join(format!("app-profile-template-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&root);
     let (from, to) = (profile(&root, "from"), profile(&root, "to"));
     let configuration = config::service::Settings::load(registry(), root.join("User"), None).configuration;
     write(&from.settings_resource, "{\n\t\"test.window\": \"a\",\n\t\"test.machine\": \"here\"\n}").unwrap();
@@ -40,13 +40,13 @@ fn a_template_carries_the_profile_without_machine_settings_and_applies_to_anothe
     write(&to.settings_resource, "{ \"test.machine\": \"there\" }").unwrap();
     let mut target_state = Storage::in_memory();
     let listed = apply_template(&template, &to, &registry(), &configuration, &mut target_state).unwrap();
-    let settings: Value = serde_json::from_str(&std::fs::read_to_string(&to.settings_resource).unwrap()).unwrap();
+    let settings: Value = serde_json::from_str(&vfs::fs::read_to_string(&to.settings_resource).unwrap()).unwrap();
     assert_eq!(settings, json!({ "test.window": "a", "test.machine": "there" }));
-    assert_eq!(std::fs::read_to_string(&to.keybindings_resource).unwrap(), "[{ \"key\": \"cmd+k\", \"command\": \"x\" }]");
-    assert!(to.snippets_home.join("rust.json").is_file());
-    assert!(!to.tasks_resource.exists());
+    assert_eq!(vfs::fs::read_to_string(&to.keybindings_resource).unwrap(), "[{ \"key\": \"cmd+k\", \"command\": \"x\" }]");
+    assert!(vfs::is_file(to.snippets_home.join("rust.json")));
+    assert!(!vfs::exists(&to.tasks_resource));
     assert_eq!(target_state.get("user.key"), Some("1"));
     assert_eq!(listed, extensions);
     assert!(parse_template("{\"settings\": 1}").is_err());
-    std::fs::remove_dir_all(&root).unwrap();
+    vfs::fs::remove_dir_all(&root).unwrap();
 }

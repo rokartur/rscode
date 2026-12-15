@@ -4,7 +4,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use futures::future::{Either, join_all};
 use gpui::{AnyElement, Context, FontWeight, HighlightStyle, MouseButton, ScrollEvent, StyledText, Task, Window, anchored, deferred, div, point, prelude::*, px};

@@ -642,18 +642,18 @@ impl Gallery {
     pub fn download(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<PathBuf> {
         let (location, code) = self.download_and_verify(extension, operation, folder, verify_signature)?;
         let required = self.store.signing().is_some_and(|signing| signing.requires(extension.private));
-        check_verification(code, required).inspect_err(|_| drop(std::fs::remove_file(&location)))?;
+        check_verification(code, required).inspect_err(|_| drop(vfs::fs::remove_file(&location)))?;
         Ok(location)
     }
 
     /// `None` is "not verified": `extensions.verifySignature` is off, or the store asks for no signature.
     fn download_and_verify(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<(PathBuf, Option<VerificationCode>)> {
         let location = download_location(extension, folder)?;
-        let vsix = match std::fs::read(&location) {
+        let vsix = match vfs::fs::read(&location) {
             Ok(vsix) => vsix,
             Err(_) => {
                 let vsix = self.download_vsix(extension, operation).context("Download")?;
-                std::fs::write(&location, &vsix)?;
+                vfs::fs::write(&location, &vsix)?;
                 vsix
             }
         };
@@ -665,7 +665,7 @@ impl Gallery {
         };
         let code = self.download_signature_and_verify(&vsix, signature, public_key);
         if !matches!(code, Ok(code) if code != VerificationCode::PackageIsInvalidZip && code != VerificationCode::SignatureArchiveIsInvalidZip) {
-            let _ = std::fs::remove_file(&location);
+            let _ = vfs::fs::remove_file(&location);
         }
         match code? {
             VerificationCode::PackageIsInvalidZip | VerificationCode::SignatureArchiveIsInvalidZip => bail!("{CORRUPT_ZIP_MESSAGE}"),
@@ -681,7 +681,7 @@ impl Gallery {
 
     /// `download(extension, location, InstallOperation.None)`: the VSIX as the gallery serves it, unchecked.
     pub fn download_to(&self, extension: &GalleryExtension, location: &Path) -> anyhow::Result<()> {
-        Ok(std::fs::write(location, self.get_asset(&extension.download)?.body)?)
+        Ok(vfs::fs::write(location, self.get_asset(&extension.download)?.body)?)
     }
 
     /// `downloadVSIX`: two attempts, each checked to be a zip with `extension/package.json`.

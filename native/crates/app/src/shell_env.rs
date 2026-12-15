@@ -6,7 +6,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 const TIMEOUT_ERROR: &str = "Unable to resolve your shell environment in a reasonable time. Please review your shell configuration and restart.";
 
@@ -122,7 +122,7 @@ fn unable_to_resolve(message: &str) -> String {
 fn generate_mark() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
-    hasher.write_u128(Instant::now().elapsed().as_nanos() ^ u128::from(std::process::id()));
+    hasher.write_u128(Instant::now().elapsed().as_nanos() ^ u128::from(vfs::process::id()));
     format!("{:012x}", hasher.finish() & 0xffff_ffff_ffff)
 }
 
@@ -201,11 +201,11 @@ mod tests {
 
     fn script_shell(name: &str, body: &str) -> String {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("shell_env_test_{}_{name}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("shell_env_test_{}_{name}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        vfs::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        vfs::fs::set_permissions(&path, vfs::fs::Permissions::from_mode(0o755)).unwrap();
         path.to_string_lossy().into_owned()
     }
 

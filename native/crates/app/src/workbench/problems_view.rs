@@ -1295,9 +1295,9 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-problems-toggle-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-problems-toggle-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
+        vfs::fs::write(dir.join("a.txt"), "one\n").unwrap();
         let workspace = Workspace::open(dir.clone());
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -1331,6 +1331,6 @@ mod tests {
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-alt-b"));
         cx.run_until_parked();
         workbench.read_with(cx, |workbench, _| assert!(workbench.panel_view_visible(crate::workbench::problems_view::MARKERS_CONTAINER_ID), "the panel stays on Problems"));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 }

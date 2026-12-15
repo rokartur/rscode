@@ -2,7 +2,7 @@
 //! multi-cursor search over the find options shows the case, whole word and regex toggles at the editor's top right
 //! for 2 s (kept while hovered); with it shown, the multi-cursor search flashes the find input's options for 100 ms.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use gpui::{AnyElement, BoxShadow, Context, InteractiveElement, IntoElement, ParentElement, Rgba, StatefulInteractiveElement, Styled, Task, Window, div, point, prelude::FluentBuilder, px, rgba};
 

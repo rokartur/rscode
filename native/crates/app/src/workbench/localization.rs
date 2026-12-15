@@ -154,8 +154,8 @@ impl Workbench {
             if answer.await.map(|(index, _)| index) != Ok(0) {
                 return;
             }
-            let _ = workbench.update_in(cx, |workbench, _, cx| match workbench.write_locale(Some(&item.locale)) {
-                Ok(()) => relaunch(cx),
+            let _ = workbench.update_in(cx, |workbench, window, cx| match workbench.write_locale(Some(&item.locale)) {
+                Ok(()) => workbench.relaunch_for_language(window, cx),
                 Err(error) => workbench.notify_error(error.to_string()),
             });
         })
@@ -167,7 +167,48 @@ impl Workbench {
         let answer = self.restart_dialog(language, window, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             if answer.await.map(|(index, _)| index) == Ok(0) {
-                let _ = workbench.update(cx, |_, cx| relaunch(cx));
+                let _ = workbench.update_in(cx, |workbench, window, cx| workbench.relaunch_for_language(window, cx));
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn relaunch_for_language(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        relaunch(cx);
+    }
+
+    /// The browser's restart loads the page again, which keeps nothing but the stored files: unsaved changes are
+    /// asked about first, as a closing window asks, and the open files are opened again by the next start.
+    #[cfg(target_family = "wasm")]
+    fn relaunch_for_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let reload = |workbench: &mut Workbench, cx: &mut Context<Self>| {
+            let open: Vec<PathBuf> = workbench.editors.editors.iter().map(|editor| editor.document()).filter(|document| document.scheme == "file").map(|document| document.path.clone()).collect();
+            crate::web_storage::sync();
+            crate::web_storage::keep_open_files(&open);
+            relaunch(cx);
+        };
+        let dirty = self.dirty_editors();
+        if dirty.is_empty() {
+            return reload(self, cx);
+        }
+        let names: Vec<String> = dirty.iter().map(|&index| self.editor_name(&self.editors.editors[index])).collect();
+        let (message, detail) = super::actions::save_confirm_text(&names);
+        let save = if names.len() > 1 { "Save All" } else { "Save" };
+        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &message, Some(&detail), &[save, "Don't Save", "Cancel"], None, cx);
+        cx.spawn_in(window, async move |workbench, cx| {
+            let saved = match answer.await.map(|(index, _)| index) {
+                Ok(0) => match workbench.update(cx, |workbench, cx| workbench.save_all(true, cx)) {
+                    Ok(Outcome::Pending(pending)) => pending.await.ok().and_then(Result::ok) == Some(Value::Bool(true)),
+                    Ok(Outcome::Ready(result)) => result == Ok(Value::Bool(true)),
+                    _ => false,
+                },
+                Ok(1) => true,
+                _ => false,
+            };
+            // A save that was cancelled or failed keeps the page, and the new language waits for the next load.
+            if saved {
+                let _ = workbench.update(cx, |workbench, cx| reload(workbench, cx));
             }
         })
         .detach();
@@ -321,11 +362,11 @@ fn relaunch(cx: &mut Context<Workbench>) {
     use std::os::unix::process::CommandExt as _;
     let script = r#"while kill -0 "$0" 2>/dev/null; do sleep 0.1; done; cd "$1"; shift; exec "$@""#;
     let exe = std::env::current_exe().expect("the running binary");
-    let cwd = std::env::current_dir().expect("the working folder");
+    let cwd = vfs::env::current_dir().expect("the working folder");
     let spawned = std::process::Command::new("/bin/sh")
         .arg("-c")
         .arg(script)
-        .arg(std::process::id().to_string())
+        .arg(vfs::process::id().to_string())
         .arg(cwd)
         .arg(exe)
         .args(std::env::args_os().skip(1))
@@ -345,6 +386,12 @@ fn relaunch(cx: &mut Context<Workbench>) {
         Ok(_) => cx.quit(),
         Err(error) => eprintln!("[localization] restarting: {error}"),
     }
+}
+
+/// The browser starts no process: the page loads again and fetches the new language's translations.
+#[cfg(target_family = "wasm")]
+fn relaunch(_cx: &mut Context<Workbench>) {
+    crate::nls::reload();
 }
 
 #[cfg(test)]

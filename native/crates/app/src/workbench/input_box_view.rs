@@ -5,10 +5,10 @@
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gpui::{
-    Context, ElementInputHandler, FocusHandle, Font, KeyDownEvent, MouseButton, MouseDownEvent, Modifiers, MouseMoveEvent, ShapedLine, Task, TextRun, UTF16Selection, UnderlineStyle,
+    Context, ElementInputHandler, FocusHandle, Font, Instant, KeyDownEvent, MouseButton, MouseDownEvent, Modifiers, MouseMoveEvent, ShapedLine, Task, TextRun, UTF16Selection, UnderlineStyle,
     Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
@@ -512,6 +512,9 @@ impl Workbench {
 
     /// The caret blinks while the input has focus; a key restarts the blink.
     pub(super) fn blink_caret(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>) {
+        // An input focused by a tap elsewhere (a status bar entry opening a pick, the Search icon): a phone's browser
+        // shows its keyboard only when asked inside the tap, and GPUI learns of the focused input a frame later.
+        window.request_virtual_keyboard();
         self.input_view_mut(id).caret_moved = cx.background_executor().now();
         self.input_view_mut(id).blink = Some(cx.spawn_in(window, async move |workbench, cx| {
             loop {
@@ -773,7 +776,12 @@ impl Workbench {
             .on_key_down(cx.listener(move |workbench, event, window, cx| workbench.input_key_down(id, event, window, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event, window, cx| workbench.input_mouse_down(id, event, window, cx)))
             .on_mouse_move(cx.listener(move |workbench, event, window, cx| workbench.input_mouse_move(id, event, window, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, _, _, _| workbench.input_view_mut(id).selecting = false))
+            // A tap on a box that already has the focus brings back a phone's keyboard the user dismissed: the focus does
+            // not change, so `blink_caret` does not run, and the browser shows the keyboard only inside the gesture.
+            .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, _, window, _| {
+                workbench.input_view_mut(id).selecting = false;
+                window.request_virtual_keyboard();
+            }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(move |workbench, _, _, _| workbench.input_view_mut(id).selecting = false))
             .child(
                 canvas(

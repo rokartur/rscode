@@ -198,7 +198,7 @@ impl Workbench {
             let picked = workbench.show_save_dialog(dialog, cx);
             cx.spawn(async move |_, _| {
                 let Ok(Some(file)) = picked.await else { return };
-                if let Err(error) = std::fs::write(&file, &data) {
+                if let Err(error) = vfs::fs::write(&file, &data) {
                     eprintln!("Failed to save image output {error}");
                 }
             })

@@ -26,9 +26,9 @@ fn open(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestCon
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-parameter-hints-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "foo").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-parameter-hints-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "foo").unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (sender, receiver) = std::sync::mpsc::channel();

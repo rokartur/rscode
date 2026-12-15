@@ -368,7 +368,7 @@ impl Workbench {
         let uri = editor.document().uri();
         let head = editor.selection().head;
         let position = json!({ "lineNumber": head.line + 1, "column": utf16_column(&editor.document().lines[head.line], head.column) + 1 });
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
+        let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
         let min_show_delay = self.suggest_setting(editor, "editor.inlineSuggest.minShowDelay").as_u64().unwrap_or(0);
         let mut context = json!({
             "triggerKind": if explicit { 1 } else { 0 },

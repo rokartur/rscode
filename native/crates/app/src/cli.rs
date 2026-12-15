@@ -117,7 +117,7 @@ pub fn main(process_args: Vec<String>, user_data: &Path, working_dir: &Path, app
     if parsed.flag("wait") {
         wait_until_deleted(wait_marker.as_deref(), &mut child);
         if let Some(path) = &stdin_file {
-            let _ = std::fs::remove_file(path);
+            let _ = vfs::fs::remove_file(path);
         }
     } else if let Some(reader) = stdin_reader {
         // Without `--wait` the CLI lives until stdin closed, so the file gets all of it.
@@ -134,14 +134,14 @@ pub fn main(process_args: Vec<String>, user_data: &Path, working_dir: &Path, app
 /// and `--status` print the app's output: upstream redirects `open`'s to temp files, the port runs the binary.
 fn spawn_app(argv: &[String], shows_output: bool) -> std::io::Result<std::process::Child> {
     let exe = std::env::current_exe()?;
-    let mut env: Vec<(String, String)> = std::env::vars().filter(|(key, _)| key != "ELECTRON_RUN_AS_NODE" && key != "_").collect();
+    let mut env: Vec<(String, String)> = vfs::env::vars().filter(|(key, _)| key != "ELECTRON_RUN_AS_NODE" && key != "_").collect();
     env.push(("VSCODE_CLI".into(), "1".into()));
     // bootstrap-node.ts `setupCurrentWorkingDirectory`.
     if !env.iter().any(|(key, _)| key == "VSCODE_CWD") {
-        env.push(("VSCODE_CWD".into(), std::env::current_dir()?.to_string_lossy().into_owned()));
+        env.push(("VSCODE_CWD".into(), vfs::env::current_dir()?.to_string_lossy().into_owned()));
     }
     env.push(("ELECTRON_NO_ATTACH_CONSOLE".into(), "1".into()));
-    let bundled = exe.parent().and_then(Path::parent).is_some_and(|contents| contents.join("Info.plist").is_file());
+    let bundled = exe.parent().and_then(Path::parent).is_some_and(|contents| vfs::is_file(contents.join("Info.plist")));
     let mut command = match bundled && !shows_output {
         true => {
             let mut command = Command::new("/usr/bin/open");
@@ -177,7 +177,7 @@ fn wait_until_deleted(marker: Option<&Path>, child: &mut std::process::Child) {
         {
             return;
         }
-        if marker.is_none_or(|marker| !marker.exists()) {
+        if marker.is_none_or(|marker| !vfs::exists(&marker)) {
             return;
         }
         std::thread::sleep(Duration::from_secs(1));
@@ -187,25 +187,31 @@ fn wait_until_deleted(marker: Option<&Path>, child: &mut std::process::Child) {
 /// extpath.ts `randomPath(tmpdir(), prefix, length)`.
 fn random_path(prefix: &str, length: usize) -> PathBuf {
     let name = crate::local_history::random_name(length);
-    std::env::temp_dir().join(if prefix.is_empty() { name } else { format!("{prefix}-{name}") })
+    vfs::env::temp_dir().join(if prefix.is_empty() { name } else { format!("{prefix}-{name}") })
 }
 
 /// stdin.ts `createStdInFile` and wait.ts `createWaitMarkerFileSync`: mode 0600 (vscode-remote-release 9048), and a
 /// new file only, so a planted symlink in the temp folder is not followed.
 #[cfg(unix)]
-fn create_user_only_file(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+fn create_user_only_file(path: &Path) -> std::io::Result<vfs::fs::File> {
+    vfs::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
 }
 
 /// Node ignores the mode on Windows; the temp folder is the user's own.
 #[cfg(windows)]
-fn create_user_only_file(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+fn create_user_only_file(path: &Path) -> std::io::Result<vfs::fs::File> {
+    vfs::fs::OpenOptions::new().write(true).create_new(true).open(path)
+}
+
+/// The browser has no temp folder to make the file in.
+#[cfg(target_family = "wasm")]
+fn create_user_only_file(_path: &Path) -> std::io::Result<vfs::fs::File> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// stdin.ts `readFromStdin`: each chunk decoded from the terminal encoding and appended as it arrives, so watchers
 /// see the file grow.
-fn copy_stdin(mut stdin: impl Read, mut file: std::fs::File, encoding: &str) {
+fn copy_stdin(mut stdin: impl Read, mut file: vfs::fs::File, encoding: &str) {
     let mut decoder = files::encoding::StreamDecoder::new(encoding);
     let mut buffer = [0; 64 * 1024];
     while let Ok(read) = stdin.read(&mut buffer) {
@@ -262,6 +268,9 @@ fn terminal_encoding(verbose: bool) -> String {
             let output = Command::new("/bin/sh").args(["-c", "locale charmap"]).output();
             output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default()
         }
+        // The browser has no terminal to ask: an unknown encoding, read as UTF-8.
+        #[cfg(target_family = "wasm")]
+        None => String::new(),
     };
     if verbose {
         println!("Detected raw terminal encoding: {raw}");
@@ -322,6 +331,12 @@ fn stdin_has_data_within(timeout: Duration) -> bool {
     ready > 0 && std::io::stdin().read(&mut [0]).is_ok_and(|read| read > 0)
 }
 
+/// The browser has no stdin: no data ever comes.
+#[cfg(target_family = "wasm")]
+fn stdin_has_data_within(_timeout: Duration) -> bool {
+    false
+}
+
 /// Chromium's `base::RouteStdioToConsole(false)`: output not redirected goes to the console of the process that
 /// started this GUI binary, when it has one.
 #[cfg(windows)]
@@ -375,6 +390,12 @@ fn terminal_columns() -> usize {
     if ok && size.ws_col > 0 && std::io::stdout().is_terminal() { usize::from(size.ws_col) } else { 80 }
 }
 
+/// The browser has no terminal: 80, as off one (argv.ts `buildHelpMessage`).
+#[cfg(target_family = "wasm")]
+fn terminal_columns() -> usize {
+    80
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -414,28 +435,28 @@ mod tests {
 
     #[test]
     fn piped_input_is_written_as_text_of_the_terminal_encoding() {
-        let path = std::env::temp_dir().join(format!("rscode-cli-stdin-{}", std::process::id()));
-        let file = std::fs::File::create(&path).unwrap();
+        let path = vfs::env::temp_dir().join(format!("rscode-cli-stdin-{}", vfs::process::id()));
+        let file = vfs::fs::File::create(&path).unwrap();
         super::copy_stdin(&[b'G', 0xFC, b'n'][..], file, "iso88591");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Gün");
-        std::fs::remove_file(path).unwrap();
+        assert_eq!(vfs::fs::read_to_string(&path).unwrap(), "Gün");
+        vfs::fs::remove_file(path).unwrap();
     }
 
     #[test]
     fn uninstall_extension_runs_in_the_cli_without_the_app() {
-        let root = std::env::temp_dir().join(format!("rscode-cli-uninstall-{}", std::process::id()));
+        let root = vfs::env::temp_dir().join(format!("rscode-cli-uninstall-{}", vfs::process::id()));
         let extensions = root.join("extensions");
-        std::fs::create_dir_all(extensions.join("port.sample-1.0.0")).unwrap();
+        vfs::fs::create_dir_all(extensions.join("port.sample-1.0.0")).unwrap();
         let manifest = serde_json::json!({ "name": "sample", "publisher": "port", "version": "1.0.0", "engines": { "vscode": "^1.80.0" } });
-        std::fs::write(extensions.join("port.sample-1.0.0/package.json"), manifest.to_string()).unwrap();
+        vfs::fs::write(extensions.join("port.sample-1.0.0/package.json"), manifest.to_string()).unwrap();
         let entries = serde_json::json!([{ "identifier": { "id": "port.sample" }, "version": "1.0.0", "relativeLocation": "port.sample-1.0.0" }]);
-        std::fs::write(extensions.join("extensions.json"), entries.to_string()).unwrap();
+        vfs::fs::write(extensions.join("extensions.json"), entries.to_string()).unwrap();
 
         let args = ["rscode", "cli.js", "--uninstall-extension", "port.sample"].map(String::from).to_vec();
         assert_eq!(super::main(args, &root, &root, Path::new(env!("VSCODE_SRC"))), 0);
 
-        let profile = std::fs::read_to_string(extensions.join("extensions.json")).unwrap();
-        std::fs::remove_dir_all(&root).unwrap();
+        let profile = vfs::fs::read_to_string(extensions.join("extensions.json")).unwrap();
+        vfs::fs::remove_dir_all(&root).unwrap();
         assert_eq!(profile, "[]", "the extension is uninstalled before the CLI exits");
     }
 }

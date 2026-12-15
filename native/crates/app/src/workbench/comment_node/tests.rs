@@ -113,7 +113,7 @@ fn the_reaction_picker_opens_an_emoji_wide_menu_only_with_reactions(cx: &mut Tes
     let (reaction_picker, width) = press_picker(json!([{ "label": "+1", "count": 0 }, { "label": "heart", "count": 0 }]), cx).expect("the picker opens its menu");
     assert!(reaction_picker);
     assert!(width < 160., "the menu is {width}px wide");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The picker registers one `reaction.command.<label>` per reaction; the next picker replaces them.

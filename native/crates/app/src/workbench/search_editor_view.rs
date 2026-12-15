@@ -347,7 +347,7 @@ impl Workbench {
         let version = model.alternative_version_id();
         let contents = serialize_search_configuration(&search_editor.config) + "\n" + &model.document().lines.join("\n");
         if let Some(file) = search_editor.backing_file.clone() {
-            let written = std::fs::write(&file, contents).map_err(|error| super::text_files::SaveError::Other(error.to_string()));
+            let written = vfs::fs::write(&file, contents).map_err(|error| super::text_files::SaveError::Other(error.to_string()));
             let _ = sender.send(self.finish_save(SEARCH_EDITOR_SCHEME, &path, version, written, cx));
             return receiver;
         }
@@ -358,7 +358,7 @@ impl Workbench {
                 let _ = sender.send(false);
                 return;
             };
-            let written = std::fs::write(&file, contents).map_err(|error| super::text_files::SaveError::Other(error.to_string()));
+            let written = vfs::fs::write(&file, contents).map_err(|error| super::text_files::SaveError::Other(error.to_string()));
             let saved = workbench.update(cx, |workbench, cx| {
                 // The editor can have closed while the dialog was open; the file is written all the same.
                 if let Some(editor) = workbench.search_editors.get_mut(&path).filter(|_| written.is_ok()) {
@@ -379,7 +379,7 @@ impl Workbench {
         let editor = self.search_editors.get_mut(&path).expect("an open search editor has its state");
         let text = match &editor.backing_file {
             None => String::new(),
-            Some(file) => match std::fs::read_to_string(file).map_err(|error| error.to_string()).and_then(|text| parse_serialized_search_editor(&text)) {
+            Some(file) => match vfs::fs::read_to_string(file).map_err(|error| error.to_string()).and_then(|text| parse_serialized_search_editor(&text)) {
                 Ok((config, text)) => {
                     editor.config = config;
                     text
@@ -641,7 +641,7 @@ impl Workbench {
 
 /// `parseSavedSearchEditor`: the configuration and results saved in `file`, or the error its editor shows.
 fn read_search_editor_file(file: &Path) -> Result<(SearchConfiguration, String), OpenError> {
-    let text = std::fs::read_to_string(file).map_err(|error| {
+    let text = vfs::fs::read_to_string(file).map_err(|error| {
         eprintln!("opening {}: {error}", file.display());
         match error.kind() {
             std::io::ErrorKind::NotFound => OpenError::NotFound,

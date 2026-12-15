@@ -66,7 +66,7 @@ pub fn run(args: &ParsedArgs, user_data: &Path, working_dir: &Path, system: &[Sc
 }
 
 fn default_profile_settings(settings_file: &Path) -> serde_json::Value {
-    let text = std::fs::read_to_string(settings_file).unwrap_or_default();
+    let text = vfs::fs::read_to_string(settings_file).unwrap_or_default();
     config::json::parse(&text, &mut Vec::new(), Default::default()).unwrap_or_default()
 }
 

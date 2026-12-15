@@ -734,10 +734,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("rscode-{}", crate::test_name()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("rscode-{}", crate::test_name()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.js");
-        std::fs::write(&file, "let a = f();\n  g();\n").unwrap();
+        vfs::fs::write(&file, "let a = f();\n  g();\n").unwrap();
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         let stop_at = |line: u32, column: u32, workbench: &mut Workbench| {
             let mut session = Session::new("s".into(), 1, json!({ "name": "s", "type": "node", "request": "launch" }), json!({}), None, json!({}));
@@ -772,7 +772,7 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(workbench.read_with(cx, |workbench, _| injected(workbench)).is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A debugger and an extension taking breakpoints in the open document's language.

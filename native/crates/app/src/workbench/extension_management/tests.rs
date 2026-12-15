@@ -23,25 +23,25 @@ struct Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = vfs::fs::remove_dir_all(&self.dir);
     }
 }
 
 /// A workbench on a fake gallery of `entries` (id, dependencies, pack) with signature checks off; the downloads of
 /// `entries` are in the cache already, and the host is a channel the test reads its jobs from.
 fn workbench_on_gallery<'a>(name: &str, entries: &[(&str, &[&str], &[&str])], cx: &'a mut TestAppContext) -> (Fixture, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
-    let dir = std::env::temp_dir().join(format!("code-gpui-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
     let user = dir.join("data/User");
-    std::fs::create_dir_all(&user).unwrap();
-    std::fs::write(user.join("settings.json"), r#"{ "extensions.verifySignature": false }"#).unwrap();
+    vfs::fs::create_dir_all(&user).unwrap();
+    vfs::fs::write(user.join("settings.json"), r#"{ "extensions.verifySignature": false }"#).unwrap();
     let served = entries.iter().map(|(id, dependencies, pack)| (id.to_string(), gallery_entry(id, dependencies, pack))).collect();
     let stores = exthost::stores::test_support::product_gallery(&serve_gallery(served), &crate::VERSION);
     let downloads = dir.join("data/CachedExtensionVSIXs");
-    std::fs::create_dir_all(&downloads).unwrap();
+    vfs::fs::create_dir_all(&downloads).unwrap();
     for (id, _, _) in entries {
         let extension = stores.installable_extension(id, None, false, None).unwrap();
-        std::fs::write(exthost::stores::download_location(&extension, &downloads).unwrap(), b"").unwrap();
+        vfs::fs::write(exthost::stores::download_location(&extension, &downloads).unwrap(), b"").unwrap();
     }
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
@@ -99,7 +99,7 @@ fn sent_jobs(messages: &Receiver<HostMessage>) -> Vec<String> {
 fn write_vsix(dir: &Path, dependencies: &[&str], pack: &[&str]) -> PathBuf {
     let manifest = json!({ "name": "root", "publisher": "a", "version": "1.0.0", "engines": { "vscode": "^1.0.0" }, "extensionDependencies": dependencies, "extensionPack": pack }).to_string();
     let vsix = dir.join("root.vsix");
-    std::fs::write(&vsix, exthost::zip::write_stored(&[("extension/package.json", manifest.as_bytes())])).unwrap();
+    vfs::fs::write(&vsix, exthost::zip::write_stored(&[("extension/package.json", manifest.as_bytes())])).unwrap();
     vsix
 }
 

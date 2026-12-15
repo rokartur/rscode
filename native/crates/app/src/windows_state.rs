@@ -163,7 +163,7 @@ pub fn to_restore(setting: &str, last_active: Option<WindowState>, opened: Vec<W
             false => folder,
         });
         // Only a `file` folder is checked on disk.
-        let has_workspace = window.workspace.as_ref().is_some_and(|file| file.is_file()) || window.folder.as_ref().is_some_and(|folder| folder.scheme != "file" || Path::new(&folder.fs_path()).is_dir());
+        let has_workspace = window.workspace.as_ref().is_some_and(|file| vfs::is_file(&file)) || window.folder.as_ref().is_some_and(|folder| folder.scheme != "file" || vfs::is_dir(Path::new(&folder.fs_path())));
         let empty_with_backups = window.backup_path.is_some() && setting != "folders";
         if !has_workspace && !empty_with_backups {
             continue;
@@ -261,10 +261,10 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rscode-windows-state-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("folder")).unwrap();
-        std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("rscode-windows-state-{name}-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("folder")).unwrap();
+        vfs::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
         // The `fsPath` of the stored URI: Windows reads the drive letter back in lower case.
         PathBuf::from(Uri::file(&dir.to_string_lossy()).fs_path())
     }
@@ -281,7 +281,7 @@ mod tests {
         let empty = WindowState { backup_path: Some(dir.join("Backups/123")), ..WindowState::default() };
         save(&dir, Some(&folder), &[empty.clone(), folder.clone()], None);
         assert_eq!(load(&dir), (Some(folder), vec![empty, WindowState { folder: Some(file_uri(&dir.join("folder"))), backup_path: Some(dir.join("Backups/abc")), ui, ..WindowState::default() }]));
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A `file` folder is stored as it was before folders kept their URI (`URI.file` of the path); a path `URI.file`
@@ -293,9 +293,9 @@ mod tests {
         save(&dir, None, &[folder(dir.join("folder")), folder(PathBuf::from("////x"))], None);
         let before = serde_json::to_string(&Uri::file(&dir.join("folder").to_string_lossy()).to_string(false)).unwrap();
         let expected = format!("{{\n    \"windowsState\": {{\n        \"openedWindows\": [\n            {{\n                \"folder\": {before}\n            }},\n            {{\n                \"folder\": \"file://////x\"\n            }}\n        ]\n    }}\n}}");
-        assert_eq!(std::fs::read_to_string(storage_file(&dir)).unwrap(), expected);
+        assert_eq!(vfs::fs::read_to_string(storage_file(&dir)).unwrap(), expected);
         assert_eq!(load(&dir).1, [WindowState { folder: Some(file_uri(&dir.join("folder"))), ..WindowState::default() }, WindowState::default()]);
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// windowsStateHandler.test.ts 'storing and restoring': a folder of another scheme is stored as `toString()` and
@@ -306,11 +306,11 @@ mod tests {
         let vfs = crate::vfs(&dir.join("gone"));
         let window = WindowState { folder: Some(vfs), ..WindowState::default() };
         save(&dir, Some(&window), std::slice::from_ref(&window), None);
-        let stored: Value = serde_json::from_str(&std::fs::read_to_string(storage_file(&dir)).unwrap()).unwrap();
+        let stored: Value = serde_json::from_str(&vfs::fs::read_to_string(storage_file(&dir)).unwrap()).unwrap();
         let expected = format!("vscode-vfs://github{}", file_uri(&dir.join("gone")).to_string(false).strip_prefix("file://").unwrap());
         assert_eq!((stored[WINDOWS_STATE_KEY]["lastActiveWindow"]["folder"].as_str(), stored[WINDOWS_STATE_KEY]["openedWindows"][0]["folder"].as_str()), (Some(expected.as_str()), Some(expected.as_str())));
         assert_eq!(load(&dir), (Some(window.clone()), vec![window]));
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// `doGetNewWindowState` matches a stored window by its folder URI (`extUriBiasedIgnorePathCase.isEqual`): a folder
@@ -326,7 +326,7 @@ mod tests {
         save(&dir, None, &[stored(local.clone(), ui), stored(crate::vfs(&dir.join("vfs")), vfs_ui)], None);
         let place = |folder: &Uri| cx.update(|cx| stored_ui_state(&dir, &WindowState { folder: Some(folder.clone()), ..WindowState::default() }, false, cx));
         assert_eq!((place(&local), place(&crate::vfs(&dir.join("folder"))), place(&crate::vfs(&dir.join("VFS")))), (Some(ui), None, Some(vfs_ui)));
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -337,7 +337,7 @@ mod tests {
         save(&dir, None, &[], Some(ExactRestore { hide_application: true }));
         assert_eq!(take_exact_restore(&dir), Some(ExactRestore { hide_application: true }));
         assert_eq!(take_exact_restore(&dir), None);
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -358,7 +358,7 @@ mod tests {
         assert_eq!(to_restore("one", Some(empty.clone()), opened.clone()), vec![empty]);
         assert_eq!(to_restore("folders", None, opened.clone()), vec![folder]);
         assert!(to_restore("none", None, opened).is_empty());
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -368,6 +368,6 @@ mod tests {
         save(&dir, Some(&memfs), &[], None);
         assert_eq!(load(&dir).0, Some(memfs.clone()));
         assert_eq!(to_restore("all", Some(memfs.clone()), Vec::new()), vec![memfs], "not checked on the disk");
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 }

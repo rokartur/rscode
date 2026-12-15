@@ -2,7 +2,7 @@
 //! process services keep their state in (profiles and their associations, the telemetry machine id).
 //! Saves are written at once, as `SaveStrategy.IMMEDIATE`; upstream's delayed strategy only batches them.
 
-use std::fs;
+use vfs::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};

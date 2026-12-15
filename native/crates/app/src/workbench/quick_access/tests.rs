@@ -26,8 +26,8 @@ fn command_palette_runs_an_extension_command_and_remembers_it(cx: &mut TestAppCo
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-palette-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-palette-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let extension = ScannedExtension {
         id: "port.hello".into(),
         location: dir.clone(),
@@ -97,7 +97,7 @@ fn command_palette_runs_an_extension_command_and_remembers_it(cx: &mut TestAppCo
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()), "no matching commands keeps the picker");
     cx.simulate_keystrokes("escape");
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -105,10 +105,10 @@ fn go_to_line_previews_the_line_and_restores_the_view_on_escape(cx: &mut TestApp
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-goto-line-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-goto-line-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, (1..=200).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
+    vfs::fs::write(&file, (1..=200).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
@@ -143,7 +143,7 @@ fn go_to_line_previews_the_line_and_restores_the_view_on_escape(cx: &mut TestApp
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()));
     let status = workbench.read_with(cx, |workbench, _| workbench.accessibility.status.clone().map(|(message, _)| message));
     assert_eq!(status.as_deref(), Some("Line 150, column 3: line 150"), "editorNavigationQuickAccess.ts `gotoLocation` status");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// helpQuickAccess.ts: `?` lists the providers by prefix, accepting one shows it, typing its prefix too.
@@ -152,7 +152,7 @@ fn help_lists_the_providers_and_shows_the_picked_one(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-help-{}", std::process::id()));
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-help-{}", vfs::process::id()));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
@@ -208,11 +208,11 @@ fn go_to_line_shows_relative_line_numbers_as_on_while_open(cx: &mut TestAppConte
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-goto-line-relative-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), r#"{ "editor.lineNumbers": "relative" }"#).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-goto-line-relative-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), r#"{ "editor.lineNumbers": "relative" }"#).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, "a\nb\nc\n").unwrap();
+    vfs::fs::write(&file, "a\nb\nc\n").unwrap();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -228,7 +228,7 @@ fn go_to_line_shows_relative_line_numbers_as_on_while_open(cx: &mut TestAppConte
     assert_eq!(line_numbers(cx), LineNumbers::On);
     cx.simulate_keystrokes("escape");
     assert_eq!(line_numbers(cx), LineNumbers::Relative);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// viewQuickAccess.ts: Ctrl+Q lists the containers by location, then each container's views under `Parent / Child`,
@@ -238,7 +238,7 @@ fn the_view_picker_groups_views_by_container_and_opens_the_pick(cx: &mut TestApp
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-view-picker-{}", std::process::id()));
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-view-picker-{}", vfs::process::id()));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
@@ -308,17 +308,17 @@ fn the_debug_picker_lists_and_starts_the_launch_configurations(cx: &mut TestAppC
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-debug-picker-{}", std::process::id()));
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-debug-picker-{}", vfs::process::id()));
     let folder = dir.join("folder");
-    std::fs::create_dir_all(folder.join(".vscode")).unwrap();
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::create_dir_all(folder.join(".vscode")).unwrap();
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let launch = json!({ "configurations": [
         { "name": "Launch app.js", "type": "node", "request": "launch" },
         { "name": "Launch lazy.js", "type": "node", "request": "launch" },
         { "name": "Grouped", "type": "node", "request": "launch", "presentation": { "group": "a" } },
         { "name": "Hidden", "type": "node", "request": "launch", "presentation": { "hidden": true } },
     ] });
-    std::fs::write(folder.join(".vscode/launch.json"), launch.to_string()).unwrap();
+    vfs::fs::write(folder.join(".vscode/launch.json"), launch.to_string()).unwrap();
     let workspace = config::workspace::Workspace::folder(folder.clone());
     let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
@@ -348,7 +348,7 @@ fn the_debug_picker_lists_and_starts_the_launch_configurations(cx: &mut TestAppC
         workbench.status_entries.iter().find(|entry| entry.entry_id == "status.debug").map(|entry| entry.text.clone())
     });
     assert_eq!(status.as_deref(), Some("$(debug-alt-small) Launch lazy.js (folder)"));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// debugConfigurationManager.ts `selectConfiguration(launch, name, undefined, { type })`: a picked dynamic
@@ -359,11 +359,11 @@ fn a_dynamic_selection_keeps_its_type_for_f5(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-debug-dynamic-{}", std::process::id()));
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-debug-dynamic-{}", vfs::process::id()));
     let folder = dir.join("folder");
-    std::fs::create_dir_all(folder.join(".vscode")).unwrap();
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(folder.join(".vscode/launch.json"), json!({ "configurations": [{ "name": "Launch app.js", "type": "node", "request": "launch" }] }).to_string()).unwrap();
+    vfs::fs::create_dir_all(folder.join(".vscode")).unwrap();
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(folder.join(".vscode/launch.json"), json!({ "configurations": [{ "name": "Launch app.js", "type": "node", "request": "launch" }] }).to_string()).unwrap();
     let workspace = config::workspace::Workspace::folder(folder.clone());
     let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (sender, host) = std::sync::mpsc::channel();
@@ -407,7 +407,7 @@ fn a_dynamic_selection_keeps_its_type_for_f5(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| workbench.accept_debug_pick(super::start_debug::DebugPick::Launch { folder: folder.clone(), name: "Launch app.js".into() }, window, cx));
     provided(cx);
     assert_eq!(selection(cx), (Some("Launch app.js".into()), None));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -428,8 +428,8 @@ fn removing_a_recently_used_pick_keeps_the_others() {
 fn command_palette_lists_the_extensions_commands_gated_on_the_gallery(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-palette-gallery-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-palette-gallery-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
@@ -444,5 +444,5 @@ fn command_palette_lists_the_extensions_commands_gated_on_the_gallery(cx: &mut T
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-p"));
     cx.simulate_input("show featured extensions");
     assert_eq!(workbench.read_with(cx, labels), ["Extensions: Show Featured Extensions"]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

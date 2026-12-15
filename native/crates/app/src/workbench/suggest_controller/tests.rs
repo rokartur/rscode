@@ -41,9 +41,9 @@ fn open<'a>(cx: &'a mut TestAppContext, text: &str) -> (gpui::Entity<Workbench>,
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     static OPENED: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!("code-gpui-suggest-{}-{}", std::process::id(), OPENED.fetch_add(1, Ordering::Relaxed)));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), text).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-suggest-{}-{}", vfs::process::id(), OPENED.fetch_add(1, Ordering::Relaxed)));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), text).unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
@@ -190,8 +190,8 @@ fn a_manual_trigger_lists_every_word_and_a_move_off_the_line_cancels(cx: &mut Te
 fn user_snippets_show_and_insert_as_snippets(cx: &mut TestAppContext) {
     let (workbench, cx) = open(cx, "");
     let folder = workbench.read_with(cx, |workbench, _| workbench.settings.lock().unwrap().user_home().join("snippets"));
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("plaintext.json"), r#"{ "Greet": { "prefix": "hello", "body": "hello ${1:name}", "description": "Say hello" } }"#).unwrap();
+    vfs::fs::create_dir_all(&folder).unwrap();
+    vfs::fs::write(folder.join("plaintext.json"), r#"{ "Greet": { "prefix": "hello", "body": "hello ${1:name}", "description": "Say hello" } }"#).unwrap();
     type_text(&workbench, cx, "he");
     assert_eq!(shown(&workbench, cx), ["hello"]);
     run(&workbench, cx, "acceptSelectedSuggestion");
@@ -205,8 +205,8 @@ fn user_snippets_show_and_insert_as_snippets(cx: &mut TestAppContext) {
 fn execute_completion_item_provider_adds_the_snippets_last(cx: &mut TestAppContext) {
     let (workbench, cx) = open(cx, "zebra apple he");
     let folder = workbench.read_with(cx, |workbench, _| workbench.settings.lock().unwrap().user_home().join("snippets"));
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("plaintext.json"), r#"{ "Greet": { "prefix": "hello", "body": "hello ${1:name}" } }"#).unwrap();
+    vfs::fs::create_dir_all(&folder).unwrap();
+    vfs::fs::write(folder.join("plaintext.json"), r#"{ "Greet": { "prefix": "hello", "body": "hello ${1:name}" } }"#).unwrap();
     let uri = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri());
     let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeCompletionItemProvider", vec![uri, json!({ "lineNumber": 1, "column": 15 })], window, cx));
     cx.run_until_parked();

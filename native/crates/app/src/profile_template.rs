@@ -178,10 +178,10 @@ fn user_storage(storage: &Storage) -> Map<String, Value> {
 /// `getSnippetsResources`: the `.json` and `.code-snippets` files of the snippets folder, by relative path.
 fn snippet_files(home: &Path) -> Vec<(String, PathBuf)> {
     let mut files = Vec::new();
-    for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
+    for entry in vfs::fs::read_dir(home).into_iter().flatten().flatten() {
         let path = entry.path();
         let snippet = path.extension().is_some_and(|extension| extension == "json" || extension == "code-snippets");
-        if path.is_file() && snippet {
+        if vfs::is_file(&path) && snippet {
             files.push((entry.file_name().to_string_lossy().into_owned(), path));
         }
     }
@@ -190,7 +190,7 @@ fn snippet_files(home: &Path) -> Vec<(String, PathBuf)> {
 }
 
 fn read(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path).ok()
+    vfs::fs::read_to_string(path).ok()
 }
 
 fn write(path: &Path, content: &str) -> Result<(), String> {

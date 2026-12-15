@@ -165,6 +165,11 @@ mod panel;
 mod part_grid;
 mod part_view;
 mod zen_mode;
+#[cfg(target_family = "wasm")]
+mod browser_files;
+#[cfg(all(target_family = "wasm", feature = "tailnet"))]
+pub(crate) mod tailnet;
+mod editor_only_view;
 mod activity;
 mod editor_progress;
 mod centered_layout;
@@ -335,6 +340,9 @@ const COMMAND_CENTER: &str = "title-command-center";
 const TITLE_ACTIONS: &str = "title-actions";
 const ACTIVITY_ITEM_GROUP: &str = "activity-item";
 const TITLE_BAR_TOOLBARS: [&str; 3] = [COMMAND_CENTER, update_title_bar::TOOLBAR, TITLE_ACTIONS];
+/// The browser's title bar scrolls sideways in a viewport narrower than this: below it the menu bar, the 38vw command
+/// center and the layout controls no longer fit side by side.
+const NARROW_TITLE_BAR_WIDTH: f32 = 800.;
 
 pub struct Workbench {
     pub theme: Theme,
@@ -370,7 +378,7 @@ pub struct Workbench {
     /// `--wait` of command lines that opened files here, until their editors close.
     wait_files: Vec<command_line::WaitFiles>,
     /// When the window finished restoring (`LifecyclePhase.Restored`).
-    pub restored_at: Option<std::time::Instant>,
+    pub restored_at: Option<web_time::Instant>,
     /// The blockers `can_restart_unattended` logged last.
     unattended_restart_logged: String,
     /// The group and path of each editor `release_closed_wait_files` saw last, to tell a close from a move.
@@ -594,7 +602,7 @@ pub struct Workbench {
     /// The custom menu bar's focus state.
     menubar_focus: menubar::MenubarFocus,
     /// `BoundModelReferenceCollection`'s timeout: the next host reference to expire, and the task that releases it.
-    host_model_release: Option<(std::time::Instant, Task<()>)>,
+    host_model_release: Option<(web_time::Instant, Task<()>)>,
     /// StorageScope.PROFILE of the current profile, shared with the extension host's MainThreadStorage.
     pub(crate) profile_storage: Arc<Mutex<Storage>>,
     /// StorageScope.APPLICATION: the default profile's storage, the same as `profile_storage` in that profile.
@@ -608,6 +616,22 @@ pub struct Workbench {
     part_grid: part_grid::PartGrid,
     part_views: HashMap<part_view::CachedPart, gpui::Entity<part_view::PartView>>,
     zen_mode: zen_mode::ZenMode,
+    /// Full Screen View (editor_only_view.rs): while on, which of the side bar, the panel and the secondary side bar showed before it.
+    editor_only_view: Option<[bool; 3]>,
+    /// Full Screen View: the tab bar and the status bar show, brought out by the title bar and put away by the editor.
+    editor_only_bars: bool,
+    /// The browser's menu search (menubar/search.rs): the menu of the item its picker is on, highlighted in the bar.
+    /// The browser's connection to a machine over Tailscale, as its status bar entry says it.
+    #[cfg(all(target_family = "wasm", feature = "tailnet"))]
+    tailnet_status: Option<String>,
+    /// The browser's search field: whether it searches the files, and the menus.
+    search_scopes: (bool, bool),
+    menu_search_highlight: Option<usize>,
+    /// The browser's menu search: the menu of the item its picker is on, shown without focus.
+    menu_search_preview: Option<context_menu::ContextMenu>,
+    /// Where the menu search drops from the bar: the left of Help's title, and the bar's bottom.
+    #[cfg_attr(not(target_family = "wasm"), expect(dead_code, reason = "read by the browser build's menu search"))]
+    menu_search_anchor: (f32, f32),
     named_layouts: named_layouts::NamedLayouts,
     activities: activity::Activities,
     editor_progress: editor_progress::EditorProgress,
@@ -749,6 +773,7 @@ impl Render for Workbench {
         let quick_input = if overlays_here { self.quick_input_widget(window, cx) } else { None };
         let notifications = self.notifications_widget(viewport, window, cx);
         let context_menu = if overlays_here { self.context_menu_widget(window, cx) } else { None };
+        let menu_search_preview = self.menu_search_preview_widget(cx);
         let action_widget = if overlays_here { self.action_widget(window, cx) } else { None };
         let hover = if overlays_here { self.hover_widget(window, cx) } else { None };
         let dialog = if overlays_here { self.custom_dialog_widget(window, cx) } else { None };
@@ -764,6 +789,10 @@ impl Render for Workbench {
             .bg(self.shell_background(window.is_window_active()))
             .text_color(self.color("foreground"))
             .text_size(px(13.))
+            .when(self.editor_only_view.is_some(), |root| {
+                root.capture_any_mouse_down(cx.listener(|workbench, event: &gpui::MouseDownEvent, window, cx| workbench.editor_only_pointer(event.position, true, window, cx)))
+                    .on_mouse_move(cx.listener(|workbench, event: &gpui::MouseMoveEvent, window, cx| workbench.editor_only_pointer(event.position, false, window, cx)))
+            })
             .capture_key_up(cx.listener(|workbench, event: &gpui::KeyUpEvent, _, cx| workbench.key_up(event, cx)))
             .on_key_down(cx.listener(Self::tab_key_down))
             .child(grid)
@@ -781,6 +810,7 @@ impl Render for Workbench {
             .children(quick_input.map(|widget| webview_panels::over_webviews(div().absolute().left(px(inset)).top(px(inset)).child(widget))))
             .children(notifications.map(webview_panels::over_webviews))
             .children(accessible_view.map(webview_panels::over_webviews))
+            .children(menu_search_preview.map(webview_panels::over_webviews))
             .children(context_menu.map(webview_panels::over_webviews))
             .children(dialog.map(webview_panels::over_webviews))
             .children(action_widget.map(webview_panels::over_webviews))
@@ -1011,6 +1041,14 @@ impl Workbench {
             part_grid: part_grid::PartGrid::default(),
             part_views: HashMap::new(),
             zen_mode: Default::default(),
+            editor_only_view: None,
+            editor_only_bars: false,
+            #[cfg(all(target_family = "wasm", feature = "tailnet"))]
+            tailnet_status: None,
+            search_scopes: (true, true),
+            menu_search_highlight: None,
+            menu_search_preview: None,
+            menu_search_anchor: (0., 0.),
             named_layouts: Default::default(),
             activities: Default::default(),
             editor_progress: Default::default(),
@@ -1105,6 +1143,13 @@ impl Workbench {
         workbench.register_layout_actions();
         workbench.register_customize_layout_commands();
         workbench.register_zen_mode_actions();
+        workbench.register_editor_only_view_actions();
+        #[cfg(target_family = "wasm")]
+        workbench.register_browser_file_actions(cx);
+        #[cfg(target_family = "wasm")]
+        workbench.register_menu_search_commands();
+        #[cfg(all(target_family = "wasm", feature = "tailnet"))]
+        workbench.register_tailnet_commands();
         workbench.register_named_layouts_actions();
         workbench.register_centered_layout_actions();
         workbench.register_editor_group_actions();
@@ -1226,9 +1271,18 @@ impl Workbench {
             if crate::webview::page_takes_keystroke(&event.keystroke, window) {
                 return;
             }
+            #[cfg(target_family = "wasm")]
+            let mapped = browser_files::apple_keystroke(&event.keystroke);
+            #[cfg(not(target_family = "wasm"))]
+            let mapped: Option<gpui::Keystroke> = None;
+            let keystroke = mapped.as_ref().unwrap_or(&event.keystroke);
+            #[cfg(target_family = "wasm")]
+            if entity.update(cx, |workbench, cx| workbench.menu_search_takes_key(keystroke, window, cx)).unwrap_or(false) {
+                return cx.stop_propagation();
+            }
             let _ = entity.update(cx, |workbench, cx| {
                 workbench.user_activity(cx);
-                workbench.dispatch_key(&event.keystroke, window, cx)
+                workbench.dispatch_key(keystroke, window, cx)
             });
         })
         .detach();
@@ -1575,7 +1629,13 @@ impl Workbench {
             false => (6.5 - lift + 0.5, 22.),
         };
         // titlebarpart.css `.mac .titlebar-container`: line-height 22px.
-        let center = div().absolute().top(px(top)).w_full().h(px(line)).flex().justify_center().items_center().line_height(px(22.)).opacity(opacity).child(title);
+        // The browser on a narrow screen (a phone): the menu bar, the title and the toolbar would overlap, so they follow
+        // each other in one row that scrolls sideways.
+        let scrolls = cfg!(target_family = "wasm") && viewport_width < NARROW_TITLE_BAR_WIDTH;
+        let center = div().h(px(line)).flex().justify_center().items_center().line_height(px(22.)).opacity(opacity).child(title).map(|center| match scrolls {
+            true => center.flex_none().px(px(8.)),
+            false => center.absolute().top(px(top)).w_full(),
+        });
         // titlebarPart.ts `createActionToolBarMenus`: the editor actions and a separator before the layout actions, whose
         // Customize Layout moves into the overflow then (layoutActions.ts `EditorActionsInTitleBar`).
         let editor_actions = !auxiliary && self.title_bar_has_editor_actions();
@@ -1663,10 +1723,11 @@ impl Workbench {
             actions.push(title_item(actions_bar, "more", more, cx));
         }
         let right = div()
-            .absolute()
-            .top(px(7.5 - lift))
-            // On Windows and in a frameless Linux window the toolbar ends at the window controls.
-            .right(px(if OS == Os::Windows || linux_controls { 138. + 12. } else { 12. }))
+            .map(|right| match scrolls {
+                true => right.flex_none().pr(px(12.)),
+                // On Windows and in a frameless Linux window the toolbar ends at the window controls.
+                false => right.absolute().top(px(7.5 - lift)).right(px(if OS == Os::Windows || linux_controls { 138. + 12. } else { 12. })),
+            })
             .opacity(opacity)
             .flex()
             .gap(px(4.))
@@ -1683,10 +1744,17 @@ impl Workbench {
             .flex_none()
             .when_some(background, |bar, background| bar.bg(background))
             .when_some(border, |bar, border| bar.border_b_1().border_color(border))
-            .child(center)
-            .child(right)
-            // titlebarPart.ts `createContentArea` off macOS: the app icon and the custom menu bar (`title_bar_left`).
-            .when(OS != Os::Macintosh, |bar| bar.child(self.title_bar_left(auxiliary, foreground, window, cx).absolute().left_0().top_0().h_full().opacity(opacity)))
+            .map(|bar| match scrolls {
+                true => {
+                    let left = self.title_bar_left(auxiliary, foreground, window, cx).flex_none().h_full().opacity(opacity);
+                    bar.child(div().id("titlebar-scroll").size_full().flex().items_center().overflow_x_scroll().child(left).child(center).child(right))
+                }
+                false => bar
+                    .child(center)
+                    .child(right)
+                    // titlebarPart.ts `createContentArea` off macOS: the app icon and the custom menu bar (`title_bar_left`).
+                    .when(OS != Os::Macintosh, |bar| bar.child(self.title_bar_left(auxiliary, foreground, window, cx).absolute().left_0().top_0().h_full().opacity(opacity))),
+            })
             // titlebarPart.ts on Windows: the window controls at the right, and the rest of the bar Windows' caption,
             // which moves, snaps and maximizes the window.
             .when(OS == Os::Windows, |bar| {
@@ -1752,6 +1820,10 @@ impl Workbench {
             let dirty = if self.editor_shows_dirty(editor) { "\u{25cf} " } else { "" };
             format!("{dirty}{}", self.editor_name(editor))
         });
+        // The browser build's is an empty search field: it names no folder.
+        if cfg!(target_family = "wasm") {
+            return file_name.unwrap_or_default();
+        }
         let label = file_name.or_else(|| self.workspace().map(Workspace::label)).filter(|label| !label.is_empty());
         self.title_decorated(label.unwrap_or_else(|| "Search".into()))
     }
@@ -2315,6 +2387,10 @@ impl Workbench {
         let mut left = Vec::from_iter(restricted_mode.into_iter().chain(left_bell));
         left.extend(self.extension_status_items(true, |priority| priority > PROBLEMS_PRIORITY, foreground, cx));
         left.extend(problems);
+        #[cfg(target_family = "wasm")]
+        left.extend(self.status_bar_entry("status.displayLanguage", "Display Language", None, false, self.display_language_status_item(foreground, cx), cx));
+        #[cfg(all(target_family = "wasm", feature = "tailnet"))]
+        left.extend(self.tailnet_status_item(foreground, cx).and_then(|item| self.status_bar_entry("status.tailnet", "Tailscale", None, false, item, cx)));
         left.extend(self.extension_status_items(true, |priority| priority <= PROBLEMS_PRIORITY, foreground, cx));
         left.extend(self.status_bar_message().and_then(|message| self.status_bar_entry("status.message", "Status Message", None, false, message, cx)));
         left.extend(self.window_progress_entry(cx.background_executor().now()).and_then(|entry| self.status_bar_extension_entry(&entry, foreground, cx)));
@@ -2468,7 +2544,7 @@ fn is_tahoe_or_newer() -> bool {
     *TAHOE
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_family = "wasm"))]
 fn is_tahoe_or_newer() -> bool {
     false
 }
@@ -2477,8 +2553,8 @@ fn is_tahoe_or_newer() -> bool {
 /// written once to the temporary folder.
 fn letterpress_path() -> String {
     static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        let path = std::env::temp_dir().join(format!("rscode-letterpress-{}.svg", std::process::id()));
-        std::fs::write(&path, include_str!("workbench/letterpress.svg")).expect("the temporary folder is writable");
+        let path = vfs::env::temp_dir().join(format!("rscode-letterpress-{}.svg", vfs::process::id()));
+        vfs::fs::write(&path, include_str!("workbench/letterpress.svg")).expect("the temporary folder is writable");
         path.to_string_lossy().into_owned()
     });
     PATH.clone()
@@ -2558,7 +2634,7 @@ mod tests {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
         let host = HostSync::new(std::sync::mpsc::channel().0);
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder)), Languages::new(&[]), crate::default_settings(), host, cx));
-        let user = std::env::temp_dir().join(format!("rscode-{}-{}", crate::test_name(), std::process::id())).join("User");
+        let user = vfs::env::temp_dir().join(format!("rscode-{}-{}", crate::test_name(), vfs::process::id())).join("User");
         workbench.update(cx, |workbench, _| {
             workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
         });
@@ -2629,10 +2705,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-keys-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-keys-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
-        std::fs::write(&file, "ab\ncd").unwrap();
+        vfs::fs::write(&file, "ab\ncd").unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
@@ -2654,12 +2730,12 @@ mod tests {
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-z secondary-z enter tab"));
         assert_eq!(text(cx), "ab\ncd\n    ");
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-s"));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "ab\ncd\n    ");
+        assert_eq!(vfs::fs::read_to_string(&file).unwrap(), "ab\ncd\n    ");
         assert!(workbench.read_with(cx, |workbench, _| !workbench.editors.active().unwrap().is_dirty()));
         let methods: Vec<_> = receiver.try_iter().map(|message| message.method).collect();
         assert_eq!(methods.iter().filter(|method| **method == "$acceptModelChanged").count(), 6);
         assert_eq!(methods.last(), Some(&"$acceptModelSaved"));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -2667,11 +2743,11 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-save-participants-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-save-participants-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
-        std::fs::write(&file, "ab  \ncd\n\n\n").unwrap();
-        std::fs::create_dir_all(dir.join("User")).unwrap();
+        vfs::fs::write(&file, "ab  \ncd\n\n\n").unwrap();
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (sender, receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
@@ -2688,13 +2764,13 @@ mod tests {
         receiver.try_iter().count();
 
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-s"));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "ab\ncd\n");
+        assert_eq!(vfs::fs::read_to_string(&file).unwrap(), "ab\ncd\n");
         assert!(workbench.read_with(cx, |workbench, _| !workbench.editors.active().unwrap().is_dirty()));
         let methods: Vec<_> = receiver.try_iter().map(|message| message.method).collect();
         assert_eq!(methods.iter().filter(|method| **method == "$acceptModelChanged").count(), 2);
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-z"));
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.join("\n")), "ab  \ncd\n\n\n");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -2702,10 +2778,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-tab-focus-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-tab-focus-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
-        std::fs::write(&file, "ab").unwrap();
+        vfs::fs::write(&file, "ab").unwrap();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
@@ -2732,7 +2808,7 @@ mod tests {
         assert_eq!(state(cx), ("ab".to_string(), 1, false, Some(json!(true))));
         cx.simulate_keystrokes(toggle_tab_focus);
         assert_eq!(state(cx), ("    ab".to_string(), 0, false, Some(json!(false))));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -2740,17 +2816,17 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-keybindings-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-keybindings-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
-        std::fs::write(&file, "abc").unwrap();
+        vfs::fs::write(&file, "abc").unwrap();
         let user_file = dir.join("keybindings.json");
         let primary = if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "cmd" } else { "ctrl" };
         let rules = format!(
             r#"// keybindings.json is JSONC
             [{{ "key": "end", "command": "-cursorEnd" }}, {{ "key": "{primary}+k {primary}+e", "command": "cursorEnd", "when": "editorTextFocus && mine" }}]"#
         );
-        std::fs::write(&user_file, rules).unwrap();
+        vfs::fs::write(&user_file, rules).unwrap();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), user_file.clone());
@@ -2777,7 +2853,7 @@ mod tests {
         assert_eq!(message, Some(format!("The key combination ({ctrl_k}, X) is not a command.")));
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-w"));
         assert!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.is_empty()), "workbench.action.closeAllEditors");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -2785,10 +2861,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-folding-keys-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-folding-keys-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
-        std::fs::write(&file, "a\n  b\n    c\n  d\ne\n  f").unwrap();
+        vfs::fs::write(&file, "a\n  b\n    c\n  d\ne\n  f").unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
@@ -2830,7 +2906,7 @@ mod tests {
         cx.simulate_input("x");
         let visible_ranges: Vec<_> = receiver.try_iter().filter(|message| message.method == "$acceptEditorPropertiesChanged" && !message.args[1]["visibleRanges"].is_null()).collect();
         assert_eq!(visible_ranges.len(), 1, "{visible_ranges:?}");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -2845,7 +2921,7 @@ mod tests {
         host.installed_extensions_registered = true;
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), host, cx);
-            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), std::env::temp_dir().join("code-gpui-fold-cursor-keybindings.json"));
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), vfs::env::temp_dir().join("code-gpui-fold-cursor-keybindings.json"));
             workbench.open_file(file.clone(), true, window, cx);
             workbench
         });
@@ -2877,10 +2953,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-anchor-keys-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-anchor-keys-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
-        std::fs::write(&file, "hello\nworld").unwrap();
+        vfs::fs::write(&file, "hello\nworld").unwrap();
         let (sender, _receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
@@ -2905,7 +2981,7 @@ mod tests {
         assert_eq!(state(cx).0, None, "editor.action.cancelSelectionAnchor");
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-b down secondary-k secondary-k"));
         assert_eq!(state(cx), (None, vec![Selection { anchor: Position::new(0, 3), head: Position::new(1, 3) }]), "editor.action.selectFromAnchorToCursor");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// anchorSelect.test.ts "Go to Selection Anchor reveals the anchor" (1.150.0, #350427).
@@ -2914,10 +2990,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-anchor-reveal-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-anchor-reveal-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
-        std::fs::write(&file, (1..=300).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
+        vfs::fs::write(&file, (1..=300).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
         let (sender, _receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
@@ -2937,7 +3013,7 @@ mod tests {
         cx.executor().advance_clock(std::time::Duration::from_secs(1));
         cx.run_until_parked();
         assert_eq!(state(cx), (0, 0.), "the anchor at line 1 is revealed");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -2946,10 +3022,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-text-drag-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-text-drag-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
-        std::fs::write(&file, "Port notes for\nthe editor").unwrap();
+        vfs::fs::write(&file, "Port notes for\nthe editor").unwrap();
         let (sender, _receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
@@ -2981,7 +3057,7 @@ mod tests {
         });
         cx.simulate_keystrokes("escape");
         workbench.read_with(cx, |workbench, _| assert!(workbench.text_drag.is_none(), "a key press cancels the drag"));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -2990,10 +3066,10 @@ mod tests {
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
         let typescript = scan_extension(&app_root.join("extensions/typescript-basics"), true).unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-comment-keys-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-comment-keys-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.ts");
-        std::fs::write(&file, "let a = 1;\n    let b = 2;").unwrap();
+        vfs::fs::write(&file, "let a = 1;\n    let b = 2;").unwrap();
         let (sender, _receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[typescript]), crate::default_settings(), HostSync::new(sender), cx);
@@ -3020,12 +3096,12 @@ mod tests {
         assert_eq!(lines(cx), ["let a = 1;", "    let b = 2;"], "undo");
 
         let second = dir.join("b.ts");
-        std::fs::write(&second, "export function main() {\n\treturn 42;\n}\n").unwrap();
+        vfs::fs::write(&second, "export function main() {\n\treturn 42;\n}\n").unwrap();
         cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.open_file(second.clone(), true, window, cx)));
         cx.run_until_parked();
         cx.simulate_keystrokes(&crate::keybindings::primary_keys(&format!("down end secondary-/ {block} secondary-a secondary-k secondary-c")));
         assert_eq!(lines(cx), ["// export function main() {", "// \t// return 42;/*  */", "// }", ""], "the reference's steps");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -3033,10 +3109,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-line-keys-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-line-keys-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
-        std::fs::write(&file, "one\ntwo\nthree").unwrap();
+        vfs::fs::write(&file, "one\ntwo\nthree").unwrap();
         let (sender, _receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
@@ -3062,7 +3138,7 @@ mod tests {
         assert_eq!(lines(cx), ["two", "one"], "editor.action.deleteLines");
         cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-]"));
         assert_eq!(lines(cx), ["two", "    one"], "editor.action.indentLines");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -3070,10 +3146,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-find-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-find-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
-        std::fs::write(&file, "the cat\nand the dog\nthe end").unwrap();
+        vfs::fs::write(&file, "the cat\nand the dog\nthe end").unwrap();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
@@ -3193,6 +3269,6 @@ mod tests {
         cx.simulate_click(widget.origin + point(px(3.5), px(16.)), Modifiers::none());
         let blurred = workbench.update_in(cx, |workbench, window, cx| (window.focused(cx).is_none(), workbench.editors.active().unwrap().highlights.is_empty()));
         assert_eq!(blurred, (true, true));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 }

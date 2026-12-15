@@ -586,7 +586,7 @@ impl Workbench {
 
     /// `_openTaskFile`: an existing tasks.json opens; without one, a template is picked and written.
     pub(super) fn open_task_config(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let existing = config::service::FOLDER_CONFIG_DIRS.iter().map(|dir| folder.join(dir).join("tasks.json")).find(|path| path.exists());
+        let existing = config::service::FOLDER_CONFIG_DIRS.iter().map(|dir| folder.join(dir).join("tasks.json")).find(|path| vfs::exists(&path));
         if let Some(path) = existing {
             return self.open_tasks_file(path, true, window, cx);
         }
@@ -653,9 +653,9 @@ impl Workbench {
     /// A new file gets the template's text; only the user tasks.json can exist here (a folder's opens without a
     /// template), and gets the template's value as its `tasks` through the configuration service.
     fn write_task_template(&mut self, path: &Path, content: &str) -> Result<(), String> {
-        if !path.exists() {
+        if !vfs::exists(&path) {
             let parent = path.parent().expect("tasks.json is in a folder");
-            return std::fs::create_dir_all(parent).and_then(|()| std::fs::write(path, content)).map_err(|error| error.to_string());
+            return vfs::fs::create_dir_all(parent).and_then(|()| vfs::fs::write(path, content)).map_err(|error| error.to_string());
         }
         let value = config::json::parse(content, &mut Vec::new(), Default::default());
         let mut settings = self.settings.lock().unwrap();
@@ -796,9 +796,9 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-user-tasks-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("User")).unwrap();
-        std::fs::write(dir.join("User/settings.json"), r#"{ "editor.insertSpaces": true, "editor.tabSize": 4 }"#).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-user-tasks-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
+        vfs::fs::write(dir.join("User/settings.json"), r#"{ "editor.insertSpaces": true, "editor.tabSize": 4 }"#).unwrap();
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
         let tasks_file = settings.user_files().tasks.clone();
@@ -814,7 +814,7 @@ mod tests {
             workbench.task_template_event(id, Event::Accept(false), window, cx);
             workbench.flush_quick_input_events(window, cx);
         });
-        let written = std::fs::read_to_string(&tasks_file).unwrap();
+        let written = vfs::fs::read_to_string(&tasks_file).unwrap();
         assert!(written.starts_with("{\n    \"version\": \"2.0.0\",\n    \"tasks\": [\n        {"), "{written}");
         workbench.update_in(cx, |workbench, window, cx| {
             let opened = workbench.editors.active().map(|editor| (editor.document().scheme.clone(), editor.document().path.clone()));
@@ -823,7 +823,7 @@ mod tests {
             drop(workbench.execute_command("workbench.action.tasks.openUserTasks", Vec::new(), window, cx));
             assert!(workbench.quick_inputs.find_id(|owner| matches!(owner, Owner::TaskTemplates(_))).is_none(), "user tasks open without a template");
         });
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// abstractTaskService.ts `_computeUserTasks`: the profile's tasks.json tasks join the folder's, in the first
@@ -834,12 +834,12 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-user-task-list-{}", std::process::id()));
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-user-task-list-{}", vfs::process::id()));
         let folder = dir.join("folder");
-        std::fs::create_dir_all(folder.join(".vscode")).unwrap();
-        std::fs::create_dir_all(dir.join("User")).unwrap();
-        std::fs::write(folder.join(".vscode/tasks.json"), r#"{ "version": "2.0.0", "tasks": [{ "label": "lint", "type": "shell", "command": "echo lint" }] }"#).unwrap();
-        std::fs::write(dir.join("User/tasks.json"), r#"{ "version": "2.0.0", "tasks": [{ "label": "hello", "type": "shell", "command": "echo ${workspaceFolder}", "problemMatcher": [] }] }"#).unwrap();
+        vfs::fs::create_dir_all(folder.join(".vscode")).unwrap();
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
+        vfs::fs::write(folder.join(".vscode/tasks.json"), r#"{ "version": "2.0.0", "tasks": [{ "label": "lint", "type": "shell", "command": "echo lint" }] }"#).unwrap();
+        vfs::fs::write(dir.join("User/tasks.json"), r#"{ "version": "2.0.0", "tasks": [{ "label": "hello", "type": "shell", "command": "echo ${workspaceFolder}", "problemMatcher": [] }] }"#).unwrap();
         let workspace = config::workspace::Workspace::folder(folder.clone());
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace.clone()), crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace));
@@ -860,10 +860,10 @@ mod tests {
             let properties = serde_json::Map::from_iter([("group".to_owned(), json!({ "kind": "build", "isDefault": true }))]);
             workbench.customize_task(&user, properties, false, window, cx);
         });
-        let written: Value = config::json::parse(&std::fs::read_to_string(dir.join("User/tasks.json")).unwrap(), &mut Vec::new(), Default::default()).unwrap();
+        let written: Value = config::json::parse(&vfs::fs::read_to_string(dir.join("User/tasks.json")).unwrap(), &mut Vec::new(), Default::default()).unwrap();
         assert_eq!(written["tasks"][0]["group"], json!({ "kind": "build", "isDefault": true }));
-        assert!(!std::fs::read_to_string(folder.join(".vscode/tasks.json")).unwrap().contains("isDefault"));
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!vfs::fs::read_to_string(folder.join(".vscode/tasks.json")).unwrap().contains("isDefault"));
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// quickPickPin.ts on the run picker: every item has the pin button; a pin stores the item in workspace storage
@@ -873,11 +873,11 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-task-pins-{}", std::process::id()));
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-task-pins-{}", vfs::process::id()));
         let folder = dir.join("folder");
-        std::fs::create_dir_all(folder.join(".vscode")).unwrap();
-        std::fs::create_dir_all(dir.join("User")).unwrap();
-        std::fs::write(folder.join(".vscode/tasks.json"), r#"{ "version": "2.0.0", "tasks": [{ "label": "lint", "type": "shell", "command": "echo lint" }, { "label": "test", "type": "shell", "command": "echo test" }] }"#).unwrap();
+        vfs::fs::create_dir_all(folder.join(".vscode")).unwrap();
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
+        vfs::fs::write(folder.join(".vscode/tasks.json"), r#"{ "version": "2.0.0", "tasks": [{ "label": "lint", "type": "shell", "command": "echo lint" }, { "label": "test", "type": "shell", "command": "echo test" }] }"#).unwrap();
         let workspace = config::workspace::Workspace::folder(folder.clone());
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace.clone()), crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace));
@@ -907,6 +907,6 @@ mod tests {
             assert_eq!(rows(workbench, id)[0], "-configured");
             assert_eq!(workbench.workspace_storage.lock().unwrap().get(PINNED_KEY), Some("[]"));
         });
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 }

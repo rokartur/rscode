@@ -1,0 +1,29 @@
+[package]
+name = "tailnet"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# TCP inside the tunnel: an IP interface whose packets are the tunnel's payloads.
+smoltcp = { version = "0.14", default-features = false, features = ["alloc", "medium-ip", "proto-ipv4", "socket-tcp"] }
+# The Tailscale protocol core (ts2021's Noise and HTTP/2, WireGuard), MIT, pinned to a commit.
+tailscale-core = { git = "https://github.com/punnerud/pyspell", rev = "e8fa0a37d1922a3aa8bbc2e4d0c2de9c50de6d60" }
+# Only the AsyncRead and AsyncWrite traits russh takes a stream by: no runtime.
+tokio = { version = "1", default-features = false }
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+crypto_box = { version = "0.9", default-features = false, features = ["salsa20", "alloc"] }
+futures = "0.3"
+getrandom = { version = "0.2", features = ["js"] }
+js-sys = "0.3"
+russh = { version = "0.66", default-features = false, features = ["ring", "key-ecdsa", "key-encryption", "key-rsa"] }
+wasm-bindgen = "0.2.130"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["BinaryType", "MessageEvent", "Response", "Storage", "WebSocket", "Window"] }

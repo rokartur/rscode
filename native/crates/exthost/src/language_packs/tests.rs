@@ -1,17 +1,17 @@
 use super::*;
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rscode-language-packs-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-language-packs-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
 fn language_pack(dir: &Path, language: &str) -> ScannedExtension {
     let location = dir.join(format!("ms-ceintl.vscode-language-pack-{language}"));
-    std::fs::create_dir_all(location.join("translations/extensions")).unwrap();
-    std::fs::write(location.join("translations/main.i18n.json"), r#"{"contents":{"vs/a":{"k":"Bonjour"}}}"#).unwrap();
-    std::fs::write(location.join("translations/extensions/vscode.git.i18n.json"), r#"{"contents":{"package":{"displayName":"Git (fr)"}}}"#).unwrap();
+    vfs::fs::create_dir_all(location.join("translations/extensions")).unwrap();
+    vfs::fs::write(location.join("translations/main.i18n.json"), r#"{"contents":{"vs/a":{"k":"Bonjour"}}}"#).unwrap();
+    vfs::fs::write(location.join("translations/extensions/vscode.git.i18n.json"), r#"{"contents":{"package":{"displayName":"Git (fr)"}}}"#).unwrap();
     let description = json!({
         "version": "1.0.0",
         "contributes": { "localizations": [{
@@ -34,7 +34,7 @@ fn packs_from_localizations_resolve_the_locale_and_its_prefix() {
     assert_eq!(resolve_nls(&dir, "de").language, "en", "no pack for the locale");
     assert_eq!(resolve_nls(&dir, "en-gb").language, "en");
     assert_eq!(built_in_bundle_path(&dir, "vscode.git", "fr").unwrap(), dir.join("ms-ceintl.vscode-language-pack-fr/./translations/extensions/vscode.git.i18n.json"));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -51,19 +51,19 @@ fn manifest_messages_from_the_pack_or_the_locale_file() {
     let packs = language_packs_from(&[pack]);
     let nls = Nls { user_locale: "fr".into(), language: "fr".into(), translations: packs["fr"]["translations"].as_object().unwrap().clone() };
     let git = dir.join("git");
-    std::fs::create_dir_all(&git).unwrap();
-    std::fs::write(git.join("package.nls.json"), r#"{"displayName":"Git","description":"Git SCM"}"#).unwrap();
+    vfs::fs::create_dir_all(&git).unwrap();
+    vfs::fs::write(git.join("package.nls.json"), r#"{"displayName":"Git","description":"Git SCM"}"#).unwrap();
     let messages = localized_messages(&git, "vscode.git", &nls).unwrap();
     assert_eq!((messages["displayName"].as_str(), messages["description"].as_str()), (Some("Git (fr)"), Some("Git SCM")));
 
     let user = dir.join("user");
-    std::fs::create_dir_all(&user).unwrap();
-    std::fs::write(user.join("package.nls.json"), r#"{"title":"Run"}"#).unwrap();
-    std::fs::write(user.join("package.nls.zh-cn.json"), r#"{"title":"运行"}"#).unwrap();
+    vfs::fs::create_dir_all(&user).unwrap();
+    vfs::fs::write(user.join("package.nls.json"), r#"{"title":"Run"}"#).unwrap();
+    vfs::fs::write(user.join("package.nls.zh-cn.json"), r#"{"title":"运行"}"#).unwrap();
     let chinese = Nls { user_locale: "zh-cn".into(), language: "zh-cn".into(), translations: Map::new() };
     assert_eq!(localized_messages(&user, "pub.user", &chinese).unwrap()["title"], "运行");
     assert_eq!(localized_messages(&user, "pub.user", &Nls::english("en")).unwrap()["title"], "Run");
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `$fetchBundleContents` rejects as `fileService.readFile` does for a file that cannot be read; a built-in
@@ -71,7 +71,7 @@ fn manifest_messages_from_the_pack_or_the_locale_file() {
 #[test]
 fn localization_requests_reject_a_missing_bundle() {
     let dir = temp_dir("serve");
-    std::fs::write(dir.join("bundle.json"), "{}").unwrap();
+    vfs::fs::write(dir.join("bundle.json"), "{}").unwrap();
     let uri = |path: &Path| json!({ "scheme": "file", "path": path.to_string_lossy() });
     assert_eq!(serve_localization("$fetchBundleContents", &[uri(&dir.join("bundle.json"))]), Ok(json!("{}")));
     let error = serve_localization("$fetchBundleContents", &[uri(&dir.join("missing.json"))]).unwrap_err();

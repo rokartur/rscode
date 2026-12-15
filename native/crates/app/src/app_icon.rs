@@ -30,7 +30,7 @@ pub fn image(look: &str, dark: bool, bundled: bool) -> Option<&'static [u8]> {
 }
 
 /// Linux and Windows have no Dock: the window icon is `window_icon` (X11) or the desktop file's, and the executable's on Windows.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_family = "wasm"))]
 pub fn image(_look: &str, _dark: bool, _bundled: bool) -> Option<&'static [u8]> {
     None
 }
@@ -43,7 +43,7 @@ pub fn logo(look: &str, dark: bool) -> &'static [u8] {
 }
 
 /// The desktop file's icon, as package-linux installs it.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_family = "wasm"))]
 pub fn logo(_look: &str, _dark: bool) -> &'static [u8] {
     include_bytes!("../../../../port/AppIcon.png")
 }
@@ -90,7 +90,7 @@ pub fn set(image: Option<&[u8]>) {
 }
 
 /// Tests run off the main thread without an NSApplication; the workbench's `app_icon` records the swap.
-#[cfg(any(test, target_os = "linux", target_os = "windows"))]
+#[cfg(any(test, target_os = "linux", target_os = "windows", target_family = "wasm"))]
 pub fn set(_image: Option<&[u8]>) {}
 
 #[cfg(test)]

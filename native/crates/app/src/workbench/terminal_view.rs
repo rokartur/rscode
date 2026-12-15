@@ -613,6 +613,11 @@ impl Workbench {
     /// `createTerminal`: a new group, or a pane after the active one with `split`; the split's cwd is its parent's
     /// (`terminal.integrated.splitCwd` inherited).
     pub(super) fn create_terminal(&mut self, profile: Option<Profile>, split: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // The browser starts no process: a terminal is one on the user's machine, so the first asks which.
+        #[cfg(all(target_family = "wasm", feature = "tailnet"))]
+        if crate::tailnet_remote::remote_label().is_none() {
+            return self.tailnet_log_in(window, cx);
+        }
         self.create_terminal_with_cwd(profile, split, None, window, cx);
     }
 
@@ -769,7 +774,7 @@ impl Workbench {
     pub(super) fn default_terminal_profile(&self) -> Profile {
         let profiles = self.terminal_profiles();
         let default_name = self.setting(&profiles::setting("defaultProfile"));
-        let env: HashMap<String, String> = std::env::vars().collect();
+        let env: HashMap<String, String> = vfs::env::vars().collect();
         profiles::default_profile(&profiles, default_name.as_str(), &profiles::system_shell(&env))
     }
 
@@ -777,9 +782,9 @@ impl Workbench {
         let configured = self.setting(&profiles::setting("profiles"));
         if cfg!(windows) {
             let wsl = if self.setting("terminal.integrated.useWslProfiles") == false { Vec::new() } else { profiles::wsl_distros() };
-            return profiles::detect_windows(&configured, &std::env::vars().collect(), &wsl);
+            return profiles::detect_windows(&configured, &vfs::env::vars().collect(), &wsl);
         }
-        let shells = std::fs::read_to_string("/etc/shells").unwrap_or_default();
+        let shells = vfs::fs::read_to_string("/etc/shells").unwrap_or_default();
         profiles::detect(&configured, &shells, std::env::var("PATH").ok().as_deref())
     }
 
@@ -895,7 +900,7 @@ impl Workbench {
             _ => HashMap::new(),
         };
         let detect_locale = self.setting("terminal.integrated.detectLocale");
-        create_environment(std::env::vars(), &[configured_env, launch_env.clone()], &crate::VERSION, "en", detect_locale.as_str().unwrap_or("auto"))
+        create_environment(vfs::env::vars(), &[configured_env, launch_env.clone()], &crate::VERSION, "en", detect_locale.as_str().unwrap_or("auto"))
     }
 
     /// The PTY's output reaches the instance in the order it was read; the exit follows the last read.
@@ -1136,7 +1141,7 @@ impl Workbench {
                     // `ThemeIcon.fromString` for `$(id)`, else `fromId`; an id with no icon falls back to `terminal`.
                     ProfilePick::Contributed(profile) => {
                         let icon = profile.icon.as_deref().map(|icon| icon.strip_prefix("$(").and_then(|icon| icon.strip_suffix(')')).unwrap_or(icon));
-                        let icon = icon.filter(|icon| crate::codicons::svg_path(&self.app_root, icon).exists()).unwrap_or("terminal");
+                        let icon = icon.filter(|icon| vfs::exists(crate::codicons::svg_path(&self.app_root, icon))).unwrap_or("terminal");
                         Item { handle, label: format!("$({icon}) {}", profile.title), ..Item::default() }
                     }
                 }));

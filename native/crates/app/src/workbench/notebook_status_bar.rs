@@ -437,7 +437,7 @@ fn format_cell_duration(duration: u64) -> String {
 }
 
 fn now_millis() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |duration| duration.as_millis() as f64)
+    web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0., |duration| duration.as_millis() as f64)
 }
 
 #[cfg(test)]

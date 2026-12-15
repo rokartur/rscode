@@ -88,7 +88,7 @@ pub struct Output {
     /// environmentService.argvResource.
     pub argv_file: PathBuf,
     /// argv.json's levels by its modification time: the output context keys ask on every frame.
-    argv_levels: std::cell::RefCell<Option<(Option<std::time::SystemTime>, log_levels::DefaultLogLevels)>>,
+    argv_levels: std::cell::RefCell<Option<(Option<web_time::SystemTime>, log_levels::DefaultLogLevels)>>,
     /// The loggers the workbench writes, created by `$createLogger`, and whether they log at every level.
     written_loggers: Vec<(logger::LogFile, bool)>,
 }
@@ -146,7 +146,7 @@ impl OutputChannel {
         if !self.sources.is_empty() {
             return self.read_sources();
         }
-        let Ok(mut file) = std::fs::File::open(&self.file) else { return Content::Append(String::new()) };
+        let Ok(mut file) = vfs::fs::File::open(&self.file) else { return Content::Append(String::new()) };
         let size = file.metadata().map_or(0, |metadata| metadata.len());
         let reset = self.end > size;
         if reset {
@@ -232,7 +232,7 @@ impl Output {
 
     /// defaultLogLevels.ts `defaultLogLevels`: argv.json's levels, the startup ones where it has none.
     pub fn default_log_levels(&self) -> log_levels::DefaultLogLevels {
-        let modified = std::fs::metadata(&self.argv_file).and_then(|metadata| metadata.modified()).ok();
+        let modified = vfs::fs::metadata(&self.argv_file).and_then(|metadata| metadata.modified()).ok();
         let mut cached = self.argv_levels.borrow_mut();
         if cached.as_ref().is_none_or(|(at, _)| *at != modified) {
             *cached = Some((modified, log_levels::read_argv(&self.argv_file)));

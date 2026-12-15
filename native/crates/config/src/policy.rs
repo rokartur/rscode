@@ -29,7 +29,7 @@ pub fn policy_configurations(registry: &Registry) -> BTreeMap<String, Vec<(Strin
 
 /// `FilePolicyService.read`: the values of the policies `registry` defines; a missing file means none.
 pub fn read_policy_file(path: &Path, registry: &Registry) -> Result<PolicyValues, String> {
-    let content = match std::fs::read_to_string(path) {
+    let content = match vfs::fs::read_to_string(path) {
         Ok(content) => content,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(PolicyValues::new()),
         Err(error) => return Err(error.to_string()),

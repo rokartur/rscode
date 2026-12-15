@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use web_time::SystemTime;
 
 use files::glob::{self, ExcludeExpression, ExcludeTreeEntry, Options};
 use search::ignore_file::IgnoreFile;
@@ -28,7 +28,7 @@ impl FilterKey {
             let mut files = Vec::new();
             for dir in folder.ancestors().take_while(|dir| dir.starts_with(root)) {
                 let file = dir.join(".gitignore");
-                if let Ok(mtime) = std::fs::metadata(&file).and_then(|metadata| metadata.modified()) {
+                if let Ok(mtime) = vfs::fs::metadata(&file).and_then(|metadata| metadata.modified()) {
                     files.push((file, mtime));
                 }
             }
@@ -54,7 +54,7 @@ impl FilesFilter {
             for (file, _) in gitignores {
                 let dir = uri_path(file.parent().expect("a .gitignore has a folder"));
                 // A file deleted since it was listed reads as empty, as the next frame lists it no more.
-                let contents = std::fs::read_to_string(file).unwrap_or_default();
+                let contents = vfs::fs::read_to_string(file).unwrap_or_default();
                 let parent = files.last().map(|(_, parent)| parent.clone());
                 files.push((format!("{dir}/"), Arc::new(IgnoreFile::new(&contents, &dir, parent, IGNORE_CASE))));
             }
@@ -82,7 +82,7 @@ impl FilesFilter {
         for name in relative.components() {
             let parent = dir.clone();
             dir.push(name);
-            excluded = self.evaluate(&dir, true, excluded, &|sibling| parent.join(sibling).exists()).is_excluded;
+            excluded = self.evaluate(&dir, true, excluded, &|sibling| vfs::exists(parent.join(sibling))).is_excluded;
         }
         excluded
     }

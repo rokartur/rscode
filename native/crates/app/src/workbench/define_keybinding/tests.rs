@@ -81,11 +81,11 @@ fn keybindings_workbench<'a>(cx: &'a mut TestAppContext, name: &str, text: &str)
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let file = dir.join("User/keybindings.json");
-    std::fs::write(&file, text).unwrap();
+    vfs::fs::write(&file, text).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(
@@ -128,13 +128,13 @@ fn the_editor_hover_shows_the_message_of_a_marked_key(cx: &mut TestAppContext) {
         contents.collect::<Vec<_>>()
     });
     assert_eq!(values, vec![json!(message)]);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 #[gpui::test]
 fn define_keybinding_inserts_a_rule_into_the_user_keybindings_json(cx: &mut TestAppContext) {
     let (workbench, cx, dir, file) = keybindings_workbench(cx, "define-keybinding", "[\n]");
-    std::fs::write(dir.join("other.json"), "[\n]").unwrap();
+    vfs::fs::write(dir.join("other.json"), "[\n]").unwrap();
     let resource = crate::editor::uri_string(files::user_data::SCHEME, &file);
     workbench.read_with(cx, |workbench, _| {
         let default = workbench.keybindings.defaults.iter().find(|item| item.command == DEFINE_KEYBINDING_COMMAND).unwrap();
@@ -166,5 +166,5 @@ fn define_keybinding_inserts_a_rule_into_the_user_keybindings_json(cx: &mut Test
     let primary = if crate::keybindings::OS == crate::keybindings::Os::Macintosh { "cmd" } else { "ctrl" };
     assert_eq!(text, format!("[{{\n    \"key\": \"{primary}+u\",\n    \"command\": \"commandId\",\n    \"when\": \"editorTextFocus\"\n}}\n]"));
     assert!(!workbench.read_with(cx, |workbench, _| workbench.define_widget_shown(true)));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }

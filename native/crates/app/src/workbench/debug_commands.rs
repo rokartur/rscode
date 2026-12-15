@@ -492,9 +492,9 @@ impl Workbench {
     /// launch.ts `openConfigFile` of a folder's launch.json, created when missing.
     pub(super) fn open_folder_launch_json(&mut self, folder: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let file = config::service::folder_config_dir(&folder).join("launch.json");
-        if !file.exists() {
+        if !vfs::exists(&file) {
             let content = "{\n\t// Use IntelliSense to learn about possible attributes.\n\t// Hover to view descriptions of existing attributes.\n\t// For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387\n\t\"version\": \"0.2.0\",\n\t\"configurations\": []\n}";
-            let written = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&file, content));
+            let written = file.parent().map_or(Ok(()), vfs::fs::create_dir_all).and_then(|_| vfs::fs::write(&file, content));
             if let Err(error) = written {
                 return Outcome::error(format!("writing {}: {error}", file.display()));
             }
@@ -572,10 +572,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-run-to-cursor-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-run-to-cursor-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.js");
-        std::fs::write(&file, "1\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
+        vfs::fs::write(&file, "1\n2\n3\n4\n5\n6\n7\n8\n").unwrap();
         let (sender, host) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
         workbench.update_in(cx, |workbench, window, cx| {
@@ -613,7 +613,7 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_debug_request(accept(&json!(2), stopped), window, cx)));
         cx.run_until_parked();
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug.model.breakpoints.len()), 0, "the stop removes the breakpoint");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -621,10 +621,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-save-before-start-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-save-before-start-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.js");
-        std::fs::write(&file, "").unwrap();
+        vfs::fs::write(&file, "").unwrap();
         let (sender, host) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
         workbench.update_in(cx, |workbench, window, cx| {
@@ -642,7 +642,7 @@ mod tests {
                     }
                 }
             }
-            std::fs::read_to_string(&file).unwrap()
+            vfs::fs::read_to_string(&file).unwrap()
         };
         assert_eq!(start(json!({ "parentSessionID": "parent" }), "a"), "", "a child session saves nothing");
         assert_eq!(start(json!({ "suppressSaveBeforeStart": true }), "b"), "");
@@ -654,8 +654,8 @@ mod tests {
             drop(workbench.restart_session("s".into(), None, window, cx));
         });
         cx.run_until_parked();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "abcd", "saveBeforeRestart");
-        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(vfs::fs::read_to_string(&file).unwrap(), "abcd", "saveBeforeRestart");
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
@@ -749,10 +749,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-stop-scroll-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-stop-scroll-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.js");
-        std::fs::write(&file, "x\n".repeat(100)).unwrap();
+        vfs::fs::write(&file, "x\n".repeat(100)).unwrap();
         let (sender, _host) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
         let viewport = crate::editor::Viewport { width: 800., height: 100., char_width: 8., ..Default::default() };
@@ -776,6 +776,6 @@ mod tests {
         assert!(scroll_top_at_stop(80, true, cx) > 0., "line 80 is outside it and is centered");
         workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().scroll.top = 0.);
         assert_eq!(scroll_top_at_stop(5, false, cx), 0., "an editor not laid out yet reveals at its size");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -14,12 +14,12 @@ pub(in crate::workbench) fn workbench_with<'a>(name: &str, files: &[&str], cx: &
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-groups-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-groups-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let paths: Vec<PathBuf> = files.iter().map(|file| dir.join(file)).collect();
     for path in &paths {
-        std::fs::write(path, "hello world\nsecond line").unwrap();
+        vfs::fs::write(path, "hello world\nsecond line").unwrap();
     }
     let keybindings = dir.join("keybindings.json");
     let (workbench, cx) = cx.add_window_view(|window, cx| {
@@ -160,8 +160,8 @@ fn reopen_closed_editor_brings_back_the_last_closed_file(cx: &mut TestAppContext
 #[gpui::test]
 fn clear_editor_history_confirms_in_the_dialog_style(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("clear-history", &["a.txt", "b.txt"], cx);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), r#"{ "window.dialogStyle": "custom" }"#).unwrap();
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), r#"{ "window.dialogStyle": "custom" }"#).unwrap();
     workbench.update(cx, |workbench, _| {
         workbench.skip_dialogs = false;
         workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
@@ -192,7 +192,7 @@ fn a_drag_splits_at_the_edges_and_moves_in_the_center() {
 #[gpui::test]
 fn the_output_view_shows_in_the_panel_and_takes_the_focus_from_the_groups(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("output-panel", &["a.txt"], cx);
-    std::fs::write(dir.join("renderer.log"), "started\n").unwrap();
+    vfs::fs::write(dir.join("renderer.log"), "started\n").unwrap();
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.output.register_window_log(dir.join("renderer.log"));
         workbench.show_output_channel(crate::output::WINDOW_LOG_ID, false, window, cx);
@@ -309,7 +309,7 @@ fn the_unpin_hover_comes_back_after_the_tab_menu_closes(cx: &mut TestAppContext)
 fn files_dropped_from_outside_open_in_the_group_the_overlay_shows(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("external-drop", &["a.txt"], cx);
     let dropped = dir.join("b.txt");
-    std::fs::write(&dropped, "dropped").unwrap();
+    vfs::fs::write(&dropped, "dropped").unwrap();
     workbench.update_in(cx, |workbench, window, cx| {
         let group = workbench.editor_group_id();
         workbench.editor_groups.drop_target = Some((group, Some(crate::editor_grid::Direction::Right)));
@@ -319,7 +319,7 @@ fn files_dropped_from_outside_open_in_the_group_the_overlay_shows(cx: &mut TestA
     cx.run_until_parked();
     assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_owned()], vec!["b.txt".to_owned()]], 1));
     assert!(workbench.read_with(cx, |workbench, _| !workbench.editors.active().unwrap().preview));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// multiEditorTabsControl.ts `onDrop`: files from outside dropped on a tab open pinned at its index, a workspace file
@@ -330,9 +330,9 @@ fn a_workspace_file_dropped_on_a_tab_opens_as_a_file_at_that_tab(cx: &mut TestAp
     use gpui::{point, px};
     let (dir, workbench, cx) = workbench_with("tab-drop", &["a.txt", "b.txt"], cx);
     let workspace = dir.join("team.code-workspace");
-    std::fs::write(&workspace, "{ \"folders\": [] }").unwrap();
+    vfs::fs::write(&workspace, "{ \"folders\": [] }").unwrap();
     let notes = dir.join("notes.txt");
-    std::fs::write(&notes, "dropped").unwrap();
+    vfs::fs::write(&notes, "dropped").unwrap();
     let drop_at = |path: &Path, at, cx: &mut VisualTestContext| {
         let paths = gpui::ExternalPaths(vec![path.to_path_buf()].into());
         cx.simulate_event(gpui::FileDropEvent::Entered { position: at, paths });
@@ -349,7 +349,7 @@ fn a_workspace_file_dropped_on_a_tab_opens_as_a_file_at_that_tab(cx: &mut TestAp
     let tabs = ["a.txt", "team.code-workspace", "b.txt", "notes.txt"].map(str::to_owned).to_vec();
     assert_eq!(groups(&workbench, cx), (vec![tabs], 0));
     assert!(workbench.read_with(cx, |workbench, _| !workbench.editors.active().unwrap().preview));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// terminalTabsList.ts `TerminalTabsDragAndDrop` with terminal.contribution.ts's `DragAndDropContributionRegistry`
@@ -414,7 +414,7 @@ fn a_terminal_dropped_on_a_group_moves_from_the_panel_to_that_editor_group(cx: &
     cx.run_until_parked();
     assert_eq!(terminal_tabs(&workbench, cx), vec![vec![second], vec![], vec![first]]);
     workbench.read_with(cx, |workbench, _| assert!(workbench.terminal_view.groups.is_empty()));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// dnd.ts `handleWorkspaceDrop`: two folders dropped on the editor enter one untitled workspace with both.
@@ -423,7 +423,7 @@ fn folders_dropped_from_outside_enter_an_untitled_workspace(cx: &mut TestAppCont
     let (dir, workbench, cx) = workbench_with("folders-drop", &[], cx);
     let folders = [dir.join("a"), dir.join("b")];
     for folder in &folders {
-        std::fs::create_dir_all(folder).unwrap();
+        vfs::fs::create_dir_all(folder).unwrap();
     }
     let user_data = dir.join("user-data");
     cx.update(|_, cx| {
@@ -432,13 +432,13 @@ fn folders_dropped_from_outside_enter_an_untitled_workspace(cx: &mut TestAppCont
     });
     let target = workbench.update(cx, |workbench, _| workbench.editor_group_id());
     workbench.update_in(cx, |workbench, window, cx| workbench.drop_external_paths(folders.to_vec(), target, window, cx));
-    let untitled: Vec<PathBuf> = std::fs::read_dir(user_data.join("Workspaces")).unwrap().map(|entry| entry.unwrap().path().join("workspace.json")).collect();
+    let untitled: Vec<PathBuf> = vfs::fs::read_dir(user_data.join("Workspaces")).unwrap().map(|entry| entry.unwrap().path().join("workspace.json")).collect();
     assert_eq!(untitled.len(), 1);
-    let content = std::fs::read_to_string(&untitled[0]).unwrap();
+    let content = vfs::fs::read_to_string(&untitled[0]).unwrap();
     for folder in &folders {
         assert!(content.contains(&serde_json::to_string(folder).unwrap()), "{content}");
     }
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// editorGroupFinder.ts: a locked group keeps its editors; others open in the most recent unlocked group, or a new
@@ -490,7 +490,7 @@ fn previews_off_pins_every_opened_editor(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("no-preview", &[], cx);
     let open_preview = |name: &str, cx: &mut gpui::VisualTestContext| {
         let path = dir.join(name);
-        std::fs::write(&path, "hello").unwrap();
+        vfs::fs::write(&path, "hello").unwrap();
         workbench.update_in(cx, |workbench, window, cx| workbench.open_file(path, false, window, cx));
     };
     open_preview("a.txt", cx);
@@ -629,8 +629,8 @@ fn a_shrink_sticky_tab_drops_its_name_before_its_badge(cx: &mut TestAppContext) 
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
         workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
         workbench.extensions = vec![scan_extension(&workbench.app_root.join("extensions/theme-seti"), true).unwrap()];
-        std::fs::create_dir_all(dir.join("User")).unwrap();
-        std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.editor.pinnedTabSizing": "shrink", "workbench.iconTheme": "vs-seti" }"#).unwrap();
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
+        vfs::fs::write(dir.join("User/settings.json"), r#"{ "workbench.editor.pinnedTabSizing": "shrink", "workbench.iconTheme": "vs-seti" }"#).unwrap();
         workbench.reload_changed_settings_files(cx);
         let mut decorations = workbench.decorations.borrow_mut();
         decorations.register(1);
@@ -647,7 +647,7 @@ fn a_shrink_sticky_tab_drops_its_name_before_its_badge(cx: &mut TestAppContext) 
     let label = cx.debug_bounds("tab-label-0").expect("the tab's clipping label");
     assert_eq!(label.right() - name.left(), gpui::px(21.5));
     assert!(badge.right() > label.right());
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// modernUI tabs.css with `workbench.experimental.modernUIEditorTabStyle: pill` (ui-pair bugs/pill-tabs.json): the
@@ -660,8 +660,8 @@ fn the_pill_tab_style_draws_floating_pills(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, cx| {
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
         workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
-        std::fs::create_dir_all(dir.join("User")).unwrap();
-        std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.experimental.modernUIEditorTabStyle": "pill" }"#).unwrap();
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
+        vfs::fs::write(dir.join("User/settings.json"), r#"{ "workbench.experimental.modernUIEditorTabStyle": "pill" }"#).unwrap();
         workbench.reload_changed_settings_files(cx);
         workbench.editors.activate(0);
         workbench.editors_changed(cx);
@@ -677,7 +677,7 @@ fn the_pill_tab_style_draws_floating_pills(cx: &mut TestAppContext) {
     assert_eq!(inactive.left() - active.right(), gpui::px(4.), "2px of each tab between the pills");
     assert!(cx.debug_bounds("tab-divider-0").is_none());
     assert!(cx.debug_bounds("tab-divider-1").is_some(), "the active tab's neighbor has a divider too");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// connectedEditorTabs.css (1.148): the connected tabs' border is `modernPanel.border` before the header's tabs border.
@@ -687,14 +687,14 @@ fn connected_tabs_take_the_modern_panel_border(cx: &mut TestAppContext) {
     let border = workbench.update(cx, |workbench, cx| {
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
         workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
-        std::fs::create_dir_all(dir.join("User")).unwrap();
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
         let customized = r##"{ "workbench.experimental.modernUIEditorTabStyle": "connected", "workbench.colorCustomizations": { "modernPanel.border": "#ff0000" } }"##;
-        std::fs::write(dir.join("User/settings.json"), customized).unwrap();
+        vfs::fs::write(dir.join("User/settings.json"), customized).unwrap();
         workbench.reload_changed_settings_files(cx);
         workbench.connected_tab_border()
     });
     assert_eq!(border, gpui::rgb(0xff0000));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// tabs.css `two-tab-bars` with pills: both bars are 32px high, the pinned bar's pills 6px below its top and the
@@ -705,8 +705,8 @@ fn pills_on_separate_rows_keep_a_4px_gap(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, cx| {
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
         workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
-        std::fs::create_dir_all(dir.join("User")).unwrap();
-        std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.experimental.modernUIEditorTabStyle": "pill", "workbench.editor.pinnedTabsOnSeparateRow": true }"#).unwrap();
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
+        vfs::fs::write(dir.join("User/settings.json"), r#"{ "workbench.experimental.modernUIEditorTabStyle": "pill", "workbench.editor.pinnedTabsOnSeparateRow": true }"#).unwrap();
         workbench.reload_changed_settings_files(cx);
         workbench.editors.activate(0);
         workbench.editors_changed(cx);
@@ -717,7 +717,7 @@ fn pills_on_separate_rows_keep_a_4px_gap(cx: &mut TestAppContext) {
     let lower = cx.debug_bounds("tab-pill-1").expect("a lower tab's pill");
     assert_eq!((pinned.top() - (strip.top() - gpui::px(32.)), lower.top() - strip.top()), (gpui::px(6.), gpui::px(2.)));
     assert_eq!(lower.top() - pinned.bottom(), gpui::px(4.));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// modelService.ts `_updateModelOptions` runs over `getModels()`: a changed `editor.tabSize` reaches a file whose only
@@ -735,7 +735,7 @@ fn a_changed_tab_size_reaches_a_model_in_another_group(cx: &mut TestAppContext) 
     });
     let tab_size = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("a.txt")).unwrap().document().indentation.tab_size);
     assert_eq!(tab_size, 2);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// breakpointEditorContribution.ts sets the inline breakpoint widgets in every code editor: a column breakpoint in a
@@ -753,7 +753,7 @@ fn a_column_breakpoint_in_another_group_gets_its_inline_widget(cx: &mut TestAppC
     cx.update(|window, cx| drop(window.draw(cx)));
     let widgets = workbench.read_with(cx, |workbench, _| workbench.debug.inline_breakpoints.widgets.keys().cloned().collect::<Vec<_>>());
     assert_eq!(widgets, [crate::editor::uri_string("file", &dir.join("a.txt"))]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// debugModel.ts `Breakpoint.verified` asks `textFileService.isDirty(uri)`, which no group limits: a breakpoint in a
@@ -769,7 +769,7 @@ fn a_breakpoint_in_a_dirty_file_in_another_group_sees_the_file_dirty(cx: &mut Te
         workbench.breakpoint_file_is_dirty(&workbench.debug.model.breakpoints[0])
     });
     assert!(dirty);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// markerDecorationsService.ts `_onMarkerChanged` updates the decorations of `modelService.getModel(resource)`: a
@@ -783,7 +783,7 @@ fn a_marker_decorates_a_model_in_another_group(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, cx| workbench.change_many_markers("test", &json!([[uri, [marker], false]]), cx));
     let decorations = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("a.txt")).unwrap().text_model().markers.len());
     assert_eq!(decorations, 1);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// wordHighlighter.ts `_executeDocumentHighlights` and outlineModel.ts `_executeDocumentSymbolProvider` take the model
@@ -800,7 +800,7 @@ fn model_commands_answer_for_a_model_in_another_group(cx: &mut TestAppContext) {
     });
     assert!(matches!(highlights, crate::commands::Outcome::Pending(_)));
     assert!(matches!(symbols, crate::commands::Outcome::Pending(_)));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// contextkeys.ts sets `dirtyWorkingCopies` from `workingCopyService.hasDirty`, which no group limits: a dirty file
@@ -812,7 +812,7 @@ fn a_dirty_file_in_another_group_sets_dirty_working_copies(cx: &mut TestAppConte
     move_active_editor_to_another_group(&workbench, cx);
     let dirty = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["dirtyWorkingCopies"].clone());
     assert_eq!(dirty, json!(true));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// smartSelect.ts `_executeSelectionRangeProvider` takes the model from `modelService.getModel(resource)`: a file
@@ -825,7 +825,7 @@ fn selection_ranges_answer_for_a_model_in_another_group(cx: &mut TestAppContext)
     let answer = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeSelectionRangeProvider", vec![uri, json!([{ "lineNumber": 1, "column": 2 }])], window, cx));
     let crate::commands::Outcome::Ready(Ok(ranges)) = answer else { panic!("answered at once without providers") };
     assert!(!ranges[0].as_array().unwrap().is_empty(), "{ranges}");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// callStackEditorContribution.ts decorates every code editor with the top stack frame's column: a file shown only in
@@ -851,7 +851,7 @@ fn a_stopped_frame_in_another_group_gets_its_column_marker(cx: &mut TestAppConte
         editor.injected_text.iter().filter(|injection| injection.owner == crate::editor::injected_text::InjectionOwner::StackFrameColumn).count()
     });
     assert_eq!(markers, 1);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// gotoError.ts `MarkerController._cleanUp` disposes the widget, whose zone leaves the editor it lives in: a marker
@@ -872,7 +872,7 @@ fn closing_marker_navigation_in_another_group_removes_its_zone(cx: &mut TestAppC
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("closeMarkersNavigation", vec![], window, cx)));
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| zones(workbench)), 0);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// zoneWidget.ts `ZoneWidget.dispose` removes the zone from its own editor: the exception widget (exceptionWidget.ts)
@@ -887,7 +887,7 @@ fn closing_the_exception_widget_in_another_group_removes_its_zone(cx: &mut TestA
     move_active_editor_to_another_group(&workbench, cx);
     workbench.update(cx, |workbench, cx| workbench.close_exception_widget(cx));
     assert_eq!(workbench.read_with(cx, |workbench, _| zones(workbench)), 0);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// zoneWidget.ts `ZoneWidget.dispose`: the breakpoint widget (breakpointWidget.ts) closed after its editor moved to
@@ -901,5 +901,5 @@ fn closing_the_breakpoint_widget_in_another_group_removes_its_zone(cx: &mut Test
     move_active_editor_to_another_group(&workbench, cx);
     workbench.update_in(cx, |workbench, window, cx| workbench.close_breakpoint_widget(window, cx));
     assert_eq!(workbench.read_with(cx, |workbench, _| zones(workbench)), 0);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

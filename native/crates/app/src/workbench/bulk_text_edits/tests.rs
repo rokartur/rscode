@@ -38,8 +38,8 @@ fn a_copy_onto_a_dirty_model_reverts_it_to_the_copied_file(cx: &mut gpui::TestAp
     let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "bulk-copy-revert", "alpha");
     let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
     type_text(&workbench, "1", cx);
-    std::fs::write(&b, "beta").unwrap();
-    std::fs::copy(&b, &a).unwrap();
+    vfs::fs::write(&b, "beta").unwrap();
+    vfs::fs::copy(&b, &a).unwrap();
     workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(3, &json!([{ "source": uri(&b), "target": uri(&a), "bytes": b"beta".to_vec() }]), cx));
     cx.run_until_parked();
     assert_eq!(tabs(&workbench, cx), [("a.txt".into(), "beta".into(), false)]);
@@ -51,14 +51,14 @@ fn a_copy_onto_a_dirty_model_reverts_it_to_the_copied_file(cx: &mut gpui::TestAp
 fn a_dirty_move_onto_an_open_model_gives_it_the_text(cx: &mut gpui::TestAppContext) {
     let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "bulk-move-onto-open", "alpha");
     let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
-    std::fs::write(&b, "beta").unwrap();
+    vfs::fs::write(&b, "beta").unwrap();
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.open_file(b.clone(), true, window, cx);
         workbench.open_file(a.clone(), true, window, cx);
     });
     cx.run_until_parked();
     type_text(&workbench, "1", cx);
-    std::fs::rename(&a, &b).unwrap();
+    vfs::fs::rename(&a, &b).unwrap();
     workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(2, &json!([{ "source": uri(&a), "target": uri(&b) }]), cx));
     cx.run_until_parked();
     assert_eq!(tabs(&workbench, cx), [("b.txt".into(), "1alpha".into(), true)]);
@@ -71,7 +71,7 @@ fn a_dirty_move_onto_an_open_model_gives_it_the_text(cx: &mut gpui::TestAppConte
 fn a_move_onto_an_open_model_replaces_the_source_in_every_group(cx: &mut gpui::TestAppContext) {
     let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "bulk-move-every-group", "alpha");
     let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
-    std::fs::write(&b, "beta").unwrap();
+    vfs::fs::write(&b, "beta").unwrap();
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.open_file(b.clone(), true, window, cx);
         workbench.open_file(a.clone(), true, window, cx);
@@ -80,7 +80,7 @@ fn a_move_onto_an_open_model_replaces_the_source_in_every_group(cx: &mut gpui::T
     type_text(&workbench, "1", cx);
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.splitEditor", vec![], window, cx)));
     cx.run_until_parked();
-    std::fs::rename(&a, &b).unwrap();
+    vfs::fs::rename(&a, &b).unwrap();
     workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(2, &json!([{ "source": uri(&a), "target": uri(&b) }]), cx));
     cx.run_until_parked();
     assert_eq!(tabs(&workbench, cx), [("b.txt".into(), "1alpha".into(), true)], "the split group's editor shows the target");
@@ -94,12 +94,12 @@ fn a_move_onto_an_open_model_replaces_the_source_in_every_group(cx: &mut gpui::T
 fn a_clean_move_onto_an_open_model_reloads_it(cx: &mut gpui::TestAppContext) {
     let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "bulk-move-onto-model", "alpha");
     let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
-    std::fs::write(&b, "beta").unwrap();
+    vfs::fs::write(&b, "beta").unwrap();
     workbench.update(cx, |workbench, _| {
         let document = workbench.resolve_document("file", &b, &Value::Null).unwrap();
         workbench.editors.open_model(document);
     });
-    std::fs::rename(&a, &b).unwrap();
+    vfs::fs::rename(&a, &b).unwrap();
     workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(2, &json!([{ "source": uri(&a), "target": uri(&b) }]), cx));
     cx.run_until_parked();
     assert_eq!(tabs(&workbench, cx), [("b.txt".into(), "alpha".into(), false)]);

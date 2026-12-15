@@ -181,9 +181,9 @@ impl Workbench {
     /// after the last recommendation.
     fn open_extensions_file(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let path = config::service::folder_config_dir(folder).join("extensions.json");
-        let created = !path.exists();
+        let created = !vfs::exists(&path);
         if created {
-            let written = std::fs::create_dir_all(path.parent().expect("a config dir")).and_then(|()| std::fs::write(&path, EXTENSIONS_CONFIGURATION_INITIAL_CONTENT.replace("{product}", crate::product::name_long())));
+            let written = vfs::fs::create_dir_all(path.parent().expect("a config dir")).and_then(|()| vfs::fs::write(&path, EXTENSIONS_CONFIGURATION_INITIAL_CONTENT.replace("{product}", crate::product::name_long())));
             if let Err(error) = written {
                 return Outcome::error(format!("Unable to create 'extensions.json' file inside the '.vscode' folder ({error})."));
             }
@@ -194,7 +194,7 @@ impl Workbench {
 
     /// `openWorkspaceConfigurationFile`: adds `extensions.recommendations` to the workspace file when missing.
     fn open_workspace_file_recommendations(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
-        let text = match std::fs::read_to_string(&file) {
+        let text = match vfs::fs::read_to_string(&file) {
             Ok(text) => text,
             Err(error) => return Outcome::error(error.to_string()),
         };
@@ -202,7 +202,7 @@ impl Workbench {
         if !has_recommendations {
             let options = FormattingOptions { tab_size: 4, insert_spaces: false, eol: "\n".into() };
             let edits = set_property(&text, &[Segment::Key("extensions".into())], Some(&json!({ "recommendations": [] })), &options);
-            if let Err(error) = std::fs::write(&file, apply_edits(&text, &edits)) {
+            if let Err(error) = vfs::fs::write(&file, apply_edits(&text, &edits)) {
                 return Outcome::error(error.to_string());
             }
         }
@@ -262,7 +262,7 @@ impl Workbench {
 
     /// `getSelectionPosition`: after the last entry of the array at `path`, else just inside its bracket.
     fn open_at_recommendations(&mut self, path: PathBuf, json_path: &[Segment], pinned: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let text = vfs::fs::read_to_string(&path).unwrap_or_default();
         self.open_file(path, pinned, window, cx);
         let tree = parse_tree(&text, &mut Vec::new(), ParseOptions { allow_trailing_comma: true, ..ParseOptions::default() });
         let Some(array) = tree.find(tree.root, json_path) else { return };
@@ -294,7 +294,7 @@ fn folder_extensions_file(folder: &Path) -> PathBuf {
 /// adding appends to `recommendations` and drops it from `unwantedRecommendations`; JSONEditingService creates a
 /// missing file.
 fn write_recommendation(file: &Path, prefix: &[&str], id: &str, add: bool) -> std::io::Result<()> {
-    let mut text = std::fs::read_to_string(file).unwrap_or_else(|_| "{}".into());
+    let mut text = vfs::fs::read_to_string(file).unwrap_or_else(|_| "{}".into());
     let value = recommendations::read_json(file).unwrap_or_default();
     let config = prefix.iter().fold(&value, |value, key| &value[*key]);
     let path = |key: &str, index: usize| prefix.iter().map(|key| Segment::Key((*key).into())).chain([Segment::Key(key.into()), Segment::Index(index)]).collect::<Vec<_>>();
@@ -315,7 +315,7 @@ fn write_recommendation(file: &Path, prefix: &[&str], id: &str, add: bool) -> st
         text = apply_edits(&text, &edits);
     }
     if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent)?;
+        vfs::fs::create_dir_all(parent)?;
     }
-    std::fs::write(file, text)
+    vfs::fs::write(file, text)
 }

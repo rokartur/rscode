@@ -55,13 +55,13 @@ impl Workbench {
             if let Some(logs_home) = workbench.window_logs_folder().and_then(|folder| folder.parent().map(Path::to_path_buf)) {
                 // shortcut: the port has no main process writing main.log; its session folder is revealed instead.
                 let main_log = logs_home.join("main.log");
-                cx.reveal_path(if main_log.exists() { &main_log } else { &logs_home });
+                cx.reveal_path(if vfs::exists(&main_log) { &main_log } else { &logs_home });
             }
             Outcome::done()
         });
         self.commands.register("workbench.action.openExtensionLogsFolder", |workbench, _, _, cx| {
             let Some(folder) = workbench.window_logs_folder().map(|folder| folder.join("exthost")) else { return Outcome::done() };
-            let mut children: Vec<PathBuf> = std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
+            let mut children: Vec<PathBuf> = vfs::fs::read_dir(&folder).into_iter().flatten().flatten().map(|entry| entry.path()).collect();
             children.sort();
             if let Some(first) = children.first() {
                 cx.reveal_path(first);
@@ -254,7 +254,7 @@ fn level_label(level: u8, current: Option<u8>) -> String {
 /// current one and the nine newest are removed.
 pub fn remove_old_log_sessions(logs_home: &Path) {
     let Some((root, current)) = logs_home.parent().zip(logs_home.file_name()) else { return };
-    let mut sessions: Vec<_> = std::fs::read_dir(root)
+    let mut sessions: Vec<_> = vfs::fs::read_dir(root)
         .into_iter()
         .flatten()
         .flatten()
@@ -264,7 +264,7 @@ pub fn remove_old_log_sessions(logs_home: &Path) {
     sessions.sort();
     let removed = sessions.len().saturating_sub(9);
     for session in &sessions[..removed] {
-        if let Err(error) = std::fs::remove_dir_all(root.join(session)) {
+        if let Err(error) = vfs::fs::remove_dir_all(root.join(session)) {
             eprintln!("[logs cleanup] cannot remove {}: {error}", root.join(session).display());
         }
     }
@@ -280,19 +280,19 @@ fn is_session_name(name: &str) -> bool {
 mod tests {
     #[test]
     fn old_log_sessions_are_removed() {
-        let root = std::env::temp_dir().join(format!("code-gpui-logs-{}", std::process::id()));
+        let root = vfs::env::temp_dir().join(format!("code-gpui-logs-{}", vfs::process::id()));
         let sessions: Vec<String> = (10..22).map(|day| format!("202601{day}T120000")).collect();
         for name in sessions.iter().chain([&"backup".to_owned()]) {
-            std::fs::create_dir_all(root.join(name)).unwrap();
+            vfs::fs::create_dir_all(root.join(name)).unwrap();
         }
         // The current session is the oldest name here and stays anyway.
         super::remove_old_log_sessions(&root.join(&sessions[0]));
-        let mut left: Vec<String> = std::fs::read_dir(&root).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        let mut left: Vec<String> = vfs::fs::read_dir(&root).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
         let mut expected: Vec<String> = sessions[3..].to_vec();
         expected.extend([sessions[0].clone(), "backup".into()]);
         expected.sort();
         assert_eq!(left, expected);
-        std::fs::remove_dir_all(root).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -49,7 +49,7 @@ fn preview_opens_a_window_on_a_transient_profile_that_goes_with_it(cx: &mut Test
     let current = preview_window.read_with(cx, |workbench, _| workbench.user_data_profiles.state.as_ref().unwrap().current.clone()).unwrap();
     assert!(current.is_transient && current.name == "Trial", "{current:?}");
     assert_eq!(profile_names(main, cx), ["Default", "Trial"]);
-    let stored = std::fs::read_to_string(data.join("User/globalStorage/storage.json")).unwrap_or_default();
+    let stored = vfs::fs::read_to_string(data.join("User/globalStorage/storage.json")).unwrap_or_default();
     assert!(!stored.contains("Trial"), "a transient profile is not stored: {stored}");
 
     preview_window.update(cx, |_, window, _| window.remove_window()).unwrap();

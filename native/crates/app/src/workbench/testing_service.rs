@@ -66,7 +66,7 @@ impl TestingService {
     fn create_result(&mut self, id: Option<String>, request: Value) -> String {
         let id = id.unwrap_or_else(|| {
             self.next_run += 1;
-            format!("r{}-{}", std::process::id(), self.next_run)
+            format!("r{}-{}", vfs::process::id(), self.next_run)
         });
         self.results.insert(0, TestResult::new(id.clone(), request));
         self.results.truncate(128);
@@ -75,7 +75,7 @@ impl TestingService {
 }
 
 fn now_millis() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
+    web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 impl Workbench {

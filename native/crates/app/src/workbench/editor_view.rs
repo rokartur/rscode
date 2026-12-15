@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use gpui::{
     Axis, Bounds, Context, DispatchPhase, Div, DragMoveEvent, ElementInputHandler, ExternalPaths, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -710,6 +710,8 @@ impl Workbench {
             .map(|label| match sticky_sizing {
                 // Chrome's `text-overflow: ellipsis` keeps the first character and clips the ellipsis after it, where
                 // GPUI would draw the ellipsis alone; with no room at all the name is clipped away.
+                // The browser's tab cut to a narrow bar: the whole name, scrolled sideways.
+                Some(_) if cfg!(target_family = "wasm") && cut.is_some() => label.min_w_0().child(div().id(("tab-name-scroll", index)).min_w_0().overflow_x_scroll().child(self.editor_name(editor))),
                 Some(_) => {
                     let name = self.editor_name(editor);
                     let (first, rest) = name.split_at(name.chars().next().map_or(0, char::len_utf8));
@@ -1312,6 +1314,14 @@ impl Workbench {
         if editor.document().scheme == super::walkthrough_part::SNIPPET_SCHEME && metrics.line_numbers != LineNumbers::Off {
             let digits = editor.document().lines.len().to_string().len();
             metrics.line_numbers_width = (metrics.line_numbers_width / LINE_NUMBERS_MIN_CHARS.max(digits) as f32 * digits as f32).round();
+        }
+        // The browser on a narrow screen (a phone): no glyph margin and line numbers two digits wide, for the text.
+        if cfg!(target_family = "wasm") && f32::from(window.viewport_size().width) < super::NARROW_TITLE_BAR_WIDTH {
+            let digits = editor.document().lines.len().to_string().len();
+            if metrics.line_numbers != LineNumbers::Off && digits < LINE_NUMBERS_MIN_CHARS {
+                metrics.line_numbers_width = (metrics.line_numbers_width / LINE_NUMBERS_MIN_CHARS as f32 * digits.max(2) as f32).round();
+            }
+            metrics.glyph_margin = false;
         }
         metrics
     }
@@ -3903,10 +3913,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("rscode-editor-view-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("User")).unwrap();
-        std::fs::write(dir.join("User/settings.json"), user_settings).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("rscode-editor-view-{name}-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
+        vfs::fs::write(dir.join("User/settings.json"), user_settings).unwrap();
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
         let settings = Arc::new(Mutex::new(settings));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
@@ -3970,7 +3980,7 @@ mod tests {
         let (dir, workbench, cx) = workbench_in(name, &settings, cx);
         let file = dir.join("a.txt");
         let deep = " ".repeat(28);
-        std::fs::write(&file, format!("{{\n    aaaa bbbb cccc dddd eeee ffff\n{deep}x\n\n{deep}y\n}}\n")).unwrap();
+        vfs::fs::write(&file, format!("{{\n    aaaa bbbb cccc dddd eeee ffff\n{deep}x\n\n{deep}y\n}}\n")).unwrap();
         workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
         cx.run_until_parked();
         cx.update(|window, _| window.refresh());
@@ -3997,7 +4007,7 @@ mod tests {
         // The blank line takes the 7 guides of its neighbors; at 4 columns each the 7th starts past column 20.
         assert!(indent_guide(model_id, blank, 5, cx).is_some());
         assert!(indent_guide(model_id, blank, 6, cx).is_none(), "no guide starts past the wrapping column");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// viewModelLines.ts `IndentGuideRepeatOption.BlockSubsequent`: without a wrapping indent a wrapped line's other
@@ -4007,7 +4017,7 @@ mod tests {
         let (dir, cx, model_id, wrapped, _) = wrapped_file("wrapped-indent-guides-none", "none", cx);
         assert!(indent_guide(model_id, wrapped, 0, cx).is_some());
         assert!(indent_guide(model_id, wrapped + 1, 0, cx).is_none());
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// editorTitleControl.ts `createEditorTabsControl` per `workbench.editor.showTabs`: `single` draws one title with
@@ -4018,7 +4028,7 @@ mod tests {
         let settings = json!({ "workbench.editor.showTabs": "single", "zenMode.showTabs": "none", "zenMode.fullScreen": false }).to_string();
         let (dir, workbench, cx) = workbench_in("show-tabs", &settings, cx);
         let file = dir.join("a.txt");
-        std::fs::write(&file, "one\n").unwrap();
+        vfs::fs::write(&file, "one\n").unwrap();
         workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
         let title = |cx: &mut VisualTestContext| {
             cx.update(|window, _| window.refresh());
@@ -4050,7 +4060,7 @@ mod tests {
         assert!(single.is_none());
         assert!(crumb.top() >= strip.bottom(), "the breadcrumbs sit below the tabs");
         assert_eq!(keys, (json!(true), json!(true), false));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// titlebarPart.ts `editorActionsEnabled`: `showTabs: none` with `editorActionsLocation: default` moves the editor
@@ -4062,7 +4072,7 @@ mod tests {
         let settings = json!({ "workbench.editor.showTabs": "none" }).to_string();
         let (dir, workbench, cx) = workbench_in("editor-actions-title-bar", &settings, cx);
         let file = dir.join("a.txt");
-        std::fs::write(&file, "one\n").unwrap();
+        vfs::fs::write(&file, "one\n").unwrap();
         workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
         let title_bar = |cx: &mut VisualTestContext| {
             cx.update(|window, _| window.refresh());
@@ -4095,7 +4105,7 @@ mod tests {
         workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.showMultipleEditorTabs", Vec::new(), window, cx));
         let (_, _, _, label) = title_bar(cx);
         assert_eq!(label, "Search", "with tabs the command center names the workspace");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// debug.contribution.ts Run or Debug... and menuEntryActionViewItem.ts `DropdownWithDefaultActionViewItem`: the
@@ -4107,7 +4117,7 @@ mod tests {
         let (dir, workbench, cx) = workbench_in("editor-title-run", "{}", cx);
         cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
         let file = dir.join("a.txt");
-        std::fs::write(&file, "one\n").unwrap();
+        vfs::fs::write(&file, "one\n").unwrap();
         workbench.update_in(cx, |workbench, window, cx| {
             for (id, title, order) in [("port.run", "Port Run", 1.), ("port.debug", "Port Debug", 2.)] {
                 let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
@@ -4143,7 +4153,7 @@ mod tests {
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         assert!(cx.debug_bounds("split-button-primary-port.debug").is_some(), "the command run from the dropdown is the primary");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// menuService.ts `compareMenuItems`: git's Open Changes and merge-conflict's Next Conflict share `navigation@2` and sort by title.
@@ -4153,7 +4163,7 @@ mod tests {
         let (dir, workbench, cx) = workbench_in("editor-title-order", "{}", cx);
         cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
         let file = dir.join("a.txt");
-        std::fs::write(&file, "one\n").unwrap();
+        vfs::fs::write(&file, "one\n").unwrap();
         workbench.update_in(cx, |workbench, window, cx| {
             for (id, title, icon) in [("port.openChange", "Open Changes", "compare-changes"), ("port.next", "Next Conflict", "arrow-down")] {
                 let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
@@ -4165,6 +4175,6 @@ mod tests {
         cx.run_until_parked();
         let x = |cx: &mut VisualTestContext, selector: &'static str| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} draws")).left();
         assert!(x(cx, "codicon-arrow-down") < x(cx, "codicon-compare-changes"), "Next Conflict before Open Changes");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 }

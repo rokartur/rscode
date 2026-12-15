@@ -94,7 +94,7 @@ impl Workbench {
             return None;
         }
         let height = lines.len() as f32 * metrics.line_height + last_line_relative_position;
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         if self.sticky_scroll.fold_icons.in_transition(now) {
             window.request_animation_frame();
         }
@@ -250,7 +250,7 @@ impl Workbench {
                     .bg(gutter)
                     .on_hover(cx.listener(|workbench, hovered: &bool, _, cx| {
                         // stickyScroll.css fades the icons with reduced motion too: folding.css's reduce-motion rule is for the margin.
-                        workbench.sticky_scroll.fold_icons.set_shown(*hovered, std::time::Instant::now(), true);
+                        workbench.sticky_scroll.fold_icons.set_shown(*hovered, web_time::Instant::now(), true);
                         cx.notify();
                     }))
                     .children(numbers),

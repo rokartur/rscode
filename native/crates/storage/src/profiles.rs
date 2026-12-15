@@ -4,7 +4,7 @@
 //! The Agents window profile is left out (no AI by decision).
 
 use std::collections::BTreeMap;
-use std::fs;
+use vfs::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
@@ -322,7 +322,7 @@ impl Profiles {
         for entry in fs::read_dir(&self.profiles_home).into_iter().flatten().flatten() {
             let path = entry.path();
             let used = self.persisted.iter().chain(&self.transient).any(|profile| profile.location == path);
-            if path.is_dir() && entry.file_name() != SYSTEM_PROFILES_HOME && !used {
+            if vfs::is_dir(&path) && entry.file_name() != SYSTEM_PROFILES_HOME && !used {
                 if let Err(error) = fs::remove_dir_all(&path) {
                     eprintln!("[profiles] Error deleting redundant profile folders {}: {error}", path.display());
                 }

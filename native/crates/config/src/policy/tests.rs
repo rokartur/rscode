@@ -28,12 +28,12 @@ fn registry() -> Registry {
 
 /// Writes the policy file and reads it back as FilePolicyService does, then builds the policy layer.
 fn model_for_file(registry: &Registry, content: Value) -> ConfigurationModel {
-    let dir = std::env::temp_dir().join(format!("config-policy-{}-{:?}", std::process::id(), std::thread::current().id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("config-policy-{}-{:?}", vfs::process::id(), std::thread::current().id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("policy.json");
-    std::fs::write(&file, content.to_string()).unwrap();
+    vfs::fs::write(&file, content.to_string()).unwrap();
     let values = read_policy_file(&file, registry).unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
     policy_model(registry, &values)
 }
 
@@ -56,7 +56,7 @@ fn with_policies() {
 #[test]
 fn no_policies() {
     let registry = registry();
-    let missing = std::env::temp_dir().join("config-policy-missing/policy.json");
+    let missing = vfs::env::temp_dir().join("config-policy-missing/policy.json");
     let model = policy_model(&registry, &read_policy_file(&missing, &registry).unwrap());
     assert!(model.keys.is_empty());
     assert!(model.overrides.is_empty());
@@ -137,9 +137,9 @@ fn internal_policies_apply() {
 #[test]
 fn a_policy_file_that_is_not_an_object_is_an_error() {
     let registry = registry();
-    let dir = std::env::temp_dir().join(format!("config-policy-array-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("policy.json"), "[]").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("config-policy-array-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("policy.json"), "[]").unwrap();
     assert_eq!(read_policy_file(&dir.join("policy.json"), &registry), Err("Policy file isn't a JSON object".to_string()));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

@@ -4,7 +4,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -39,13 +39,13 @@ impl LogFile {
         };
         let file = &self.path;
         let write = || -> std::io::Result<()> {
-            std::fs::create_dir_all(file.parent().expect("a log file is in a folder"))?;
+            vfs::fs::create_dir_all(file.parent().expect("a log file is in a folder"))?;
             let files = if self.rotating { ROTATING_FILES } else { 1 };
-            let size = std::fs::metadata(file).map_or(0, |metadata| metadata.len());
+            let size = vfs::fs::metadata(file).map_or(0, |metadata| metadata.len());
             if size > 0 && size + line.len() as u64 > LOG_BYTES / files {
                 rotate(file, files)?;
             }
-            std::fs::OpenOptions::new().create(true).append(true).open(file)?.write_all(line.as_bytes())
+            vfs::fs::OpenOptions::new().create(true).append(true).open(file)?.write_all(line.as_bytes())
         };
         if let Err(error) = write() {
             eprintln!("cannot write the log {}: {error}", file.display());
@@ -57,8 +57,8 @@ impl LogFile {
 fn rotate(file: &Path, files: u64) -> std::io::Result<()> {
     for index in (1..=files).rev() {
         let source = rotated_name(file, index - 1);
-        if source.exists() {
-            std::fs::rename(&source, rotated_name(file, index))?;
+        if vfs::exists(&source) {
+            vfs::fs::rename(&source, rotated_name(file, index))?;
         }
     }
     Ok(())

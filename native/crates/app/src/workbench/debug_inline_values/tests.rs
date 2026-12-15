@@ -85,10 +85,10 @@ fn shown(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Vec
 /// variables it names, in the order it names them; a continue takes them away 100ms later.
 #[gpui::test]
 fn the_focused_frame_shows_its_variables_after_the_lines_naming_them(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("rscode-inline-values-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-inline-values-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.js");
-    std::fs::write(&file, "function f(a) {\n  let b = a + 1;\n  return b;\n}\n").unwrap();
+    vfs::fs::write(&file, "function f(a) {\n  let b = a + 1;\n  return b;\n}\n").unwrap();
     let (workbench, host, cx) = workbench(cx, &file);
     workbench.update(cx, |workbench, _| drop(workbench.settings.lock().unwrap().update_value("debug.inlineValues", Some(&json!("on")), config::service::Target::User, None, &[]).unwrap()));
     let focus = DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) };
@@ -112,17 +112,17 @@ fn the_focused_frame_shows_its_variables_after_the_lines_naming_them(cx: &mut Te
     cx.executor().advance_clock(REMOVE_DELAY);
     cx.run_until_parked();
     assert!(shown(&workbench, cx).is_empty());
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The values of a file that leaves the active group go with the rest when the frame's file is no longer active,
 /// instead of staying stale in the other group's editor.
 #[gpui::test]
 fn the_values_of_a_file_moved_to_another_group_are_removed(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("rscode-inline-values-other-group-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-inline-values-other-group-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.js");
-    std::fs::write(&file, "function f(a) {\n  let b = a + 1;\n  return b;\n}\n").unwrap();
+    vfs::fs::write(&file, "function f(a) {\n  let b = a + 1;\n  return b;\n}\n").unwrap();
     let (workbench, host, cx) = workbench(cx, &file);
     workbench.update(cx, |workbench, _| drop(workbench.settings.lock().unwrap().update_value("debug.inlineValues", Some(&json!("on")), config::service::Target::User, None, &[]).unwrap()));
     let focus = DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) };
@@ -141,16 +141,16 @@ fn the_values_of_a_file_moved_to_another_group_are_removed(cx: &mut TestAppConte
         editor.injected_text.iter().filter(|injection| injection.owner == InjectionOwner::DebugInlineValue).count()
     });
     assert_eq!(left, 0);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// `debug.inlineValues: auto` asks the providers only; a variable lookup takes the value from the scopes.
 #[gpui::test]
 fn auto_shows_the_providers_values_in_column_order(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("rscode-inline-providers-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-inline-providers-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.js");
-    std::fs::write(&file, "function f(a) {\n  let b = a + 1;\n  return b;\n}\n").unwrap();
+    vfs::fs::write(&file, "function f(a) {\n  let b = a + 1;\n  return b;\n}\n").unwrap();
     let (workbench, host, cx) = workbench(cx, &file);
     let focus = DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) };
     workbench.update_in(cx, |workbench, window, cx| workbench.set_debug_focus(focus.clone(), Reveal::No, window, cx));
@@ -181,17 +181,17 @@ fn auto_shows_the_providers_values_in_column_order(cx: &mut TestAppContext) {
     respond(&workbench, &host, &[("scopes", json!({ "scopes": [{ "name": "Local", "variablesReference": 4 }] }))], cx);
     respond(&workbench, &host, &[("variables", json!({ "variables": [{ "name": "a", "value": "1" }, { "name": "b", "value": "2" }] }))], cx);
     assert_eq!(shown(&workbench, cx), [(1, " first, B = 2, a = 1".into())]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// variablesView.ts: a stop before the Variables view first shows leaves `Local` collapsed, as `renderBody` sets the
 /// input it finds; once the view exists, a focus change expands the first cheap scope.
 #[gpui::test]
 fn the_first_scope_expands_only_once_the_variables_view_exists(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("rscode-first-scope-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-first-scope-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.js");
-    std::fs::write(&file, "function f(a) {\n  return a;\n}\n").unwrap();
+    vfs::fs::write(&file, "function f(a) {\n  return a;\n}\n").unwrap();
     let (workbench, host, cx) = workbench(cx, &file);
     let focus = DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) };
     let variables_requests_at_stop = |cx: &mut VisualTestContext| {
@@ -207,5 +207,5 @@ fn the_first_scope_expands_only_once_the_variables_view_exists(cx: &mut TestAppC
     assert_eq!(variables_requests_at_stop(cx), [json!(4)]);
     workbench.update(cx, |workbench, cx| workbench.show_view_container(crate::workbench::view_locations::EXPLORER_CONTAINER, cx));
     assert_eq!(variables_requests_at_stop(cx), [json!(4)], "a hidden view that showed once still expands");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

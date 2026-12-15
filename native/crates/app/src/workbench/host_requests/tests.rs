@@ -15,10 +15,10 @@ fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::E
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("far.js"), "one\ntwo\nthree").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("far.js"), "one\ntwo\nthree").unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
     (dir, workbench, cx)
 }
@@ -51,11 +51,11 @@ fn workbench_open_shows_files_and_untitled_files_and_rejects_other_strings(cx: &
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.files.revert", Vec::new(), window, cx)));
     let names = workbench.read_with(cx, |workbench, _| workbench.editors.editors.iter().map(|editor| editor.document().name()).collect::<Vec<_>>());
     assert_eq!(names, ["far.js"]);
-    assert!(!dir.join("untitled-file.txt").exists());
+    assert!(!vfs::exists(dir.join("untitled-file.txt")));
 
     assert!(open(&workbench, vec![json!("file:///some/path/not/http")], cx).is_err());
     assert_eq!(open(&workbench, vec![json!({ "scheme": "command", "path": "workbench.action.quit" })], cx), Ok(Value::Null));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -67,7 +67,7 @@ fn workbench_open_reads_a_line_fragment_as_the_selection(cx: &mut TestAppContext
     assert!(matches!(outcome, crate::commands::Outcome::Ready(Ok(_))));
     let selection = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection());
     assert_eq!(selection.head, Position { line: 2, column: 0 });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -92,7 +92,7 @@ fn decoration_types_set_and_remove_editor_decorations(cx: &mut TestAppContext) {
     request("$removeTextEditorDecorationType", vec![json!("TextEditorDecorationType1")], cx).unwrap();
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().text_decorations.is_empty()));
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().injected_text.is_empty()));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// abstractCodeEditorService.ts `_collectOutlineSettingsCSSText`: a CSS outline is drawn outside the range's box,
@@ -115,7 +115,7 @@ fn a_decoration_outline_is_drawn_outside_its_range(cx: &mut TestAppContext) {
     let outline = cx.debug_bounds("text-decoration-outline-2").expect("the outline is drawn");
     // GPUI rounds the layout to whole pixels.
     assert_eq!((f32::from(outline.size.width), f32::from(outline.size.height)), ((3. * char_width + 4.).round(), line_height + 4.));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// codeEditorWidget.ts `setDecorationsByType`: a decoration's own `after` merges with its type's field by field, its
@@ -156,7 +156,7 @@ fn decorations_merge_their_render_options_track_edits_and_show_their_hover_messa
     };
     assert_eq!(hover(4, 1, cx), [(Position::new(4, 0), Position::new(4, 3), true)]);
     assert!(hover(4, 4, cx).is_empty());
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Where two types color one range, the one registered first wins (its rule is last in the sheet), whatever the
@@ -207,7 +207,7 @@ fn the_first_registered_type_wins_ranges_are_clamped_and_built_in_decorations_ke
     let after = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().injected_text.iter().map(|injection| (injection.id, injection.position)).collect::<Vec<_>>());
     assert_eq!(ranges(cx).iter().map(|(key, ..)| key.as_str()).collect::<Vec<_>>(), ["B", "A"]);
     assert_eq!(after, [(3, Position::new(0, 4))]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// An `after` at a line's end drops its trailing space when it is set (the view line's `nowrap`), and keeps drawing
@@ -233,7 +233,7 @@ fn a_contents_trimmed_text_is_drawn_after_an_edit(cx: &mut TestAppContext) {
     // GPUI rounds the layout to half pixels; a third char ("xy ") would be 7 px wider.
     let width = f32::from(content.size.width);
     assert!((width - 2. * char_width).abs() <= 0.5, "{width} for chars {char_width} wide");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// abstractCodeEditorService.ts `getCSSTextForModelDecorationContentClassName`: `width` makes the content an
@@ -266,7 +266,7 @@ fn a_decorations_content_box_takes_its_width_and_margin(cx: &mut TestAppContext)
         let mixed = workbench.css_value_color("color-mix(in srgb, #ff0000 35%, transparent)").unwrap();
         assert!((mixed.r - 1.).abs() < 1e-4 && (mixed.a - 0.35).abs() < 1e-4, "{mixed:?}");
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// mainThreadEditor.ts `setConfiguration`: the code editor takes the extension's cursorStyle and lineNumbers
@@ -276,10 +276,10 @@ fn set_options_apply_the_cursor_style_and_line_numbers(cx: &mut TestAppContext) 
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-set-options-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("far.js"), "one\ntwo").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-set-options-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("far.js"), "one\ntwo").unwrap();
     let (sender, messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
     open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
@@ -305,13 +305,13 @@ fn set_options_apply_the_cursor_style_and_line_numbers(cx: &mut TestAppContext) 
     };
     assert_eq!(zen_line_numbers(cx), [json!(0)]);
     assert_eq!(zen_line_numbers(cx), [json!(2)]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
 fn text_editor_show_and_hide_open_and_close_the_editor(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("show-hide-editor", cx);
-    std::fs::write(dir.join("near.js"), "four").unwrap();
+    vfs::fs::write(dir.join("near.js"), "four").unwrap();
     open(&workbench, vec![file_uri(&dir.join("far.js"))], cx).unwrap();
     let id = workbench.read_with(cx, |workbench, _| crate::host_sync::snapshot_id(workbench.editors.active().unwrap()));
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadTextEditors", method, &args, window, cx));
@@ -325,7 +325,7 @@ fn text_editor_show_and_hide_open_and_close_the_editor(cx: &mut TestAppContext) 
     // The emptied second group closes too (`workbench.editor.closeEmptyGroups`).
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order().len()), 1);
     assert_eq!(request("$tryHideEditor", vec![json!("unknown")], cx), Ok(Value::Null));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -344,7 +344,7 @@ fn view_columns_pick_or_add_groups_in_grid_order(cx: &mut TestAppContext) {
     // ACTIVE keeps the group, SIDE takes the neighbour to the right.
     assert_eq!(show(-1, cx), (3, 0));
     assert_eq!(show(-2, cx), (3, 1));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -385,7 +385,7 @@ fn tokens_at_position_answers_the_token_of_an_open_model(cx: &mut TestAppContext
     assert_eq!(ask(cx), Ok(Value::Null));
     assert_eq!(open(&workbench, vec![uri.clone()], cx), Ok(Value::Null));
     assert_eq!(ask(cx), Ok(json!({ "type": 0, "range": { "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 } })));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// mainThreadLanguages.ts `$computeFullSyntaxHighlighting`: a language by its name, tokens with one style merged,
@@ -415,11 +415,11 @@ fn full_syntax_highlighting_tokenizes_with_the_theme(cx: &mut TestAppContext) {
 fn workspace_encodings_read_files_encoding_of_the_resource_language(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-encoding-language-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), r#"{ "[plaintext]": { "files.encoding": "iso88591", "files.autoGuessEncoding": true } }"#).unwrap();
-    std::fs::write(dir.join("server.log"), "log").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-encoding-language-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), r#"{ "[plaintext]": { "files.encoding": "iso88591", "files.autoGuessEncoding": true } }"#).unwrap();
+    vfs::fs::write(dir.join("server.log"), "log").unwrap();
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
     let settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
@@ -431,7 +431,7 @@ fn workspace_encodings_read_files_encoding_of_the_resource_language(cx: &mut Tes
     assert_eq!(ask("$resolveEncoding", &log, cx)["encoding"], "utf8", "no language matches the path");
     assert_eq!(open(&workbench, vec![file_uri(&log)], cx), Ok(Value::Null));
     assert_eq!(ask("$resolveEncoding", &log, cx)["encoding"], "iso88591", "the open model is plaintext");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -454,9 +454,9 @@ fn save_document_answers_after_the_save_dialog(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-save-after-dialog-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-save-after-dialog-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     drop(settings.lock().unwrap().update_value("files.simpleDialog.enable", Some(&json!(true)), config::service::Target::User, None, &[]).unwrap());
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
@@ -475,8 +475,8 @@ fn save_document_answers_after_the_save_dialog(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     assert_eq!(answer.try_recv().unwrap(), Ok(json!(true)));
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "hello");
-    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(vfs::fs::read_to_string(&target).unwrap(), "hello");
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// mainThreadDocuments.ts `_handleAsResourceInput`: `openTextDocument(uri, { encoding })` of an open, clean model of
@@ -491,7 +491,7 @@ fn open_document_with_an_encoding_decodes_a_provider_model_again(cx: &mut TestAp
     open(json!("iso88591"), cx).unwrap();
     let document = workbench.read_with(cx, |workbench, _| workbench.editors.model("fake-fs", Path::new("/a/latin.txt")).map(|model| (model.document().lines.join("\n"), model.document().encoding.clone())));
     assert_eq!(document, Some(("café".to_string(), "iso88591".to_string())));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// uriIdentityService.ts `asCanonicalUri` keeps the casing opened first in any group: `openTextDocument` of another
@@ -503,5 +503,5 @@ fn open_document_in_another_casing_finds_the_model_in_another_group(cx: &mut Tes
     crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
     let opened = workbench.update(cx, |workbench, cx| workbench.try_open_document(&file_uri(&dir.join("FAR.js")), &json!({}), &Value::Null, true, cx));
     assert_eq!(opened.unwrap()["path"], file_uri(&dir.join("far.js"))["path"]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

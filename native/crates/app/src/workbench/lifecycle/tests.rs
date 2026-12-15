@@ -36,12 +36,12 @@ fn open_on<'a>(cx: &'a mut TestAppContext, settings_json: &str, workspace: fn(Pa
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     static OPENED: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!("code-gpui-lifecycle-{}-{}", std::process::id(), OPENED.fetch_add(1, Ordering::Relaxed)));
-    std::fs::create_dir_all(dir.join(".vscode")).unwrap();
-    std::fs::write(dir.join(".vscode/settings.json"), settings_json).unwrap();
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), settings_json).unwrap();
-    std::fs::write(dir.join("a.txt"), "a").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-lifecycle-{}-{}", vfs::process::id(), OPENED.fetch_add(1, Ordering::Relaxed)));
+    vfs::fs::create_dir_all(dir.join(".vscode")).unwrap();
+    vfs::fs::write(dir.join(".vscode/settings.json"), settings_json).unwrap();
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), settings_json).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "a").unwrap();
     let workspace = workspace(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
@@ -74,7 +74,7 @@ fn auto_save_saves_before_the_shutdown(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = open(cx, r#"{ "files.autoSave": "onFocusChange", "files.hotExit": "off" }"#);
     assert!(a_is_dirty(&workbench, cx, &dir));
     assert!(quit(&workbench, cx));
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
+    assert_eq!(vfs::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
     assert!(!a_is_dirty(&workbench, cx, &dir));
 }
 
@@ -85,7 +85,7 @@ fn dont_save_reverts_and_shuts_down(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = open(cx, r#"{ "files.hotExit": "off" }"#);
     workbench.update(cx, |workbench, _| workbench.skip_dialogs = true);
     assert!(quit(&workbench, cx));
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a");
+    assert_eq!(vfs::fs::read_to_string(dir.join("a.txt")).unwrap(), "a");
     assert!(!a_is_dirty(&workbench, cx, &dir));
 }
 
@@ -111,9 +111,9 @@ fn quitting_a_window_of_another_scheme_saves_its_uri(cx: &mut TestAppContext) {
 fn reloading_reads_the_workspace_file_its_shutdown_saved(cx: &mut TestAppContext) {
     fn workspace_file(dir: PathBuf) -> config::workspace::Workspace {
         for folder in ["p", "q"] {
-            std::fs::create_dir_all(dir.join(folder)).unwrap();
+            vfs::fs::create_dir_all(dir.join(folder)).unwrap();
         }
-        std::fs::write(dir.join("a.txt"), r#"{ "folders": [{ "path": "p" }] }"#).unwrap();
+        vfs::fs::write(dir.join("a.txt"), r#"{ "folders": [{ "path": "p" }] }"#).unwrap();
         config::workspace::Workspace::from_file(dir.join("a.txt"))
     }
     let (workbench, cx, dir) = open_on(cx, r#"{ "files.autoSave": "onFocusChange", "files.hotExit": "off" }"#, workspace_file);
@@ -128,13 +128,13 @@ fn reloading_reads_the_workspace_file_its_shutdown_saved(cx: &mut TestAppContext
     let handles: Vec<_> = cx.cx.update(|cx| cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).collect());
     let folders: Vec<Vec<PathBuf>> = cx.cx.update(|cx| handles.iter().map(|handle| handle.read(cx).unwrap().workspace().unwrap().folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect()).collect());
     assert_eq!(folders, [vec![dir.join("q")]]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Quits the app from the window `open` made, its user data the window's folder; that folder.
 fn quit_the_only_window((workbench, cx, dir): (gpui::Entity<Workbench>, &mut VisualTestContext, PathBuf)) -> PathBuf {
     workbench.update(cx, |workbench, _| workbench.skip_dialogs = true);
-    std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
+    vfs::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
     let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
     let app_state = crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: dir.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage };
     cx.update(|_, cx| cx.set_global(app_state));
@@ -145,7 +145,7 @@ fn quit_the_only_window((workbench, cx, dir): (gpui::Entity<Workbench>, &mut Vis
 
 /// Leaves dirty `a.txt` in its group and opens `b.txt` in a new active group.
 fn open_b_in_another_group(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, dir: &Path) {
-    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    vfs::fs::write(dir.join("b.txt"), "b").unwrap();
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.open_file(dir.join("b.txt"), true, window, cx);
         _ = workbench.execute_command("workbench.action.moveEditorToNextGroup", vec![], window, cx);
@@ -161,7 +161,7 @@ fn auto_save_saves_a_file_in_another_group_before_the_shutdown(cx: &mut TestAppC
     let (workbench, cx, dir) = open(cx, r#"{ "files.autoSave": "onWindowChange", "files.hotExit": "off" }"#);
     open_b_in_another_group(&workbench, cx, &dir);
     assert!(quit(&workbench, cx));
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
+    assert_eq!(vfs::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
     assert!(!a_is_dirty(&workbench, cx, &dir));
 }
 
@@ -172,7 +172,7 @@ fn dont_save_reverts_a_file_in_another_group(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, _| workbench.skip_dialogs = true);
     open_b_in_another_group(&workbench, cx, &dir);
     assert!(quit(&workbench, cx));
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a");
+    assert_eq!(vfs::fs::read_to_string(dir.join("a.txt")).unwrap(), "a");
     assert!(!a_is_dirty(&workbench, cx, &dir));
 }
 
@@ -183,7 +183,7 @@ fn save_all_saves_a_file_in_another_group(cx: &mut TestAppContext) {
     open_b_in_another_group(&workbench, cx, &dir);
     workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.files.saveAll", vec![], window, cx));
     cx.run_until_parked();
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
+    assert_eq!(vfs::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
     assert!(!a_is_dirty(&workbench, cx, &dir));
 }
 
@@ -195,7 +195,7 @@ fn revert_all_dirty_reverts_a_file_in_another_group(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("_workbench.revertAllDirty", vec![], window, cx));
     cx.run_until_parked();
     assert!(!a_is_dirty(&workbench, cx, &dir));
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a");
+    assert_eq!(vfs::fs::read_to_string(dir.join("a.txt")).unwrap(), "a");
 }
 
 /// window.ts `updateDocumentEdited` follows `workingCopyService.hasDirty`, whatever the dirty file's group.

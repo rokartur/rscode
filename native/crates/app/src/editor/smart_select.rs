@@ -194,7 +194,7 @@ pub(crate) fn pattern_word_at(pattern: &onig::Regex, line: &str, column: usize) 
     let text = &line[offsets[first]..offsets[last]];
     let offsets: Vec<usize> = offsets[first..=last].iter().map(|offset| offset - offsets[first]).collect();
     let pos = column - first;
-    let started = std::time::Instant::now();
+    let started = web_time::Instant::now();
     let mut stop = None;
     let mut found = None;
     for i in 1.. {

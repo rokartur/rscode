@@ -13,9 +13,9 @@ fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Wor
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
@@ -492,9 +492,9 @@ fn a_history_item_menu_offers_each_ref_action_per_ref(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_active_resource_has_changes_while_a_group_lists_it(cx: &mut TestAppContext) {
     let (workbench, _receiver, cx) = workbench_in("scm-active-resource", cx);
-    let dir = std::env::temp_dir().join(format!("code-gpui-scm-active-resource-repo-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-scm-active-resource-repo-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "a\n").unwrap();
     let root = dir.to_string_lossy().to_string();
     request(&workbench, cx, "$registerSourceControl", register(3, &root));
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("a.txt"), true, window, cx));
@@ -509,7 +509,7 @@ fn the_active_resource_has_changes_while_a_group_lists_it(cx: &mut TestAppContex
     let raw = json!([1, { "scheme": "file", "path": format!("{root}/a.txt") }, [null, null], "Modified", false, false, "", null, null, null]);
     request(&workbench, cx, "$registerGroups", vec![json!(3), json!([[2, "workingTree", "Changes", {}, false]]), json!([[2, [[0, 0, [raw]]]]])]);
     assert_eq!(keys(cx), (Some(json!(true)), Some(json!("scm3"))));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// git 1.148.0 package.json: "Opening the Git repository..." while `git.openingLocation`, and Open Merge Editor in the

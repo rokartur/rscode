@@ -33,9 +33,9 @@ fn text_typed_at_a_color_goes_before_its_box(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-color-typing-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "#ff0000\n#00ff00\n#0000ff").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-color-typing-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "#ff0000\n#00ff00\n#0000ff").unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -57,7 +57,7 @@ fn text_typed_at_a_color_goes_before_its_box(cx: &mut TestAppContext) {
         [0, 1].map(|line| editor.injected_text_on(line).iter().map(|injection| injection.position).collect::<Vec<_>>())
     });
     assert_eq!(positions, [vec![Position::new(0, 1)], vec![Position::new(1, 9), Position::new(1, 9)]]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// 'Document Colors' debounce: after six answers of 3000ms an edit computes the colors again after 3000ms, not after
@@ -67,9 +67,9 @@ fn the_delay_follows_the_providers_answer_time(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-color-detector-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "red\n").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-color-detector-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "red\n").unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (sender, receiver) = std::sync::mpsc::channel();

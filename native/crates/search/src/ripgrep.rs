@@ -62,6 +62,18 @@ pub struct Finished {
 /// Runs ripgrep in `cwd` and hands each stdout line (without the newline) to `on_line` until it returns false, which
 /// kills ripgrep. With `count_symlink_loops` (a run with `--follow`), too many reported loops kill it too.
 pub fn run(rg: &Path, args: &[String], cwd: &Path, cancellation: &Cancellation, count_symlink_loops: bool, on_line: &mut dyn FnMut(&str) -> bool) -> std::io::Result<Finished> {
+    // The browser starts no process: `--files` lists the folder's files from the page's own (memory.rs), and
+    // `FileWalker` tests each against the query.
+    if cfg!(target_family = "wasm") {
+        let files = if args.iter().any(|arg| arg == "--files") { crate::memory::files(cwd) } else { Vec::new() };
+        let got_data = !files.is_empty();
+        for file in files {
+            if cancellation.is_cancelled() || !on_line(&file) {
+                break;
+            }
+        }
+        return Ok(Finished { stderr: String::new(), too_many_symlink_loops: false, success: got_data, got_data });
+    }
     let mut command = Command::new(rg);
     // The search results and queries here are `/`-separated, as on macOS and Linux.
     #[cfg(windows)]
@@ -224,8 +236,8 @@ fn escape_aware_split(pattern: &str) -> Split {
 #[cfg(all(test, unix))]
 pub(crate) fn rg_with_symlink_loops(name: &str, followed: &[String], unfollowed: &[String]) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let folder = std::env::temp_dir().join(format!("search-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = vfs::env::temp_dir().join(format!("search-{name}-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&folder).unwrap();
     let print = |lines: &[String]| lines.iter().map(|line| format!("printf '%s\\n' '{line}'\n")).collect::<String>();
     let script = format!(
         "#!/bin/sh\ncase \" $* \" in\n*\" --follow \"*)\n{}i=0\nwhile [ $i -le {MAX_SYMLINK_LOOPS} ]; do echo 'rg: File system loop found: a/b points to an ancestor a' >&2; i=$((i+1)); done\nexec sleep 30;;\n*)\n{};;\nesac\n",
@@ -233,8 +245,8 @@ pub(crate) fn rg_with_symlink_loops(name: &str, followed: &[String], unfollowed:
         print(unfollowed)
     );
     let rg = folder.join("rg");
-    std::fs::write(&rg, script).unwrap();
-    std::fs::set_permissions(&rg, std::fs::Permissions::from_mode(0o755)).unwrap();
+    vfs::fs::write(&rg, script).unwrap();
+    vfs::fs::set_permissions(&rg, vfs::fs::Permissions::from_mode(0o755)).unwrap();
     folder
 }
 

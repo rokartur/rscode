@@ -21,13 +21,13 @@ fn workbench_with_folder<'a>(name: &str, folder: bool, cx: &'a mut TestAppContex
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("base.txt"), "one\ntwo\nthree").unwrap();
-    std::fs::write(dir.join("incoming.txt"), "one\nTWO incoming\nthree").unwrap();
-    std::fs::write(dir.join("current.txt"), "one\nTWO current\nthree").unwrap();
-    std::fs::write(dir.join("result.txt"), "one\n<<<<<<< HEAD\nTWO current\n=======\nTWO incoming\n>>>>>>> theirs\nthree").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("base.txt"), "one\ntwo\nthree").unwrap();
+    vfs::fs::write(dir.join("incoming.txt"), "one\nTWO incoming\nthree").unwrap();
+    vfs::fs::write(dir.join("current.txt"), "one\nTWO current\nthree").unwrap();
+    vfs::fs::write(dir.join("result.txt"), "one\n<<<<<<< HEAD\nTWO current\n=======\nTWO incoming\n>>>>>>> theirs\nthree").unwrap();
     let (sender, receiver) = channel();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let workspace = folder.then(|| config::workspace::Workspace::folder(dir.clone()));
@@ -142,7 +142,7 @@ fn open_merge_editor_resets_the_conflict_and_accepts_incoming(cx: &mut TestAppCo
     let crate::commands::Outcome::Pending(mut receiver) = outcome else { panic!("Complete Merge waits for the save") };
     // git's `git.acceptMerge` stages the result only on `successful`.
     assert_eq!(receiver.try_recv().unwrap(), Some(Ok(json!({ "successful": true }))));
-    assert_eq!(std::fs::read_to_string(dir.join("result.txt")).unwrap(), "one\nTWO current\nthree");
+    assert_eq!(vfs::fs::read_to_string(dir.join("result.txt")).unwrap(), "one\nTWO current\nthree");
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.is_empty()));
 }
 
@@ -160,7 +160,7 @@ fn ignore_is_undone_and_redone_on_the_results_stack(cx: &mut TestAppContext) {
     assert_eq!(handled(cx), (false, false));
     run(&workbench, cx, "redo", Vec::new());
     assert_eq!(handled(cx), (true, false));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// devCommands.ts `MergeEditorOpenContentsFromJSON`: the JSON in an input box with the clipboard's text, the result
@@ -191,7 +191,7 @@ fn open_contents_json_asks_for_the_json_and_the_result(cx: &mut TestAppContext) 
     assert_eq!(accept(Some(1), cx), (None, String::new(), 2));
     let (name, result) = workbench.read_with(cx, |workbench, _| (workbench.editor_name(&workbench.editors.editors[0]), workbench.editors.active().unwrap().document().lines.join("\n")));
     assert_eq!((name.as_str(), result.as_str()), ("Merging: result.ts", "initial\n"));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// commands.ts `ToggleBetweenInputs`: input 1 takes the focus unless it has it, else input 2; typing then edits
@@ -215,7 +215,7 @@ fn toggle_between_inputs_moves_the_keyboard_focus(cx: &mut TestAppContext) {
     assert_eq!(focus(cx), (Some(Input::Two), json!(false)));
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-t"));
     assert_eq!(focus(cx), (Some(Input::One), json!(false)));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// inputCodeEditorView.ts: an input is a read-only code editor; its cursor keys move its cursor and extend its
@@ -223,10 +223,10 @@ fn toggle_between_inputs_moves_the_keyboard_focus(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_cursor_keys_move_and_select_in_a_focused_input(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("merge-input-keys", cx);
-    std::fs::write(dir.join("base.txt"), "a\nb\nc\nd\ne").unwrap();
-    std::fs::write(dir.join("incoming.txt"), "a\nB1\nc\nD1\ne").unwrap();
-    std::fs::write(dir.join("current.txt"), "a\nB2\nc\nD2\ne").unwrap();
-    std::fs::write(dir.join("result.txt"), "a\nb\nc\nd\ne").unwrap();
+    vfs::fs::write(dir.join("base.txt"), "a\nb\nc\nd\ne").unwrap();
+    vfs::fs::write(dir.join("incoming.txt"), "a\nB1\nc\nD1\ne").unwrap();
+    vfs::fs::write(dir.join("current.txt"), "a\nB2\nc\nD2\ne").unwrap();
+    vfs::fs::write(dir.join("result.txt"), "a\nb\nc\nd\ne").unwrap();
     open_with_keybindings(&workbench, &dir, cx);
     let input1 = workbench.update_in(cx, |workbench, window, cx| {
         let input1 = workbench.editors.active_merge().unwrap().input_editors[0].as_ref().unwrap().model_id;
@@ -245,7 +245,7 @@ fn the_cursor_keys_move_and_select_in_a_focused_input(cx: &mut TestAppContext) {
     cx.executor().advance_clock(std::time::Duration::from_millis(500));
     cx.run_until_parked();
     assert!(!workbench.read_with(cx, |workbench, _| workbench.cursor_blink.borrow().hidden), "the input's cursor does not blink");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// scrollSynchronizer.ts in the mixed layout: the result scrolls each input to the line beside its first line, and an
@@ -256,10 +256,10 @@ fn the_result_and_the_inputs_scroll_together(cx: &mut TestAppContext) {
     let base: Vec<String> = (0..300).map(|line| format!("line {line}")).collect();
     let mut incoming = base.clone();
     incoming.splice(5..5, (0..10).map(|line| format!("new {line}")));
-    std::fs::write(dir.join("base.txt"), base.join("\n")).unwrap();
-    std::fs::write(dir.join("incoming.txt"), incoming.join("\n")).unwrap();
-    std::fs::write(dir.join("current.txt"), base.join("\n")).unwrap();
-    std::fs::write(dir.join("result.txt"), base.join("\n")).unwrap();
+    vfs::fs::write(dir.join("base.txt"), base.join("\n")).unwrap();
+    vfs::fs::write(dir.join("incoming.txt"), incoming.join("\n")).unwrap();
+    vfs::fs::write(dir.join("current.txt"), base.join("\n")).unwrap();
+    vfs::fs::write(dir.join("result.txt"), base.join("\n")).unwrap();
     open_with_keybindings(&workbench, &dir, cx);
     let first_lines = |cx: &mut VisualTestContext| {
         workbench.update(cx, |workbench, cx| {
@@ -286,7 +286,7 @@ fn the_result_and_the_inputs_scroll_together(cx: &mut TestAppContext) {
     });
     // Input 2 has a 10 line spacer where input 1 has its inserted lines: the inputs keep one scroll top.
     assert_eq!(first_lines(cx), [210, 200, 200], "the inputs scroll together, the result to input 2's line");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// extensions/git/package.json `editor/content`: Complete Merge is git's floating button over the result, shown only
@@ -315,7 +315,7 @@ fn complete_merge_is_gits_floating_button_over_a_conflicted_result(cx: &mut Test
     run(&workbench, cx, "_setContext", vec![json!("git.mergeChanges"), json!([result])]);
     assert_eq!(actions(cx), ["git.acceptMerge"]);
     assert!(cx.debug_bounds("floating-menu").is_some(), "the button draws over the focused result");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// resultCodeEditorView.ts and baseCodeEditorView.ts `decorations`: the result marks its base-to-result diff of the
@@ -351,7 +351,7 @@ fn the_result_and_base_mark_their_diffs(cx: &mut TestAppContext) {
     cx.executor().advance_clock(std::time::Duration::from_millis(1000));
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.editors.len()), 1, "the dirty result opens no tab of its own");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Opens the merge editor of the files in `dir` with the default keybindings and the result focused.

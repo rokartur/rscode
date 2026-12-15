@@ -1100,10 +1100,10 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-accessible-view-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-accessible-view-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
-        std::fs::write(&file, "ab").unwrap();
+        vfs::fs::write(&file, "ab").unwrap();
         let (workbench, cx) = cx.add_window_view(|window, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
@@ -1160,7 +1160,7 @@ mod tests {
         cx.simulate_keystrokes("escape");
         let notifications_focused = workbench.update_in(cx, |workbench, window, _| workbench.notifications.focus.is_focused(window));
         assert_eq!((state(cx).0.is_none(), notifications_focused), (true, true));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// customEditorResolverContribution.test.ts "Registers the accessibility help of custom editors for when they have
@@ -1210,7 +1210,7 @@ mod tests {
         let extension = |proposals: Value| exthost::scan::ScannedExtension { id: "test.views".into(), location: "/x".into(), description: json!({ "enabledApiProposals": proposals, "contributes": { "views": { "explorer": [view] } } }).into() };
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
-            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), std::env::temp_dir().join("rscode-no-keybindings.json"));
+            workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), vfs::env::temp_dir().join("rscode-no-keybindings.json"));
             workbench.set_tree_views(&[extension(json!(["contribAccessibilityHelpContent"]))], cx);
             workbench
         });
@@ -1312,7 +1312,7 @@ mod tests {
         cx.update(|window, _| window.activate_window());
         let command = |name: &str| format!("\x1b]633;A\x07$ \x1b]633;B\x07{name}\r\n\x1b]633;C\x07out\r\n\x1b]633;D;0\x07");
         workbench.update_in(cx, |workbench, window, cx| {
-            let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+            let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: vfs::env::temp_dir(), ..Default::default() };
             let id = workbench.add_terminal(launch, None, window, cx);
             let colors = crate::terminal::colors::TerminalColors::new(&workbench.theme);
             let instance = workbench.terminal_view.instance_mut(id).unwrap();

@@ -32,6 +32,9 @@ pub fn sources(home: &Path) -> Vec<Source> {
     // %APPDATA% is FOLDERID_RoamingAppData, moved folder included, set at logon.
     #[cfg(target_os = "windows")]
     let support = std::env::var_os("APPDATA").map_or_else(|| home.join("AppData").join("Roaming"), PathBuf::from);
+    // The browser has no other editor's user data to read; the folder is looked up and not found.
+    #[cfg(target_family = "wasm")]
+    let support = home.join(".config");
     sources_in(home, &support)
 }
 
@@ -40,7 +43,7 @@ fn sources_in(home: &Path, support: &Path) -> Vec<Source> {
     let source = |name, folder: &str, extensions: &str, shared: &str| Source { name, user_dir: support.join(folder).join("User"), extensions_dir: home.join(extensions).join("extensions"), shared_dir: home.join(shared) };
     // VSCodium keeps Code - OSS's sharedDataFolderName.
     let all = [source("VS Code", "Code", ".vscode", ".vscode-shared"), source("Cursor", "Cursor", ".cursor", ".cursor-shared"), source("VSCodium", "VSCodium", ".vscode-oss", ".vscode-oss-shared")];
-    all.into_iter().filter(|source| source.user_dir.is_dir() || source.extensions_dir.is_dir()).collect()
+    all.into_iter().filter(|source| vfs::is_dir(&source.user_dir) || vfs::is_dir(&source.extensions_dir)).collect()
 }
 
 /// What one source holds that the port takes.
@@ -120,15 +123,15 @@ pub fn read(source: &Source) -> Import {
             import.settings.insert(key, value);
         }
     }
-    let keybindings_text = std::fs::read_to_string(source.user_dir.join("keybindings.json")).unwrap_or_default();
+    let keybindings_text = vfs::fs::read_to_string(source.user_dir.join("keybindings.json")).unwrap_or_default();
     if let Some(Value::Array(keybindings)) = json::parse(&keybindings_text, &mut Vec::new(), parse_options()) {
         import.keybindings_text = keybindings_text;
         let removed = |entry: &Value| entry["command"].as_str().is_some_and(|command| command.trim_start_matches('-').starts_with("github.copilot") || command.contains(".chat.") || command.starts_with("inlineChat."));
         import.keybindings = keybindings.into_iter().filter(|entry| !removed(entry)).collect();
     }
-    for entry in std::fs::read_dir(source.user_dir.join("snippets")).into_iter().flatten().flatten() {
+    for entry in vfs::fs::read_dir(source.user_dir.join("snippets")).into_iter().flatten().flatten() {
         let path = entry.path();
-        if path.is_file() && path.extension().is_some_and(|extension| extension == "json" || extension == "code-snippets") {
+        if vfs::is_file(&path) && path.extension().is_some_and(|extension| extension == "json" || extension == "code-snippets") {
             import.snippets.push((entry.file_name().to_string_lossy().into_owned(), path));
         }
     }
@@ -177,11 +180,11 @@ fn ui_state(database: &Path) -> Map<String, Value> {
 fn extension_ids(folder: &Path) -> Vec<String> {
     let mut ids: Vec<String> = match parse(&folder.join("extensions.json")) {
         Some(Value::Array(entries)) => entries.iter().filter_map(|entry| entry["identifier"]["id"].as_str().map(str::to_lowercase)).collect(),
-        _ => std::fs::read_dir(folder)
+        _ => vfs::fs::read_dir(folder)
             .into_iter()
             .flatten()
             .flatten()
-            .filter(|entry| entry.path().join("package.json").is_file())
+            .filter(|entry| vfs::is_file(entry.path().join("package.json")))
             .filter_map(|entry| entry.file_name().to_string_lossy().rsplit_once('-').map(|(id, _)| id.to_lowercase()))
             .collect(),
     };
@@ -199,7 +202,7 @@ pub fn extension_folder(folder: &Path, id: &str) -> Option<PathBuf> {
             None => entry["location"]["path"].is_string().then(|| PathBuf::from(crate::uri::json_fs_path(&entry["location"]))),
         };
     }
-    let children = std::fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path());
+    let children = vfs::fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path());
     // shortcut: of two versions the greater folder name wins (1.9 over 1.10), compare versions if that bites.
     children.filter(|path| parse(&path.join("package.json")).is_some_and(|manifest| exthost::extension_management::gallery_extension_id(&manifest) == id)).max()
 }
@@ -224,7 +227,7 @@ pub struct Target<'a> {
 pub fn write(import: &Import, target: &Target, configuration: &Configuration) -> Result<Written, String> {
     let mut written = Written::default();
     if !import.settings.is_empty() {
-        let mut text = std::fs::read_to_string(target.settings).unwrap_or_else(|_| "{}".into());
+        let mut text = vfs::fs::read_to_string(target.settings).unwrap_or_else(|_| "{}".into());
         let options = formatting_options(&text, configuration, target.settings);
         for (key, value) in &import.settings {
             let edits = set_property(&text, &[Segment::Key(key.clone())], Some(value), &options);
@@ -234,7 +237,7 @@ pub fn write(import: &Import, target: &Target, configuration: &Configuration) ->
         save(target.settings, &text)?;
     }
     if !import.keybindings.is_empty() {
-        let mut text = std::fs::read_to_string(target.keybindings).unwrap_or_else(|_| "[]".into());
+        let mut text = vfs::fs::read_to_string(target.keybindings).unwrap_or_else(|_| "[]".into());
         let mut existing = match json::parse(&text, &mut Vec::new(), parse_options()) {
             Some(Value::Array(existing)) => existing,
             _ => Vec::new(),
@@ -255,10 +258,10 @@ pub fn write(import: &Import, target: &Target, configuration: &Configuration) ->
     }
     for (name, path) in &import.snippets {
         let destination = target.snippets_home.join(name);
-        if destination.exists() {
+        if vfs::exists(&destination) {
             continue;
         }
-        let content = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let content = vfs::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
         write_user_data_file(&destination, &content).map_err(|error| format!("{}: {error}", destination.display()))?;
         written.snippets += 1;
     }
@@ -281,7 +284,7 @@ fn without_left_out_keybindings(import: &Import, configuration: &Configuration, 
 }
 
 fn parse(path: &Path) -> Option<Value> {
-    json::parse(&std::fs::read_to_string(path).ok()?, &mut Vec::new(), parse_options())
+    json::parse(&vfs::fs::read_to_string(path).ok()?, &mut Vec::new(), parse_options())
 }
 
 fn parse_options() -> ParseOptions {

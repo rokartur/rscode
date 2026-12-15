@@ -19,10 +19,10 @@ fn find_options_show_or_flash_when_highlighted(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-find-options-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-find-options-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, "the cat\nthe dog\nthe end").unwrap();
+    vfs::fs::write(&file, "the cat\nthe dog\nthe end").unwrap();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.open_file(file.clone(), true, window, cx);
@@ -47,5 +47,5 @@ fn find_options_show_or_flash_when_highlighted(cx: &mut TestAppContext) {
     run("actions.find", cx);
     run("editor.action.addSelectionToNextFindMatch", cx);
     assert_eq!(shown(&workbench, cx), (false, true), "a shown find widget flashes its options instead");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

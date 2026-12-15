@@ -15,8 +15,9 @@ use http_client::{
     http::header::CONTENT_LENGTH,
 };
 use image::{ImageError, ImageFormat};
+// The port's filesystem: std::fs natively, a tree in memory in the browser.
+use vfs::fs;
 use std::{
-    fs,
     io::{self, Read as _},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},

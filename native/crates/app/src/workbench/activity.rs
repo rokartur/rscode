@@ -4,9 +4,9 @@
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use gpui::{Animation, AnimationExt, AnyElement, Context, Div, InteractiveElement, IntoElement, ParentElement, Styled, Transformation, Window, div, percentage, prelude::FluentBuilder, px, relative, svg};
+use gpui::{Animation, AnimationExt, AnyElement, Context, Div, Instant, InteractiveElement, IntoElement, ParentElement, Styled, Transformation, Window, div, percentage, prelude::FluentBuilder, px, relative, svg};
 use serde_json::Value;
 
 use super::Workbench;
@@ -26,8 +26,8 @@ pub(super) fn progress_badge_icon(color: gpui::Rgba) -> AnyElement {
 fn progress_icon_path() -> &'static str {
     static PATH: OnceLock<String> = OnceLock::new();
     PATH.get_or_init(|| {
-        let path = std::env::temp_dir().join(format!("rscode-progress-badge-{}.svg", std::process::id()));
-        std::fs::write(&path, PROGRESS_ICON).expect("the temporary folder is writable");
+        let path = vfs::env::temp_dir().join(format!("rscode-progress-badge-{}.svg", vfs::process::id()));
+        vfs::fs::write(&path, PROGRESS_ICON).expect("the temporary folder is writable");
         path.to_string_lossy().into_owned()
     })
 }

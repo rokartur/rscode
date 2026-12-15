@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use web_time::UNIX_EPOCH;
 
 use gpui::{Bounds, Context, EntityInputHandler, KeyDownEvent, Pixels, UTF16Selection, Window, px};
 
@@ -99,7 +99,7 @@ impl Workbench {
     /// workingCopyHistoryTracker.ts `onDidSave`: the saved file goes into the local history with its modification
     /// time, its source from the undo stack (`resolveSourceFromUndoRedo`).
     pub(super) fn add_local_history_entry(&self, scheme: &str, path: &Path, cx: &mut Context<Self>) {
-        let Ok(metadata) = std::fs::metadata(path) else { return };
+        let Ok(metadata) = vfs::fs::metadata(path) else { return };
         let source = self.editors.model(scheme, path).and_then(|model| {
             let undo_redo = model.text_model().undo_redo.clone();
             let undo_redo = undo_redo.borrow();
@@ -138,14 +138,16 @@ impl Workbench {
         let selection = editor.selection();
         let (selection_start, selection_end) = (selection.start(), selection.end());
         let document = editor.document();
-        let lines = &document.lines[selection_start.line..=selection_end.line];
-        let first = selection_start.line;
+        let context = edit_context_lines(selection_start.line, selection_end.line, document.lines.len());
+        let first = *context.start();
+        let lines = &document.lines[context];
         let start = position_at_utf16(lines, document.eol.len(), range.start);
         let end = position_at_utf16(lines, document.eol.len(), range.end);
         let previous = if start.line + first == selection_start.line { selection_start.column.saturating_sub(start.column) } else { selection_start.column };
-        let next = match end.line + first == selection_end.line {
-            true => end.column,
-            false => lines[selection_end.line - first].chars().count(),
+        let next = match end.line + first {
+            line if line == selection_end.line => end.column,
+            line if line < selection_end.line => 0,
+            _ => lines[selection_end.line - first].chars().count(),
         };
         let next = next.saturating_sub(selection_end.column);
         (previous, next)
@@ -157,7 +159,23 @@ impl Workbench {
         let editor = self.editors.active()?;
         let selection = editor.selection();
         let document = editor.document();
-        Some((document.lines[selection.start().line..=selection.end().line].join(document.eol), selection.start(), selection.end()))
+        let context = edit_context_lines(selection.start().line, selection.end().line, document.lines.len());
+        Some((document.lines[context].join(document.eol), selection.start(), selection.end()))
+    }
+
+    /// The model positions of a UTF-16 range of the edit context's text.
+    fn edit_context_positions(&self, range: &Range<usize>) -> Option<(Position, Position)> {
+        let editor = self.editors.active()?;
+        let selection = editor.selection();
+        let document = editor.document();
+        let context = edit_context_lines(selection.start().line, selection.end().line, document.lines.len());
+        let first = *context.start();
+        let lines = &document.lines[context];
+        let position = |offset: usize| {
+            let position = position_at_utf16(lines, document.eol.len(), offset);
+            Position::new(position.line + first, position.column)
+        };
+        Some((position(range.start), position(range.end)))
     }
 }
 
@@ -182,11 +200,30 @@ impl EntityInputHandler for Workbench {
         let editor = self.editors.active()?;
         let selection = editor.selection();
         let document = editor.document();
-        let first = selection.start().line;
-        let lines = &document.lines[first..=selection.end().line];
+        let context = edit_context_lines(selection.start().line, selection.end().line, document.lines.len());
+        let first = *context.start();
+        let lines = &document.lines[context];
         let offset = |position: Position| utf16_offset(lines, document.eol.len(), Position::new(position.line - first, position.column));
         let (anchor, head) = (offset(selection.anchor), offset(selection.head));
         Some(UTF16Selection { range: anchor.min(head)..anchor.max(head), reversed: head < anchor })
+    }
+
+    /// The software keyboard moved the caret or the selection in the text mirrored for it (the space bar's trackpad,
+    /// the selection handles): the editor's selection follows.
+    fn set_selected_text_range(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focused_input(window).is_some() {
+            return;
+        }
+        let Some((start, end)) = self.edit_context_positions(&range) else { return };
+        let Some(editor) = self.editors.active_mut() else { return };
+        // The head stays the end the keyboard moved: the one that differs from the selection it had.
+        let before = editor.selection();
+        let selection = if end == before.anchor && start != before.head { Selection { anchor: end, head: start } } else { Selection { anchor: start, head: end } };
+        if selection == before {
+            return;
+        }
+        editor.set_selections(vec![selection]);
+        self.cursor_position_changed(Cursor { moved: true, source: "keyboard", reveal: Reveal::All }, cx);
     }
 
     fn marked_text_range(&self, window: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
@@ -212,7 +249,19 @@ impl EntityInputHandler for Workbench {
             self.marked_text = None;
             return;
         }
-        let range = range.or(self.marked_text.take()).map(|range| self.input_range(range));
+        let range = range.or(self.marked_text.take());
+        // An edit that reaches past the selection's lines (the software keyboard deleting a line break of the text
+        // mirrored for it) replaces its own range.
+        if let Some((start, end)) = range.as_ref().and_then(|range| self.edit_context_positions(range)) {
+            let editor = self.editors.active_mut().expect("input goes to the active editor");
+            let selection = editor.selection();
+            if start.line < selection.start().line || end.line > selection.end().line {
+                let change = editor.type_into(text, vec![(start, end)], "type");
+                self.model_content_changed(change, Cursor { moved: false, source: "keyboard", reveal: Reveal::All }, cx);
+                return;
+            }
+        }
+        let range = range.map(|range| self.input_range(range));
         // An insert at the cursor is typing: the `type` command runs auto-closing and the typed-character triggers
         // (suggest, signature help, format on type), as the textarea's input event does upstream.
         let Some((previous, next)) = range.filter(|range| *range != (0, 0)) else {
@@ -250,7 +299,12 @@ impl EntityInputHandler for Workbench {
             let selections = editor.selections.iter().map(|selection| Selection::caret(Position::new(selection.head.line, selection.head.column.saturating_sub(back)))).collect();
             editor.set_selections(selections);
         }
-        let marked_start = utf16_column(&editor.document().lines[start.line], start.column);
+        let marked_start = {
+            let (selection, document) = (editor.selection(), editor.document());
+            let context = edit_context_lines(selection.start().line.min(start.line), selection.end().line, document.lines.len());
+            let first = *context.start();
+            utf16_offset(&document.lines[context], document.eol.len(), Position::new(start.line - first, start.column))
+        };
         self.marked_text = (!new_text.is_empty()).then(|| marked_start..marked_start + new_text.encode_utf16().count());
         self.model_content_changed(change, Cursor { moved: false, source: "keyboard", reveal: Reveal::All }, cx);
     }
@@ -263,8 +317,9 @@ impl EntityInputHandler for Workbench {
         let editor = self.editors.active()?;
         let metrics = self.editor_metrics(editor, window);
         let document = editor.document();
-        let first = editor.selection().start().line;
-        let lines = &document.lines[first..=editor.selection().end().line];
+        let context = edit_context_lines(editor.selection().start().line, editor.selection().end().line, document.lines.len());
+        let first = *context.start();
+        let lines = &document.lines[context];
         let position = |offset: usize| {
             let position = position_at_utf16(lines, document.eol.len(), offset);
             Position::new(position.line + first, position.column)
@@ -288,6 +343,18 @@ impl EntityInputHandler for Workbench {
 
 #[cfg(test)]
 mod tests;
+
+/// The lines of the edit context of a selection from line `start` to `end`, of a document of `count` lines: the
+/// selection's own (nativeEditContext.ts `_getNewEditContextState`). The browser's software keyboard moves its caret
+/// and deletes only inside the text mirrored for it, so there the context is the 64-line block of the selection with
+/// the block before and after it: it changes only as the selection leaves its block.
+fn edit_context_lines(start: usize, end: usize, count: usize) -> std::ops::RangeInclusive<usize> {
+    const BLOCK: usize = 64;
+    if cfg!(not(target_family = "wasm")) {
+        return start..=end;
+    }
+    (start / BLOCK * BLOCK).saturating_sub(BLOCK)..=((end / BLOCK + 2) * BLOCK - 1).min(count.saturating_sub(1))
+}
 
 /// The UTF-16 offset of `position` in `lines` joined by an EOL of `eol` units.
 fn utf16_offset(lines: &[String], eol: usize, position: Position) -> usize {

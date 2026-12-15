@@ -100,6 +100,7 @@ impl Workbench {
         let (session_ended, ended) = oneshot::channel::<()>();
         self.watch_session_end(window_closed.clone(), inbox.waker(), ended, cx);
         let start = self.extension_host_started(cx);
+        #[cfg(not(target_family = "wasm"))]
         std::thread::Builder::new()
             .name("exthost-session".into())
             .spawn(move || {
@@ -115,6 +116,10 @@ impl Workbench {
                 let _ = session_ended.send(());
             })
             .expect("spawn exthost session thread");
+        // The browser has no thread and no process for a host: the workbench runs with its built-in contributions only,
+        // and the session stays open so nothing reports a host that ended.
+        #[cfg(target_family = "wasm")]
+        std::mem::forget((window_state, main_thread, request_sender, replies, inbox, status, window_closed, session_ended));
         serve_host_requests(requests, reply_sender, window, cx);
         serve_main_thread_requests(main_thread_requests, window, cx);
         let (activated_sender, activated) = oneshot::channel();
@@ -175,7 +180,7 @@ struct WindowState {
 /// The extension host bundle: in the app files of RSCode.app, else port/tools/build-exthost's output in the checkout.
 fn exthost_entry(app_root: &Path) -> PathBuf {
     let bundled = app_root.join("out-exthost/bootstrap-exthost.js");
-    if bundled.is_file() {
+    if vfs::is_file(&bundled) {
         return bundled;
     }
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../out-exthost/bootstrap-exthost.js")).to_path_buf()
@@ -202,7 +207,7 @@ fn run_extension_host(
     init["consoleForward"]["includeStack"] = json!(!(product::is_bundled(&app_root) && product::is_stable()));
     // StateService of main.ts: `storage.json` in the global storage folder.
     let global_storage = user_data.join("User/globalStorage");
-    std::fs::create_dir_all(&global_storage)?;
+    vfs::fs::create_dir_all(&global_storage)?;
     init["telemetryInfo"] = storage.telemetry_info(&mut FileStorage::open(&global_storage.join("storage.json")));
     if let Some(development) = &development {
         development.add_to_init_data(&mut init);

@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use config::configuration::Overrides;
 use config::indentation::creation_options;
@@ -154,7 +154,7 @@ impl TextDocument {
 
     pub fn read(path: &Path, languages: &Languages, settings: &Settings) -> std::io::Result<Self> {
         files::unc::check_unc_access(path)?;
-        let bytes = std::fs::read(path)?;
+        let bytes = vfs::fs::read(path)?;
         Ok(Self::from_bytes("file", path, &bytes, None, languages, settings))
     }
 
@@ -1966,9 +1966,9 @@ mod tests {
     #[test]
     fn the_word_at_a_column_stays_inside_its_embedded_language() {
         // model.test.ts 'getWordAtPosition at embedded language boundaries': each `x` is the inner language.
-        let folder = std::env::temp_dir().join(format!("code-gpui-word-at-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("grammar.json"), r#"{ "scopeName": "source.outer", "patterns": [{ "match": "x+", "name": "meta.embedded.inner" }] }"#).unwrap();
+        let folder = vfs::env::temp_dir().join(format!("code-gpui-word-at-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&folder).unwrap();
+        vfs::fs::write(folder.join("grammar.json"), r#"{ "scopeName": "source.outer", "patterns": [{ "match": "x+", "name": "meta.embedded.inner" }] }"#).unwrap();
         let package = serde_json::json!({ "contributes": { "grammars": [{ "language": "outerMode", "scopeName": "source.outer", "path": "grammar.json", "embeddedLanguages": { "meta.embedded.inner": "innerMode" } }] } });
         let registry = textmate::Registry::new([(folder.as_path(), &package)]);
         let mut languages = Languages::new(&[]);
@@ -1979,7 +1979,7 @@ mod tests {
         let document = editor.document();
         let words: Vec<_> = (0..=6).map(|column| document.word_at(&languages, 0, column)).collect();
         assert_eq!(words, [Some(0..3), Some(0..3), Some(0..3), Some(3..5), Some(3..5), Some(5..9), Some(5..9)]);
-        std::fs::remove_dir_all(folder).unwrap();
+        vfs::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -1997,19 +1997,19 @@ mod tests {
 
     #[test]
     fn opened_files_take_the_configured_indentation() {
-        let dir = std::env::temp_dir().join(format!("code-gpui-indentation-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-indentation-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
         let file = dir.join("a.txt");
-        std::fs::write(&file, "a\n    b\n        c\n").unwrap();
+        vfs::fs::write(&file, "a\n    b\n        c\n").unwrap();
         let read = |user_settings: &str| {
-            std::fs::write(dir.join("User/settings.json"), user_settings).unwrap();
+            vfs::fs::write(dir.join("User/settings.json"), user_settings).unwrap();
             let settings = Settings::load(config::registry::Registry::core(), dir.join("User"), None);
             TextDocument::read(&file, &Languages::new(&[]), &settings).unwrap().indentation
         };
         assert_eq!(read("{}"), Indentation { tab_size: 4, indent_size: None, insert_spaces: true });
         assert_eq!(read(r#"{ "editor.tabSize": 2, "editor.detectIndentation": false }"#), Indentation { tab_size: 2, indent_size: None, insert_spaces: true });
         assert_eq!(read(r#"{ "editor.insertSpaces": false, "editor.detectIndentation": false }"#), Indentation { tab_size: 4, indent_size: None, insert_spaces: false });
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2022,20 +2022,20 @@ mod tests {
 
     #[test]
     fn a_text_without_line_breaks_takes_the_languages_files_eol() {
-        let dir = std::env::temp_dir().join(format!("code-gpui-eol-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("User")).unwrap();
-        std::fs::write(dir.join("User/settings.json"), r#"{ "files.eol": "\r\n", "[shellscript]": { "files.eol": "\n" } }"#).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-eol-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
+        vfs::fs::write(dir.join("User/settings.json"), r#"{ "files.eol": "\r\n", "[shellscript]": { "files.eol": "\n" } }"#).unwrap();
         let settings = Settings::load(config::registry::Registry::core(), dir.join("User"), None);
         let eol = |text: &str, language: &str| TextDocument::untitled(Path::new("Untitled-1"), text, Some(language), &Languages::new(&[]), &settings).eol;
         assert_eq!(eol("", "plaintext"), "\r\n");
         assert_eq!(eol("", "shellscript"), "\n");
         assert_eq!(eol("a\nb", "plaintext"), "\n");
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_non_file_uri_keeps_its_authority() {
-        let settings = Settings::load(config::registry::Registry::core(), std::env::temp_dir().join("code-gpui-no-user"), None);
+        let settings = Settings::load(config::registry::Registry::core(), vfs::env::temp_dir().join("code-gpui-no-user"), None);
         let uri = |scheme: &str, path: &str| {
             let document = TextDocument::from_bytes(scheme, Path::new(path), b"", None, &Languages::new(&[]), &settings);
             (document.uri()["authority"].clone(), document.uri()["path"].clone(), document.uri_string())

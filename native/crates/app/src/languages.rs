@@ -194,7 +194,7 @@ impl Languages {
             }
         }
         if let (Some(location), Some(configuration)) = (location, language["configuration"].as_str()) {
-            let config = std::fs::read_to_string(location.join(configuration))
+            let config = vfs::fs::read_to_string(location.join(configuration))
                 .ok()
                 .and_then(|text| serde_json::from_str::<Value>(&strip_jsonc(&text)).ok())
                 .unwrap_or_default();

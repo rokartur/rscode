@@ -39,11 +39,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use frame::{Frame, FrameReader, FrameType, encode_frame};
 #[cfg(windows)]
 use pipe::{Listener, Stream};
+#[cfg(target_family = "wasm")]
+mod web;
+#[cfg(target_family = "wasm")]
+use web::{Listener, Stream, accept_with_timeout};
 
 /// Stops a console child (Bun, ripgrep) of the GUI-subsystem app from opening a console window on Windows.
 pub fn hide_console(command: &mut Command) {
@@ -100,7 +104,7 @@ impl Runtime {
             Runtime::Node => "node",
         };
         let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-        let bundled = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(file))).filter(|path| path.is_file());
+        let bundled = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(file))).filter(|path| vfs::is_file(&path));
         bundled.unwrap_or_else(|| PathBuf::from(name))
     }
 
@@ -285,12 +289,14 @@ impl ExtensionHost {
     pub fn start(options: HostOptions, init_data: &serde_json::Value) -> anyhow::Result<Self> {
         check_bun_version(options.runtime)?;
         #[cfg(unix)]
-        let socket_path = std::env::temp_dir().join(format!("vscode-gpui-exthost-{}-{}.sock", std::process::id(), unique()));
+        let socket_path = vfs::env::temp_dir().join(format!("vscode-gpui-exthost-{}-{}.sock", vfs::process::id(), unique()));
         // A killed earlier process with the same (reused) pid leaves its socket file; bind fails with EADDRINUSE.
         #[cfg(unix)]
-        let _ = std::fs::remove_file(&socket_path);
+        let _ = vfs::fs::remove_file(&socket_path);
         #[cfg(windows)]
         let socket_path = PathBuf::from(pipe::random_ipc_handle());
+        #[cfg(target_family = "wasm")]
+        let socket_path = PathBuf::new();
         let mut listener = Listener::bind(&socket_path)?;
 
         let mut command = host_command(options.runtime.executable());
@@ -373,7 +379,7 @@ impl Drop for ExtensionHost {
         self.terminate();
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_file(&self.socket_path);
+        let _ = vfs::fs::remove_file(&self.socket_path);
     }
 }
 
@@ -432,7 +438,7 @@ fn accept_with_timeout(listener: &mut Listener, timeout: Duration) -> anyhow::Re
 #[cfg(unix)]
 fn accept_with_timeout(listener: &mut Listener, timeout: Duration) -> anyhow::Result<Stream> {
     listener.set_nonblocking(true)?;
-    let deadline = std::time::Instant::now() + timeout;
+    let deadline = web_time::Instant::now() + timeout;
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -440,7 +446,7 @@ fn accept_with_timeout(listener: &mut Listener, timeout: Duration) -> anyhow::Re
                 return Ok(stream);
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                anyhow::ensure!(std::time::Instant::now() < deadline, "extension host did not connect within {timeout:?}");
+                anyhow::ensure!(web_time::Instant::now() < deadline, "extension host did not connect within {timeout:?}");
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(error) => return Err(error.into()),

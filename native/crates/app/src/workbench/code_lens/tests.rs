@@ -18,9 +18,9 @@ fn open(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestCon
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     // A folder per test: one test's b.ts would show in the explorer of another running at once.
-    let dir = std::env::temp_dir().join(format!("code-gpui-code-lens-{}-{:?}", std::process::id(), std::thread::current().id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.ts"), "function a() {}\n  function b() {}\nc\n").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-code-lens-{}-{:?}", vfs::process::id(), std::thread::current().id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.ts"), "function a() {}\n  function b() {}\nc\n").unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -183,7 +183,7 @@ fn a_model_shown_again_draws_its_cached_lenses_at_once(cx: &mut TestAppContext) 
         let a = workbench.editors.active().unwrap().document().path.clone();
         (a.clone(), a.with_file_name("b.ts"))
     });
-    std::fs::write(&b, "b\n").unwrap();
+    vfs::fs::write(&b, "b\n").unwrap();
     let show = |path: &std::path::Path, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| workbench.open_file(path.to_path_buf(), true, window, cx));
         cx.run_until_parked();

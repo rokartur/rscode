@@ -44,18 +44,18 @@ fn policies_read_from_the_bundle_preferences_by_their_setting_type() {
 #[test]
 fn a_file_written_under_the_watched_folder_reports_a_change_even_when_the_folder_came_later() {
     // FSEvents reports real paths: the temp dir sits behind the /var -> /private/var link.
-    let root = std::env::temp_dir().canonicalize().unwrap().join(format!("policy-watch-{}", std::process::id()));
+    let root = vfs::canonicalize(vfs::env::temp_dir()).unwrap().join(format!("policy-watch-{}", vfs::process::id()));
     let folder = root.join("Managed Preferences");
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let _ = vfs::fs::remove_dir_all(&root);
+    vfs::fs::create_dir_all(&root).unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();
     watch_policy_changes(folder.to_str().unwrap(), move || {
         let _ = sender.send(());
     });
     std::thread::sleep(std::time::Duration::from_millis(500));
-    std::fs::create_dir_all(folder.join("artur")).unwrap();
-    std::fs::write(folder.join("artur/com.rokartur.rscode.plist"), "<plist/>").unwrap();
+    vfs::fs::create_dir_all(folder.join("artur")).unwrap();
+    vfs::fs::write(folder.join("artur/com.rokartur.rscode.plist"), "<plist/>").unwrap();
     let reported = receiver.recv_timeout(std::time::Duration::from_secs(10));
-    std::fs::remove_dir_all(&root).unwrap();
+    vfs::fs::remove_dir_all(&root).unwrap();
     assert!(reported.is_ok(), "no FSEvents batch within 10s");
 }

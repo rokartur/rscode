@@ -90,11 +90,11 @@ fn open<'a>(name: &str, text: &str, user_settings: &str, cx: &'a mut TestAppCont
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-format-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), user_settings).unwrap();
-    std::fs::write(dir.join("a.txt"), text).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-format-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), user_settings).unwrap();
+    vfs::fs::write(dir.join("a.txt"), text).unwrap();
     let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (sender, receiver) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
@@ -148,7 +148,7 @@ fn selects_formatter_argument_case_insensitively(cx: &mut TestAppContext) {
     register(&workbench, DOCUMENT, vec![json!(2), json!("*"), json!({ "value": "publisher.requested" }), json!("Requested")], cx);
     run(&workbench, "editor.action.formatDocument.multiple", vec![json!({ "formatter": "PUBLISHER.REQUESTED" })], cx);
     assert_eq!(answer(&receiver, "$provideDocumentFormattingEdits", json!([]), cx), [2]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -161,7 +161,7 @@ fn format_document_applies_the_only_formatters_edits_as_one_undo_step(cx: &mut T
     assert_eq!(text(&workbench, cx), "const x = 1;");
     run(&workbench, "undo", vec![], cx);
     assert_eq!(text(&workbench, cx), "const x=1");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -175,7 +175,7 @@ fn a_range_formatter_formats_the_document_and_the_selection(cx: &mut TestAppCont
     run(&workbench, "editor.action.formatSelection", vec![], cx);
     answer(&receiver, "$provideDocumentRangeFormattingEdits", json!([edit(2, 2, 3, " = ")]), cx);
     assert_eq!(text(&workbench, cx), "a=1\nb = 2");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -189,14 +189,14 @@ fn two_formatters_without_a_default_format_nothing_and_ask_to_configure(cx: &mut
     assert_eq!(analyzed, "There are multiple formatters for ''Plain Text'' files. One of them should be configured as default formatter.");
     let status = workbench.read_with(cx, |workbench, _| workbench.language_statuses().into_iter().find(|status| status.id == "formatter.conflict"));
     assert_eq!(status.map(|status| (status.severity, status.busy)), Some((3, false)), "the Formatting language status shows the conflict");
-    std::fs::write(dir.join("User/settings.json"), r#"{ "editor.defaultFormatter": "A.TWO" }"#).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), r#"{ "editor.defaultFormatter": "A.TWO" }"#).unwrap();
     workbench.update(cx, |workbench, _| drop(workbench.settings.lock().unwrap().reload_changed_files()));
     let analyzed = workbench.read_with(cx, |workbench, _| workbench.analyze_formatter(&formatters, &key, FormattingKind::File).unwrap());
     assert_eq!(analyzed.handle, 2);
     let conflict = workbench.read_with(cx, |workbench, _| workbench.language_statuses().iter().any(|status| status.id == "formatter.conflict"));
     assert!(!conflict, "a configured default formatter ends the conflict");
     assert!(answer(&receiver, "$provideDocumentFormattingEdits", json!([]), cx).is_empty());
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -212,10 +212,10 @@ fn format_on_save_formats_after_trimming_and_before_the_final_newline(cx: &mut T
         message.args[1].clone()
     }).collect();
     assert_eq!(asked.len(), 1);
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a=1  ", "the write waits for the formatter");
+    assert_eq!(vfs::fs::read_to_string(dir.join("a.txt")).unwrap(), "a=1  ", "the write waits for the formatter");
     cx.run_until_parked();
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a = 1\n");
-    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(vfs::fs::read_to_string(dir.join("a.txt")).unwrap(), "a = 1\n");
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 // formatActionsMultiple.test.ts "Format On Type"
@@ -237,7 +237,7 @@ fn complete_on_type(workbench: &gpui::Entity<Workbench>, receiver: &Receiver<Hos
 fn on_type_applies_pending_edits_when_the_model_is_unchanged(cx: &mut TestAppContext) {
     let (dir, workbench, cx, receiver) = on_type("on-type-applies", cx);
     assert_eq!(complete_on_type(&workbench, &receiver, cx), "const x = 1;\nnext");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -246,7 +246,7 @@ fn on_type_cancels_pending_edits_after_typing_on_the_trigger_line(cx: &mut TestA
     // A space is no trigger character, so no second request.
     run(&workbench, "type", vec![json!({ "text": " " })], cx);
     assert_eq!(complete_on_type(&workbench, &receiver, cx), "const x=1; \nnext");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -258,14 +258,14 @@ fn on_type_preserves_pending_edits_after_changes_below_the_trigger_line(cx: &mut
         workbench.model_content_changed(Some(change), Cursor { moved: false, source: "api", reveal: Reveal::All }, cx);
     });
     assert_eq!(complete_on_type(&workbench, &receiver, cx), "const x = 1;\nchanged");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
 fn on_type_cancels_pending_edits_when_format_on_type_is_disabled(cx: &mut TestAppContext) {
     let (dir, workbench, cx, receiver) = on_type("on-type-disabled", cx);
-    std::fs::write(dir.join("User/settings.json"), r#"{ "editor.formatOnType": false }"#).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), r#"{ "editor.formatOnType": false }"#).unwrap();
     workbench.update(cx, |workbench, _| drop(workbench.settings.lock().unwrap().reload_changed_files()));
     assert_eq!(complete_on_type(&workbench, &receiver, cx), "const x=1;\nnext");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

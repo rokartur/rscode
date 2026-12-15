@@ -18,7 +18,7 @@ use super::{FileDialog, FileDialogLock, default_filter, default_location, filter
 
 pub(super) fn show_open_dialog(mut dialog: FileDialog, cx: &App) -> oneshot::Receiver<Vec<PathBuf>> {
     // dialogMainService.ts: "Ensure the path exists (if provided)".
-    if dialog.default_path.as_ref().is_some_and(|path| !path.exists()) {
+    if dialog.default_path.as_ref().is_some_and(|path| !vfs::exists(path)) {
         dialog.default_path = None;
     }
     show(dialog, cx, open)
@@ -139,7 +139,7 @@ mod tests {
             run(&dialog, None)
         });
         let window = crate::dialog::wait_for_dialog(&title);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let deadline = web_time::Instant::now() + std::time::Duration::from_secs(20);
         let mut label = [0u16; 64];
         // The dialog fills its controls after it is created: OK gets its label, then takes IDOK, a little later.
         let length = loop {
@@ -148,11 +148,11 @@ mod tests {
             if length > 0 {
                 break length;
             }
-            assert!(std::time::Instant::now() < deadline, "no OK label in {title}");
+            assert!(web_time::Instant::now() < deadline, "no OK label in {title}");
             std::thread::sleep(std::time::Duration::from_millis(50));
         };
         while !shown.is_finished() {
-            assert!(std::time::Instant::now() < deadline, "{title} stays open");
+            assert!(web_time::Instant::now() < deadline, "{title} stays open");
             // SAFETY: a posted message, also to a window closed meanwhile.
             let _ = unsafe { PostMessageW(Some(window), WM_COMMAND, WPARAM(IDOK.0 as usize), LPARAM(0)) };
             std::thread::sleep(std::time::Duration::from_millis(200));
@@ -163,10 +163,10 @@ mod tests {
     /// file_dialog_win.cc `ApplySettings`: the title, the `&` button label and the default path's folder and name.
     #[test]
     fn the_dialogs_pick_the_default_path_under_the_button_label() {
-        let folder = std::env::temp_dir().join(format!("file-dialog-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("a.txt"), "").unwrap();
-        let real = |path: &std::path::Path| std::fs::canonicalize(path).unwrap();
+        let folder = vfs::env::temp_dir().join(format!("file-dialog-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&folder).unwrap();
+        vfs::fs::write(folder.join("a.txt"), "").unwrap();
+        let real = |path: &std::path::Path| vfs::fs::canonicalize(path).unwrap();
         let dialog = |title: &str, default_path: PathBuf| FileDialog { title: Some(title.to_owned()), button_label: Some("&&Pick".to_owned()), filters: vec![("Text".to_owned(), vec!["txt".to_owned()])], default_path: Some(default_path), ..FileDialog::default() };
 
         let (label, picked) = accept(FileDialog { files: true, ..dialog("Open File Test", folder.join("a.txt")) }, open);
@@ -175,6 +175,6 @@ mod tests {
         assert_eq!(picked.iter().map(|path| real(path)).collect::<Vec<_>>(), [real(&folder)]);
         let (label, saved) = accept(dialog("Save Test", folder.join("b.txt")), save);
         assert_eq!((label, saved.map(|path| path.parent().map(real).unwrap().join(path.file_name().unwrap()))), ("&Pick".to_owned(), Some(real(&folder).join("b.txt"))));
-        std::fs::remove_dir_all(folder).unwrap();
+        vfs::fs::remove_dir_all(folder).unwrap();
     }
 }

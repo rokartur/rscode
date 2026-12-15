@@ -11,7 +11,7 @@ use serde_json::Value;
 /// resources/app beside the binary in the Linux and Windows folders (package-linux, package-windows), as VS Code's builds.
 #[cfg(target_os = "macos")]
 pub const BUNDLED_APP: &str = "Contents/Resources/app";
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_family = "wasm"))]
 pub const BUNDLED_APP: &str = "resources/app";
 
 /// Whether `app_root` is a packaged app's, not the VS Code tree a checkout run reads.
@@ -25,7 +25,7 @@ static OVERLAY: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_
 /// Reads `<root>/product.json`, port/product.json over it unless `bundled`, and `<root>/package.json`; a missing or
 /// broken file leaves the built-in defaults.
 pub fn load(root: &Path, bundled: bool) {
-    let read = |name: &str| std::fs::read(root.join(name)).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let read = |name: &str| vfs::fs::read(root.join(name)).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     let mut product = read("product.json").unwrap_or_else(|| Value::Object(Default::default()));
     for (key, value) in OVERLAY.as_object().expect("port/product.json is a JSON object").iter().filter(|_| !bundled) {
         product[key] = value.clone();

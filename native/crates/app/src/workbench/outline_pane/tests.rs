@@ -140,7 +140,7 @@ fn find_filters_or_highlights_the_symbols(cx: &mut TestAppContext) {
     };
     let run = |command: &str, cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
     workbench.update(cx, |workbench, _| {
-        let path = std::env::temp_dir().join("outline-find-keybindings.json");
+        let path = vfs::env::temp_dir().join("outline-find-keybindings.json");
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), path);
     });
     run("outline.collapse", cx);

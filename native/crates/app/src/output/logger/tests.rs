@@ -1,6 +1,6 @@
 //! log.test.ts `createUnexpectedErrorHandler`, and the `toErrorMessage`, `format` and spdlog rotation it relies on.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -92,19 +92,19 @@ fn console_entries_become_log_lines_like_remote_console_util() {
 
 #[test]
 fn rotating_files_move_up_one_number_and_drop_the_seventh() {
-    let dir = std::env::temp_dir().join(format!("code-gpui-log-rotate-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-log-rotate-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("renderer.log");
     for index in 0..=6 {
-        std::fs::write(rotated_name(&file, index), format!("file {index}")).unwrap();
+        vfs::fs::write(rotated_name(&file, index), format!("file {index}")).unwrap();
     }
-    std::fs::write(&file, vec![b'x'; (LOG_BYTES / ROTATING_FILES) as usize]).unwrap();
+    vfs::fs::write(&file, vec![b'x'; (LOG_BYTES / ROTATING_FILES) as usize]).unwrap();
     LogFile { path: file.clone(), rotating: true, formatted: true }.append(3, "after the rotation");
-    assert!(std::fs::read_to_string(&file).unwrap().ends_with(" [info] after the rotation\n"));
-    assert_eq!(std::fs::metadata(rotated_name(&file, 1)).unwrap().len(), LOG_BYTES / ROTATING_FILES);
-    assert_eq!(std::fs::read_to_string(rotated_name(&file, 2)).unwrap(), "file 1");
-    assert_eq!(std::fs::read_to_string(rotated_name(&file, 6)).unwrap(), "file 5");
-    assert!(!rotated_name(&file, 7).exists());
+    assert!(vfs::fs::read_to_string(&file).unwrap().ends_with(" [info] after the rotation\n"));
+    assert_eq!(vfs::fs::metadata(rotated_name(&file, 1)).unwrap().len(), LOG_BYTES / ROTATING_FILES);
+    assert_eq!(vfs::fs::read_to_string(rotated_name(&file, 2)).unwrap(), "file 1");
+    assert_eq!(vfs::fs::read_to_string(rotated_name(&file, 6)).unwrap(), "file 5");
+    assert!(!vfs::exists(rotated_name(&file, 7)));
     assert_eq!(rotated_name(&file, 3), dir.join("renderer.3.log"));
 }

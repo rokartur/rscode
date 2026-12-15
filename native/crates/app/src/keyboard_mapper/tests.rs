@@ -9,7 +9,7 @@ use crate::keybindings::parse_keybinding;
 
 pub(crate) fn fixture(name: &str) -> String {
     let path = Path::new(env!("VSCODE_SRC")).join("src/vs/workbench/services/keybinding/test/node").join(name);
-    std::fs::read_to_string(path).unwrap().replace("\r\n", "\n")
+    vfs::fs::read_to_string(path).unwrap().replace("\r\n", "\n")
 }
 
 /// `readRawMapping`: the fixture's `define({ Code: { name: 'text', nameIsDeadKey: false }, ... })` object literal.

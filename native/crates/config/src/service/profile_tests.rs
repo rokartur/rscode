@@ -21,7 +21,7 @@ struct Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        let _ = vfs::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -48,8 +48,8 @@ fn profile_files(user_home: &Path, id: &str) -> UserFiles {
 impl Fixture {
     /// The setup: the default profile and the current `temp` profile each set `applicationSetting2` and `testSetting2`.
     fn new(name: &str) -> Fixture {
-        let root = std::env::temp_dir().join(format!("config-profiles-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = vfs::env::temp_dir().join(format!("config-profiles-{name}-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&root);
         let user_home = root.join("User");
         let fixture_files = profile_files(&user_home, "temp");
         write(&user_home.join("settings.json"), &json!({ APPLICATION_2: "applicationValue", TEST_2: "userValue" }));
@@ -88,12 +88,12 @@ impl Fixture {
 }
 
 fn write(path: &Path, value: &Value) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, value.to_string()).unwrap();
+    vfs::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    vfs::fs::write(path, value.to_string()).unwrap();
 }
 
 fn read(path: &Path) -> Value {
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    serde_json::from_str(&vfs::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 #[test]

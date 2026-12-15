@@ -14,11 +14,11 @@ fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::E
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-cli-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("folder")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-cli-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("folder")).unwrap();
     for file in ["a.txt", "b.txt", "c.txt", "d.txt"] {
-        std::fs::write(dir.join(file), "one\ntwo\nthree").unwrap();
+        vfs::fs::write(dir.join(file), "one\ntwo\nthree").unwrap();
     }
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     // Closing the last window saves the windows state on Linux and Windows (lifecycle.rs `save_windows_state`), which reads AppState.
@@ -44,16 +44,16 @@ fn on_unc_host(path: &Path) -> (PathBuf, String) {
 #[cfg(unix)]
 #[test]
 fn a_command_line_path_on_a_refused_unc_host_is_left_out() {
-    let dir = std::env::temp_dir().join(format!("code-gpui-cli-unc-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-cli-unc-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "").unwrap();
     let (unc, host) = on_unc_host(&dir.join("a.txt"));
     files::unc::restrict_unc_access_on_this_thread(Some(&[]));
     assert!(command_line(&[unc.to_str().unwrap()], &dir).files.open.is_empty());
     files::unc::restrict_unc_access_on_this_thread(Some(&[&host]));
     assert_eq!(command_line(&[unc.to_str().unwrap()], &dir).files.open.len(), 1);
     files::unc::restrict_unc_access_on_this_thread(None);
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// windowsMainService.ts `onUNCHostNotAllowed`: Cancel opens nothing, Learn More asks again, Allow opens the path.
@@ -86,7 +86,7 @@ fn a_path_on_a_refused_unc_host_asks_before_it_opens(cx: &mut TestAppContext) {
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().path.clone()), unc);
     assert!(files::unc::is_unc_access_allowed(&unc));
     files::unc::restrict_unc_access_on_this_thread(None);
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 fn open(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, command_line: CommandLine) {
@@ -101,10 +101,10 @@ fn run(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, command:
 
 #[test]
 fn the_command_line_sorts_folders_files_and_the_wait_marker() {
-    let dir = std::env::temp_dir().join(format!("code-gpui-cli-sort-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("folder")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-cli-sort-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(dir.join("folder")).unwrap();
     for file in ["a.txt", "b.txt"] {
-        std::fs::write(dir.join(file), "").unwrap();
+        vfs::fs::write(dir.join(file), "").unwrap();
     }
 
     let opened = command_line(&["folder", "a.txt", "missing.txt", "missing.code-workspace", "-r", "--wait", "--waitMarkerFilePath", "/tmp/marker"], &dir);
@@ -122,7 +122,7 @@ fn the_command_line_sorts_folders_files_and_the_wait_marker() {
 
     // cli.ts sets the marker only with `--wait`.
     assert_eq!(command_line(&["a.txt", "--waitMarkerFilePath", "/tmp/marker"], &dir).files.wait_marker, None);
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[gpui::test]
@@ -154,13 +154,13 @@ fn diff_and_merge_open_their_editors(cx: &mut TestAppContext) {
 fn the_wait_marker_is_deleted_once_its_editors_close(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("wait", cx);
     let marker = dir.join("marker");
-    std::fs::write(&marker, "").unwrap();
+    vfs::fs::write(&marker, "").unwrap();
     open(&workbench, cx, command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "a.txt", "b.txt"], &dir));
 
     run(&workbench, cx, "workbench.action.closeActiveEditor");
-    assert!(marker.exists(), "one waited file is still open");
+    assert!(vfs::exists(&marker), "one waited file is still open");
     run(&workbench, cx, "workbench.action.closeActiveEditor");
-    assert!(!marker.exists());
+    assert!(!vfs::exists(&marker));
 }
 
 /// editor.ts `whenEditorClosed`: the first close of an editor of the file releases the wait, a move does not.
@@ -168,15 +168,15 @@ fn the_wait_marker_is_deleted_once_its_editors_close(cx: &mut TestAppContext) {
 fn the_wait_marker_is_deleted_when_one_of_two_editors_of_its_file_closes(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("wait-groups", cx);
     let marker = dir.join("marker");
-    std::fs::write(&marker, "").unwrap();
+    vfs::fs::write(&marker, "").unwrap();
     open(&workbench, cx, command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "a.txt"], &dir));
 
     run(&workbench, cx, "workbench.action.moveEditorToRightGroup");
-    assert!(marker.exists(), "a move is not a close");
+    assert!(vfs::exists(&marker), "a move is not a close");
     run(&workbench, cx, "workbench.action.splitEditor");
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order().len()), 2);
     run(&workbench, cx, "workbench.action.closeActiveEditor");
-    assert!(!marker.exists());
+    assert!(!vfs::exists(&marker));
 }
 
 /// editor.ts `whenEditorClosed`: a file still dirty when its editor closes keeps the marker until it is saved
@@ -185,36 +185,36 @@ fn the_wait_marker_is_deleted_when_one_of_two_editors_of_its_file_closes(cx: &mu
 fn the_wait_marker_waits_for_the_dirty_file_to_be_saved(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("wait-dirty", cx);
     let marker = dir.join("marker");
-    std::fs::write(&marker, "").unwrap();
+    vfs::fs::write(&marker, "").unwrap();
     open(&workbench, cx, command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "a.txt"], &dir));
     run(&workbench, cx, "workbench.action.splitEditor");
     workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("type", vec![serde_json::json!({ "text": "x" })], window, cx));
     run(&workbench, cx, "workbench.action.closeActiveEditor");
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.groups_in_grid_order().len()), 1, "a tab open in another group closes without asking");
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("a.txt")).unwrap().is_dirty()));
-    assert!(marker.exists(), "the file is still dirty");
+    assert!(vfs::exists(&marker), "the file is still dirty");
     run(&workbench, cx, "workbench.action.files.save");
-    assert!(!marker.exists());
+    assert!(!vfs::exists(&marker));
 }
 
 #[gpui::test]
 fn the_wait_marker_is_deleted_when_the_window_closes(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("wait-window", cx);
     let marker = dir.join("marker");
-    std::fs::write(&marker, "").unwrap();
+    vfs::fs::write(&marker, "").unwrap();
     // windowsMainService.ts: a `--wait` with nothing to open waits for the window.
     open(&workbench, cx, command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy()], &dir));
-    assert!(marker.exists());
+    assert!(vfs::exists(&marker));
 
     run(&workbench, cx, "workbench.action.closeWindow");
-    assert!(!marker.exists());
+    assert!(!vfs::exists(&marker));
 }
 
 #[gpui::test]
 fn a_missing_file_opens_untitled_and_is_created_on_save(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("missing", cx);
     let marker = dir.join("marker");
-    std::fs::write(&marker, "").unwrap();
+    vfs::fs::write(&marker, "").unwrap();
     open(&workbench, cx, command_line(&["--wait", "--waitMarkerFilePath", &marker.to_string_lossy(), "new.txt"], &dir));
     let opened = workbench.read_with(cx, |workbench, _| {
         let editor = workbench.editors.active().unwrap();
@@ -223,10 +223,10 @@ fn a_missing_file_opens_untitled_and_is_created_on_save(cx: &mut TestAppContext)
     assert_eq!(opened, ("untitled".to_string(), dir.join("new.txt"), true));
 
     run(&workbench, cx, "workbench.action.files.save");
-    assert!(dir.join("new.txt").exists());
-    assert!(marker.exists(), "the saved file is still open");
+    assert!(vfs::exists(dir.join("new.txt")));
+    assert!(vfs::exists(&marker), "the saved file is still open");
     run(&workbench, cx, "workbench.action.closeActiveEditor");
-    assert!(!marker.exists());
+    assert!(!vfs::exists(&marker));
 }
 
 /// `URI.parse` is not strict: a missing scheme is `file`.
@@ -289,7 +289,7 @@ fn a_command_line_path_is_sanitized() {
 /// `doResolveFilePath` sanitizes a command line path before the disk check, so a file to create has its sanitized path.
 #[test]
 fn a_command_line_file_to_create_is_sanitized() {
-    let cwd = std::env::temp_dir().join(format!("rscode-cli-create-{}", std::process::id()));
+    let cwd = vfs::env::temp_dir().join(format!("rscode-cli-create-{}", vfs::process::id()));
     let paths = ["new/../n.txt", "n.txt/"].map(|arg| command_line(&[arg], &cwd).files.open[0].path.clone().into_os_string());
     assert_eq!(paths, [cwd.join("n.txt").into_os_string(), cwd.join("n.txt").into_os_string()]);
 }

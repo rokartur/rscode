@@ -8,10 +8,10 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-tree-sitter.workspace = true
-wasmtime = { workspace = true, features = ["cache"] }
 
 [dev-dependencies]
+vfs = { path = "../vfs" }
+web-time = "1.1.0"
 bench_metrics.workspace = true
 config = { path = "../config" }
 criterion.workspace = true
@@ -21,3 +21,10 @@ textmate = { path = "../textmate" }
 [[bench]]
 name = "tokenization"
 harness = false
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+tree-sitter.workspace = true
+wasmtime = { workspace = true, features = ["cache"] }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+tree-sitter = "0.27.2"

@@ -93,10 +93,10 @@ fn a_line_past_the_tokenization_limit_is_tokenized_for_the_inspector() {
     let extensions = exthost::scan::scan_builtin_extensions(&app_root.join("extensions")).unwrap();
     let languages = Languages::new(&extensions);
     let theme = load_theme(&extensions, "Dark Modern").unwrap();
-    let path = std::env::temp_dir().join(format!("code-gpui-inspect-long-{}.ts", std::process::id()));
-    std::fs::write(&path, format!("let a = 1;\n// {}\n", "x".repeat(20_001))).unwrap();
+    let path = vfs::env::temp_dir().join(format!("code-gpui-inspect-long-{}.ts", vfs::process::id()));
+    vfs::fs::write(&path, format!("let a = 1;\n// {}\n", "x".repeat(20_001))).unwrap();
     let document = TextDocument::read(&path, &languages, &crate::default_settings().lock().unwrap()).unwrap();
-    std::fs::remove_file(&path).unwrap();
+    vfs::fs::remove_file(&path).unwrap();
     let position = Position::new(1, 4);
     let inspection = inspect(&document, position, &theme, None, textmate_at(&document, position)).expect("a TextMate token");
     assert_eq!(&inspection.tables[0][..2], &[row("language", "typescript"), row("standard token type", "Comment")]);
@@ -108,10 +108,10 @@ fn a_typescript_comment_shows_its_scopes_innermost_first_and_the_theme_comment_r
     let extensions = exthost::scan::scan_builtin_extensions(&app_root.join("extensions")).unwrap();
     let languages = Languages::new(&extensions);
     let theme = load_theme(&extensions, "Dark Modern").unwrap();
-    let path = std::env::temp_dir().join(format!("code-gpui-inspect-tokens-{}.ts", std::process::id()));
-    std::fs::write(&path, "let a = 1;\n// note\n").unwrap();
+    let path = vfs::env::temp_dir().join(format!("code-gpui-inspect-tokens-{}.ts", vfs::process::id()));
+    vfs::fs::write(&path, "let a = 1;\n// note\n").unwrap();
     let document = TextDocument::read(&path, &languages, &crate::default_settings().lock().unwrap()).unwrap();
-    std::fs::remove_file(&path).unwrap();
+    vfs::fs::remove_file(&path).unwrap();
 
     let inspection = inspect(&document, Position::new(1, 4), &theme, None, textmate_at(&document, Position::new(1, 4))).unwrap();
     assert_eq!(inspection.text, "\u{00B7}note");
@@ -129,10 +129,10 @@ fn a_semantic_token_adds_its_table_and_strikes_the_textmate_rule_it_overrides() 
     let extensions = exthost::scan::scan_builtin_extensions(&app_root.join("extensions")).unwrap();
     let languages = Languages::new(&extensions);
     let theme = load_theme(&extensions, "Dark Modern").unwrap();
-    let path = std::env::temp_dir().join(format!("code-gpui-inspect-semantic-{}.ts", std::process::id()));
-    std::fs::write(&path, "const answer = 1;\n").unwrap();
+    let path = vfs::env::temp_dir().join(format!("code-gpui-inspect-semantic-{}.ts", vfs::process::id()));
+    vfs::fs::write(&path, "const answer = 1;\n").unwrap();
     let document = TextDocument::read(&path, &languages, &crate::default_settings().lock().unwrap()).unwrap();
-    std::fs::remove_file(&path).unwrap();
+    vfs::fs::remove_file(&path).unwrap();
     let legend = SemanticTokensLegend { token_types: vec!["variable".into()], token_modifiers: vec!["declaration".into(), "readonly".into()] };
     // `answer` at 0:6, a variable declaration, which Dark Modern colors apart from the TextMate constant.
     let tokens = (vec![0, 6, 6, 0, 0b01], legend);
@@ -152,11 +152,11 @@ fn a_semantic_token_adds_its_table_and_strikes_the_textmate_rule_it_overrides() 
 
 /// `document` with the backend's loop run inline, each step's result taken as the main thread takes it.
 fn tree_sitter_document(languages: &Languages, user_settings: &str, path: &str, language: &str, text: &str) -> TextDocument {
-    let dir = std::env::temp_dir().join(format!("code-gpui-inspect-tree-sitter-{}{}", std::process::id(), path.replace('/', "-")));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("settings.json"), user_settings).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-inspect-tree-sitter-{}{}", vfs::process::id(), path.replace('/', "-")));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("settings.json"), user_settings).unwrap();
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.clone(), None);
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
     let document = TextDocument::from_text("file", Path::new(path), text, "utf8".into(), Some(language), languages, &settings);
     assert!(document.tokens.is_tree_sitter());
     while let Some(job) = document.tokens.next_tree_sitter_job() {
@@ -217,11 +217,11 @@ fn the_command_toggles_the_widget_and_escape_or_another_model_stops_it(cx: &mut 
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-inspect-tokens-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-inspect-tokens-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let (first, second) = (dir.join("a.txt"), dir.join("b.txt"));
-    std::fs::write(&first, "a b\n").unwrap();
-    std::fs::write(&second, "c\n").unwrap();
+    vfs::fs::write(&first, "a b\n").unwrap();
+    vfs::fs::write(&second, "c\n").unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
     let toggle = |cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("editor.action.inspectTMScopes", vec![], window, cx));
     let shown = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.inspect_tokens.shown.is_some());
@@ -242,5 +242,5 @@ fn the_command_toggles_the_widget_and_escape_or_another_model_stops_it(cx: &mut 
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(second.clone(), true, window, cx));
     cx.run_until_parked();
     assert!(!shown(cx), "another model stops it");
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }

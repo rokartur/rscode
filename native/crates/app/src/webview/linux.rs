@@ -832,8 +832,8 @@ struct ProxyState {
 /// One proxy connection: `CONNECT host:port`, then the host page or resources over TLS, or a tunnel to another host.
 async fn serve(connection: gio::SocketConnection, state: Rc<ProxyState>) {
     let client = connection.remote_address().ok().and_then(|address| address.downcast::<gio::InetSocketAddress>().ok()).map(SocketAddr::from);
-    let uid = std::fs::metadata("/proc/self").map(|metadata| metadata.uid());
-    let table = std::fs::read_to_string("/proc/net/tcp").unwrap_or_default();
+    let uid = vfs::fs::metadata("/proc/self").map(|metadata| metadata.uid());
+    let table = vfs::fs::read_to_string("/proc/net/tcp").unwrap_or_default();
     // Any local user can reach a loopback port; only WebKit's network process, ours, gets an answer.
     let (Some(SocketAddr::V4(client)), Ok(uid)) = (client, uid) else { return };
     if !is_own_connection(&table, client, state.port, uid) {

@@ -25,13 +25,13 @@ use crate::workbench::workspace_editing::{file_folder_to_add, uri_folder_to_add}
 fn workspace_folder_locations_go_to_the_host_once_it_asks(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-folder-locations-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = vfs::env::temp_dir().join(format!("rscode-folder-locations-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
     for folder in ["User", "a", "b"] {
-        std::fs::create_dir_all(dir.join(folder)).unwrap();
+        vfs::fs::create_dir_all(dir.join(folder)).unwrap();
     }
     let file = dir.join("w.code-workspace");
-    std::fs::write(&file, r#"{ "folders": [{ "path": "a" }] }"#).unwrap();
+    vfs::fs::write(&file, r#"{ "folders": [{ "path": "a" }] }"#).unwrap();
     let workspace = Workspace::open(file);
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (sender, messages) = std::sync::mpsc::channel();
@@ -58,21 +58,21 @@ fn workspace_folder_locations_go_to_the_host_once_it_asks(cx: &mut TestAppContex
     workbench.update(cx, |workbench, cx| workbench.stop_extension_host(cx));
     drop(workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 1, Vec::new(), false, window, cx)));
     assert!(locations().is_empty(), "a new host has not asked");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
 fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings_and_host(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-workspace-editing-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-workspace-editing-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
     for folder in ["User", "a", "b/.vscode", "c"] {
-        std::fs::create_dir_all(dir.join(folder)).unwrap();
+        vfs::fs::create_dir_all(dir.join(folder)).unwrap();
     }
-    std::fs::write(dir.join("b/.vscode/settings.json"), r#"{ "files.trimFinalNewlines": true }"#).unwrap();
+    vfs::fs::write(dir.join("b/.vscode/settings.json"), r#"{ "files.trimFinalNewlines": true }"#).unwrap();
     let file = dir.join("w.code-workspace");
-    std::fs::write(&file, "{\n\t\"folders\": [\n\t\t{\n\t\t\t\"path\": \"a\"\n\t\t}\n\t]\n}").unwrap();
+    vfs::fs::write(&file, "{\n\t\"folders\": [\n\t\t{\n\t\t\t\"path\": \"a\"\n\t\t}\n\t]\n}").unwrap();
     let workspace = Workspace::open(file.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (sender, messages) = std::sync::mpsc::channel();
@@ -83,7 +83,7 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
 
     let added = workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(1, 0, vec![file_folder_to_add(dir.join("b/"), Some("B".into())), file_folder_to_add(dir.join("a"), None)], false, window, cx));
     assert_eq!(added, Ok(()));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n\t\"folders\": [\n\t\t{\n\t\t\t\"path\": \"a\"\n\t\t},\n\t\t{\n\t\t\t\"name\": \"B\",\n\t\t\t\"path\": \"b\"\n\t\t}\n\t]\n}");
+    assert_eq!(vfs::fs::read_to_string(&file).unwrap(), "{\n\t\"folders\": [\n\t\t{\n\t\t\t\"path\": \"a\"\n\t\t},\n\t\t{\n\t\t\t\"name\": \"B\",\n\t\t\t\"path\": \"b\"\n\t\t}\n\t]\n}");
     assert_eq!(folder_names(cx), ["a", "B"]);
     let mut watched = workbench.read_with(cx, |workbench, _| workbench.text_files.watcher.as_ref().map(files::watcher::Watcher::roots)).unwrap();
     watched.sort();
@@ -104,7 +104,7 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
     let watched = workbench.read_with(cx, |workbench, _| workbench.text_files.watcher.as_ref().map(files::watcher::Watcher::roots));
     assert_eq!(watched, Some(vec![dir.join("a")]));
 
-    std::fs::write(&file, r#"{ "folders": [{ "path": "a" }, { "path": "c" }] }"#).unwrap();
+    vfs::fs::write(&file, r#"{ "folders": [{ "path": "a" }, { "path": "c" }] }"#).unwrap();
     workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
     assert_eq!(folder_names(cx), ["a", "c"], "an edit of the workspace file on disk changes the folders");
 
@@ -131,13 +131,13 @@ fn folders_added_and_removed_in_a_workspace_reach_its_file_the_explorer_settings
 fn removing_a_root_takes_the_folder_in_the_arguments_path_case_only(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-two-case-roots-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = vfs::env::temp_dir().join(format!("rscode-two-case-roots-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
     for folder in ["User", "Folder", "folder"] {
-        std::fs::create_dir_all(dir.join(folder)).unwrap();
+        vfs::fs::create_dir_all(dir.join(folder)).unwrap();
     }
     let file = dir.join("w.code-workspace");
-    std::fs::write(&file, json!({ "folders": [{ "path": "Folder" }, { "path": "folder" }] }).to_string()).unwrap();
+    vfs::fs::write(&file, json!({ "folders": [{ "path": "Folder" }, { "path": "folder" }] }).to_string()).unwrap();
     let workspace = Workspace::open(file);
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
@@ -148,7 +148,7 @@ fn removing_a_root_takes_the_folder_in_the_arguments_path_case_only(cx: &mut Tes
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("removeRootFolder", vec![Uri::file(&dir.join("Folder").to_string_lossy()).to_json()], window, cx)));
     cx.run_until_parked();
     assert_eq!(folder_names(cx), left);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// mainThreadWorkspace.ts `$updateWorkspaceFolders` with a folder of a file system provider (the fsprovider sample's
@@ -157,13 +157,13 @@ fn removing_a_root_takes_the_folder_in_the_arguments_path_case_only(cx: &mut Tes
 fn an_extension_adds_a_folder_of_its_file_system_provider(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-provider-folder-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = vfs::env::temp_dir().join(format!("rscode-provider-folder-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
     for folder in ["User", "a"] {
-        std::fs::create_dir_all(dir.join(folder)).unwrap();
+        vfs::fs::create_dir_all(dir.join(folder)).unwrap();
     }
     let file = dir.join("w.code-workspace");
-    std::fs::write(&file, r#"{ "folders": [{ "path": "a" }] }"#).unwrap();
+    vfs::fs::write(&file, r#"{ "folders": [{ "path": "a" }] }"#).unwrap();
     let workspace = Workspace::open(file.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
@@ -174,7 +174,7 @@ fn an_extension_adds_a_folder_of_its_file_system_provider(cx: &mut TestAppContex
     cx.executor().allow_parking();
     let added = workbench.update_in(cx, |workbench, window, cx| workbench.api_update_workspace_folders(&args, window, cx));
     assert!(matches!(added, Outcome::Ready(Ok(_))));
-    let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&vfs::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(stored["folders"], json!([{ "name": "MemFS", "uri": "memfs:/" }, { "path": "a" }]));
     let folders = workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| (folder.name.clone(), folder.uri().scheme.clone())).collect::<Vec<_>>());
     assert_eq!(folders, [("MemFS".to_string(), "memfs".to_string()), ("a".to_string(), "file".to_string())]);
@@ -182,9 +182,9 @@ fn an_extension_adds_a_folder_of_its_file_system_provider(cx: &mut TestAppContex
     let args = [json!("vscode.memfs"), json!(2), json!(0), json!([{ "uri": { "$mid": 1, "scheme": "memfs", "path": "/x/" } }])];
     let added = workbench.update_in(cx, |workbench, window, cx| workbench.api_update_workspace_folders(&args, window, cx));
     assert!(matches!(added, Outcome::Ready(Ok(_))));
-    let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&vfs::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(stored["folders"][2], json!({ "uri": "memfs:/x" }));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// nativeWorkspaceEditingService.ts `enterWorkspace`: a folder added to a folder window enters an untitled workspace
@@ -194,10 +194,10 @@ fn an_extension_adds_a_folder_of_its_file_system_provider(cx: &mut TestAppContex
 fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-enter-workspace-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = vfs::env::temp_dir().join(format!("rscode-enter-workspace-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
     for folder in ["user-data/User", "a", "b", "extensions"] {
-        std::fs::create_dir_all(dir.join(folder)).unwrap();
+        vfs::fs::create_dir_all(dir.join(folder)).unwrap();
     }
     let user_data = dir.join("user-data");
     let workspace = Workspace::folder(dir.join("a"));
@@ -237,7 +237,7 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().file.clone()), Some(target.clone()));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.window_title()), "saved (Workspace)");
-    assert!(!untitled.exists(), "entering the saved workspace deletes the untitled one");
+    assert!(!vfs::exists(&untitled), "entering the saved workspace deletes the untitled one");
     assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
 }
 
@@ -254,10 +254,10 @@ fn replacing_the_single_folder(name: &str, window_on: impl Fn(&Path) -> Workspac
 fn changing_the_folders_of(name: &str, window_on: impl Fn(&Path) -> Workspace, change: impl FnOnce(&Path, &mut Workbench, &mut gpui::Window, &mut gpui::Context<Workbench>) -> Result<(), String>, cx: &mut TestAppContext) -> (std::path::PathBuf, Vec<String>, Vec<String>) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-replace-single-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = vfs::env::temp_dir().join(format!("rscode-replace-single-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
     for folder in ["user-data/User", "a", "b", "extensions"] {
-        std::fs::create_dir_all(dir.join(folder)).unwrap();
+        vfs::fs::create_dir_all(dir.join(folder)).unwrap();
     }
     let user_data = dir.join("user-data");
     let workspace = window_on(&dir.join("a"));
@@ -276,10 +276,10 @@ fn changing_the_folders_of(name: &str, window_on: impl Fn(&Path) -> Workspace, c
         let workspace = workbench.workspace().unwrap();
         (workspace.folders.iter().map(|folder| folder.name.clone()).collect(), workspace.file.clone())
     });
-    let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file.expect("the window entered a workspace")).unwrap()).unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&vfs::fs::read_to_string(file.expect("the window entered a workspace")).unwrap()).unwrap();
     let paths = stored["folders"].as_array().unwrap().iter().map(|folder| folder["path"].as_str().unwrap().to_owned()).collect();
     // Windows cannot remove a folder while the live workbench holds a file in it.
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
     (dir, names, paths)
 }
 
@@ -319,7 +319,7 @@ fn a_new_workspace_keeps_the_window_profile(cx: &mut TestAppContext) {
     use crate::user_data_profile::UserDataProfilesService;
     let user_data = crate::workbench::user_data_profile::tests::profiles_service(&crate::test_name(), cx);
     let dir = user_data.join("folders");
-    std::fs::create_dir_all(dir.join("a")).unwrap();
+    vfs::fs::create_dir_all(dir.join("a")).unwrap();
     cx.update(|cx| {
         let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
         cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
@@ -362,18 +362,18 @@ fn workbench_with_a_vfs_folder_and<'a>(name: &str, local: &[&str], cx: &'a mut T
 fn workbench_with_folders<'a>(name: &str, folders: &[&str], user_settings: serde_json::Value, cx: &'a mut TestAppContext) -> (std::path::PathBuf, gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-vfs-folder-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), user_settings.to_string()).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-vfs-folder-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), user_settings.to_string()).unwrap();
     for folder in folders {
-        std::fs::create_dir_all(dir.join(folder).join(".vscode")).unwrap();
-        std::fs::create_dir_all(dir.join(folder).join("sub")).unwrap();
-        std::fs::write(dir.join(folder).join("sub/marker.json"), "{}").unwrap();
-        std::fs::write(dir.join(folder).join(".vscode/extensions.json"), json!({ "recommendations": [format!("pub.{folder}")] }).to_string()).unwrap();
+        vfs::fs::create_dir_all(dir.join(folder).join(".vscode")).unwrap();
+        vfs::fs::create_dir_all(dir.join(folder).join("sub")).unwrap();
+        vfs::fs::write(dir.join(folder).join("sub/marker.json"), "{}").unwrap();
+        vfs::fs::write(dir.join(folder).join(".vscode/extensions.json"), json!({ "recommendations": [format!("pub.{folder}")] }).to_string()).unwrap();
     }
     let tasks = json!({ "version": "2.0.0", "tasks": [{ "label": "ws", "type": "shell", "command": "echo" }] });
-    std::fs::write(dir.join("w.code-workspace"), json!({ "folders": [], "tasks": tasks }).to_string()).unwrap();
+    vfs::fs::write(dir.join("w.code-workspace"), json!({ "folders": [], "tasks": tasks }).to_string()).unwrap();
     let folder = |name: &&str| match *name {
         "vfs" => config::workspace::WorkspaceFolder::new(Uri::new("vscode-vfs", "github", &Uri::file(&dir.join("vfs").to_string_lossy()).path, "", "").unwrap(), "vfs".into()),
         name => config::workspace::WorkspaceFolder::file(dir.join(name), name.into()),
@@ -416,7 +416,7 @@ fn removing_roots_takes_the_focused_selection_and_never_an_editor_that_is_not_th
     assert_eq!(roots(&workbench, cx), other_case, "the active file editor compares as the argument does");
     let argument = workbench.update_in(cx, |workbench, window, _| workbench.selected_roots(&[Uri::file(&dir.join("Folder").to_string_lossy()).to_json()], window).into_iter().map(|folder| folder.name).collect::<Vec<_>>());
     assert_eq!(argument, other_case);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A folder of another scheme is read by its file system provider (none here), never from the disk at its path:
@@ -451,7 +451,7 @@ fn disk_readers_leave_out_a_folder_of_another_scheme(cx: &mut TestAppContext) {
     assert_eq!(selected, (Vec::new(), vec![vfs]), "Reveal in Finder never reveals the local folder at the vfs folder's path");
     let task_folders: Vec<_> = workbench.update(cx, |workbench, _| workbench.configured_tasks().into_iter().map(|task| task.workspace_folder).collect());
     assert_eq!(task_folders, [Some(folder)], "the workspace file's task gets the file folder only");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// `${workspaceFolder}` without a folder: terminalTaskSystem.ts `_executeCommand` gives a task `folders[0]`, of any
@@ -470,7 +470,7 @@ fn without_a_folder_a_task_takes_the_first_folder_and_send_sequence_a_file_folde
         workbench.terminal_view.instance(id).unwrap().launch.args.clone()
     });
     assert_eq!(args, [vfs.to_string_lossy()], "a task: the first folder, the vfs one");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
     let (dir, workbench, cx) = workbench_with_folders("send-vfs-only", &["vfs"], json!({}), cx);
     // terminal.sendSequence.contribution.ts resolves only `if (instance)`: no terminal, no error.
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.terminal.sendSequence", vec![json!({ "text": "${workspaceFolder}" })], window, cx)));
@@ -482,7 +482,7 @@ fn without_a_folder_a_task_takes_the_first_folder_and_send_sequence_a_file_folde
     assert_eq!(send_workspace_folder(&dir, &workbench, cx), "", "send sequence: nothing without a file folder");
     let errors = workbench.update(cx, |workbench, _| workbench.notifications.model.items.drain(..).map(|item| item.message.raw).collect::<Vec<_>>());
     assert_eq!(errors, ["Variable workspaceFolder can not be resolved. Please open a folder."]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// historyService.ts `getLastActiveWorkspaceRoot` takes `getWorkspaceFolder` of the last editor: the nearest folder,
@@ -492,7 +492,7 @@ fn send_sequence_takes_the_nearest_folder_of_the_last_editor(cx: &mut TestAppCon
     let (dir, workbench, cx) = workbench_with_folders("nearest-root", &["folder", "folder/sub"], json!({}), cx);
     workbench.update(cx, |workbench, _| workbench.quick_access.editor_history.entries.insert(0, dir.join("folder/sub/sub/marker.json")));
     assert_eq!(send_workspace_folder(&dir, &workbench, cx), dir.join("folder/sub").to_string_lossy());
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// What `workbench.action.terminal.sendSequence` of `${workspaceFolder}` sends to a new active terminal.
@@ -523,7 +523,7 @@ fn a_walkthrough_restores_in_the_folder_of_its_uri(cx: &mut TestAppContext) {
     };
     assert!(!restores(crate::editor_history::file_uri_string(&dir.join("vfs")), cx), "the local folder at the same path is another folder");
     assert!(restores(vfs, cx), "the vscode-vfs folder's own URI");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The label, description and handle of each row the open quick pick shows.
@@ -545,13 +545,13 @@ fn labels(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext)
 fn the_startup_readme_comes_from_a_file_folder_only(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with_a_vfs_folder("readme", cx);
     for folder in ["vfs", "folder"] {
-        std::fs::write(dir.join(folder).join("README.txt"), "readme").unwrap();
+        vfs::fs::write(dir.join(folder).join("README.txt"), "readme").unwrap();
     }
     workbench.update_in(cx, |workbench, window, cx| workbench.open_readme(window, cx));
     cx.run_until_parked();
     let open = |folder: &str, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join(folder).join("README.txt")).is_some());
     assert_eq!((open("folder", cx), open("vfs", cx)), (true, false));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// snippetsService.ts workspace snippet files live in a folder's `.vscode` on the disk: Configure Snippets offers a
@@ -563,7 +563,7 @@ fn configure_snippets_offers_a_file_folder_only(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let new_files: Vec<String> = labels(&workbench, cx).into_iter().filter(|label| label.starts_with("New Snippets file for")).collect();
     assert_eq!(new_files, ["New Snippets file for 'folder'..."]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// taskService `_runConfigureTasks` and `$createTaskId`: a first folder of another scheme has no tasks.json on the
@@ -571,14 +571,14 @@ fn configure_snippets_offers_a_file_folder_only(cx: &mut TestAppContext) {
 #[gpui::test]
 fn tasks_take_no_folder_of_another_scheme(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with_a_vfs_folder("tasks", cx);
-    std::fs::write(dir.join("vfs/.vscode/tasks.json"), "{}").unwrap();
+    vfs::fs::write(dir.join("vfs/.vscode/tasks.json"), "{}").unwrap();
     workbench.update_in(cx, |workbench, window, cx| workbench.show_configure_tasks(Vec::new(), window, cx));
     cx.run_until_parked();
     assert_eq!(labels(&workbench, cx), ["Create tasks.json file from template"], "not Open: the vfs folder's tasks.json is not read from the disk");
     let dto = json!({ "name": "build", "definition": { "type": "npm", "script": "build" }, "source": { "label": "npm", "extensionId": "vscode.npm" }, "execution": { "commandLine": "npm run build" }, "problemMatchers": [] });
     let task = workbench.read_with(cx, |workbench, _| workbench.task_from_dto(&dto)).expect("a task");
     assert_eq!((task.label.as_str(), task.workspace_folder), ("npm: build", None));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// externalTerminal.contribution.ts `openNativeConsole`: a picked folder of another scheme is no cwd, the active
@@ -595,7 +595,7 @@ fn the_native_console_opens_in_the_active_file_folder_for_a_folder_of_another_sc
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.acceptSelectedQuickOpenItem", vec![], window, cx)));
     cx.run_until_parked();
     assert_eq!(futures::executor::block_on(cwd), Some(Some(dir.join("folder/sub"))));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// workspaceExtensionsConfig.ts reads and writes a folder's extensions.json through the file service: the folder
@@ -617,7 +617,7 @@ fn recommendation_pickers_list_file_folders_only(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let folder = || Some("Workspace Folder".to_owned());
     assert_eq!(picks(&workbench, cx), [("folder".into(), folder(), 0), ("other".into(), folder(), 1), ("Workspace".into(), None, 2)]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// workspaceExtensionsConfig.ts `pickWorkspaceOrFolders`: the toggle's picks are pickable (`canPickMany`), so
@@ -638,7 +638,7 @@ fn accepting_a_recommendation_toggle_pick_writes_the_checked_folder(cx: &mut Tes
     assert_eq!(recommended("folder"), ["pub.folder"]);
     let workspace = crate::extension_recommendations::read_workspace_file_config(&dir.join("w.code-workspace")).and_then(|config| config.recommendations);
     assert_eq!(workspace, Some(vec!["pub.new".to_owned()]));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// abstractTaskService.ts `_runConfigureTasks`: with only user tasks configured the template entry shows too
@@ -650,7 +650,7 @@ fn configure_tasks_offers_the_template_with_user_tasks_only(cx: &mut TestAppCont
     workbench.update_in(cx, |workbench, window, cx| workbench.show_configure_tasks(vec![user], window, cx));
     cx.run_until_parked();
     assert_eq!(labels(&workbench, cx), ["u", "Create tasks.json file from template"]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// historyService.ts `getLastActiveWorkspaceRoot`: the folder of the active `file` editor, not the first folder.
@@ -661,7 +661,7 @@ fn the_last_active_workspace_root_is_the_active_files_folder(cx: &mut TestAppCon
     cx.run_until_parked();
     let root = workbench.read_with(cx, |workbench, _| workbench.last_active_workspace_root());
     assert_eq!(root, Some(dir.join("other").to_string_lossy().into_owned()));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// opener.contribution.ts `WorkbenchOpenerContribution`: a link to a folder inside the workspace reveals it in the
@@ -675,7 +675,7 @@ fn a_link_to_a_folder_in_the_workspace_reveals_it_in_the_explorer(cx: &mut TestA
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().focused.clone()), Some(sub));
     assert_eq!(futures::executor::block_on(opened).unwrap(), Ok(json!(true)));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// terminalInstance.ts `description` (`terminal.integrated.tabs.description`): `${workspaceFolderName}` is the folder
@@ -690,7 +690,7 @@ fn a_terminal_description_names_the_folder_of_its_launch(cx: &mut TestAppContext
         workbench.terminal_description(&instance)
     });
     assert_eq!(description, "other");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// environmentVariableCollection.ts `applyToProcessEnvironment`: a mutator scoped to a workspace folder applies to a
@@ -707,7 +707,7 @@ fn a_folder_scoped_environment_mutator_applies_in_its_folder_only(cx: &mut TestA
     };
     assert_eq!(scoped(dir.join("other/sub"), cx).as_deref(), Some("other"));
     assert_eq!(scoped(dir.join("folder/sub"), cx), None);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// explorerView.ts `onContextMenu`: below the rows of several folders the menu's argument is an empty object.
@@ -717,7 +717,7 @@ fn the_explorer_empty_space_menu_takes_no_folder_of_several(cx: &mut TestAppCont
     workbench.update_in(cx, |workbench, window, cx| workbench.show_explorer_context_menu(None, gpui::Point::default(), window, cx));
     let args = workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().expect("the Explorer menu").args.clone());
     assert_eq!(args, [json!({}), json!([])]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A local path is inside a folder only by its `file` URI (`isInsideWorkspace`, `getWorkspaceFolder`), never inside a
@@ -785,7 +785,7 @@ fn a_local_path_is_never_inside_a_folder_of_another_scheme(cx: &mut TestAppConte
     assert_eq!(reveal_with_active(files::user_data::SCHEME, cx).0, [folder.clone()], "a user data editor is no `file` editor either");
     assert_eq!(link(&folder.join("sub"), cx), [folder.join("sub")], "a link to a file folder's folder reveals it");
     assert_eq!(link(&vfs.join("sub"), cx), [folder.join("sub")], "the vfs folder's path is no folder of the workspace");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// fileCommands.ts REMOVE_ROOT_FOLDER_COMMAND_ID and abstractWorkspaceEditingService.ts `removeFolders` compare URIs
@@ -796,21 +796,21 @@ fn a_local_path_is_never_inside_a_folder_of_another_scheme(cx: &mut TestAppConte
 fn removing_a_vfs_root_keeps_the_local_folder_at_its_path(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-remove-vfs-root-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = vfs::env::temp_dir().join(format!("rscode-remove-vfs-root-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
     for folder in ["User", "p", "P", "q"] {
-        std::fs::create_dir_all(dir.join(folder)).unwrap();
+        vfs::fs::create_dir_all(dir.join(folder)).unwrap();
     }
     let vfs = crate::vfs(&dir.join("p")).to_string(true);
     let file = dir.join("w.code-workspace");
-    std::fs::write(&file, json!({ "folders": [{ "uri": vfs }, { "path": "p" }, { "path": "q" }] }).to_string()).unwrap();
+    vfs::fs::write(&file, json!({ "folders": [{ "uri": vfs }, { "path": "p" }, { "path": "q" }] }).to_string()).unwrap();
     let workspace = Workspace::open(file.clone());
     assert_eq!(workspace.folders.len(), 3, "the vfs root and the local folder at its path are two folders");
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     cx.run_until_parked();
     cx.executor().allow_parking();
-    let stored = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&file).unwrap()).unwrap()["folders"].clone();
+    let stored = || serde_json::from_str::<serde_json::Value>(&vfs::fs::read_to_string(&file).unwrap()).unwrap()["folders"].clone();
     let starts = workbench.read_with(cx, |workbench, _| workbench.extension_host_starts);
     let argument = Uri::parse(&vfs).unwrap().to_json();
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("removeRootFolder", vec![argument], window, cx)));
@@ -822,7 +822,7 @@ fn removing_a_vfs_root_keeps_the_local_folder_at_its_path(cx: &mut TestAppContex
     assert_eq!(replaced, Ok(()));
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extension_host_starts), starts + 2, "the first folder's path case changed");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// abstractWorkspaceEditingService.ts `updateFolders` strips a trailing separator off every folder to add: of another

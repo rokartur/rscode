@@ -531,7 +531,7 @@ impl Workbench {
     fn auto_reveal_excluded(&self, path: &Path) -> bool {
         let excluded = self.resource_glob_matcher(&|setting, root| setting(root.unwrap_or(Path::new("/")), "explorer.autoRevealExclude").as_object().cloned().unwrap_or_default());
         let Some(parent) = path.parent() else { return false };
-        if excluded(path, Some(&|name: &str| parent.join(name).exists())) {
+        if excluded(path, Some(&|name: &str| vfs::exists(parent.join(name)))) {
             return true;
         }
         let Some(root) = self.workspace().and_then(|workspace| workspace.folder_of(path)) else { return false };
@@ -876,7 +876,7 @@ impl Workbench {
             };
             let (source_resource, is_dir) = match explorer_items {
                 true => (tree.resource(&source), tree.is_folder(&source)),
-                false => (resource(&source), source.is_dir()),
+                false => (resource(&source), vfs::is_dir(&source)),
             };
             let folder_resource = tree.resource(&folder);
             pairs.push((source, source_resource, is_dir, folder, folder_resource));
@@ -1228,7 +1228,7 @@ impl Workbench {
                     let overwrite = !existing.is_empty();
                     // shortcut: folders merge on the disk only; a provider folder that exists is replaced, upstream merges it too.
                     let on_disk = target_resource.scheme == "file" && source_items.iter().all(|(source, _)| source.scheme == "file");
-                    let can_merge = on_disk && moves.iter().any(|(old, new)| new.exists() && can_merge_folders(old, new));
+                    let can_merge = on_disk && moves.iter().any(|(old, new)| vfs::exists(&new) && can_merge_folders(old, new));
                     if can_merge {
                         match confirm_merge_or_replace(&workbench, cx, &existing).await {
                             FolderConflict::Cancel => return,
@@ -1333,7 +1333,7 @@ impl Workbench {
         let Some(tree) = self.folder.as_ref() else { return };
         cx.notify();
         window.activate_window();
-        let folders: Vec<PathBuf> = paths.paths().iter().filter(|path| path.is_dir()).cloned().collect();
+        let folders: Vec<PathBuf> = paths.paths().iter().filter(|path| vfs::is_dir(&path)).cloned().collect();
         let ask_about_folders = !folders.is_empty() && tree.is_root(&target);
         let resources = paths.paths().to_vec();
         let target_resource = tree.resource(&target);
@@ -1384,8 +1384,8 @@ impl Workbench {
 fn label_suffix(items: &[PathBuf]) -> String {
     match items {
         [item] => file_name(item),
-        _ if items.iter().all(|item| item.is_dir()) => format!("{} folders", items.len()),
-        _ if items.iter().all(|item| !item.is_dir()) => format!("{} files", items.len()),
+        _ if items.iter().all(|item| vfs::is_dir(&item)) => format!("{} folders", items.len()),
+        _ if items.iter().all(|item| !vfs::is_dir(&item)) => format!("{} files", items.len()),
         _ => format!("{} files and folders", items.len()),
     }
 }
@@ -1441,7 +1441,7 @@ async fn confirm_merge_or_replace(workbench: &WeakEntity<Workbench>, cx: &mut As
 
 /// fileImportExport.ts `isMergeableFolder`: a symbolic link moves, copies or is replaced as is.
 fn is_mergeable_folder(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+    vfs::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
 }
 
 /// fileImportExport.ts `canMergeFolders`.
@@ -1470,7 +1470,7 @@ fn collect_merge_file_edits(source: &Path, target: &Path, copy: bool, edits: &mu
         });
         return;
     }
-    for child in std::fs::read_dir(source).into_iter().flatten().flatten() {
+    for child in vfs::fs::read_dir(source).into_iter().flatten().flatten() {
         collect_merge_file_edits(&child.path(), &new, copy, edits);
     }
     if !copy {
@@ -1597,12 +1597,12 @@ async fn import_resources(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindo
     let (target, target_resource, provider_names) = target;
     let target_names: std::collections::HashSet<String> = match provider_names {
         Some(names) => names.iter().map(|name| name.to_lowercase()).collect(),
-        None => std::fs::read_dir(target).map_err(|error| error.to_string())?.flatten().map(|child| child.file_name().to_string_lossy().to_lowercase()).collect(),
+        None => vfs::fs::read_dir(target).map_err(|error| error.to_string())?.flatten().map(|child| child.file_name().to_string_lossy().to_lowercase()).collect(),
     };
     let mut inaccessible = 0;
     let mut imported = Vec::new();
     for resource in resources {
-        if !resource.exists() {
+        if !vfs::exists(&resource) {
             inaccessible += 1;
             continue;
         }
@@ -1647,7 +1647,7 @@ async fn import_resources(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindo
     apply_bulk_edit(workbench, cx, edits, label, confirm_before_undo).await?;
     if let [(old, false)] = imported.as_slice()
         && auto_open
-        && old.is_file()
+        && vfs::is_file(&old)
     {
         let target = target.join(file_name(old));
         let _ = workbench.update_in(cx, |workbench, window, cx| workbench.open_explorer_file(target, true, window, cx));

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use web_time::Instant;
 
 use exthost::scan::scan_extension;
 use gpui::{TestAppContext, VisualTestContext};
@@ -28,10 +28,10 @@ fn untitled<'a>(name: &str, user_settings: &str, cx: &'a mut TestAppContext) -> 
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let languages = ["typescript-basics", "javascript"].map(|name| scan_extension(&app_root.join("extensions").join(name), true).unwrap());
-    let dir = std::env::temp_dir().join(format!("rscode-untitled-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), user_settings).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-untitled-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), user_settings).unwrap();
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
     let (sender, host) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
@@ -132,7 +132,7 @@ impl Untitled<'_> {
 
 impl Drop for Untitled<'_> {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = vfs::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -387,7 +387,7 @@ fn a_dirty_untitled_model_is_kept_until_it_is_clean(cx: &mut TestAppContext) {
 fn save_as_confirmations_follow_the_dialog_style(cx: &mut TestAppContext) {
     let mut untitled = untitled("save-as-dialog-style", r#"{ "window.dialogStyle": "custom" }"#, cx);
     let path = untitled.create_associated("file.txt");
-    std::fs::write(&path, "old").unwrap();
+    vfs::fs::write(&path, "old").unwrap();
     untitled.workbench.update(untitled.cx, |workbench, _| {
         workbench.skip_dialogs = false;
         workbench.readonly_overrides.insert(("file".into(), path.clone()), true);
@@ -402,5 +402,5 @@ fn save_as_confirmations_follow_the_dialog_style(cx: &mut TestAppContext) {
     untitled.workbench.update(untitled.cx, |workbench, cx| workbench.close_custom_dialog(1, cx));
     untitled.cx.run_until_parked();
     assert_eq!(saved.try_recv(), Ok(Some(false)), "Cancel keeps the file");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+    assert_eq!(vfs::fs::read_to_string(&path).unwrap(), "old");
 }

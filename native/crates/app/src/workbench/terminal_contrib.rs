@@ -1,7 +1,7 @@
 //! The small terminalContrib actions: sendSequence, sendSignal, zoom (font size commands and Cmd+wheel) and the
 //! developer contribution's Write Data to Terminal and Record Terminal Session.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 use gpui::{ClipboardItem, Context, ScrollDelta, Window};
 use serde_json::json;
 
@@ -255,6 +255,12 @@ fn unescape_sequence(text: &str) -> String {
     result
 }
 
+/// The browser has no signals to name: a number passes through, a name is unknown.
+#[cfg(target_family = "wasm")]
+fn signal_number(signal: &str) -> Option<i32> {
+    signal.parse().ok()
+}
+
 /// Node's `os.constants.signals` on Windows: the names libuv defines there.
 #[cfg(windows)]
 fn signal_number(signal: &str) -> Option<i32> {
@@ -330,8 +336,8 @@ mod tests {
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
         let folder = std::path::PathBuf::from("/w/project");
         let workspace = config::workspace::Workspace::folder(folder.clone());
-        let user = std::env::temp_dir().join(format!("code-gpui-terminal-cwd-{}", std::process::id()));
-        std::fs::create_dir_all(&user).unwrap();
+        let user = vfs::env::temp_dir().join(format!("code-gpui-terminal-cwd-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&user).unwrap();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         workbench.update(cx, |workbench, _| {

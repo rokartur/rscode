@@ -131,9 +131,9 @@ fn an_opened_markdown_message_renders_its_markdown(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_opened_message_with_a_stack_trace_lists_its_frames(cx: &mut TestAppContext) {
     let (workbench, cx, _host) = workbench_with_tests("test-results-stack", TESTS, cx);
-    let source = std::env::temp_dir().join(format!("code-gpui-test-results-stack-{}", std::process::id())).join("stack.test.js");
-    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
-    std::fs::write(&source, (1..=12).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
+    let source = vfs::env::temp_dir().join(format!("code-gpui-test-results-stack-{}", vfs::process::id())).join("stack.test.js");
+    vfs::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    vfs::fs::write(&source, (1..=12).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
     workbench.update_in(cx, |workbench, _, _| {
         add_results(workbench);
         let frames = json!([
@@ -169,9 +169,9 @@ fn an_opened_message_with_a_stack_trace_lists_its_frames(cx: &mut TestAppContext
 #[gpui::test]
 fn cmd_click_on_a_word_in_a_frame_opens_its_file_there(cx: &mut TestAppContext) {
     let (workbench, cx, _host) = workbench_with_tests("test-results-stack-click", TESTS, cx);
-    let source = std::env::temp_dir().join(format!("code-gpui-test-results-stack-click-{}", std::process::id())).join("stack.test.js");
-    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
-    std::fs::write(&source, (1..=12).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
+    let source = vfs::env::temp_dir().join(format!("code-gpui-test-results-stack-click-{}", vfs::process::id())).join("stack.test.js");
+    vfs::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    vfs::fs::write(&source, (1..=12).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
     let cmd = gpui::Modifiers { platform: true, ..Default::default() };
     workbench.update_in(cx, |workbench, _, cx| {
         add_results(workbench);
@@ -194,7 +194,7 @@ fn cmd_click_on_a_word_in_a_frame_opens_its_file_there(cx: &mut TestAppContext) 
         assert_eq!(editor.document().path, source);
         assert_eq!(editor.selection().head.line, 6);
     });
-    std::fs::remove_dir_all(source.parent().unwrap()).unwrap();
+    vfs::fs::remove_dir_all(source.parent().unwrap()).unwrap();
 }
 /// testResultsOutput.ts `DiffContentProvider`: an opened diffable message shows its expected and actual models side by
 /// side in an embedded diff editor, with line numbers when a side is multiline; a plain text message replaces it.

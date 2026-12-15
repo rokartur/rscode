@@ -264,7 +264,7 @@ fn a_new_terminal_in_a_multi_folder_workspace_starts_in_the_picked_folder(cx: &m
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-terminal-pick-cwd-{}", std::process::id()));
+    let dir = vfs::env::temp_dir().join(format!("rscode-terminal-pick-cwd-{}", vfs::process::id()));
     let (a, b) = (dir.join("a"), dir.join("b"));
     let mut workspace = config::workspace::Workspace::folder(a);
     workspace.folders.push(config::workspace::WorkspaceFolder::file(b.clone(), "b".into()));

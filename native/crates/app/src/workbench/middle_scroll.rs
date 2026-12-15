@@ -1,7 +1,7 @@
 //! middleScrollController.ts (`editor.scrollOnMiddleClick`): a middle press in the editor starts a scrolling session
 //! that scrolls every frame by how far the pointer is from the press, past a 5px dead zone.
 
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui::{Context, Div, Pixels, Point, Styled, div, px};
 

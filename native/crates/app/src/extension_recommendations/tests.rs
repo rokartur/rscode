@@ -1,15 +1,15 @@
 use super::*;
 
 fn temp_folder(name: &str) -> std::path::PathBuf {
-    let folder = std::env::temp_dir().join(format!("rscode-recommendations-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&folder);
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = vfs::env::temp_dir().join(format!("rscode-recommendations-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&folder);
+    vfs::fs::create_dir_all(&folder).unwrap();
     folder
 }
 
 fn write(folder: &Path, dir: &str, text: &str) {
-    std::fs::create_dir_all(folder.join(dir)).unwrap();
-    std::fs::write(folder.join(dir).join("extensions.json"), text).unwrap();
+    vfs::fs::create_dir_all(folder.join(dir)).unwrap();
+    vfs::fs::write(folder.join(dir).join("extensions.json"), text).unwrap();
 }
 
 #[test]
@@ -21,23 +21,23 @@ fn rscode_wins_per_key_over_vscode() {
     let config = read_folder_config(&folder);
     assert_eq!(config.recommendations, Some(vec!["a.rscode".into()]));
     assert_eq!(config.unwanted_recommendations, Some(vec!["b.vscode".into()]), "a key only .vscode has stays");
-    std::fs::remove_dir_all(&folder).unwrap();
+    vfs::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
 fn missing_files_give_no_recommendations() {
     let folder = temp_folder("missing");
     assert_eq!(read_folder_config(&folder), ExtensionsConfig::default());
-    std::fs::remove_dir_all(&folder).unwrap();
+    vfs::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
 fn workspace_file_extensions_key() {
     let folder = temp_folder("workspace-file");
     let file = folder.join("a.code-workspace");
-    std::fs::write(&file, r#"{ "folders": [], "extensions": { "recommendations": ["pub.ws", 3] } }"#).unwrap();
+    vfs::fs::write(&file, r#"{ "folders": [], "extensions": { "recommendations": ["pub.ws", 3] } }"#).unwrap();
     assert_eq!(read_workspace_file_config(&file).unwrap().recommendations, Some(vec!["pub.ws".into()]), "non string entries are dropped");
-    std::fs::remove_dir_all(&folder).unwrap();
+    vfs::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]

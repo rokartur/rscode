@@ -1,10 +1,10 @@
 //! The main-thread side of `window.withProgress`: workbench/api/browser/mainThreadProgress.ts with the notification
 //! and window locations of workbench/services/progress/browser/progressService.ts.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use futures::channel::oneshot;
-use gpui::{Context, Window};
+use gpui::{Context, Instant, Window};
 use serde_json::{Value, json};
 
 use crate::command_palette::strip_icons;

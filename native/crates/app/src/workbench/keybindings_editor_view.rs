@@ -7,7 +7,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use gpui::{
     AnyElement, BoxShadow, ClipboardItem, Context, Div, FocusHandle, FontWeight, HighlightStyle, ListAlignment, ListState, MouseButton, MouseDownEvent, Rgba, Stateful,
@@ -206,7 +206,8 @@ impl KeybindingsEditor {
             columns: table_columns(),
             sash_hovered: None,
             sash_hover: None,
-            table_hovered: (false, Instant::now() - TABLE_BORDER_FADE),
+            // The fade is over from the start. The browser's clock starts at zero with the page, where no earlier instant exists.
+            table_hovered: (false, Instant::now().checked_sub(TABLE_BORDER_FADE).unwrap_or_else(Instant::now)),
             listed: 0,
             revealed: None,
             filtering: None,
@@ -792,7 +793,7 @@ impl Workbench {
         if model_open == Some(true) {
             return Err(DIRTY_FILE_ERROR.into());
         }
-        let content = std::fs::read_to_string(&file).ok();
+        let content = vfs::fs::read_to_string(&file).ok();
         let options = config::service::formatting_options(content.as_deref().unwrap_or_default(), &self.settings.lock().unwrap().configuration, &file);
         let edited = keybinding_editing::apply(content.as_deref(), &entry.row, change, &options)?;
         let written = config::service::write_user_data_file(&file, edited.as_bytes());

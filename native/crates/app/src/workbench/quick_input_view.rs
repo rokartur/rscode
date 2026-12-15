@@ -27,7 +27,7 @@ const MAX_WIDTH: f32 = 600.;
 const SNAP_THRESHOLD: f32 = 20.;
 const CENTER_SNAP_RATIO: f32 = 0.25;
 /// `quickPickTop` in layout.ts while the title bar shows the command center.
-const TOP: f32 = 6.;
+pub(super) const TOP: f32 = 6.;
 /// The title bar part's height, `activeContainerOffset.top` for the drag.
 const TITLE_BAR_HEIGHT: f32 = 35.;
 const ROW_HEIGHT: f32 = 22.;
@@ -112,6 +112,12 @@ impl QuickInputs {
 
     pub fn get_mut(&mut self, id: i64) -> Option<&mut QuickInput> {
         self.inputs.iter_mut().find(|(input, _)| input.id == id).map(|(input, _)| input)
+    }
+
+    /// The row under the pointer.
+    #[cfg_attr(not(target_family = "wasm"), expect(dead_code, reason = "read by the browser build's menu search"))]
+    pub fn hovered_row(&self) -> Option<usize> {
+        self.hovered
     }
 
     pub fn owner(&self, id: i64) -> Option<&Owner> {
@@ -385,6 +391,9 @@ impl Workbench {
             Some((top, left)) => (top.map_or(TOP, |top| (f32::from(viewport.height) * top).round()), (f32::from(viewport.width) * left.unwrap_or(0.5) - width / 2.).round()),
             None => (TOP, ((f32::from(viewport.width) - width) / 2.).round()),
         };
+        // The browser's menu search drops from the menu bar, as the Help menu it stands for.
+        #[cfg(target_family = "wasm")]
+        let (top, left, width) = self.menu_search_place(f32::from(viewport.width)).map_or((top, left, width), |place| (place.top, place.left, place.width));
         let widget = div()
             .id("quick-input-widget")
             .absolute()
@@ -405,12 +414,23 @@ impl Workbench {
             .when_some(self.theme.color("widget.border"), |widget, border| widget.border_1().border_color(border))
             // --vscode-shadow-xl blurs 20px; GPUI's blur_radius is the sigma, half the CSS blur.
             .shadow(vec![BoxShadow { color: rgba(0x00000026).into(), offset: point(px(0.), px(0.)), blur_radius: px(10.), spread_radius: px(0.), inset: false }])
-            .when(interactive, |widget| widget.on_mouse_down_out(cx.listener(|workbench, _, window, cx| workbench.quick_input_focus_lost(window, cx))))
+            .when(interactive, |widget| {
+                widget.on_mouse_down_out(cx.listener(|workbench, _, window, cx| {
+                    // In the browser a press on the canvas moves no focus, so the press itself is the blur.
+                    if cfg!(target_family = "wasm") && workbench.quick_inputs.current().is_some_and(|input| !input.ignore_focus_out) {
+                        workbench.hide_quick_input(false, window, cx);
+                        return workbench.flush_quick_input_events(window, cx);
+                    }
+                    workbench.quick_input_focus_lost(window, cx)
+                }))
+            })
             .when(input.shows_title_bar(), |widget| widget.child(self.quick_input_title(&input, cx)))
             .when(input.description.as_ref().is_some_and(|description| !description.is_empty()), |widget| {
                 widget.child(div().mx(px(11.)).my(px(6.)).mr(px(6.)).child(input.description.clone().unwrap_or_default()))
             })
             .when(input.kind != Kind::Widget, |widget| widget.child(self.quick_input_header(&input, interactive, window, cx)))
+            .children(self.search_scope_row(&input, cx))
+            .children(self.preview_hole(crate::webview::QUICK_INPUT_HOLE))
             .when(input.kind != Kind::Widget, |widget| widget.children(input.message().map(|message| self.quick_input_message(&input, message))))
             // quickInput.ts `QuickPick.update`: no progress bar with a hidden input and no description; `QuickWidget.update` has none.
             .when(input.kind == Kind::InputBox || input.kind == Kind::QuickPick && (!input.hide_input || input.description.as_ref().is_some_and(|description| !description.is_empty())), |widget| widget.child(self.quick_input_progress(&input)))
@@ -463,7 +483,9 @@ impl Workbench {
     /// (`workbench.reduceTransparency` on, or the macOS setting frostedGlass.css's `prefers-reduced-transparency`
     /// reads whatever the setting says) and no high contrast theme.
     pub(super) fn frosted_glass_enabled(&self) -> bool {
-        self.setting("workbench.modernUIFrostedGlass") != false
+        // The browser's renderer draws no backdrop blur: a see-through menu would show the text under it.
+        !cfg!(target_family = "wasm")
+            && self.setting("workbench.modernUIFrostedGlass") != false
             && self.setting("workbench.reduceTransparency") != "on"
             && !system_reduces_transparency()
             && !self.theme.kind.is_high_contrast()
@@ -996,13 +1018,17 @@ impl Workbench {
             .children(outline)
             .when_some(row.item.tooltip.clone().filter(|_| interactive), |row, tooltip| row.child(self.hover_target(("quick-input-item-hover", row_index), HoverContent::Text(tooltip), HoverOptions::quick_input_item())))
             .when(interactive, |row| {
-                row.on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
+                row.on_hover(cx.listener(move |workbench, hovered: &bool, window, cx| {
+                    #[cfg(not(target_family = "wasm"))]
+                    let _ = window;
                     let inputs = &mut workbench.quick_inputs;
                     if *hovered {
                         inputs.hovered = Some(row_index);
                     } else if inputs.hovered == Some(row_index) {
                         inputs.hovered = None;
                     }
+                    #[cfg(target_family = "wasm")]
+                    workbench.update_menu_search_preview(window, cx);
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
@@ -1164,6 +1190,30 @@ impl Workbench {
             .child(div().absolute().left(px(-1.)).right(px(-1.)).bottom_0().h(px(4.)).rounded_b(px(3.)).border_b_1().border_color(self.color("keybindingLabel.bottomBorder")))
     }
 
+    /// The browser's search field, while empty: what it searches, as two checkboxes below the input.
+    fn search_scope_row(&self, input: &QuickInput, cx: &mut Context<Self>) -> Option<Div> {
+        let searches = cfg!(target_family = "wasm") && input.input_box.value.is_empty() && matches!(self.quick_inputs.owner(input.id), Some(Owner::QuickAccess(_)));
+        if !searches {
+            return None;
+        }
+        let scope = |index: usize, label: &'static str, checked: bool| {
+            div()
+                .id(("search-scope", index))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .cursor_pointer()
+                .child(self.checkbox(checked, false))
+                .child(label)
+                .on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
+                    let scopes = &mut workbench.search_scopes;
+                    if index == 0 { scopes.0 = !scopes.0 } else { scopes.1 = !scopes.1 }
+                    cx.notify();
+                }))
+        };
+        Some(div().flex().gap(px(18.)).px(px(11.)).pb(px(8.)).child(scope(0, "Files", self.search_scopes.0)).child(scope(1, "Help", self.search_scopes.1)))
+    }
+
     /// The 18px `.monaco-checkbox` of the list and the header: tri-state when `mixed`.
     pub(super) fn checkbox(&self, checked: bool, mixed: bool) -> Div {
         let icon = if mixed { Some("dash") } else if checked { Some("check") } else { None };
@@ -1251,6 +1301,9 @@ fn system_reduces_transparency() -> bool {
     return false;
     // shortcut: Windows' transparency effects setting is not read; port/ledger.md M24 row app/src/workbench/accessibility.rs:531.
     #[cfg(target_os = "windows")]
+    return false;
+    // The browser's `prefers-reduced-transparency` is not read.
+    #[cfg(target_family = "wasm")]
     return false;
 }
 

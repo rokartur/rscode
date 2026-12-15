@@ -17,12 +17,12 @@ fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::E
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\nfour").unwrap();
-    std::fs::write(dir.join("b.txt"), "one\nTWO\nthree\ninserted\nfour").unwrap();
-    std::fs::write(dir.join("c.txt"), "alpha\nbeta").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "one\ntwo\nthree\nfour").unwrap();
+    vfs::fs::write(dir.join("b.txt"), "one\nTWO\nthree\ninserted\nfour").unwrap();
+    vfs::fs::write(dir.join("c.txt"), "alpha\nbeta").unwrap();
     let (sender, receiver) = channel();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
@@ -98,7 +98,7 @@ fn open_multi_diff_editor_shows_every_file_and_collapses_them(cx: &mut TestAppCo
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().cursor), Some((1, 1)));
 
     // The models stay open while the editor shows them.
-    workbench.update(cx, |workbench, _| workbench.editors.release_models(std::time::Instant::now() + std::time::Duration::from_secs(3600)));
+    workbench.update(cx, |workbench, _| workbench.editors.release_models(web_time::Instant::now() + std::time::Duration::from_secs(3600)));
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("c.txt")).is_some()));
 
     // Open File opens the modified file.
@@ -106,17 +106,17 @@ fn open_multi_diff_editor_shows_every_file_and_collapses_them(cx: &mut TestAppCo
     cx.run_until_parked();
     let active = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().name());
     assert_eq!(active, "c.txt");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
 fn a_file_that_does_not_load_shows_the_binary_placeholder_and_reveal_scrolls_to_its_line(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-reveal", cx);
     let lines: Vec<String> = (1..=200).map(|line| format!("line {line}")).collect();
-    std::fs::write(dir.join("long-a.txt"), lines.join("\n")).unwrap();
+    vfs::fs::write(dir.join("long-a.txt"), lines.join("\n")).unwrap();
     let mut changed = lines.clone();
     changed[149] = "changed".into();
-    std::fs::write(dir.join("long-b.txt"), changed.join("\n")).unwrap();
+    vfs::fs::write(dir.join("long-b.txt"), changed.join("\n")).unwrap();
     // Named to sort before long-b.txt: the diffs follow the file list's path order.
     let missing = file_uri(&dir.join("a-missing.bin"));
     let long_b = file_uri(&dir.join("long-b.txt"));
@@ -136,15 +136,15 @@ fn a_file_that_does_not_load_shows_the_binary_placeholder_and_reveal_scrolls_to_
     assert_eq!(cursor, Some((1, 1)));
     // Line 150 sits below the binary file (header 32, placeholder 100, padding 8), so the list scrolls past it.
     assert!(scroll_top > 140., "scrolled to {scroll_top}");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// multiDiffEditorWidget.test.ts `showFileBelowAnother`: a.txt against b.txt above `long` (original, modified),
 /// side by side or inline.
 fn show_file_below_another<'a>(name: &str, long: (&[String], &[String]), side_by_side: bool, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
     let (dir, workbench, _receiver, cx) = workbench_in(name, cx);
-    std::fs::write(dir.join("long-a.txt"), long.0.join("\n")).unwrap();
-    std::fs::write(dir.join("long-b.txt"), long.1.join("\n")).unwrap();
+    vfs::fs::write(dir.join("long-a.txt"), long.0.join("\n")).unwrap();
+    vfs::fs::write(dir.join("long-b.txt"), long.1.join("\n")).unwrap();
     let setting = if side_by_side { "diffEditor.useInlineViewWhenSpaceIsLimited" } else { "diffEditor.renderSideBySide" };
     workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived(setting, Some(&json!(false))).unwrap());
     let resources = json!([
@@ -208,7 +208,7 @@ fn a_reveal_scrolls_the_list_to_a_range_far_into_a_file(cx: &mut TestAppContext)
 
     reveal(&workbench, diff::Range::new(301, 1, 301, 5), Some(ZoneSide::Modified), true, cx);
     assert_eq!(highlight(&workbench, cx), Some((side_model(&workbench, ZoneSide::Modified, cx), Position::new(300, 0), Position::new(300, 4))));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// multiDiffEditorWidget.test.ts: 'reveals a range of the original document in the modified editor of an inline diff'
@@ -230,7 +230,7 @@ fn an_inline_reveal_of_an_original_range_shows_its_modified_text_or_its_deleted_
     reveal(&workbench, diff::Range::new(260, 3, 260, 3), None, true, cx);
     assert!(list_shows(&workbench, |row| matches!(row, Row::Line { original: Some(259), modified: None }), cx));
     assert_eq!(highlight(&workbench, cx), None);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// multiDiffEditorWidget.test.ts: 'expands a collapsed file to reveal a range in it'.
@@ -243,7 +243,7 @@ fn a_reveal_expands_a_collapsed_file(cx: &mut TestAppContext) {
     reveal(&workbench, diff::Range::new(301, 1, 301, 1), Some(ZoneSide::Modified), false, cx);
     assert!(!workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[1].collapsed));
     assert!(list_shows(&workbench, |row| matches!(row, Row::Line { modified: Some(300), .. }), cx));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// multiDiffEditorWidget.test.ts: 'reveals a range beyond the right edge by scrolling all files horizontally, and
@@ -263,7 +263,7 @@ fn a_reveal_beyond_the_right_edge_scrolls_the_editor_sideways_only(cx: &mut Test
     assert!(after.left > 0., "scrolled to {}", after.left);
     assert_eq!(after.top, before.top, "the list, not the editor, scrolls vertically");
     assert!(list_shows(&workbench, |row| matches!(row, Row::Line { original: Some(300), .. }), cx));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -374,7 +374,7 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
     assert!(last["patch"].as_array().unwrap().contains(&json!({ "op": "replace", "path": "/items/0/collapsed", "value": true })), "{written:?}");
     workbench.update(cx, |workbench, _| workbench.append_multi_diff_layout_logs());
     assert_eq!(lines(cx).len(), written.len(), "an unchanged state appends nothing");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// scmMultiDiffSourceResolver.ts `ScmResolvedMultiDiffSource` follows its group: a splice adds the new file, and a file
@@ -382,7 +382,7 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
 #[gpui::test]
 fn an_scm_group_editor_follows_the_group_and_keeps_each_file_state(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-scm-group", cx);
-    std::fs::write(dir.join("c.txt"), "c").unwrap();
+    vfs::fs::write(dir.join("c.txt"), "c").unwrap();
     let root = dir.to_string_lossy().to_string();
     let raw = |handle: u64, name: &str| {
         let uri = file_uri(&dir.join(name));
@@ -403,7 +403,7 @@ fn an_scm_group_editor_follows_the_group_and_keeps_each_file_state(cx: &mut Test
         input.files.iter().map(|file| (file.modified.as_ref().unwrap().path.file_name().unwrap().to_string_lossy().to_string(), file.collapsed)).collect::<Vec<_>>()
     });
     assert_eq!(files, [("a.txt".to_string(), true), ("c.txt".to_string(), false)]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// scmMultiDiffSourceResolver.ts `goToFileEditorTitle`: Open File names the editor of a history item's file
@@ -431,7 +431,7 @@ fn open_file_of_a_history_item_names_the_editor_after_the_item(cx: &mut TestAppC
         (workbench.editor_name(editor), editor.document().scheme.clone())
     });
     assert_eq!((name.as_str(), scheme.as_str()), ("b.txt (abc1)", "git"));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// actions.ts `FocusFileListAction` moves the keyboard focus into the list; its keys move the list's focus and Enter
@@ -460,7 +460,7 @@ fn focus_file_list_takes_the_keys_and_enter_opens_the_file(cx: &mut TestAppConte
     assert_eq!(state(cx), (Some(0), Some(FileListRow::File(1)), true, false), "the list's focus moves, the selection stays");
     cx.simulate_keystrokes("enter");
     assert_eq!(state(cx), (Some(1), None, false, true));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Each side of each file is a code editor with its own comments controller: every side's commenting ranges are
@@ -482,7 +482,7 @@ fn every_file_side_asks_for_its_commenting_ranges(cx: &mut TestAppContext) {
     for side in [a, b, c] {
         assert!(asked.contains(&crate::uri::json_fs_path(&side)), "{asked:?} has {side}");
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// diffEditorItemTemplate.ts gives each file a diff editor with its 35px gutter: Revert Block shows where the modified
@@ -515,7 +515,7 @@ fn revert_block_in_a_file_reverts_its_change(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let lines = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &dir.join("b.txt")).unwrap().document().lines.clone());
     assert_eq!(lines, ["one", "two", "three", "inserted", "four"]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// multiDiffEditor.ts `MultiDiffEditorContentMenuOverlay`: the `multiDiffEditor/content` toolbar floats over the diffs
@@ -550,7 +550,7 @@ fn the_content_menu_floats_over_the_diffs(cx: &mut TestAppContext) {
     let menu = cx.debug_bounds("multi-diff-floating-menu").unwrap();
     // The reference's toolbar of two actions: 30px high, as far from the bottom as the single button.
     assert_eq!((f32::from(menu.size.height), menu.bottom()), (30., bottom));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// diffEditorItemTemplate.ts: each file side is a code editor drawn where the list shows it. A press focuses that
@@ -644,7 +644,7 @@ fn a_file_side_is_a_code_editor_that_takes_the_press_typing_and_find(cx: &mut Te
     let area = cx.debug_bounds(selector(original)).unwrap();
     let find = cx.debug_bounds("find-widget").expect("the find widget shows");
     assert!(find.left() >= area.left() && find.right() <= area.right(), "the find widget {find:?} is over the focused original side {area:?}");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// commands.ts `SwitchSide` finds the focused file's diff editor (`findFocusedDiffEditor`).
@@ -660,7 +660,7 @@ fn switch_side_moves_to_the_active_files_other_side(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, _| workbench.editors.active_mut().unwrap().set_selections(vec![caret(4)]));
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("diffEditor.switchSide", vec![], window, cx)));
     assert_eq!(focused(cx), Some(("a.txt".to_string(), crate::editor::Position::new(3, 1))), "\"four\" on the original side");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -688,7 +688,7 @@ fn a_press_on_the_inline_deleted_lines_leaves_the_cursor(cx: &mut TestAppContext
     assert_eq!(selection(cx), before, "a press on a view zone is not a press below the last line");
     let focused = workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window));
     assert!(!focused, "the press blurs the editor");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// diffEditorViewZones.ts fills are `suppressMouseDown` zones: a press in the upper half takes the end of the line
@@ -717,7 +717,7 @@ fn a_press_on_a_side_by_side_fill_places_the_cursor_around_it(cx: &mut TestAppCo
     };
     assert_eq!(press(3.25), (crate::editor::Position::new(2, 5), true));
     assert_eq!(press(3.75), (crate::editor::Position::new(3, 0), true));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -755,15 +755,15 @@ fn the_find_widget_space_of_a_file_side_moves_its_rows_down(cx: &mut TestAppCont
     // Inline the original editor never draws: it has no area of its own, and no find space either.
     let find_space = workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[0].find_space);
     assert_eq!(find_space, (0., 33.));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
 fn view_as_tree_orders_the_diffs_folders_first_and_collapses_a_folder(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-tree", cx);
     for path in ["src/deep/d.txt", "lib/e.txt"] {
-        std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
-        std::fs::write(dir.join(path), "x").unwrap();
+        vfs::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+        vfs::fs::write(dir.join(path), "x").unwrap();
     }
     workbench.update(cx, |workbench, _| {
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
@@ -811,7 +811,7 @@ fn view_as_tree_orders_the_diffs_folders_first_and_collapses_a_folder(cx: &mut T
     cx.run_until_parked();
     assert_eq!(order(cx), ["a.txt", "c.txt", "e.txt", "d.txt"]);
     assert!(cx.debug_bounds("multi-diff-file-list-folder-lib").is_none());
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// hideUnchangedRegionsFeature.ts: a file's bars follow a drag line by line, a press without movement shows
@@ -822,10 +822,10 @@ fn unchanged_bars_drag_and_the_breadcrumbs_reveal_their_symbol(cx: &mut TestAppC
     use gpui::{Modifiers, MouseButton, point};
     let (dir, workbench, receiver, cx) = workbench_in("multi-diff-unchanged-drag", cx);
     let lines: Vec<String> = (1..=300).map(|line| format!("line {line}")).collect();
-    std::fs::write(dir.join("d.txt"), lines.join("\n")).unwrap();
+    vfs::fs::write(dir.join("d.txt"), lines.join("\n")).unwrap();
     let mut changed = lines.clone();
     changed[149] = "changed".into();
-    std::fs::write(dir.join("e.txt"), changed.join("\n")).unwrap();
+    vfs::fs::write(dir.join("e.txt"), changed.join("\n")).unwrap();
     workbench.update(cx, |workbench, _| workbench.language_features.register(crate::workbench::document_symbols::REGISTER, vec![json!(11), json!("*"), json!("Test")]));
     let options = json!({ "title": "Changes", "resources": [{ "originalUri": file_uri(&dir.join("d.txt")), "modifiedUri": file_uri(&dir.join("e.txt")) }] });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
@@ -883,7 +883,7 @@ fn unchanged_bars_drag_and_the_breadcrumbs_reveal_their_symbol(cx: &mut TestAppC
     cx.simulate_mouse_up(crumb, MouseButton::Left, Modifiers::none());
     let hidden = workbench.read_with(cx, |workbench, _| workbench.editors.active_multi_diff().unwrap().files[0].unchanged[1].hidden_modified());
     assert!(!hidden.contains(200), "outer's line shows: {hidden:?}");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// multiDiffEditorConfiguration.test.ts 'registers the experimental variant setting' (#351636): `cards` is the default.
@@ -895,10 +895,10 @@ fn the_cards_variant_is_the_default_and_its_disclosure_toggles_the_region(cx: &m
     use gpui::{Modifiers, MouseButton};
     let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-cards", cx);
     let lines: Vec<String> = (1..=100).map(|line| format!("line {line}")).collect();
-    std::fs::write(dir.join("d.txt"), lines.join("\n")).unwrap();
+    vfs::fs::write(dir.join("d.txt"), lines.join("\n")).unwrap();
     let mut changed = lines.clone();
     changed[49] = "changed".into();
-    std::fs::write(dir.join("e.txt"), changed.join("\n")).unwrap();
+    vfs::fs::write(dir.join("e.txt"), changed.join("\n")).unwrap();
     let options = json!({ "title": "Changes", "resources": [{ "originalUri": file_uri(&dir.join("d.txt")), "modifiedUri": file_uri(&dir.join("e.txt")) }] });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
     cx.update(|window, _| window.refresh());
@@ -929,7 +929,7 @@ fn the_cards_variant_is_the_default_and_its_disclosure_toggles_the_region(cx: &m
     cx.simulate_mouse_down(bar, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(bar, MouseButton::Left, Modifiers::none());
     assert_eq!(region(cx).hidden_modified().len(), 46, "a press on the bar of a region shown whole collapses it");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 /// multiDiffEditorWithFileList.test.ts 'sets whether it offers the file list whenever it becomes the active editor of
 /// its group, and not while another editor of the group is' (#350080): the keys come from the active editor alone.
@@ -950,7 +950,7 @@ fn the_file_list_context_keys_follow_the_active_editor(cx: &mut TestAppContext) 
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![options], window, cx)));
     cx.run_until_parked();
     assert_eq!((shown, other_editor_active, read(cx)), ([true, true], [false, false], [true, true]));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// multiDiffEditorWidget.test.ts 'resizes the split of all files together while it is synced' (#350118, #350132):
@@ -962,8 +962,8 @@ fn the_sash_resizes_a_files_split_and_every_files_while_synced(cx: &mut TestAppC
     let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-split-sash", cx);
     let mut resources = Vec::new();
     for index in 0..4 {
-        std::fs::write(dir.join(format!("o{index}.txt")), "one\ntwo").unwrap();
-        std::fs::write(dir.join(format!("m{index}.txt")), "one\nTWO").unwrap();
+        vfs::fs::write(dir.join(format!("o{index}.txt")), "one\ntwo").unwrap();
+        vfs::fs::write(dir.join(format!("m{index}.txt")), "one\nTWO").unwrap();
         resources.push(json!({ "originalUri": file_uri(&dir.join(format!("o{index}.txt"))), "modifiedUri": file_uri(&dir.join(format!("m{index}.txt"))) }));
     }
     let set_synced = |synced: bool, cx: &mut VisualTestContext| {
@@ -1038,5 +1038,5 @@ fn the_sash_resizes_a_files_split_and_every_files_while_synced(cx: &mut TestAppC
     cx.simulate_mouse_up(sash, MouseButton::Left, Modifiers::none());
     assert_eq!(ratios(cx), [left_again, left_again, None, left_again], "a double click resets the file's split");
     assert_eq!(split(cx).0 + gutter, half);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

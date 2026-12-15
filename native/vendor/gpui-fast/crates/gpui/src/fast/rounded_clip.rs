@@ -215,6 +215,11 @@ pub(crate) fn paint_children(
     cx: &mut App,
     paint: impl FnOnce(&mut Window, &mut App),
 ) {
+    // RSCode: the browser's WebGPU draws nothing inside a rounded clip (a side bar card, a notification), so the page
+    // target keeps the rectangular clip alone, as gpui-fast did before it had rounded ones.
+    if cfg!(target_family = "wasm") {
+        return paint(window, cx);
+    }
     let Some(shape) = Shape::for_style(style, bounds, window.rem_size(), window.scale_factor())
     else {
         return paint(window, cx);

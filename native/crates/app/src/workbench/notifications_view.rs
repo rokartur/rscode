@@ -3,7 +3,7 @@
 //! of notificationsCommands.ts, over the model of notifications.rs.
 
 use std::collections::{HashMap, VecDeque};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use futures::channel::oneshot;
 use gpui::{
@@ -559,7 +559,7 @@ impl Workbench {
                 }
             }).into_any_element())
         }).collect::<Vec<_>>();
-        let container = div().id("notification-toasts").debug_selector(|| "notification-toasts".into()).role(gpui::Role::List).aria_label("Notification Toast").flex().flex_col().occlude().track_focus(&self.notifications.focus).children(toasts);
+        let container = div().id("notification-toasts").debug_selector(|| "notification-toasts".into()).role(gpui::Role::List).aria_label("Notification Toast").flex().flex_col().occlude().track_focus(&self.notifications.focus).children(self.preview_hole(crate::webview::TOASTS_HOLE)).children(toasts);
         Some(place(container, position, TOASTS_OFFSET, self.is_status_bar_visible()).into_any_element())
     }
 

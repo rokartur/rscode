@@ -1,7 +1,7 @@
 //! markNavigationAddon.ts `scrollToPreviousMark` and `scrollToNextMark`: the prompt lines of the finished commands
 //! (and of the running one), walked from the last one navigated to and revealed with a temporary highlight.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use ghostty_vt::Scroll;
 
@@ -151,7 +151,7 @@ mod tests {
         let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let colors = colors::TerminalColors::new(&crate::theme::load_theme(&[themes], "Dark Modern").unwrap());
-        let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        let launch = ShellLaunchConfig { extension_pty: true, cwd: vfs::env::temp_dir(), ..Default::default() };
         let (mut instance, _) = TerminalInstance::new(1, launch, 40, 5, Config { scrolling_history: 1000, ..Config::default() });
         let command = |name: &str| format!("\x1b]633;A\x07$ \x1b]633;B\x07{name}\r\n\x1b]633;C\x07{}\x1b]633;D;0\x07", "out\r\n".repeat(9));
         // Prompts on lines 0 and 10, the third prompt (line 20) not run yet; 21 lines, 16 of them scrollback.

@@ -100,7 +100,7 @@ impl Workbench {
             (Some(OpenError::TooLarge(_)), _) => drop(self.execute_command("workbench.action.openSettings", vec![json!({ "query": "workbench.editorLargeFileConfirmation" })], window, cx)),
             (Some(OpenError::NotFound), _) => {
                 // textFileService.create, then the editor pinned.
-                if std::fs::OpenOptions::new().write(true).create_new(true).open(&path).is_ok() {
+                if vfs::fs::OpenOptions::new().write(true).create_new(true).open(&path).is_ok() {
                     self.reopen_file_editor(&scheme, &path, false, false, cx);
                 }
             }

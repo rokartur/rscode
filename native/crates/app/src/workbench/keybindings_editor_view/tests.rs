@@ -130,11 +130,11 @@ fn keybindings_editor_window<'a>(cx: &'a mut TestAppContext, name: &str, content
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-keybindings-editor-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-keybindings-editor-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let file = dir.join("User/keybindings.json");
-    std::fs::write(&file, content).unwrap();
+    vfs::fs::write(&file, content).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -219,14 +219,14 @@ fn keys_define_a_keybinding_that_lands_in_keybindings_json(cx: &mut TestAppConte
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.define.as_ref().unwrap().chords.clone()), parse_keybinding(&k_j));
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
-    let written = std::fs::read_to_string(&file).unwrap();
+    let written = vfs::fs::read_to_string(&file).unwrap();
     assert!(written.contains(&format!("\"key\": \"{k_j}\"")) && written.contains("\"command\": \"workbench.action.clearCommandHistory\""), "{written}");
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.entries[0].row.keybinding.clone()), parse_keybinding(&k_j));
 
     // Cmd+Backspace (Delete outside macOS) removes it; the list keys move through the rows, Escape in the table closes the modal.
     cx.simulate_keystrokes(if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "cmd-backspace" } else { "delete" });
     cx.run_until_parked();
-    assert!(!std::fs::read_to_string(&file).unwrap().contains(&k_j));
+    assert!(!vfs::fs::read_to_string(&file).unwrap().contains(&k_j));
     search(&workbench, "workbench.action", cx);
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("keybindings.editor.focusKeybindings", Vec::new(), window, cx)));
     cx.simulate_keystrokes("home down down up");
@@ -248,7 +248,7 @@ fn writes_wait_until_an_open_keybindings_json_is_saved(cx: &mut TestAppContext) 
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.keybindings_editor.entries[0].row.keybinding.clone()), parse_keybinding("cmd+k cmd+j"));
     cx.simulate_keystrokes(if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) { "cmd-backspace" } else { "delete" });
     cx.run_until_parked();
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), content);
+    assert_eq!(vfs::fs::read_to_string(&file).unwrap(), content);
     // keybindingsEditor.ts `onKeybindingEditingError`: an error notification, not a dialog.
     let errors = workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().map(|item| (item.severity, item.message.raw.clone())).collect::<Vec<_>>());
     assert_eq!(errors, [(crate::notifications::Severity::Error, super::DIRTY_FILE_ERROR.to_owned())]);

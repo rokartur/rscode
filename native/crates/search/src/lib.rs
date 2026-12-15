@@ -2,6 +2,7 @@
 
 pub mod file_search;
 pub mod ignore_file;
+pub mod memory;
 pub mod query;
 pub mod ripgrep;
 pub mod search_paths;

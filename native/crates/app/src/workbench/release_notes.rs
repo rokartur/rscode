@@ -153,7 +153,7 @@ fn fetch_release_notes(releases_url: &str, version: &str) -> anyhow::Result<Stri
 
 /// `renderBody`: upstream's page, its styles read from the shipped source, and the checkbox after the `h1`.
 fn release_notes_page(markdown: &str, base: &str, show_release_notes: bool, highlight: impl Fn(&str, &str) -> String, tokens_css: &str) -> String {
-    let nonce = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos()));
+    let nonce = format!("{:x}", web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos()));
     let styles = release_notes_styles();
     let body = render_markdown_document(markdown, &SANITIZER, highlight);
     let label = json!("Show release notes after an update").to_string().replace('<', "\\u003c");

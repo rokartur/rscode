@@ -1,6 +1,7 @@
+// The port's filesystem: std::fs natively, a tree in memory in the browser.
+use vfs::fs;
 use std::{
     f32::consts::TAU,
-    fs,
     hash::{Hash, Hasher},
     path::Path,
     sync::Arc,

@@ -3,7 +3,7 @@
 //! the trigger modifier, a double click applies the hint's text edits; `_executeInlayHintProvider`.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use futures::channel::oneshot;
 use gpui::{AnyElement, Context, Modifiers, MouseButton, MouseDownEvent, Task, Window, div, prelude::*, px};

@@ -2,7 +2,7 @@
 //! mainThreadExtensionService.ts. The session prints each call to the port log (stderr, the window's console) and
 //! answers it; the workbench gets a copy (`OBSERVED_REQ`) for the Window log and notifications.
 
-use std::time::Instant;
+use web_time::Instant;
 
 use exthost::stores::{ExtensionInfo, GalleryExtension};
 use exthost::session::ForwardedRequest;

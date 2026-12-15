@@ -52,7 +52,7 @@ fn only_the_latest_reporter_hides_the_bar(cx: &mut TestAppContext) {
 #[gpui::test]
 fn another_active_editor_hides_the_bar(cx: &mut TestAppContext) {
     let (workbench, cx, _receiver, dir) = open(cx, "progress-editor", "foo\n");
-    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    vfs::fs::write(dir.join("b.txt"), "b").unwrap();
     workbench.update(cx, |workbench, cx| workbench.show_editor_progress(Duration::ZERO, cx).unwrap());
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("b.txt"), true, window, cx));
     cx.run_until_parked();

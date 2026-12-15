@@ -14,15 +14,15 @@ pub(crate) fn folder(root: &Path, relative: &Path) -> anyhow::Result<PathBuf> {
     for component in relative.components() {
         let Component::Normal(part) = component else { continue };
         current.push(part);
-        match std::fs::symlink_metadata(&current) {
+        match vfs::fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
-                let resolved = current.canonicalize().ok().filter(|resolved| resolved.starts_with(root) && resolved.is_dir());
+                let resolved = vfs::canonicalize(&current).ok().filter(|resolved| resolved.starts_with(root) && vfs::is_dir(&resolved));
                 let Some(resolved) = resolved else { bail!("{} leads outside {}.", current.display(), root.display()) };
                 current = resolved;
             }
             Ok(metadata) if metadata.is_dir() => {}
             Ok(_) => bail!("{} is not a folder.", current.display()),
-            Err(error) if error.kind() == ErrorKind::NotFound => std::fs::create_dir(&current).with_context(|| format!("creating {}", current.display()))?,
+            Err(error) if error.kind() == ErrorKind::NotFound => vfs::fs::create_dir(&current).with_context(|| format!("creating {}", current.display()))?,
             Err(error) => return Err(error).with_context(|| format!("reading {}", current.display())),
         }
     }
@@ -34,8 +34,8 @@ pub(crate) fn folder(root: &Path, relative: &Path) -> anyhow::Result<PathBuf> {
 pub(crate) fn file(root: &Path, relative: &Path) -> anyhow::Result<PathBuf> {
     let name = relative.file_name().with_context(|| format!("{} names no file", relative.display()))?;
     let path = folder(root, relative.parent().unwrap_or(Path::new("")))?.join(name);
-    if std::fs::symlink_metadata(&path).is_ok_and(|metadata| !metadata.is_dir()) {
-        std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+    if vfs::fs::symlink_metadata(&path).is_ok_and(|metadata| !metadata.is_dir()) {
+        vfs::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
     }
     Ok(path)
 }

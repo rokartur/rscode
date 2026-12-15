@@ -444,7 +444,7 @@ impl Workbench {
             return Some(text as u64);
         }
         // shortcut: only disk files are stat'ed, other providers' resources never fall back; stat them through files::FileSystem when one matters.
-        (scheme == "file").then(|| std::fs::metadata(path).ok().map(|metadata| metadata.len())).flatten()
+        (scheme == "file").then(|| vfs::fs::metadata(path).ok().map(|metadata| metadata.len())).flatten()
     }
 
     /// `getEditorMatches(resource).defaultRule`: the id of the editor that opens the resource, `default` for the text

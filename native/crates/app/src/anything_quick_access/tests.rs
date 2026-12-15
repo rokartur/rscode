@@ -67,9 +67,9 @@ fn a_trailing_separator_opens_the_file_at_its_start() {
 #[cfg(unix)]
 #[test]
 fn an_absolute_path_on_a_refused_unc_host_is_not_probed() {
-    let dir = std::env::temp_dir().join(format!("quick-access-unc-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.ts"), "").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("quick-access-unc-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.ts"), "").unwrap();
     let query = prepare_query(&format!("/{}", dir.join("a.ts").display()));
     let host = dir.components().nth(1).unwrap().as_os_str().to_str().unwrap().to_owned();
     files::unc::restrict_unc_access_on_this_thread(Some(&[]));
@@ -77,7 +77,7 @@ fn an_absolute_path_on_a_refused_unc_host_is_not_probed() {
     files::unc::restrict_unc_access_on_this_thread(Some(&[&host]));
     assert!(absolute_path_result(&query, "/home").is_some());
     files::unc::restrict_unc_access_on_this_thread(None);
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 fn entries(root: &str, relative: &[&str]) -> Vec<FileEntry> {
@@ -123,7 +123,7 @@ fn file_results_over_the_limit_are_the_best_of_a_full_sort() {
 #[ignore]
 fn quick_open_keystroke_time() {
     let files = large_workspace(100_000);
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     let filters = ["c", "co", "con", "cont", "contr", "file12"];
     for filter in filters {
         file_search_results(&files, &prepare_query(filter));

@@ -76,9 +76,9 @@ impl CommandLine {
                 eprintln!("[windows] Invalid path provided: {}, {error}", path.display());
                 continue;
             }
-            let openable = if path.exists() { Openable::of(path) } else { Openable::File(path) };
+            let openable = if vfs::exists(&path) { Openable::of(path) } else { Openable::File(path) };
             match openable {
-                Openable::Workspace(path) if args.flag("add") && path.is_dir() => command_line.folders_to_add.push(path),
+                Openable::Workspace(path) if args.flag("add") && vfs::is_dir(&path) => command_line.folders_to_add.push(path),
                 Openable::Workspace(path) => command_line.workspaces.push(path),
                 Openable::File(path) => files.push(FileToOpen { path, line, column }),
             }
@@ -159,9 +159,9 @@ fn move_workspace_data(user_data: &Path, given: &Path, sanitized: &Path) {
     for home in [user_data.join("Backups"), user_data.join("User/workspaceStorage")] {
         let (from, to) = (home.join(&old), home.join(&new));
         // `symlink_metadata`: a dangling link at `to` is data too.
-        if from.is_dir()
-            && to.symlink_metadata().is_err()
-            && let Err(error) = std::fs::rename(&from, &to)
+        if vfs::is_dir(&from)
+            && vfs::symlink_metadata(&to).is_err()
+            && let Err(error) = vfs::fs::rename(&from, &to)
         {
             eprintln!("[workspaces] moving {} to {}: {error}", from.display(), to.display());
         }
@@ -171,7 +171,7 @@ fn move_workspace_data(user_data: &Path, given: &Path, sanitized: &Path) {
 /// windowsMainService.ts `doResolveFilePath`: `sanitizeFilePath(normalize(path), cwd())`, as every path is taken that
 /// opens a window or a file.
 pub(crate) fn sanitized(path: &Path) -> PathBuf {
-    sanitize_file_path(path, &std::env::current_dir().unwrap_or_default())
+    sanitize_file_path(path, &vfs::env::current_dir().unwrap_or_default())
 }
 
 /// window.ts `trackClosedWaitFiles`: the marker is deleted once every waited path's editors closed and none is dirty.
@@ -198,7 +198,7 @@ impl Workbench {
         }
         for file in &files.open {
             // editor.ts `pathsToEditors`: a file that does not exist opens untitled, saved to its path (`forceUntitled`).
-            if !file.path.exists() {
+            if !vfs::exists(&file.path) {
                 outcomes.push(self.execute_command("_workbench.open", vec![uri_value("untitled", &file.path), json!([null, { "pinned": true }])], window, cx));
                 continue;
             }
@@ -229,7 +229,7 @@ impl Workbench {
             let _ = workbench.update(cx, |workbench, _| {
                 // window.ts: a marker whose editors did not open is deleted right away.
                 if !opened {
-                    let _ = std::fs::remove_file(&marker);
+                    let _ = vfs::fs::remove_file(&marker);
                     return;
                 }
                 workbench.wait_files.push(WaitFiles { marker, open: paths.clone(), paths });
@@ -276,7 +276,7 @@ impl Workbench {
         let (done, waiting): (Vec<WaitFiles>, _) = std::mem::take(&mut self.wait_files).into_iter().partition(|wait| wait.open.is_empty() && !wait.paths.iter().any(dirty));
         self.wait_files = waiting;
         for wait in done {
-            let _ = std::fs::remove_file(&wait.marker);
+            let _ = vfs::fs::remove_file(&wait.marker);
         }
     }
 
@@ -285,7 +285,7 @@ impl Workbench {
     pub(super) fn delete_wait_markers(&mut self) {
         let markers = std::mem::take(&mut self.wait_markers).into_iter().chain(std::mem::take(&mut self.wait_files).into_iter().map(|wait| wait.marker));
         for marker in markers {
-            let _ = std::fs::remove_file(marker);
+            let _ = vfs::fs::remove_file(marker);
         }
     }
 }

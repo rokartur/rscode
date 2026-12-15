@@ -35,7 +35,7 @@ tree-sitter = { version = "0.27.3", features = ["wasm"] }
 wasmtime = { version = "48.0.11", default-features = false }
 # GPUI from gpui-fast, a Zed GPUI fork with Retained Mode (port/notes.md "GPUI on gpui-fast"); each crate used is Apache-2.0 (port/tools/check-licenses).
 gpui = { git = "https://github.com/longbridge/gpui-fast", rev = "c606fa619ddeed9fb6b2635a9a3ecba31b70f99e" }
-gpui_platform = { git = "https://github.com/longbridge/gpui-fast", rev = "c606fa619ddeed9fb6b2635a9a3ecba31b70f99e" }
+gpui_platform = { git = "https://github.com/longbridge/gpui-fast", rev = "c606fa619ddeed9fb6b2635a9a3ecba31b70f99e", default-features = false }
 # Benchmarks: Criterion with gpui-fast's metrics (.agents/skills/gpui-bench), never with a test-support feature.
 bench_metrics = { git = "https://github.com/longbridge/gpui-fast", rev = "c606fa619ddeed9fb6b2635a9a3ecba31b70f99e", package = "gpui_bench_metrics" }
 criterion = "0.8.2"
@@ -45,6 +45,7 @@ criterion = "0.8.2"
 gpui = { path = "vendor/gpui-fast/crates/gpui" }
 gpui_platform_apple = { path = "vendor/gpui-fast/crates/gpui_platform_apple" }
 gpui_platform_linux = { path = "vendor/gpui-fast/crates/gpui_platform_linux" }
+gpui_platform_web = { path = "vendor/gpui-fast/crates/gpui_platform_web" }
 gpui_platform_windows = { path = "vendor/gpui-fast/crates/gpui_platform_windows" }
 
 # onig 6.5.3 with a search or match error read as no match, where the crate panics (vendor/README.md).
@@ -60,3 +61,9 @@ opt-level = 1
 debug = "limited"
 lto = "fat"
 codegen-units = 1
+
+# The browser build (wasm32-unknown-unknown): release tuned for download size instead of speed, with no debug info.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+debug = false

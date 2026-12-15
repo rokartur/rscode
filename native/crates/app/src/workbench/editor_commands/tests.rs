@@ -18,11 +18,11 @@ fn colorize_text_mate_tokens_times_a_file_and_fails_without_a_tokenizer(cx: &mut
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let extensions = exthost::scan::scan_builtin_extensions(&app_root.join("extensions")).unwrap();
     let theme = load_theme(&extensions, "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-colorize-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.ts"), "let a = 1;\nfunction f() {}\n").unwrap();
-    std::fs::write(dir.join("a.txt"), "text").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-colorize-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.ts"), "let a = 1;\nfunction f() {}\n").unwrap();
+    vfs::fs::write(dir.join("a.txt"), "text").unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (sender, _messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&extensions), settings, HostSync::new(sender), cx));
@@ -37,5 +37,5 @@ fn colorize_text_mate_tokens_times_a_file_and_fails_without_a_tokenizer(cx: &mut
     assert_eq!(colorize("a.txt").unwrap_err()["message"], "Cannot resolve tokenizer for language plaintext");
     let missing = colorize("missing.ts").unwrap_err();
     assert!(missing["message"].as_str().unwrap().starts_with("Cannot resolve text model for resource file:///"), "{missing}");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

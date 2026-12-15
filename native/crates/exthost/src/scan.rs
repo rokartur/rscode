@@ -27,9 +27,9 @@ const TEST_BUILTINS: [&str; 4] = ["vscode-api-tests", "vscode-colorize-tests", "
 
 /// Scans every direct child folder of `dir` that holds a package.json, except `REMOVED_BUILTINS` and `TEST_BUILTINS`.
 pub fn scan_builtin_extensions(dir: &Path) -> anyhow::Result<Vec<ScannedExtension>> {
-    let mut folders: Vec<PathBuf> = std::fs::read_dir(dir)?
+    let mut folders: Vec<PathBuf> = vfs::fs::read_dir(dir)?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .filter(|path| path.join("package.json").is_file())
+        .filter(|path| vfs::is_file(path.join("package.json")))
         .filter(|path| !path.file_name().is_some_and(|name| REMOVED_BUILTINS.iter().chain(&TEST_BUILTINS).any(|skipped| name == *skipped)))
         .collect();
     folders.sort();
@@ -39,7 +39,7 @@ pub fn scan_builtin_extensions(dir: &Path) -> anyhow::Result<Vec<ScannedExtensio
 /// extensionsScannerService.ts `scanDevSystemExtensions`: the named extensions (product.json `builtInExtensions` and
 /// `portBuiltInExtensions`) from `.build/builtInExtensions`, where port/tools/fetch-builtin-extensions puts them.
 pub fn scan_dev_system_extensions<'a>(app_root: &Path, names: impl IntoIterator<Item = &'a str>) -> anyhow::Result<Vec<ScannedExtension>> {
-    let folders = names.into_iter().map(|name| app_root.join(".build/builtInExtensions").join(name)).filter(|folder| folder.join("package.json").is_file());
+    let folders = names.into_iter().map(|name| app_root.join(".build/builtInExtensions").join(name)).filter(|folder| vfs::is_file(folder.join("package.json")));
     folders.map(|folder| scan_extension(&folder, true)).collect()
 }
 
@@ -57,7 +57,7 @@ pub fn scan_extension(folder: &Path, is_builtin: bool) -> anyhow::Result<Scanned
 }
 
 fn scan_extension_uncached(folder: &Path, is_builtin: bool) -> anyhow::Result<ScannedExtension> {
-    let mut manifest: Value = serde_json::from_slice(&std::fs::read(folder.join("package.json"))?)?;
+    let mut manifest: Value = serde_json::from_slice(&vfs::fs::read(folder.join("package.json"))?)?;
     let publisher = manifest["publisher"].as_str().unwrap_or("undefined_publisher");
     let name = manifest["name"].as_str().ok_or_else(|| anyhow::anyhow!("{} has no name", folder.display()))?;
     let id = format!("{publisher}.{name}");
@@ -134,23 +134,23 @@ mod tests {
 
     #[test]
     fn skips_removed_builtins() {
-        let dir = std::env::temp_dir().join(format!("scan-removed-{}", std::process::id()));
+        let dir = vfs::env::temp_dir().join(format!("scan-removed-{}", vfs::process::id()));
         for name in ["copilot", "git", "vscode-api-tests"] {
-            std::fs::create_dir_all(dir.join(name)).unwrap();
-            std::fs::write(dir.join(name).join("package.json"), format!(r#"{{"name":"{name}","publisher":"vscode"}}"#)).unwrap();
+            vfs::fs::create_dir_all(dir.join(name)).unwrap();
+            vfs::fs::write(dir.join(name).join("package.json"), format!(r#"{{"name":"{name}","publisher":"vscode"}}"#)).unwrap();
         }
         let ids: Vec<String> = scan_builtin_extensions(&dir).unwrap().into_iter().map(|e| e.id).collect();
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(ids, ["vscode.git"]);
     }
 
     #[test]
     fn keeps_the_name_of_a_versioned_proposal() {
-        let dir = std::env::temp_dir().join(format!("scan-proposals-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("package.json"), r#"{"name":"a","publisher":"p","enabledApiProposals":["chatProvider@4","activeComment"]}"#).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("scan-proposals-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
+        vfs::fs::write(dir.join("package.json"), r#"{"name":"a","publisher":"p","enabledApiProposals":["chatProvider@4","activeComment"]}"#).unwrap();
         let description = scan_extension(&dir, false).unwrap().description;
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         assert_eq!((&description["enabledApiProposals"], &description["originalEnabledApiProposals"]), (&json!(["chatProvider", "activeComment"]), &json!(["chatProvider@4", "activeComment"])));
     }
 }

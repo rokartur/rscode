@@ -124,8 +124,8 @@ impl Archive {
     /// written through a link on the disk that leads out of `target` (`inside`).
     pub fn extract(&self, source_path: &str, target: &Path) -> anyhow::Result<()> {
         let prefix = format!("{source_path}/");
-        std::fs::create_dir_all(target)?;
-        let root = target.canonicalize()?;
+        vfs::fs::create_dir_all(target)?;
+        let root = vfs::canonicalize(&target)?;
         for entry in &self.entries {
             // `zip -r` writes the source folder itself as an entry, which names the target.
             let Some(file_name) = entry.name.strip_prefix(&prefix).filter(|name| !name.is_empty()) else { continue };
@@ -137,15 +137,15 @@ impl Archive {
                 continue;
             }
             let path = crate::inside::file(&root, Path::new(file_name))?;
-            std::fs::write(&path, self.read(entry)?)?;
+            vfs::fs::write(&path, self.read(entry)?)?;
             #[cfg(unix)]
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(entry.mode))?;
+            vfs::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(entry.mode))?;
             // libuv's open on Windows keeps only the owner write bit of the mode, as the read-only attribute.
             #[cfg(windows)]
             if entry.mode & 0o200 == 0 {
-                let mut permissions = std::fs::metadata(&path)?.permissions();
+                let mut permissions = vfs::fs::metadata(&path)?.permissions();
                 permissions.set_readonly(true);
-                std::fs::set_permissions(&path, permissions)?;
+                vfs::fs::set_permissions(&path, permissions)?;
             }
         }
         Ok(())
@@ -282,12 +282,12 @@ mod tests {
         let bytes = write_stored(&[("extension.vsixmanifest", b"<x/>"), ("extension/", b""), ("extension/package.json", b"{}"), ("extension/bin/", b""), ("extension/bin/tool", b"run")]);
         let archive = Archive::open(bytes).unwrap();
         assert_eq!(archive.read(archive.entry("extension/package.json").unwrap()).unwrap(), b"{}");
-        let dir = std::env::temp_dir().join(format!("zip-extract-{}", std::process::id()));
+        let dir = vfs::env::temp_dir().join(format!("zip-extract-{}", vfs::process::id()));
         archive.extract("extension", &dir).unwrap();
         #[cfg(unix)]
-        let mode = std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join("bin/tool")).unwrap().permissions());
-        let listed = (dir.join("package.json").is_file(), dir.join("extension.vsixmanifest").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::mode(&vfs::fs::metadata(dir.join("bin/tool")).unwrap().permissions());
+        let listed = (vfs::is_file(dir.join("package.json")), vfs::exists(dir.join("extension.vsixmanifest")));
+        vfs::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(listed, (true, false));
         #[cfg(unix)]
         assert_eq!(mode & 0o777, 0o755);
@@ -296,28 +296,28 @@ mod tests {
     #[test]
     fn refuses_entries_outside_the_target() {
         let archive = Archive::open(write_stored(&[("extension/../../escape", b"x")])).unwrap();
-        let target = std::env::temp_dir().join(format!("zip-escape-{}", std::process::id()));
+        let target = vfs::env::temp_dir().join(format!("zip-escape-{}", vfs::process::id()));
         let error = archive.extract("extension", &target).unwrap_err();
-        std::fs::remove_dir_all(&target).unwrap();
+        vfs::fs::remove_dir_all(&target).unwrap();
         assert_eq!(error.to_string(), "Error extracting ../../escape. Invalid file.");
     }
 
     #[cfg(unix)]
     #[test]
     fn writes_nothing_through_a_link_on_the_disk_that_leads_out() {
-        let root = std::env::temp_dir().join(format!("zip-link-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = vfs::env::temp_dir().join(format!("zip-link-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&root);
         let (target, outside) = (root.join("target"), root.join("outside"));
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
+        vfs::fs::create_dir_all(&target).unwrap();
+        vfs::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, target.join("lib")).unwrap();
-        std::fs::write(outside.join("victim"), "kept").unwrap();
+        vfs::fs::write(outside.join("victim"), "kept").unwrap();
         std::os::unix::fs::symlink(outside.join("victim"), target.join("server")).unwrap();
         let archive = Archive::open(write_stored(&[("extension/server", b"replaced"), ("extension/lib/escape", b"x")])).unwrap();
         let error = archive.extract("extension", &target).unwrap_err().to_string();
-        let canonical = target.canonicalize().unwrap();
-        let written = (std::fs::read_to_string(target.join("server")).unwrap(), std::fs::read_to_string(outside.join("victim")).unwrap(), outside.join("escape").exists());
-        std::fs::remove_dir_all(&root).unwrap();
+        let canonical = vfs::canonicalize(&target).unwrap();
+        let written = (vfs::fs::read_to_string(target.join("server")).unwrap(), vfs::fs::read_to_string(outside.join("victim")).unwrap(), vfs::exists(outside.join("escape")));
+        vfs::fs::remove_dir_all(&root).unwrap();
         assert_eq!(error, format!("{} leads outside {}.", canonical.join("lib").display(), canonical.display()));
         assert_eq!(written, ("replaced".to_owned(), "kept".to_owned(), false));
     }

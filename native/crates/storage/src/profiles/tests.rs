@@ -14,7 +14,7 @@ struct Fixture {
 }
 
 fn fixture(test: &str) -> Fixture {
-    let root = std::env::temp_dir().join(format!("vsctests-profiles-{}-{test}", std::process::id()));
+    let root = vfs::env::temp_dir().join(format!("vsctests-profiles-{}-{test}", vfs::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     let state = FileStorage::open(&root.join("storage.json"));
@@ -62,7 +62,7 @@ fn create_profile_with_id_and_transient() {
     assert_eq!((profile.id.as_str(), profile.name.as_str(), profile.is_transient), ("id", "name", false));
     assert_eq!(change.added, [profile.clone()]);
     assert_eq!(profile.location, root.join("User/profiles/id"));
-    assert!(profile.location.is_dir());
+    assert!(vfs::is_dir(&profile.location));
     assert_eq!(profile.cache_home, root.join("CachedProfilesData/id"));
     let (temporary, _) = profiles.create_profile("id2", "name2", transient(), None, &mut state).unwrap();
     assert!(temporary.is_transient);
@@ -221,9 +221,9 @@ fn clean_up_removes_unused_folders_and_invalid_stored_profiles() {
     }
     assert_eq!(profiles.profiles().len(), 2, "the invalid profile is skipped");
     profiles.clean_up(&mut state);
-    assert!(root.join("User/profiles/kept").is_dir());
-    assert!(root.join("User/profiles/builtin").is_dir());
-    assert!(!root.join("User/profiles/stale").exists());
+    assert!(vfs::is_dir(root.join("User/profiles/kept")));
+    assert!(vfs::is_dir(root.join("User/profiles/builtin")));
+    assert!(!vfs::exists(root.join("User/profiles/stale")));
     assert_eq!(state.get_item("userDataProfiles"), Some(&json!([{ "location": "kept", "name": "Kept" }])));
 }
 

@@ -222,7 +222,7 @@ impl Workbench {
     /// window follows (`onWorkspaceConfigurationChanged`).
     fn write_workspace_folders(&mut self, to_add: &[FolderToAdd], to_remove: &[WorkspaceFolder], index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), String> {
         let file = self.workspace().and_then(|workspace| workspace.file.clone()).expect("called in a workspace");
-        let content = std::fs::read_to_string(&file).map_err(|error| error.to_string())?;
+        let content = vfs::fs::read_to_string(&file).map_err(|error| error.to_string())?;
         let raw = config::json::parse(&content, &mut Vec::new(), config::json::ParseOptions { allow_trailing_comma: true, allow_empty_content: true, ..Default::default() }).unwrap_or_default();
         let configured = raw["folders"].as_array().cloned().unwrap_or_default();
         let Some(folders) = updated_folders(&configured, &file, to_add, to_remove, index) else { return Ok(()) };
@@ -320,11 +320,11 @@ impl Workbench {
             let _ = self.save_resource(&json!({ "scheme": "file", "path": file.to_string_lossy() }), cx);
             return;
         }
-        if file.exists() {
+        if vfs::exists(&file) {
             return;
         }
         let content = rewrite_for_new_location("{\n\t\"folders\": []\n}", file, file);
-        if let Err(error) = std::fs::write(file, content) {
+        if let Err(error) = vfs::fs::write(file, content) {
             self.notify_error(error.to_string());
         }
     }
@@ -338,8 +338,8 @@ impl Workbench {
         if same_path(source, target) {
             return Ok(());
         }
-        let content = std::fs::read_to_string(source)?;
-        std::fs::write(target, rewrite_for_new_location(&content, source, target))?;
+        let content = vfs::fs::read_to_string(source)?;
+        vfs::fs::write(target, rewrite_for_new_location(&content, source, target))?;
         if self.workspace().is_some() && self.workspace_trust.is_trusted() {
             let empty_window_trusted = self.setting("security.workspace.trust.emptyWindow") == true;
             let target = crate::workspace_trust::TrustUri::File(target.to_path_buf());
@@ -378,7 +378,7 @@ impl Workbench {
         self.backup_before_shutdown();
         if let Some(old_backups) = self.lifecycle.backups.home.take() {
             let new_backups = backup_home(&user_data, BackupWorkspace::Workspace { id: &id, config: &file });
-            if old_backups.exists()
+            if vfs::exists(&old_backups)
                 && let Err(error) = move_backups(&user_data, &old_backups, &new_backups)
             {
                 eprintln!("[workspaces] moving the backups to {}: {error}", new_backups.display());
@@ -438,10 +438,10 @@ impl Workbench {
             copied.insert(key.clone(), settings.configuration.workspace.get_value(Some(key)).unwrap_or(Value::Null));
         }
         drop(settings);
-        let content = std::fs::read_to_string(file).map_err(|error| error.to_string())?;
+        let content = vfs::fs::read_to_string(file).map_err(|error| error.to_string())?;
         let options = config::json_edit::FormattingOptions { insert_spaces: false, tab_size: 4, eol: "\n".into() };
         let edits = config::json_edit::set_property(&content, &[config::json::Segment::Key("settings".into())], Some(&Value::Object(copied)), &options);
-        std::fs::write(file, config::json_edit::apply_edits(&content, &edits)).map_err(|error| error.to_string())
+        vfs::fs::write(file, config::json_edit::apply_edits(&content, &edits)).map_err(|error| error.to_string())
     }
 
     /// NativeWorkspaceEditingService `isValidTargetWorkspacePath`: a workspace open in another window is not
@@ -591,10 +591,10 @@ pub(super) async fn save_untitled_before_shutdown(workbench: &WeakEntity<Workben
 /// workspacesManagementMainService.ts `createUntitledWorkspace`: `Workspaces/<Date.now() + random>/workspace.json`
 /// with the folders stored absolute, tab indented.
 fn create_untitled_workspace(user_data: &Path, folders: &[FolderToAdd]) -> std::io::Result<PathBuf> {
-    let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis());
+    let millis = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |since| since.as_millis());
     let random = std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), millis) as u128 % 1000;
     let folder = user_data.join("Workspaces").join((millis + random).to_string());
-    std::fs::create_dir_all(&folder)?;
+    vfs::fs::create_dir_all(&folder)?;
     let stored: Vec<Value> = folders
         .iter()
         .map(|(added, name)| match added.local_path() {
@@ -606,7 +606,7 @@ fn create_untitled_workspace(user_data: &Path, folders: &[FolderToAdd]) -> std::
     let mut serializer = serde_json::Serializer::with_formatter(&mut content, serde_json::ser::PrettyFormatter::with_indent(b"\t"));
     serde::Serialize::serialize(&json!({ "folders": stored }), &mut serializer).map_err(std::io::Error::other)?;
     let file = folder.join(UNTITLED_WORKSPACE_NAME);
-    std::fs::write(&file, content)?;
+    vfs::fs::write(&file, content)?;
     Ok(file)
 }
 
@@ -616,13 +616,13 @@ fn delete_untitled_workspace(user_data: &Path, file: &Path) {
         return;
     }
     if let Some(folder) = file.parent()
-        && let Err(error) = std::fs::remove_dir_all(folder)
+        && let Err(error) = vfs::fs::remove_dir_all(folder)
     {
         eprintln!("[workspaces] Unable to delete untitled workspace {} ({error}).", file.display());
     }
     let storage = user_data.join("User/workspaceStorage").join(exthost::session::workspace_id(&Workspace { file: Some(file.to_path_buf()), folders: Vec::new(), transient: false }));
-    if storage.exists() {
-        let _ = std::fs::write(storage.join("obsolete"), "");
+    if vfs::exists(&storage) {
+        let _ = vfs::fs::write(storage.join("obsolete"), "");
     }
 }
 
@@ -634,7 +634,7 @@ fn is_own_untitled_workspace(user_data: &Path, file: &Path) -> bool {
 
 /// `storageService.switch(workspace, preserveData)`: every item of this window's workspace storage in the new one.
 fn copy_storage(from: &storage::Storage, folder: &Path) -> std::io::Result<storage::Storage> {
-    std::fs::create_dir_all(folder)?;
+    vfs::fs::create_dir_all(folder)?;
     let mut target = storage::Storage::open(&folder.join("state.vscdb"));
     for (key, value) in from.items() {
         target.set(key, value.clone());
@@ -645,14 +645,14 @@ fn copy_storage(from: &storage::Storage, folder: &Path) -> std::io::Result<stora
 /// backupMainService.ts `moveBackupFolder`: the backups of the window's old workspace move to the new one; backups
 /// the new one already had become an empty window's (`convertToEmptyWindowBackup`), so none is lost.
 fn move_backups(user_data: &Path, from: &Path, to: &Path) -> std::io::Result<()> {
-    if to.exists() {
-        let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis());
+    if vfs::exists(&to) {
+        let millis = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |since| since.as_millis());
         let folder = millis.to_string();
-        std::fs::rename(to, user_data.join("Backups").join(&folder))?;
+        vfs::fs::rename(to, user_data.join("Backups").join(&folder))?;
         crate::backups::register(user_data, "emptyWindows", json!({ "backupFolder": folder }));
     }
-    std::fs::create_dir_all(to.parent().expect("in Backups"))?;
-    std::fs::rename(from, to)
+    vfs::fs::create_dir_all(to.parent().expect("in Backups"))?;
+    vfs::fs::rename(from, to)
 }
 
 /// `extUri.isEqual` of two folders: their comparison keys.

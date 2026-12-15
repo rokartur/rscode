@@ -13,12 +13,12 @@ use crate::workbench::Workbench;
 /// An empty window whose user settings are `settings`, over a fresh `rscode-open-<name>` folder holding
 /// `project/a.txt`.
 fn workbench_with<'a>(name: &str, settings: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
-    let dir = std::env::temp_dir().join(format!("rscode-open-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::create_dir_all(dir.join("project")).unwrap();
-    std::fs::write(dir.join("project/a.txt"), "a").unwrap();
-    std::fs::write(dir.join("User/settings.json"), settings).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-open-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::create_dir_all(dir.join("project")).unwrap();
+    vfs::fs::write(dir.join("project/a.txt"), "a").unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), settings).unwrap();
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
@@ -62,7 +62,7 @@ fn open_folder_forced_into_this_window_replaces_it(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("reuse", r#"{ "window.openFoldersInNewWindow": "on" }"#, cx);
     run(&workbench, cx, "vscode.openFolder", vec![uri(&dir.join("project")), json!({ "forceReuseWindow": true })]).unwrap();
     assert_eq!(window_folders(cx), [Some(dir.join("project"))]);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 /// `vscode.openFolder`'s `filesToOpen` open in the folder's window, and with both `forceNewWindow` and
@@ -74,7 +74,7 @@ fn open_folder_opens_its_files_and_reuse_wins_over_new(cx: &mut TestAppContext) 
     run(&workbench, cx, "vscode.openFolder", vec![uri(&dir.join("project")), options]).unwrap();
     assert_eq!(window_folders(cx), [Some(dir.join("project"))], "this window is replaced, no new one opens");
     assert_eq!(active_file_in(Some(&dir.join("project")), cx), Some(dir.join("project/a.txt")));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 /// A boolean second argument is `forceNewWindow`: the folder opens next to this window.
@@ -83,7 +83,7 @@ fn open_folder_with_true_opens_a_new_window(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("new", "{}", cx);
     run(&workbench, cx, "vscode.openFolder", vec![uri(&dir.join("project")), json!(true)]).unwrap();
     assert_eq!(window_folders(cx), [None, Some(dir.join("project"))]);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 /// windowsMainService.ts `doOpen`: a window already on the folder takes the files, even when this window would be
@@ -97,7 +97,7 @@ fn open_folder_already_open_elsewhere_goes_to_that_window(cx: &mut TestAppContex
     assert_eq!(window_folders(cx), [None, Some(dir.join("project"))]);
     assert_eq!(active_file_in(Some(&dir.join("project")), cx), Some(dir.join("project/a.txt")));
     assert_eq!(active_file_in(None, cx), None, "this window keeps nothing of it");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 /// `shouldOpenNewWindow` of `OpenContext.API`: with `window.openFilesInNewWindow` `default` an extension's file opens
@@ -114,7 +114,7 @@ fn open_folder_of_a_file_follows_the_api_default(cx: &mut TestAppContext) {
             true => assert_eq!((cx.windows().len() - before, here), (1, None), "{setting}"),
             false => assert_eq!((cx.windows().len() - before, here), (0, Some(file)), "{setting}"),
         }
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = vfs::fs::remove_dir_all(&dir);
     }
 }
 
@@ -124,11 +124,11 @@ fn open_folder_of_a_file_follows_the_api_default(cx: &mut TestAppContext) {
 fn open_folder_opens_a_workspace_file_among_its_files_as_a_file(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("workspace-as-file", "{}", cx);
     let workspace = dir.join("project/w.code-workspace");
-    std::fs::write(&workspace, r#"{ "folders": [{ "path": "." }] }"#).unwrap();
+    vfs::fs::write(&workspace, r#"{ "folders": [{ "path": "." }] }"#).unwrap();
     run(&workbench, cx, "vscode.openFolder", vec![uri(&dir.join("project")), json!({ "filesToOpen": [uri(&workspace)] })]).unwrap();
     assert_eq!(window_folders(cx), [Some(dir.join("project"))]);
     assert_eq!(active_file_in(Some(&dir.join("project")), cx), Some(workspace));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 /// fileCommands.ts `openWindowCommand`: an `untitled` workspace uri is `<untitledWorkspacesHome>/<path>/workspace.json`,
@@ -138,15 +138,15 @@ fn open_folder_of_an_untitled_workspace_opens_its_file(cx: &mut TestAppContext) 
     let (dir, workbench, cx) = workbench_with("untitled", "{}", cx);
     let user_data = dir.join("user-data");
     let file = user_data.join("Workspaces/1234/workspace.json");
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, json!({ "folders": [{ "path": dir.join("project").to_string_lossy() }] }).to_string()).unwrap();
+    vfs::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    vfs::fs::write(&file, json!({ "folders": [{ "path": dir.join("project").to_string_lossy() }] }).to_string()).unwrap();
     cx.update(|_, cx| {
         let shared_storage = std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory()));
         cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
     });
     run(&workbench, cx, "vscode.openFolder", vec![json!({ "scheme": "untitled", "authority": "", "path": "1234" }), json!(true)]).unwrap();
     assert_eq!(window_folders(cx), [None, Some(file)]);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 /// workspacesManagementMainService.ts `isWorkspacePath` takes only a file under `untitledWorkspacesHome` for an untitled
@@ -155,12 +155,12 @@ fn open_folder_of_an_untitled_workspace_opens_its_file(cx: &mut TestAppContext) 
 fn open_folder_of_a_workspace_json_outside_user_data_opens_it_as_a_file(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("notes", "{}", cx);
     let file = dir.join("notes").join("Workspaces").join("1234").join("workspace.json");
-    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(&file, "{}").unwrap();
+    vfs::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    vfs::fs::write(&file, "{}").unwrap();
     run(&workbench, cx, "vscode.openFolder", vec![uri(&file), json!({ "forceReuseWindow": true })]).unwrap();
     assert_eq!(window_folders(cx), [None]);
     assert_eq!(active_file_in(None, cx), Some(file));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 /// A folder of another scheme opens as a virtual workspace: its URI, not a local folder at its path.
@@ -180,7 +180,7 @@ fn open_folder_of_another_scheme_opens_a_virtual_workspace(cx: &mut TestAppConte
     new_window.update(cx, |workbench, window, cx| drop(workbench.execute_command("vscode.openFolder", vec![memfs, json!({ "forceNewWindow": true })], window, cx))).unwrap();
     cx.run_until_parked();
     assert_eq!(opened(cx), [Some(("file".to_owned(), false)), Some(("memfs".to_owned(), true))]);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 /// `vscode.openFolder` without a uri: `_files.pickFolderAndOpen` with its `forceNewWindow`.
@@ -195,7 +195,7 @@ fn open_folder_without_a_uri_picks_one_for_a_new_window(cx: &mut TestAppContext)
     cx.run_until_parked();
     run(&workbench, cx, "workbench.action.acceptSelectedQuickOpenItem", vec![]).unwrap();
     assert_eq!(window_folders(cx), [None, Some(dir.join("project"))], "the picked folder opens next to this window");
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 /// windowsMainService.ts `onUNCHostNotAllowed`: the request waits for the host prompt (`doExtractPathsFromAPI` resolves
@@ -205,7 +205,7 @@ fn open_folder_without_a_uri_picks_one_for_a_new_window(cx: &mut TestAppContext)
 #[gpui::test]
 fn open_folder_on_an_allowed_unc_host_keeps_its_options(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("unc", r#"{ "window.openFoldersInNewWindow": "on", "window.dialogStyle": "custom" }"#, cx);
-    std::fs::write(dir.join("project/b.code-workspace"), "{}").unwrap();
+    vfs::fs::write(dir.join("project/b.code-workspace"), "{}").unwrap();
     // `//tmp/...` is `/tmp/...` on macOS and Linux, and a path on UNC host `tmp` to the check.
     let unc = PathBuf::from(format!("/{}", dir.join("project").display()));
     let host = dir.join("project").components().nth(1).unwrap().as_os_str().to_str().unwrap().to_owned();
@@ -223,7 +223,7 @@ fn open_folder_on_an_allowed_unc_host_keeps_its_options(cx: &mut TestAppContext)
     let opened = handle.read_with(cx, |workbench, _| workbench.editors.editors.iter().map(|editor| editor.document().path.clone()).collect::<Vec<_>>()).unwrap();
     assert_eq!(opened, [dir.join("project/a.txt"), unc.join("b.code-workspace")]);
     files::unc::restrict_unc_access_on_this_thread(None);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 /// windowsMainService.ts `onUNCHostNotAllowed`: after Allow every path on the host is resolved again, so a folder among
@@ -232,7 +232,7 @@ fn open_folder_on_an_allowed_unc_host_keeps_its_options(cx: &mut TestAppContext)
 #[gpui::test]
 fn open_folder_with_two_folders_on_an_allowed_unc_host_opens_both_as_folders(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("unc-two", r#"{ "window.dialogStyle": "custom" }"#, cx);
-    std::fs::create_dir_all(dir.join("other")).unwrap();
+    vfs::fs::create_dir_all(dir.join("other")).unwrap();
     // `//tmp/...` is `/tmp/...` on macOS and Linux, and a path on UNC host `tmp` to the check.
     let unc = |name: &str| PathBuf::from(format!("/{}", dir.join(name).display()));
     let host = dir.components().nth(1).unwrap().as_os_str().to_str().unwrap().to_owned();
@@ -244,7 +244,7 @@ fn open_folder_with_two_folders_on_an_allowed_unc_host_opens_both_as_folders(cx:
     cx.run_until_parked();
     assert_eq!(window_folders(cx), [Some(unc("other")), Some(unc("project"))]);
     files::unc::restrict_unc_access_on_this_thread(None);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 /// `shouldOpenNewWindow`: an extension development window ignores `window.openFilesInNewWindow`, so an extension's
@@ -259,7 +259,7 @@ fn open_folder_of_a_file_in_an_extension_development_window_ignores_the_setting(
         false => vec![None, None],
     };
     assert_eq!(window_folders(cx), expected);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 /// workspaceCommands.ts `vscode.newWindow` -> windowsMainService.ts `openEmptyWindow`: a new empty window, opened
@@ -275,7 +275,7 @@ fn new_window_opens_an_empty_window(cx: &mut TestAppContext) {
     assert_eq!(during, 0, "nothing opens inside the invoking window's update");
     cx.run_until_parked();
     assert_eq!(window_folders(cx), [None, None]);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 /// `vscode.newWindow({ reuseWindow: true })`: `forceReuseWindow`, so this window is replaced by an empty one.
@@ -289,7 +289,7 @@ fn new_window_with_reuse_empties_this_window(cx: &mut TestAppContext) {
     drop(outcome);
     cx.run_until_parked();
     assert_eq!(window_folders(cx), [None]);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 /// workspaceCommands.ts forwards `forceProfile` and `forceTempProfile` to windowsMainService.ts
@@ -297,14 +297,14 @@ fn new_window_with_reuse_empties_this_window(cx: &mut TestAppContext) {
 #[gpui::test]
 fn open_folder_opens_its_window_with_the_forced_profile(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("profile", "{}", cx);
-    std::fs::create_dir_all(dir.join("other")).unwrap();
+    vfs::fs::create_dir_all(dir.join("other")).unwrap();
     run(&workbench, cx, "vscode.openFolder", vec![uri(&dir.join("project")), json!({ "forceNewWindow": true, "forceProfile": "Work" })]).unwrap();
     run(&workbench, cx, "vscode.openFolder", vec![uri(&dir.join("other")), json!({ "forceReuseWindow": true, "forceTempProfile": true })]).unwrap();
     let windows: Vec<_> = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).collect();
     let mut profiles: Vec<_> = windows.into_iter().filter_map(|handle| handle.read_with(cx, |workbench, _| (workbench.workspace_location(), workbench.cli_profile.name.clone(), workbench.cli_profile.temp)).ok()).collect();
     profiles.sort();
     assert_eq!(profiles, [(Some(dir.join("other")), None, true), (Some(dir.join("project")), Some("Work".to_owned()), false)]);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 /// `noRecentEntry` (windowsMainService.ts `open` `addRecentlyOpened`): the files `vscode.openFolder` opens stay out of
@@ -317,7 +317,7 @@ fn open_folder_without_a_recent_entry_leaves_the_history_alone(cx: &mut TestAppC
     run(&workbench, cx, "vscode.openFolder", vec![uri(&dir.join("project/a.txt")), json!({ "noRecentEntry": true })]).unwrap();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().path.clone())), Some(dir.join("project/a.txt")));
     assert_eq!(recent_files(&workbench, cx), before);
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }
 
 /// `resolveOpenable` takes a `file` uri's path through `doResolveFilePath` (extpath.ts `sanitizeFilePath`):
@@ -332,5 +332,5 @@ fn an_opened_or_recent_folder_with_a_trailing_separator_is_sanitized(cx: &mut Te
     assert_eq!(window_folders(cx).len(), 2, "one window on the folder");
     let recent = json!({ "folderUri": crate::uri::Uri::file(&dir.join("project").join("").to_string_lossy()).to_string(false) });
     assert_eq!(super::recent_openable(&recent).path().as_os_str(), dir.join("project").as_os_str());
-    let _ = std::fs::remove_dir_all(&dir);
+    let _ = vfs::fs::remove_dir_all(&dir);
 }

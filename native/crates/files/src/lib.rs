@@ -519,9 +519,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     fn scratch(name: &str) -> Resource {
-        let dir = std::env::temp_dir().join(format!("files-test-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("files-test-{name}-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(&dir).unwrap();
         Resource::file(dir.to_string_lossy())
     }
 
@@ -547,7 +547,7 @@ mod tests {
         } else {
             assert_eq!(host_name(below_a_file), FILE_NOT_A_DIRECTORY);
         }
-        std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
+        vfs::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
 
     #[test]
@@ -567,7 +567,7 @@ mod tests {
         assert_eq!(delete(fs, &dir.join("folder"), false, false).unwrap_err().message, format!("Unable to delete non-empty folder '{}'.", dir.join("folder").for_error()));
         let enopro = stat(fs, &Resource { scheme: "foo".into(), path: "/bar".into(), ..Resource::file("") }).unwrap_err();
         assert_eq!(enopro.message, "ENOPRO: No file system provider found for resource 'foo:/bar'");
-        std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
+        vfs::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
 
     #[test]
@@ -586,7 +586,7 @@ mod tests {
         assert_eq!(read_dir(fs, &dir).unwrap().into_iter().filter(|(name, _)| name == "SRC").count(), 1);
         delete(fs, &dir.join("deep"), true, false).unwrap();
         assert!(stat(fs, &dir.join("deep")).is_err());
-        std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
+        vfs::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
 
     /// diskFileService.integrationTest.ts "move|copy - missing source preserves existing file|folder".
@@ -601,7 +601,7 @@ mod tests {
             assert!(move_or_copy(fs, &dir.join("missing"), &dir.join("deep"), mode, true).is_err());
             assert_eq!((read_file(fs, &dir.join("index.html")).unwrap(), read_file(fs, &dir.join("deep/conway.js")).unwrap()), (b"index".to_vec(), b"conway".to_vec()));
         }
-        std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
+        vfs::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
 
     /// The read-only attribute (owner write bit on Unix) is Locked, file and folder links stat as their target with
@@ -613,13 +613,13 @@ mod tests {
         write_file(fs, &dir.join("folder/a.txt"), b"a").unwrap();
         let root = disk::fs_path(&dir);
         let file = root.join("folder/a.txt");
-        let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+        let mut permissions = vfs::fs::metadata(&file).unwrap().permissions();
         permissions.set_readonly(true);
-        std::fs::set_permissions(&file, permissions.clone()).unwrap();
+        vfs::fs::set_permissions(&file, permissions.clone()).unwrap();
         assert_eq!(disk::stat_path(&file).unwrap().permissions, Some(LOCKED));
         #[expect(clippy::permissions_set_readonly_false, reason = "the test's own file")]
         permissions.set_readonly(false);
-        std::fs::set_permissions(&file, permissions).unwrap();
+        vfs::fs::set_permissions(&file, permissions).unwrap();
 
         #[cfg(unix)]
         let linked = std::os::unix::fs::symlink(root.join("folder/a.txt"), root.join("file-link")).and_then(|()| std::os::unix::fs::symlink(root.join("folder"), root.join("folder-link")));
@@ -633,14 +633,14 @@ mod tests {
                 assert_eq!(disk::stat_path(&root.join("file-link")).unwrap().file_type, FILE | SYMBOLIC_LINK);
                 assert_eq!(disk::stat_path(&root.join("folder-link")).unwrap().file_type, DIRECTORY | SYMBOLIC_LINK);
                 move_or_copy(fs, &dir.join("file-link"), &dir.join("copied-link"), Mode::Copy, false).unwrap();
-                assert!(std::fs::symlink_metadata(root.join("copied-link")).unwrap().file_type().is_symlink());
+                assert!(vfs::fs::symlink_metadata(root.join("copied-link")).unwrap().file_type().is_symlink());
                 assert_eq!(read_file(fs, &dir.join("folder-link/a.txt")).unwrap(), b"a");
             }
         }
 
         delete(fs, &dir.join("folder"), true, true).unwrap();
-        assert!(!root.join("folder").exists());
-        std::fs::remove_dir_all(root).unwrap();
+        assert!(!vfs::exists(root.join("folder")));
+        vfs::fs::remove_dir_all(root).unwrap();
     }
 
     /// diskFileSystemProvider.test.ts named pipes: a write with no reader fails at once, with one it gets the content.
@@ -655,25 +655,25 @@ mod tests {
         let fs = &mut Disk;
         assert!(write_file(fs, &pipe, b"no one").unwrap_err().message.contains("Named pipe has no reader"));
         let o_nonblock = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
-        let mut reader = std::fs::OpenOptions::new().read(true).custom_flags(o_nonblock).open(&pipe.path).unwrap();
+        let mut reader = vfs::fs::OpenOptions::new().read(true).custom_flags(o_nonblock).open(&pipe.path).unwrap();
         write_file(fs, &pipe, b"hello").unwrap();
         let mut read = Vec::new();
         reader.read_to_end(&mut read).unwrap();
         assert_eq!(read, b"hello");
-        std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
+        vfs::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
 
     /// A named pipe with an idle reader and a non-blocking writer, as diskFileSystemProvider.test.ts opens them, so
     /// the writer's open does not wait.
     #[cfg(unix)]
-    fn fifo_with_idle_ends(name: &str) -> (Resource, std::fs::File, std::fs::File) {
+    fn fifo_with_idle_ends(name: &str) -> (Resource, vfs::fs::File, vfs::fs::File) {
         use std::os::unix::fs::OpenOptionsExt;
         let dir = scratch(name);
         let pipe = dir.join("named-pipe");
         assert!(std::process::Command::new("mkfifo").arg(&pipe.path).status().unwrap().success());
         let o_nonblock = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
-        let idle_reader = std::fs::OpenOptions::new().read(true).custom_flags(o_nonblock).open(&pipe.path).unwrap();
-        let writer = std::fs::OpenOptions::new().write(true).custom_flags(o_nonblock).open(&pipe.path).unwrap();
+        let idle_reader = vfs::fs::OpenOptions::new().read(true).custom_flags(o_nonblock).open(&pipe.path).unwrap();
+        let writer = vfs::fs::OpenOptions::new().write(true).custom_flags(o_nonblock).open(&pipe.path).unwrap();
         (pipe, idle_reader, writer)
     }
 
@@ -685,7 +685,7 @@ mod tests {
         let pipe = dir.join("named-pipe");
         assert!(std::process::Command::new("mkfifo").arg(&pipe.path).status().unwrap().success());
         assert!(read_file(&mut Disk, &pipe).unwrap_err().message.contains("Named pipe has no data and no writer"));
-        std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
+        vfs::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
 
     /// diskFileSystemProvider.test.ts: readFile reads named pipes once their writer provides data.
@@ -835,6 +835,6 @@ mod tests {
         // workspace.fs.test "#132981": renaming a missing file reports the provider's FileNotFound.
         let missing = move_or_copy(fs, &mem("/moved/a.txt/b"), &mem("/c"), Mode::Move, false).unwrap_err();
         assert_eq!(host_name(missing), FILE_NOT_FOUND);
-        std::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
+        vfs::fs::remove_dir_all(crate::disk::fs_path(&dir)).unwrap();
     }
 }

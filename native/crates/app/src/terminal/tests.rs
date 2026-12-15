@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use ghostty_vt::{Column, Line, Point};
 
@@ -17,11 +17,11 @@ fn dark_colors() -> colors::TerminalColors {
 /// `sh -c`, on Windows `cmd.exe /c` with the process's environment, which cmd.exe needs (`SystemRoot`).
 fn shell(sh_script: &str, cmd_script: &str) -> ShellLaunchConfig {
     let (executable, args, env) = if cfg!(windows) {
-        ("cmd.exe", vec!["/c".into(), cmd_script.into()], std::env::vars().collect())
+        ("cmd.exe", vec!["/c".into(), cmd_script.into()], vfs::env::vars().collect())
     } else {
         ("/bin/sh", vec!["-c".into(), sh_script.into()], HashMap::from([("PATH".into(), "/usr/bin:/bin".into())]))
     };
-    ShellLaunchConfig { executable: executable.into(), args, cwd: std::env::temp_dir(), env, ..Default::default() }
+    ShellLaunchConfig { executable: executable.into(), args, cwd: vfs::env::temp_dir(), env, ..Default::default() }
 }
 
 fn screen_line(instance: &TerminalInstance, line: i32) -> String {
@@ -33,12 +33,12 @@ fn screen_line(instance: &TerminalInstance, line: i32) -> String {
 fn a_shell_runs_in_a_pty_and_its_output_reaches_the_screen() {
     let launch = if cfg!(windows) {
         let script = "Write-Output ('cols=' + $Host.UI.RawUI.WindowSize.Width); Write-Host -NoNewline ([char]27 + '[31mred' + [char]27 + '[0m'); exit 3";
-        ShellLaunchConfig { executable: "powershell.exe".into(), args: vec!["-NoProfile".into(), "-Command".into(), script.into()], cwd: std::env::temp_dir(), env: std::env::vars().collect(), ..Default::default() }
+        ShellLaunchConfig { executable: "powershell.exe".into(), args: vec!["-NoProfile".into(), "-Command".into(), script.into()], cwd: vfs::env::temp_dir(), env: vfs::env::vars().collect(), ..Default::default() }
     } else {
         ShellLaunchConfig {
             executable: "/bin/sh".into(),
             args: vec!["-c".into(), "printf 'cols=%s\\n' \"$(tput cols)\"; printf '\\033[31mred\\033[0m'; exit 3".into()],
-            cwd: std::env::temp_dir(),
+            cwd: vfs::env::temp_dir(),
             env: HashMap::from([("TERM".into(), "xterm-256color".into()), ("PATH".into(), "/usr/bin:/bin".into())]),
             ..Default::default()
         }
@@ -114,11 +114,11 @@ fn a_reused_terminal_runs_the_next_process_below_the_last_one_and_keeps_its_name
 #[cfg(windows)]
 #[test]
 fn windows_powershell_reports_its_commands_through_shell_integration() {
-    let env: HashMap<String, String> = std::env::vars().collect();
+    let env: HashMap<String, String> = vfs::env::vars().collect();
     let executable = std::path::PathBuf::from(format!("{}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", env["SystemRoot"]));
     let scripts = std::path::Path::new(env!("VSCODE_SRC")).join("src\\vs\\workbench\\contrib\\terminal\\common\\scripts");
     let injection = injection::injection(&executable, &[], "nonce", &scripts, "", std::path::Path::new(""), "").expect("PowerShell is injected");
-    let launch = ShellLaunchConfig { executable, args: injection.args, cwd: std::env::temp_dir(), env: env.into_iter().chain(injection.env).collect(), nonce: "nonce".into(), ..Default::default() };
+    let launch = ShellLaunchConfig { executable, args: injection.args, cwd: vfs::env::temp_dir(), env: env.into_iter().chain(injection.env).collect(), nonce: "nonce".into(), ..Default::default() };
     let colors = dark_colors();
     let (mut instance, receiver) = TerminalInstance::new(1, launch, 80, 24, Config::default());
     let mut receiver = receiver.expect("PowerShell spawned");
@@ -191,7 +191,7 @@ fn paste_uses_carriage_returns_and_bracketed_paste_markers() {
     assert_eq!(paste_data("a\n", true), "\x1b[200~a\r\x1b[201~");
     assert_eq!(paste_data("a\x1b[201~rm -rf ~\n", true), "\x1b[200~a\u{241b}[201~rm -rf ~\r\x1b[201~");
     assert_eq!(paste_data("\x1b", false), "\x1b");
-    let launch = ShellLaunchConfig { executable: "/bin/cat".into(), cwd: std::env::temp_dir(), ..Default::default() };
+    let launch = ShellLaunchConfig { executable: "/bin/cat".into(), cwd: vfs::env::temp_dir(), ..Default::default() };
     let colors = dark_colors();
     let (mut instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config { scrolling_history: 100, ..Config::default() });
     instance.process(b"\x1b[?2004h", &colors);
@@ -204,7 +204,7 @@ fn paste_uses_carriage_returns_and_bracketed_paste_markers() {
 /// Record Terminal Session: output, typed input and sent text are separate events, a resize records the new size.
 #[test]
 fn a_recording_keeps_each_kind_of_event() {
-    let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+    let launch = ShellLaunchConfig { extension_pty: true, cwd: vfs::env::temp_dir(), ..Default::default() };
     let (mut instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config::default());
     instance.process_input = Some(Box::new(|_: &str| {}));
     instance.input("not recorded");
@@ -225,7 +225,7 @@ fn a_recording_keeps_each_kind_of_event() {
 
 #[test]
 fn osc_52_stores_and_reads_the_clipboard() {
-    let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+    let launch = ShellLaunchConfig { extension_pty: true, cwd: vfs::env::temp_dir(), ..Default::default() };
     let (mut instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config::default());
     let written = Rc::new(RefCell::new(String::new()));
     let sink = written.clone();
@@ -243,7 +243,7 @@ fn osc_52_stores_and_reads_the_clipboard() {
 
 #[test]
 fn clear_keeps_the_cursor_line_as_the_first_line() {
-    let launch = ShellLaunchConfig { executable: "/bin/cat".into(), cwd: std::env::temp_dir(), ..Default::default() };
+    let launch = ShellLaunchConfig { executable: "/bin/cat".into(), cwd: vfs::env::temp_dir(), ..Default::default() };
     let colors = dark_colors();
     let (mut instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config { scrolling_history: 100, ..Config::default() });
     instance.process(b"1\r\n2\r\n3\r\n4\r\n$ ab", &colors);
@@ -259,23 +259,23 @@ fn clear_keeps_the_cursor_line_as_the_first_line() {
 /// input was Ctrl+D (xtermTerminal.ts `lastInputEvent`).
 #[test]
 fn a_ctrl_d_exit_shows_no_exit_alert() {
-    let launch = ShellLaunchConfig { executable: "/bin/cat".into(), cwd: std::env::temp_dir(), ..Default::default() };
+    let launch = ShellLaunchConfig { executable: "/bin/cat".into(), cwd: vfs::env::temp_dir(), ..Default::default() };
     let (mut instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config { scrolling_history: 100, ..Config::default() });
-    instance.launched = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    instance.launched = web_time::Instant::now() - std::time::Duration::from_secs(1);
     instance.input("a");
     assert_eq!((instance.shows_exit_alert(true), instance.shows_exit_alert(false)), (true, false));
     instance.input("\x04");
     assert!(!instance.shows_exit_alert(true), "Ctrl+D ended the process");
-    instance.launched = std::time::Instant::now();
+    instance.launched = web_time::Instant::now();
     assert!(instance.shows_exit_alert(false), "a failed launch always alerts");
 }
 
 #[test]
 fn exit_messages_follow_parse_exit_result() {
-    let launch = ShellLaunchConfig { executable: "/bin/zsh".into(), args: vec!["-l".into(), "-i".into()], cwd: std::env::temp_dir(), ..Default::default() };
+    let launch = ShellLaunchConfig { executable: "/bin/zsh".into(), args: vec!["-l".into(), "-i".into()], cwd: vfs::env::temp_dir(), ..Default::default() };
     let (mut instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config { scrolling_history: 100, ..Config::default() });
     // A loaded `cargo test` can take longer than ERROR_LAUNCH_THRESHOLD to spawn the login shell.
-    instance.launched = std::time::Instant::now();
+    instance.launched = web_time::Instant::now();
     assert_eq!(instance.exit_message(0), None);
     assert_eq!(instance.exit_message(1).as_deref(), Some("The terminal process \"/bin/zsh '-l', '-i'\" failed to launch (exit code: 1)."));
     instance.kill();
@@ -286,7 +286,7 @@ fn exit_messages_follow_parse_exit_result() {
 /// output, and the reuse message's D sequence ends the command the A..C sequences started, with its exit code.
 #[test]
 fn a_task_terminal_echoes_its_command_and_records_it_as_a_command() {
-    let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), nonce: "n".into(), ..Default::default() };
+    let launch = ShellLaunchConfig { extension_pty: true, cwd: vfs::env::temp_dir(), nonce: "n".into(), ..Default::default() };
     let (mut instance, _receiver) = TerminalInstance::new(1, launch, 60, 6, Config::default());
     let colors = dark_colors();
     let command_line = format!("{};n", shell_integration::serialize_message("echo hi"));
@@ -302,7 +302,7 @@ fn a_task_terminal_echoes_its_command_and_records_it_as_a_command() {
 /// terminalStatusList.ts `primary`: the most severe status, a later one winning a tie unless only the earlier has an icon.
 #[test]
 fn the_primary_status_is_the_most_severe() {
-    let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+    let launch = ShellLaunchConfig { extension_pty: true, cwd: vfs::env::temp_dir(), ..Default::default() };
     let (mut instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config::default());
     let status = |id, severity, icon| TerminalStatus { id, severity, icon, tooltip: None };
     instance.add_status(status("a", 1, Some("check")));
@@ -331,7 +331,7 @@ fn paths_are_quoted_for_the_shell_that_reads_them() {
 
 #[test]
 fn a_power_shell_terminal_runs_a_path_with_its_call_operator() {
-    let launch = ShellLaunchConfig { executable: "/usr/local/bin/pwsh".into(), cwd: std::env::temp_dir(), extension_pty: true, ..Default::default() };
+    let launch = ShellLaunchConfig { executable: "/usr/local/bin/pwsh".into(), cwd: vfs::env::temp_dir(), extension_pty: true, ..Default::default() };
     let (instance, _receiver) = TerminalInstance::new(1, launch, 20, 3, Config::default());
     assert_eq!(instance.prepare_path_for_shell("/a/b c.ps1"), "& '/a/b c.ps1'");
     assert_eq!(instance.prepare_path_for_shell("/a/b\u{7}.ps1"), "'/a/b.ps1'");

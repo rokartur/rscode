@@ -41,10 +41,10 @@ fn the_hover_message_names_the_gesture() {
 fn an_editor_link_opens_without_the_domain_prompt_in_a_trusted_workspace(cx: &mut gpui::TestAppContext) {
     let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-links-open-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-links-open-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, "see https://example.com/a now\n").unwrap();
+    vfs::fs::write(&file, "see https://example.com/a now\n").unwrap();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.open_file(file.clone(), true, window, cx);
@@ -57,7 +57,7 @@ fn an_editor_link_opens_without_the_domain_prompt_in_a_trusted_workspace(cx: &mu
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("editor.action.openLink", vec![], window, cx)));
     cx.run_until_parked();
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/a"));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -72,10 +72,10 @@ fn the_worker_finds_urls_with_utf16_columns() {
 fn an_extension_link_provider_is_not_asked_for_a_webview_panel(cx: &mut gpui::TestAppContext) {
     let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-links-webview-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-links-webview-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, "a\n").unwrap();
+    vfs::fs::write(&file, "a\n").unwrap();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.open_file(file.clone(), true, window, cx);
@@ -89,5 +89,5 @@ fn an_extension_link_provider_is_not_asked_for_a_webview_panel(cx: &mut gpui::Te
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_webview_request("$createWebviewPanel", &[json!({ "id": "ext" }), json!("h1"), json!("preview"), init, json!({ "viewColumn": 0 })], window, cx)));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().scheme.clone())).as_deref(), Some(super::super::webview_panels::WEBVIEW_PANEL_SCHEME));
     assert!(!asked(cx).unwrap_or_default().contains(&42), "the webview panel does not");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

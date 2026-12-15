@@ -140,7 +140,7 @@ impl Workbench {
     /// draws only the default location, so `top` and `bottom` hide it as upstream does from the grid.
     pub(super) fn is_part_visible(&self, part: Part) -> bool {
         if part == Part::ActivityBar {
-            return !self.zen_mode_hides_activity_bar() && self.setting("workbench.activityBar.location").as_str().is_none_or(|location| location == "default");
+            return !self.zen_mode_hides_activity_bar() && self.editor_only_view.is_none() && self.setting("workbench.activityBar.location").as_str().is_none_or(|location| location == "default");
         }
         match &self.part_grid.grid {
             Some(grid) => grid.is_visible(part),
@@ -159,6 +159,7 @@ impl Workbench {
         context.insert("auxiliaryBarMaximized".into(), json!(self.is_auxiliary_bar_maximized()));
         context.insert("mainEditorAreaVisible".into(), json!(self.is_part_visible(Part::Editor)));
         context.insert("inZenMode".into(), json!(self.zen_mode.active));
+        context.insert("editorOnlyView".into(), json!(self.editor_only_view.is_some()));
         context.insert("isCenteredLayout".into(), json!(self.is_main_editor_centered()));
     }
 

@@ -245,10 +245,10 @@ mod tests {
     use super::*;
 
     fn open(workbench: &gpui::Entity<Workbench>, text: &str, cx: &mut gpui::VisualTestContext) -> (std::path::PathBuf, Value, String) {
-        let dir = std::env::temp_dir().join(format!("rscode-{}", crate::test_name()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("rscode-{}", crate::test_name()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.js");
-        std::fs::write(&file, text).unwrap();
+        vfs::fs::write(&file, text).unwrap();
         let (uri, uri_string) = workbench.update_in(cx, |workbench, window, cx| {
             workbench.open_file(file.clone(), true, window, cx);
             let document = workbench.editors.active().unwrap().document();
@@ -302,6 +302,6 @@ mod tests {
         drawn.sort();
         assert_eq!(drawn.iter().map(|(line, column, _, has_breakpoint)| (*line, *column, *has_breakpoint)).collect::<Vec<_>>(), [(1, 2, true), (1, 10, true)]);
         assert_eq!(placeholders(&workbench, cx), [(1, 0.), (9, 10.8)], "the line breakpoint's widget takes no room");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 }

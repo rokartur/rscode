@@ -117,7 +117,7 @@ pub fn detect_windows(configured: &Value, env: &HashMap<String, String>, wsl_dis
         let resolved: Vec<String> = paths.iter().filter_map(Value::as_str).map(|path| crate::variables::resolve(path, &context, &|_| None).unwrap_or_else(|_| path.to_owned())).collect();
         value["path"] = json!(resolved);
         let required = value["requiresPath"].as_str().or_else(|| value["requiresPath"]["path"].as_str());
-        if required.is_some_and(|required| !Path::new(required).is_file()) {
+        if required.is_some_and(|required| !vfs::is_file(Path::new(required))) {
             continue;
         }
         profiles.extend(validate(name, &value, env_path));
@@ -172,14 +172,14 @@ pub fn wsl_distros() -> Vec<String> {
 fn list_wsl_distros() -> Vec<String> {
     use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
+    use web_time::{Duration, Instant};
     // terminalProfiles.ts `allowWslDiscovery`: the `-d` the profiles launch with came with build 19041.
     let version = windows_registry::LOCAL_MACHINE.open(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
     let build = version.and_then(|key| key.get_string("CurrentBuildNumber")).ok().and_then(|build| build.parse::<u32>().ok());
     if build.is_none_or(|build| build < 19041) {
         return Vec::new();
     }
-    let env: HashMap<String, String> = std::env::vars().collect();
+    let env: HashMap<String, String> = vfs::env::vars().collect();
     let mut command = Command::new(format!("{}\\wsl.exe", system32(&env)));
     // WSL_UTF8=0 keeps the output UTF-16 when the user set it (vscode#276253); 0x08000000 is CREATE_NO_WINDOW.
     command.args(["-l", "-q"]).env("WSL_UTF8", "0").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(0x0800_0000);
@@ -238,7 +238,7 @@ fn powershell_paths(env: &HashMap<String, String>) -> Vec<String> {
         Some(format!("{home}\\scoop\\apps\\pwsh\\current\\pwsh.exe")),
         Some(format!("{}\\WindowsPowerShell\\v1.0\\powershell.exe", system32(env))),
     ];
-    candidates.into_iter().flatten().filter(|path| Path::new(path).symlink_metadata().is_ok()).collect()
+    candidates.into_iter().flatten().filter(|path| vfs::symlink_metadata(Path::new(path)).is_ok()).collect()
 }
 
 /// `findPSCoreWindowsInstallation`: `<Program Files>\PowerShell\<n>\pwsh.exe` of the highest `n`, or of `n-preview`.
@@ -248,13 +248,13 @@ fn newest_pwsh(program_files: &str, preview: bool) -> Option<String> {
     }
     let base = Path::new(program_files).join("PowerShell");
     let mut newest: Option<(u32, PathBuf)> = None;
-    for entry in std::fs::read_dir(&base).ok()?.flatten() {
+    for entry in vfs::fs::read_dir(&base).ok()?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let version = if preview { name.strip_suffix("-preview") } else { Some(name.as_str()) };
         let Some(version) = version.filter(|version| !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_digit())) else { continue };
         let Ok(version) = version.parse::<u32>() else { continue };
         let exe = base.join(&name).join("pwsh.exe");
-        if newest.as_ref().is_none_or(|(seen, _)| version > *seen) && exe.is_file() {
+        if newest.as_ref().is_none_or(|(seen, _)| version > *seen) && vfs::is_file(&exe) {
             newest = Some((version, exe));
         }
     }
@@ -268,7 +268,7 @@ fn msix_pwsh(env: &HashMap<String, String>, prefix: &str) -> Option<String> {
         return None;
     }
     let apps = Path::new(&local_app_data).join("Microsoft").join("WindowsApps");
-    let folder = std::fs::read_dir(&apps).ok()?.flatten().find(|entry| entry.file_name().to_string_lossy().starts_with(prefix))?;
+    let folder = vfs::fs::read_dir(&apps).ok()?.flatten().find(|entry| entry.file_name().to_string_lossy().starts_with(prefix))?;
     Some(folder.path().join("pwsh.exe").to_string_lossy().into_owned())
 }
 
@@ -307,7 +307,7 @@ fn validate(name: String, value: &Value, env_path: Option<&str>) -> Option<Profi
         if Path::new(path).file_name().is_some_and(|name| name == path.as_str()) {
             return find_executable(path, env_path).map(|found| (found, true));
         }
-        Path::new(path).is_file().then(|| (PathBuf::from(path), false))
+        vfs::is_file(Path::new(path)).then(|| (PathBuf::from(path), false))
     })?;
     let args = match &value["args"] {
         Value::Array(args) => args.iter().filter_map(|arg| arg.as_str().map(str::to_owned)).collect(),
@@ -337,11 +337,11 @@ pub fn find_executable(name: &str, env_path: Option<&str>) -> Option<PathBuf> {
             let mut with_extension = full_path.clone().into_os_string();
             with_extension.push(extension);
             let with_extension = PathBuf::from(with_extension);
-            if with_extension.is_file() {
+            if vfs::is_file(&with_extension) {
                 return Some(with_extension);
             }
         }
-        if full_path.is_file() {
+        if vfs::is_file(&full_path) {
             return Some(full_path);
         }
     }
@@ -412,6 +412,12 @@ pub(crate) fn login_shell() -> Option<String> {
     None
 }
 
+/// The browser has no passwd entry and no shell.
+#[cfg(target_family = "wasm")]
+pub(crate) fn login_shell() -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,10 +432,10 @@ mod tests {
 
     #[test]
     fn profiles_come_from_etc_shells_and_settings() {
-        let dir = std::env::temp_dir().join(format!("code-gpui-profiles-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-profiles-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         for name in ["bash", "zsh"] {
-            std::fs::write(dir.join(name), "").unwrap();
+            vfs::fs::write(dir.join(name), "").unwrap();
         }
         let shells = format!("# comment\n{0}/bash\n{0}/zsh\n/missing/bash\n", dir.display());
         let configured = json!({ "zsh": { "path": "zsh", "args": ["-l"] }, "bash": null, "custom": { "path": ["/missing", format!("{}/bash", dir.display())] } });
@@ -444,7 +450,7 @@ mod tests {
         let generated = default_profile(&[], None, "/bin/bash");
         let login = if cfg!(windows) { vec![] } else { vec!["--login".to_owned()] };
         assert_eq!((generated.name.as_str(), generated.args), ("Generated", login));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// terminalProfiles.test.ts `detectAvailableProfiles` on Windows: the newest PowerShell 7 first, Git Bash from
@@ -452,12 +458,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_profiles_find_powershell_git_bash_and_cmd() {
-        let root = std::env::temp_dir().join(format!("code-gpui-windows-profiles-{}", std::process::id()));
+        let root = vfs::env::temp_dir().join(format!("code-gpui-windows-profiles-{}", vfs::process::id()));
         let program_files = root.join("Program Files");
         let files = ["Windows\\System32\\cmd.exe", "Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "Program Files\\PowerShell\\6\\pwsh.exe", "Program Files\\PowerShell\\7\\pwsh.exe", "Program Files\\Git\\bin\\bash.exe"];
         for file in files {
-            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
-            std::fs::write(root.join(file), "").unwrap();
+            vfs::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            vfs::fs::write(root.join(file), "").unwrap();
         }
         let env = HashMap::from([("windir".to_owned(), root.join("Windows").display().to_string()), ("ProgramFiles".to_owned(), program_files.display().to_string())]);
         let configured = json!({ "Command Prompt": { "path": "${env:WINDIR}\\System32\\cmd.exe", "args": ["/k"] }, "Cygwin": null });
@@ -474,7 +480,7 @@ mod tests {
         );
         assert_eq!(system_shell(&env), profiles[0].path.display().to_string());
         assert_eq!(default_profile(&profiles, None, &system_shell(&env)).name, "PowerShell");
-        std::fs::remove_dir_all(root).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
     }
 
     /// `detectAvailableWindowsProfiles`: Cmder once its `vscode_init.cmd` exists under `CMDER_ROOT`, and a
@@ -482,16 +488,16 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_profiles_add_cmder_and_the_wsl_distros() {
-        let root = std::env::temp_dir().join(format!("code-gpui-windows-wsl-profiles-{}", std::process::id()));
+        let root = vfs::env::temp_dir().join(format!("code-gpui-windows-wsl-profiles-{}", vfs::process::id()));
         let system32 = root.join("Windows\\System32");
-        std::fs::create_dir_all(&system32).unwrap();
-        std::fs::write(system32.join("cmd.exe"), "").unwrap();
+        vfs::fs::create_dir_all(&system32).unwrap();
+        vfs::fs::write(system32.join("cmd.exe"), "").unwrap();
         let cmder = root.join("cmder");
         let env = HashMap::from([("windir".to_owned(), root.join("Windows").display().to_string()), ("CMDER_ROOT".to_owned(), cmder.display().to_string())]);
         let names = |profiles: Vec<Profile>| profiles.into_iter().map(|profile| profile.name).collect::<Vec<_>>();
         assert_eq!(names(detect_windows(&json!({}), &env, &[])), ["Command Prompt"]);
-        std::fs::create_dir_all(cmder.join("vendor\\bin")).unwrap();
-        std::fs::write(cmder.join("vendor\\bin\\vscode_init.cmd"), "").unwrap();
+        vfs::fs::create_dir_all(cmder.join("vendor\\bin")).unwrap();
+        vfs::fs::write(cmder.join("vendor\\bin\\vscode_init.cmd"), "").unwrap();
         let distros = ["Ubuntu-24.04".to_owned(), "Debian".to_owned(), "Alpine".to_owned()];
         let profiles = detect_windows(&json!({ "Alpine (WSL)": null }), &env, &distros);
         let cmder_profile = profiles.iter().find(|profile| profile.name == "Cmder").unwrap();
@@ -499,7 +505,7 @@ mod tests {
         let wsl: Vec<_> = profiles.iter().filter(|profile| profile.path == system32.join("wsl.exe")).map(|profile| (profile.name.as_str(), profile.args.clone(), profile.icon.as_deref(), profile.auto_detected)).collect();
         assert_eq!(wsl, [("Ubuntu-24.04 (WSL)", vec!["-d".to_owned(), "Ubuntu-24.04".to_owned()], Some("terminal-ubuntu"), false), ("Debian (WSL)", vec!["-d".to_owned(), "Debian".to_owned()], Some("terminal-debian"), false)]);
         assert_eq!(default_profile(&profiles, Some("Debian (WSL)"), "powershell.exe").args, ["-d", "Debian"]);
-        std::fs::remove_dir_all(root).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
     }
 
     /// `getWslProfiles`: `wsl.exe -l -q` writes UTF-16LE lines; blank ones and Docker Desktop's distros are left out.

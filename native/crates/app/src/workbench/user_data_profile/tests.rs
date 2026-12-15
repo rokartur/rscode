@@ -29,8 +29,8 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> WindowHandle<
 
 /// A fresh user data folder with the app's profiles service on it.
 pub(crate) fn profiles_service(name: &str, cx: &mut TestAppContext) -> PathBuf {
-    let data = std::env::temp_dir().join(format!("code-gpui-profiles-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&data);
+    let data = vfs::env::temp_dir().join(format!("code-gpui-profiles-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&data);
     cx.update(|cx| cx.set_global(UserDataProfilesService::load(&data, &data.join("extensions"))));
     data
 }

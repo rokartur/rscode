@@ -58,7 +58,7 @@ impl Workbench {
     /// `preferredHome`: an absolute `files.dialog.defaultPath` that exists, else the user home.
     pub(super) fn preferred_home(&self) -> PathBuf {
         let configured = self.setting("files.dialog.defaultPath");
-        if let Some(configured) = configured.as_str().map(PathBuf::from).filter(|path| path.is_absolute() && path.exists()) {
+        if let Some(configured) = configured.as_str().map(PathBuf::from).filter(|path| path.is_absolute() && vfs::exists(&path)) {
             return configured;
         }
         std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()

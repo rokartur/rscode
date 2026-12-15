@@ -8,9 +8,9 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Fixture {
-        let root = std::env::temp_dir().join(format!("app-profiles-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("folder")).unwrap();
+        let root = vfs::env::temp_dir().join(format!("app-profiles-{name}-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&root);
+        vfs::fs::create_dir_all(root.join("folder")).unwrap();
         Fixture { root }
     }
 
@@ -30,7 +30,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        let _ = vfs::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -40,7 +40,7 @@ fn a_new_workspace_opens_in_the_default_profile_and_is_associated() {
     let state = fixture.resolve(None, false);
     assert!(state.current.is_default);
     assert_eq!(fixture.user_files(&state), UserFiles::default_profile(&fixture.root.join("data/User")));
-    let stored: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(fixture.root.join("data/User/globalStorage/storage.json")).unwrap()).unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&vfs::fs::read_to_string(fixture.root.join("data/User/globalStorage/storage.json")).unwrap()).unwrap();
     let uri = crate::editor_history::file_uri_string(&fixture.root.join("folder"));
     assert_eq!(stored["profileAssociations"]["workspaces"][&uri], "__default__profile__");
 }
@@ -62,7 +62,7 @@ fn the_profile_flag_creates_the_profile_and_the_workspace_keeps_it() {
 fn a_window_with_no_association_opens_in_the_new_window_profile() {
     let fixture = Fixture::new("new-window");
     fixture.resolve(Some("Work"), true);
-    std::fs::write(fixture.root.join("data/User/settings.json"), r#"{ "window.newWindowProfile": "Work" }"#).unwrap();
+    vfs::fs::write(fixture.root.join("data/User/settings.json"), r#"{ "window.newWindowProfile": "Work" }"#).unwrap();
     assert_eq!(fixture.resolve(None, false).current.name, "Work");
 }
 
@@ -78,7 +78,7 @@ fn an_extension_development_window_does_not_change_the_association() {
 #[test]
 fn a_folder_of_another_scheme_is_associated_by_its_uri() {
     use config::workspace::WorkspaceFolder;
-    let path = std::env::temp_dir().join("rscode-profile-vfs");
+    let path = vfs::env::temp_dir().join("rscode-profile-vfs");
     let vfs = crate::uri::Uri::new("vscode-vfs", "github", &crate::uri::Uri::file(&path.to_string_lossy()).path, "", "").unwrap();
     let id = |folder: WorkspaceFolder| workspace_id(&Workspace { file: None, folders: vec![folder], transient: false });
     assert_eq!(id(WorkspaceFolder::new(vfs.clone(), "vfs".into())), WorkspaceId::Uri(vfs.to_string(false)));

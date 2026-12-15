@@ -8,10 +8,10 @@ use crate::keybindings::{Item, parse_keybinding, user_keybindings};
 
 fn user_items(entries: serde_json::Value) -> Vec<Item> {
     static FILES: AtomicUsize = AtomicUsize::new(0);
-    let file = std::env::temp_dir().join(format!("code-gpui-system-wide-{}-{}.json", std::process::id(), FILES.fetch_add(1, Ordering::Relaxed)));
-    std::fs::write(&file, entries.to_string()).unwrap();
+    let file = vfs::env::temp_dir().join(format!("code-gpui-system-wide-{}-{}.json", vfs::process::id(), FILES.fetch_add(1, Ordering::Relaxed)));
+    vfs::fs::write(&file, entries.to_string()).unwrap();
     let items = user_keybindings(&file);
-    std::fs::remove_file(&file).unwrap();
+    vfs::fs::remove_file(&file).unwrap();
     items
 }
 

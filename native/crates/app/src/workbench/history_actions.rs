@@ -226,7 +226,7 @@ impl Workbench {
     /// `reopenLastClosedEditor`: the last closed editor not open in the active group, pinned, at its old index.
     fn reopen_closed_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         while let Some(closed) = self.history.closed.pop() {
-            if self.editors.find(&closed.scheme, &closed.path).is_some() || !closed.path.exists() {
+            if self.editors.find(&closed.scheme, &closed.path).is_some() || !vfs::exists(&closed.path) {
                 continue;
             }
             if closed.group != self.editors.id && self.groups_in_grid_order().contains(&closed.group) {

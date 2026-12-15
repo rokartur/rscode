@@ -429,7 +429,7 @@ mod tests {
 
     fn fixture(name: &str) -> Vec<u8> {
         let path = Path::new(env!("VSCODE_SRC")).join("src/vs/workbench/services/textfile/test/node/encoding/fixtures").join(name);
-        let bytes = std::fs::read(path).unwrap();
+        let bytes = vfs::fs::read(path).unwrap();
         bytes[..bytes.len().min(512)].to_vec()
     }
 
@@ -464,7 +464,7 @@ mod tests {
 
     #[test]
     fn decode_and_encode() {
-        let bytes = std::fs::read(Path::new(env!("VSCODE_SRC")).join("src/vs/workbench/services/textfile/test/node/encoding/fixtures/some_utf16be.css")).unwrap();
+        let bytes = vfs::fs::read(Path::new(env!("VSCODE_SRC")).join("src/vs/workbench/services/textfile/test/node/encoding/fixtures/some_utf16be.css")).unwrap();
         let text = decode(&bytes, UTF16BE);
         assert!(!text.starts_with('\u{FEFF}'));
         assert_eq!(encode(&text, UTF16BE, true), bytes);
@@ -494,28 +494,28 @@ mod tests {
 
     #[test]
     fn files_encoding_of_the_resource_language_wins() {
-        let user_home = std::env::temp_dir().join(format!("rscode-encoding-language-{}", std::process::id()));
-        std::fs::create_dir_all(&user_home).unwrap();
-        std::fs::write(user_home.join("settings.json"), r#"{ "files.encoding": "windows1252", "[markdown]": { "files.encoding": "iso88591" } }"#).unwrap();
+        let user_home = vfs::env::temp_dir().join(format!("rscode-encoding-language-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&user_home).unwrap();
+        vfs::fs::write(user_home.join("settings.json"), r#"{ "files.encoding": "windows1252", "[markdown]": { "files.encoding": "iso88591" } }"#).unwrap();
         let settings = Settings::load(config::registry::Registry::with_extensions(&[]), user_home.clone(), None);
         let path = Path::new("/tmp/notes.md");
         let markdown = Overrides { resource: Some(path), override_identifier: Some("markdown") };
         assert_eq!(read_encoding(&settings, &markdown, None, None), "iso88591");
         assert_eq!(write_encoding(&settings, &markdown, None).0, "iso88591");
         assert_eq!(read_encoding(&settings, &Overrides { resource: Some(path), override_identifier: None }, None, None), "windows1252");
-        std::fs::remove_dir_all(user_home).unwrap();
+        vfs::fs::remove_dir_all(user_home).unwrap();
     }
 
     /// `getDefaultEncodingOverrides`: a file in a workspace folder's `.vscode` is UTF-8 whatever `files.encoding` says.
     #[test]
     fn a_folder_settings_file_is_utf8() {
-        let dir = std::env::temp_dir().join(format!("rscode-encoding-folder-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("User")).unwrap();
-        std::fs::write(dir.join("User/settings.json"), r#"{ "files.encoding": "windows1252" }"#).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("rscode-encoding-folder-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
+        vfs::fs::write(dir.join("User/settings.json"), r#"{ "files.encoding": "windows1252" }"#).unwrap();
         let settings = Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(config::workspace::Workspace::folder(dir.join("folder"))));
         let encoding = |path: &str| read_encoding(&settings, &Overrides { resource: Some(&dir.join(path)), override_identifier: None }, None, None);
         assert_eq!((encoding("folder/.vscode/tasks.json"), encoding("folder/a.txt")), (UTF8.to_string(), "windows1252".to_string()));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -125,7 +125,7 @@ impl Workbench {
         if self.resource_glob_matcher(&expression("files.readonlyInclude"))(path, None) {
             return (!self.resource_glob_matcher(&expression("files.readonlyExclude"))(path, None)).then_some(Readonly::Configured);
         }
-        let locked = || std::fs::metadata(path).is_ok_and(|stat| files::disk::write_locked(&stat));
+        let locked = || vfs::fs::metadata(path).is_ok_and(|stat| files::disk::write_locked(&stat));
         (scheme == "file" && self.setting("files.readonlyFromPermissions") == Value::Bool(true) && locked()).then_some(Readonly::Locked)
     }
 

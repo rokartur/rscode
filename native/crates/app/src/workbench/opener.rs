@@ -188,7 +188,7 @@ impl Workbench {
             return;
         }
         // The `open` package runs `open -a <app> <url>` on macOS; a path that does not exist falls back to the shell.
-        if (browser.contains('/') && !std::path::Path::new(browser).exists()) || std::process::Command::new("open").args(["-a", browser, href]).status().map_or(true, |status| !status.success()) {
+        if (browser.contains('/') && !vfs::exists(std::path::Path::new(browser))) || std::process::Command::new("open").args(["-a", browser, href]).status().map_or(true, |status| !status.success()) {
             eprintln!("[opener] cannot open {href} in {browser}");
             cx.open_url(href);
         }
@@ -204,7 +204,7 @@ fn open_folder_link(workbench: &WeakEntity<Workbench>, uri: &Uri, cx: &mut Async
     workbench
         .update_in(cx, |workbench, window, cx| {
             let inside = workbench.workspace().is_some_and(|workspace| workspace.folders.iter().any(|folder| folder.holds_file(&path)));
-            if !inside || !path.is_dir() {
+            if !inside || !vfs::is_dir(&path) {
                 return false;
             }
             workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx);
@@ -641,7 +641,7 @@ mod tests {
     fn external_uri_opener_target_uri_opens_here_beside_and_never_a_web_or_command_link(cx: &mut gpui::TestAppContext) {
         let (workbench, cx, host, dir) = crate::workbench::goto_symbol::tests::open(cx, "external-uri-opener-target", "a");
         let pr = dir.join("pr.txt");
-        std::fs::write(&pr, "pull request").unwrap();
+        vfs::fs::write(&pr, "pull request").unwrap();
         workbench.update(cx, |workbench, _| drop(workbench.register_uri_opener(&[json!("pr"), json!(["https"]), json!("ext"), json!("Open PR")])));
         let open = |target_uri: Value, cx: &mut gpui::VisualTestContext| {
             let options = OpenOptions { contributed_openers: ContributedOpeners::Any, open_to_side: true, ..OpenOptions::default() };
@@ -675,7 +675,7 @@ mod tests {
             let (_, opened_with_extension, groups) = open(json!({ "scheme": rejected, "path": "evil" }), cx);
             assert_eq!((opened_with_extension, groups), (false, 2), "{rejected}");
         }
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

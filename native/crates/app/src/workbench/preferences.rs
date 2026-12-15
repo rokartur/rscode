@@ -198,9 +198,9 @@ impl Workbench {
     /// keybindingsExport.contribution.ts `exportDefaultKeybindingsAndQuit`: writes `doc.keybindings.osx.json` into
     /// `folder`; the Windows and Linux files are not written, the port is macOS only (notes.md "--export-default-keybindings").
     pub fn export_default_keybindings(&self, folder: &Path) -> std::io::Result<PathBuf> {
-        std::fs::create_dir_all(folder)?;
+        vfs::fs::create_dir_all(folder)?;
         let path = folder.join("doc.keybindings.osx.json");
-        std::fs::write(&path, self.keybindings_content(&self.with_user_keybindings_resource(keybindings::exported_default_keybindings(&self.extensions))))?;
+        vfs::fs::write(&path, self.keybindings_content(&self.with_user_keybindings_resource(keybindings::exported_default_keybindings(&self.extensions))))?;
         Ok(path)
     }
 

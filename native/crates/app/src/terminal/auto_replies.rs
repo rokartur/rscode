@@ -1,6 +1,6 @@
 //! terminalAutoResponder.ts: `terminal.integrated.autoReplies` answers a matched word in the process output.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use serde_json::Value;
 

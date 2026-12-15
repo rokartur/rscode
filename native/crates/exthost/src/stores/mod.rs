@@ -461,6 +461,13 @@ impl Stores {
     /// `query` at a page of its own in each named enabled store at once, in the order given: the pager asks only the
     /// stores with more results, each for its next page.
     pub fn search_pages(&self, pages: &[(String, usize)], options: &QueryOptions) -> Vec<StorePage> {
+        // The browser has no thread and no blocking request: every store answers that it cannot be reached.
+        #[cfg(target_family = "wasm")]
+        if true {
+            let _ = options;
+            let unreachable = |id: &String| StorePage { store: id.clone(), result: Err("The extension stores cannot be reached from the browser.".into()) };
+            return pages.iter().filter(|(id, _)| self.get(id).is_some_and(|store| store.enabled)).map(|(id, _)| unreachable(id)).collect();
+        }
         std::thread::scope(|scope| {
             let searches: Vec<_> = pages
                 .iter()
@@ -811,6 +818,8 @@ pub const CURRENT_TARGET_PLATFORM: &str = if cfg!(target_arch = "aarch64") { "da
 pub const CURRENT_TARGET_PLATFORM: &str = if cfg!(target_arch = "aarch64") { "linux-arm64" } else { "linux-x64" };
 #[cfg(target_os = "windows")]
 pub const CURRENT_TARGET_PLATFORM: &str = if cfg!(target_arch = "aarch64") { "win32-arm64" } else { "win32-x64" };
+#[cfg(target_family = "wasm")]
+pub const CURRENT_TARGET_PLATFORM: &str = "web";
 pub const UNDEFINED: &str = "undefined";
 pub const UNIVERSAL: &str = "universal";
 pub const UNKNOWN: &str = "unknown";
@@ -986,7 +995,7 @@ pub fn download_location(extension: &GalleryExtension, folder: &Path) -> anyhow:
         bail!("The store '{}' sent an invalid extension id or version: '{key}'.", extension.store);
     }
     let folder = folder.join(&extension.store);
-    std::fs::create_dir_all(&folder)?;
+    vfs::fs::create_dir_all(&folder)?;
     Ok(folder.join(key))
 }
 

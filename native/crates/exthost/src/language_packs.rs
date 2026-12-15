@@ -46,7 +46,7 @@ pub fn serve_localization(method: &str, args: &[Value]) -> Result<Value, Value> 
         }
         "$fetchBundleContents" => {
             let path = args.first().map(config::uri::json_fs_path).unwrap_or_default();
-            std::fs::read_to_string(&path).map(Value::String).map_err(|error| crate::main_thread::serialized_error(&format!("Unable to read file '{path}' ({error})")))
+            vfs::fs::read_to_string(&path).map(Value::String).map_err(|error| crate::main_thread::serialized_error(&format!("Unable to read file '{path}' ({error})")))
         }
         _ => Ok(Value::Null),
     }
@@ -64,14 +64,14 @@ pub fn language_packs_file(user_data: &Path) -> PathBuf {
 
 /// The cached language packs, `{}` when the file is missing or broken (`withLanguagePacks`).
 pub fn read_language_packs(user_data: &Path) -> Map<String, Value> {
-    let text = std::fs::read_to_string(language_packs_file(user_data)).unwrap_or_default();
+    let text = vfs::fs::read_to_string(language_packs_file(user_data)).unwrap_or_default();
     serde_json::from_str::<Map<String, Value>>(&text).unwrap_or_default()
 }
 
 /// `LanguagePacksCache.update`: the packs rebuilt from the installed extensions, written back.
 pub fn update_language_packs(user_data: &Path, installed: &[ScannedExtension]) -> anyhow::Result<Map<String, Value>> {
     let packs = language_packs_from(installed);
-    std::fs::write(language_packs_file(user_data), serde_json::to_string(&packs)?)?;
+    vfs::fs::write(language_packs_file(user_data), serde_json::to_string(&packs)?)?;
     Ok(packs)
 }
 
@@ -133,7 +133,7 @@ pub fn resolve_nls(user_data: &Path, user_locale: &str) -> Nls {
     let packs = read_language_packs(user_data);
     let Some(language) = resolve_language(&packs, user_locale) else { return Nls::english(user_locale) };
     let translations = packs[&language]["translations"].as_object().cloned().unwrap_or_default();
-    let main_exists = translations.get("vscode").and_then(Value::as_str).is_some_and(|path| Path::new(path).is_file());
+    let main_exists = translations.get("vscode").and_then(Value::as_str).is_some_and(|path| vfs::is_file(Path::new(path)));
     if !main_exists {
         return Nls::english(user_locale);
     }
@@ -155,7 +155,7 @@ pub fn resolve_language(packs: &Map<String, Value>, locale: &str) -> Option<Stri
 /// `getLocalizedMessages`: the messages `%key%` placeholders take, the defaults of package.nls.json overlaid with
 /// the language pack's `contents.package` for this id, else with `package.nls.<locale>.json` (trying shorter locales).
 pub fn localized_messages(folder: &Path, id: &str, nls: &Nls) -> Option<Map<String, Value>> {
-    let read = |path: &Path| std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok());
+    let read = |path: &Path| vfs::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok());
     let defaults_path = folder.join("package.nls.json");
     let translation = nls.translations.get(id).and_then(Value::as_str);
     if let Some(translation) = translation {

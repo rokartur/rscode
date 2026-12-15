@@ -18,10 +18,10 @@ const VIEW_TYPE: &str = "test.edit";
 
 fn scratch() -> PathBuf {
     static MADE: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!("rscode-custom-documents-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
-    std::fs::create_dir_all(dir.join("folder")).unwrap();
-    std::fs::create_dir_all(dir.join("user/User")).unwrap();
-    std::fs::write(dir.join("folder/a.bin"), "a").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-custom-documents-{}-{}", vfs::process::id(), MADE.fetch_add(1, Ordering::Relaxed)));
+    vfs::fs::create_dir_all(dir.join("folder")).unwrap();
+    vfs::fs::create_dir_all(dir.join("user/User")).unwrap();
+    vfs::fs::write(dir.join("folder/a.bin"), "a").unwrap();
     dir
 }
 
@@ -111,7 +111,7 @@ fn the_host_gets_a_cancellation_token_to_create_and_resolve_a_custom_editor(cx: 
     let resolved = next(&receiver, "$resolveCustomEditor");
     assert!(resolved.cancellable, "$resolveCustomEditor gets a token");
     answer(resolved, Value::Null, cx);
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 #[gpui::test]
@@ -162,7 +162,7 @@ fn edits_undo_redo_save_and_revert_through_the_host(cx: &mut TestAppContext) {
 
     host_event(&workbench, "$onContentChange", vec![resource, json!(VIEW_TYPE)], cx);
     assert!(active_dirty(&workbench, cx));
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// mainThreadCustomEditors.ts `MainThreadCustomEditorModel.dispose`: `removeElements(this.resource)`.
@@ -183,7 +183,7 @@ fn a_disposed_document_drops_its_undo_stack(cx: &mut TestAppContext) {
     run(&workbench, "workbench.action.closeActiveEditor", cx);
     next(&receiver, "$disposeCustomDocument");
     assert!(!has_elements(cx));
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 #[gpui::test]
@@ -202,7 +202,7 @@ fn a_dirty_document_backs_up_and_opens_from_its_backup(cx: &mut TestAppContext) 
         answer(backup, json!("backup-7"), cx);
         cx.run_until_parked();
     }
-    let home = std::fs::read_dir(dir.join("user/Backups")).unwrap().filter_map(Result::ok).find(|entry| entry.path().is_dir()).unwrap().path();
+    let home = vfs::fs::read_dir(dir.join("user/Backups")).unwrap().filter_map(Result::ok).find(|entry| vfs::is_dir(entry.path())).unwrap().path();
     let backups = backups::list(&home);
     assert_eq!(backups.len(), 1);
     let backup = backups::resolve(&backups[0]).unwrap();
@@ -224,7 +224,7 @@ fn a_dirty_document_backs_up_and_opens_from_its_backup(cx: &mut TestAppContext) 
     });
     run(&workbench, "workbench.action.files.revert", cx);
     assert!(backups::list(&home).is_empty());
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -242,13 +242,13 @@ fn working_copy_uri_is_the_view_type_and_the_utf16_base64_of_the_resource() {
 #[gpui::test]
 fn a_workspace_association_wins_over_a_user_one_of_the_same_length(cx: &mut TestAppContext) {
     let dir = scratch();
-    std::fs::write(dir.join("user/User/settings.json"), r#"{ "workbench.editorAssociations": { "a.bi?": "test.other" } }"#).unwrap();
-    std::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
-    std::fs::write(dir.join("folder/.vscode/settings.json"), r#"{ "workbench.editorAssociations": { "*.bin": "test.edit" } }"#).unwrap();
+    vfs::fs::write(dir.join("user/User/settings.json"), r#"{ "workbench.editorAssociations": { "a.bi?": "test.other" } }"#).unwrap();
+    vfs::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
+    vfs::fs::write(dir.join("folder/.vscode/settings.json"), r#"{ "workbench.editorAssociations": { "*.bin": "test.edit" } }"#).unwrap();
     let (workbench, _receiver, cx) = open(cx, &dir);
     let editor = workbench.read_with(cx, |workbench, _| workbench.custom_editor_for("file", &dir.join("folder/a.bin")));
     assert_eq!(editor.as_deref(), Some(VIEW_TYPE));
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// editorResolverService.ts `moveExistingEditorForResource` and customEditors.ts `singlePerResource`: opening a
@@ -256,7 +256,7 @@ fn a_workspace_association_wins_over_a_user_one_of_the_same_length(cx: &mut Test
 /// a second one; as tab schemes of the first group, then of the active second.
 fn tabs_after_opening_in_a_second_group(multiple: bool, cx: &mut TestAppContext) -> (Vec<String>, Vec<String>) {
     let dir = scratch();
-    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    vfs::fs::write(dir.join("folder/b.txt"), "b").unwrap();
     let (workbench, _receiver, cx) = open(cx, &dir);
     let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
     let args = [extension, json!(VIEW_TYPE), json!({}), json!({}), json!(multiple), json!(false)];
@@ -278,7 +278,7 @@ fn tabs_after_opening_in_a_second_group(multiple: bool, cx: &mut TestAppContext)
         let schemes = |group| workbench.editors.group_tabs(group).0.iter().map(|editor| editor.document().scheme.clone()).collect::<Vec<_>>();
         (schemes(groups[0]), schemes(groups[1]))
     });
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
     tabs
 }
 
@@ -299,7 +299,7 @@ fn a_custom_document_with_multiple_editors_opens_one_more_in_the_active_group(cx
 #[gpui::test]
 fn each_group_s_custom_text_editor_has_its_own_webview(cx: &mut TestAppContext) {
     let dir = scratch();
-    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    vfs::fs::write(dir.join("folder/b.txt"), "b").unwrap();
     let (workbench, receiver, cx) = open(cx, &dir);
     let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
     let args = [extension, json!("test.text"), json!({}), json!({ "supportsMove": false }), json!(false)];
@@ -339,7 +339,7 @@ fn each_group_s_custom_text_editor_has_its_own_webview(cx: &mut TestAppContext) 
     });
     assert_eq!(resolved, [json!("custom-editor-1"), json!("custom-editor-2"), json!("custom-editor-3")]);
     assert_eq!(shown, [Some(json!("custom-editor-3")), Some(json!("custom-editor-1")), Some(json!("custom-editor-2"))]);
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// mainThreadCustomEditors.ts `resolveWebview` passes `editorGroupToColumn` of the editor's group; a copy into a new
@@ -368,7 +368,7 @@ fn custom_text_editors_resolve_in_their_group_s_column(cx: &mut TestAppContext) 
     resolve(cx);
     let expected = [(json!("custom-editor-1"), json!(0)), (json!("custom-editor-2"), json!(1)), (json!("custom-editor-3"), json!(2))];
     assert_eq!(resolved, expected);
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// editorResolverService.ts `doHandleConflictingDefaults`: two default editors for a.bin and no association warn once;
@@ -403,7 +403,7 @@ fn two_default_editors_for_a_resource_ask_once_which_to_keep(cx: &mut TestAppCon
     assert_eq!(stored.as_deref(), Some(r#"{"*.bin":["test.edit","test.other","default"]}"#));
     open_a(cx);
     assert!(warnings(cx).is_empty());
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// customEditors.ts `createDiffEditorInput`: a text custom editor that supports inline diffs resolves the diff in one
@@ -411,8 +411,8 @@ fn two_default_editors_for_a_resource_ask_once_which_to_keep(cx: &mut TestAppCon
 #[gpui::test]
 fn reopen_as_text_turns_an_inline_custom_diff_into_the_text_diff(cx: &mut TestAppContext) {
     let dir = scratch();
-    std::fs::write(dir.join("folder/a.txt"), "a").unwrap();
-    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    vfs::fs::write(dir.join("folder/a.txt"), "a").unwrap();
+    vfs::fs::write(dir.join("folder/b.txt"), "b").unwrap();
     let (workbench, receiver, cx) = open(cx, &dir);
     let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
     let args = [extension, json!("test.text"), json!({}), json!({ "supportsInlineDiff": true }), json!(false)];
@@ -433,15 +433,15 @@ fn reopen_as_text_turns_an_inline_custom_diff_into_the_text_diff(cx: &mut TestAp
     assert_eq!(shown(cx), (Some(("test.text".to_owned(), true)), "a.txt - b.txt".to_owned(), true));
     run(&workbench, "workbench.action.reopenTextEditor", cx);
     assert_eq!(shown(cx), (None, "a.txt \u{2194} b.txt".to_owned(), false));
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// editor.contribution.ts Reopen as Text has `enableInModalMode`: a custom diff in the modal part shows it in the header.
 #[gpui::test]
 fn the_modal_header_of_a_custom_diff_offers_reopen_as_text(cx: &mut TestAppContext) {
     let dir = scratch();
-    std::fs::write(dir.join("folder/a.txt"), "a").unwrap();
-    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    vfs::fs::write(dir.join("folder/a.txt"), "a").unwrap();
+    vfs::fs::write(dir.join("folder/b.txt"), "b").unwrap();
     let (workbench, receiver, cx) = open(cx, &dir);
     let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
     let args = [extension, json!("test.text"), json!({}), json!({ "supportsInlineDiff": true }), json!(false)];
@@ -456,7 +456,7 @@ fn the_modal_header_of_a_custom_diff_offers_reopen_as_text(cx: &mut TestAppConte
     answer(next(&receiver, "$resolveCustomEditorInlineDiff"), Value::Null, cx);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), crate::editor::MODAL_GROUP);
     assert!(cx.debug_bounds("modal-editor-action-workbench.action.reopenTextEditor").is_some());
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// Stores one `CustomEditorInfo` as contributedCustomEditors.ts keeps it, and reads it back as on startup.
@@ -491,7 +491,7 @@ fn a_custom_editor_s_when_clause_hides_it_from_the_resolver(cx: &mut TestAppCont
     assert_eq!(offered(cx, true), (true, Some("test.markdownEditor".to_owned())));
     let max_file_size = workbench.read_with(cx, |workbench, _| workbench.registered_editor_contributions().into_iter().find(|editor| editor.view_type == "test.markdownEditor").and_then(|editor| editor.max_file_size));
     assert_eq!(max_file_size, Some(1024));
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// The Markdown Editor's `when` is `isEditContextSupported`: WebView2 has EditContext, WebKit gets `edit_context.js`.
@@ -506,7 +506,7 @@ fn the_markdown_custom_editor_needs_edit_context(cx: &mut TestAppContext) {
         workbench.resource_editors("file", &readme, false).into_iter().any(|(id, ..)| id == "vscode.markdown.editor")
     });
     assert!(offered, "Markdown Editor is offered for a .md file");
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// editorResolverService.ts `resolveEditor` with `maxFileSize`: a file over it opens in the text editor with a silent
@@ -514,7 +514,7 @@ fn the_markdown_custom_editor_needs_edit_context(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_custom_editor_falls_back_to_the_text_editor_over_its_max_file_size(cx: &mut TestAppContext) {
     let dir = scratch();
-    std::fs::write(dir.join("folder/big.bin"), "abcdefgh").unwrap();
+    vfs::fs::write(dir.join("folder/big.bin"), "abcdefgh").unwrap();
     let (workbench, receiver, cx) = open(cx, &dir);
     register_provider(&workbench, cx);
     let editor = json!({ "id": VIEW_TYPE, "displayName": "Test Editor", "providerDisplayName": "Test", "selector": [{ "filenamePattern": "*.bin" }], "priority": { "editor": "default", "diff": "explicit" }, "maxFileSize": 4 });
@@ -538,14 +538,14 @@ fn a_custom_editor_falls_back_to_the_text_editor_over_its_max_file_size(cx: &mut
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.open_with_resolver(&big, Some(VIEW_TYPE), json!({ "pinned": true }), window, cx)));
     cx.run_until_parked();
     assert!(receiver.try_iter().any(|message| message.method == "$createCustomDocument"), "an explicit pick ignores the limit");
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// customEditorService.test.ts "blocks workbench undo and redo when active custom editor is read-only".
 #[gpui::test]
 fn undo_in_a_read_only_custom_editor_does_nothing(cx: &mut TestAppContext) {
     let dir = scratch();
-    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    vfs::fs::write(dir.join("folder/b.txt"), "b").unwrap();
     let (workbench, receiver, cx) = open(cx, &dir);
     let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
     let args = [extension, json!("test.text"), json!({}), json!({}), json!(false)];
@@ -566,7 +566,7 @@ fn undo_in_a_read_only_custom_editor_does_nothing(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, _| workbench.update_setting("files.readonlyInclude", json!({})));
     run(&workbench, "undo", cx);
     assert_eq!(text(cx), "b");
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// mainThreadCustomEditors.test.ts: a custom text editor's retained webview does not block an unattended restart, a
@@ -574,7 +574,7 @@ fn undo_in_a_read_only_custom_editor_does_nothing(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_custom_editor_of_text_restores_on_restart(cx: &mut TestAppContext) {
     let dir = scratch();
-    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    vfs::fs::write(dir.join("folder/b.txt"), "b").unwrap();
     let (workbench, receiver, cx) = open(cx, &dir);
     let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
     let text_args = [extension.clone(), json!("test.text"), json!({ "retainContextWhenHidden": true }), json!({}), json!(false)];
@@ -591,7 +591,7 @@ fn a_custom_editor_of_text_restores_on_restart(cx: &mut TestAppContext) {
     assert_eq!(restorable(cx), [true]);
     open_document(&workbench, &receiver, &dir, cx);
     assert_eq!(restorable(cx), [true, false]);
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// A moved custom text editor reopens in a new webview (`CustomEditorInput.rename`), which keeps the provider's first
@@ -599,7 +599,7 @@ fn a_custom_editor_of_text_restores_on_restart(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_moved_custom_text_editor_keeps_the_messages_posted_before_its_new_webview_loads(cx: &mut TestAppContext) {
     let dir = scratch();
-    std::fs::write(dir.join("folder/b.txt"), "b").unwrap();
+    vfs::fs::write(dir.join("folder/b.txt"), "b").unwrap();
     let (workbench, receiver, cx) = open(cx, &dir);
     let extension = json!({ "id": "port.test", "location": { "scheme": "file", "path": "/ext" } });
     let text_args = [extension, json!("test.text"), json!({}), json!({}), json!(false)];
@@ -612,13 +612,13 @@ fn a_moved_custom_text_editor_keeps_the_messages_posted_before_its_new_webview_l
     answer(next(&receiver, "$resolveCustomEditor"), Value::Null, cx);
     // The first webview loaded and sent what was posted before.
     workbench.update(cx, |workbench, _| workbench.webview_panels.panels[0].first_load_messages = None);
-    std::fs::rename(&source, &target).unwrap();
+    vfs::fs::rename(&source, &target).unwrap();
     let pair = json!([{ "source": Uri::file(&source.to_string_lossy()).to_json(), "target": Uri::file(&target.to_string_lossy()).to_json() }]);
     workbench.update(cx, |workbench, cx| workbench.models_after_file_operation(2, &pair, cx));
     let handle = workbench.read_with(cx, |workbench, _| workbench.webview_panels.panels[0].handle.clone());
     let posted = workbench.update_in(cx, |workbench, window, cx| workbench.handle_webview_request("$postMessage", &[json!(handle), json!("{}")], window, cx));
     assert!(matches!(posted, Outcome::Ready(Ok(Value::Bool(true)))));
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// apiCommands.ts `vscode.openWith` passes its view column to `_workbench.openWith`, and editorResolverService.ts

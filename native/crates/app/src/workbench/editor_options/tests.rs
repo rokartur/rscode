@@ -129,12 +129,12 @@ fn open_plaintext<'a>(cx: &'a mut TestAppContext, test: &str, settings: &str) ->
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-editor-options-{test}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), settings).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-editor-options-{test}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), settings).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, "a\n").unwrap();
+    vfs::fs::write(&file, "a\n").unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -158,7 +158,7 @@ fn a_code_editor_reads_its_language_block(cx: &mut TestAppContext) {
         assert!(workbench.editor_option(editor, &GUIDES_INDENTATION));
         assert_eq!(workbench.global_editor_option(&RENDER_WHITESPACE), "none");
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// editorConfigurationSchema.ts registers every editor option under the `LANGUAGE_OVERRIDABLE` `editor` node, and
@@ -204,5 +204,5 @@ fn the_mouse_find_scroll_and_minimap_options_take_the_language_block(cx: &mut Te
         let wrong: Vec<_> = checks.iter().filter(|(_, ok)| !ok).map(|(option, _)| *option).collect();
         assert_eq!(wrong, Vec::<&str>::new());
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

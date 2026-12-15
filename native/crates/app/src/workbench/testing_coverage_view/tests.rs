@@ -165,7 +165,7 @@ fn the_gutter_marks_covered_and_missed_lines(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_minimap_marks_covered_and_missed_lines_until_the_setting_turns_off(cx: &mut TestAppContext) {
     let (workbench, cx, _host) = workbench_with_tests("coverage-minimap", TESTS, cx);
-    let user = std::env::temp_dir().join(format!("rscode-coverage-minimap-user-{}", std::process::id()));
+    let user = vfs::env::temp_dir().join(format!("rscode-coverage-minimap-user-{}", vfs::process::id()));
     let (lines, off, colors) = workbench.update_in(cx, |workbench, window, cx| {
         workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
         add_result(workbench);
@@ -183,7 +183,7 @@ fn the_minimap_marks_covered_and_missed_lines_until_the_setting_turns_off(cx: &m
         let off = workbench.coverage_minimap_lines(&uri, 3, cx);
         (lines, off, (workbench.color("testing.coveredMinimapBackground"), workbench.color("testing.uncoveredMinimapBackground")))
     });
-    std::fs::remove_dir_all(user).unwrap();
+    vfs::fs::remove_dir_all(user).unwrap();
     assert_eq!(lines, vec![(0, 0, colors.0), (2, 2, colors.1)]);
     assert!(off.is_empty(), "the setting turns the marks off");
 }
@@ -313,7 +313,7 @@ fn an_expanded_file_lists_its_declarations(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_file_with_coverage_in_another_group_gets_its_inline_ranges_and_toolbar(cx: &mut TestAppContext) {
     let (workbench, cx, _host) = workbench_with_tests("coverage-other-group", TESTS, cx);
-    let user = std::env::temp_dir().join(format!("rscode-coverage-other-group-user-{}", std::process::id()));
+    let user = vfs::env::temp_dir().join(format!("rscode-coverage-other-group-user-{}", vfs::process::id()));
     let path = workbench.update_in(cx, |workbench, window, cx| {
         workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
         open_inline_details(workbench, window, cx);
@@ -331,5 +331,5 @@ fn a_file_with_coverage_in_another_group_gets_its_inline_ranges_and_toolbar(cx: 
         (workbench.testing.coverage.inline.get(&moved).map_or(0, Vec::len), workbench.testing.coverage.toolbar_zones.contains_key(&moved))
     });
     assert_eq!((ranges, zone), (2, true));
-    std::fs::remove_dir_all(user).unwrap();
+    vfs::fs::remove_dir_all(user).unwrap();
 }

@@ -19,10 +19,10 @@ fn the_banner_action_takes_the_focus_out_of_the_editor_with_the_banner(cx: &mut 
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-unicode-banner-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-unicode-banner-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("many.ts");
-    std::fs::write(&file, format!("let a = {}\nlet b", "x\u{430}".repeat(1100))).unwrap();
+    vfs::fs::write(&file, format!("let a = {}\nlet b", "x\u{430}".repeat(1100))).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -44,7 +44,7 @@ fn the_banner_action_takes_the_focus_out_of_the_editor_with_the_banner(cx: &mut 
     assert_eq!(highlights(cx), 0, "onDidBlurEditorWidget");
     let focused = workbench.update_in(cx, |workbench, window, cx| workbench.editor_focus.contains_focused(window, cx));
     assert!(!focused);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -52,10 +52,10 @@ fn non_basic_ascii_defaults_on_only_in_an_untrusted_workspace(cx: &mut TestAppCo
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-unicode-trust-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-unicode-trust-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.ts");
-    std::fs::write(&file, "let caf\u{e9} = 1").unwrap();
+    vfs::fs::write(&file, "let caf\u{e9} = 1").unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -70,7 +70,7 @@ fn non_basic_ascii_defaults_on_only_in_an_untrusted_workspace(cx: &mut TestAppCo
     assert!(!untrusted.is_trusted());
     workbench.update(cx, |workbench, _| workbench.workspace_trust = untrusted);
     assert!(non_basic_ascii(cx), "untrusted: `inUntrustedWorkspace` is on");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

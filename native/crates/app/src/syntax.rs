@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 use std::ops::Range;
 
 use gpui::{FontStyle, FontWeight, HighlightStyle, Hsla, Rgba, StrikethroughStyle, UnderlineStyle, px};
@@ -1082,15 +1082,15 @@ mod tests {
         let extensions = exthost::scan::scan_builtin_extensions(&app_root.join("extensions")).unwrap();
         let languages = Languages::new(&extensions);
         let theme = load_theme(&extensions, "Dark Modern").unwrap();
-        let source = std::fs::read_to_string(app_root.join("src/vs/editor/common/model/textModel.ts")).unwrap();
+        let source = vfs::fs::read_to_string(app_root.join("src/vs/editor/common/model/textModel.ts")).unwrap();
         let mut text = String::new();
         while text.lines().count() < 50_000 {
             text.push_str(&source);
         }
-        let path = std::env::temp_dir().join(format!("code-gpui-latency-{}.ts", std::process::id()));
-        std::fs::write(&path, &text).unwrap();
+        let path = vfs::env::temp_dir().join(format!("code-gpui-latency-{}.ts", vfs::process::id()));
+        vfs::fs::write(&path, &text).unwrap();
         let document = crate::editor::TextDocument::read(&path, &languages, &crate::default_settings().lock().unwrap()).unwrap();
-        std::fs::remove_file(&path).unwrap();
+        vfs::fs::remove_file(&path).unwrap();
         let mut group = crate::editor::EditorGroup::default();
         group.open(document, false);
         let editor = group.active_mut().unwrap();
@@ -1192,9 +1192,9 @@ mod tests {
         eprintln!("decorated, line {line}: median {:.2} ms, p95 {:.2} ms, max {:.2} ms", times[20], times[38], times[40]);
         p95s.push(times[38]);
         // `tokenizeIfCheap` and `hasAccurateTokensForLine`: on a file just opened, trim and comment tokenize no far lines.
-        std::fs::write(&path, &text).unwrap();
+        vfs::fs::write(&path, &text).unwrap();
         let document = crate::editor::TextDocument::read(&path, &languages, &crate::default_settings().lock().unwrap()).unwrap();
-        std::fs::remove_file(&path).unwrap();
+        vfs::fs::remove_file(&path).unwrap();
         let mut group = crate::editor::EditorGroup::default();
         group.open(document, false);
         let editor = group.active_mut().unwrap();
@@ -1221,18 +1221,18 @@ mod tests {
         let extensions = exthost::scan::scan_builtin_extensions(&app_root.join("extensions")).unwrap();
         let languages = Languages::new(&extensions);
         let theme = load_theme(&extensions, "Dark Modern").unwrap();
-        let source = std::fs::read_to_string(app_root.join("src/vs/editor/common/model/textModel.ts")).unwrap();
+        let source = vfs::fs::read_to_string(app_root.join("src/vs/editor/common/model/textModel.ts")).unwrap();
         let mut text = String::new();
         while text.lines().count() < 50_000 {
             text.push_str(&source);
         }
-        let dir = std::env::temp_dir().join(format!("code-gpui-latency-tree-sitter-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("settings.json"), r#"{ "editor.experimental.preferTreeSitter.typescript": true }"#).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-latency-tree-sitter-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
+        vfs::fs::write(dir.join("settings.json"), r#"{ "editor.experimental.preferTreeSitter.typescript": true }"#).unwrap();
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.clone(), None);
-        std::fs::write(dir.join("large.ts"), &text).unwrap();
+        vfs::fs::write(dir.join("large.ts"), &text).unwrap();
         let document = crate::editor::TextDocument::read(&dir.join("large.ts"), &languages, &settings).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
         assert!(document.tokens.is_tree_sitter());
         let start = Instant::now();
         drop(super::tree_sitter::MirrorText::new(&document.lines));
@@ -1325,14 +1325,14 @@ mod tests {
             })
             .collect();
         let tests = app_root.join("extensions/vscode-colorize-tests/test");
-        let mut fixtures: Vec<PathBuf> = std::fs::read_dir(tests.join("colorize-fixtures")).unwrap().map(|entry| entry.unwrap().path()).collect();
+        let mut fixtures: Vec<PathBuf> = vfs::fs::read_dir(tests.join("colorize-fixtures")).unwrap().map(|entry| entry.unwrap().path()).collect();
         fixtures.sort();
         let mut failures = Vec::new();
         for fixture in &fixtures {
             let name = fixture.file_name().unwrap().to_string_lossy();
             let results = tests.join("colorize-results").join(format!("{}.json", name.replacen('.', "_", 1)));
-            let expected: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(&results).unwrap()).unwrap();
-            let content = std::fs::read_to_string(fixture).unwrap();
+            let expected: Vec<Value> = serde_json::from_str(&vfs::fs::read_to_string(&results).unwrap()).unwrap();
+            let content = vfs::fs::read_to_string(fixture).unwrap();
             let language = languages.language_of(fixture, content.split(['\r', '\n']).next().unwrap());
             let actual = capture_tokens(&languages, language, &content);
             let actual: Vec<_> = actual.into_iter().filter(|(text, _)| !text.is_empty()).collect();
@@ -1366,10 +1366,10 @@ mod tests {
         let extensions = exthost::scan::scan_builtin_extensions(&app_root.join("extensions")).unwrap();
         let languages = Languages::new(&extensions);
         let theme = load_theme(&extensions, "Dark Modern").unwrap();
-        let path = std::env::temp_dir().join(format!("code-gpui-tokens-{}.ts", std::process::id()));
-        std::fs::write(&path, "let a = (1);\nlet b = 2;\n").unwrap();
+        let path = vfs::env::temp_dir().join(format!("code-gpui-tokens-{}.ts", vfs::process::id()));
+        vfs::fs::write(&path, "let a = (1);\nlet b = 2;\n").unwrap();
         let document = crate::editor::TextDocument::read(&path, &languages, &crate::default_settings().lock().unwrap()).unwrap();
-        std::fs::remove_file(&path).unwrap();
+        vfs::fs::remove_file(&path).unwrap();
         let mut group = crate::editor::EditorGroup::default();
         group.open(document, false);
         let editor = group.active_mut().unwrap();

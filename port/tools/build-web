@@ -1,0 +1,40 @@
+#!/bin/bash
+# Build RSCode for the browser (wasm32-unknown-unknown on WebGPU) into a folder any static file server can serve
+# (port/notes.md "Browser build").
+# Usage: port/tools/build-web <out folder> [language pack folder...]
+# A language pack folder is an unpacked pack that is not in the repository (port/tools/package-web.ts).
+#
+# Needs, besides the native build's tools:
+# - `rustup target add wasm32-unknown-unknown`;
+# - a clang that compiles C for wasm32 (Oniguruma and tree-sitter), with CFLAGS_wasm32_unknown_unknown naming the headers
+#   of a C library for it (`-isystem <folder>`; musl's WASI headers do) and AR_wasm32_unknown_unknown an `ar` that
+#   writes wasm objects (llvm-ar);
+# - wasm-bindgen, the CLI of the wasm-bindgen version in native/Cargo.lock, and wasm-opt (Binaryen);
+# - bun.
+set -euo pipefail
+root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+out=${1:?usage: port/tools/build-web <out folder> [language pack folder...]}
+shift
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+: "${CFLAGS_wasm32_unknown_unknown:?name the headers of a C library for wasm32, as in -isystem <folder>}"
+# The page target has no C library: the headers are WASI's, wchar_t comes from wasm_pre.h, and Oniguruma's symbols are plain externs.
+export CFLAGS_wasm32_unknown_unknown="$CFLAGS_wasm32_unknown_unknown -D__wasi__ -D__DEFINED_wchar_t -include $root/port/web/wasm_pre.h -DONIG_EXTERN=extern -Wno-everything"
+# getrandom reads the page's crypto.getRandomValues.
+export RUSTFLAGS="${RUSTFLAGS:-} --cfg getrandom_backend=\"wasm_js\""
+target=${CARGO_TARGET_DIR:-$root/native/target}
+
+(cd "$root/native" && cargo build --profile web --target wasm32-unknown-unknown -p app --locked)
+rm -rf "$out/snippets"
+wasm-bindgen --target web --no-typescript --out-dir "$out" --out-name rscode "$target/wasm32-unknown-unknown/web/rscode.wasm"
+wasm-opt -Oz --strip-debug --strip-producers --enable-bulk-memory --enable-bulk-memory-opt --enable-mutable-globals --enable-sign-ext --enable-nontrapping-float-to-int --enable-reference-types --enable-multivalue --enable-call-indirect-overlong "$out/rscode_bg.wasm" -o "$out/rscode_bg.wasm.opt"
+mv "$out/rscode_bg.wasm.opt" "$out/rscode_bg.wasm"
+(cd "$root" && bun port/tools/package-web.ts "$out/app.bundle" "$@" port/web/web-defaults)
+
+# One stamp on every file the page loads, so a browser never pairs a cached file with a newer one.
+stamp=$(cd "$out" && find rscode_bg.wasm app.bundle locales snippets -type f 2>/dev/null | LC_ALL=C sort | xargs cat | shasum -a 256 | cut -c1-12)
+sed -E "s/\?v=0/?v=$stamp/g" "$root/port/web/index.html" > "$out/index.html"
+# The glue's own imports (the snippets) take the stamp too, every one of them: wasm-bindgen writes some with single and some
+# with double quotes, and a module imported under two addresses is two modules, each with its own state.
+perl -pi -e "s#(from\s+)(['\"])(\./snippets/[^'\"]+\.js)\2#\$1\$2\$3?v=$stamp\$2#g" "$out/rscode.js"
+echo "version $stamp: wasm $(wc -c < "$out/rscode_bg.wasm") bytes, $(gzip -c "$out/rscode_bg.wasm" | wc -c) gzipped"

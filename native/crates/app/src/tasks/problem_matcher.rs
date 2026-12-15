@@ -672,7 +672,7 @@ pub fn resource(file: &str, matcher: &ProblemMatcher) -> PathBuf {
     let path = match matcher.file_location {
         FileLocation::Absolute => PathBuf::from(file),
         FileLocation::Relative => relative().unwrap_or_else(|| PathBuf::from(file)),
-        FileLocation::AutoDetect => relative().filter(|path| files::unc::is_unc_access_allowed(path) && path.exists()).unwrap_or_else(|| PathBuf::from(file)),
+        FileLocation::AutoDetect => relative().filter(|path| files::unc::is_unc_access_allowed(path) && vfs::exists(&path)).unwrap_or_else(|| PathBuf::from(file)),
         FileLocation::Search => matcher.search_include.iter().find_map(|dir| search(Path::new(dir), file, &matcher.search_exclude)).unwrap_or_else(|| PathBuf::from(file)),
     };
     normalize(&Path::new("/").join(path))
@@ -684,7 +684,7 @@ fn search(dir: &Path, file: &str, exclude: &[String]) -> Option<PathBuf> {
         return None;
     }
     let mut subdirs = Vec::new();
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+    for entry in vfs::fs::read_dir(dir).ok()?.flatten() {
         let path = entry.path();
         match entry.file_type() {
             Ok(kind) if kind.is_dir() => subdirs.push(path),
@@ -788,9 +788,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_search_or_autodetect_folder_on_a_refused_unc_host_is_not_probed() {
-        let dir = std::env::temp_dir().join(format!("problem-matcher-unc-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("src/a.ts"), "").unwrap();
+        let dir = vfs::env::temp_dir().join(format!("problem-matcher-unc-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(dir.join("src")).unwrap();
+        vfs::fs::write(dir.join("src/a.ts"), "").unwrap();
         let unc = format!("/{}", dir.display());
         let host = dir.components().nth(1).unwrap().as_os_str().to_str().unwrap().to_owned();
         let registry = Registry::new(&[]);
@@ -803,7 +803,7 @@ mod tests {
         assert_eq!(run(&search, &["a.ts:1: bad"])[0].resource, dir.join("src/a.ts"));
         assert_eq!(run(&auto, &["src/a.ts:1: bad"])[0].resource, dir.join("src/a.ts"));
         files::unc::restrict_unc_access_on_this_thread(None);
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// problemMatcher.test.ts ProblemPatternParser cases, and the registries' extension messages.

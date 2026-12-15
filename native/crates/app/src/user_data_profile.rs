@@ -35,7 +35,7 @@ impl UserDataProfilesService {
     pub fn load(user_data: &Path, extensions_dir: &Path) -> UserDataProfilesService {
         let user_home = user_data.join("User");
         let state_file = user_home.join("globalStorage/storage.json");
-        if let Err(error) = std::fs::create_dir_all(user_home.join("globalStorage")) {
+        if let Err(error) = vfs::fs::create_dir_all(user_home.join("globalStorage")) {
             eprintln!("[profiles] {}: {error}", user_home.display());
         }
         let paths = Paths { user_home, cache_home: user_data.to_path_buf(), extensions_dir: Some(extensions_dir.to_path_buf()) };
@@ -122,7 +122,7 @@ pub fn user_files(profile: &Profile, default: &Profile) -> UserFiles {
 
 /// `window.newWindowProfile` of the default profile's settings.json (an application setting).
 fn new_window_profile(user_home: &Path) -> Option<String> {
-    let content = std::fs::read_to_string(user_home.join("settings.json")).ok()?;
+    let content = vfs::fs::read_to_string(user_home.join("settings.json")).ok()?;
     let options = config::json::ParseOptions { allow_trailing_comma: true, allow_empty_content: true, ..Default::default() };
     let settings = config::json::parse(&content, &mut Vec::new(), options)?;
     settings[crate::workbench::NEW_WINDOW_PROFILE_SETTING].as_str().map(str::to_owned)

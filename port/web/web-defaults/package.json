@@ -1,0 +1,15 @@
+{
+	"name": "web-defaults",
+	"displayName": "Browser Build Defaults",
+	"description": "The settings the browser build starts with: the minimap hides until the editor scrolls or the pointer is over it, and files save themselves, since a phone has no save key and the page can close at any time.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "MIT",
+	"engines": { "vscode": "*" },
+	"contributes": {
+		"configurationDefaults": {
+			"editor.minimap.autohide": "scroll",
+			"files.autoSave": "afterDelay"
+		}
+	}
+}

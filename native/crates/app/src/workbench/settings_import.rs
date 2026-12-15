@@ -29,7 +29,7 @@ impl Workbench {
         let default_user_data = !std::env::args().any(|arg| arg == "--user-data-dir");
         let settings_file = self.settings.lock().unwrap().user_files().settings.clone();
         let offered = self.application_storage.lock().unwrap().get(OFFERED_KEY).is_some();
-        if !default_user_data || offered || settings_file.exists() || self.skip_dialogs || import_sources().is_empty() {
+        if !default_user_data || offered || vfs::exists(&settings_file) || self.skip_dialogs || import_sources().is_empty() {
             return;
         }
         self.application_storage.lock().unwrap().set(OFFERED_KEY, "true".into());
@@ -202,24 +202,24 @@ pub(super) mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-settings-import-pick-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-settings-import-pick-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
         let source = Source { name: "Cursor", user_dir: dir.join("Cursor/User"), extensions_dir: dir.join(".cursor/extensions"), shared_dir: dir.join(".cursor-shared") };
-        std::fs::create_dir_all(&source.user_dir).unwrap();
-        std::fs::write(source.user_dir.join("settings.json"), r#"{ "editor.fontSize": 17 }"#).unwrap();
-        std::fs::write(source.user_dir.join("keybindings.json"), r#"[{ "key": "cmd+alt+7", "command": "workbench.action.files.save" }]"#).unwrap();
-        std::fs::create_dir_all(source.user_dir.join("globalStorage")).unwrap();
+        vfs::fs::create_dir_all(&source.user_dir).unwrap();
+        vfs::fs::write(source.user_dir.join("settings.json"), r#"{ "editor.fontSize": 17 }"#).unwrap();
+        vfs::fs::write(source.user_dir.join("keybindings.json"), r#"[{ "key": "cmd+alt+7", "command": "workbench.action.files.save" }]"#).unwrap();
+        vfs::fs::create_dir_all(source.user_dir.join("globalStorage")).unwrap();
         let mut state = storage::Storage::open(&source.user_dir.join("globalStorage/state.vscdb"));
         state.set("views.customizations", r#"{"viewContainerLocations":{"workbench.view.scm":2},"viewLocations":{},"viewContainerBadgeEnablementStates":{}}"#.into());
         state.set("workbench.sideBar.size", "300".into());
         state.set("extensions.trustedPublishers", r#"{"ms-azuretools":{}}"#.into());
         state.set("__$__targetStorageMarker", r#"{"views.customizations":0,"workbench.sideBar.size":1,"extensions.trustedPublishers":0}"#.into());
         drop(state);
-        std::fs::create_dir_all(source.shared_dir.join("sharedStorage")).unwrap();
+        vfs::fs::create_dir_all(source.shared_dir.join("sharedStorage")).unwrap();
         let recent = r#"{ "entries": [{ "folderUri": "file:///cursor-project" }] }"#;
         storage::Storage::open(&source.shared_dir.join("sharedStorage/state.vscdb")).set(crate::recently_opened::STORAGE_KEY, recent.into());
         let user = dir.join("data/User");
-        std::fs::create_dir_all(&user).unwrap();
+        vfs::fs::create_dir_all(&user).unwrap();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut profiles = crate::user_data_profile::UserDataProfilesService::load(&dir.join("data"), &dir.join("extensions"));
@@ -234,15 +234,15 @@ pub(super) mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         let keybindings = workbench.read_with(cx, |workbench, _| workbench.user_data_profiles.state.as_ref().unwrap().current.keybindings_resource.clone());
-        assert!(std::fs::read_to_string(user.join("settings.json")).unwrap().contains(r#""editor.fontSize": 17"#));
-        assert!(std::fs::read_to_string(keybindings).unwrap().contains("cmd+alt+7"));
+        assert!(vfs::fs::read_to_string(user.join("settings.json")).unwrap().contains(r#""editor.fontSize": 17"#));
+        assert!(vfs::fs::read_to_string(keybindings).unwrap().contains("cmd+alt+7"));
         workbench.read_with(cx, |workbench, _| {
             assert_eq!(workbench.container_location("workbench.view.scm"), super::super::layout::Part::AuxiliaryBar);
             assert_eq!(workbench.recently_opened.workspaces, [serde_json::json!({ "folderUri": "file:///cursor-project" })]);
             let storage = workbench.profile_storage.lock().unwrap();
             assert_eq!((storage.get("workbench.sideBar.size"), storage.get("extensions.trustedPublishers")), (None, None));
         });
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A gallery on localhost that answers every query with `redhat.vscode-yaml` and `beta.vscode-yaml`, of the
@@ -277,10 +277,10 @@ pub(super) mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-settings-import-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-settings-import-{name}-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
         let user = dir.join("data/User");
-        std::fs::create_dir_all(&user).unwrap();
+        vfs::fs::create_dir_all(&user).unwrap();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut profiles = crate::user_data_profile::UserDataProfilesService::load(&dir.join("data"), &dir.join("extensions"));
@@ -308,7 +308,7 @@ pub(super) mod tests {
         assert_eq!(messages, ["Do you trust publishers \"Red Hat\" and \"Beta\"?"]);
         let disabled = workbench.read_with(cx, |workbench, _| crate::extension_enablement::identifiers(&workbench.profile_storage.lock().unwrap(), crate::extension_enablement::DISABLED_EXTENSIONS_STORAGE_PATH));
         assert_eq!(disabled.iter().map(|identifier| identifier.id.as_str()).collect::<Vec<_>>(), ["beta.vscode-yaml"]);
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// An extension Open VSX does not have is copied from the source's extensions folder; one missing there too is
@@ -318,14 +318,14 @@ pub(super) mod tests {
         let empty = serde_json::json!({ "results": [{ "extensions": [], "resultMetadata": [{ "metadataType": "ResultCount", "metadataItems": [{ "name": "TotalCount", "count": 0 }] }] }] });
         let (workbench, cx, dir) = import_window("copy", serve_gallery(empty.to_string()), cx);
         let source = Source { name: "VS Code", user_dir: dir.join("Code/User"), extensions_dir: dir.join(".vscode/extensions"), shared_dir: dir.join(".vscode-shared") };
-        std::fs::create_dir_all(source.extensions_dir.join("alpha.one-1.0.0")).unwrap();
-        std::fs::write(source.extensions_dir.join("alpha.one-1.0.0/package.json"), r#"{ "name": "one", "publisher": "alpha", "version": "1.0.0" }"#).unwrap();
+        vfs::fs::create_dir_all(source.extensions_dir.join("alpha.one-1.0.0")).unwrap();
+        vfs::fs::write(source.extensions_dir.join("alpha.one-1.0.0/package.json"), r#"{ "name": "one", "publisher": "alpha", "version": "1.0.0" }"#).unwrap();
         let import = Import { extensions: vec!["alpha.one".into(), "beta.two".into()], ..Import::default() };
         workbench.update_in(cx, |workbench, window, cx| workbench.write_settings_import(&source, import, window, cx));
         cx.run_until_parked();
         let messages: Vec<String> = workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().map(|item| item.message.raw.clone()).collect());
         let expected = "Extensions from VS Code that were not installed:\nalpha.one: The extension 'alpha.one' cannot be installed because it was not found. Copying it from VS Code failed: The extension host is not running.\nbeta.two: The extension 'beta.two' cannot be installed because it was not found.";
         assert!(messages.iter().any(|message| message == expected), "{messages:?}");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 }

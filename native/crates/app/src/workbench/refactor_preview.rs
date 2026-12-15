@@ -124,7 +124,7 @@ impl Workbench {
 
     fn show_refactor_preview(&mut self, dto: Value, reply: oneshot::Sender<Result<Value, Value>>, cx: &mut Context<Self>) {
         let edits = dto["edits"].as_array().cloned().unwrap_or_default();
-        let exists = |uri: &Value| uri["scheme"] == "file" && uri["path"].is_string() && Path::new(&crate::uri::json_fs_path(uri)).exists();
+        let exists = |uri: &Value| uri["scheme"] == "file" && uri["path"].is_string() && vfs::exists(Path::new(&crate::uri::json_fs_path(uri)));
         let preview = Preview::new(edits, exists);
         // `setInput`: the first ten files of the tree expanded.
         self.refactor_preview.expanded = preview.files.iter().take(10).map(|file| file.key.clone()).collect();
@@ -357,7 +357,7 @@ impl Workbench {
         let (scheme, path) = (file.uri["scheme"].as_str().unwrap_or("file"), super::host_requests::uri_parts(&file.uri).map(|(_, path)| path).unwrap_or_default());
         let lines: Vec<String> = match self.editors.model(scheme, &path) {
             Some(model) => model.document().lines.clone(),
-            None => std::fs::read_to_string(&path).map(|text| text.split('\n').map(str::to_string).collect()).unwrap_or_default(),
+            None => vfs::fs::read_to_string(&path).map(|text| text.split('\n').map(str::to_string).collect()).unwrap_or_default(),
         };
         let (start, end) = edit_range(&preview.edits[edit]);
         let token_starts = |line: usize| -> Vec<usize> {
@@ -415,7 +415,7 @@ impl Workbench {
         let path = super::host_requests::uri_parts(&file.uri).map(|(_, path)| path).unwrap_or_default();
         let original = match self.editors.model(&scheme, &path) {
             Some(model) => model.document().lines.join("\n"),
-            None => std::fs::read_to_string(&path).unwrap_or_default(),
+            None => vfs::fs::read_to_string(&path).unwrap_or_default(),
         };
         let edits = file.text_edits.iter().filter(|&&index| preview.checked[index]).map(|&index| {
             let (start, end) = edit_range(&preview.edits[index]);

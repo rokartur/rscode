@@ -16,11 +16,11 @@ fn split(text: &str) -> Vec<String> {
 
 fn read_fixture(folder: &str) -> (String, String, String, String) {
     let dir = fixtures_dir().join(folder);
-    let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    let mut names: Vec<String> = vfs::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     names.sort();
     let first = names.iter().find(|n| n.starts_with("1.")).unwrap().clone();
     let second = names.iter().find(|n| n.starts_with("2.")).unwrap().clone();
-    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap().replace("\r\n", "\n").replace('\r', "\n");
+    let read = |name: &str| vfs::fs::read_to_string(dir.join(name)).unwrap().replace("\r\n", "\n").replace('\r', "\n");
     (read(&first), read(&second), first, second)
 }
 
@@ -49,7 +49,7 @@ fn diffs_json(changes: &[LineRangeMapping], original: &[String], modified: &[Str
 
 #[test]
 fn advanced_fixtures_match_the_expected_diffs() {
-    let mut folders: Vec<String> = std::fs::read_dir(fixtures_dir()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    let mut folders: Vec<String> = vfs::fs::read_dir(fixtures_dir()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     folders.sort();
     assert!(folders.len() > 50, "fixtures not found at {}", fixtures_dir().display());
     let mut failures = Vec::new();
@@ -81,7 +81,7 @@ fn advanced_fixtures_match_the_expected_diffs() {
                     .collect(),
             );
         }
-        let expected: Value = serde_json::from_str(&std::fs::read_to_string(fixtures_dir().join(folder).join("advanced.expected.diff.json")).unwrap()).unwrap();
+        let expected: Value = serde_json::from_str(&vfs::fs::read_to_string(fixtures_dir().join(folder).join("advanced.expected.diff.json")).unwrap()).unwrap();
         if actual != expected {
             failures.push(format!("{folder}:\n  expected {}\n  actual   {}", expected["diffs"], actual["diffs"]));
             if expected.get("moves") != actual.get("moves") {
@@ -94,7 +94,7 @@ fn advanced_fixtures_match_the_expected_diffs() {
 
 #[test]
 fn diffs_of_every_fixture_verify() {
-    let mut folders: Vec<String> = std::fs::read_dir(fixtures_dir()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    let mut folders: Vec<String> = vfs::fs::read_dir(fixtures_dir()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     folders.sort();
     let mut invalid = Vec::new();
     for folder in &folders {

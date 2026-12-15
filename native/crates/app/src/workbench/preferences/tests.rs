@@ -19,9 +19,9 @@ fn workbench<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbe
     let themes = [scan("theme-defaults")];
     let theme = load_theme(&themes, "Dark 2026").unwrap();
     let languages = Languages::new(&[scan("json")]);
-    let dir = std::env::temp_dir().join(format!("code-gpui-preferences-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-preferences-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::core(), dir.join("User"), None)));
     let (sender, _messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
@@ -51,18 +51,18 @@ fn open_settings_json_creates_the_file_and_reveals_a_language_block_for_editing(
 
     run(&workbench, cx, "workbench.action.openSettingsJson", vec![json!({ "revealSetting": { "key": "[json]", "edit": true } })]);
 
-    assert_eq!(std::fs::read_to_string(&settings_file).unwrap(), "{\n}", "emptyEditableSettingsContent on disk");
+    assert_eq!(vfs::fs::read_to_string(&settings_file).unwrap(), "{\n}", "emptyEditableSettingsContent on disk");
     let (text, cursor) = active_text_and_cursor(&workbench, cx);
     assert_eq!(text, "{\n    \"[json]\": {\n        \n    }\n}");
     assert_eq!(cursor, Position::new(2, 8));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
 fn a_setting_query_reveals_its_key_or_its_value(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = workbench(cx, "query");
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), "{\n\t\"editor.tabSize\": 2,\n}").unwrap();
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), "{\n\t\"editor.tabSize\": 2,\n}").unwrap();
 
     run(&workbench, cx, "workbench.action.openSettingsJson", vec![json!({ "query": "@id:editor.tabSize" })]);
     assert_eq!(active_text_and_cursor(&workbench, cx).1, Position::new(1, 1));
@@ -72,14 +72,14 @@ fn a_setting_query_reveals_its_key_or_its_value(cx: &mut TestAppContext) {
 
     run(&workbench, cx, "workbench.action.openSettingsJson", vec![json!({ "revealSetting": { "key": "editor.unknownSetting", "edit": true } })]);
     assert_eq!(active_text_and_cursor(&workbench, cx).0, "{\n\t\"editor.tabSize\": 2,\n}", "an unregistered key is not added");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
 fn an_open_settings_file_marks_its_unknown_settings_until_it_closes(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = workbench(cx, "unknown");
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), "{\n\t\"editor.tabSize\": 2,\n\t\"editor.unknownSetting\": true\n}").unwrap();
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), "{\n\t\"editor.tabSize\": 2,\n\t\"editor.unknownSetting\": true\n}").unwrap();
     let markers = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
         workbench.read_with(cx, |workbench, _| {
             let markers = workbench.diagnostics.service.read(crate::markers::ReadOptions { owner: Some("UnsupportedSettingsRenderer"), ..Default::default() });
@@ -98,7 +98,7 @@ fn an_open_settings_file_marks_its_unknown_settings_until_it_closes(cx: &mut Tes
     cx.executor().advance_clock(std::time::Duration::from_millis(200));
     cx.run_until_parked();
     assert_eq!(markers(&workbench, cx), Vec::new(), "dispose removes the markers");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -122,7 +122,7 @@ fn the_default_keybindings_file_lists_the_defaults_then_the_unbound_commands(cx:
     assert_eq!(lines[unbound - 3..unbound], ["]", "", ""]);
     assert!(lines[unbound + 1..].iter().all(|line| line.starts_with("// - ")));
     assert!(lines.contains(&"// - workbench.action.openRawDefaultSettings".to_string()));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -137,7 +137,7 @@ fn export_default_keybindings_writes_the_core_then_the_built_in_extension_rules(
     });
 
     assert_eq!(written, dir.join("doc/doc.keybindings.osx.json"));
-    let text = std::fs::read_to_string(&written).unwrap();
+    let text = vfs::fs::read_to_string(&written).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines[0], "[", "no header");
     let preview = lines.iter().position(|line| line.contains("\"markdown.showPreviewToSide\"")).unwrap();
@@ -147,7 +147,7 @@ fn export_default_keybindings_writes_the_core_then_the_built_in_extension_rules(
     // Core rules keep their platform keys, as the reference's export (/tmp/kbref on the Studio) writes them.
     assert!(text.contains(r#""when": "isMacNative && openFolderWorkspaceSupport""#), "isMacNative stays");
     assert!(text.contains(r#""when": "inChatInput && isLinux && !quickChatHasFocus || inChatInput && isWindows && !quickChatHasFocus""#));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -159,7 +159,7 @@ fn workspace_settings_need_a_folder(cx: &mut TestAppContext) {
         let messages: Vec<_> = workbench.notifications.model.items.iter().map(|item| item.message.raw.clone()).collect();
         assert_eq!(messages, ["Open a folder or workspace first to create workspace or folder settings."]);
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -174,7 +174,7 @@ fn open_to_side_opens_the_settings_file_in_a_side_group(cx: &mut TestAppContext)
         assert_eq!(workbench.editors.id, groups[1]);
         assert_eq!(workbench.editors.active().unwrap().document().path, dir.join("User/settings.json"));
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -203,7 +203,7 @@ fn pick_workspace_folder_answers_the_accepted_folder_as_the_api_expects(cx: &mut
     run(&workbench, cx, "workbench.action.acceptSelectedQuickOpenItem", vec![]);
     let answer = picked.try_recv().unwrap().expect("answered").unwrap();
     assert_eq!(answer, json!({ "uri": { "$mid": 1, "scheme": "vscode-vfs", "authority": "github", "path": vfs.path, "query": "", "fragment": "" }, "name": "vfs", "index": 0 }));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -211,7 +211,7 @@ fn pick_workspace_folder_without_folders_answers_nothing(cx: &mut TestAppContext
     let (workbench, cx, dir) = workbench(cx, "pick-no-folder");
     let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_workbench.pickWorkspaceFolder", vec![], window, cx));
     assert!(matches!(outcome, crate::commands::Outcome::Ready(Ok(Value::Null))));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// preferencesService.ts `doOpenSplitJSON` and splitSettingsEditorInput.test.ts: with `workbench.settings.useSplitJSON`
@@ -244,7 +244,7 @@ fn split_json_opens_the_default_settings_beside_settings_json(cx: &mut TestAppCo
         assert!(workbench.editors.side_by_sides.is_empty());
         assert!(workbench.editors.group(side).is_none() && workbench.editors.id != side);
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// sideBySideEditorInput.ts: Split Editor opens the same input in the new group and Reopen Closed Editor its
@@ -281,7 +281,7 @@ fn a_copied_or_reopened_split_json_editor_keeps_its_default_settings(cx: &mut Te
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().path, dir.join("User/settings.json")));
     assert_eq!(secondary(cx), default_settings, "the reopened editor");
     assert_eq!(editor_type(cx), super::super::custom_editors::TEXT_EDITOR_ID, "a plain side by side editor's");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// sideBySideEditor.ts `lastFocusedSide`: a workbench action from the read-only side acts on the group and the side
@@ -303,7 +303,7 @@ fn a_workbench_action_from_the_secondary_side_leaves_it_active(cx: &mut TestAppC
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.id, side, "the side keeps the focus"));
     run(&workbench, cx, "workbench.action.gotoLine", vec![]);
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().scheme, "vscode", "Go to Line on the read-only side"));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// editorTypePicker.ts with preferencesContribution.ts's registration: settings.json offers the split settings editor
@@ -329,7 +329,7 @@ fn the_editor_type_picker_switches_settings_json_between_split_and_text(cx: &mut
         drop(workbench.reopen_editor_type(&available, "workbench.editorinputs.sidebysideEditorInput", window, cx));
         assert!(workbench.editors.side_group().is_some());
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// preferencesRenderers.ts `EditSettingRenderer`: the cursor's enum setting gets the pencil on its value's line, and
@@ -337,8 +337,8 @@ fn the_editor_type_picker_switches_settings_json_between_split_and_text(cx: &mut
 #[gpui::test]
 fn the_edit_setting_pencil_writes_the_picked_value(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = workbench(cx, "pencil");
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), "{\n\t\"editor.wordWrap\": \"off\",\n\t\"editor.tabSize\": 2\n}").unwrap();
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), "{\n\t\"editor.wordWrap\": \"off\",\n\t\"editor.tabSize\": 2\n}").unwrap();
     run(&workbench, cx, "workbench.action.openSettingsJson", vec![]);
     let pencil = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, line: usize| {
         workbench.update(cx, |workbench, _| {
@@ -355,8 +355,8 @@ fn the_edit_setting_pencil_writes_the_picked_value(cx: &mut TestAppContext) {
     });
     run(&workbench, cx, "editSetting.value.1", vec![]);
     let expected = "{\n\t\"editor.wordWrap\": \"on\",\n\t\"editor.tabSize\": 2\n}";
-    assert_eq!(std::fs::read_to_string(dir.join("User/settings.json")).unwrap(), expected);
+    assert_eq!(vfs::fs::read_to_string(dir.join("User/settings.json")).unwrap(), expected);
     let selection = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection());
     assert_eq!((selection.anchor, selection.head), (Position::new(1, 20), Position::new(1, 24)), "the value with its quotes");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

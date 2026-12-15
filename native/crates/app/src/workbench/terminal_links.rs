@@ -335,7 +335,7 @@ fn link_at(text: &str, index: usize, cwd: &Path, home: Option<&Path>) -> Option<
             (Some(rest), Some(home)) => home.join(rest),
             _ => cwd.join(raw),
         };
-        if !files::unc::is_unc_access_allowed(&path) || !path.is_file() {
+        if !files::unc::is_unc_access_allowed(&path) || !vfs::is_file(&path) {
             return None;
         }
         let (line, column) = parsed.suffix.map_or((None, None), |suffix| (suffix.row, suffix.col));
@@ -350,24 +350,24 @@ mod tests {
 
     #[test]
     fn urls_and_existing_files_with_suffixes() {
-        let dir = std::env::temp_dir().join(format!("terminal-links-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+        let dir = vfs::env::temp_dir().join(format!("terminal-links-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(dir.join("src")).unwrap();
+        vfs::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
         let text = "see https://example.com/a and src/main.rs:12:5 or missing.rs:3";
         assert_eq!(link_at(text, 6, &dir, None), Some((TerminalLink::Url("https://example.com/a".into()), 4..25)));
         assert_eq!(link_at(text, 32, &dir, None), Some((TerminalLink::File { path: dir.join("src/main.rs"), line: Some(12), column: Some(5) }, 30..46)));
         assert_eq!(link_at(text, 52, &dir, None), None);
         assert_eq!(link_at(text, 0, &dir, None), None);
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// `//var/...` is `/var/...` on macOS and Linux, and a path on UNC host `var` to the check.
     #[cfg(unix)]
     #[test]
     fn a_file_on_a_refused_unc_host_is_not_probed() {
-        let dir = std::env::temp_dir().join(format!("terminal-links-unc-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("main.rs"), "fn main() {}\n").unwrap();
+        let dir = vfs::env::temp_dir().join(format!("terminal-links-unc-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
+        vfs::fs::write(dir.join("main.rs"), "fn main() {}\n").unwrap();
         let text = format!("/{}", dir.join("main.rs").display());
         let host = dir.components().nth(1).unwrap().as_os_str().to_str().unwrap().to_owned();
         files::unc::restrict_unc_access_on_this_thread(Some(&[]));
@@ -375,7 +375,7 @@ mod tests {
         files::unc::restrict_unc_access_on_this_thread(Some(&[&host]));
         assert!(link_at(&text, 3, Path::new("/"), None).is_some());
         files::unc::restrict_unc_access_on_this_thread(None);
-        std::fs::remove_dir_all(&dir).unwrap();
+        vfs::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -383,7 +383,7 @@ mod tests {
         let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let colors = crate::terminal::colors::TerminalColors::new(&crate::theme::load_theme(&[themes], "Dark Modern").unwrap());
-        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: vfs::env::temp_dir(), ..Default::default() };
         let (mut instance, _) = crate::terminal::TerminalInstance::new(1, launch, 20, 4, ghostty_vt::Config::default());
         instance.process(b"go https://example.com/abc/def ok", &colors);
         let (text, cells) = wrapped_line_text(&instance, 1);
@@ -404,7 +404,7 @@ mod tests {
         let (sender, messages) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
         let id = workbench.update_in(cx, |workbench, window, cx| {
-            let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+            let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: vfs::env::temp_dir(), ..Default::default() };
             let id = workbench.add_terminal(launch, None, window, cx);
             // The hover anchors on the painted pane.
             workbench.terminal_view.pane_bounds.insert(id, Bounds::new(point(px(0.), px(0.)), size(px(400.), px(200.))));

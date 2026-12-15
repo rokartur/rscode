@@ -2,7 +2,7 @@
 //! selecting drag above, below, left or right of the text scrolls the editor every frame, faster the farther out the
 //! pointer is, and selects up to the line at the edge.
 
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui::{Context, Modifiers, Pixels, Point};
 

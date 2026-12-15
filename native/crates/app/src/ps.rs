@@ -29,6 +29,12 @@ pub fn list_processes(root_pid: u32, total_memory: f64) -> Result<ProcessItem, S
     process_tree(&String::from_utf8_lossy(&output.stdout), root_pid, total_memory).ok_or_else(|| format!("Root process {root_pid} not found"))
 }
 
+/// The browser: a page sees no process, its own included.
+#[cfg(target_family = "wasm")]
+pub fn list_processes(_root_pid: u32, _total_memory: f64) -> Result<ProcessItem, String> {
+    Err("Processes cannot be listed in the browser".to_owned())
+}
+
 /// ps.ts on Windows (@vscode/windows-process-tree): the tree under `root_pid` from a process snapshot, then each
 /// process's command line (its `\\?\` prefix cut, `cleanUNCPrefix`), working set in bytes and CPU load since the
 /// last call (`getProcessCpuUsage`), 0 on the first.
@@ -258,6 +264,7 @@ pub fn process_tree(stdout: &str, root_pid: u32, total_memory: f64) -> Option<Pr
     Some(attach_children(root, &mut items))
 }
 
+#[cfg_attr(target_family = "wasm", allow(dead_code, reason = "the browser lists no process to put in a tree"))]
 fn attach_children(mut parent: ProcessItem, rest: &mut Vec<ProcessItem>) -> ProcessItem {
     let mut children = Vec::new();
     let mut index = 0;
@@ -274,6 +281,7 @@ fn attach_children(mut parent: ProcessItem, rest: &mut Vec<ProcessItem>) -> Proc
 }
 
 /// ps.ts `findName`: the Electron `--type=` of a process, the `.js` files of a non-node command, else the command.
+#[cfg_attr(target_family = "wasm", allow(dead_code, reason = "the browser lists no process to name"))]
 pub fn find_name(cmd: &str) -> String {
     if cmd.contains("--crashes-directory") {
         return "electron-crash-reporter".into();
@@ -322,7 +330,7 @@ mod tests {
 
     #[test]
     fn ps_finds_this_process() {
-        let root = list_processes(std::process::id(), 1000.).unwrap();
+        let root = list_processes(vfs::process::id(), 1000.).unwrap();
         assert!(root.cmd.contains("rscode"), "{}", root.cmd);
         #[cfg(windows)]
         assert!(root.mem > 0., "the working set");

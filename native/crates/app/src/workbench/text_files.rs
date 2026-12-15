@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use web_time::{Duration, SystemTime};
 
 use config::configuration::Overrides;
 use exthost::main_thread_files::resource;
@@ -170,7 +170,7 @@ impl Workbench {
     /// A model of a disk provider's resource (`on_disk`), its stat kept for the save conflict check.
     pub(super) fn read_document(&mut self, scheme: &str, path: &Path) -> std::io::Result<TextDocument> {
         files::unc::check_unc_access(path)?;
-        let bytes = std::fs::read(path)?;
+        let bytes = vfs::fs::read(path)?;
         if let Some(stat) = stat(path) {
             self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), stat);
         }
@@ -189,13 +189,13 @@ impl Workbench {
         if files::unc::check_unc_access(path).is_err() {
             return empty(OpenError::Failed);
         }
-        if let Ok(metadata) = std::fs::metadata(path)
+        if let Ok(metadata) = vfs::fs::metadata(path)
             && !unlimited
             && metadata.len() as f64 > limit_mb * 1024. * 1024.
         {
             return empty(OpenError::TooLarge(metadata.len()));
         }
-        let bytes = match std::fs::read(path) {
+        let bytes = match vfs::fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return empty(OpenError::NotFound),
             Err(_) => return empty(OpenError::Failed),
@@ -328,7 +328,7 @@ impl Workbench {
             && FileUserDataProvider::new(self.settings.lock().unwrap().user_home()).enforce_atomic_write_file(&resource(&crate::editor::uri_value(scheme, path)));
         let written = match user_data {
             true => config::service::write_user_data_file(path, bytes),
-            false => std::fs::write(path, bytes),
+            false => vfs::fs::write(path, bytes),
         };
         written.map_err(|error| write_error(path, error, options.unlock))?;
         if let Some(stat) = stat(path) {
@@ -474,7 +474,7 @@ impl Workbench {
         }
         let readonly = self.readonly("file", &target).is_some();
         let associated = scheme == "untitled" && self.editors.model(&scheme, &path).is_some_and(|model| model.text_model().associated_file);
-        let replace = associated && target == path && target.exists();
+        let replace = associated && target == path && vfs::exists(&target);
         let name = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let folder = target.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
         let (sender, receiver) = oneshot::channel();
@@ -522,7 +522,7 @@ impl Workbench {
         let (encoding, language, indentation, eol) = (source.document().encoding.clone(), source.document().language_id.clone(), source.document().indentation, source.document().eol);
         let (selections, scroll) = (source.selections.clone(), source.scroll);
         if self.editors.model("file", &target).is_none() {
-            let document = match target.exists() {
+            let document = match vfs::exists(&target) {
                 true => self.read_document("file", &target),
                 false => Ok(TextDocument::from_text("file", &target, "", encoding.clone(), None, &self.languages, &self.settings.lock().unwrap())),
             };
@@ -654,7 +654,7 @@ impl Workbench {
         }
         let Some(model) = self.editors.model(scheme, path) else { return Ok(()) };
         let (was_dirty, encoding) = (model.is_dirty(), model.document().encoding.clone());
-        let sent = match files::unc::check_unc_access(path).and_then(|()| std::fs::read(path)) {
+        let sent = match files::unc::check_unc_access(path).and_then(|()| vfs::fs::read(path)) {
             Ok(bytes) => {
                 let sent = self.update_model(scheme, path, &encoding::decode(&bytes, &encoding), true, cx);
                 if let Some(stat) = stat(path) {
@@ -834,7 +834,7 @@ impl Workbench {
                     let path = change.path;
                     cx.spawn(async move |workbench, cx| {
                         cx.background_executor().timer(Duration::from_millis(100)).await;
-                        if !path.exists() {
+                        if !vfs::exists(&path) {
                             let _ = workbench.update(cx, |workbench, cx| workbench.file_deleted(scheme, path, cx));
                         }
                     })
@@ -870,7 +870,7 @@ impl Workbench {
         if self.text_files.stats.get(&key) == Some(&disk) {
             return;
         }
-        let Ok(bytes) = std::fs::read(path) else { return };
+        let Ok(bytes) = vfs::fs::read(path) else { return };
         let encoding = self.editors.model(scheme, path).expect("the caller found the model").document().encoding.clone();
         self.update_model(scheme, path, &encoding::decode(&bytes, &encoding), true, cx);
         self.text_files.stats.insert(key, disk);
@@ -884,7 +884,7 @@ fn write_error(path: &Path, error: std::io::Error, tried_unlock: bool) -> SaveEr
     if error.kind() != std::io::ErrorKind::PermissionDenied {
         return SaveError::Other(error.to_string());
     }
-    match std::fs::metadata(path) {
+    match vfs::fs::metadata(path) {
         Ok(metadata) if files::disk::write_locked(&metadata) => SaveError::WriteLocked { tried_unlock },
         _ => SaveError::PermissionDenied,
     }
@@ -893,22 +893,28 @@ fn write_error(path: &Path, error: std::io::Error, tried_unlock: bool) -> SaveEr
 #[cfg(unix)]
 fn unlock(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    let mut permissions = std::fs::metadata(path)?.permissions();
+    let mut permissions = vfs::fs::metadata(path)?.permissions();
     if permissions.mode() & 0o200 == 0 {
         permissions.set_mode(permissions.mode() | 0o200);
-        std::fs::set_permissions(path, permissions)?;
+        vfs::fs::set_permissions(path, permissions)?;
     }
     Ok(())
+}
+
+/// The browser's files have no mode to change.
+#[cfg(target_family = "wasm")]
+fn unlock(_path: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// pfs.ts `unlock` on Windows: libuv's chmod clears the read-only attribute.
 #[cfg(windows)]
 fn unlock(path: &Path) -> std::io::Result<()> {
-    let mut permissions = std::fs::metadata(path)?.permissions();
+    let mut permissions = vfs::fs::metadata(path)?.permissions();
     if permissions.readonly() {
         #[expect(clippy::permissions_set_readonly_false, reason = "only the read-only attribute, as libuv's chmod")]
         permissions.set_readonly(false);
-        std::fs::set_permissions(path, permissions)?;
+        vfs::fs::set_permissions(path, permissions)?;
     }
     Ok(())
 }
@@ -917,14 +923,14 @@ fn unlock(path: &Path) -> std::io::Result<()> {
 /// target (with `unlock`, after giving the owner write permission), behind the system's administrator prompt;
 /// sudo-prompt's macOS applet is the same prompt as AppleScript's `with administrator privileges`.
 fn write_elevated(path: &Path, bytes: &[u8], unlock: bool) -> Result<(), SaveError> {
-    let source = std::env::temp_dir().join(format!("code-elevated-{}-{}", std::process::id(), SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos())));
-    std::fs::write(&source, bytes).map_err(|error| SaveError::Other(error.to_string()))?;
+    let source = vfs::env::temp_dir().join(format!("code-elevated-{}-{}", vfs::process::id(), SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos())));
+    vfs::fs::write(&source, bytes).map_err(|error| SaveError::Other(error.to_string()))?;
     let command = match unlock {
         true => r#"do shell script "chmod u+w " & quoted form of item 2 of argv & "; cat " & quoted form of item 1 of argv & " > " & quoted form of item 2 of argv with administrator privileges"#,
         false => r#"do shell script "cat " & quoted form of item 1 of argv & " > " & quoted form of item 2 of argv with administrator privileges"#,
     };
     let output = std::process::Command::new("/usr/bin/osascript").args(["-e", "on run argv", "-e", command, "-e", "end run"]).arg(&source).arg(path).output();
-    let _ = std::fs::remove_file(&source);
+    let _ = vfs::fs::remove_file(&source);
     let output = output.map_err(|error| SaveError::Other(error.to_string()))?;
     match output.status.success() {
         true => Ok(()),
@@ -934,7 +940,7 @@ fn write_elevated(path: &Path, bytes: &[u8], unlock: bool) -> Result<(), SaveErr
 
 fn stat(path: &Path) -> Option<Stat> {
     files::unc::check_unc_access(path).ok()?;
-    let metadata = std::fs::metadata(path).ok()?;
+    let metadata = vfs::fs::metadata(path).ok()?;
     Some((metadata.modified().ok()?, metadata.len()))
 }
 

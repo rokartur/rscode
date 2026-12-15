@@ -462,12 +462,12 @@ mod tests {
         use crate::menus::{Entry, MenuItem};
         let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-diff-selection-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-diff-selection-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(&dir).unwrap();
         let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
-        std::fs::write(&a, "one\nalpha beta gamma delta\nfour\nfive\n").unwrap();
-        std::fs::write(&b, "one\nALPHA beta gamma DELTA\nfour\nFIVE\n").unwrap();
+        vfs::fs::write(&a, "one\nalpha beta gamma delta\nfour\nfive\n").unwrap();
+        vfs::fs::write(&b, "one\nALPHA beta gamma DELTA\nfour\nFIVE\n").unwrap();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         cx.simulate_resize(gpui::size(px(1600.), px(900.)));
@@ -504,7 +504,7 @@ mod tests {
         cx.simulate_click(revert.center(), gpui::Modifiers::default());
         let text = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.join("\n"));
         assert_eq!(text, "one\nalpha beta gamma DELTA\nfour\nFIVE\n");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// rscode#531: Revert Block edits the modified side of the diff, whichever side has the focus
@@ -513,12 +513,12 @@ mod tests {
     fn revert_block_edits_the_modified_side_whichever_side_has_the_focus(cx: &mut gpui::TestAppContext) {
         let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-diff-revert-side-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-diff-revert-side-{}", std::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(&dir).unwrap();
         let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
-        std::fs::write(&a, "a\nb\nc\nd\n").unwrap();
-        std::fs::write(&b, "a\nX\nY\nc\nd\n").unwrap();
+        vfs::fs::write(&a, "a\nb\nc\nd\n").unwrap();
+        vfs::fs::write(&b, "a\nX\nY\nc\nd\n").unwrap();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         cx.simulate_resize(gpui::size(px(1600.), px(900.)));
@@ -555,6 +555,6 @@ mod tests {
             editor.selections.clone()
         });
         assert_eq!(undone, caret, "the revert ran in the diff's modified editor");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -16,10 +16,10 @@ fn workbench_with<'a>(name: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<W
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-folding-providers-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "import a\nimport b\nimport c\nx\n  y\n  z").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-folding-providers-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "import a\nimport b\nimport c\nx\n  y\n  z").unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();
     let file = dir.join("a.txt");
     let (workbench, cx) = cx.add_window_view(|window, cx| {
@@ -80,7 +80,7 @@ fn extension_providers_fold_the_model_and_indentation_is_the_fallback(cx: &mut T
     request(&workbench, cx, "$unregister", json!([1]));
     assert_eq!(answer(&receiver, cx, &[]), Vec::<u64>::new());
     assert_eq!(regions(&workbench, cx), [(4, 6, false)]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// folding.ts `updateScheduler`: typing leaves the indentation regions as they were until the update delay, 300 ms
@@ -111,7 +111,7 @@ fn an_edit_folds_by_indentation_again_after_the_update_delay(cx: &mut TestAppCon
     cx.executor().advance_clock(Duration::from_millis(1));
     cx.run_until_parked();
     assert_eq!(regions(&workbench, cx), [(1, 2, false), (3, 6, false)]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// folding.ts `onDidChangeModelContent` in the other editor of a split: its regions move with the edit and are computed
@@ -144,7 +144,7 @@ fn the_other_editor_of_a_split_folds_again_after_its_update_delay(cx: &mut TestA
     cx.executor().advance_clock(Duration::from_millis(1));
     cx.run_until_parked();
     assert_eq!(left_regions(&workbench, cx), [(2, 3), (5, 7)]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// folding.ts `_executeFoldingRangeProvider`: a provider's ranges with their kind, the indentation ranges without one.
@@ -165,5 +165,5 @@ fn execute_folding_range_provider_answers_the_ranges(cx: &mut TestAppContext) {
     answer(&receiver, cx, &[(1, json!([{ "start": 1, "end": 3, "kind": { "value": "imports" } }]))]);
     let crate::commands::Outcome::Pending(mut ranges) = outcome else { panic!("the provider answers later") };
     assert_eq!(ranges.try_recv().unwrap().unwrap().unwrap(), json!([{ "start": 1, "end": 3, "kind": { "value": "imports" } }]));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

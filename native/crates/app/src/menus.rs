@@ -298,6 +298,8 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarFileMenu, None, "workbench.action.files.openFileFolder", "&&Open...", "2_open", 1., Some("isMacNative && openFolderWorkspaceSupport"), Some("isMacNative && openFolderWorkspaceSupport")),
     (MenuId::MenubarFileMenu, None, "workbench.action.files.openFile", "&&Open File...", "2_open", 1., Some("!isMacNative"), None),
     (MenuId::MenubarFileMenu, None, "workbench.action.files.openFolder", "Open &&Folder...", "2_open", 2., Some("openFolderWorkspaceSupport"), Some("openFolderWorkspaceSupport")),
+    // The browser build's own: a terminal on one of the user's machines (workbench/tailnet.rs).
+    (MenuId::MenubarFileMenu, None, "rscode.tailnet.connect", "Connect to Machine over &&Tailscale...", "2_open", 9., Some("isBrowserBuild"), None),
     (MenuId::MenubarFileMenu, None, "workbench.action.openWorkspace", "Open Wor&&kspace from File...", "2_open", 3., Some("enterMultiRootWorkspaceSupport"), Some("enterMultiRootWorkspaceSupport")),
     (MenuId::MenubarFileMenu, Some(MenuId::MenubarRecentMenu), "", "Open &&Recent", "2_open", 4., None, None),
     (MenuId::MenubarFileMenu, None, "addRootFolder", "A&&dd Folder to Workspace...", "3_workspace", 1., Some("enterMultiRootWorkspaceSupport && !isSessionsWindow || !isSessionsWindow && workbenchState == 'workspace'"), None),
@@ -330,6 +332,8 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::NewFile, None, "workbench.action.files.newUntitledFile", "Text File", "file", 1., None, None),
     (MenuId::MenubarFileMenu, None, "workbench.action.files.save", "&&Save", "4_save", 1., None, Some("activeEditor || foldersViewVisible && sideBarFocus")),
     (MenuId::MenubarFileMenu, None, "workbench.action.files.saveAs", "Save &&As...", "4_save", 2., None, Some("activeEditor || foldersViewVisible && sideBarFocus")),
+    // The browser build's own: the file to the device, through the share sheet or a download (web_storage.rs).
+    (MenuId::MenubarFileMenu, None, "workbench.action.files.saveToDevice", "Save to &&Device...", "4_save", 2.5, Some("isBrowserBuild"), Some("activeEditor")),
     (MenuId::MenubarFileMenu, None, "saveAll", "Save A&&ll", "4_save", 3., None, Some("dirtyWorkingCopies")),
     (
         MenuId::MenubarFileMenu,
@@ -450,6 +454,12 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarGoMenu, None, "workbench.action.gotoLine", "Go to &&Line/Column...", "5_infile_nav", 1., None, None),
     (MenuId::MenubarGoMenu, None, "editor.action.marker.nextInFiles", "Next &&Problem", "6_problem_nav", 1., None, None),
     (MenuId::MenubarGoMenu, None, "editor.action.marker.prevInFiles", "Previous &&Problem", "6_problem_nav", 2., None, None),
+    // The browser build's own: every menu item in one picker (workbench/menubar/search.rs).
+    (MenuId::MenubarHelpMenu, None, "workbench.action.searchMenus", "&&Search Menus...", "0_search", 1., Some("isBrowserBuild"), None),
+    // The browser build has no extension to install a language with: the switch is in the menus, named in two
+    // languages so a reader of neither finds it.
+    (MenuId::MenubarHelpMenu, None, "workbench.action.configureLocale", "&&Language / Spr\u{e5}k...", "0_search", 2., Some("isBrowserBuild"), None),
+    (MenuId::MenubarPreferencesMenu, None, "workbench.action.configureLocale", "&&Language / Spr\u{e5}k...", "2_configuration", 8., Some("isBrowserBuild"), None),
     (MenuId::MenubarHelpMenu, None, "workbench.action.showCommands", "Show All Commands", "1_welcome", 2., None, None),
     // update.contribution.ts `ShowReleaseNotesAction`, registered as product.json has `releaseNotesUrl`.
     (MenuId::MenubarHelpMenu, None, "update.showCurrentReleaseNotes", "Show &&Release Notes", "1_welcome", 5., None, None),
@@ -859,7 +869,9 @@ const WORKBENCH_MENUS: &[Row] = &[
 /// windowActions.ts, layoutActions.ts, auxiliaryBarActions.ts, panelActions.ts, activitybarPart.ts, toggleMinimap.ts, stickyScrollActions.ts and
 /// toggleRenderControlCharacter.ts: the Appearance items the port has, checked by their `toggled`.
 type ToggleRow = (MenuId, &'static str, &'static str, &'static str, f64, &'static str, &'static str);
-const APPEARANCE_TOGGLES: [ToggleRow; 35] = [
+const APPEARANCE_TOGGLES: [ToggleRow; 36] = [
+    // The browser's own (workbench/editor_only_view.rs): the title bar and the status bar stay, the rest is the editor's.
+    (MenuId::MenubarViewMenu, "workbench.action.toggleEditorOnlyView", "&&Full Screen View", "2_appearance", 3., "isBrowserBuild", "editorOnlyView"),
     (MenuId::MenubarAppearanceMenu, "workbench.action.toggleZenMode", "Zen Mode", "1_toggle_view", 2., "!isSessionsWindow", "inZenMode"),
     (MenuId::MenubarAppearanceMenu, "workbench.action.toggleCenteredLayout", "&&Centered Layout", "1_toggle_view", 3., "!isSessionsWindow", "isCenteredLayout"),
     (MenuId::MenubarAppearanceMenu, "workbench.action.toggleStatusbarVisibility", "S&&tatus Bar", "2_workbench_layout", 3., "!isSessionsWindow", "config.workbench.statusBar.visible == true"),
@@ -1091,6 +1103,11 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
         let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
         items.push(MenuItem { menu: MenuId::EditorTitle, entry, title: title.into(), group: "navigation".into(), order, when: Expr::deserialize("saveConflictResolutionContext") });
     }
+    // The browser build's switch between a file's preview and its raw data (media_preview.rs `media_switch_context`).
+    for (id, title, when) in [("workbench.action.mediaPreview.showRawData", "Show Raw Data", "mediaPreviewShown"), ("workbench.action.mediaPreview.showPreview", "Show Preview", "mediaPreviewAvailable")] {
+        let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+        items.push(MenuItem { menu: MenuId::EditorTitle, entry, title: title.into(), group: "navigation".into(), order: -20., when: Expr::deserialize(when) });
+    }
     // localHistoryCommands.ts: Restore Contents on the editor of a local history entry.
     let entry = Entry::Command { id: "workbench.action.localHistory.restoreViaEditor".into(), precondition: None, toggled: None, alt: None };
     items.push(MenuItem { menu: MenuId::EditorTitle, entry, title: "Restore Contents".into(), group: "navigation".into(), order: -10., when: Expr::deserialize("resourceScheme == 'vscode-local-history'") });
@@ -1215,6 +1232,8 @@ pub fn command_icons(extensions: &[ScannedExtension]) -> std::collections::HashM
     icons.insert("multiDiffEditor.toggleFileList".to_string(), CommandIcon::Codicon("list-flat".into()));
     // debugIcons.ts `debugInspectMemory`.
     icons.insert("workbench.debug.viewlet.action.viewMemory".to_string(), CommandIcon::Codicon("debug-inspect-memory".into()));
+    icons.insert("workbench.action.mediaPreview.showRawData".to_string(), CommandIcon::Codicon("code".into()));
+    icons.insert("workbench.action.mediaPreview.showPreview".to_string(), CommandIcon::Codicon("open-preview".into()));
     // localHistory.ts `LOCAL_HISTORY_ICON_RESTORE`.
     icons.insert("workbench.action.localHistory.restoreViaEditor".to_string(), CommandIcon::Codicon("check".into()));
     icons.insert("workbench.files.action.acceptLocalChanges".to_string(), CommandIcon::Codicon("check".into()));

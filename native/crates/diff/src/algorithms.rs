@@ -2,7 +2,7 @@
 
 use crate::OffsetRange;
 use std::cell::Cell;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 /// `ISequence`.
 pub(crate) trait Sequence {

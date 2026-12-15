@@ -31,7 +31,7 @@ pub fn description(template: &str, separator: &str, input: &LabelInput) -> Strin
     if let Some(detected) = input.cwd.filter(|_| !cwd.is_empty() && !input.task) {
         // Case-insensitive as the macOS disk provider has no PathCaseSensitive. Both sides resolve symlinks: the pty's
         // cwd is the real path (/private/tmp) where the shell's `$PWD` and the folder keep the link (/tmp).
-        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned()).to_string_lossy().into_owned();
+        let real = |path: &Path| vfs::canonicalize(&path).unwrap_or_else(|_| path.to_owned()).to_string_lossy().into_owned();
         let differs = input.workspace_folder.is_some_and(|folder| !real(folder).eq_ignore_ascii_case(&real(Path::new(detected))));
         if input.multi_root || differs {
             cwd_folder = cwd.rsplit('/').next().unwrap_or_default().to_owned();

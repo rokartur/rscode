@@ -16,6 +16,10 @@ pub use macos::{current_key_event, current_layout_info, current_raw_mapping};
 mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{current_key_event, current_layout_info, current_raw_mapping, virtual_key};
+#[cfg(target_family = "wasm")]
+mod web;
+#[cfg(target_family = "wasm")]
+pub use web::{current_key_event, current_layout_info, current_raw_mapping};
 
 /// The DOM codes with a macOS virtual key code, in the order of chromium's dom_code_data.inc that native-keymap
 /// walks (and so the order of the mapping's keys).

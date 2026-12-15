@@ -25,11 +25,11 @@ fn reads_the_extensions_of_enable_proposed_api() {
 
 #[test]
 fn argv_json_enables_the_proposals_of_the_extensions_it_lists() {
-    let dir = std::env::temp_dir().join(format!("argv-enable-proposed-api-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("argv-enable-proposed-api-{}", std::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("argv.json");
     let read = |content: &str| {
-        std::fs::write(&file, content).unwrap();
+        vfs::fs::write(&file, content).unwrap();
         argv_json_arguments(&file)
     };
     // As upstream, ids that are empty or no strings are skipped.
@@ -46,7 +46,7 @@ fn argv_json_enables_the_proposals_of_the_extensions_it_lists() {
     for content in ["{ \"enable-proposed-api\": [] }", "{ \"enable-proposed-api\": true }", "{ \"enable-proposed-api\": \"pub.user\" }", "{ \"locale\": \"en\" }", ""] {
         assert_eq!(read(content), Vec::<String>::new(), "{content}");
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
     assert_eq!(argv_json_arguments(&file), Vec::<String>::new());
 }
 

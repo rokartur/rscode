@@ -69,10 +69,10 @@ pub fn write(home: &Path, resource: &Uri, type_id: &str, meta: Option<&Value>, c
     if preamble.encode_utf16().count() >= PREAMBLE_MAX_LENGTH {
         preamble = self::preamble(resource, type_id, None);
     }
-    std::fs::create_dir_all(path.parent().expect("a backup has a scheme folder"))?;
+    vfs::fs::create_dir_all(path.parent().expect("a backup has a scheme folder"))?;
     let temporary = PathBuf::from(format!("{}{TEMP_SUFFIX}", path.display()));
-    std::fs::write(&temporary, [preamble.as_bytes(), content].concat())?;
-    std::fs::rename(&temporary, &path)
+    vfs::fs::write(&temporary, [preamble.as_bytes(), content].concat())?;
+    vfs::fs::rename(&temporary, &path)
 }
 
 fn preamble(resource: &Uri, type_id: &str, meta: Option<&Value>) -> String {
@@ -83,7 +83,7 @@ fn preamble(resource: &Uri, type_id: &str, meta: Option<&Value>) -> String {
 
 /// `resolve`: `None` for a file without a preamble end (a write cut short) or with a resource that does not parse.
 pub fn resolve(path: &Path) -> Option<Backup> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = vfs::fs::read(path).ok()?;
     let end = bytes.iter().position(|byte| *byte == b'\n')?;
     let preamble = std::str::from_utf8(&bytes[..end]).ok()?;
     let (resource, meta) = preamble.split_once(' ').unwrap_or((preamble, ""));
@@ -108,8 +108,8 @@ fn parse_meta(raw: &str) -> (String, Option<Value>) {
 /// The backups in `home` (WorkingCopyBackupsModel `resolve`), without temporary files.
 pub fn list(home: &Path) -> Vec<PathBuf> {
     let mut backups = Vec::new();
-    for scheme in std::fs::read_dir(home).into_iter().flatten().flatten().filter(|entry| entry.path().is_dir()) {
-        for backup in std::fs::read_dir(scheme.path()).into_iter().flatten().flatten() {
+    for scheme in vfs::fs::read_dir(home).into_iter().flatten().flatten().filter(|entry| vfs::is_dir(entry.path())) {
+        for backup in vfs::fs::read_dir(scheme.path()).into_iter().flatten().flatten() {
             if !backup.file_name().to_string_lossy().ends_with(TEMP_SUFFIX) {
                 backups.push(backup.path());
             }
@@ -121,7 +121,7 @@ pub fn list(home: &Path) -> Vec<PathBuf> {
 
 /// `discardBackup`.
 pub fn discard(home: &Path, resource: &Uri, type_id: &str) {
-    let _ = std::fs::remove_file(backup_path(home, resource, type_id));
+    let _ = vfs::fs::remove_file(backup_path(home, resource, type_id));
 }
 
 /// `Backups/workspaces.json` (backupMainService.ts `ISerializedBackupWorkspaces`).
@@ -137,8 +137,8 @@ pub fn register(user_data: &Path, key: &str, entry: Value) {
     let list = workspaces[key].as_array_mut().expect("read_workspaces gives arrays");
     if !list.contains(&entry) {
         list.push(entry);
-        let _ = std::fs::create_dir_all(file.parent().expect("in Backups"));
-        let _ = std::fs::write(&file, workspaces.to_string());
+        let _ = vfs::fs::create_dir_all(file.parent().expect("in Backups"));
+        let _ = vfs::fs::write(&file, workspaces.to_string());
     }
 }
 
@@ -150,7 +150,7 @@ pub fn empty_window_backups(user_data: &Path) -> Vec<String> {
 }
 
 fn read_workspaces(file: &Path) -> Value {
-    let mut workspaces: Value = std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
+    let mut workspaces: Value = vfs::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}));
     for key in ["rootURIWorkspaces", "folders", "emptyWindows"] {
         if !workspaces[key].is_array() {
             workspaces[key] = json!([]);

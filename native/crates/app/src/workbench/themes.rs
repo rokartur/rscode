@@ -57,6 +57,14 @@ pub fn host_color_scheme(cx: &gpui::App) -> HostColorScheme {
     HostColorScheme { dark, high_contrast: crate::power::high_contrast() }
 }
 
+/// The browser: dark from `prefers-color-scheme`, which gpui_platform_web reads and watches; `prefers-contrast` is not read,
+/// so never high contrast.
+#[cfg(target_family = "wasm")]
+pub fn host_color_scheme(cx: &gpui::App) -> HostColorScheme {
+    let dark = matches!(cx.window_appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark);
+    HostColorScheme { dark, high_contrast: false }
+}
+
 pub fn logo_image(look: &str, dark: bool) -> std::sync::Arc<gpui::Image> {
     std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, crate::app_icon::logo(look, dark).to_vec()))
 }

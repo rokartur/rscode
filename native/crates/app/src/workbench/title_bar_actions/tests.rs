@@ -46,11 +46,11 @@ fn the_title_bar_menus_toggle_the_command_center_and_the_layout_controls(cx: &mu
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-title-bar-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-title-bar-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let file = dir.join("notes.txt");
-    std::fs::write(&file, "hello").unwrap();
+    vfs::fs::write(&file, "hello").unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -65,7 +65,7 @@ fn the_title_bar_menus_toggle_the_command_center_and_the_layout_controls(cx: &mu
     // Between the title and the layout controls, which take the last 112px.
     let bar = point(px(width - 150.), px(15.));
     let title = point(px(full_width / 2.), px(17.));
-    let user_settings = || serde_json::from_str::<Value>(&std::fs::read_to_string(dir.join("User/settings.json")).unwrap()).unwrap();
+    let user_settings = || serde_json::from_str::<Value>(&vfs::fs::read_to_string(dir.join("User/settings.json")).unwrap()).unwrap();
 
     right_click(bar, cx);
     assert_eq!(menu_titles(&workbench, cx), ["Command Center [x]", "Navigation Controls [x]", "Layout Controls [x]"]);
@@ -136,7 +136,7 @@ fn the_title_bar_menus_toggle_the_command_center_and_the_layout_controls(cx: &mu
     assert_eq!(menu_titles(&workbench, cx), ["Command Center", "Layout Controls"]);
     cx.simulate_keystrokes("down enter");
     assert_eq!(user_settings(), json!({ "workbench.layoutControl.enabled": false }));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Linux: the platform gives the window client decorations, as it does for the default custom title bar; the width
@@ -156,7 +156,7 @@ fn title_bar_drag_region<'a>(dir: &str, frameless: bool, cx: &'a mut TestAppCont
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let user = std::env::temp_dir().join(format!("{dir}-{}", std::process::id())).join("User");
+    let user = vfs::env::temp_dir().join(format!("{dir}-{}", vfs::process::id())).join("User");
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), user, None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx)
@@ -281,10 +281,10 @@ fn the_title_bar_menu_shows_contributed_global_actions(cx: &mut TestAppContext) 
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-title-bar-global-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.notifications.position": "top-right" }"#).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-title-bar-global-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), r#"{ "workbench.notifications.position": "top-right" }"#).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     workbench.update(cx, |workbench, _| {
@@ -313,7 +313,7 @@ fn the_title_bar_menu_shows_contributed_global_actions(cx: &mut TestAppContext) 
     let more = cx.debug_bounds("title-bar-more").expect("the overflow holds port.more");
     workbench.update_in(cx, |workbench, window, cx| workbench.show_editor_title_menu(more, true, window, cx));
     assert_eq!(menu_titles(&workbench, cx), ["port.more"]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// titlebarActions.ts `ToggleEditorActions`: shown while the editor actions can sit in the title bar; hiding keeps
@@ -323,10 +323,10 @@ fn the_editor_actions_toggle_restores_the_hidden_location(cx: &mut TestAppContex
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-title-bar-editor-actions-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.editor.editorActionsLocation": "titleBar" }"#).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-title-bar-editor-actions-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), r#"{ "workbench.editor.editorActionsLocation": "titleBar" }"#).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     let menu = |cx: &mut VisualTestContext| {
@@ -352,5 +352,5 @@ fn the_editor_actions_toggle_restores_the_hidden_location(cx: &mut TestAppContex
     assert_eq!(toggle(cx), json!("default"), "without tabs the stored location comes back");
     set("workbench.editor.showTabs", json!("multiple"), cx);
     assert!(!menu(cx).iter().any(|title| title.starts_with("Editor Actions")), "tabs with the default location hold the actions");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

@@ -93,9 +93,9 @@ impl HeaderFile {
             let line = format!("{name}: {value}").replace('\\', "\\\\").replace('"', "\\\"");
             config.push_str(&format!("{option} = \"{line}\"\n"));
         }
-        let folder = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|folder| folder.is_dir()).unwrap_or_else(std::env::temp_dir);
+        let folder = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|folder| vfs::is_dir(folder)).unwrap_or_else(vfs::env::temp_dir);
         let path = folder.join(format!("curl-headers-{:016x}", getrandom::u64().expect("the OS random source is readable")));
-        let mut options = std::fs::OpenOptions::new();
+        let mut options = vfs::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
@@ -108,7 +108,7 @@ impl HeaderFile {
 
 impl Drop for HeaderFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = vfs::fs::remove_file(&self.0);
     }
 }
 
@@ -151,13 +151,13 @@ mod tests {
         let name = file.0.file_name().unwrap().to_string_lossy();
         assert!(name.is_ascii() && arguments.windows(2).any(|pair| pair[0] == "--config" && pair[1] == name), "{arguments:?}");
         assert_eq!(curl.get_current_dir(), file.0.parent());
-        let config = std::fs::read_to_string(&file.0).unwrap();
+        let config = vfs::fs::read_to_string(&file.0).unwrap();
         assert_eq!(config, "header = \"Authorization: Bearer secret-token\"\nheader = \"Quote: a \\\"b\\\" \\\\ c\"\nproxy-header = \"Proxy-Authorization: Basic proxy-secret\"\n");
         #[cfg(unix)]
-        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file.0).unwrap().permissions()) & 0o777, 0o600);
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&vfs::fs::metadata(&file.0).unwrap().permissions()) & 0o777, 0o600);
         let path = file.0.clone();
         drop(file);
-        assert!(!path.exists());
+        assert!(!vfs::exists(&path));
         assert!(HeaderFile::write(&[], None).unwrap().is_none());
     }
 

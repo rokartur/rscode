@@ -16,12 +16,12 @@ fn themed_workbench<'a>(theme: &str, settings_json: &str, cx: &'a mut TestAppCon
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], theme).unwrap();
-    let user = std::env::temp_dir().join(format!("code-gpui-title-bar-style-{}-{:?}", std::process::id(), std::thread::current().id()));
-    let _ = std::fs::remove_dir_all(&user);
-    std::fs::create_dir_all(&user).unwrap();
-    std::fs::write(user.join("settings.json"), settings_json).unwrap();
+    let user = vfs::env::temp_dir().join(format!("code-gpui-title-bar-style-{}-{:?}", vfs::process::id(), std::thread::current().id()));
+    let _ = vfs::fs::remove_dir_all(&user);
+    vfs::fs::create_dir_all(&user).unwrap();
+    vfs::fs::write(user.join("settings.json"), settings_json).unwrap();
     let removed = user.clone();
-    cx.on_quit(move || drop(std::fs::remove_dir_all(removed)));
+    cx.on_quit(move || drop(vfs::fs::remove_dir_all(removed)));
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
     cx.add_window_view(|_, cx| {
         Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx)

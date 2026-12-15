@@ -3,16 +3,16 @@ use std::path::{Path, PathBuf};
 use super::*;
 
 fn temp_folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("rscode-diagnostics-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-diagnostics-{}-{name}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
 fn write(root: &Path, relative: &str, text: &str) {
     let path = root.join(relative);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, text).unwrap();
+    vfs::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    vfs::fs::write(path, text).unwrap();
 }
 
 /// Node's `os.cpus()[0].speed` on Apple silicon, measured on an M1 Max: 2400.
@@ -66,7 +66,7 @@ fn workspace_stats_count_types_and_config_files_outside_node_modules_and_git() {
     // docs/.yml is no github action (`^.+\.ya?ml$`, and not in .github/workflows).
     assert_eq!(config, ["claude-skills-dir", "github-actions", "launch.json", "makefile", "package.json"]);
     assert_eq!(stats.launch_config_files, [("node".to_owned(), 2), ("chrome".to_owned(), 1)]);
-    std::fs::remove_dir_all(&root).unwrap();
+    vfs::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

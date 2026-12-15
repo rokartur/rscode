@@ -2,7 +2,7 @@
 //! `vscode` scheme serving the JSON schemas of the contribution registry, their file associations, and the
 //! `vscode://defaultsettings` documents, whose content the workbench builds (`getDefaultSettingsContent`).
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use config::json_schema::{INLINE_COMPLETION_PROVIDERS_SCHEMA_ID, KEYBINDINGS_SCHEMA_ID, REFERENCED_SCHEMAS, compressed_content, keybindings_schema, referenced_schema, settings_schemas};
 use config::service::Settings;

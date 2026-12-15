@@ -30,7 +30,7 @@ pub mod skip_shell;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use base64::Engine;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
@@ -806,7 +806,7 @@ pub struct Recording {
 }
 
 pub(crate) fn now_ms() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
+    web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 /// shellIntegrationAddon.ts `value.replace(/\x1b\[[0-9;]*m/g, '')`.

@@ -965,7 +965,7 @@ impl Workbench {
         if is_local && !query.value.starts_with("@id:") {
             let local = self.local_extensions();
             let virtual_workspace = self.virtual_workspace_configuration();
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);
+            let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);
             let extensions: Vec<Extension> = model::filter_local(&local, &query, SortBy::parse(&query.sort_by), now, virtual_workspace.as_ref()).into_iter().cloned().collect();
             let pane = &mut self.extensions_viewlet.panes[index];
             pane.total = extensions.len();
@@ -1270,7 +1270,7 @@ impl Workbench {
         self.rescan_installed_extensions();
         let local = self.local_extensions();
         let virtual_workspace = self.virtual_workspace_configuration();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);
+        let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);
         for index in 0..self.extensions_viewlet.panes.len() {
             let pane = &self.extensions_viewlet.panes[index];
             let extensions: Vec<Extension> = match &pane.gallery {
@@ -1435,7 +1435,7 @@ impl Workbench {
         let on = self.auto_update_on();
         let selected = self.auto_update_selection();
         let delay_hours = self.setting("extensions.autoUpdateDelay").as_f64().unwrap_or(12.);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |elapsed| elapsed.as_millis() as f64);
+        let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0., |elapsed| elapsed.as_millis() as f64);
         for extension in self.outdated_extensions() {
             let id = extension.identifier().id.to_lowercase();
             let wanted = match on {

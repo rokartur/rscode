@@ -112,9 +112,9 @@ fn focus_and_select_shows_the_outline_picker(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_click_shows_the_file_picker(cx: &mut TestAppContext) {
     let (workbench, cx, _receiver, dir) = open(cx, "breadcrumbs-file-picker", "text\n");
-    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
-    std::fs::create_dir_all(dir.join("sub")).unwrap();
-    std::fs::create_dir_all(dir.join(".git")).unwrap();
+    vfs::fs::write(dir.join("b.txt"), "b\n").unwrap();
+    vfs::fs::create_dir_all(dir.join("sub")).unwrap();
+    vfs::fs::create_dir_all(dir.join(".git")).unwrap();
     workbench.update(cx, |workbench, _| {
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"));
         let seti = exthost::scan::scan_extension(&std::path::Path::new(env!("VSCODE_SRC")).join("extensions/theme-seti"), true).unwrap();
@@ -178,8 +178,8 @@ fn toggle_to_on_and_use_quick_pick(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, cx| {
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"));
         // useQuickPick has no schema (breadcrumbs.ts `BreadcrumbsConfig`), so only settings.json sets it.
-        std::fs::create_dir_all(dir.join("User")).unwrap();
-        std::fs::write(dir.join("User/settings.json"), r#"{ "breadcrumbs.enabled": false, "breadcrumbs.useQuickPick": true }"#).unwrap();
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
+        vfs::fs::write(dir.join("User/settings.json"), r#"{ "breadcrumbs.enabled": false, "breadcrumbs.useQuickPick": true }"#).unwrap();
         workbench.reload_changed_settings_files(cx);
     });
     cx.run_until_parked();

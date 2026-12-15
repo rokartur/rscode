@@ -39,7 +39,7 @@ pub fn parse_log_level(value: &str) -> Option<u8> {
 
 /// `_parseLogLevelsFromArgv`: the entries of argv.json `log-level`, a string or an array; later entries win.
 pub fn read_argv(file: &Path) -> DefaultLogLevels {
-    let Ok(content) = std::fs::read_to_string(file) else { return DefaultLogLevels::default() };
+    let Ok(content) = vfs::fs::read_to_string(file) else { return DefaultLogLevels::default() };
     let argv = json::parse(&content, &mut Vec::new(), ParseOptions::default()).unwrap_or(Value::Null);
     let entries: Vec<&str> = match &argv["log-level"] {
         Value::String(entry) => vec![entry.as_str()],
@@ -66,13 +66,13 @@ pub fn write_argv(file: &Path, levels: &DefaultLogLevels, options: impl FnOnce(&
     let mut entries: Vec<Value> = levels.default.map(|level| Value::from(log_level_name(level))).into_iter().collect();
     entries.extend(levels.extensions.iter().map(|(extension, level)| Value::from(format!("{extension}={}", log_level_name(*level)))));
     let value = (!entries.is_empty()).then_some(Value::Array(entries));
-    let content = std::fs::read_to_string(file).unwrap_or_default();
+    let content = vfs::fs::read_to_string(file).unwrap_or_default();
     let options = options(&content);
     let edits = set_property(&content, &[Segment::Key("log-level".into())], value.as_ref(), &options);
     if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder)?;
+        vfs::fs::create_dir_all(folder)?;
     }
-    std::fs::write(file, apply_edits(&content, &edits))
+    vfs::fs::write(file, apply_edits(&content, &edits))
 }
 
 /// environmentService.ts `EXTENSION_IDENTIFIER_WITH_LOG_REGEX`, `^([^.]+\..+)[:=](.+)$`.
@@ -89,10 +89,10 @@ mod tests {
 
     #[test]
     fn reads_and_writes_argv_log_levels() {
-        let dir = std::env::temp_dir().join(format!("argv-log-levels-{}", std::process::id()));
+        let dir = vfs::env::temp_dir().join(format!("argv-log-levels-{}", vfs::process::id()));
         let file = dir.join("argv.json");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(&file, "{\n\t// comment\n\t\"log-level\": [\"debug\", \"Pub.Ext=trace\", \"x=off\", \"bad\"]\n}\n").unwrap();
+        vfs::fs::create_dir_all(&dir).unwrap();
+        vfs::fs::write(&file, "{\n\t// comment\n\t\"log-level\": [\"debug\", \"Pub.Ext=trace\", \"x=off\", \"bad\"]\n}\n").unwrap();
         let levels = read_argv(&file);
         assert_eq!(levels, DefaultLogLevels { default: Some(2), extensions: vec![("pub.ext".into(), 1)] });
         assert_eq!(levels.level(Some("PUB.EXT")), 1);
@@ -100,9 +100,9 @@ mod tests {
 
         let tabs = |_: &str| FormattingOptions { tab_size: 4, insert_spaces: false, eol: "\n".into() };
         write_argv(&file, &DefaultLogLevels { default: Some(4), extensions: vec![("pub.ext".into(), 0)] }, tabs).unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n\t// comment\n\t\"log-level\": [\n\t\t\"warn\",\n\t\t\"pub.ext=off\"\n\t]\n}\n");
+        assert_eq!(vfs::fs::read_to_string(&file).unwrap(), "{\n\t// comment\n\t\"log-level\": [\n\t\t\"warn\",\n\t\t\"pub.ext=off\"\n\t]\n}\n");
         write_argv(&file, &DefaultLogLevels::default(), tabs).unwrap();
         assert_eq!(read_argv(&file), DefaultLogLevels::default());
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 }

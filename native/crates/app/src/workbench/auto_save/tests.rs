@@ -74,11 +74,11 @@ fn open<'a>(cx: &'a mut TestAppContext, settings_json: &str) -> (gpui::Entity<Wo
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     static OPENED: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!("code-gpui-auto-save-{}-{}", std::process::id(), OPENED.fetch_add(1, Ordering::Relaxed)));
-    std::fs::create_dir_all(dir.join(".vscode")).unwrap();
-    std::fs::write(dir.join(".vscode/settings.json"), settings_json).unwrap();
-    std::fs::write(dir.join("a.txt"), "a").unwrap();
-    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-auto-save-{}-{}", vfs::process::id(), OPENED.fetch_add(1, Ordering::Relaxed)));
+    vfs::fs::create_dir_all(dir.join(".vscode")).unwrap();
+    vfs::fs::write(dir.join(".vscode/settings.json"), settings_json).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "a").unwrap();
+    vfs::fs::write(dir.join("b.txt"), "b").unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
@@ -115,8 +115,8 @@ fn an_edit_saves_after_the_delay(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(30));
     cx.run_until_parked();
     assert!(!a_is_dirty(&workbench, cx, &dir));
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xya");
-    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(vfs::fs::read_to_string(dir.join("a.txt")).unwrap(), "xya");
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// editorAutoSave.test.ts 'editor auto saves on focus change if configured'.
@@ -128,7 +128,7 @@ fn opening_another_editor_saves_on_focus_change(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("b.txt"), true, window, cx));
     cx.run_until_parked();
     assert!(!a_is_dirty(&workbench, cx, &dir));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// editorAutoSave.ts `onWindowFocusChange(false)` with `onWindowChange`.
@@ -142,7 +142,7 @@ fn the_window_losing_the_focus_saves_on_window_change(cx: &mut TestAppContext) {
     cx.deactivate_window();
     cx.run_until_parked();
     assert!(!a_is_dirty(&workbench, cx, &dir));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// editorAutoSave.ts `onDidChangeAutoSaveConfiguration`: turning auto save on saves the dirty models.
@@ -153,7 +153,7 @@ fn toggling_auto_save_on_saves_the_dirty_models(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.toggleAutoSave", vec![], window, cx));
     cx.run_until_parked();
     assert!(!a_is_dirty(&workbench, cx, &dir));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A dirty file whose only editor is in a group other than the active one still saves after the delay.
@@ -171,8 +171,8 @@ fn an_edit_in_another_group_saves_after_the_delay(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(60));
     cx.run_until_parked();
     assert!(!a_is_dirty(&workbench, cx, &dir));
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
-    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(vfs::fs::read_to_string(dir.join("a.txt")).unwrap(), "xa");
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Turning auto save on saves a dirty file whose only editor is in a group other than the active one.
@@ -187,7 +187,7 @@ fn toggling_auto_save_on_saves_a_dirty_file_in_another_group(cx: &mut TestAppCon
     });
     cx.run_until_parked();
     assert!(!a_is_dirty(&workbench, cx, &dir));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// filesConfigurationService.ts `isOutOfWorkspace`: with `files.autoSaveWorkspaceFilesOnly` an edit to a file inside
@@ -195,8 +195,8 @@ fn toggling_auto_save_on_saves_a_dirty_file_in_another_group(cx: &mut TestAppCon
 #[gpui::test]
 fn workspace_files_only_leaves_out_a_file_outside_the_folders(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = open(cx, "{}");
-    let outside = std::env::temp_dir().join(format!("code-gpui-auto-save-outside-{}.txt", std::process::id()));
-    std::fs::write(&outside, "o").unwrap();
+    let outside = vfs::env::temp_dir().join(format!("code-gpui-auto-save-outside-{}.txt", vfs::process::id()));
+    vfs::fs::write(&outside, "o").unwrap();
     workbench.update(cx, |workbench, _| {
         for (key, value) in [("files.autoSave", json!("afterDelay")), ("files.autoSaveDelay", json!(50)), ("files.autoSaveWorkspaceFilesOnly", json!(true))] {
             workbench.settings.lock().unwrap().update_value(key, Some(&value), config::service::Target::User, None, &[]).unwrap();
@@ -208,8 +208,8 @@ fn workspace_files_only_leaves_out_a_file_outside_the_folders(cx: &mut TestAppCo
     type_text(&workbench, cx, "x");
     cx.executor().advance_clock(Duration::from_millis(100));
     cx.run_until_parked();
-    let on_disk = |path: &Path| std::fs::read_to_string(path).unwrap();
+    let on_disk = |path: &Path| vfs::fs::read_to_string(path).unwrap();
     assert_eq!((on_disk(&dir.join("a.txt")), on_disk(&outside)), ("xa".to_owned(), "o".to_owned()));
-    std::fs::remove_file(outside).unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_file(outside).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

@@ -8,17 +8,17 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("cli-process-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        let root = vfs::env::temp_dir().join(format!("cli-process-{name}-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&root);
+        vfs::fs::create_dir_all(&root).unwrap();
         Fixture { root }
     }
 
     fn built_in(&self, name: &str) -> ScannedExtension {
         let folder = self.root.join("builtin").join(name);
-        std::fs::create_dir_all(&folder).unwrap();
+        vfs::fs::create_dir_all(&folder).unwrap();
         let manifest = serde_json::json!({ "name": name, "publisher": "vscode", "version": "1.0.0", "engines": { "vscode": "^1.0.0" } });
-        std::fs::write(folder.join("package.json"), manifest.to_string()).unwrap();
+        vfs::fs::write(folder.join("package.json"), manifest.to_string()).unwrap();
         scan_extension(&folder, true).unwrap()
     }
 
@@ -33,7 +33,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.root);
+        let _ = vfs::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -67,9 +67,9 @@ fn signature_verification_follows_the_user_setting() {
     let settings = fixture.root.join("settings.json");
     let verify = |settings: &std::path::Path| super::verify_signature(&super::default_profile_settings(settings));
     assert!(verify(&settings), "on without a settings file");
-    std::fs::write(&settings, "{\n  // off for a private gallery\n  \"extensions.verifySignature\": false,\n}").unwrap();
+    vfs::fs::write(&settings, "{\n  // off for a private gallery\n  \"extensions.verifySignature\": false,\n}").unwrap();
     assert!(!verify(&settings));
-    std::fs::write(&settings, "{ \"extensions.verifySignature\": \"no\" }").unwrap();
+    vfs::fs::write(&settings, "{ \"extensions.verifySignature\": \"no\" }").unwrap();
     assert!(verify(&settings), "a value that is not a boolean keeps it on");
 }
 

@@ -139,7 +139,7 @@ mod tests {
         let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let colors = colors::TerminalColors::new(&crate::theme::load_theme(&[themes], "Dark Modern").unwrap());
-        let launch = ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        let launch = ShellLaunchConfig { extension_pty: true, cwd: vfs::env::temp_dir(), ..Default::default() };
         let (mut instance, _) = TerminalInstance::new(1, launch, 8, 4, Config { scrolling_history: 100, ..Config::default() });
         instance.process(b"a<\x1b[1;38;2;255;0;0mb\x1b[0m\r\nok", &colors);
         let html = instance.serialize_html((0, 0), (1, 2), &colors.palette, "Menlo", 12.);

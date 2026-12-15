@@ -177,7 +177,7 @@ mod tests {
 
     #[test]
     fn only_file_folders_are_searched() {
-        let root = std::env::temp_dir();
+        let root = vfs::env::temp_dir();
         let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), root.join("User"), None)));
         // A `vscode-vfs` folder whose path also exists on this disk must not be searched here.
         let vfs = Uri::new("vscode-vfs", "github", &Uri::file(&root.to_string_lossy()).path, "", "").unwrap();
@@ -197,19 +197,19 @@ mod tests {
     #[cfg(unix)]
     fn workspace_with_logging_rg(name: &str) -> (MainThreadWorkspace, PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = vfs::env::temp_dir().join(format!("{name}-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
         let (vfs_root, local_root) = (dir.join("vfs"), dir.join("local"));
         let app = dir.join("app");
         let log = dir.join("rg.log");
         for folder in [&vfs_root, &local_root] {
-            std::fs::create_dir_all(folder).unwrap();
-            std::fs::write(folder.join("marker.json"), "{}").unwrap();
+            vfs::fs::create_dir_all(folder).unwrap();
+            vfs::fs::write(folder.join("marker.json"), "{}").unwrap();
         }
         let rg = search::ripgrep::rg_path(&app);
-        std::fs::create_dir_all(rg.parent().unwrap()).unwrap();
-        std::fs::write(&rg, format!("#!/bin/sh\npwd >> '{}'\n[ -e marker.json ] || exit 1\necho marker.json\n", log.display())).unwrap();
-        std::fs::set_permissions(&rg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        vfs::fs::create_dir_all(rg.parent().unwrap()).unwrap();
+        vfs::fs::write(&rg, format!("#!/bin/sh\npwd >> '{}'\n[ -e marker.json ] || exit 1\necho marker.json\n", log.display())).unwrap();
+        vfs::fs::set_permissions(&rg, vfs::fs::Permissions::from_mode(0o755)).unwrap();
         let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
         let vfs = Uri::new("vscode-vfs", "github", &Uri::file(&vfs_root.to_string_lossy()).path, "", "").unwrap();
         let folders = vec![WorkspaceFolder::new(vfs, "vfs".into()), WorkspaceFolder::file(local_root.clone(), "local".into())];
@@ -219,12 +219,12 @@ mod tests {
     /// The folders the stand-in ran in, canonical: `pwd` resolves a symlinked temp dir (macOS `/tmp`).
     #[cfg(unix)]
     fn searched_folders(log: &Path) -> Vec<PathBuf> {
-        std::fs::read_to_string(log).unwrap_or_default().lines().map(|line| std::fs::canonicalize(line).unwrap()).collect()
+        vfs::fs::read_to_string(log).unwrap_or_default().lines().map(|line| vfs::fs::canonicalize(line).unwrap()).collect()
     }
 
     #[cfg(unix)]
     fn reply_of(workspace: &mut MainThreadWorkspace, req: u32) -> Value {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let deadline = web_time::Instant::now() + std::time::Duration::from_secs(20);
         loop {
             for outgoing in workspace.take_outgoing() {
                 if let Outgoing::Reply(Message::ReplyOk { req: replied, value: Reply::Json(value) }) = outgoing {
@@ -232,7 +232,7 @@ mod tests {
                     return value;
                 }
             }
-            assert!(std::time::Instant::now() < deadline, "no reply to the search");
+            assert!(web_time::Instant::now() < deadline, "no reply to the search");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
@@ -244,9 +244,9 @@ mod tests {
         let (mut workspace, log, local) = workspace_with_logging_rg("mtw-file-search");
         workspace.start(1, "$startFileSearch", &[Arg::Json(Value::Null), Arg::Json(json!({ "filePattern": "marker" }))]);
         let found = reply_of(&mut workspace, 1);
-        assert_eq!(searched_folders(&log), [std::fs::canonicalize(&local).unwrap()], "the vscode-vfs folder's path is not searched on this disk");
+        assert_eq!(searched_folders(&log), [vfs::fs::canonicalize(&local).unwrap()], "the vscode-vfs folder's path is not searched on this disk");
         assert_eq!(found, json!([file_uri(&local.join("marker.json"))]));
-        std::fs::remove_dir_all(log.parent().unwrap()).unwrap();
+        vfs::fs::remove_dir_all(log.parent().unwrap()).unwrap();
     }
 
     /// `$startTextSearch` with no folder named runs ripgrep in the `file` folders only.
@@ -256,8 +256,8 @@ mod tests {
         let (mut workspace, log, local) = workspace_with_logging_rg("mtw-text-search");
         workspace.start(1, "$startTextSearch", &[Arg::Json(json!({ "pattern": "{}" })), Arg::Json(Value::Null), Arg::Json(json!({})), Arg::Json(json!(7))]);
         reply_of(&mut workspace, 1);
-        assert_eq!(searched_folders(&log), [std::fs::canonicalize(&local).unwrap()], "the vscode-vfs folder's path is not searched on this disk");
-        std::fs::remove_dir_all(log.parent().unwrap()).unwrap();
+        assert_eq!(searched_folders(&log), [vfs::fs::canonicalize(&local).unwrap()], "the vscode-vfs folder's path is not searched on this disk");
+        vfs::fs::remove_dir_all(log.parent().unwrap()).unwrap();
     }
 
     /// workspaceContains.ts `checkGlobFileExists` runs ripgrep in the `file` folders only.
@@ -266,8 +266,8 @@ mod tests {
     fn glob_file_exists_runs_in_file_folders_only() {
         let (workspace, log, local) = workspace_with_logging_rg("mtw-glob-exists");
         assert!(workspace.glob_file_exists(&["**/marker.json".to_string()]));
-        assert_eq!(searched_folders(&log), [std::fs::canonicalize(&local).unwrap()], "the vscode-vfs folder's path is not searched on this disk");
-        std::fs::remove_dir_all(log.parent().unwrap()).unwrap();
+        assert_eq!(searched_folders(&log), [vfs::fs::canonicalize(&local).unwrap()], "the vscode-vfs folder's path is not searched on this disk");
+        vfs::fs::remove_dir_all(log.parent().unwrap()).unwrap();
     }
 
     /// `$checkExists`, which the host calls at startup for a glob `workspaceContains` event, answers whether a file
@@ -279,10 +279,10 @@ mod tests {
         let folders = json!([Uri::file(&local.to_string_lossy()).to_json()]);
         workspace.start(1, "$checkExists", &[Arg::Json(folders.clone()), Arg::Json(json!(["**/marker.json"]))]);
         assert_eq!(reply_of(&mut workspace, 1), json!(true));
-        assert_eq!(searched_folders(&log), [std::fs::canonicalize(&local).unwrap()]);
-        std::fs::remove_file(local.join("marker.json")).unwrap();
+        assert_eq!(searched_folders(&log), [vfs::fs::canonicalize(&local).unwrap()]);
+        vfs::fs::remove_file(local.join("marker.json")).unwrap();
         workspace.start(2, "$checkExists", &[Arg::Json(folders), Arg::Json(json!(["**/marker.json"]))]);
         assert_eq!(reply_of(&mut workspace, 2), json!(false));
-        std::fs::remove_dir_all(log.parent().unwrap()).unwrap();
+        vfs::fs::remove_dir_all(log.parent().unwrap()).unwrap();
     }
 }

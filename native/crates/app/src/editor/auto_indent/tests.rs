@@ -600,7 +600,7 @@ mod typescript {
 /// The indentation Enter gives after each line, in a language with `extensions/<name>/language-configuration.json`.
 fn indent_after_enter(name: &str, lines: &[&str]) -> Vec<String> {
     let path = std::path::Path::new(env!("VSCODE_SRC")).join("extensions").join(name).join("language-configuration.json");
-    let config: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let config: Value = serde_json::from_str(&vfs::fs::read_to_string(path).unwrap()).unwrap();
     lines
         .iter()
         .map(|line| {

@@ -23,7 +23,7 @@ static CONTENTS: OnceLock<Value> = OnceLock::new();
 /// The window's translations: the language pack's main translation file read through the index.
 pub fn init(nls: &Nls) {
     let main = nls.translations.get("vscode").and_then(Value::as_str);
-    let Some(text) = main.and_then(|path| std::fs::read_to_string(path).ok()) else { return };
+    let Some(text) = main.and_then(|path| vfs::fs::read_to_string(path).ok()) else { return };
     let Ok(pack) = serde_json::from_str::<Value>(&text) else { return };
     let _ = TRANSLATIONS.set(translations_from(INDEX, &pack["contents"]));
     let _ = CONTENTS.set(pack["contents"].clone());
@@ -206,7 +206,7 @@ fn localize(english: &str) -> Cow<'_, str> {
 /// language, lowercased; Chinese becomes zh-cn or zh-tw (`processZhLocale`).
 pub fn user_locale(locale_flag: Option<&str>, argv_file: &Path) -> String {
     let argv_locale = || {
-        let content = std::fs::read_to_string(argv_file).ok()?;
+        let content = vfs::fs::read_to_string(argv_file).ok()?;
         let argv = json::parse(&content, &mut Vec::new(), ParseOptions::default())?;
         argv["locale"].as_str().map(str::to_owned)
     };
@@ -231,6 +231,45 @@ fn os_locale() -> String {
         "" | "C" | "POSIX" => "en-US".to_owned(),
         locale => locale.replace('_', "-"),
     }
+}
+
+/// The page's side of the display language: the browser's language, the choice kept in `localStorage` (the in-memory
+/// argv.json does not outlive the page, and the page reads the key to fetch that language's translations before the app
+/// starts), and the reload that stands for a restart.
+#[cfg(target_family = "wasm")]
+mod web {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen(inline_js = "
+        export function language() { return navigator.language || 'en-US'; }
+        export function store(locale) {
+            try {
+                if (locale === undefined) { localStorage.removeItem('rscode.locale'); } else { localStorage.setItem('rscode.locale', locale); }
+            } catch {}
+        }
+        export function reload() { location.reload(); }
+    ")]
+    extern "C" {
+        pub fn language() -> String;
+        pub fn store(locale: Option<String>);
+        pub fn reload();
+    }
+}
+
+/// The browser's restart: the page loads again, with the display language `write_argv_locale` kept.
+#[cfg(target_family = "wasm")]
+pub fn reload() {
+    web::reload();
+}
+
+/// The browser's language. Browsers report Norwegian as `no` as well as `nb`; the pack's language is `nb`.
+#[cfg(target_family = "wasm")]
+fn os_locale() -> String {
+    let language = web::language();
+    if language.eq_ignore_ascii_case("no") || language.to_lowercase().starts_with("no-") {
+        return "nb".into();
+    }
+    language
 }
 
 /// Chromium's locale on Windows: the first of the user's preferred UI languages (`GetUserPreferredUILanguages`).
@@ -263,13 +302,16 @@ pub fn process_zh_locale(locale: &str) -> String {
 
 /// localeService.ts `writeLocaleValue`: argv.json `locale` set, or removed for `None`.
 pub fn write_argv_locale(argv_file: &Path, locale: Option<&str>, options: impl FnOnce(&str) -> FormattingOptions) -> std::io::Result<()> {
-    let content = std::fs::read_to_string(argv_file).unwrap_or_default();
+    let content = vfs::fs::read_to_string(argv_file).unwrap_or_default();
     let value = locale.map(Value::from);
     let edits = set_property(&content, &[Segment::Key("locale".into())], value.as_ref(), &options(&content));
     if let Some(folder) = argv_file.parent() {
-        std::fs::create_dir_all(folder)?;
+        vfs::fs::create_dir_all(folder)?;
     }
-    std::fs::write(argv_file, apply_edits(&content, &edits))
+    vfs::fs::write(argv_file, apply_edits(&content, &edits))?;
+    #[cfg(target_family = "wasm")]
+    web::store(locale.map(str::to_owned));
+    Ok(())
 }
 
 /// A language pack for tests: the window's pack is a process-wide `OnceLock`, set once at startup.

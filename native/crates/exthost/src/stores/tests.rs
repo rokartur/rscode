@@ -20,9 +20,9 @@ fn ids<'a>(stores: impl Iterator<Item = &'a Store>) -> Vec<&'a str> {
 }
 
 fn temp(name: &str) -> PathBuf {
-    let folder = std::env::temp_dir().join(format!("stores-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&folder);
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = vfs::env::temp_dir().join(format!("stores-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&folder);
+    vfs::fs::create_dir_all(&folder).unwrap();
     folder
 }
 
@@ -195,7 +195,7 @@ fn the_gallery_service_url_is_hidden_and_still_read() {
     let registry = config::registry::Registry::core();
     assert!(!registry.keys().iter().any(|key| key == SERVICE_URL_SETTING) && registry.excluded.contains_key(SERVICE_URL_SETTING));
     let user = temp("service-url");
-    std::fs::write(user.join("settings.json"), json!({ SERVICE_URL_SETTING: "https://gallery.company.example" }).to_string()).unwrap();
+    vfs::fs::write(user.join("settings.json"), json!({ SERVICE_URL_SETTING: "https://gallery.company.example" }).to_string()).unwrap();
     let mut settings = config::service::Settings::load(registry, user, None);
     let read = |settings: &config::service::Settings| {
         let (stores, _) = Stores::from_configuration(&settings.configuration, VERSION);
@@ -232,8 +232,8 @@ fn a_download_never_leaves_its_store_folder() {
         let error = stores.download(&hostile, Operation::Install, &root, false).unwrap_err();
         assert_eq!(error.to_string(), format!("The store 'gallery' sent an invalid extension id or version: 'a.b-{}'.", version.to_lowercase()));
     }
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0, "nothing is written for a refused key");
-    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(vfs::fs::read_dir(&root).unwrap().count(), 0, "nothing is written for a refused key");
+    vfs::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -242,7 +242,7 @@ fn each_store_downloads_into_a_folder_of_its_own() {
     let extension = |store: &str| GalleryExtension { id: "a.b".into(), version: "1.0.0".into(), target_platform: UNIVERSAL, store: store.into(), ..GalleryExtension::default() };
     assert_eq!(download_location(&extension("open-vsx"), &root).unwrap(), root.join("open-vsx/a.b-1.0.0-universal"));
     assert_eq!(download_location(&extension("mirror"), &root).unwrap(), root.join("mirror/a.b-1.0.0-universal"));
-    std::fs::remove_dir_all(&root).unwrap();
+    vfs::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

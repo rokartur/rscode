@@ -41,6 +41,8 @@ pub struct MenubarFocus {
     title_bounds: RefCell<Vec<Rc<Cell<Bounds<Pixels>>>>>,
     /// The Open Recent entries of the menu last opened, which its `openRecentMenuEntry/<index>` items open.
     pub recent: Vec<Value>,
+    /// The open menu came from the pointer moving onto its title: in the browser a press there keeps it open once.
+    opened_by_hover: bool,
 }
 
 impl MenubarFocus {
@@ -189,6 +191,7 @@ impl Workbench {
 
     /// `onMenuTriggered`: a title's menu opens, or closes when it is the open one.
     fn trigger_menubar_menu(&mut self, index: usize, clicked: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.menubar_focus.opened_by_hover = false;
         if self.menubar_focus.state == MenubarState::Open && self.menubar_focus.focused == Some(index) {
             return self.set_menubar_unfocused(window, cx);
         }
@@ -196,7 +199,7 @@ impl Workbench {
     }
 
     /// `showCustomMenu`: the menu of title `index` below it, its first item focused when `select_first`.
-    fn open_menubar_menu(&mut self, index: usize, select_first: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_menubar_menu(&mut self, index: usize, select_first: bool, window: &mut Window, cx: &mut Context<Self>) {
         match self.menubar_focus.state {
             MenubarState::Open => self.close_menubar_menu(window, cx),
             // Opened from an unfocused bar (a press, Alt+mnemonic): the focus goes back there once the bar lets go.
@@ -215,6 +218,12 @@ impl Workbench {
         let mnemonics = self.menubar_focus.mnemonics_in_use && self.menubar_mnemonics_enabled();
         let Some(menu) = self.context_menu.as_mut() else { return };
         menu.menubar = true;
+        // The browser build: a menu taller than the window stays below its title and scrolls (context_menu.rs
+        // `context_menu_panel`), where the desktop's moves over the bar.
+        if cfg!(target_family = "wasm") {
+            menu.levels[0].origin.y = anchor.bottom();
+            menu.root_max_height = Some(window.viewport_size().height - anchor.bottom() - px(2. * super::super::context_menu::BAR_PADDING + 2.));
+        }
         menu.mnemonics = mnemonics;
         if select_first {
             let root = &mut menu.levels[0];
@@ -362,7 +371,10 @@ impl Workbench {
     /// The pointer over title `index` (`MOUSE_ENTER`): an open menu switches to it, a focused bar moves its focus.
     pub(in crate::workbench) fn menubar_title_hover(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         match self.menubar_focus.state {
-            MenubarState::Open if self.menubar_focus.focused != Some(index) => self.open_menubar_menu(index, false, window, cx),
+            MenubarState::Open if self.menubar_focus.focused != Some(index) => {
+                self.open_menubar_menu(index, false, window, cx);
+                self.menubar_focus.opened_by_hover = true;
+            }
             MenubarState::Focused if self.menubar_focus.focused != Some(index) => {
                 self.menubar_focus.focused = Some(index);
                 cx.notify();
@@ -376,6 +388,21 @@ impl Workbench {
         if let Some(index) = self.menubar_focus.title_at(position) {
             self.menubar_title_hover(index, window, cx);
         }
+    }
+
+    /// A press on the block of an open menu bar menu: over another title its menu opens; true when it did.
+    pub(in crate::workbench) fn menubar_block_mouse_down(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.menubar_focus.title_at(position) else { return false };
+        if self.menubar_focus.focused == Some(index) {
+            // The browser build: the press that follows the pointer onto a title belongs to the menu it just opened.
+            return cfg!(target_family = "wasm") && std::mem::take(&mut self.menubar_focus.opened_by_hover);
+        }
+        #[cfg(target_family = "wasm")]
+        if self.menu_search_takes_title(index, window, cx) {
+            return true;
+        }
+        self.open_menubar_menu(index, false, window, cx);
+        true
     }
 
     /// An Open Recent entry of the menu bar menu last opened.

@@ -5,7 +5,7 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use web_time::SystemTime;
 
 use config::workspace::Workspace;
 use serde_json::{Value, json};
@@ -29,7 +29,7 @@ impl MainThreadStorage {
     /// and `User/workspaceStorage/<id>/state.vscdb`, creating the folders. A window without a folder keeps its
     /// workspace state in memory.
     pub fn open(paths: &SessionPaths, global: &Path) -> std::io::Result<Self> {
-        std::fs::create_dir_all(global)?;
+        vfs::fs::create_dir_all(global)?;
         let workspace = match paths.workspace {
             Some(workspace) => Storage::open(&workspace_storage(paths.user_data, workspace)?),
             None => Storage::in_memory(),
@@ -126,7 +126,7 @@ pub fn generate_uuid() -> String {
 /// which the port does not have.
 fn workspace_storage(user_data: &Path, workspace: &Workspace) -> std::io::Result<std::path::PathBuf> {
     let dir = user_data.join("User/workspaceStorage").join(workspace_id(workspace));
-    std::fs::create_dir_all(&dir)?;
+    vfs::fs::create_dir_all(&dir)?;
     Ok(dir.join("state.vscdb"))
 }
 

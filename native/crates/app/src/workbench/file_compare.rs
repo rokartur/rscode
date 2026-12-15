@@ -19,7 +19,7 @@ impl Workbench {
     pub(super) fn register_file_compare_commands(&mut self) {
         self.commands.register("workbench.files.action.compareWithSaved", |workbench, args, window, cx| {
             let Some(resource) = workbench.resource_for_command(&args, window).filter(|side| side.scheme == "file") else { return Outcome::done() };
-            let content = match std::fs::read(&resource.path) {
+            let content = match vfs::fs::read(&resource.path) {
                 Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
                 Err(error) => return Outcome::error(error.to_string()),
             };

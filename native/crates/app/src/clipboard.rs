@@ -188,6 +188,31 @@ mod pasteboard {
     pub fn write_find_text(_text: &str) {}
 }
 
+/// The browser's clipboard: gpui_platform_web carries text only, so a format written is dropped and none is read back. The
+/// find text is macOS-only upstream.
+#[cfg(all(not(test), target_family = "wasm"))]
+mod pasteboard {
+    use gpui::App;
+
+    pub fn write_data(_format: &str, _data: &[u8], _cx: &App) {}
+
+    pub fn add_data(_format: &str, _data: &[u8], _cx: &App) {}
+
+    pub fn read_data(_format: &str, _cx: &App) -> Option<Vec<u8>> {
+        None
+    }
+
+    pub fn has(_format: &str, _cx: &App) -> bool {
+        false
+    }
+
+    pub fn read_find_text() -> String {
+        String::new()
+    }
+
+    pub fn write_find_text(_text: &str) {}
+}
+
 /// Tests run in parallel and must not touch the machine's pasteboards: each test thread has its own.
 #[cfg(test)]
 mod pasteboard {

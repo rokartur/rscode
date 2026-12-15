@@ -14,11 +14,11 @@ fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::E
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\nfour").unwrap();
-    std::fs::write(dir.join("b.txt"), "one\nTWO\nthree\ninserted\nfour").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "one\ntwo\nthree\nfour").unwrap();
+    vfs::fs::write(dir.join("b.txt"), "one\nTWO\nthree\ninserted\nfour").unwrap();
     let (sender, receiver) = channel();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
@@ -96,7 +96,7 @@ fn workbench_diff_opens_a_diff_editor_of_two_files(cx: &mut TestAppContext) {
     assert_eq!(changes, ["[2,3)->[2,3)", "[4,4)->[4,5)"]);
     let text = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines[1].clone());
     assert_eq!(text, "xTWO");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -114,30 +114,30 @@ fn compute_document_diff_answers_with_line_ranges_and_inner_changes(cx: &mut Tes
     assert_eq!(result["changes"][0]["originalRange"], json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 3, "endColumn": 1 }));
     assert_eq!(result["changes"][0]["innerChanges"][0]["modifiedRange"], json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 }));
     assert_eq!(result["changes"][1]["modifiedRange"], json!({ "startLineNumber": 4, "startColumn": 1, "endLineNumber": 5, "endColumn": 1 }));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
 fn first_diff_opened_keeps_a_visible_change_in_place(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("diff-first-reveal", cx);
     let original = "1\n\n3\n4\n\n6\n\t7\n    8\n9\n";
-    std::fs::write(dir.join("a.txt"), original).unwrap();
-    std::fs::write(dir.join("b.txt"), format!("{original}changed line\n")).unwrap();
+    vfs::fs::write(dir.join("a.txt"), original).unwrap();
+    vfs::fs::write(dir.join("b.txt"), format!("{original}changed line\n")).unwrap();
     let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
     workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.renderSideBySide", Some(&json!(false))).unwrap());
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
     cx.run_until_parked();
     // textDiffEditor.ts `revealFirstDiff` centers the change only when it is outside the laid-out viewport.
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().scroll.top), 0.);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Inline the original line numbers follow the modified editor, so its find widget space is not aligned again.
 #[gpui::test]
 fn an_inline_diff_does_not_align_the_find_widget_space(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("diff-inline-find", cx);
-    std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
-    std::fs::write(dir.join("b.txt"), "one\nthree\n").unwrap();
+    vfs::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    vfs::fs::write(dir.join("b.txt"), "one\nthree\n").unwrap();
     let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
     workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.renderSideBySide", Some(&json!(false))).unwrap());
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
@@ -149,7 +149,7 @@ fn an_inline_diff_does_not_align_the_find_widget_space(cx: &mut TestAppContext) 
     let (find_space, top_zones) = workbench.read_with(cx, |workbench, _| (workbench.editors.viewport.top_whitespace, workbench.editors.active_diff().unwrap().zones.iter().filter(|zone| zone.after_line == 0).map(|zone| (zone.side, zone.height)).collect::<Vec<_>>()));
     assert!(find_space > 0., "the find widget is open");
     assert_eq!(top_zones, []);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -171,17 +171,17 @@ fn swap_sides_shows_the_modified_file_as_the_original(cx: &mut TestAppContext) {
     assert_eq!(changes, ["[2,3)->[2,3)", "[4,5)->[4,4)"]);
     // The zones the diff placed in the former modified editor are gone.
     assert_eq!(zones, 0);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
 fn hide_unchanged_regions_collapses_both_sides(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("diff-unchanged", cx);
     let lines: Vec<String> = (1..=100).map(|line| format!("line {line}")).collect();
-    std::fs::write(dir.join("a.txt"), lines.join("\n")).unwrap();
+    vfs::fs::write(dir.join("a.txt"), lines.join("\n")).unwrap();
     let mut changed = lines.clone();
     changed[49] = "changed".into();
-    std::fs::write(dir.join("b.txt"), changed.join("\n")).unwrap();
+    vfs::fs::write(dir.join("b.txt"), changed.join("\n")).unwrap();
     let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.update_setting("diffEditor.hideUnchangedRegions.enabled", json!(true));
@@ -217,7 +217,7 @@ fn hide_unchanged_regions_collapses_both_sides(cx: &mut TestAppContext) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("diffEditor.toggleCollapseUnchangedRegions", Vec::new(), window, cx)));
     cx.run_until_parked();
     assert_eq!(state(&workbench, cx), (vec![], 0));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -228,7 +228,7 @@ fn workbench_diff_opens_in_the_given_column(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let (columns, active, diff_shown) = workbench.read_with(cx, |workbench, _| (workbench.editors.column_ids(), workbench.editors.id, workbench.editors.active_diff().is_some()));
     assert_eq!((columns.len(), columns[1], diff_shown), (2, active, true), "ViewColumn.Two is the second group");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// diffEditorHelper.ts: the stopped-early prompt, whose Remove Limit sets `diffEditor.maxComputationTime` to 0.
@@ -245,14 +245,14 @@ fn a_diff_stopped_early_offers_to_remove_the_limit(cx: &mut TestAppContext) {
     let crate::notifications::Run::Command(command, args) = action.run else { panic!("a command") };
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(&command, args, window, cx)));
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.setting("diffEditor.maxComputationTime"), json!(0)));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// diffEditorHelper.ts `hintWhitespace`: only a diff of trimmed whitespace shows the button.
 #[gpui::test]
 fn a_whitespace_only_diff_offers_to_show_whitespace(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("diff-whitespace", cx);
-    std::fs::write(dir.join("c.txt"), "one  \ntwo\nthree\nfour").unwrap();
+    vfs::fs::write(dir.join("c.txt"), "one  \ntwo\nthree\nfour").unwrap();
     let hint_after = |other: &str, cx: &mut VisualTestContext| {
         let (a, other) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join(other)));
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, other], window, cx)));
@@ -264,7 +264,7 @@ fn a_whitespace_only_diff_offers_to_show_whitespace(cx: &mut TestAppContext) {
     };
     assert!(!hint_after("b.txt", cx), "a diff with changes");
     assert!(hint_after("c.txt", cx), "trailing whitespace only");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// commentsController.ts runs in the original editor too: its model's commenting ranges are asked for, and a thread
@@ -295,7 +295,7 @@ fn a_thread_on_the_original_side_opens_room_in_the_modified_side(cx: &mut TestAp
     });
     assert_eq!(comment.len(), 1);
     assert!(fills.contains(&comment[0]), "{fills:?} has the thread's {comment:?}");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// diffEditorEditors.ts: the original side is a read-only code editor of its own; a press focuses it, and the
@@ -360,7 +360,7 @@ fn the_original_side_takes_the_focus_selection_and_find(cx: &mut TestAppContext)
         workbench.find.controller.state.is_revealed
     });
     assert!(revealed, "the original side's widget stayed open");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// commands.ts `SwitchSide` and diffEditorCommandsService.ts `focusInDiffEditor`, `openActiveDiffSide`.
@@ -397,7 +397,7 @@ fn switch_side_moves_the_focus_and_the_selection_to_the_other_side(cx: &mut Test
     cx.run_until_parked();
     let tab = workbench.read_with(cx, |workbench, _| (workbench.editors.active_diff().is_none(), workbench.editors.active().unwrap().document().name()));
     assert_eq!(tab, (true, "a.txt".to_string()), "Open Active Diff Side opens the focused original side");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// diffEditorEditors.ts `isInDiffLeftEditor` and `isInDiffRightEditor`: git 1.148.0 hides its stage, unstage and
@@ -405,7 +405,7 @@ fn switch_side_moves_the_focus_and_the_selection_to_the_other_side(cx: &mut Test
 #[gpui::test]
 fn the_diff_side_keys_hide_the_scm_selected_ranges_actions_on_the_original_side(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("diff-side-keys", cx);
-    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(Path::new(env!("VSCODE_SRC")).join("extensions/git/package.json")).unwrap()).unwrap();
+    let manifest: Value = serde_json::from_str(&vfs::fs::read_to_string(Path::new(env!("VSCODE_SRC")).join("extensions/git/package.json")).unwrap()).unwrap();
     let stage = manifest["contributes"]["menus"]["editor/title"].as_array().unwrap().iter().find(|item| item["command"] == "git.stageSelectedRanges" && item["when"].as_str().unwrap().contains("resourceScheme == file")).unwrap();
     let when = crate::contextkey::Expr::deserialize(stage["when"].as_str().unwrap()).unwrap();
     let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
@@ -426,7 +426,7 @@ fn the_diff_side_keys_hide_the_scm_selected_ranges_actions_on_the_original_side(
     assert_eq!(keys("workbench.action.compareEditor.focusSecondarySide", cx), (json!(true), json!(false), false));
     assert_eq!(keys("workbench.action.compareEditor.focusPrimarySide", cx), (json!(false), json!(true), true));
     assert_eq!(keys("blur", cx), (json!(false), json!(false), true), "both keys clear on blur");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// diffEditorEditors.ts and diffEditorViewZones.ts: the original side is a code editor with its own removed line
@@ -436,8 +436,8 @@ fn the_original_side_draws_its_removed_lines_and_scrolls_both_sides(cx: &mut Tes
     use gpui::{ScrollDelta, ScrollEvent, point, px};
     let (dir, workbench, _receiver, cx) = workbench_in("diff-original-editor", cx);
     let lines = |changed: &str| (0..200).map(|line| if line == 1 { changed.to_string() } else { format!("line {line}") }).collect::<Vec<_>>().join("\n");
-    std::fs::write(dir.join("a.txt"), lines("two")).unwrap();
-    std::fs::write(dir.join("b.txt"), format!("inserted\n{}", lines("TWO"))).unwrap();
+    vfs::fs::write(dir.join("a.txt"), lines("two")).unwrap();
+    vfs::fs::write(dir.join("b.txt"), format!("inserted\n{}", lines("TWO"))).unwrap();
     let (a, b) = (file_uri(&dir.join("a.txt")), file_uri(&dir.join("b.txt")));
     workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.useInlineViewWhenSpaceIsLimited", Some(&json!(false))).unwrap());
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a, b], window, cx)));
@@ -465,7 +465,7 @@ fn the_original_side_draws_its_removed_lines_and_scrolls_both_sides(cx: &mut Tes
     assert!(original_top > 0., "the wheel scrolled the original side");
     assert_eq!(modified_top, original_top, "the modified side follows");
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().name(), "b.txt", "the wheel leaves the focus"));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// diffEditorEditors.ts `_adjustOptionsForSubEditor` keeps the `scrollbar` options: both sides read
@@ -492,7 +492,7 @@ fn both_diff_sides_read_the_scrollbar_sizes(cx: &mut TestAppContext) {
         [original, modified].map(|viewport| (viewport.vertical_scrollbar_width, viewport.horizontal_scrollbar_height))
     });
     assert_eq!(sizes, [(30., 20.), (30., 20.)]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// textModelResolverService.ts keys models by the whole URI: git's index and HEAD of one file are two models.
@@ -511,7 +511,7 @@ fn two_refs_of_one_file_diff_as_two_models(cx: &mut TestAppContext) {
         diff.diff.changes.iter().map(|change| format!("{}->{}", change.original, change.modified)).collect::<Vec<_>>()
     });
     assert_eq!(changes, ["[2,3)->[2,3)"]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// diffEditorViewZones.ts fills are `suppressMouseDown` zones: mouseHandler.ts focuses the editor and presses the
@@ -540,5 +540,5 @@ fn a_press_on_a_fill_zone_places_the_cursor_around_it(cx: &mut TestAppContext) {
     };
     assert_eq!(press(3.25), ("a.txt".to_string(), crate::editor::Position::new(2, 5), true));
     assert_eq!(press(3.75), ("a.txt".to_string(), crate::editor::Position::new(3, 0), true));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

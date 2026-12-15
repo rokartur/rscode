@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use config::registry::Registry;
 use config::service::Settings;
@@ -38,9 +38,9 @@ fn main() -> anyhow::Result<()> {
             other => anyhow::bail!("unknown flag {other}"),
         }
     }
-    let extensions_dir = std::fs::canonicalize(extensions_dir)?;
-    let user_data = std::env::temp_dir().join(format!("vscode-gpui-probe-{}", std::process::id()));
-    std::fs::create_dir_all(&user_data)?;
+    let extensions_dir = vfs::fs::canonicalize(extensions_dir)?;
+    let user_data = vfs::env::temp_dir().join(format!("vscode-gpui-probe-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&user_data)?;
 
     let extensions = scan_builtin_extensions(&extensions_dir)?;
     let paths = SessionPaths { app_root: extensions_dir.parent().unwrap(), user_data: &user_data, workspace: workspace.as_ref() };
@@ -135,7 +135,7 @@ fn main() -> anyhow::Result<()> {
     });
     println!("{}", serde_json::to_string_pretty(&report)?);
     drop(session);
-    let _ = std::fs::remove_dir_all(&user_data);
+    let _ = vfs::fs::remove_dir_all(&user_data);
     let _: Value = report;
     Ok(())
 }

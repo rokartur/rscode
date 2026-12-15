@@ -39,7 +39,7 @@ fn app_root() -> std::path::PathBuf {
 }
 
 fn read_json(path: &Path) -> Value {
-    serde_json::from_str(&crate::theme::strip_jsonc(&std::fs::read_to_string(path).unwrap())).unwrap()
+    serde_json::from_str(&crate::theme::strip_jsonc(&vfs::fs::read_to_string(path).unwrap())).unwrap()
 }
 
 #[test]

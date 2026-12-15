@@ -360,16 +360,16 @@ fn colorize_tree_sitter_fixtures_match_the_reference() {
     let settings = settings("colorize", PREFER_TREE_SITTER);
     let themes = crate::theme::default_themes(&extensions);
     let tests = Path::new(env!("VSCODE_SRC")).join("extensions/vscode-colorize-tests/test");
-    let mut fixtures: Vec<PathBuf> = std::fs::read_dir(tests.join("colorize-fixtures")).unwrap().map(|entry| entry.unwrap().path()).collect();
+    let mut fixtures: Vec<PathBuf> = vfs::fs::read_dir(tests.join("colorize-fixtures")).unwrap().map(|entry| entry.unwrap().path()).collect();
     fixtures.sort();
     let mut failures = Vec::new();
     let mut compared = 0;
     for fixture in &fixtures {
         let name = fixture.file_name().unwrap().to_string_lossy();
         let results = tests.join("colorize-tree-sitter-results").join(format!("{}.json", name.replacen('.', "_", 1)));
-        let Ok(results) = std::fs::read_to_string(&results) else { continue };
+        let Ok(results) = vfs::fs::read_to_string(&results) else { continue };
         let expected: Vec<Value> = serde_json::from_str(&results).unwrap();
-        let content = std::fs::read_to_string(fixture).unwrap();
+        let content = vfs::fs::read_to_string(fixture).unwrap();
         let language = languages.language_of(fixture, content.split(['\r', '\n']).next().unwrap());
         let actual = capture_syntax_tokens(&settings, language, &content, &themes).unwrap();
         compared += usize::from(!expected.is_empty());

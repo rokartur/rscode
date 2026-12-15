@@ -32,12 +32,12 @@ fn a_badge_splits_off_its_last_character_only_where_safe() {
 fn explorer_rows_ask_each_provider_once_and_show_the_answer(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-decorations-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("src")).unwrap();
-    std::fs::write(dir.join("src/a.ts"), "").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-decorations-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("src")).unwrap();
+    vfs::fs::write(dir.join("src/a.ts"), "").unwrap();
     // Windows canonical paths are `\\?\` verbatim ones, which no editor resource uses.
-    let dir = if cfg!(windows) { dir } else { dir.canonicalize().unwrap() };
+    let dir = if cfg!(windows) { dir } else { vfs::canonicalize(&dir).unwrap() };
     let (sender, receiver) = std::sync::mpsc::channel();
     let folder = Workspace::folder(dir.clone());
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, Some(folder), Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
@@ -79,12 +79,12 @@ fn explorer_rows_ask_each_provider_once_and_show_the_answer(cx: &mut TestAppCont
 fn an_answer_redraws_the_side_bar_alone(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-decorations-redraw-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.ts"), "").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-decorations-redraw-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.ts"), "").unwrap();
     // Windows canonical paths are `\\?\` verbatim ones, which no editor resource uses.
-    let dir = if cfg!(windows) { dir } else { dir.canonicalize().unwrap() };
+    let dir = if cfg!(windows) { dir } else { vfs::canonicalize(&dir).unwrap() };
     let (sender, receiver) = std::sync::mpsc::channel();
     let folder = Workspace::folder(dir.clone());
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, Some(folder), Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
@@ -114,7 +114,7 @@ fn an_answer_redraws_the_side_bar_alone(cx: &mut TestAppContext) {
     assert!(side_bar_renders(cx) > before, "the side bar draws the answer");
     let letter = workbench.read_with(cx, |workbench, _| workbench.file_decoration(&dir.join("a.ts"), false).and_then(|decoration| decoration.letter));
     assert_eq!(letter.as_deref(), Some("M"));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -149,11 +149,11 @@ fn problems_decorate_the_file_before_other_providers_and_bubble_to_its_folder(cx
 #[gpui::test]
 fn a_workspace_root_that_fails_to_resolve_is_decorated_with_its_error(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let dir = std::env::temp_dir().join(format!("rscode-root-error-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("present")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-root-error-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("present")).unwrap();
     let file = dir.join("two.code-workspace");
-    std::fs::write(&file, r#"{ "folders": [{ "path": "present" }, { "path": "missing" }] }"#).unwrap();
+    vfs::fs::write(&file, r#"{ "folders": [{ "path": "present" }, { "path": "missing" }] }"#).unwrap();
     let missing = dir.join("missing");
     let expected = (Some("!".to_owned()), Some("list.invalidItemForeground".to_owned()), Some(format!("Unable to resolve workspace folder (Unable to resolve nonexistent file '{}')", missing.display())));
     let decoration = |workbench: &Workbench, path: &Path, is_dir| workbench.file_decoration(path, is_dir).map(|decoration| (decoration.letter, decoration.color, decoration.tooltip));
@@ -175,5 +175,5 @@ fn a_workspace_root_that_fails_to_resolve_is_decorated_with_its_error(cx: &mut T
             }
         });
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

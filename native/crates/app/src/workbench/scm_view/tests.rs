@@ -11,9 +11,9 @@ fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Wor
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, HostSync::new(sender), cx));
@@ -451,7 +451,7 @@ fn explorer_mode_lists_artifact_groups_and_refreshes_them(cx: &mut TestAppContex
         workbench.toggle_scm_artifact_row(0, Some("branches".into()), "artifactGroup:0/branches".into(), cx);
     });
     let artifact = |name: &str, timestamp: i64| json!({ "id": name, "name": name, "timestamp": timestamp });
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap().as_millis() as i64;
     let day = 24 * 60 * 60 * 1000;
     let branches = json!([artifact("main", now), artifact("feature/login/ui", now - 3 * day), artifact("feature/login/api", now - 3 * day), artifact("release/v1/rc", now - 3 * day)]);
     assert_eq!(answer(&receiver, [("$provideArtifacts", branches)]), [[json!(0), json!("branches")]]);
@@ -488,11 +488,11 @@ fn the_count_badge_all_sums_every_repository(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_active_editor_reveals_its_scm_resource(cx: &mut TestAppContext) {
     let (workbench, _receiver, cx) = workbench_in("scm-auto-reveal", cx);
-    let root = std::env::temp_dir().join(format!("rscode-scm-auto-reveal-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = vfs::env::temp_dir().join(format!("rscode-scm-auto-reveal-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&root);
+    vfs::fs::create_dir_all(&root).unwrap();
     for name in ["a.txt", "b.txt", "staged.txt"] {
-        std::fs::write(root.join(name), name).unwrap();
+        vfs::fs::write(root.join(name), name).unwrap();
     }
     let uri = |name: &str| json!({ "scheme": "file", "path": root.join(name).to_string_lossy() });
     let raw = |handle: u64, name: &str, modified: Value| json!([handle, uri(name), [null, null], "Modified", false, false, "", null, null, modified]);
@@ -530,7 +530,7 @@ fn the_active_editor_reveals_its_scm_resource(cx: &mut TestAppContext) {
     run(cx, "workbench.view.scm", Vec::new());
     draw(cx);
     assert_eq!(state(cx), (None, true), "shown again, the collapsed group stays collapsed");
-    std::fs::remove_dir_all(root).unwrap();
+    vfs::fs::remove_dir_all(root).unwrap();
 }
 
 /// listView.ts renders only the rows in view: of 600 changes the first screen draws the first rows, a scroll to the

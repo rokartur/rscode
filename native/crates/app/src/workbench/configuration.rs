@@ -58,7 +58,7 @@ impl Workbench {
         let mut folders = BTreeSet::new();
         for file in &files {
             let folder = file.parent().expect("a settings file has a folder");
-            folders.insert(if folder.exists() { folder } else { folder.parent().unwrap_or(folder) }.to_path_buf());
+            folders.insert(if vfs::exists(&folder) { folder } else { folder.parent().unwrap_or(folder) }.to_path_buf());
         }
         let state = &mut self.settings_watcher;
         let Some(watcher) = state.watcher.as_mut() else { return };

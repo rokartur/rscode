@@ -1,6 +1,6 @@
 //! viewCursors.ts `_updateBlinking` for the focused code editor, with viewCursors.css's blink animations.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use gpui::{App, Context, EntityId, Task, Window};
 

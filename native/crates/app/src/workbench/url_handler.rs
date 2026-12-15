@@ -2,7 +2,7 @@
 //! window's url handlers: extensionUrlHandler.ts `ExtensionUrlHandler` and the handlers of mainThreadUrls.ts.
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 pub use exthost::session::URL_PROTOCOL;
 use gpui::{AsyncWindowContext, Context, PromptLevel, WeakEntity, Window};
@@ -304,11 +304,11 @@ mod tests {
     fn a_url_the_system_hands_the_app_opens_in_the_last_active_window(cx: &mut gpui::TestAppContext) {
         let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("rscode-open-url-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("rscode-open-url-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
         let file = dir.join("notes.txt");
-        std::fs::write(&file, "one\ntwo\n").unwrap();
+        vfs::fs::write(&file, "one\ntwo\n").unwrap();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         workbench.update(cx, |workbench, _| workbench.update_setting("security.promptForLocalFileProtocolHandling", json!(false)));
@@ -316,7 +316,7 @@ mod tests {
         cx.run_until_parked();
         let opened = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| (editor.document().path.clone(), editor.selections[0].start().line)));
         assert_eq!(opened, Some((fs_path_of(&file), 1)));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// app.ts `open-file`: a `.code-workspace` file Finder hands the running app opens in a window of its folders.
@@ -324,13 +324,13 @@ mod tests {
     fn a_workspace_file_from_finder_opens_a_window_of_its_folders(cx: &mut gpui::TestAppContext) {
         let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("rscode-open-file-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = vfs::env::temp_dir().join(format!("rscode-open-file-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
         for folder in ["User", "one", "two", "three"] {
-            std::fs::create_dir_all(dir.join(folder)).unwrap();
+            vfs::fs::create_dir_all(dir.join(folder)).unwrap();
         }
         let workspace_file = dir.join("my team.code-workspace");
-        std::fs::write(&workspace_file, r#"{ "folders": [{ "path": "one" }, { "path": "two" }, { "path": "three" }] }"#).unwrap();
+        vfs::fs::write(&workspace_file, r#"{ "folders": [{ "path": "one" }, { "path": "two" }, { "path": "three" }] }"#).unwrap();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         // NSURL `absoluteString`, as gpui hands it over.
@@ -340,7 +340,7 @@ mod tests {
         let windows: Vec<gpui::Entity<Workbench>> = cx.cx.update(|cx| cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.entity(cx).ok()).collect());
         let opened: Vec<Vec<PathBuf>> = windows.iter().filter(|other| **other != workbench).filter_map(|other| other.read_with(cx, |other, _| other.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect()))).collect();
         assert_eq!(opened, [["one", "two", "three"].map(|folder| fs_path_of(&dir.join(folder))).to_vec()]);
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// windowsMainService.ts `shouldOpenNewWindow`: on macOS `window.openFilesInNewWindow` `default` opens the files of
@@ -349,11 +349,11 @@ mod tests {
     fn a_file_from_finder_opens_in_a_new_window_with_open_files_in_new_window_default(cx: &mut gpui::TestAppContext) {
         let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("rscode-finder-file-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("rscode-finder-file-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
         let file = dir.join("notes.txt");
-        std::fs::write(&file, "one\n").unwrap();
+        vfs::fs::write(&file, "one\n").unwrap();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         let open_from_finder = |cx: &mut gpui::VisualTestContext| {
@@ -369,7 +369,7 @@ mod tests {
         open_from_finder(cx);
         assert_eq!(cx.cx.update(|cx| cx.windows().len()), 1);
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().path.clone())), Some(fs_path_of(&file)));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// app.ts `open-file`: documents that follow within 100 ms open with the first; a later one on its own.
@@ -399,11 +399,11 @@ mod tests {
     fn a_file_url_for_a_new_window_opens_the_file_there(cx: &mut gpui::TestAppContext) {
         let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("rscode-url-new-window-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("rscode-url-new-window-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
         let file = dir.join("notes.txt");
-        std::fs::write(&file, "one\ntwo\n").unwrap();
+        vfs::fs::write(&file, "one\ntwo\n").unwrap();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         workbench.update(cx, |workbench, _| workbench.update_setting("security.promptForLocalFileProtocolHandling", json!(false)));
@@ -414,7 +414,7 @@ mod tests {
         let others: Vec<gpui::Entity<Workbench>> = cx.cx.update(|cx| cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).filter_map(|handle| handle.entity(cx).ok()).collect());
         let opened: Vec<_> = others.iter().filter(|other| **other != workbench).map(|other| other.read_with(cx, |other, _| other.editors.active().map(|editor| (editor.document().path.clone(), editor.selections[0].start().line)))).collect();
         assert_eq!(opened, [Some((fs_path_of(&file), 1))]);
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// mainThreadWebviews.ts `onDidClickLink`: a webview's `code-oss:` link goes to the url service, as the opener's do.
@@ -422,11 +422,11 @@ mod tests {
     fn a_webview_app_link_goes_to_the_url_service(cx: &mut gpui::TestAppContext) {
         let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("rscode-webview-url-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("rscode-webview-url-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
         let file = dir.join("notes.txt");
-        std::fs::write(&file, "one\ntwo\n").unwrap();
+        vfs::fs::write(&file, "one\ntwo\n").unwrap();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         workbench.update(cx, |workbench, _| workbench.update_setting("security.promptForLocalFileProtocolHandling", json!(false)));
@@ -435,16 +435,16 @@ mod tests {
         cx.run_until_parked();
         let opened = workbench.read_with(cx, |workbench, _| workbench.editors.active().map(|editor| editor.document().path.clone()));
         assert_eq!(opened, Some(fs_path_of(&file)));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[gpui::test]
     fn a_webview_link_reaches_the_handler_the_extension_registered(cx: &mut gpui::TestAppContext) {
         let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("rscode-webview-handler-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("rscode-webview-handler-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let (sender, receiver) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx));
@@ -456,7 +456,7 @@ mod tests {
         cx.run_until_parked();
         let handled: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$handleExternalUri").map(|message| message.args[0].clone()).collect();
         assert_eq!(handled, [json!(7)]);
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

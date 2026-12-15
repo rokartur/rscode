@@ -20,9 +20,9 @@ fn open<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>,
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-errors-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-errors-{}-{name}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (sender, _receiver) = std::sync::mpsc::channel();
     let log = dir.join("window1/renderer.log");
@@ -41,7 +41,7 @@ fn observe(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, prox
 
 /// The Window log without its timestamps.
 fn logged(log: &Path) -> Vec<String> {
-    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let text = vfs::fs::read_to_string(log).unwrap_or_default();
     text.lines().filter(|line| line.len() > 24 && line.as_bytes()[4] == b'-').map(|line| line[24..].to_string()).collect()
 }
 
@@ -69,7 +69,7 @@ fn unexpected_errors_log_their_stack_once_a_second(cx: &mut TestAppContext) {
     observe(&workbench, cx, "MainThreadErrors", "$onUnexpectedError", error.clone());
     observe(&workbench, cx, "MainThreadErrors", "$onUnexpectedError", error);
     observe(&workbench, cx, "MainThreadErrors", "$onUnexpectedError", json!(["plain text"]));
-    let text = std::fs::read_to_string(&log).unwrap();
+    let text = vfs::fs::read_to_string(&log).unwrap();
     assert!(text.contains("[error] Error: boom\n    at a (b.js:1:2)\n"), "{text}");
     assert_eq!(text.matches("Error: boom").count(), 1);
     assert!(text.ends_with("[error] plain text\n"), "{text}");
@@ -213,5 +213,5 @@ fn created_loggers_write_through_their_level(cx: &mut TestAppContext) {
     let raw_uri = json!({ "scheme": "vscode-userdata", "path": raw });
     outcome(&workbench, cx, "$createLogger", json!([raw_uri, { "logLevel": "always", "donotUseFormatters": true, "hidden": true }])).unwrap();
     outcome(&workbench, cx, "$log", json!([raw_uri, [[1, "trace line"]]])).unwrap();
-    assert_eq!(std::fs::read_to_string(&raw).unwrap(), "trace line\n");
+    assert_eq!(vfs::fs::read_to_string(&raw).unwrap(), "trace line\n");
 }

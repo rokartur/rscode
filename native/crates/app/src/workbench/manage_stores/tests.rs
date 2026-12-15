@@ -58,22 +58,22 @@ struct Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = vfs::fs::remove_dir_all(&self.dir);
     }
 }
 
 /// A workbench whose user `extensions.stores` are `stores` (none for null), with custom dialogs and the side bar
 /// showing; the host is a channel.
 fn workbench_on_stores<'a>(name: &str, stores: serde_json::Value, cx: &'a mut gpui::TestAppContext) -> (Fixture, gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext) {
-    let dir = std::env::temp_dir().join(format!("code-gpui-stores-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-stores-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
     let user = dir.join("data/User");
-    std::fs::create_dir_all(&user).unwrap();
+    vfs::fs::create_dir_all(&user).unwrap();
     let mut settings = json!({ "extensions.verifySignature": false, "window.dialogStyle": "custom" });
     if !stores.is_null() {
         settings[SETTING] = stores;
     }
-    std::fs::write(user.join("settings.json"), settings.to_string()).unwrap();
+    vfs::fs::write(user.join("settings.json"), settings.to_string()).unwrap();
     let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
@@ -205,15 +205,15 @@ fn manage_stores_enables_the_checked_stores_and_the_views_follow(cx: &mut gpui::
 fn manage_stores_keeps_an_untouched_setting_empty(cx: &mut gpui::TestAppContext) {
     let (fixture, workbench, cx) = workbench_on_stores("untouched", serde_json::Value::Null, cx);
     let settings_file = fixture.dir.join("data/User/settings.json");
-    let before = std::fs::read_to_string(&settings_file).unwrap();
+    let before = vfs::fs::read_to_string(&settings_file).unwrap();
     assert!(workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.panes.is_empty()), "no view asks the product's Open VSX");
     accept_manage_stores(&workbench, cx, &[0]);
-    assert_eq!(std::fs::read_to_string(&settings_file).unwrap(), before);
+    assert_eq!(vfs::fs::read_to_string(&settings_file).unwrap(), before);
     accept_manage_stores(&workbench, cx, &[]);
     assert_eq!(stores_setting(&workbench, cx), json!([{ "id": "open-vsx", "enabled": false }]));
     accept_manage_stores(&workbench, cx, &[0]);
     assert_eq!(stores_setting(&workbench, cx), serde_json::Value::Null);
-    assert!(!std::fs::read_to_string(&settings_file).unwrap().contains(SETTING));
+    assert!(!vfs::fs::read_to_string(&settings_file).unwrap().contains(SETTING));
 }
 
 /// A list an `ExtensionStores` policy sets cannot change: Manage Stores says so instead of opening.
@@ -389,9 +389,9 @@ fn manage_stores_writes_only_a_change_of_the_listed_stores(cx: &mut gpui::TestAp
     stores.as_array_mut().unwrap().push(json!({ "id": "broken", "type": "other", "url": "https://broken.example" }));
     let (fixture, workbench, cx) = workbench_on_stores("unchanged", stores, cx);
     let settings_file = fixture.dir.join("data/User/settings.json");
-    let before = std::fs::read_to_string(&settings_file).unwrap();
+    let before = vfs::fs::read_to_string(&settings_file).unwrap();
     accept_manage_stores(&workbench, cx, &[0, 1]);
-    assert_eq!(std::fs::read_to_string(&settings_file).unwrap(), before);
+    assert_eq!(vfs::fs::read_to_string(&settings_file).unwrap(), before);
     accept_manage_stores(&workbench, cx, &[1]);
     let written = stores_setting(&workbench, cx);
     assert_eq!((written[0]["enabled"].clone(), written[1].get("enabled").cloned(), written[2].clone()), (json!(false), None, json!({ "id": "broken", "type": "other", "url": "https://broken.example" })));

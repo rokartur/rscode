@@ -224,7 +224,7 @@ fn read_colors(path: &Path, colors: &mut HashMap<String, Rgba>, token_colors: &m
     if path.extension().is_none_or(|extension| extension != "json") {
         return read_syntax_tokens(path, colors, token_colors);
     }
-    let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let text = vfs::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let theme: Value = serde_json::from_str(&strip_jsonc(&text)).with_context(|| format!("parsing {}", path.display()))?;
     if let Some(include) = theme["include"].as_str() {
         read_colors(&path.parent().unwrap().join(include), colors, token_colors, semantic_rules, semantic_highlighting)?;
@@ -253,7 +253,7 @@ fn read_colors(path: &Path, colors: &mut HashMap<String, Rgba>, token_colors: &m
 
 /// `_loadSyntaxTokens`: the `settings` rules of a .tmTheme plist.
 fn read_syntax_tokens(path: &Path, colors: &mut HashMap<String, Rgba>, token_colors: &mut Vec<Value>) -> anyhow::Result<()> {
-    let content = std::fs::read_to_string(path).with_context(|| format!("Problems loading tmTheme file {}", path.display()))?;
+    let content = vfs::fs::read_to_string(path).with_context(|| format!("Problems loading tmTheme file {}", path.display()))?;
     let theme = textmate::plist::parse(&content).map_err(|error| anyhow::anyhow!("Problems parsing tmTheme file: {error}"))?;
     let Some(settings) = theme["settings"].as_array() else {
         anyhow::bail!("Problem parsing tmTheme file: {}. 'settings' is not array.", path.display());
@@ -1924,17 +1924,17 @@ mod tests {
     /// colorThemeData.ts `_loadSyntaxTokens`: a JSON theme's `tokenColors` path and a theme that is a .tmTheme file.
     #[test]
     fn tm_theme_settings_give_token_rules_and_editor_colors() {
-        let folder = std::env::temp_dir().join(format!("rscode-tm-theme-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(folder.join("themes")).unwrap();
+        let folder = vfs::env::temp_dir().join(format!("rscode-tm-theme-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&folder);
+        vfs::fs::create_dir_all(folder.join("themes")).unwrap();
         let themes = r#"[{ "id": "Json", "label": "Json", "uiTheme": "vs-dark", "path": "./themes/json.json" }, { "id": "Tm", "label": "Tm", "uiTheme": "vs-dark", "path": "./themes/plain.tmTheme" }]"#;
-        std::fs::write(folder.join("package.json"), format!(r#"{{ "name": "t", "publisher": "p", "version": "1.0.0", "engines": {{ "vscode": "*" }}, "contributes": {{ "themes": {themes} }} }}"#)).unwrap();
-        std::fs::write(folder.join("themes/json.json"), r##"{ "colors": { "editor.background": "#000000", "editor.foreground": "#010101" }, "tokenColors": "./plain.tmTheme" }"##).unwrap();
+        vfs::fs::write(folder.join("package.json"), format!(r#"{{ "name": "t", "publisher": "p", "version": "1.0.0", "engines": {{ "vscode": "*" }}, "contributes": {{ "themes": {themes} }} }}"#)).unwrap();
+        vfs::fs::write(folder.join("themes/json.json"), r##"{ "colors": { "editor.background": "#000000", "editor.foreground": "#010101" }, "tokenColors": "./plain.tmTheme" }"##).unwrap();
         let plist = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>settings</key><array>
             <dict><key>settings</key><dict><key>background</key><string>#102030</string><key>caret</key><string>#405060</string><key>ansiRed</key><string>#aa0000</string></dict></dict>
             <dict><key>scope</key><string>comment</string><key>settings</key><dict><key>foreground</key><string>#708090</string></dict></dict>
         </array></dict></plist>"#;
-        std::fs::write(folder.join("themes/plain.tmTheme"), plist).unwrap();
+        vfs::fs::write(folder.join("themes/plain.tmTheme"), plist).unwrap();
         let extension = scan_extension(&folder, false).unwrap();
         for id in ["Json", "Tm"] {
             let theme = load_theme(std::slice::from_ref(&extension), id).unwrap();
@@ -1944,7 +1944,7 @@ mod tests {
             assert_eq!(theme.token_rules, vec![json!({ "settings": { "background": "#102030" } }), json!({ "scope": "comment", "settings": { "foreground": "#708090" } })]);
         }
         assert_eq!(hex(load_theme(&[extension], "Json").unwrap().colors["editor.foreground"]), "#010101ff");
-        std::fs::remove_dir_all(folder).unwrap();
+        vfs::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -2121,7 +2121,7 @@ mod tests {
         ];
         let mut mismatches = Vec::new();
         for (key, id) in themes {
-            let fixture = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../../port/fixtures/theme-colors/{key}.json"))).unwrap();
+            let fixture = vfs::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../../port/fixtures/theme-colors/{key}.json"))).unwrap();
             let reference: serde_json::Map<String, Value> = serde_json::from_str(&fixture).unwrap();
             let theme = load_theme(&extensions, id).unwrap();
             for color_id in include_str!("webview/color_ids.txt").lines() {

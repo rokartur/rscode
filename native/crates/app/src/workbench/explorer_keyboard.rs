@@ -71,7 +71,7 @@ impl Workbench {
 
     fn explorer_context_files(&self) -> Vec<PathBuf> {
         let Some(tree) = self.folder.as_ref() else { return Vec::new() };
-        tree.context(true, false).into_iter().filter(|path| !path.is_dir()).collect()
+        tree.context(true, false).into_iter().filter(|path| !vfs::is_dir(&path)).collect()
     }
 
     /// Runs one of `EXPLORER_LIST_COMMANDS`; `navigate` then reveals the focused row at the nearest edge.

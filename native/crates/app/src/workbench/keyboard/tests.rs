@@ -168,10 +168,10 @@ fn an_untitled_editor_is_a_text_resource_editor(cx: &mut TestAppContext) {
 fn an_outside_edit_of_keybindings_json_applies(cx: &mut TestAppContext) {
     let items = || vec![kb_item("cmd+k", "first", None), kb_item("cmd+j", "second", None)];
     let (workbench, cx, calls) = workbench_with(items(), cx);
-    let dir = std::env::temp_dir().join(format!("rscode-keybindings-watch-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-keybindings-watch-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let user_file = dir.join("keybindings.json");
-    std::fs::write(&user_file, "[]").unwrap();
+    vfs::fs::write(&user_file, "[]").unwrap();
     workbench.update(cx, |workbench, _| workbench.load_keybindings(items(), user_file.clone()));
     assert_eq!(press(&workbench, "cmd-k", cx, &calls).0, vec!["first".to_string()]);
     cx.executor().allow_parking();
@@ -179,7 +179,7 @@ fn an_outside_edit_of_keybindings_json_applies(cx: &mut TestAppContext) {
     // fileService.ts `onDidWatchError`: the keybindings watcher reports to the window's.
     workbench.read_with(cx, |workbench, _| assert!(std::sync::Arc::ptr_eq(&workbench.keybindings.watcher.as_ref().unwrap().error_handler().unwrap(), &workbench.watch_errors)));
     std::thread::sleep(std::time::Duration::from_millis(200));
-    std::fs::write(&user_file, r#"[{ "key": "cmd+k", "command": "second" }]"#).unwrap();
+    vfs::fs::write(&user_file, r#"[{ "key": "cmd+k", "command": "second" }]"#).unwrap();
     let mut ran = Vec::new();
     // 15 steps of 60 ms stay under the 1 s of a polling reload.
     for _ in 0..15 {
@@ -191,7 +191,7 @@ fn an_outside_edit_of_keybindings_json_applies(cx: &mut TestAppContext) {
         }
     }
     assert_eq!(ran, vec!["second".to_string()]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Presses and releases the modifier keys of `modifiers` with no other key, which GPUI reports as one keystroke on

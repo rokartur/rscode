@@ -284,11 +284,11 @@ mod tests {
     /// `Validate File Name (For Create)`, `(For Rename)` and `Validate Multi-Path File Names` of explorerModel.test.ts.
     #[test]
     fn validates_file_names() {
-        let root = std::env::temp_dir().join(format!("file-actions-validate-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("path/to/stat")).unwrap();
-        std::fs::write(root.join("alles.klar"), "").unwrap();
-        std::fs::write(root.join("path/to/stat/fileNested"), "").unwrap();
-        let children: Vec<String> = std::fs::read_dir(&root).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+        let root = vfs::env::temp_dir().join(format!("file-actions-validate-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(root.join("path/to/stat")).unwrap();
+        vfs::fs::write(root.join("alles.klar"), "").unwrap();
+        vfs::fs::write(root.join("path/to/stat/fileNested"), "").unwrap();
+        let children: Vec<String> = vfs::fs::read_dir(&root).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
         let error = |name: &str| validate_file_name(&children, None, name).map(|(_, severity)| severity);
         for name in ["", "  ", "alles.klar", "Alles.klar", "/slashAtBeginning", "/path/to/stat/fileNested/aChild", "/path/to/stat/", ".", "a/../b/.."] {
             assert_eq!(error(name), Some(Severity::Error), "{name:?}");
@@ -303,7 +303,7 @@ mod tests {
             validate_file_name(&children, None, "alles.klar").unwrap().0,
             "A file or folder **alles.klar** already exists at this location. Please choose a different name."
         );
-        std::fs::remove_dir_all(root).unwrap();
+        vfs::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

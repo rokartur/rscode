@@ -1,4 +1,4 @@
-use std::fs;
+use vfs::fs;
 use std::path::PathBuf;
 
 use serde_json::json;
@@ -18,7 +18,7 @@ struct Fixture {
 
 impl Fixture {
     fn new(name: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("terminal-completion-{}-{name}", std::process::id()));
+        let root = vfs::env::temp_dir().join(format!("terminal-completion-{}-{name}", vfs::process::id()));
         _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("create the fixture root");
         Self { root }

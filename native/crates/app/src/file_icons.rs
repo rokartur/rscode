@@ -96,11 +96,11 @@ impl FileIconTheme {
             })
             .with_context(|| format!("no icon theme {id}"))?;
         let document_path = extension.location.join(path);
-        let document: Value = serde_json::from_str(&crate::theme::strip_jsonc(&std::fs::read_to_string(&document_path)?))?;
+        let document: Value = serde_json::from_str(&crate::theme::strip_jsonc(&vfs::fs::read_to_string(&document_path)?))?;
         let folder = document_path.parent().expect("a theme file has a folder");
         let font = &document["fonts"][0];
         let face_data = match font["src"][0]["path"].as_str() {
-            Some(font_path) => wuff::decompress_woff1(&std::fs::read(folder.join(font_path))?)?,
+            Some(font_path) => wuff::decompress_woff1(&vfs::fs::read(folder.join(font_path))?)?,
             None => Vec::new(),
         };
         let face = ttf_parser::Face::parse(&face_data, 0).ok();
@@ -430,7 +430,7 @@ mod tests {
         // rootFolder falls back to folder (fileIconThemeData.ts `associations.rootFolder || associations.folder`).
         assert_eq!(folder("workspace", true, true), Some("_folderOpen"));
         assert_eq!(theme.definition_id("main.ts", "typescript", ThemeKind::Dark), Some("_typescript"));
-        assert!(theme.definitions["_folder"].image.as_ref().is_some_and(|image| image.ends_with("images/folder.svg") && image.exists()));
+        assert!(theme.definitions["_folder"].image.as_ref().is_some_and(|image| image.ends_with("images/folder.svg") && vfs::exists(&image)));
     }
 
     /// 1.150.0 `vscode-modern-color-icons` (#351622): color images, some with an `iconMaskPath` drawn in the label color.
@@ -443,8 +443,8 @@ mod tests {
         let theme = FileIconTheme::load(&[modern], "vscode-modern-color-icons").unwrap();
         assert!(!theme.uses_current_color);
         let apple = &theme.definitions["_apple"];
-        assert!(apple.image.as_ref().is_some_and(|image| image.ends_with("images-color/apple.svg") && image.exists()));
-        assert!(apple.mask.as_ref().is_some_and(|mask| mask.ends_with("images-color-masks/apple.svg") && mask.exists()));
+        assert!(apple.image.as_ref().is_some_and(|image| image.ends_with("images-color/apple.svg") && vfs::exists(&image)));
+        assert!(apple.mask.as_ref().is_some_and(|mask| mask.ends_with("images-color-masks/apple.svg") && vfs::exists(&mask)));
         assert!(theme.definitions["_c"].mask.is_none());
         let icon = |id: &str| theme.icon(id, 13., 22., gpui::rgba(0xffffffff));
         assert!(icon("_apple").is_some() && icon("_c").is_some());

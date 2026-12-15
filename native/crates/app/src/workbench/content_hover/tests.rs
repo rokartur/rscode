@@ -35,13 +35,13 @@ fn the_mouse_over_another_groups_editor_shows_its_hover(cx: &mut TestAppContext)
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-hover-group-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-hover-group-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     // `nonBasicASCII` highlights the `é`: the unicode highlighter's hover part explains it.
-    std::fs::write(dir.join("User/settings.json"), r#"{ "editor.unicodeHighlight.nonBasicASCII": true }"#).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), r#"{ "editor.unicodeHighlight.nonBasicASCII": true }"#).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, "café\n").unwrap();
+    vfs::fs::write(&file, "café\n").unwrap();
     let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -77,7 +77,7 @@ fn the_mouse_over_another_groups_editor_shows_its_hover(cx: &mut TestAppContext)
     cx.simulate_mouse_move(bounds.origin - point(gpui::px(0.), gpui::px(10.)), None, gpui::Modifiers::default());
     cx.run_until_parked();
     workbench.read_with(cx, |workbench, _| assert!(workbench.content_hover.shown.is_none(), "leaving the editor hides its hover"));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A window with `a.txt` open, the workspace folder to remove and the messages to the host.
@@ -85,11 +85,11 @@ fn open<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>,
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-hover-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-hover-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, "text\n").unwrap();
+    vfs::fs::write(&file, "text\n").unwrap();
     let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (sender, messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
@@ -154,7 +154,7 @@ fn the_sashes_resize_the_hover_until_its_next_result(cx: &mut TestAppContext) {
     show_markdown(&workbench, cx, &markdown);
     assert_eq!(drawn(cx), (width, height));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.content_hover.last_size), (150., height - 54.));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// codeEditorWidget.test.ts "issue #271597: an overflowing content widget as wide as the window keeps clear of both
@@ -166,7 +166,7 @@ fn a_hover_wider_than_the_window_keeps_clear_of_both_window_edges(cx: &mut TestA
     show_markdown(&workbench, cx, &"lorem ipsum ".repeat(200));
     let hover = cx.debug_bounds("content-hover").expect("the hover draws");
     assert_eq!((f32::from(hover.left()), f32::from(hover.right())), (15., 585.));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// hoverCopyButton.ts `_copyContent`: the part's text goes to the clipboard and aria.ts `status` reads it out.
@@ -179,7 +179,7 @@ fn the_copy_button_copies_the_part_and_announces_it(cx: &mut TestAppContext) {
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("some docs"));
     let status = workbench.read_with(cx, |workbench, _| workbench.accessibility.status.clone().map(|(message, _)| message));
     assert_eq!(status.as_deref(), Some("Copied to clipboard"));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// contentHover.test.ts "copies the link destination instead of the follow-link label": a link's hover copies
@@ -211,7 +211,7 @@ fn the_copy_button_copies_a_links_url(cx: &mut TestAppContext) {
     let button = cx.debug_bounds("content-hover-copy-0").expect("the copy button draws").center();
     cx.simulate_click(button, gpui::Modifiers::none());
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(url));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Answers the `$provideHover` calls sent since the last answer with `hover`; returns their contexts.
@@ -257,7 +257,7 @@ fn the_verbosity_actions_ask_the_provider_for_a_more_verbose_hover(cx: &mut Test
         assert_eq!(contents, &[json!({ "value": "short and long" })]);
         assert_eq!(part.source.as_ref().map(|source| source.hover["id"].clone()), Some(json!(1)));
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// `open` with a hover provider for every document.
@@ -303,7 +303,7 @@ fn showing_the_hover_again_focuses_it(cx: &mut TestAppContext) {
     assert_eq!(focus_keys(&workbench, cx), [false, true, true], "the first run leaves the focus in the text");
     run_show_hover(&workbench, &messages, vec![], cx);
     assert_eq!(focus_keys(&workbench, cx), [true, true, false]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// `focus`: autoFocusImmediately focuses the hover it shows; noAutoFocus never focuses it.
@@ -320,7 +320,7 @@ fn the_focus_argument_picks_when_the_hover_takes_the_focus(cx: &mut TestAppConte
     run_show_hover(&workbench, &messages, vec![json!({ "focus": "noAutoFocus" })], cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the hover shows");
     assert_eq!(focus_keys(&workbench, cx), [false, true, true]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// contentHoverWidgetWrapper.ts: Escape in the hover hides it, and contentHoverWidget.ts `hide` focuses the editor.
@@ -334,7 +334,7 @@ fn escape_in_the_hover_hides_it_and_focuses_the_editor(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_none()), "Escape hides the hover");
     assert_eq!(focus_keys(&workbench, cx), [false, true, true]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// contentHoverController.ts `_shouldKeepCurrentHover`: with `editor.hover.sticky` off, a mouse move over the
@@ -348,7 +348,7 @@ fn a_focused_hover_stays_while_the_mouse_moves_over_the_text(cx: &mut TestAppCon
     cx.executor().advance_clock(Duration::from_millis(1000));
     cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the focused hover stays");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// `_onEditorMouseLeave` keeps a focused hover when the mouse leaves the editor.
@@ -363,7 +363,7 @@ fn a_focused_hover_stays_when_the_mouse_leaves_the_editor(cx: &mut TestAppContex
     cx.simulate_mouse_move(bounds.origin - point(gpui::px(0.), gpui::px(10.)), None, gpui::Modifiers::none());
     cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the focused hover stays");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// `_onEditorMouseDown` keeps the hover only for a click on it (`_shouldKeepHoverWidgetVisible`), focused or not.
@@ -375,7 +375,7 @@ fn a_click_in_the_text_hides_a_focused_hover(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_none()), "the click hides the hover");
     assert_eq!(focus_keys(&workbench, cx), [false, true, true], "the click focuses the text");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Answers every `$provideHover` request with `hover` and returns the provider handles asked.
@@ -445,7 +445,7 @@ fn enter_and_space_activate_the_focused_element_of_a_part(cx: &mut TestAppContex
     cx.simulate_keystrokes("tab tab enter");
     cx.run_until_parked();
     assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_none()), "the link runs editor.action.hideHover");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// contentHoverWidgetWrapper.ts `focus`: Show or Focus Hover on a hover of one part focuses that part.
@@ -456,7 +456,7 @@ fn focusing_a_hover_of_one_part_focuses_the_part(cx: &mut TestAppContext) {
     run_show_hover(&workbench, &messages, vec![], cx);
     assert_eq!(focused_part(&workbench, cx), Some(0));
     assert_eq!(focus_keys(&workbench, cx), [true, true, false]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// contentHoverRendered.ts: every part is focusable after the container, Tab and Shift+Tab move through them and the
@@ -499,7 +499,7 @@ fn the_verbosity_actions_use_the_focused_part(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(focused_part(&workbench, cx), Some(0), "the click focuses the part of its +");
     assert_eq!(answer_hover_handles(&messages, hover, cx), [rendered_part_handle(&workbench, 0, cx)]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// hoverActions.ts scroll actions on a focused hover (default-macos.json `when: editorHoverFocused`): a line,
@@ -529,7 +529,7 @@ fn the_keys_scroll_a_focused_hover(cx: &mut TestAppContext) {
     }
     let line = crate::editor::LINE_HEIGHT;
     assert_eq!(tops, [(0., line), (0., line + height), (0., line + height), (0., max), (0., max - line), (0., 0.), (0., 0.), (0., 0.)]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Two providers' parts of one verbosity-capable hover, with the hover's container focused.
@@ -599,7 +599,7 @@ fn the_accessible_view_reads_the_focused_hover_part(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     assert!(accessible_view(&workbench, cx).is_none());
     assert_eq!(focused_part(&workbench, cx), Some(1));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// `HoverAccessibilityHelpProvider`: the focused part's verbosity actions before its text; with the container
@@ -623,7 +623,7 @@ fn the_hover_help_lists_the_focused_parts_verbosity_actions(cx: &mut TestAppCont
     let increase = lines.iter().position(|line| line == "- The focused hover part verbosity level can be increased with the Increase Hover Verbosity command.").expect("the increase line");
     assert_eq!(lines[increase + 1], "short", "after the screen reader hint, the actions, then the part");
     assert!(!lines.iter().any(|line| line.contains("can be decreased")), "{lines:#?}");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// `ExtHoverAccessibleView`: Alt+F2 with a workbench hover shown reads it in place of the hover, Escape shows
@@ -645,13 +645,13 @@ fn the_accessible_view_reads_a_workbench_hover(cx: &mut TestAppContext) {
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.workbench_hover_focus.is_focused(window)), "the hover takes the focus");
     assert_eq!(focus_keys(&workbench, cx), [false, false, false]);
     // With Escape bound, the hover's own keydown listener still hides it.
-    std::fs::write(dir.join("keybindings.json"), r#"[{ "key": "escape", "command": "notifications.hideToasts" }]"#).unwrap();
+    vfs::fs::write(dir.join("keybindings.json"), r#"[{ "key": "escape", "command": "notifications.hideToasts" }]"#).unwrap();
     workbench.update(cx, |workbench, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json")));
     cx.simulate_keystrokes("escape");
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)), None);
     assert!(accessible_view(&workbench, cx).is_none());
     assert!(workbench.update_in(cx, |_, window, cx| window.focused(cx).is_none()), "no element before the hover to go back to");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// `workbench.action.showHover` in the accessible view's toolbar: the focused action's managed hover, focused with
@@ -677,7 +677,7 @@ fn show_hover_focuses_the_accessible_view_toolbar_actions_hover(cx: &mut TestApp
     cx.simulate_keystrokes("escape");
     assert_eq!(state(cx), (None, false, true));
     assert!(accessible_view(&workbench, cx).is_some());
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 fn execute_hover_provider(workbench: &gpui::Entity<Workbench>, dir: &Path, command: &str, cx: &mut gpui::VisualTestContext) -> crate::commands::Outcome {
@@ -714,7 +714,7 @@ fn execute_hover_provider_gives_the_valid_hovers_in_the_order_they_answer(cx: &m
     cx.run_until_parked();
     let crate::commands::Outcome::Pending(mut result) = outcome else { panic!("the answer comes later") };
     assert_eq!(result.try_recv().unwrap().unwrap().unwrap(), json!([hover("four"), hover("")]));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// languageFeatureRegistry.ts `ordered(model, recursive)`: an exclusive provider answers `_executeHoverProvider`
@@ -732,7 +732,7 @@ fn the_recursive_hover_command_leaves_out_an_exclusive_provider(cx: &mut TestApp
     };
     assert_eq!(asked("_executeHoverProvider"), [json!(4)]);
     assert_eq!(asked("_executeHoverProvider_recursive"), [json!(3)]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// markdownRenderer.ts `openLinkFromMarkdown` with `event.altKey` (#351415): Alt+click on a hover's file link opens
@@ -740,7 +740,7 @@ fn the_recursive_hover_command_leaves_out_an_exclusive_provider(cx: &mut TestApp
 #[gpui::test]
 fn alt_click_on_a_markdown_file_link_opens_it_to_the_side(cx: &mut TestAppContext) {
     let (workbench, cx, dir, _) = open(cx, "alt-link");
-    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+    vfs::fs::write(dir.join("b.txt"), "b\n").unwrap();
     let link = config::uri::Uri::file(&dir.join("b.txt").to_string_lossy()).to_string(false);
     let groups = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.group_ids_mru().len());
     workbench.update_in(cx, |workbench, window, cx| workbench.open_markdown_link(&link, window, cx));
@@ -749,5 +749,5 @@ fn alt_click_on_a_markdown_file_link_opens_it_to_the_side(cx: &mut TestAppContex
     workbench.update_in(cx, |workbench, window, cx| workbench.open_markdown_link(&link, window, cx));
     cx.run_until_parked();
     assert_eq!(groups(cx), 2);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

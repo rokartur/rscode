@@ -151,8 +151,16 @@ fn search_with_ripgrep(
     if pattern.pattern.is_empty() {
         return Ok(Complete::default());
     }
-    let args = rg_args(pattern, options, query.max_file_size, query.surrounding_context, exclude_exceptions);
     let preview = query.preview_options.unwrap_or(DEFAULT_PREVIEW_OPTIONS);
+    // The browser starts no ripgrep: its files are searched here. The run for the exclude exceptions has nothing
+    // to add, as no glob left a file out.
+    if cfg!(target_family = "wasm") {
+        return match exclude_exceptions {
+            Some(_) => Ok(Complete::default()),
+            None => crate::memory::search(pattern, &options.folder, query.max_file_size, preview, query.max_results.unwrap_or(DEFAULT_MAX_SEARCH_RESULTS), cancellation, on_result),
+        };
+    }
+    let args = rg_args(pattern, options, query.max_file_size, query.surrounding_context, exclude_exceptions);
     let mut parser = RipgrepParser::new(query.max_results.unwrap_or(DEFAULT_MAX_SEARCH_RESULTS), preview);
     let mut stopped = false;
     let mut reported_results: HashMap<String, usize> = HashMap::new();
@@ -699,13 +707,13 @@ fn lines_and_last_line_length(text: &str) -> (usize, usize) {
     (lines, utf16_len(last_line))
 }
 
-fn utf16_len(text: &str) -> usize {
+pub(crate) fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
 /// `new TextSearchMatch(text, ranges, previewOptions)`: a one-line preview is cut to `charsPerLine` around each match,
 /// with long gaps elided; anything else keeps the full text with ranges relative to its first line.
-fn text_search_match(text: &str, ranges: &[SearchRange], preview: PreviewOptions) -> (String, Vec<RangeLocation>) {
+pub(crate) fn text_search_match(text: &str, ranges: &[SearchRange], preview: PreviewOptions) -> (String, Vec<RangeLocation>) {
     let single_line = ranges.iter().all(|range| range.start_line == ranges[0].start_line && range.end_line == ranges[0].start_line);
     if preview.match_lines == 1 && single_line {
         let text: Vec<u16> = first_line(text).encode_utf16().collect();
@@ -784,7 +792,7 @@ impl QueryGlobTester {
         let siblings: Option<HashSet<String>> = self.needs_siblings.then(|| {
             let directory = folder.join(relative_path);
             let directory = directory.parent().unwrap_or(folder);
-            std::fs::read_dir(directory).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
+            vfs::fs::read_dir(directory).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
         });
         let has_sibling = |name: &str| siblings.as_ref().is_some_and(|siblings| siblings.contains(name));
         let has_sibling = siblings.as_ref().map(|_| &has_sibling as &dyn Fn(&str) -> bool);

@@ -64,7 +64,7 @@ Settings that upstream renamed are moved by `app/src/workbench/configuration_mig
 | Profile | `profile_storage` | the same file in the default profile, else `User/profiles/<id>/globalStorage/state.vscdb` |
 | Workspace | `workspace_storage` | `User/workspaceStorage/<id>/state.vscdb`, in memory for an empty window |
 
-The workspace id is upstream's (`exthost/src/session.rs::workspace_id`). The profile and workspace storages are shared with the session thread through `exthost/src/main_thread_storage.rs::MainThreadStorage`: an extension's `globalState` is one JSON string under its id in profile storage, its `workspaceState` the same in workspace storage. Extension test runs use `storage/src/lib.rs::in_memory`.
+The workspace id is upstream's (`exthost/src/session.rs::workspace_id`). The profile and workspace storages are shared with the session thread through `exthost/src/main_thread_storage.rs::MainThreadStorage`: an extension's `globalState` is one JSON string under its id in profile storage, its `workspaceState` the same in workspace storage. Extension test runs use `storage/src/sqlite.rs::in_memory`.
 
 `storage.json` (`User/globalStorage/storage.json`) is for state needed before a window exists: the profiles, the windows of the last session (`app/src/windows_state.rs`), the telemetry ids. Each writer opens it again for its change (`app/src/user_data_profile.rs::edit`), so the keys another writer set are kept. Keep a `FileStorage` only for the length of one change.
 
@@ -72,7 +72,7 @@ The workspace id is upstream's (`exthost/src/session.rs::workspace_id`). The pro
 
 **Invariant:** a storage lock is held for one get or set. In the default profile `application_storage` and `profile_storage` are the same mutex: locking both in one expression deadlocks (see the read of the bisect state in `app/src/main.rs::open_window`).
 
-**Trap:** each window opens its own `Storage` over the file. A value another window writes is not in this window's map until `storage/src/lib.rs::refresh` rereads the file. Two reads call it: `app/src/workbench/opener.rs::trusted_domains` on application storage and `app/src/recently_opened.rs::load` on the `shared_storage` field (`app/src/main.rs::open_shared_storage`, one per process). Every other read returns the map as that `Storage` loaded it or last wrote it, but for the pinned view containers: `app/src/workbench/activity_bar_menu.rs::follow_profile_storage_write` hands a written value to the other windows on the same file (`storage/src/lib.rs::take_written`).
+**Trap:** each window opens its own `Storage` over the file. A value another window writes is not in this window's map until `storage/src/sqlite.rs::refresh` rereads the file. Two reads call it: `app/src/workbench/opener.rs::trusted_domains` on application storage and `app/src/recently_opened.rs::load` on the `shared_storage` field (`app/src/main.rs::open_shared_storage`, one per process). Every other read returns the map as that `Storage` loaded it or last wrote it, but for the pinned view containers: `app/src/workbench/activity_bar_menu.rs::follow_profile_storage_write` hands a written value to the other windows on the same file (`storage/src/sqlite.rs::take_written`).
 
 ## Profiles
 

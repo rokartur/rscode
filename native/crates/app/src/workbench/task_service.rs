@@ -458,8 +458,8 @@ impl Workbench {
     /// `_outputChannel.append`: configuration errors go to the Tasks output channel.
     fn log_task_error(&self, message: &str) {
         let Some(channel) = self.output.channel(TASKS_OUTPUT_CHANNEL_ID) else { return };
-        let appended = std::fs::create_dir_all(channel.file.parent().expect("an output folder")).and_then(|()| {
-            std::fs::OpenOptions::new().create(true).append(true).open(&channel.file)?.write_all(format!("{message}\n").as_bytes())
+        let appended = vfs::fs::create_dir_all(channel.file.parent().expect("an output folder")).and_then(|()| {
+            vfs::fs::OpenOptions::new().create(true).append(true).open(&channel.file)?.write_all(format!("{message}\n").as_bytes())
         });
         if let Err(error) = appended {
             eprintln!("[tasks] {message} ({error})");
@@ -691,8 +691,8 @@ impl Workbench {
             column_number: cursor.map(|position| position.column as u32 + 1),
             selected_text: self.editors.active().map(|editor| crate::editor::text_between(&editor.document().lines, editor.selection().start(), editor.selection().end())),
             exec_path: std::env::current_exe().ok(),
-            cwd: std::env::current_dir().unwrap_or_default(),
-            env: std::env::vars().collect(),
+            cwd: vfs::env::current_dir().unwrap_or_default(),
+            env: vfs::env::vars().collect(),
             home: std::env::home_dir(),
         }
     }
@@ -1092,16 +1092,16 @@ mod tests {
     fn tasks_json_errors_go_to_the_tasks_output_channel(cx: &mut gpui::TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-task-output-{}", std::process::id()));
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-task-output-{}", vfs::process::id()));
         let (sender, _host) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
         let text = workbench.update(cx, |workbench, _| {
             workbench.register_window_log(dir.join("renderer.log"));
             workbench.parse_configured_tasks(&json!({ "version": "2.0.0", "tasks": [{ "type": "missing", "label": "a" }] }), &dir, dir.clone());
             let channel = workbench.output.channel(TASKS_OUTPUT_CHANNEL_ID).expect("the Tasks channel");
-            (channel.label.clone(), std::fs::read_to_string(&channel.file).unwrap_or_default())
+            (channel.label.clone(), vfs::fs::read_to_string(&channel.file).unwrap_or_default())
         });
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = vfs::fs::remove_dir_all(&dir);
         assert_eq!(text.0, "Tasks");
         assert!(text.1.starts_with("Error: there is no registered task type 'missing'."), "{}", text.1);
     }
@@ -1148,8 +1148,8 @@ mod tests {
     fn a_task_without_a_folder_resolves_its_matchers_file_prefix_against_the_first_folder(cx: &mut gpui::TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("rscode-folderless-matcher-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("rscode-folderless-matcher-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let workspace = config::workspace::Workspace { file: None, folders: vec![config::workspace::WorkspaceFolder::file(dir.clone(), "folder".into())], transient: false };
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
         let resources = workbench.update(cx, |workbench, _| {
@@ -1165,7 +1165,7 @@ mod tests {
             }).collect::<Vec<_>>()
         });
         assert_eq!(resources, [dir.join("src/a.ts")]);
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// problemCollectors.ts `openModels` follows `modelService.onModelAdded`: a file shown only in another group is
@@ -1176,7 +1176,7 @@ mod tests {
         crate::workbench::editor_groups::tests::move_active_editor_to_another_group(&workbench, cx);
         let open = workbench.read_with(cx, |workbench, _| WorkbenchMarkers(workbench).is_open(&dir.join("a.txt")));
         assert!(open);
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// abstractWorkspaceEditingService.ts `confirmRemoveFolders` with the vetoes of abstractTaskService.ts and
@@ -1187,13 +1187,13 @@ mod tests {
         use config::workspace::Workspace;
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("rscode-remove-folder-veto-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = vfs::env::temp_dir().join(format!("rscode-remove-folder-veto-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
         for folder in ["User", "a", "b"] {
-            std::fs::create_dir_all(dir.join(folder)).unwrap();
+            vfs::fs::create_dir_all(dir.join(folder)).unwrap();
         }
         let file = dir.join("w.code-workspace");
-        std::fs::write(&file, r#"{ "folders": [{ "path": "a" }, { "path": "b" }] }"#).unwrap();
+        vfs::fs::write(&file, r#"{ "folders": [{ "path": "a" }, { "path": "b" }] }"#).unwrap();
         let workspace = Workspace::open(file);
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
@@ -1232,7 +1232,7 @@ mod tests {
         remove_first(true, cx);
         assert!(workbench.read_with(cx, |workbench, _| workbench.dialogs.is_empty()), "force asks nothing");
         assert_eq!(folders(cx), Vec::<String>::new());
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// abstractTaskService.ts `_vetoRemoveFolders` (`resources.isEqual`) and debugService.ts (`extUri.isEqual`) keep
@@ -1244,13 +1244,13 @@ mod tests {
         use config::workspace::Workspace;
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("rscode-remove-folder-two-case-veto-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = vfs::env::temp_dir().join(format!("rscode-remove-folder-two-case-veto-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
         for folder in ["User", "Folder", "folder"] {
-            std::fs::create_dir_all(dir.join(folder)).unwrap();
+            vfs::fs::create_dir_all(dir.join(folder)).unwrap();
         }
         let file = dir.join("w.code-workspace");
-        std::fs::write(&file, r#"{ "folders": [{ "path": "Folder" }, { "path": "folder" }] }"#).unwrap();
+        vfs::fs::write(&file, r#"{ "folders": [{ "path": "Folder" }, { "path": "folder" }] }"#).unwrap();
         let workspace = Workspace::open(file);
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
@@ -1273,7 +1273,7 @@ mod tests {
         assert_eq!(folders, ["folder"]);
         assert!(workbench.read_with(cx, |workbench, _| workbench.running_tasks().iter().any(|task| task.label == "watch")), "the task of `folder` is not terminated");
         assert!(workbench.read_with(cx, |workbench, _| workbench.debug.sessions.iter().any(|session| session.id == "s")), "the debug session of `folder` is not stopped");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// abstractWorkspaceEditingService.ts `updateFolders` takes the folders to delete (`foldersToDelete`) before it
@@ -1283,13 +1283,13 @@ mod tests {
         use config::workspace::Workspace;
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("rscode-remove-folder-meanwhile-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = vfs::env::temp_dir().join(format!("rscode-remove-folder-meanwhile-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
         for folder in ["User", "a", "b", "n"] {
-            std::fs::create_dir_all(dir.join(folder)).unwrap();
+            vfs::fs::create_dir_all(dir.join(folder)).unwrap();
         }
         let file = dir.join("w.code-workspace");
-        std::fs::write(&file, r#"{ "folders": [{ "path": "a" }, { "path": "b" }] }"#).unwrap();
+        vfs::fs::write(&file, r#"{ "folders": [{ "path": "a" }, { "path": "b" }] }"#).unwrap();
         let workspace = Workspace::open(file);
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
@@ -1306,7 +1306,7 @@ mod tests {
         cx.run_until_parked();
         let folders = workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| folder.name.clone()).collect::<Vec<_>>());
         assert_eq!(folders, ["n", "a"]);
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// abstractTaskService.ts `_registerCommands` and task.contribution.ts: `start_tasks` sets

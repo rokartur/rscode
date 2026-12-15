@@ -655,7 +655,7 @@ impl Workbench {
         static STYLES: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         STYLES
             .get_or_init(|| {
-                let source = std::fs::read_to_string(self.app_root.join("src/vs/workbench/contrib/markdown/browser/markdownDocumentRenderer.ts")).unwrap_or_default();
+                let source = vfs::fs::read_to_string(self.app_root.join("src/vs/workbench/contrib/markdown/browser/markdownDocumentRenderer.ts")).unwrap_or_default();
                 let start = source.find("DEFAULT_MARKDOWN_STYLES = `").map(|start| start + "DEFAULT_MARKDOWN_STYLES = `".len());
                 start.and_then(|start| source[start..].find('`').map(|end| source[start..start + end].to_owned())).unwrap_or_default()
             })
@@ -684,17 +684,17 @@ fn is_builtin(installed: &[exthost::scan::ScannedExtension], id: &str) -> bool {
 
 /// The extension's README or CHANGELOG file, matched case-insensitively as the scanner does (`readme.md`, `README`).
 fn local_markdown_path(folder: &Path, name: &str) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(folder).ok()?;
-    entries.flatten().map(|entry| entry.path()).find(|path| path.file_stem().is_some_and(|stem| stem.to_string_lossy().eq_ignore_ascii_case(name)) && path.is_file())
+    let entries = vfs::fs::read_dir(folder).ok()?;
+    entries.flatten().map(|entry| entry.path()).find(|path| path.file_stem().is_some_and(|stem| stem.to_string_lossy().eq_ignore_ascii_case(name)) && vfs::is_file(&path))
 }
 
 fn local_markdown(folder: &Path, name: &str) -> Option<String> {
-    std::fs::read_to_string(local_markdown_path(folder, name)?).ok()
+    vfs::fs::read_to_string(local_markdown_path(folder, name)?).ok()
 }
 
 /// extensionEditor.ts `renderBody`: the document styles and the token colors under a CSP without scripts.
 fn render_body(styles: &str, tokens_css: &str, body: &str) -> String {
-    static NONCE: LazyLock<String> = LazyLock::new(|| format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos())));
+    static NONCE: LazyLock<String> = LazyLock::new(|| format!("{:x}", web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_nanos())));
     let nonce = &*NONCE;
     format!(
         r#"<!DOCTYPE html>
@@ -752,7 +752,7 @@ fn format_size(size: u64) -> String {
 
 /// date.ts `fromNow(date, true, true, true)`.
 pub fn from_now(date_millis: f64) -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |elapsed| elapsed.as_millis() as f64);
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0., |elapsed| elapsed.as_millis() as f64);
     from_now_at(date_millis, now)
 }
 

@@ -4,6 +4,8 @@
 //!   [--extensionDevelopmentPath=<dir> [--extensionTestsPath=<path>]]: the app exits with the test runner's code.
 // A GUI binary as Electron's, so a start from Explorer opens no console; cli::route_stdio_to_console finds the terminal's.
 #![cfg_attr(windows, windows_subsystem = "windows")]
+// The page starts the app through `start`, once the app files are mounted.
+#![cfg_attr(target_family = "wasm", no_main)]
 
 #[cfg_attr(not(test), expect(dead_code, reason = "the code action menu of milestone 13 is its first desktop caller"))]
 mod action_list;
@@ -134,6 +136,12 @@ mod variables;
 mod webview;
 use config::uri;
 mod user_data_profile;
+#[cfg(target_family = "wasm")]
+mod touch_keys;
+#[cfg(target_family = "wasm")]
+mod web_storage;
+#[cfg(all(target_family = "wasm", feature = "tailnet"))]
+mod tailnet_remote;
 #[cfg(target_os = "windows")]
 mod win32;
 mod windows_state;
@@ -182,10 +190,101 @@ use languages::Languages;
 use theme::load_theme;
 use workbench::Workbench;
 
+#[cfg(not(target_family = "wasm"))]
 fn main() -> anyhow::Result<()> {
+    run(std::env::args().collect())
+}
+
+/// The browser's entry: `bundle` is the app folder as port/tools/package-web.ts packs it, mounted in vfs before the
+/// start; `args` the command line after the program's name.
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn start(bundle: &[u8], args: Vec<String>) -> Result<(), String> {
+    gpui_platform::web_init();
+    mount_bundle(bundle).map_err(|error| format!("{error:#}"))?;
+    vfs::fs::create_dir_all(web_storage::FILES).map_err(|error| error.to_string())?;
+    // The files a restart for a new display language left open are opened as the command line's.
+    let args = std::iter::once("rscode".to_owned()).chain(args).chain(web_storage::take_open_files()).collect();
+    run(args).map_err(|error| format!("{error:#}"))
+}
+
+/// Adds a bundle's files to the in-memory tree before `start`: the page mounts the display language's translations
+/// (port/tools/package-web.ts `locales/<language>.bundle`) this way.
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn mount(bundle: &[u8]) -> Result<(), String> {
+    mount_bundle(bundle).map_err(|error| format!("{error:#}"))
+}
+
+/// Mounts a file the page read back from the browser's storage (web_storage.rs), before `start`. Only the files
+/// folder is restored: a path outside it is not one the app stored.
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn restore_file(path: &str, bytes: &[u8]) -> Result<(), String> {
+    let path = Path::new(path);
+    if !path.starts_with(web_storage::FILES) || path.components().any(|part| matches!(part, std::path::Component::ParentDir)) {
+        return Err(format!("{} is outside the files folder", path.display()));
+    }
+    vfs::mount(path, bytes).map_err(|error| error.to_string())?;
+    web_storage::restored(path);
+    Ok(())
+}
+
+/// Stores the changed files now: the page calls it as it hides, when the timer may not run again.
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn store_files() {
+    web_storage::sync();
+}
+
+/// languagepacks.json from the built-in language packs, before the display language resolves. On the desktop the
+/// file outlives the run that first scans a pack (workbench/localization.rs `sync_language_packs`); the browser's
+/// tree starts empty with every page load.
+#[cfg(target_family = "wasm")]
+fn register_builtin_language_packs(app_root: &Path, user_data: &Path) -> anyhow::Result<()> {
+    let mut packs = Vec::new();
+    for entry in vfs::fs::read_dir(app_root.join("extensions"))? {
+        let location = entry?.path();
+        let Ok(bytes) = vfs::fs::read(location.join("package.json")) else { continue };
+        let Ok(description) = serde_json::from_slice::<serde_json::Value>(&bytes) else { continue };
+        let id = format!("{}.{}", description["publisher"].as_str().unwrap_or("undefined_publisher"), description["name"].as_str().unwrap_or_default());
+        let extension = ScannedExtension { id, location, description: std::sync::Arc::new(description) };
+        if exthost::language_packs::contributes_localizations(&extension) {
+            packs.push(extension);
+        }
+    }
+    vfs::fs::create_dir_all(user_data)?;
+    exthost::language_packs::update_language_packs(user_data, &packs)?;
+    Ok(())
+}
+
+/// A u32 count, then per file a u32 path length, the path, a u32 length and the bytes; integers little-endian.
+#[cfg(target_family = "wasm")]
+fn mount_bundle(mut bundle: &[u8]) -> anyhow::Result<()> {
+    let mut take = |len: usize| -> anyhow::Result<&[u8]> {
+        anyhow::ensure!(bundle.len() >= len, "the app bundle ends early");
+        let (head, tail) = bundle.split_at(len);
+        bundle = tail;
+        Ok(head)
+    };
+    let count = u32::from_le_bytes(take(4)?.try_into()?);
+    for _ in 0..count {
+        let path_len = u32::from_le_bytes(take(4)?.try_into()?) as usize;
+        let path = std::str::from_utf8(take(path_len)?)?.to_owned();
+        let len = u32::from_le_bytes(take(4)?.try_into()?) as usize;
+        vfs::mount(&path, take(len)?.to_vec())?;
+    }
+    vfs::fs::create_dir_all(vfs::env::temp_dir())?;
+    Ok(())
+}
+
+fn run(args: Vec<String>) -> anyhow::Result<()> {
     perf::mark("code/didStartMain");
-    let args: Vec<String> = std::env::args().collect();
     let cli_start = cli::is_cli_start(std::env::var_os("ELECTRON_RUN_AS_NODE").is_some(), &args);
+    // The page has no environment: removing a variable there fails.
+    #[cfg(target_family = "wasm")]
+    let _ = cli_start;
+    #[cfg(not(target_family = "wasm"))]
     if !cli_start {
         // An inherited one would reach the extension host and every program the app starts.
         // SAFETY: the first statements of main, before any thread starts.
@@ -205,7 +304,7 @@ fn main() -> anyhow::Result<()> {
         Some(dir) => PathBuf::from(dir),
         None => default_user_data()?,
     };
-    std::fs::create_dir_all(&user_data).with_context(|| format!("creating {}", user_data.display()))?;
+    vfs::fs::create_dir_all(&user_data).with_context(|| format!("creating {}", user_data.display()))?;
     workbench::command_line::USER_DATA.set(user_data.clone()).expect("set once");
     // Packaged (product::BUNDLED_APP) the app files sit beside the binary's folder; run from the
     // checkout they are the VS Code tree (VSCODE_SRC, native/vscode_src.rs).
@@ -213,11 +312,17 @@ fn main() -> anyhow::Result<()> {
     let bundled = std::env::current_exe()?.parent().and_then(|macos| macos.parent()).map(|contents| contents.join("Resources/app"));
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let bundled = std::env::current_exe()?.parent().map(|root| root.join("resources/app"));
-    let bundled = bundled.filter(|app| app.join("product.json").is_file());
+    // The browser has no executable to sit beside: the page mounts the app files here.
+    #[cfg(target_family = "wasm")]
+    let bundled = Some(PathBuf::from("/").join(product::BUNDLED_APP));
+    let bundled = bundled.filter(|app| vfs::is_file(app.join("product.json")));
     // process.ts `cwd()`: cli.rs passes its folder in `VSCODE_CWD`, `open` starts the app in `/`.
     let working_dir = match std::env::var_os("VSCODE_CWD") {
         Some(cwd) => PathBuf::from(cwd),
-        None => std::env::current_dir()?,
+        #[cfg(not(target_family = "wasm"))]
+        None => vfs::env::current_dir()?,
+        #[cfg(target_family = "wasm")]
+        None => PathBuf::from("/"),
     };
     let app_root = bundled.unwrap_or_else(|| std::env::var_os("VSCODE_SRC").map_or_else(|| PathBuf::from(env!("VSCODE_SRC")), PathBuf::from));
     product::load(&app_root, product::is_bundled(&app_root));
@@ -273,6 +378,8 @@ fn main() -> anyhow::Result<()> {
     let home = home_dir().unwrap_or_default();
     let locale = nls::user_locale(flag_value("--locale").as_deref(), &output::log_levels::argv_file(&home));
     perf::mark("code/willGenerateNls");
+    #[cfg(target_family = "wasm")]
+    register_builtin_language_packs(&app_root, &user_data)?;
     let resolved = exthost::language_packs::resolve_nls(&user_data, &locale);
     nls::init(&resolved);
     exthost::language_packs::set_nls(&user_data, resolved);
@@ -284,7 +391,7 @@ fn main() -> anyhow::Result<()> {
     let extensions_folder = flag_value("--extensions-dir").map_or_else(|| user_data.join("extensions"), PathBuf::from);
     configure_unc_access(&user_data, &extensions_folder);
     // code/electron-main/main.ts `initServices` makes the extensions folder; the extensions watcher watches it.
-    std::fs::create_dir_all(&extensions_folder)?;
+    vfs::fs::create_dir_all(&extensions_folder)?;
     UserExtensions::new(extensions_folder.clone(), &VERSION).clean_up()?;
     // storageMainService.ts: no storage during extension tests, so each test run starts empty.
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
@@ -313,6 +420,14 @@ fn main() -> anyhow::Result<()> {
     let no_cli_paths = positional.is_empty() && parsed.strings("folder-uri").is_empty();
     application.run(move |cx: &mut App| {
         perf::mark("code/mainAppReady");
+        // The browser gives GPUI no system font: the faces gpui_platform_web names for the UI and the editor come with the app.
+        #[cfg(target_family = "wasm")]
+        {
+            let fonts = [include_bytes!("../../../vendor/gpui-fast/assets/fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf").as_slice(), include_bytes!("../../../vendor/gpui-fast/assets/fonts/ibm-plex-sans/IBMPlexSans-SemiBold.ttf"), include_bytes!("../../../vendor/gpui-fast/assets/fonts/lilex/Lilex-Regular.ttf")];
+            if let Err(error) = cx.text_system().add_fonts(fonts.into_iter().map(std::borrow::Cow::Borrowed).collect()) {
+                eprintln!("loading the app's fonts: {error:#}");
+            }
+        }
         workbench::accessibility::watch_assistive_apps(cx);
         #[cfg(target_os = "linux")]
         webview::pump_gtk(cx);
@@ -504,7 +619,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         true => storage.profile.clone(),
         false => {
             let home = &default_profile.global_storage_home;
-            std::fs::create_dir_all(home)?;
+            vfs::fs::create_dir_all(home)?;
             Arc::new(Mutex::new(storage::Storage::open(&home.join("state.vscdb"))))
         }
     };
@@ -649,6 +764,8 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.start_file_watcher(cx);
                 workbench.start_keybindings_watcher(cx);
                 workbench.start_system_wide_keybindings(cx);
+                #[cfg(target_family = "wasm")]
+                workbench.start_touch_keys(window, cx);
                 workbench.register_update_actions(window, cx);
                 workbench.set_command_palette_menu(command_palette::menu(&extensions));
                 workbench.menus.extend(menus::extension_menus(&extensions));
@@ -757,7 +874,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                     .detach();
                 }
                 perf::mark("code/didStartWorkbench");
-                workbench.restored_at = Some(std::time::Instant::now());
+                workbench.restored_at = Some(web_time::Instant::now());
                 workbench
             })
         })?
@@ -862,17 +979,17 @@ fn vfs(path: &Path) -> uri::Uri {
 #[test]
 fn icon_theme_follows_workbench_icon_theme() {
     let extensions = scan_builtin_extensions(&PathBuf::from(env!("VSCODE_SRC")).join("extensions")).unwrap();
-    let user_home = std::env::temp_dir().join(format!("code-gpui-icon-theme-{}", std::process::id()));
-    std::fs::create_dir_all(&user_home).unwrap();
+    let user_home = vfs::env::temp_dir().join(format!("code-gpui-icon-theme-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&user_home).unwrap();
     let icons_with = |settings_json: &str| {
-        std::fs::write(user_home.join("settings.json"), settings_json).unwrap();
+        vfs::fs::write(user_home.join("settings.json"), settings_json).unwrap();
         let settings = Settings::load(Registry::with_extensions(&[]), user_home.clone(), None);
         settings_file_icons(&extensions, &settings).unwrap().is_some()
     };
     assert!(icons_with("{}"));
     assert!(!icons_with(r#"{ "workbench.iconTheme": null }"#));
     assert!(icons_with(r#"{ "workbench.iconTheme": "no-such-theme" }"#));
-    std::fs::remove_dir_all(&user_home).unwrap();
+    vfs::fs::remove_dir_all(&user_home).unwrap();
 }
 
 /// windowsMainService.ts `getPathsToOpen` at startup: the last session's windows open for a start without paths, and
@@ -902,21 +1019,21 @@ fn restored_request(window: windows_state::WindowState) -> WindowRequest {
 
 #[test]
 fn a_finder_launch_restores_the_last_session_only_with_preserve() {
-    let user_data = std::env::temp_dir().join(format!("rscode-finder-launch-{}", std::process::id()));
+    let user_data = vfs::env::temp_dir().join(format!("rscode-finder-launch-{}", vfs::process::id()));
     // The `fsPath` the stored folder URI reads back as: a lower-case drive letter on Windows.
     let user_data = PathBuf::from(uri::Uri::file(&user_data.to_string_lossy()).fs_path());
-    let _ = std::fs::remove_dir_all(&user_data);
-    std::fs::create_dir_all(user_data.join("User/globalStorage")).unwrap();
-    std::fs::create_dir_all(user_data.join("folder")).unwrap();
+    let _ = vfs::fs::remove_dir_all(&user_data);
+    vfs::fs::create_dir_all(user_data.join("User/globalStorage")).unwrap();
+    vfs::fs::create_dir_all(user_data.join("folder")).unwrap();
     let folder = windows_state::WindowState { folder: Some(uri::Uri::file(&user_data.join("folder").to_string_lossy())), ..Default::default() };
     windows_state::save(&user_data, Some(&folder), &[], None);
     let restored_with = |setting: &str| {
-        std::fs::write(user_data.join("User/settings.json"), format!(r#"{{ "window.restoreWindows": "{setting}" }}"#)).unwrap();
+        vfs::fs::write(user_data.join("User/settings.json"), format!(r#"{{ "window.restoreWindows": "{setting}" }}"#)).unwrap();
         last_session_windows(&user_data, false, true)
     };
     assert_eq!(restored_with("preserve"), [folder]);
     assert_eq!(restored_with("all"), []);
-    std::fs::remove_dir_all(&user_data).unwrap();
+    vfs::fs::remove_dir_all(&user_data).unwrap();
 }
 
 /// windowsMainService.ts `open` with `addRecentlyOpened`: the window's folder or workspace and its file.
@@ -954,7 +1071,7 @@ fn open_shared_storage(shared_data: Option<PathBuf>) -> anyhow::Result<storage::
         None => home_dir().context("HOME or USERPROFILE is not set")?.join(".vscode-gpui-shared"),
     };
     let dir = shared_data.join("sharedStorage");
-    std::fs::create_dir_all(&dir)?;
+    vfs::fs::create_dir_all(&dir)?;
     Ok(storage::Storage::open(&dir.join("state.vscdb")))
 }
 
@@ -976,7 +1093,7 @@ fn configure_unc_access(user_data: &Path, extensions_folder: &Path) {
 /// terminals and tasks. Runs before the host and the UI start.
 #[cfg(unix)]
 fn apply_shell_env(force_disable: bool, user_data: &Path) -> Option<String> {
-    let env: std::collections::HashMap<String, String> = std::env::vars_os().filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?))).collect();
+    let env: std::collections::HashMap<String, String> = vfs::env::vars_os().filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?))).collect();
     let user_settings = Settings::load(Registry::with_extensions(&[]), user_data.join("User"), None);
     let timeout = shell_env::resolution_timeout(user_settings.get_value(Some("application.shellEnvironmentResolutionTimeout"), &Overrides::default()));
     match shell_env::resolve_shell_env(&env, force_disable, timeout) {
@@ -1014,6 +1131,12 @@ fn apply_shell_env(_force_disable: bool, _user_data: &Path) -> Option<String> {
     None
 }
 
+/// The browser has no login shell to read an environment from.
+#[cfg(target_family = "wasm")]
+fn apply_shell_env(_force_disable: bool, _user_data: &Path) -> Option<String> {
+    None
+}
+
 /// The built-in extensions: `VSCODE_GPUI_EXTENSIONS` (a checkout's set) or `<app root>/extensions`, then the dev
 /// system extensions and, run from a checkout, the port's own (port/extensions, which a package copies into `extensions`).
 pub(crate) fn scan_system_extensions(app_root: &Path) -> anyhow::Result<Vec<ScannedExtension>> {
@@ -1036,6 +1159,10 @@ fn a_checkout_run_scans_the_port_extensions() {
 
 /// `os.homedir()`: a Windows session started from Explorer has `USERPROFILE` but no `HOME`.
 pub(crate) fn home_dir() -> Option<PathBuf> {
+    // The browser has no environment: the home folder is vfs's.
+    #[cfg(target_family = "wasm")]
+    return Some(PathBuf::from("/home"));
+    #[cfg(not(target_family = "wasm"))]
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 
@@ -1044,29 +1171,29 @@ fn default_user_data() -> anyhow::Result<PathBuf> {
     // Artur: all user data lives in ~/.rscode, product.json `dataFolderName`.
     let dir = home.join(".rscode");
     move_legacy_user_data(&home.join(".vsrustium"), &dir)?;
-    std::fs::create_dir_all(&dir)?;
+    vfs::fs::create_dir_all(&dir)?;
     Ok(dir)
 }
 
 /// The data folder of VSRustium, the port's name before RSCode, becomes RSCode's on its first start.
 fn move_legacy_user_data(legacy: &Path, dir: &Path) -> anyhow::Result<()> {
-    if dir.exists() || !legacy.is_dir() {
+    if vfs::exists(&dir) || !vfs::is_dir(&legacy) {
         return Ok(());
     }
-    std::fs::rename(legacy, dir).with_context(|| format!("moving {} to {}", legacy.display(), dir.display()))
+    vfs::fs::rename(legacy, dir).with_context(|| format!("moving {} to {}", legacy.display(), dir.display()))
 }
 
 #[test]
 fn the_vsrustium_data_folder_moves_once_and_never_over_rscode_data() {
-    let home = std::env::temp_dir().join(format!("rscode-legacy-data-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
+    let home = vfs::env::temp_dir().join(format!("rscode-legacy-data-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&home);
     let (legacy, dir) = (home.join(".vsrustium"), home.join(".rscode"));
-    std::fs::create_dir_all(legacy.join("User")).unwrap();
-    std::fs::write(legacy.join("User/settings.json"), "{}").unwrap();
+    vfs::fs::create_dir_all(legacy.join("User")).unwrap();
+    vfs::fs::write(legacy.join("User/settings.json"), "{}").unwrap();
     move_legacy_user_data(&legacy, &dir).unwrap();
-    assert!(dir.join("User/settings.json").is_file() && !legacy.exists());
-    std::fs::create_dir_all(&legacy).unwrap();
+    assert!(vfs::is_file(dir.join("User/settings.json")) && !vfs::exists(&legacy));
+    vfs::fs::create_dir_all(&legacy).unwrap();
     move_legacy_user_data(&legacy, &dir).unwrap();
-    assert!(legacy.is_dir() && dir.join("User/settings.json").is_file());
-    std::fs::remove_dir_all(&home).unwrap();
+    assert!(vfs::is_dir(&legacy) && vfs::is_file(dir.join("User/settings.json")));
+    vfs::fs::remove_dir_all(&home).unwrap();
 }

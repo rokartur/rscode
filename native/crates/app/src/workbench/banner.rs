@@ -77,6 +77,10 @@ impl Workbench {
 
     /// window.ts: a folder inside the installation folder of the packaged app may be overwritten by an update.
     fn app_root_banner(&self) -> Option<BannerItem> {
+        // The browser's tree is all the app's own: there is no installation an update overwrites.
+        if cfg!(target_family = "wasm") {
+            return None;
+        }
         // The folder holding BUNDLED_APP (RSCode.app on macOS); run from the checkout the app is not built.
         let depth = std::path::Path::new(crate::product::BUNDLED_APP).components().count();
         let install_location = self.app_root.ancestors().nth(depth).filter(|_| crate::product::is_bundled(&self.app_root))?;

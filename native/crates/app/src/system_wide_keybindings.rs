@@ -22,6 +22,10 @@ pub use macos::HotKeys;
 mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::HotKeys;
+#[cfg(target_family = "wasm")]
+mod web;
+#[cfg(target_family = "wasm")]
+pub use web::HotKeys;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {

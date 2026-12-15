@@ -52,7 +52,7 @@ pub fn read_media_info(size: u64, read_range: impl FnMut(u64, u64) -> std::io::R
 /// `readMediaInfo` of a local file, read in ranges.
 pub fn read_file_media_info(path: &std::path::Path) -> Option<MediaInfo> {
     use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = vfs::fs::File::open(path).ok()?;
     let size = file.metadata().ok()?.len();
     read_media_info(size, |position, length| {
         let mut bytes = Vec::new();

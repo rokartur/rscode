@@ -6,7 +6,7 @@ use std::collections::HashMap;
 #[cfg(target_os = "macos")]
 use std::ffi::CStr;
 #[cfg(unix)]
-use std::fs::File;
+use vfs::fs::File;
 #[cfg(unix)]
 use std::io::{self, Read, Write};
 #[cfg(unix)]
@@ -25,7 +25,12 @@ use futures::channel::mpsc::UnboundedSender;
 mod conpty;
 #[cfg(windows)]
 pub use conpty::Pty;
+#[cfg(target_family = "wasm")]
+mod web;
+#[cfg(target_family = "wasm")]
+pub use web::Pty;
 
+#[cfg_attr(target_family = "wasm", allow(dead_code, reason = "the browser starts no PTY to send an event"))]
 pub enum PtyEvent {
     Data(Vec<u8>),
     /// The process exited, with its exit code; `None` when a signal ended it.
@@ -121,7 +126,7 @@ impl Pty {
     /// childProcessMonitor.ts `hasChildProcesses`: the shell has a child process, in the foreground or a background job.
     #[cfg(target_os = "linux")]
     pub fn has_child_processes(&self) -> bool {
-        std::fs::read_to_string(format!("/proc/{0}/task/{0}/children", self.pid)).is_ok_and(|children| !children.trim().is_empty())
+        vfs::fs::read_to_string(format!("/proc/{0}/task/{0}/children", self.pid)).is_ok_and(|children| !children.trim().is_empty())
     }
 
     /// node-pty `process` (pty.cc `pty_getproc` on Linux): the first argument of the foreground process group leader.
@@ -132,7 +137,7 @@ impl Pty {
         if group <= 0 {
             return None;
         }
-        let cmdline = std::fs::read(format!("/proc/{group}/cmdline")).ok()?;
+        let cmdline = vfs::fs::read(format!("/proc/{group}/cmdline")).ok()?;
         let name = cmdline.split(|byte| *byte == 0).next()?;
         Some(String::from_utf8_lossy(name).into_owned())
     }
@@ -161,7 +166,7 @@ impl Pty {
     /// The current directory of the shell (terminalProcess.ts `getCwd`, which reads `/proc/<pid>/cwd` on Linux).
     #[cfg(target_os = "linux")]
     pub fn cwd(&self) -> Option<String> {
-        std::fs::read_link(format!("/proc/{}/cwd", self.pid)).ok().map(|path| path.to_string_lossy().into_owned())
+        vfs::fs::read_link(format!("/proc/{}/cwd", self.pid)).ok().map(|path| path.to_string_lossy().into_owned())
     }
 
     /// The current directory of the shell (terminalProcess.ts `getCwd`, which asks `lsof` on macOS).

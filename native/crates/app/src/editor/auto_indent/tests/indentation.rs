@@ -293,7 +293,7 @@ fn reindented(config: Value, lines: &[&str], tabs: bool, (start, end): (usize, u
 
 fn json_language() -> Value {
     let path = std::path::Path::new(env!("VSCODE_SRC")).join("extensions/json/language-configuration.json");
-    serde_json::from_str(&crate::theme::strip_jsonc(&std::fs::read_to_string(path).unwrap())).unwrap()
+    serde_json::from_str(&crate::theme::strip_jsonc(&vfs::fs::read_to_string(path).unwrap())).unwrap()
 }
 
 #[test]

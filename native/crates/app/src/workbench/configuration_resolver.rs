@@ -71,9 +71,9 @@ impl Workbench {
             column_number: selection.map(|(editor, selection)| (utf16_column(&editor.document().lines[selection.head.line], selection.head.column) + 1).to_string()),
             exec_path: std::env::current_exe().ok().map(|path| path.to_string_lossy().into_owned()),
             app_root: Some(self.app_root.to_string_lossy().into_owned()),
-            env: std::env::vars().collect(),
+            env: vfs::env::vars().collect(),
             user_home: std::env::var("HOME").ok(),
-            cwd: std::env::current_dir().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+            cwd: vfs::env::current_dir().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
         }
     }
 }

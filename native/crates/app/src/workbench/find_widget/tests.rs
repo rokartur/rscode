@@ -16,12 +16,12 @@ fn find_on_type_and_cursor_move_on_type_off_wait_for_enter(cx: &mut TestAppConte
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-find-on-type-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), r#"{ "editor.find.findOnType": false, "editor.find.cursorMoveOnType": false }"#).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-find-on-type-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), r#"{ "editor.find.findOnType": false, "editor.find.cursorMoveOnType": false }"#).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, "the cat\nand the dog").unwrap();
+    vfs::fs::write(&file, "the cat\nand the dog").unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -49,7 +49,7 @@ fn find_on_type_and_cursor_move_on_type_off_wait_for_enter(cx: &mut TestAppConte
     assert_eq!(found(cx), ("and".into(), 1, (1, 0)), "typing does not search");
     cx.simulate_keystrokes("enter");
     assert_eq!(found(cx), ("dog".into(), 1, (1, 11)), "Enter searches, then Find Next moves to the match");
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[gpui::test]
@@ -57,12 +57,12 @@ fn cursor_move_on_type_off_keeps_the_cursor_while_typing(cx: &mut TestAppContext
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-cursor-move-on-type-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), r#"{ "editor.find.cursorMoveOnType": false }"#).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-cursor-move-on-type-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), r#"{ "editor.find.cursorMoveOnType": false }"#).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, "the cat\nand the dog").unwrap();
+    vfs::fs::write(&file, "the cat\nand the dog").unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -76,7 +76,7 @@ fn cursor_move_on_type_off_keeps_the_cursor_while_typing(cx: &mut TestAppContext
     cx.simulate_input("dog");
     let (count, head) = workbench.read_with(cx, |workbench, _| (workbench.find.controller.state.matches_count, workbench.editors.active().unwrap().selection().head));
     assert_eq!((count, head.line, head.column), (1, 0, 0));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[gpui::test]
@@ -84,11 +84,11 @@ fn keys_typed_right_after_cmd_f_go_to_the_find_input(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-find-keys-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-find-keys-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, "Port notes\nthe cat and the dog").unwrap();
+    vfs::fs::write(&file, "Port notes\nthe cat and the dog").unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     // A host that is up, as in the app: no extension declares `onCommand:actions.find`.
     let (sender, host_receiver) = std::sync::mpsc::channel();
@@ -117,7 +117,7 @@ fn keys_typed_right_after_cmd_f_go_to_the_find_input(cx: &mut TestAppContext) {
         (state.search_string.clone(), state.matches_count, workbench.editors.active().unwrap().is_dirty())
     });
     assert_eq!((search.as_str(), count, dirty), ("the", 2, false));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// findController.ts: each code editor has its own controller and widget. A widget opened in one group stays open
@@ -127,11 +127,11 @@ fn each_group_keeps_its_own_find_widget_and_shares_the_history(cx: &mut TestAppC
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-find-per-group-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-find-per-group-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, "the cat\nand the dog").unwrap();
+    vfs::fs::write(&file, "the cat\nand the dog").unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -175,18 +175,18 @@ fn each_group_keeps_its_own_find_widget_and_shares_the_history(cx: &mut TestAppC
     cx.run_until_parked();
     let right_matches = workbench.update(cx, |workbench, _| workbench.with_group(right, |workbench| workbench.find.controller.model.as_ref().unwrap().matches.len()));
     assert_eq!(right_matches, 2, "the right editor's widget found the typed dog");
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 fn open_find<'a>(cx: &'a mut TestAppContext, name: &str, text: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, text).unwrap();
+    vfs::fs::write(&file, text).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -221,7 +221,7 @@ fn the_find_input_takes_several_lines(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("ctrl-enter");
     }
     assert_eq!(state(cx).3, 4. + 118. + 2. + 4., "the input stops growing at `flexibleMaxHeight`");
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Cmd+E over two lines of a CRLF file: the state keeps the model's "\r\n", the input shows the textarea's "\n"
@@ -235,5 +235,5 @@ fn the_find_input_shows_a_crlf_seed_with_lf(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let find = workbench.read_with(cx, |workbench, _| (workbench.find.controller.state.search_string.clone(), workbench.find.find_input.value.clone()));
     assert_eq!(find, ("ab\r\ncd".into(), "ab\ncd".into()));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }

@@ -3,9 +3,9 @@
 //! shows the infinite bar, so the discrete one (`show(total)`) has no port.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use gpui::{AsyncApp, Context, Div, Task, WeakEntity};
+use gpui::{AsyncApp, Context, Div, Instant, Task, WeakEntity};
 
 use super::Workbench;
 

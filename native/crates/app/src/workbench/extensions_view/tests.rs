@@ -131,8 +131,8 @@ fn an_arriving_icon_redraws_the_rows_view_alone(cx: &mut gpui::TestAppContext) {
 /// a language pack among them stays as it is.
 #[gpui::test]
 fn apply_to_all_profiles_toggles_the_pack_and_its_members(cx: &mut gpui::TestAppContext) {
-    let root = std::env::temp_dir().join(format!("apply-to-all-profiles-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
+    let root = vfs::env::temp_dir().join(format!("apply-to-all-profiles-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&root);
     let user = UserExtensions::new(root.join("extensions"), "1.147.0");
     let manifests = [
         ("pack", serde_json::json!({ "extensionPack": ["port.member", "port.de"] })),
@@ -141,10 +141,10 @@ fn apply_to_all_profiles_toggles_the_pack_and_its_members(cx: &mut gpui::TestApp
     ];
     for (name, extra) in manifests {
         let folder = root.join(name);
-        std::fs::create_dir_all(&folder).unwrap();
+        vfs::fs::create_dir_all(&folder).unwrap();
         let mut manifest = serde_json::json!({ "name": name, "publisher": "port", "version": "1.0.0", "engines": { "vscode": "^1.80.0" } });
         manifest.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        std::fs::write(folder.join("package.json"), manifest.to_string()).unwrap();
+        vfs::fs::write(folder.join("package.json"), manifest.to_string()).unwrap();
         user.install_folder(&folder).unwrap();
     }
     let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -166,7 +166,7 @@ fn apply_to_all_profiles_toggles_the_pack_and_its_members(cx: &mut gpui::TestApp
     assert_eq!(workbench.read_with(cx, |workbench, _| scoped(workbench)), ["port.de", "port.member", "port.pack"]);
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.toggleApplyToAllProfiles", vec![serde_json::json!("port.pack")], window, cx)));
     assert_eq!(workbench.read_with(cx, |workbench, _| scoped(workbench)), ["port.de"]);
-    std::fs::remove_dir_all(&root).unwrap();
+    vfs::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]

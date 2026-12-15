@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use web_time::SystemTime;
 
 use serde_json::{Value, json};
 
@@ -135,13 +135,13 @@ impl Workbench {
     pub(super) fn refresh_snippet_files(&mut self) {
         let mut files = Vec::new();
         for source in self.snippet_file_sources() {
-            let modified = std::fs::metadata(&source.location).and_then(|metadata| metadata.modified()).ok();
+            let modified = vfs::fs::metadata(&source.location).and_then(|metadata| metadata.modified()).ok();
             let known = self.snippet_files.files.iter().position(|(path, time, file)| *path == source.location && *time == modified && file.default_scopes == source.default_scopes);
             if let Some(index) = known {
                 files.push(self.snippet_files.files.swap_remove(index));
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&source.location) else { continue };
+            let Ok(text) = vfs::fs::read_to_string(&source.location) else { continue };
             let extension = source.extension.as_ref().map(|(label, root)| (label.as_str(), root.as_path()));
             let file = SnippetFile::parse(source.source, &source.location, source.default_scopes, extension, &text);
             if let Some(warning) = &source.bogus_warning
@@ -185,7 +185,7 @@ impl Workbench {
 
 /// `_initFolderSnippets`: the snippet files directly in `folder`.
 fn folder_sources(folder: &Path, source: SnippetSource) -> Vec<FileSource> {
-    let Ok(entries) = std::fs::read_dir(folder) else { return Vec::new() };
+    let Ok(entries) = vfs::fs::read_dir(folder) else { return Vec::new() };
     let mut paths: Vec<PathBuf> = entries.filter_map(|entry| entry.ok()).map(|entry| entry.path()).collect();
     paths.sort();
     paths.iter().filter_map(|path| folder_snippet_file(path, source)).map(|file| FileSource { location: file.location, source, default_scopes: file.default_scopes, extension: None, bogus_warning: None }).collect()

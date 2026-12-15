@@ -12,6 +12,8 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+vfs = { path = "../vfs" }
+web-time = "1.1.0"
 ghostty_vt = { path = "../ghostty_vt" }
 libc = "0.2"
 anyhow.workspace = true
@@ -45,6 +47,11 @@ textmate = { path = "../textmate" }
 treesitter = { path = "../treesitter" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 url = "2"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+# The browser build's way to the user's machines (tailnet_remote.rs); the `tailnet` feature, on unless turned off.
+tailnet = { path = "../tailnet", optional = true }
+wasm-bindgen = "0.2.130"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
@@ -129,4 +136,7 @@ gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["font-kit", "test-support"] }
 
 [features]
+default = ["tailnet"]
+# A terminal on one of the user's machines, over SSH through their Tailscale tailnet: the browser build only.
+tailnet = ["dep:tailnet"]
 screenshot = ["gpui/test-support", "gpui_platform/test-support"]

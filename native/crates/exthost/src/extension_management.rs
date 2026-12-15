@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
 use serde::Serialize;
@@ -82,11 +82,11 @@ impl UserExtensions {
     /// without that editor's `__metadata`.
     pub fn install_folder(&self, folder: &Path) -> anyhow::Result<ScannedExtension> {
         let manifest_file = folder.join("package.json");
-        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&manifest_file).with_context(|| format!("reading {}", manifest_file.display()))?)?;
+        let mut manifest: Value = serde_json::from_slice(&vfs::fs::read(&manifest_file).with_context(|| format!("reading {}", manifest_file.display()))?)?;
         manifest.as_object_mut().context("package.json is not an object")?.remove("__metadata");
         self.install(&manifest, None, |temp| {
             copy_folder(folder, temp)?;
-            Ok(std::fs::write(temp.join("package.json"), serde_json::to_vec(&manifest)?)?)
+            Ok(vfs::fs::write(temp.join("package.json"), serde_json::to_vec(&manifest)?)?)
         })
     }
 
@@ -141,7 +141,7 @@ impl UserExtensions {
             None => {
                 // Installing a VSIX always replaces the folder of the same version, installed or marked as removed.
                 self.unset_for_removal(&key)?;
-                if location.exists() {
+                if vfs::exists(&location) {
                     delete_folder(&location).with_context(|| format!("Please restart {} before reinstalling {}.", crate::product_name(), display_name(manifest)))?;
                 }
                 self.extract(fill, &location)?;
@@ -165,8 +165,8 @@ impl UserExtensions {
                 let was_removed = self.removed()?.contains_key(&key);
                 self.unset_for_removal(&key)?;
                 let installed = existing.is_some_and(|existing| existing["version"] == version);
-                if !(was_removed || installed) || !location.join("package.json").is_file() {
-                    if location.exists() {
+                if !(was_removed || installed) || !vfs::is_file(location.join("package.json")) {
+                    if vfs::exists(&location) {
                         delete_folder(&location)?;
                     }
                     self.extract(fill, &location)?;
@@ -227,10 +227,10 @@ impl UserExtensions {
 
     /// `ExtensionsScanner.cleanUp` at startup: deletes `.vsctmp` folders and the folders marked as removed.
     pub fn clean_up(&self) -> anyhow::Result<()> {
-        let Ok(children) = std::fs::read_dir(&self.folder) else { return Ok(()) };
+        let Ok(children) = vfs::fs::read_dir(&self.folder) else { return Ok(()) };
         for child in children.flatten() {
-            if child.file_name().to_string_lossy().ends_with(DELETED_FOLDER_POSTFIX) && child.path().is_dir() {
-                let _ = std::fs::remove_dir_all(child.path());
+            if child.file_name().to_string_lossy().ends_with(DELETED_FOLDER_POSTFIX) && vfs::is_dir(child.path()) {
+                let _ = vfs::fs::remove_dir_all(child.path());
             }
         }
         let removed = self.removed()?;
@@ -252,7 +252,7 @@ impl UserExtensions {
     }
 
     fn read_profile(&self, file: &Path) -> anyhow::Result<Vec<Value>> {
-        match std::fs::read_to_string(file) {
+        match vfs::fs::read_to_string(file) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && file != self.default_profile_file() => Ok(Vec::new()),
             Ok(text) if text.trim().is_empty() => Ok(Vec::new()),
             Ok(text) => match serde_json::from_str(&text)? {
@@ -267,9 +267,9 @@ impl UserExtensions {
     fn initialize_profile(&self) -> anyhow::Result<Vec<Value>> {
         let removed = self.removed()?;
         let mut entries = Vec::new();
-        for child in std::fs::read_dir(&self.folder).into_iter().flatten().flatten() {
+        for child in vfs::fs::read_dir(&self.folder).into_iter().flatten().flatten() {
             let name = child.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') || removed.contains_key(&name) || !child.path().join("package.json").is_file() {
+            if name.starts_with('.') || removed.contains_key(&name) || !vfs::is_file(child.path().join("package.json")) {
                 continue;
             }
             let Ok(extension) = scan_extension(&child.path(), false) else { continue };
@@ -277,7 +277,7 @@ impl UserExtensions {
             let metadata = extension.description.get("__metadata").cloned().unwrap_or(Value::Null);
             entries.push(profile_entry(&extension.id.to_lowercase(), &version, &child.path(), metadata));
         }
-        if self.folder.is_dir() {
+        if vfs::is_dir(&self.folder) {
             self.write_profile(&self.default_profile_file(), &entries)?;
         }
         Ok(entries)
@@ -294,11 +294,11 @@ impl UserExtensions {
     }
 
     fn write_profile(&self, file: &Path, entries: &[Value]) -> anyhow::Result<()> {
-        std::fs::create_dir_all(&self.folder)?;
+        vfs::fs::create_dir_all(&self.folder)?;
         if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent)?;
+            vfs::fs::create_dir_all(parent)?;
         }
-        Ok(std::fs::write(file, serde_json::to_string(entries)?)?)
+        Ok(vfs::fs::write(file, serde_json::to_string(entries)?)?)
     }
 
     /// The default profile's `extensions.json`, which also lists the application scoped extensions of every profile.
@@ -348,28 +348,28 @@ impl UserExtensions {
     /// `extractUserExtension`: into a `.<id>` folder first, `__metadata` written, then renamed into place.
     fn extract(&self, fill: impl FnOnce(&Path) -> anyhow::Result<()>, location: &Path) -> anyhow::Result<()> {
         let temp = self.folder.join(format!(".{}", unique_suffix()));
-        std::fs::create_dir_all(&temp)?;
+        vfs::fs::create_dir_all(&temp)?;
         let extracted = fill(&temp).and_then(|()| {
             let manifest_file = temp.join("package.json");
-            let mut manifest: Value = serde_json::from_slice(&std::fs::read(&manifest_file)?)?;
+            let mut manifest: Value = serde_json::from_slice(&vfs::fs::read(&manifest_file)?)?;
             let size = folder_size(&temp);
             let metadata = manifest.as_object_mut().context("package.json is not an object")?.entry("__metadata").or_insert(json!({}));
             metadata["installedTimestamp"] = json!(now_millis());
             metadata["size"] = json!(size);
             let mut text = Vec::new();
             manifest.serialize(&mut serde_json::Serializer::with_formatter(&mut text, serde_json::ser::PrettyFormatter::with_indent(b"\t")))?;
-            std::fs::write(&manifest_file, text)?;
-            Ok(std::fs::rename(&temp, location)?)
+            vfs::fs::write(&manifest_file, text)?;
+            Ok(vfs::fs::rename(&temp, location)?)
         });
         if extracted.is_err() {
-            let _ = std::fs::remove_dir_all(&temp);
+            let _ = vfs::fs::remove_dir_all(&temp);
         }
         extracted
     }
 
     /// `.obsolete`: extension keys mapped to `true`.
     fn removed(&self) -> anyhow::Result<Map<String, Value>> {
-        match std::fs::read_to_string(self.folder.join(".obsolete")) {
+        match vfs::fs::read_to_string(self.folder.join(".obsolete")) {
             Ok(text) => Ok(serde_json::from_str(&text).unwrap_or_default()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Map::new()),
             Err(error) => Err(error.into()),
@@ -379,12 +379,12 @@ impl UserExtensions {
     fn write_removed(&self, removed: &Map<String, Value>) -> anyhow::Result<()> {
         let file = self.folder.join(".obsolete");
         if removed.is_empty() {
-            return match std::fs::remove_file(file) {
+            return match vfs::fs::remove_file(file) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
                 _ => Ok(()),
             };
         }
-        Ok(std::fs::write(file, serde_json::to_string(removed)?)?)
+        Ok(vfs::fs::write(file, serde_json::to_string(removed)?)?)
     }
 
     /// ExtensionsWatcher `deleteExtensions`: only a folder no profile lists any more is marked.
@@ -393,7 +393,7 @@ impl UserExtensions {
         let in_use = self.locations_in_profiles();
         for entry in entries {
             let location = self.entry_location(entry);
-            if location.exists() && !in_use.contains(&location) {
+            if vfs::exists(&location) && !in_use.contains(&location) {
                 removed.insert(format!("{}-{}", entry_id(entry).to_lowercase(), entry["version"].as_str().unwrap_or_default()), json!(true));
             }
         }
@@ -401,11 +401,11 @@ impl UserExtensions {
     }
 
     fn locations_in_profiles(&self) -> Vec<PathBuf> {
-        let profiles = self.profiles_home.as_ref().and_then(|home| std::fs::read_dir(home).ok());
+        let profiles = self.profiles_home.as_ref().and_then(|home| vfs::fs::read_dir(home).ok());
         let profile_files = profiles.into_iter().flatten().flatten().map(|profile| profile.path().join("extensions.json"));
         let mut locations = Vec::new();
         for file in std::iter::once(self.folder.join("extensions.json")).chain(profile_files) {
-            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            let Ok(text) = vfs::fs::read_to_string(&file) else { continue };
             let entries: Vec<Value> = serde_json::from_str(&text).unwrap_or_default();
             locations.extend(entries.iter().map(|entry| self.entry_location(entry)));
         }
@@ -508,7 +508,7 @@ pub fn vsix_manifest(vsix: &Path) -> anyhow::Result<Value> {
 }
 
 fn read_vsix(vsix: &Path) -> anyhow::Result<(Archive, Value)> {
-    let archive = Archive::open(std::fs::read(vsix).with_context(|| format!("reading {}", vsix.display()))?)?;
+    let archive = Archive::open(vfs::fs::read(vsix).with_context(|| format!("reading {}", vsix.display()))?)?;
     let manifest_entry = archive.entry("extension/package.json").context("extension/package.json not found in zip")?;
     let manifest = serde_json::from_slice(&archive.read(manifest_entry)?).map_err(|_| anyhow::anyhow!("VSIX invalid: package.json is not a JSON file."))?;
     Ok((archive, manifest))
@@ -568,38 +568,41 @@ fn display_name(manifest: &Value) -> &str {
 fn delete_folder(location: &Path) -> anyhow::Result<()> {
     let name = location.file_name().context("extension folder has no name")?.to_string_lossy();
     let renamed = location.with_file_name(format!("{name}.{}{DELETED_FOLDER_POSTFIX}", unique_suffix()));
-    std::fs::rename(location, &renamed)?;
-    Ok(std::fs::remove_dir_all(renamed)?)
+    vfs::fs::rename(location, &renamed)?;
+    Ok(vfs::fs::remove_dir_all(renamed)?)
 }
 
 /// Symbolic links are copied as links.
 fn copy_folder(from: &Path, to: &Path) -> anyhow::Result<()> {
-    for child in std::fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
+    for child in vfs::fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
         let child = child?;
         let target = to.join(child.file_name());
         let kind = child.file_type()?;
         if kind.is_symlink() {
-            let link = std::fs::read_link(child.path())?;
+            let link = vfs::fs::read_link(child.path())?;
             #[cfg(unix)]
             std::os::unix::fs::symlink(link, &target)?;
             // Node's `fs.symlink` without a type on Windows: a directory link when the target is a directory.
             #[cfg(windows)]
-            match child.path().is_dir() {
+            match vfs::is_dir(child.path()) {
                 true => std::os::windows::fs::symlink_dir(link, &target)?,
                 false => std::os::windows::fs::symlink_file(link, &target)?,
             }
+            // The browser's file system makes no links.
+            #[cfg(target_family = "wasm")]
+            anyhow::bail!("cannot copy the symbolic link {} to {}: links are not supported in the browser", link.display(), target.display());
         } else if kind.is_dir() {
-            std::fs::create_dir_all(&target)?;
+            vfs::fs::create_dir_all(&target)?;
             copy_folder(&child.path(), &target)?;
         } else {
-            std::fs::copy(child.path(), &target)?;
+            vfs::fs::copy(child.path(), &target)?;
         }
     }
     Ok(())
 }
 
 fn folder_size(folder: &Path) -> u64 {
-    std::fs::read_dir(folder)
+    vfs::fs::read_dir(folder)
         .into_iter()
         .flatten()
         .flatten()
@@ -616,7 +619,7 @@ fn now_millis() -> u64 {
 
 fn unique_suffix() -> String {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).expect("clock after 1970").as_nanos();
-    format!("{:x}{:x}", std::process::id(), nanos)
+    format!("{:x}{:x}", vfs::process::id(), nanos)
 }
 
 #[cfg(test)]

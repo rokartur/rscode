@@ -27,7 +27,7 @@ const ITEM_MARGIN: f32 = 4.;
 /// review.css `.comment-reaction-picker-menu` labels: `padding: 0 var(--vscode-spacing-size80)`.
 const REACTION_LABEL_PADDING: f32 = 8.;
 /// The action bar's 4px top and bottom padding.
-const BAR_PADDING: f32 = 4.;
+pub(super) const BAR_PADDING: f32 = 4.;
 const MIN_WIDTH: f32 = 160.;
 /// cornerRadius.large and cornerRadius.medium under Modern UI (roundedCorners.css).
 const RADIUS: f32 = 8.;
@@ -83,6 +83,11 @@ pub struct ContextMenu {
     pub(super) menubar: bool,
     /// menu.ts `enableMnemonics`: the items underline their mnemonics and a mnemonic key runs its item.
     pub(super) mnemonics: bool,
+    /// The scroll of the root menu's rows: a menu bar menu too tall for the browser's window scrolls below the bar
+    /// (menu.ts `maxHeight`).
+    pub(super) root_scroll: gpui::ScrollHandle,
+    /// The height the root menu's rows scroll in, when it is such a menu.
+    pub(super) root_max_height: Option<Pixels>,
     pub(super) focus: FocusHandle,
     /// None when nothing had focus, as a title bar right-click in a window without editors.
     pub(super) focus_to_return: Option<FocusHandle>,
@@ -168,6 +173,8 @@ impl Workbench {
             reaction_picker: false,
             menubar: false,
             mnemonics: false,
+            root_scroll: gpui::ScrollHandle::new(),
+            root_max_height: None,
             focus,
             focus_to_return,
             shown: self.context_menus_shown,
@@ -239,7 +246,7 @@ impl Workbench {
 
     /// `SubmenuMenuActionViewItem.createSubmenu`: the submenu of item `index` of `level` opens beside it, placed by
     /// `calculateSubmenuMenuLayout`, replacing any submenu open from that level.
-    fn open_context_submenu(&mut self, level: usize, index: usize, select_first: bool, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn open_context_submenu(&mut self, level: usize, index: usize, select_first: bool, window: &Window, cx: &mut Context<Self>) {
         let Some(menu) = self.context_menu.as_mut() else { return };
         menu.submenu_timer = None;
         // `Menu.trigger`: the submenu's item keeps the focus in its menu.
@@ -261,7 +268,8 @@ impl Workbench {
             action if appearance_customization::is_item(action) => (Vec::new(), Size { width: appearance_customization::PANEL_WIDTH, height: appearance_customization::COLLAPSED_HEIGHT }, true),
             _ => return,
         };
-        let item_top: f32 = parent.actions[..index].iter().map(row_height).sum();
+        let scrolled = if level == 0 { f32::from(menu.root_scroll.offset().y) } else { 0. };
+        let item_top: f32 = parent.actions[..index].iter().map(row_height).sum::<f32>() + scrolled;
         // The entry box: the item's row across the menu, grown by the bar's padding above and below.
         let entry = Bounds {
             origin: point(f32::from(parent.origin.x) + 1., f32::from(parent.origin.y) + 1. + item_top),
@@ -469,6 +477,64 @@ impl Workbench {
         super::keyboard::report_failure(outcome, cx);
     }
 
+    /// The browser's menu search shows where an item lives: the menu of `actions` below `anchor`, the items of `path`
+    /// focused, each but the last a submenu open beside its item. It only shows: it takes no focus and runs nothing.
+    #[cfg(target_family = "wasm")]
+    pub(super) fn context_menu_preview(&mut self, actions: Vec<MenuAction>, path: &[usize], anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Option<ContextMenu> {
+        let context = self.key_context(window);
+        let mut keybindings = HashMap::new();
+        self.collect_menu_keybindings(&actions, &HashMap::new(), &context, &mut keybindings);
+        let viewport = window.viewport_size();
+        let viewport = Size { width: f32::from(viewport.width), height: f32::from(viewport.height) };
+        let width = menu_width(&actions, &keybindings, window);
+        let origin = layout2d(viewport, Size { width, height: menu_height(&actions) }, anchor_rect(anchor), LayoutAnchorPosition::Before, LayoutAnchorPosition::Before);
+        let mut levels = vec![MenuLevel { actions, origin, width, focused: path.first().copied(), parent: None, content: false }];
+        for step in path.windows(2) {
+            let parent = levels.last()?;
+            let MenuAction::Submenu { actions, .. } = parent.actions.get(step[0])? else { return None };
+            let actions = actions.clone();
+            let size = Size { width: menu_width(&actions, &keybindings, window), height: menu_height(&actions) };
+            let item_top: f32 = parent.actions[..step[0]].iter().map(row_height).sum();
+            let entry = Bounds { origin: point(f32::from(parent.origin.x) + 1., f32::from(parent.origin.y) + 1. + item_top), size: Size { width: parent.width - 2., height: ITEM_HEIGHT + 2. * BAR_PADDING } };
+            levels.push(MenuLevel { actions, origin: submenu_layout(viewport, size, entry), width: size.width, focused: Some(step[1]), parent: Some(step[0]), content: false });
+        }
+        let focus = cx.focus_handle();
+        // Never focused: neither subscription fires.
+        let blur = cx.on_focus_out(&focus, window, |_, _, _, _| {});
+        let window_deactivated = cx.observe_window_activation(window, |_, _, _| {});
+        Some(ContextMenu {
+            levels,
+            keybindings,
+            submenu_timer: None,
+            keyboard_navigation: true,
+            alt: false,
+            mouse_up_enabled: false,
+            args: Vec::new(),
+            primary_action_storage_key: None,
+            remember_primary_action: false,
+            add_tab_button: None,
+            first_description: None,
+            reaction_picker: false,
+            menubar: false,
+            mnemonics: false,
+            root_scroll: gpui::ScrollHandle::new(),
+            root_max_height: None,
+            focus,
+            focus_to_return: None,
+            shown: self.context_menus_shown,
+            _enable_mouse_up: gpui::Task::ready(()),
+            _blur: blur,
+            _window_deactivated: window_deactivated,
+        })
+    }
+
+    /// The menu search's preview, drawn like the menu it stands for; None while the search shows none.
+    pub(super) fn menu_search_preview_widget(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.menu_search_preview.as_ref()?;
+        let panels: Vec<_> = (0..menu.levels.len()).map(|level| self.context_menu_panel(menu, level, cx)).collect();
+        Some(div().absolute().inset_0().children(panels).into_any_element())
+    }
+
     /// The menu over a block that takes every mouse down outside it and hides the menu (`blockMouse`).
     pub(super) fn context_menu_widget(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.context_menu.as_ref()?;
@@ -503,6 +569,10 @@ impl Workbench {
                     cx.stop_propagation();
                     return workbench.run_context_menu_item(0, 0, false, window, cx);
                 }
+                // menubar.ts `onMenuTriggered`: a press on another title of the bar opens its menu in place of this one.
+                if event.button == MouseButton::Left && workbench.context_menu.as_ref().is_some_and(|menu| menu.menubar) && workbench.menubar_block_mouse_down(event.position, window, cx) {
+                    return cx.stop_propagation();
+                }
                 workbench.hide_context_menu(window, cx);
             }));
         Some(div().absolute().inset_0().track_focus(&menu.focus).child(block).children(panels).into_any_element())
@@ -526,6 +596,7 @@ impl Workbench {
             .text_size(px(FONT_SIZE))
             .text_color(self.foreground_or("menu.foreground"))
             .occlude()
+            .children(self.preview_hole(crate::webview::MENU_HOLE + level as u32))
             // Modern UI frosted glass outside high contrast; high contrast menus have no shadow.
             .when(high_contrast, |panel| panel.bg(self.color("menu.background")))
             .when(!high_contrast, |panel| {
@@ -538,7 +609,11 @@ impl Workbench {
                     cx.notify();
                 }
             }))
-            .children(rows);
+            .map(|panel| match menu.root_max_height.filter(|_| level == 0) {
+                // The browser's window is often lower than a menu: the rows scroll between the bar and its bottom edge.
+                Some(height) => panel.child(div().id("context-menu-rows").max_h(height).overflow_y_scroll().track_scroll(&menu.root_scroll).children(rows)),
+                None => panel.children(rows),
+            });
         // Frosted glass menus open with a 0.97 scale animation and no fade; submenus have neither (`:not(.monaco-submenu)`).
         // GPUI has no element transforms, so frosted glass menus open without their scale animation.
         match high_contrast && level == 0 {

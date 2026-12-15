@@ -32,10 +32,10 @@ fn jsdoc_configuration() -> Value {
 fn an_extension_language_configuration_applies_until_unregistered(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-language-configuration-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-language-configuration-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, "/**").unwrap();
+    vfs::fs::write(&file, "/**").unwrap();
     let (sender, _receiver) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx);
@@ -66,7 +66,7 @@ fn an_extension_language_configuration_applies_until_unregistered(cx: &mut TestA
     assert_eq!(block_comment(&workbench, cx), None);
     assert!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().word_pattern.is_none()));
     assert_eq!(enter(&workbench, cx), ["/**", ""]);
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// rpcProtocol.ts `_doInvokeHandler`: a method the actor does not have is an error, not `undefined`.

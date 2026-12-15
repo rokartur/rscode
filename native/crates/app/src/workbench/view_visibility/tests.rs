@@ -129,12 +129,12 @@ fn the_launch_picker_shrinks_before_the_run_and_debug_title(cx: &mut TestAppCont
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-launch-picker-{}", std::process::id()));
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-launch-picker-{}", vfs::process::id()));
     let folder = dir.join("folder");
-    std::fs::create_dir_all(folder.join(".vscode")).unwrap();
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::create_dir_all(folder.join(".vscode")).unwrap();
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let name = "Launch a configuration whose name is wider than the side bar";
-    std::fs::write(folder.join(".vscode/launch.json"), json!({ "configurations": [{ "name": name, "type": "node", "request": "launch" }] }).to_string()).unwrap();
+    vfs::fs::write(folder.join(".vscode/launch.json"), json!({ "configurations": [{ "name": name, "type": "node", "request": "launch" }] }).to_string()).unwrap();
     let workspace = config::workspace::Workspace::folder(folder.clone());
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
@@ -151,5 +151,5 @@ fn the_launch_picker_shrinks_before_the_run_and_debug_title(cx: &mut TestAppCont
     // The label's 8px padding-left sits outside its share.
     assert_eq!((f32::from(label.size.width) - 8.) * 2., f32::from(actions.size.width), "label {label:?}, actions {actions:?}");
     assert!(picker.right() <= actions.right(), "picker {picker:?} overflows actions {actions:?}");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

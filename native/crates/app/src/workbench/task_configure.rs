@@ -78,7 +78,7 @@ impl Workbench {
         // With only user tasks configured, the template entry shows too; without a folder it opens the user tasks.
         if needs_create_or_open || user == configured {
             let folder = self.workspace().and_then(|workspace| workspace.folders.first()).and_then(|folder| folder.local_path()).map(Path::to_path_buf);
-            let exists = folder.as_ref().is_some_and(|folder| folder.join(".vscode/tasks.json").exists());
+            let exists = folder.as_ref().is_some_and(|folder| vfs::exists(folder.join(".vscode/tasks.json")));
             let label = if exists { "Open tasks.json file" } else { "Create tasks.json file from template" };
             if !entries.is_empty() {
                 entries.push(Entry::Separator(None));
@@ -197,7 +197,7 @@ impl Workbench {
             None => {
                 let content = new_tasks_json(&to_customize, self.setting(INSERT_SPACES.key) == true, self.setting(TAB_SIZE.key).as_u64().unwrap_or(4) as usize);
                 let parent = file.path.parent().expect("tasks.json is in a folder");
-                if let Err(error) = std::fs::create_dir_all(parent).and_then(|()| std::fs::write(&file.path, content)) {
+                if let Err(error) = vfs::fs::create_dir_all(parent).and_then(|()| vfs::fs::write(&file.path, content)) {
                     return self.notify_error(format!("Unable to write {}: {error}", file.path.display()));
                 }
                 self.reload_task_settings();
@@ -264,7 +264,7 @@ impl Workbench {
 
     /// `_openEditorAtTask`: the entry found by its formatted text, its lines selected.
     fn open_tasks_json_at(&mut self, path: PathBuf, element: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        let content = std::fs::read_to_string(&path).unwrap_or_default();
+        let content = vfs::fs::read_to_string(&path).unwrap_or_default();
         let selection = entry_selection(&content, element, self.setting(TAB_SIZE.key).as_u64().unwrap_or(4) as usize);
         self.open_tasks_file(path, false, window, cx);
         let Some((start, end)) = selection else { return };
@@ -287,7 +287,7 @@ struct TasksFile {
 }
 
 fn has_parse_errors(file: &Path) -> bool {
-    std::fs::read_to_string(file).is_ok_and(|content| {
+    vfs::fs::read_to_string(file).is_ok_and(|content| {
         let mut errors = Vec::new();
         config::json::parse(&content, &mut errors, config::json::ParseOptions { allow_trailing_comma: true, allow_empty_content: true, ..Default::default() });
         !errors.is_empty()

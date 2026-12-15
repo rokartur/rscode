@@ -42,8 +42,8 @@ fn tabs_wrap_over_rows_with_wrap_tabs(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, cx| {
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
         workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
-        std::fs::create_dir_all(dir.join("User")).unwrap();
-        std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.editor.wrapTabs": true }"#).unwrap();
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
+        vfs::fs::write(dir.join("User/settings.json"), r#"{ "workbench.editor.wrapTabs": true }"#).unwrap();
         workbench.reload_changed_settings_files(cx);
     });
     // The first frame measures the tabs, the next one wraps them.
@@ -63,5 +63,5 @@ fn tabs_wrap_over_rows_with_wrap_tabs(cx: &mut TestAppContext) {
         let name = cx.debug_bounds(Box::leak(format!("tab-name-{index}").into_boxed_str())).expect("each tab's name");
         assert!(name.right() <= strip.right() && name.bottom() <= strip.bottom(), "tab {index} at {name:?} in {strip:?}");
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

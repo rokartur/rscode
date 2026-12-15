@@ -35,7 +35,7 @@ pub enum State {
     /// An update found on a metered connection, downloaded when asked or once the connection is not metered.
     AvailableForDownload { update: Update },
     /// `started_at` is `startTime`, for the tooltip's speed and time remaining.
-    Downloading { update: Update, explicit: bool, downloaded_bytes: u64, total_bytes: Option<u64>, started_at: std::time::Instant },
+    Downloading { update: Update, explicit: bool, downloaded_bytes: u64, total_bytes: Option<u64>, started_at: web_time::Instant },
     Downloaded { update: Update },
     /// `app` is the verified bundle in the staging folder, on Windows the verified setup.
     Ready { update: Update, app: PathBuf },
@@ -186,7 +186,7 @@ impl Config {
         if cfg!(windows) && crate::product::get("target").as_str() == Some("user") {
             let quality = crate::product::quality().unwrap_or_default();
             // updateService.win32.ts `cachePath`.
-            let staging = std::env::temp_dir().join(format!("{}-{quality}-user-{platform}", crate::product::get("applicationName").as_str().unwrap_or_default()));
+            let staging = vfs::env::temp_dir().join(format!("{}-{quality}-user-{platform}", crate::product::get("applicationName").as_str().unwrap_or_default()));
             return Ok(Config { update_url: update_url.to_owned(), build, bundle, staging, platform: format!("{platform}-user"), in_place: true });
         }
         Ok(Config { update_url: update_url.to_owned(), build, bundle, staging: install::shipit_dir().join("update"), platform: platform.to_owned(), in_place: cfg!(target_os = "macos") })
@@ -222,7 +222,7 @@ pub fn service(cx: &mut App) -> Entity<UpdateService> {
     let entity = cx.new(|cx: &mut Context<UpdateService>| {
         let config = Config::current();
         if let Ok(config) = &config {
-            let _ = std::fs::remove_dir_all(&config.staging);
+            let _ = vfs::fs::remove_dir_all(&config.staging);
             cx.on_app_quit(|service: &mut UpdateService, _| {
                 service.install_on_quit();
                 async {}
@@ -273,7 +273,7 @@ impl UpdateService {
         };
         self.schedule += 1;
         if mode == "none" {
-            let _ = std::fs::remove_dir_all(staging);
+            let _ = vfs::fs::remove_dir_all(staging);
             self.set_state(State::Disabled(DisablementReason::ManuallyDisabled), cx);
             return;
         }
@@ -382,7 +382,7 @@ impl UpdateService {
             _ => return,
         };
         if let Ok(config) = &self.config {
-            let _ = std::fs::remove_dir_all(&config.staging);
+            let _ = vfs::fs::remove_dir_all(&config.staging);
         }
         self.set_state(State::Idle { error: message, not_available: false }, cx);
     }
@@ -425,7 +425,7 @@ impl UpdateService {
 
     fn download(&mut self, update: Update, explicit: bool, cx: &mut Context<Self>) {
         let Ok(config) = self.config.clone() else { return };
-        self.set_state(State::Downloading { update: update.clone(), explicit, downloaded_bytes: 0, total_bytes: None, started_at: std::time::Instant::now() }, cx);
+        self.set_state(State::Downloading { update: update.clone(), explicit, downloaded_bytes: 0, total_bytes: None, started_at: web_time::Instant::now() }, cx);
         cx.spawn(async move |this, cx| {
             // App Nap throttles a background app's timers and the processes it starts; the download and its
             // verification must not wait for the window to come to front.
@@ -515,8 +515,8 @@ fn find_update(config: &Config, channel: &str) -> anyhow::Result<Option<Update>>
 /// (`install::verify_download`); answers the verified bundle. On Windows the setup, checked against the feed's hash.
 async fn download_and_verify(this: &WeakEntity<UpdateService>, update: &Update, config: &Config, cx: &mut AsyncApp) -> anyhow::Result<PathBuf> {
     let staging = config.staging.clone();
-    let _ = std::fs::remove_dir_all(&staging);
-    std::fs::create_dir_all(&staging)?;
+    let _ = vfs::fs::remove_dir_all(&staging);
+    vfs::fs::create_dir_all(&staging)?;
     let name = if cfg!(windows) { format!("{}Setup-{}.exe", crate::product::name_short(), update.version) } else { "update.zip".to_owned() };
     let (zip, headers) = (staging.join(name), staging.join("headers"));
     let mut command = Command::new(CURL);
@@ -527,8 +527,8 @@ async fn download_and_verify(this: &WeakEntity<UpdateService>, update: &Update, 
         if let Some(status) = curl.try_wait()? {
             break status;
         }
-        let downloaded = std::fs::metadata(&zip).map_or(0, |metadata| metadata.len());
-        let total = content_length(&std::fs::read_to_string(&headers).unwrap_or_default());
+        let downloaded = vfs::fs::metadata(&zip).map_or(0, |metadata| metadata.len());
+        let total = content_length(&vfs::fs::read_to_string(&headers).unwrap_or_default());
         if !this.update(cx, |this, cx| this.set_progress(downloaded, total, cx))? {
             let _ = curl.kill();
             bail!("The download was cancelled");

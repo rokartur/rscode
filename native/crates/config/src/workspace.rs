@@ -113,7 +113,7 @@ impl Workspace {
 
     /// A workspace file that cannot be read or parsed has no folders, as `WorkspaceConfigurationModelParser` leaves them.
     pub fn from_file(file: PathBuf) -> Workspace {
-        let content = std::fs::read_to_string(&file).unwrap_or_default();
+        let content = vfs::fs::read_to_string(&file).unwrap_or_default();
         let raw = json::parse(&content, &mut Vec::new(), ParseOptions { allow_trailing_comma: true, allow_empty_content: true, ..ParseOptions::default() });
         let raw = raw.unwrap_or_default();
         let configured = raw["folders"].as_array().cloned().unwrap_or_default();
@@ -265,7 +265,7 @@ pub fn updated_folders(configured: &[Value], workspace_file: &Path, to_add: &[(W
         match folder.local_path() {
             None => added.push(stored_uri_folder(folder.uri(), name.as_deref())),
             // A path that cannot be read is added, as the `stat` error is ignored.
-            Some(path) if path.metadata().is_ok_and(|metadata| !metadata.is_dir()) => {}
+            Some(path) if vfs::metadata(&path).is_ok_and(|metadata| !metadata.is_dir()) => {}
             Some(path) => added.push(stored_folder(path, false, name.as_deref(), config_folder)),
         }
     }
@@ -597,20 +597,20 @@ mod tests {
         let added = updated_folders(&configured[..1], file, std::slice::from_ref(&memfs), &[], Some(0));
         assert_eq!(added, Some(vec![json!({ "name": "MemFS", "uri": "memfs:/" }), json!({ "path": "a" })]), "a folder of another scheme is stored by its URI");
         assert_eq!(updated_folders(added.as_deref().unwrap(), file, &[memfs], &[], None), None, "and found there again");
-        let dir = std::env::temp_dir().join(format!("rscode-updated-folders-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("folder")).unwrap();
-        std::fs::write(dir.join("file.txt"), "").unwrap();
+        let dir = vfs::env::temp_dir().join(format!("rscode-updated-folders-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(dir.join("folder")).unwrap();
+        vfs::fs::write(dir.join("file.txt"), "").unwrap();
         let workspace_file = dir.join("w.code-workspace");
         let add_path = |path: &str| updated_folders(&[], &workspace_file, &[add(&dir.join(path).to_string_lossy(), None)], &[], None);
         assert_eq!((add_path("file.txt"), add_path("folder")), (None, Some(vec![json!({ "path": "folder" })])), "a file is not added, a folder is");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// windowsMainService.ts `resolveOpenable`: a `file` folder opens at its path, one of another scheme keeps its
     /// URI and takes `basenameOrAuthority` as its name.
     #[test]
     fn a_folder_uri_opens_as_its_scheme_resolves_it() {
-        let path = PathBuf::from(Uri::file(&std::env::temp_dir().join("rscode-open-uri").to_string_lossy()).fs_path());
+        let path = PathBuf::from(Uri::file(&vfs::env::temp_dir().join("rscode-open-uri").to_string_lossy()).fs_path());
         let local = Uri::file(&path.to_string_lossy());
         assert_eq!(Workspace::open_uri(local), Workspace::folder(path.clone()));
         let vfs = Uri::new("vscode-vfs", "github", &Uri::file(&path.to_string_lossy()).path, "", "").unwrap();
@@ -622,15 +622,15 @@ mod tests {
     /// `unread` is `open` before the workspace file is read: the file without its folders, a folder as `open` has it.
     #[test]
     fn unread_leaves_the_workspace_file_to_read() {
-        let dir = std::env::temp_dir().join(format!("rscode-unread-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("rscode-unread-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.code-workspace");
-        std::fs::write(&file, r#"{ "folders": [{ "path": "." }], "transient": true }"#).unwrap();
+        vfs::fs::write(&file, r#"{ "folders": [{ "path": "." }], "transient": true }"#).unwrap();
         let opened = Workspace::open(file.clone());
         assert_eq!((opened.folders.len(), opened.transient), (1, true));
         assert_eq!(Workspace::unread(file.clone()), Workspace { file: Some(file), folders: Vec::new(), transient: false });
         assert_eq!(Workspace::unread(dir.clone()), Workspace::open(dir.clone()));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

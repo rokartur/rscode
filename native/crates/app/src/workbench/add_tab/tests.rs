@@ -9,8 +9,8 @@ fn turn_on_new_tab_button(dir: &std::path::Path, workbench: &gpui::Entity<Workbe
     workbench.update(cx, |workbench, cx| {
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
         workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
-        std::fs::create_dir_all(dir.join("User")).unwrap();
-        std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.editor.newTabButton": true }"#).unwrap();
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
+        vfs::fs::write(dir.join("User/settings.json"), r#"{ "workbench.editor.newTabButton": true }"#).unwrap();
         workbench.reload_changed_settings_files(cx);
     });
     cx.run_until_parked();
@@ -42,7 +42,7 @@ fn the_add_tab_button_opens_a_pinned_untitled_editor_after_the_last_tab(cx: &mut
         assert_eq!(active, workbench.editors.editors.len() - 1);
         assert!(!workbench.editors.editors[active].preview);
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// editorAddTabControl.ts with `recentFirst` and `defaultEntry`: the menu shows below the button with its first entry
@@ -80,7 +80,7 @@ fn a_second_press_on_the_add_tab_button_picks_the_first_entry_and_the_picked_one
     cx.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::none());
     cx.run_until_parked();
     assert_eq!(entries(cx), Some((vec![MARKDOWN_DOCUMENT_COMMAND.into(), UNTITLED_FILE_COMMAND.into()], Some(0), Some("recently used"))));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// multiEditorTabsControl.test.ts "Pill tabs keep the revealed Close action clear of the sticky Add Tab" (1.150.0): in
@@ -93,9 +93,9 @@ fn pill_tabs_keep_the_revealed_close_action_clear_of_the_add_tab_button(cx: &mut
     workbench.update(cx, |workbench, cx| {
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
         workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
-        std::fs::create_dir_all(dir.join("User")).unwrap();
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
         let pills = r#"{ "workbench.editor.newTabButton": true, "workbench.experimental.modernUIEditorTabStyle": "pill", "workbench.editor.wrapTabs": false }"#;
-        std::fs::write(dir.join("User/settings.json"), pills).unwrap();
+        vfs::fs::write(dir.join("User/settings.json"), pills).unwrap();
         workbench.reload_changed_settings_files(cx);
     });
     cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(600.)));
@@ -110,7 +110,7 @@ fn pill_tabs_keep_the_revealed_close_action_clear_of_the_add_tab_button(cx: &mut
     let first = cx.debug_bounds("tab-name-0").expect("the first tab");
     assert!(first.left() < cx.debug_bounds("editor-tab-strip").unwrap().left(), "the tabs overflow and scroll");
     assert!(close.right() <= add.left(), "{close:?} ends before {add:?}");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// multiEditorTabsControl.ts: a tab dropped on the add tab button goes after the group's last tab.
@@ -127,5 +127,5 @@ fn a_tab_dropped_on_the_add_tab_button_goes_last(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let names: Vec<String> = titles(&workbench, cx).iter().map(|path| path.rsplit(['/', std::path::MAIN_SEPARATOR]).next().unwrap().to_string()).collect();
     assert_eq!(names, ["b.txt", "c.txt", "a.txt"]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

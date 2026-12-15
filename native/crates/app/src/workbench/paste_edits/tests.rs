@@ -141,7 +141,7 @@ fn dropped_files_go_through_the_drop_providers(cx: &mut TestAppContext) {
 fn pasted_files_reach_the_providers_as_file_items(cx: &mut TestAppContext) {
     let (workbench, cx, receiver, dir) = open(cx, "paste-files", "");
     let image = dir.join("shot.png");
-    std::fs::write(&image, [137, 80]).unwrap();
+    vfs::fs::write(&image, [137, 80]).unwrap();
     let metadata = json!({ "supportsCopy": false, "supportsPaste": true, "pasteMimeTypes": ["image/*"], "providedPasteEditKinds": ["markdown.link.image"] });
     workbench.update(cx, |workbench, _| workbench.language_features.register(REGISTER, vec![json!(5), json!("*"), metadata]));
     let entries = vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(vec![image.clone()].into())), gpui::ClipboardEntry::String(gpui::ClipboardString::new("shot.png".into()))];

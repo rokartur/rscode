@@ -505,12 +505,12 @@ mod tests {
     use config::workspace::Workspace;
 
     fn settings_with(name: &str, user: &str, folder_settings: &str) -> (std::path::PathBuf, Settings) {
-        let dir = std::env::temp_dir().join(format!("code-gpui-configuration-migration-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("User")).unwrap();
-        std::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
-        std::fs::write(dir.join("User/settings.json"), user).unwrap();
-        std::fs::write(dir.join("folder/.vscode/settings.json"), folder_settings).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-configuration-migration-{name}-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
+        vfs::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
+        vfs::fs::write(dir.join("User/settings.json"), user).unwrap();
+        vfs::fs::write(dir.join("folder/.vscode/settings.json"), folder_settings).unwrap();
         let settings = Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(Workspace::open(dir.join("folder"))));
         (dir, settings)
     }
@@ -538,10 +538,10 @@ mod tests {
         assert_eq!(workspace.get_value(Some("diffEditor.hideUnchangedRegions.enabled")), Some(json!(true)));
         assert_eq!(workspace.get_value(Some("diffEditor.experimental.collapseUnchangedRegions")), None);
         assert_eq!(settings.get_value(Some("editor.wordWrap"), &Overrides::default()), Some(json!("on")));
-        assert!(std::fs::read_to_string(dir.join("User/settings.json")).unwrap().contains(r#""editor.wordWrap": "on""#));
+        assert!(vfs::fs::read_to_string(dir.join("User/settings.json")).unwrap().contains(r#""editor.wordWrap": "on""#));
 
         assert!(migrate_configurations(&mut settings).is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -554,7 +554,7 @@ mod tests {
         assert_eq!(user.get_value(Some("editor.autoClosingQuotes")), Some(json!("never")));
         assert_eq!(user.get_value(Some("editor.autoSurround")), Some(json!("quotes")));
         assert_eq!(user.get_value(Some("editor.codeActionsOnSave")), Some(json!({ "source.fixAll": "explicit", "source.organizeImports": "always" })));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -597,6 +597,6 @@ mod tests {
         assert_eq!(value("workbench.startupEditor"), Some(json!("welcomePage")));
         assert_eq!(value("workbench.editor.experimental.newTabButton"), None);
         assert_eq!(value("workbench.editor.newTabButton"), Some(json!(true)));
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 }

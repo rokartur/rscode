@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::Instant;
+use web_time::Instant;
 
 use gpui::{Context, Div, ExternalPaths, MouseButton, MouseDownEvent, ScrollDelta, ScrollHandle, ScrollEvent, Window, canvas, div, point, prelude::*, px};
 
@@ -75,6 +75,18 @@ fn revealed_scroll_left(scroll_left: f32, width: f32, left: f32, right: f32) -> 
 }
 
 impl Workbench {
+    /// The browser on a narrow screen: a tab wider than the tab bar is cut to the bar's width, so its close action stays
+    /// in view and the name scrolls in what is left (editor_view.rs `tab`). The name's width is an estimate, 7.5px a
+    /// character of the 13px label with the tab's 60px of icon, padding and action.
+    fn narrow_tab_cut(&self, index: usize, bar_width: f32) -> Option<f32> {
+        if !cfg!(target_family = "wasm") || bar_width <= 0. {
+            return None;
+        }
+        let name = self.editor_name(&self.editors.editors[index]);
+        // 24px less than the bar: the tab before it keeps a sliver, as the bar reveals the active tab.
+        (60. + 7.5 * name.chars().count() as f32 > bar_width - 24.).then_some(bar_width - 24.)
+    }
+
     pub(in crate::workbench) fn tab_scroll(&self, group: u32, upper: bool) -> TabScroll {
         self.editor_groups.tab_scrolls.borrow_mut().entry((group, upper)).or_default().clone()
     }
@@ -140,7 +152,7 @@ impl Workbench {
                     .flex()
                     .overflow_x_scroll()
                     .track_scroll(&scroll.handle)
-                    .children(scrolled.map(|index| self.measured_tab(index, index == active, row(index), None, window, cx))),
+                    .children(scrolled.map(|index| self.measured_tab(index, index == active, row(index), self.narrow_tab_cut(index, scroll.area_width.get()), window, cx))),
             )
             .children(add_tab)
             .child(self.list_scroll_layer(ListId::EditorTabs { group, upper }, cx))
@@ -242,9 +254,9 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-tab-scroll-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("User")).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-tab-scroll-{name}-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("User")).unwrap();
         let settings_service = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
         let settings_service = std::sync::Arc::new(std::sync::Mutex::new(settings_service));
         let (workbench, cx) = cx.add_window_view(|window, cx| {
@@ -254,7 +266,7 @@ mod tests {
             }
             for index in 0..30 {
                 let path = dir.join(format!("file-{index:02}.txt"));
-                std::fs::write(&path, "text").unwrap();
+                vfs::fs::write(&path, "text").unwrap();
                 workbench.open_file(path, true, window, cx);
             }
             workbench

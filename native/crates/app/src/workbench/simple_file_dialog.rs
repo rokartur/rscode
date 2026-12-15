@@ -102,7 +102,7 @@ impl Workbench {
         let mut home_dir = default.clone();
         let ext = extname(&home_dir);
         let mut trailing = None;
-        if !std::fs::metadata(fs_path(&default)).is_ok_and(|stat| stat.is_dir()) {
+        if !vfs::fs::metadata(fs_path(&default)).is_ok_and(|stat| stat.is_dir()) {
             home_dir = dirname(&default);
             trailing = Some(basename(&default));
         }
@@ -245,7 +245,7 @@ impl Workbench {
                 if !create {
                     return self.resolve_simple_file_dialog(dialog, vec![path], window, cx);
                 }
-                match std::fs::create_dir_all(fs_path(&path)) {
+                match vfs::fs::create_dir_all(fs_path(&path)) {
                     Ok(()) => self.resolve_simple_file_dialog(dialog, vec![path], window, cx),
                     Err(error) => {
                         if let Some(pick) = self.quick_inputs.get_mut(dialog) {
@@ -482,7 +482,7 @@ impl SimpleFileDialog {
         let new_folder_is_parent = is_equal_or_parent_ignore_case(&self.current_folder, &dirname(value_uri));
         let new_folder_is_unrelated = !new_folder_is_parent && !new_folder_is_sub_folder;
         if (!new_folder_is_old_folder && (ends_with_slash(value) || new_folder_is_parent || new_folder_is_unrelated)) || reset {
-            let is_directory = std::fs::metadata(fs_path(value_uri)).is_ok_and(|stat| stat.is_dir());
+            let is_directory = vfs::fs::metadata(fs_path(value_uri)).is_ok_and(|stat| stat.is_dir());
             if is_directory && basename(value_uri) != "." && ends_with_slash(value) {
                 let folder = if ends_with_slash(value_uri) { value_uri.to_owned() } else { add_trailing_separator(value_uri) };
                 return updated(self.update_items(pick, &folder, false, None));
@@ -498,7 +498,7 @@ impl SimpleFileDialog {
             let is_drive = value.len() == 2 && value.as_bytes()[0].is_ascii_alphabetic() && value.as_bytes()[1] == b':';
             if !equals_ignore_case(&current_folder_without_sep, &input_uri_dirname_without_sep)
                 && (!is_drive || !equals_ignore_case(&prefix(&path_from(&self.current_folder, false), char_len(value)), value))
-                && std::fs::metadata(fs_path(&input_uri_dirname)).is_ok_and(|stat| stat.is_dir())
+                && vfs::fs::metadata(fs_path(&input_uri_dirname)).is_ok_and(|stat| stat.is_dir())
             {
                 self.bad_path = None;
                 let folder = if ends_with_slash(&input_uri_dirname) { input_uri_dirname } else { add_trailing_separator(&input_uri_dirname) };
@@ -631,8 +631,8 @@ impl SimpleFileDialog {
             pick.validation_message = Some("Please enter a valid path.".into());
             return Validation::Invalid;
         };
-        let stat_dirname = std::fs::metadata(fs_path(&dirname(uri))).ok();
-        let stat = std::fs::metadata(fs_path(uri)).ok();
+        let stat_dirname = vfs::fs::metadata(fs_path(&dirname(uri))).ok();
+        let stat = vfs::fs::metadata(fs_path(uri)).ok();
         let invalid = |pick: &mut QuickInput, message: &str| {
             pick.validation_message = Some(message.into());
             Validation::Invalid
@@ -667,7 +667,7 @@ impl SimpleFileDialog {
         let is_save = trailing.is_some();
         let mut new_folder = new_folder.to_owned();
         let mut result = false;
-        if std::fs::metadata(fs_path(&new_folder)).is_ok_and(|stat| !stat.is_dir()) {
+        if vfs::fs::metadata(fs_path(&new_folder)).is_ok_and(|stat| !stat.is_dir()) {
             trailing = Some(basename(&new_folder));
             new_folder = dirname(&new_folder);
             result = true;
@@ -701,13 +701,13 @@ impl SimpleFileDialog {
     /// `createItems`: `..` first, then the folders, then the files the filters let through.
     fn create_items(&self, current_folder: &str) -> Vec<FileItem> {
         let mut items = Vec::new();
-        for entry in std::fs::read_dir(fs_path(current_folder)).into_iter().flatten().flatten() {
+        for entry in vfs::fs::read_dir(fs_path(current_folder)).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !self.show_dot_files && name.starts_with('.') {
                 continue;
             }
             let full_path = join_path(current_folder, &name);
-            if std::fs::metadata(fs_path(&full_path)).is_ok_and(|stat| stat.is_dir()) {
+            if vfs::fs::metadata(fs_path(&full_path)).is_ok_and(|stat| stat.is_dir()) {
                 items.push(FileItem { label: name, path: add_trailing_separator(&full_path), is_folder: true, pickable: self.allow_folders });
             } else if self.allow_files && self.filter_file(&full_path) {
                 items.push(FileItem { label: name, path: full_path, is_folder: false, pickable: true });
@@ -715,7 +715,7 @@ impl SimpleFileDialog {
         }
         items.sort_by(|one, two| two.is_folder.cmp(&one.is_folder).then_with(|| locale_compare(&trim_trailing_slash(&one.label), &trim_trailing_slash(&two.label))));
         let parent = dirname(current_folder);
-        if parent != current_folder && std::fs::exists(fs_path(&parent)).unwrap_or(false) {
+        if parent != current_folder && vfs::fs::exists(fs_path(&parent)).unwrap_or(false) {
             items.insert(0, FileItem { label: "..".into(), path: add_trailing_separator(&parent), is_folder: true, pickable: false });
         }
         items
@@ -751,7 +751,7 @@ fn can_create_folder(uri: &str) -> bool {
         if parent == candidate {
             return false;
         }
-        match std::fs::metadata(fs_path(&parent)) {
+        match vfs::fs::metadata(fs_path(&parent)) {
             Ok(stat) => return stat.is_dir(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => candidate = parent,
             Err(_) => return false,

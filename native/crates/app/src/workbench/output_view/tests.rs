@@ -27,8 +27,8 @@ fn open_in(cx: &mut TestAppContext, as_folder: bool) -> (gpui::Entity<Workbench>
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     static OPENED: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!("code-gpui-output-{}-{}", std::process::id(), OPENED.fetch_add(1, Ordering::Relaxed)));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-output-{}-{}", vfs::process::id(), OPENED.fetch_add(1, Ordering::Relaxed)));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (sender, receiver) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
@@ -75,23 +75,23 @@ fn visible_channels(receiver: &Receiver<HostMessage>) -> Vec<Value> {
 fn extension_channels_show_their_file_in_the_output_view(cx: &mut TestAppContext) {
     let (workbench, cx, receiver, dir) = open(cx);
     let file = dir.join("1-hello.log");
-    std::fs::write(&file, "").unwrap();
+    vfs::fs::write(&file, "").unwrap();
     let id = request(&workbench, cx, "MainThreadOutputService", "$register", json!(["hello", { "scheme": "file", "path": file }, null, "pub.ext"]));
     assert_eq!(id, "extension-output-pub.ext-#1-hello");
     assert_eq!(shown_text(&workbench, cx), None, "registering shows nothing");
 
-    std::fs::write(&file, "one\n").unwrap();
+    vfs::fs::write(&file, "one\n").unwrap();
     request(&workbench, cx, "MainThreadOutputService", "$reveal", json!([id, true]));
     assert_eq!(shown_text(&workbench, cx), Some((id.as_str().unwrap().into(), "one\n".into())));
     assert_eq!(visible_channels(&receiver), [id.clone()]);
 
-    std::fs::write(&file, "one\ntwo").unwrap();
+    vfs::fs::write(&file, "one\ntwo").unwrap();
     request(&workbench, cx, "MainThreadOutputService", "$update", json!([id, 1]));
     assert_eq!(shown_text(&workbench, cx).unwrap().1, "one\ntwo");
     // clear(): till is the 7 bytes written.
     request(&workbench, cx, "MainThreadOutputService", "$update", json!([id, 3, 7]));
     assert_eq!(shown_text(&workbench, cx).unwrap().1, "");
-    std::fs::write(&file, "one\ntwonew").unwrap();
+    vfs::fs::write(&file, "one\ntwonew").unwrap();
     request(&workbench, cx, "MainThreadOutputService", "$update", json!([id, 2, 7]));
     assert_eq!(shown_text(&workbench, cx).unwrap().1, "new");
     let readonly = workbench.update_in(cx, |workbench, window, cx| {
@@ -106,7 +106,7 @@ fn extension_channels_show_their_file_in_the_output_view(cx: &mut TestAppContext
 
     request(&workbench, cx, "MainThreadOutputService", "$dispose", json!([id]));
     assert!(workbench.read_with(cx, |workbench, _| workbench.output.channels.is_empty()));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// output.contribution.ts `openActiveOutput`: the channel's `output:` resource opens pinned in a read-only text
@@ -115,12 +115,12 @@ fn extension_channels_show_their_file_in_the_output_view(cx: &mut TestAppContext
 fn open_output_in_editor_shows_the_channel_in_an_editor_group(cx: &mut TestAppContext) {
     let (workbench, cx, _receiver, dir) = open(cx);
     let file = dir.join("1-hello.log");
-    std::fs::write(&file, "one\n").unwrap();
+    vfs::fs::write(&file, "one\n").unwrap();
     let id = request(&workbench, cx, "MainThreadOutputService", "$register", json!(["hello", { "scheme": "file", "path": file }, null, "pub.ext"]));
     request(&workbench, cx, "MainThreadOutputService", "$reveal", json!([id, false]));
     run(&workbench, cx, "workbench.action.openActiveLogOutputFile");
     request(&workbench, cx, "MainThreadOutputService", "$close", json!([id]));
-    std::fs::write(&file, "one\ntwo").unwrap();
+    vfs::fs::write(&file, "one\ntwo").unwrap();
     request(&workbench, cx, "MainThreadOutputService", "$update", json!([id, 1]));
     let opened = workbench.update_in(cx, |workbench, _, _| {
         let group = workbench.editor_group_id();
@@ -138,7 +138,7 @@ fn open_output_in_editor_shows_the_channel_in_an_editor_group(cx: &mut TestAppCo
         editors.iter().filter(|editor| editor.document().scheme == OUTPUT_SCHEME).map(|editor| (editor.document().path.clone(), editor.model_id)).collect::<Vec<_>>()
     });
     assert_eq!(editors.len(), 1, "{editors:?}");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// outputView.ts `getConfigurationOverrides`: the Output view wraps with `editor.wordWrap` off, and `[Log]`'s
@@ -147,7 +147,7 @@ fn open_output_in_editor_shows_the_channel_in_an_editor_group(cx: &mut TestAppCo
 fn the_output_view_wraps_unless_log_settings_say_otherwise(cx: &mut TestAppContext) {
     let (workbench, cx, _receiver, dir) = open(cx);
     let file = dir.join("1-hello.log");
-    std::fs::write(&file, "x ".repeat(400)).unwrap();
+    vfs::fs::write(&file, "x ".repeat(400)).unwrap();
     let id = request(&workbench, cx, "MainThreadOutputService", "$register", json!(["hello", { "scheme": "file", "path": file }, null, "pub.ext"]));
     request(&workbench, cx, "MainThreadOutputService", "$reveal", json!([id, false]));
     let wraps = |cx: &mut VisualTestContext| {
@@ -161,7 +161,7 @@ fn the_output_view_wraps_unless_log_settings_say_otherwise(cx: &mut TestAppConte
     assert!(wraps(cx));
     workbench.update(cx, |workbench, _| workbench.update_user_setting("[Log]", json!({ "editor.wordWrap": "off" })));
     assert!(!wraps(cx));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// mainThreadOutputService.ts `_showChannelQuietly`: a hidden Output view with `workbench.view.showQuietly` stays
@@ -170,7 +170,7 @@ fn the_output_view_wraps_unless_log_settings_say_otherwise(cx: &mut TestAppConte
 fn a_quiet_reveal_offers_the_channel_in_the_status_bar(cx: &mut TestAppContext) {
     let (workbench, cx, _receiver, dir) = open(cx);
     let file = dir.join("1-hello.log");
-    std::fs::write(&file, "one\n").unwrap();
+    vfs::fs::write(&file, "one\n").unwrap();
     workbench.update(cx, |workbench, _| {
         workbench.settings.lock().unwrap().update_value("workbench.view.showQuietly", Some(&json!({ "workbench.panel.output": true })), config::service::Target::User, None, &[]).unwrap();
     });
@@ -182,7 +182,7 @@ fn a_quiet_reveal_offers_the_channel_in_the_status_bar(cx: &mut TestAppContext) 
         Some((entry.text.clone(), entry.tooltip.clone(), entry.command.clone(), entry.align_left))
     });
     assert_eq!(entry, Some(("$(output)".into(), Some("Show hello Output Channel".into()), Some(json!(format!("workbench.action.output.show.{}", id.as_str().unwrap()))), false)));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// outputLinkProvider.ts: paths under a workspace folder in the Output view are links, also in appended text.
@@ -190,7 +190,7 @@ fn a_quiet_reveal_offers_the_channel_in_the_status_bar(cx: &mut TestAppContext) 
 fn output_paths_in_the_workspace_are_links(cx: &mut TestAppContext) {
     let (workbench, cx, _receiver, dir) = open_in(cx, true);
     let file = dir.join("1-build.log");
-    std::fs::write(&file, format!("error at {}/src/a.ts:3:7\n", dir.display())).unwrap();
+    vfs::fs::write(&file, format!("error at {}/src/a.ts:3:7\n", dir.display())).unwrap();
     let id = request(&workbench, cx, "MainThreadOutputService", "$register", json!(["build", { "scheme": "file", "path": file }, null, "pub.ext"]));
     request(&workbench, cx, "MainThreadOutputService", "$reveal", json!([id, true]));
     workbench.update_in(cx, |workbench, window, cx| workbench.focus_group(crate::editor::PANEL_GROUP, window, cx));
@@ -201,12 +201,12 @@ fn output_paths_in_the_workspace_are_links(cx: &mut TestAppContext) {
     let path_length = format!("{}/src/a.ts:3:7", dir.display()).len();
     assert_eq!(link_columns(&workbench, cx, 0), [9..9 + path_length]);
 
-    std::fs::write(&file, format!("error at {0}/src/a.ts:3:7\nsee {0}/b.ts(2)\n", dir.display())).unwrap();
+    vfs::fs::write(&file, format!("error at {0}/src/a.ts:3:7\nsee {0}/b.ts(2)\n", dir.display())).unwrap();
     request(&workbench, cx, "MainThreadOutputService", "$update", json!([id, 1]));
     cx.executor().advance_clock(std::time::Duration::from_millis(1000));
     cx.run_until_parked();
     assert_eq!(link_columns(&workbench, cx, 1), [4..4 + format!("{}/b.ts(2)", dir.display()).len()]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// mainThreadLogService.ts `$registerLogger`: the host's loggers are log channels; a disposed shown channel gives way
@@ -216,7 +216,7 @@ fn loggers_are_log_channels(cx: &mut TestAppContext) {
     let (workbench, cx, _receiver, dir) = open(cx);
     for (id, name) in [("exthost", "Extension Host"), ("vscode.git.Git.log", "Git")] {
         let file = dir.join(format!("{id}.log"));
-        std::fs::write(&file, format!("{name} log")).unwrap();
+        vfs::fs::write(&file, format!("{name} log")).unwrap();
         request(&workbench, cx, "MainThreadLogger", "$registerLogger", json!([{ "id": id, "name": name, "resource": { "scheme": "file", "path": file } }]));
     }
     workbench.update_in(cx, |workbench, window, cx| workbench.show_output_channel("vscode.git.Git.log", true, window, cx));
@@ -227,7 +227,7 @@ fn loggers_are_log_channels(cx: &mut TestAppContext) {
     assert_eq!(shown_text(&workbench, cx), Some(("exthost".into(), "Extension Host log".into())));
     let tabs = workbench.read_with(cx, |workbench, _| (workbench.editors.group_tabs(crate::editor::PANEL_GROUP).0.len(), workbench.editors.group_tabs(0).0.len()));
     assert_eq!(tabs, (1, 0), "the view's one editor shows the other channel, no editor group has a tab");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// viewsService.ts `OpenViewAction`: the toggle opens the view focused, and closes it when it has the focus.
@@ -235,7 +235,7 @@ fn loggers_are_log_channels(cx: &mut TestAppContext) {
 fn toggle_output_opens_and_closes_the_view(cx: &mut TestAppContext) {
     let (workbench, cx, _receiver, dir) = open(cx);
     let file = dir.join("exthost.log");
-    std::fs::write(&file, "started").unwrap();
+    vfs::fs::write(&file, "started").unwrap();
     request(&workbench, cx, "MainThreadLogger", "$registerLogger", json!([{ "id": "exthost", "name": "Extension Host", "resource": { "scheme": "file", "path": file } }]));
     let toggle = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.output.toggleOutput", vec![], window, cx)));
@@ -245,7 +245,7 @@ fn toggle_output_opens_and_closes_the_view(cx: &mut TestAppContext) {
     assert_eq!(shown_text(&workbench, cx), Some(("exthost".into(), "started".into())));
     toggle(&workbench, cx);
     assert_eq!(shown_text(&workbench, cx), None);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The Debug Console is a panel view beside Output; the Test Results tab waits for results (`hideIfEmpty`).
@@ -265,7 +265,7 @@ fn the_debug_console_and_test_results_are_panel_views(cx: &mut TestAppContext) {
     assert!(workbench.read_with(cx, |workbench, _| workbench.panel_view_visible(super::super::problems_view::MARKERS_CONTAINER_ID)));
     run(&workbench, cx, "workbench.actions.view.toggleProblems");
     assert!(workbench.read_with(cx, |workbench, _| !workbench.panel_view_visible(super::super::problems_view::MARKERS_CONTAINER_ID)));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 fn run(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, command: &str) {
     let command = command.to_owned();
@@ -284,7 +284,7 @@ fn filters_hide_log_entries(cx: &mut TestAppContext) {
     let (workbench, cx, _receiver, dir) = open(cx);
     let file = dir.join("exthost.log");
     let log = "2025-01-01 10:00:00.000 [info] started\n2025-01-01 10:00:00.001 [debug] loading\n  detail\n2025-01-01 10:00:00.002 [error] failed\n";
-    std::fs::write(&file, log).unwrap();
+    vfs::fs::write(&file, log).unwrap();
     request(&workbench, cx, "MainThreadLogger", "$registerLogger", json!([{ "id": "exthost", "name": "Extension Host", "resource": { "scheme": "file", "path": file } }]));
     run(&workbench, cx, "workbench.action.output.show.exthost");
     assert_eq!(shown_text(&workbench, cx).unwrap().1, log);
@@ -310,7 +310,7 @@ fn filters_hide_log_entries(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(decorations(cx), []);
 
-    std::fs::write(&file, format!("{log}2025-01-01 10:00:00.003 [info] more\n")).unwrap();
+    vfs::fs::write(&file, format!("{log}2025-01-01 10:00:00.003 [info] more\n")).unwrap();
     request(&workbench, cx, "MainThreadOutputService", "$update", json!(["exthost", 1]));
     assert_eq!(shown_text(&workbench, cx).unwrap().1, "2025-01-01 10:00:00.000 [info] started\n2025-01-01 10:00:00.003 [info] more\n", "appends are filtered too");
     assert_eq!(model_text(&workbench, cx), format!("{log}2025-01-01 10:00:00.003 [info] more\n"));
@@ -320,7 +320,7 @@ fn filters_hide_log_entries(cx: &mut TestAppContext) {
     cx.run_until_parked();
     run(&workbench, cx, "workbench.actions.workbench.panel.output.toggle.debug");
     assert_eq!(shown_text(&workbench, cx).unwrap().1, format!("{log}2025-01-01 10:00:00.003 [info] more\n"));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// output.contribution.ts title actions: Clear Output, Toggle Auto Scrolling and the active channel's log level.
@@ -328,14 +328,14 @@ fn filters_hide_log_entries(cx: &mut TestAppContext) {
 fn title_actions_clear_scroll_lock_and_set_the_log_level(cx: &mut TestAppContext) {
     let (workbench, cx, receiver, dir) = open(cx);
     let file = dir.join("exthost.log");
-    std::fs::write(&file, "one\n").unwrap();
+    vfs::fs::write(&file, "one\n").unwrap();
     request(&workbench, cx, "MainThreadLogger", "$registerLogger", json!([{ "id": "exthost", "name": "Extension Host", "resource": { "scheme": "file", "path": file } }]));
     run(&workbench, cx, "workbench.action.output.toggleOutput");
     assert_eq!(context_key(&workbench, cx, "activeOutputChannel"), "exthost");
 
     run(&workbench, cx, "workbench.output.action.clearOutput");
     assert_eq!(shown_text(&workbench, cx).unwrap().1, "");
-    std::fs::write(&file, "one\ntwo\n").unwrap();
+    vfs::fs::write(&file, "one\ntwo\n").unwrap();
     request(&workbench, cx, "MainThreadOutputService", "$update", json!(["exthost", 1]));
     assert_eq!(shown_text(&workbench, cx).unwrap().1, "two\n", "a cleared channel shows what came after");
 
@@ -350,7 +350,7 @@ fn title_actions_clear_scroll_lock_and_set_the_log_level(cx: &mut TestAppContext
     assert_eq!(context_key(&workbench, cx, "activeLogOutput.levelIsDefault"), false);
     let sent: Vec<Vec<Value>> = receiver.try_iter().filter(|message| message.method == "$setLogLevel").map(|message| message.args).collect();
     assert_eq!(sent, [vec![json!(1), exthost::scan::file_uri(&file)]]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// defaultLogLevels.ts `setDefaultLogLevel`: argv.json gets the level, and the loggers at the old default follow.
@@ -360,7 +360,7 @@ fn set_default_log_level_writes_argv(cx: &mut TestAppContext) {
     let file = dir.join("git.log");
     request(&workbench, cx, "MainThreadLogger", "$registerLogger", json!([{ "id": "git", "name": "Git", "extensionId": "vscode.git", "resource": { "scheme": "file", "path": file } }]));
     let argv = dir.join("argv.json");
-    std::fs::write(&argv, "{\n\t\"enable-crash-reporter\": false\n}\n").unwrap();
+    vfs::fs::write(&argv, "{\n\t\"enable-crash-reporter\": false\n}\n").unwrap();
     workbench.update(cx, |workbench, _| workbench.output.argv_file = argv.clone());
 
     let set_default = |args: Vec<Value>, workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
@@ -368,16 +368,16 @@ fn set_default_log_level_writes_argv(cx: &mut TestAppContext) {
         assert!(matches!(outcome, Outcome::Ready(Ok(_))));
     };
     set_default(vec![json!(2)], &workbench, cx);
-    assert_eq!(std::fs::read_to_string(&argv).unwrap(), "{\n\t\"enable-crash-reporter\": false,\n\t\"log-level\": [\n\t\t\"debug\"\n\t]\n}\n");
+    assert_eq!(vfs::fs::read_to_string(&argv).unwrap(), "{\n\t\"enable-crash-reporter\": false,\n\t\"log-level\": [\n\t\t\"debug\"\n\t]\n}\n");
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.output.log_level), 2, "the global level was at the old default");
     receiver.try_iter().for_each(drop);
 
     set_default(vec![json!(5), json!("Vscode.Git")], &workbench, cx);
-    assert!(std::fs::read_to_string(&argv).unwrap().contains("\"vscode.git=error\""));
+    assert!(vfs::fs::read_to_string(&argv).unwrap().contains("\"vscode.git=error\""));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.output.channel_log_level("git")), Some(5));
     let sent: Vec<Vec<Value>> = receiver.try_iter().filter(|message| message.method == "$setLogLevel").map(|message| message.args).collect();
     assert_eq!(sent, [vec![json!(5), exthost::scan::file_uri(&file)]]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// output.contribution.ts Export Logs... and Import Log... in the view title's "...": picked channels go to a file,
@@ -387,7 +387,7 @@ fn logs_export_to_a_file_and_import_as_a_channel(cx: &mut TestAppContext) {
     let (workbench, cx, _receiver, dir) = open(cx);
     for (id, name, line) in [("exthost", "Extension Host", "2025-01-02 03:04:05.679 [info] host"), ("git", "Git", "2025-01-02 03:04:05.678 [info] git")] {
         let file = dir.join(format!("{id}.log"));
-        std::fs::write(&file, format!("{line}\n")).unwrap();
+        vfs::fs::write(&file, format!("{line}\n")).unwrap();
         request(&workbench, cx, "MainThreadLogger", "$registerLogger", json!([{ "id": id, "name": name, "resource": { "scheme": "file", "path": file } }]));
     }
     workbench.update_in(cx, |workbench, window, cx| workbench.show_output_more_menu(Default::default(), window, cx));
@@ -408,7 +408,7 @@ fn logs_export_to_a_file_and_import_as_a_channel(cx: &mut TestAppContext) {
         let args = vec![json!({ "outputPath": { "scheme": "file", "path": exported }, "outputChannelIds": ids })];
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.exportLogs", args, window, cx)));
         cx.run_until_parked();
-        std::fs::read_to_string(&exported).unwrap()
+        vfs::fs::read_to_string(&exported).unwrap()
     };
     assert_eq!(export(json!(["exthost"])), "2025-01-02 03:04:05.679 [info] host\n");
     assert_eq!(export(json!([" EXTHOST", "git"])), "2025-01-02 03:04:05.678 [info] [Git] git\n2025-01-02 03:04:05.679 [info] [Extension Host] host\n");
@@ -420,7 +420,7 @@ fn logs_export_to_a_file_and_import_as_a_channel(cx: &mut TestAppContext) {
     assert_eq!(text, "2025-01-02 03:04:05.678 [info] git\n");
     let channel = workbench.read_with(cx, |workbench, _| workbench.output.active_channel().map(|channel| (channel.label.clone(), channel.log, channel.user)));
     assert_eq!(channel, Some(("git.log".into(), true, true)));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// keybindings.contribution.ts ToggleKeybindingsLogAction: the Window log shows, and keys log how they resolve.
@@ -435,13 +435,13 @@ fn keybindings_troubleshooting_logs_to_the_window_log(cx: &mut TestAppContext) {
         workbench.update_in(cx, |workbench, window, cx| workbench.dispatch_key(&gpui::Keystroke::parse("cmd-k").unwrap(), window, cx));
     };
     press(&workbench, cx);
-    let lines = std::fs::read_to_string(&log).unwrap();
+    let lines = vfs::fs::read_to_string(&log).unwrap();
     assert!(lines.contains("[info] [KeybindingService]: / Received  keydown event - modifiers: [meta], code: , keyCode: 75, key: k"), "{lines}");
     assert!(lines.contains("[KeybindingService]: | Resolving meta+K\n"), "{lines}");
     assert!(lines.contains("[KeybindingService]: \\ No keybinding entries.\n"), "{lines}");
 
     run(&workbench, cx, "workbench.action.toggleKeybindingsLog");
     press(&workbench, cx);
-    assert_eq!(std::fs::read_to_string(&log).unwrap(), lines, "nothing logs once troubleshooting is off");
-    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(vfs::fs::read_to_string(&log).unwrap(), lines, "nothing logs once troubleshooting is off");
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

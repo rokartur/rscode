@@ -20,9 +20,9 @@ fn a_webview_view_shows_in_its_own_container_while_its_when_holds(cx: &mut TestA
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-webview-view-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("rscode-webview-view-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let view = json!({ "type": "webview", "id": "test.web", "name": "Web", "when": "test.show" });
@@ -60,5 +60,5 @@ fn a_webview_view_shows_in_its_own_container_while_its_when_holds(cx: &mut TestA
     assert!(badges(json!({ "value": 3, "tooltip": "3 items" }), "workbench.view.scm", cx).contains(&Badge::Number(3)));
     assert!(!badges(json!({ "value": 3 }), "workbench.view.explorer", cx).contains(&Badge::Number(3)));
     assert!(!badges(Value::Null, "workbench.view.scm", cx).contains(&Badge::Number(3)));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }

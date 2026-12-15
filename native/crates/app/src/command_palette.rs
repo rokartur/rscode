@@ -141,13 +141,19 @@ struct Candidate<'a> {
     tf_idf_score: Option<f64>,
 }
 
+/// The browser build's extra words a command is found by, whatever the display language: the language picker by
+/// `Language` and `Språk`, so someone who cannot read the current language finds the way back.
+fn search_alias(id: &str) -> Option<&'static str> {
+    (cfg!(target_family = "wasm") && id == "workbench.action.configureLocale").then_some("Language Språk Sprak Sprache Langue Idioma")
+}
+
 pub fn command_picks(commands: &[CommandPick], filter: &str, history: &CommandsHistory, tf_idf: &mut CommandsTfIdf) -> Vec<PaletteEntry> {
     let mut tf_idf_scores = None;
     let mut candidates = Vec::new();
     for command in commands {
         if let Some(label_highlights) = word_filter(filter, &command.label) {
             candidates.push(Candidate { command, label_highlights, tf_idf_score: None });
-        } else if filter == command.id {
+        } else if filter == command.id || search_alias(&command.id).is_some_and(|alias| word_filter(filter, alias).is_some()) {
             candidates.push(Candidate { command, label_highlights: Vec::new(), tf_idf_score: None });
         } else if filter.encode_utf16().count() >= 3 {
             let scores = tf_idf_scores.get_or_insert_with(|| tf_idf.scores(commands, filter));

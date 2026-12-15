@@ -420,7 +420,7 @@ pub(super) fn open_extension_development_host_window(args: &[String], cx: &mut A
     let Some(development) = ExtensionDevelopment::from_args(args)? else { anyhow::bail!("no --extensionDevelopmentPath") };
     let host_debug = ExtensionHostDebug::from_args(args);
     let (parsed, _) = crate::argv::parse_and_validate(args).map_err(anyhow::Error::msg)?;
-    let CommandLine { workspaces, files, .. } = CommandLine::from_args(&parsed, &std::env::current_dir()?);
+    let CommandLine { workspaces, files, .. } = CommandLine::from_args(&parsed, &vfs::env::current_dir()?);
     cx.defer(move |cx| {
         let mut windows = cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>());
         let existing = windows.find(|handle| handle.read(cx).is_ok_and(|workbench| workbench.development.as_ref().is_some_and(|open| open.extension_path == development.extension_path)));
@@ -505,6 +505,15 @@ fn set_always_on_top(window: &Window, on_top: bool) {
         eprintln!("[window] always on top: {error}");
     }
 }
+
+/// The browser: a tab is never above other windows, and asking changes nothing.
+#[cfg(target_family = "wasm")]
+pub(super) fn is_always_on_top(_window: &Window) -> bool {
+    false
+}
+
+#[cfg(target_family = "wasm")]
+fn set_always_on_top(_window: &Window, _on_top: bool) {}
 
 #[cfg(test)]
 mod tests;

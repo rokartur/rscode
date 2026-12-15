@@ -65,7 +65,7 @@ pub(super) struct Reply {
     /// a file dialog, without it collapsing (#350755).
     pub running_actions: usize,
     /// `_isRunningFormAction` (#350396): when an action of the form started running; the form takes no other input.
-    pub busy: Option<std::time::Instant>,
+    pub busy: Option<gpui::Instant>,
     /// The busy form's progress bar shows, `FORM_ACTION_PROGRESS_DELAY` after the action started.
     pub progress_shown: bool,
 }
@@ -228,7 +228,7 @@ impl Workbench {
         }
         let path = match comment {
             Some(id) => {
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis());
+                let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |since| since.as_millis());
                 format!("/commentinput-{id}-{now}.md")
             }
             None => {

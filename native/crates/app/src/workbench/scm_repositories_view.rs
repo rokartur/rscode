@@ -153,7 +153,7 @@ struct ArtifactTree<'a> {
 /// `hideTimestamp`: an artifact whose `fromNow` is the one before it, in a group with folders only when both are
 /// in the same folder (the id up to its last `/`).
 fn hidden_timestamps(artifacts: &[Artifact], supports_folders: bool) -> Vec<bool> {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_millis() as i64);
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |now| now.as_millis() as i64);
     let folder = |id: &str| id.rfind('/').filter(|&slash| slash > 0).map_or(id, |slash| &id[..slash]).to_string();
     let mut hidden = vec![false];
     for pair in artifacts.windows(2) {
@@ -493,7 +493,7 @@ impl Workbench {
             RepositoryRow::Artifact { artifact, label, hide_timestamp, .. } => {
                 context.insert("scmArtifactGroupId".into(), json!(group.id));
                 context.insert("scmArtifactIsHistoryItemRef".into(), json!(provider.history_item_ref.as_ref().is_some_and(|reference| reference["id"].as_str() == Some(&artifact.id))));
-                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_millis() as i64);
+                let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |now| now.as_millis() as i64);
                 let timestamp = artifact.timestamp.map(|timestamp| crate::timeline::from_now(timestamp, now)).unwrap_or_default();
                 let icon = artifact.icon.clone().or(group.icon.clone());
                 (icon, label.clone(), artifact.description.clone(), Some((timestamp, *hide_timestamp)), Some(MenuId::ScmArtifactContext), vec![Self::provider_arg(provider), artifact.dto.clone()])

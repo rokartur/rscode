@@ -5,11 +5,11 @@ fn limits() -> Limits {
 }
 
 fn setup(name: &str) -> (PathBuf, PathBuf, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("local-history-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("local-history-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("notes.txt");
-    std::fs::write(&file, "one").unwrap();
+    vfs::fs::write(&file, "one").unwrap();
     (dir.join("History"), file, dir)
 }
 
@@ -23,10 +23,10 @@ fn history_folders_are_named_by_the_uri_hash() {
 fn saves_within_the_merge_window_replace_the_last_entry() {
     let (home, file, dir) = setup("merge");
     let first = add_entry(&home, "file:///notes.txt", &file, None, None, 1_000, &limits()).unwrap();
-    std::fs::write(&file, "two").unwrap();
+    vfs::fs::write(&file, "two").unwrap();
     let merged = add_entry(&home, "file:///notes.txt", &file, None, None, 11_000, &limits()).unwrap();
     assert_eq!(merged.id, first.id);
-    std::fs::write(&file, "three").unwrap();
+    vfs::fs::write(&file, "three").unwrap();
     let separate = add_entry(&home, "file:///notes.txt", &file, None, None, 21_001, &limits()).unwrap();
     assert_ne!(separate.id, first.id);
     let other_source = add_entry(&home, "file:///notes.txt", &file, Some("undoRedo.source"), None, 21_002, &limits()).unwrap();
@@ -34,8 +34,8 @@ fn saves_within_the_merge_window_replace_the_last_entry() {
 
     let folder = entries_folder(&home, "file:///notes.txt");
     assert!(regex::Regex::new(r"^[A-Za-z0-9]{4}\.txt$").unwrap().is_match(&first.id));
-    assert_eq!(std::fs::read_to_string(folder.join(&first.id)).unwrap(), "two");
-    let listing: serde_json::Value = serde_json::from_slice(&std::fs::read(folder.join("entries.json")).unwrap()).unwrap();
+    assert_eq!(vfs::fs::read_to_string(folder.join(&first.id)).unwrap(), "two");
+    let listing: serde_json::Value = serde_json::from_slice(&vfs::fs::read(folder.join("entries.json")).unwrap()).unwrap();
     assert_eq!(
         listing,
         serde_json::json!({ "version": 1, "resource": "file:///notes.txt", "entries": [
@@ -44,7 +44,7 @@ fn saves_within_the_merge_window_replace_the_last_entry() {
             { "id": other_source.id, "source": "undoRedo.source", "timestamp": 21_002 },
         ] })
     );
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -55,18 +55,18 @@ fn entries_past_the_limit_are_deleted_oldest_first() {
     let folder = entries_folder(&home, "file:///notes.txt");
     let kept: Vec<String> = read_entries(&folder).unwrap().into_iter().map(|entry| entry.id).collect();
     assert_eq!(kept, ids[1..]);
-    assert!(!folder.join(&ids[0]).exists());
-    std::fs::remove_dir_all(dir).unwrap();
+    assert!(!vfs::exists(folder.join(&ids[0])));
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn excluded_large_or_disabled_files_are_not_tracked() {
     let (_, file, dir) = setup("tracked");
     let user = dir.join("User");
-    std::fs::create_dir_all(&user).unwrap();
+    vfs::fs::create_dir_all(&user).unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let load = |settings: serde_json::Value| {
-        std::fs::write(user.join("settings.json"), settings.to_string()).unwrap();
+        vfs::fs::write(user.join("settings.json"), settings.to_string()).unwrap();
         Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), Some(workspace.clone()))
     };
     let settings = load(serde_json::json!({}));
@@ -78,19 +78,19 @@ fn excluded_large_or_disabled_files_are_not_tracked() {
     assert!(tracked(&load(serde_json::json!({ "workbench.localHistory.exclude": { "*.md": true } })), &file, 3).is_some());
     let absolute = format!("{}/**", dir.display());
     assert!(tracked(&load(serde_json::json!({ "workbench.localHistory.exclude": { (absolute): true } })), &file, 3).is_none());
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn entry_files_missing_from_the_listing_still_count() {
     let (home, _, dir) = setup("unlisted");
     let folder = entries_folder(&home, "file:///notes.txt");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("AbC1.txt"), "old").unwrap();
-    std::fs::write(folder.join("other.md"), "not an entry").unwrap();
+    vfs::fs::create_dir_all(&folder).unwrap();
+    vfs::fs::write(folder.join("AbC1.txt"), "old").unwrap();
+    vfs::fs::write(folder.join("other.md"), "not an entry").unwrap();
     let entries = read_entries(&folder).unwrap();
     assert_eq!(entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), ["AbC1.txt"]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// workingCopyHistoryService.test.ts "renaming a file extension preserves readable revisions after restart" (1.150.0).
@@ -98,14 +98,14 @@ fn entry_files_missing_from_the_listing_still_count() {
 fn renaming_a_file_extension_keeps_its_entries() {
     let (home, file, dir) = setup("extension");
     let original = add_entry(&home, &uri_string("file", &file), &file, Some("original"), None, 1_000, &limits()).unwrap();
-    std::fs::write(&file, "updated").unwrap();
+    vfs::fs::write(&file, "updated").unwrap();
     let renamed = dir.join("notes.md");
-    std::fs::rename(&file, &renamed).unwrap();
+    vfs::fs::rename(&file, &renamed).unwrap();
     move_entries(&home, &file, &renamed, 50_000, |_| Some(limits())).unwrap();
     let folder = entries_folder(&home, &uri_string("file", &renamed));
-    let entries: Vec<_> = read_entries(&folder).unwrap().into_iter().map(|entry| (entry.source, std::fs::read_to_string(folder.join(entry.id)).unwrap())).collect();
+    let entries: Vec<_> = read_entries(&folder).unwrap().into_iter().map(|entry| (entry.source, vfs::fs::read_to_string(folder.join(entry.id)).unwrap())).collect();
     assert_eq!(entries, [(original.source, "one".to_owned()), (Some("renamed.source".to_owned()), "updated".to_owned())]);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -114,10 +114,10 @@ fn entries_follow_a_renamed_file_and_a_moved_folder() {
     let resource = uri_string("file", &file);
     let saved = add_entry(&home, &resource, &file, None, None, 1_000, &limits()).unwrap();
     let renamed = dir.join("renamed.txt");
-    std::fs::rename(&file, &renamed).unwrap();
+    vfs::fs::rename(&file, &renamed).unwrap();
     let moved = move_entries(&home, &file, &renamed, 50_000, |_| Some(limits())).unwrap();
     assert_eq!(moved, [renamed.clone()]);
-    assert!(!entries_folder(&home, &resource).exists());
+    assert!(!vfs::exists(entries_folder(&home, &resource)));
     let folder = entries_folder(&home, &uri_string("file", &renamed));
     let entries = read_entries(&folder).unwrap();
     assert_eq!(entries[0].id, saved.id);
@@ -125,20 +125,20 @@ fn entries_follow_a_renamed_file_and_a_moved_folder() {
     assert_eq!(entries[1].source_description.as_deref(), Some(&*crate::quick_input::path_label(&file, None)));
 
     let (sub, other) = (dir.join("sub"), dir.join("other"));
-    std::fs::create_dir(&sub).unwrap();
+    vfs::fs::create_dir(&sub).unwrap();
     let in_sub = sub.join("renamed.txt");
-    std::fs::rename(&renamed, &in_sub).unwrap();
+    vfs::fs::rename(&renamed, &in_sub).unwrap();
     move_entries(&home, &renamed, &in_sub, 60_000, |_| Some(limits())).unwrap();
     let entries = read_entries(&entries_folder(&home, &uri_string("file", &in_sub))).unwrap();
     assert_eq!(entries.last().unwrap().source.as_deref(), Some("moved.source"));
     // A moved folder takes the entries of the files under it.
-    std::fs::rename(&sub, &other).unwrap();
+    vfs::fs::rename(&sub, &other).unwrap();
     // Past the 10 s merge window of the "File Moved" entry at 60 000.
     let moved = move_entries(&home, &sub, &other, 90_000, |_| Some(limits())).unwrap();
     let in_other = other.join("renamed.txt");
     assert_eq!(moved, [in_other.clone()]);
     assert_eq!(read_entries(&entries_folder(&home, &uri_string("file", &in_other))).unwrap().len(), 4);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -147,10 +147,10 @@ fn all_files_lists_the_files_with_entries_until_all_are_removed() {
     add_entry(&home, &uri_string("file", &file), &file, None, None, 1_000, &limits()).unwrap();
     // workingCopyHistoryService.ts `shouldTrackHistory` tracks user data resources under their own URI.
     let settings = dir.join("settings.json");
-    std::fs::write(&settings, "{}").unwrap();
+    vfs::fs::write(&settings, "{}").unwrap();
     add_entry(&home, &uri_string("vscode-userdata", &settings), &settings, None, None, 1_000, &limits()).unwrap();
     let empty = entries_folder(&home, "file:///empty.txt");
-    std::fs::create_dir_all(&empty).unwrap();
+    vfs::fs::create_dir_all(&empty).unwrap();
     write_listing(&empty, "file:///empty.txt", Vec::new()).unwrap();
     let mut files = all_files(&home);
     files.sort();
@@ -158,5 +158,5 @@ fn all_files_lists_the_files_with_entries_until_all_are_removed() {
     remove_all(&home).unwrap();
     assert!(all_files(&home).is_empty());
     remove_all(&home).unwrap();
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

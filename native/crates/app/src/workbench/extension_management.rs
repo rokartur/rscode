@@ -562,10 +562,10 @@ impl Workbench {
             if scheme != "file" {
                 return exthost::request::download(&url, &target).map_err(|error| format!("{error:#}"));
             }
-            if target.exists() {
+            if vfs::exists(&target) {
                 return Err(format!("Unable to move/copy '{}' because target '{}' already exists at destination.", source.display(), target.display()));
             }
-            std::fs::copy(&source, &target).map(drop).map_err(|error| error.to_string())
+            vfs::fs::copy(&source, &target).map(drop).map_err(|error| error.to_string())
         });
         let (sender, receiver) = oneshot::channel();
         cx.spawn(async move |_, _| {

@@ -28,16 +28,16 @@ fn rows(workbench: &Workbench, _: &gpui::App) -> Vec<String> {
 fn the_picker_previews_the_focused_theme_writes_the_accepted_one_and_escape_restores(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let mut extensions = Vec::new();
-    for entry in std::fs::read_dir(app_root.join("extensions")).unwrap() {
+    for entry in vfs::fs::read_dir(app_root.join("extensions")).unwrap() {
         let path = entry.unwrap().path();
         if path.file_name().unwrap().to_string_lossy().starts_with("theme-") {
             extensions.push(scan_extension(&path, true).unwrap());
         }
     }
     let theme = load_theme(&extensions, "Dark 2026").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-themes-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-themes-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (sender, messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
@@ -49,7 +49,7 @@ fn the_picker_previews_the_focused_theme_writes_the_accepted_one_and_escape_rest
     cx.run_until_parked();
     let theme_id = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.theme.settings_id.clone());
     let sent = || messages.try_iter().filter(|message| !["$activateByEvent", "$initializeIsConnectionMetered"].contains(&message.method)).map(|message| (message.method, message.args)).collect::<Vec<(&str, Vec<Value>)>>();
-    let user_settings = || std::fs::read_to_string(dir.join("User/settings.json")).ok();
+    let user_settings = || vfs::fs::read_to_string(dir.join("User/settings.json")).ok();
 
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-t"));
     assert_eq!(
@@ -124,9 +124,9 @@ fn the_file_icon_theme_picker_previews_writes_and_restores(cx: &mut TestAppConte
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let extensions: Vec<_> = ["theme-seti", "theme-defaults", "theme-modern-icons"].iter().map(|name| scan_extension(&app_root.join("extensions").join(name), true).unwrap()).collect();
     let theme = load_theme(&extensions, "Dark 2026").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-icon-themes-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-icon-themes-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -137,7 +137,7 @@ fn the_file_icon_theme_picker_previews_writes_and_restores(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     let icon_theme = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.file_icons.as_ref().map(|theme| theme.id.clone()));
-    let user_settings = || std::fs::read_to_string(dir.join("User/settings.json")).ok();
+    let user_settings = || vfs::fs::read_to_string(dir.join("User/settings.json")).ok();
     let run = |cx: &mut gpui::VisualTestContext| workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.selectIconTheme", Vec::new(), window, cx)));
 
     run(cx);
@@ -177,9 +177,9 @@ fn the_product_icon_theme_picker_writes_the_accepted_theme(cx: &mut TestAppConte
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let extensions = vec![scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap(), scan_extension(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/product-icons"), false).unwrap()];
     let theme = load_theme(&extensions, "Dark 2026").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-product-icon-themes-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-product-icon-themes-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -196,7 +196,7 @@ fn the_product_icon_theme_picker_writes_the_accepted_theme(cx: &mut TestAppConte
     cx.simulate_keystrokes("down enter");
     cx.run_until_parked();
     assert_eq!(product_icons(cx).as_deref(), Some("fixture-icons"));
-    let user_settings = std::fs::read_to_string(dir.join("User/settings.json")).unwrap();
+    let user_settings = vfs::fs::read_to_string(dir.join("User/settings.json")).unwrap();
     assert_eq!(serde_json::from_str::<Value>(&user_settings).unwrap(), json!({ "workbench.productIconTheme": "fixture-icons" }));
 
     run(cx);
@@ -213,11 +213,11 @@ fn the_host_color_scheme_picks_the_preferred_theme_setting(cx: &mut TestAppConte
     for name in ["theme-defaults", "theme-solarized-dark", "theme-solarized-light"] {
         extensions.push(scan_extension(&app_root.join("extensions").join(name), true).unwrap());
     }
-    let dir = std::env::temp_dir().join(format!("code-gpui-host-scheme-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-host-scheme-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let user = r#"{ "window.autoDetectColorScheme": true, "workbench.preferredLightColorTheme": "Solarized Light", "workbench.preferredDarkColorTheme": "Solarized Dark" }"#;
-    std::fs::write(dir.join("User/settings.json"), user).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), user).unwrap();
     let settings = Settings::load(Registry::with_extensions(&[]), dir.join("User"), None);
     let scheme = |dark, high_contrast| HostColorScheme { dark, high_contrast };
     assert_eq!(color_theme_setting_id(&settings, scheme(true, false)), "workbench.preferredDarkColorTheme");
@@ -244,7 +244,7 @@ fn the_host_color_scheme_picks_the_preferred_theme_setting(cx: &mut TestAppConte
         // A pick writes the setting the scheme reads.
         workbench.set_color_theme("Dark Modern", SettingTarget::Auto, cx);
     });
-    let written: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("User/settings.json")).unwrap()).unwrap();
+    let written: Value = serde_json::from_str(&vfs::fs::read_to_string(dir.join("User/settings.json")).unwrap()).unwrap();
     assert_eq!(written["workbench.preferredDarkColorTheme"], "Dark Modern");
     assert_eq!(written.get("workbench.colorTheme"), None);
 }
@@ -296,18 +296,18 @@ fn laid_out_workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut
     use config::workspace::Workspace;
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let mut extensions = Vec::new();
-    for entry in std::fs::read_dir(app_root.join("extensions")).unwrap() {
+    for entry in vfs::fs::read_dir(app_root.join("extensions")).unwrap() {
         let path = entry.unwrap().path();
         if path.file_name().unwrap().to_string_lossy().starts_with("theme-") {
             extensions.push(scan_extension(&path, true).unwrap());
         }
     }
-    let dir = std::env::temp_dir().join(format!("code-gpui-theme-layout-{}-{:?}", std::process::id(), std::thread::current().id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("folder")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-theme-layout-{}-{:?}", vfs::process::id(), std::thread::current().id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("folder")).unwrap();
     let files = [dir.join("folder/a.txt"), dir.join("folder/b.txt")];
     for file in &files {
-        std::fs::write(file, "hello world\nsecond line").unwrap();
+        vfs::fs::write(file, "hello world\nsecond line").unwrap();
     }
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
     let theme = load_theme(&extensions, "Dark Modern").unwrap();
@@ -370,7 +370,7 @@ fn switching_the_color_theme_moves_nothing(cx: &mut TestAppContext) {
     }
     assert!(moves.is_empty(), "{}", moves.join("\n"));
     // Windows cannot remove a folder while the live workbench holds a file in it.
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 // Third-party themes define borders no built-in one does. Upstream lays out only these when defined:
@@ -397,5 +397,5 @@ fn defining_a_border_color_moves_nothing(cx: &mut TestAppContext) {
     }
     assert!(moves.is_empty(), "{}", moves.join("\n"));
     // Windows cannot remove a folder while the live workbench holds a file in it.
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }

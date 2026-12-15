@@ -106,7 +106,7 @@ impl Workbench {
     /// logService.ts registers the Window logger before the workbench's contributions run.
     pub fn register_window_log(&mut self, file: std::path::PathBuf) {
         // outputServices.ts `outputLocation` under windowLogsPath; task.contribution.ts registers the Tasks channel in it.
-        let output_location = file.parent().expect("a window logs folder").join(format!("output_{}", exthost::utc::logs_folder_name(std::time::SystemTime::now())));
+        let output_location = file.parent().expect("a window logs folder").join(format!("output_{}", exthost::utc::logs_folder_name(web_time::SystemTime::now())));
         self.output.register_window_log(file);
         self.output.register_channel(OutputChannel::new(TASKS_OUTPUT_CHANNEL_ID.into(), "Tasks".into(), output_location.join("tasks.log"), false));
         self.sync_output_channel_commands();

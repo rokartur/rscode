@@ -1191,7 +1191,8 @@ impl Workbench {
             .when(search_mode, |entry| entry.child(div().ml(px(3.)).opacity(0.8).child(format!("({})", row.count))))
             .on_click(cx.listener(move |workbench, _, window, cx| {
                 if let Some(position) = workbench.settings_editor.toc.iter().position(|row| row.id == id) {
-                    if workbench.settings_editor.toc[position].has_children && !workbench.settings_editor.expanded.contains(&id) {
+                    // abstractTree.ts `TreeMouseController.onViewPointer`: a click on a row with children toggles it.
+                    if workbench.settings_editor.toc[position].has_children && !workbench.settings_editor.expanded.remove(&id) {
                         workbench.settings_editor.expanded.insert(id.clone());
                     }
                     workbench.focus_toc_row(position, window, cx);

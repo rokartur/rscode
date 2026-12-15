@@ -823,8 +823,8 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-activity-bar-menu-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-activity-bar-menu-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
         let (workbench, cx) = cx.add_window_view(|_, cx| {
             let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
@@ -871,9 +871,9 @@ mod tests {
     /// a window follows the pinned view containers another window saves (paneCompositeBar.ts `onDidChangeValue`).
     #[gpui::test]
     fn a_bar_follows_the_pinned_view_containers_another_window_saves(cx: &mut TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("rscode-pinned-other-window-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("rscode-pinned-other-window-{}", vfs::process::id()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("state.vscdb");
         let (first, second) = (window_on_profile_storage(cx, &file), window_on_profile_storage(cx, &file));
         cx.run_until_parked();
@@ -882,7 +882,7 @@ mod tests {
         let unpinned = second.update(cx, |workbench, _, _| workbench.unpinned_containers(super::Part::SideBar)).unwrap();
         assert_eq!(unpinned, ["workbench.view.search"]);
         // The windows still hold state.vscdb open, which Windows refuses to delete.
-        let _ = std::fs::remove_dir_all(dir);
+        let _ = vfs::fs::remove_dir_all(dir);
     }
 
     /// activitybarPart.test.ts 'a bar keeps showing the view container of an extension when the pinned view containers

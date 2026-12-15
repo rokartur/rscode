@@ -2,10 +2,10 @@
 //! folds by the extension `FoldingRangeProvider`s registered for it (`editor.defaultFoldingRangeProvider` picks
 //! one extension), else by its indentation and markers.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use config::configuration::Overrides;
-use gpui::{AppContext, Context};
+use gpui::{AppContext, Context, Instant};
 use serde_json::{Value, json};
 
 use super::Workbench;

@@ -60,6 +60,8 @@ hot-reload = [
 path = "src/gpui.rs"
 
 [dependencies]
+# The port's filesystem: std::fs natively, a tree in memory in the browser.
+vfs = { path = "../../../../crates/vfs" }
 accesskit.workspace = true
 anyhow.workspace = true
 async-task.workspace = true

@@ -17,10 +17,10 @@ fn open(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestCon
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-linked-editing-{}-{}", std::process::id(), crate::test_name()));
-    std::fs::create_dir_all(dir.join(".vscode")).unwrap();
-    std::fs::write(dir.join("a.txt"), "<div></div>\n").unwrap();
-    std::fs::write(dir.join(".vscode/settings.json"), r#"{ "editor.linkedEditing": true }"#).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-linked-editing-{}-{}", vfs::process::id(), crate::test_name()));
+    vfs::fs::create_dir_all(dir.join(".vscode")).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "<div></div>\n").unwrap();
+    vfs::fs::write(dir.join(".vscode/settings.json"), r#"{ "editor.linkedEditing": true }"#).unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (sender, receiver) = std::sync::mpsc::channel();

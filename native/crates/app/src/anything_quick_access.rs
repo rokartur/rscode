@@ -217,7 +217,7 @@ pub fn absolute_path_result(query: &PreparedQuery, home: &str) -> Option<PathBuf
         return None;
     }
     let path = PathBuf::from(untildify(&query.piece.original, home));
-    (path.is_absolute() && files::unc::is_unc_access_allowed(&path) && path.is_file()).then(|| match_filename_casing(&path))
+    (path.is_absolute() && files::unc::is_unc_access_allowed(&path) && vfs::is_file(&path)).then(|| match_filename_casing(&path))
 }
 
 /// `getRelativePathFileResults`: a query naming an existing file relative to a workspace folder finds it even
@@ -226,7 +226,7 @@ pub fn relative_path_results(query: &PreparedQuery, folders: &[&Path]) -> Option
     if !query.contains_path_separator || Path::new(&query.piece.original).is_absolute() {
         return None;
     }
-    let found = folders.iter().map(|folder| folder.join(&query.piece.original)).filter(|path| path.is_file());
+    let found = folders.iter().map(|folder| folder.join(&query.piece.original)).filter(|path| vfs::is_file(&path));
     Some(found.map(|path| match_filename_casing(&path)).collect())
 }
 
@@ -242,7 +242,7 @@ pub fn untildify(path: &str, home: &str) -> String {
 pub fn match_filename_casing(path: &Path) -> PathBuf {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else { return path.to_path_buf() };
     let name = name.to_string_lossy().to_lowercase();
-    let listed = std::fs::read_dir(parent).ok().and_then(|entries| entries.flatten().find(|entry| entry.file_name().to_string_lossy().to_lowercase() == name));
+    let listed = vfs::fs::read_dir(parent).ok().and_then(|entries| entries.flatten().find(|entry| entry.file_name().to_string_lossy().to_lowercase() == name));
     listed.map_or_else(|| path.to_path_buf(), |entry| parent.join(entry.file_name()))
 }
 

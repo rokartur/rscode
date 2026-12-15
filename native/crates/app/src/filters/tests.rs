@@ -174,7 +174,7 @@ fn matches_words_performance_309582() {
         "editor.action.smartSelect.expand",
         "workbench.action.files.saveAll",
     ];
-    let start = std::time::Instant::now();
+    let start = web_time::Instant::now();
     for _ in 0..1000 {
         for target in targets {
             matches_words("editor.action", target);

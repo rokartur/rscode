@@ -4,7 +4,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use crate::matcher::{Matcher, create_matchers};
 use crate::raw::{RawCaptures, RawGrammar, RawRule, Repository};

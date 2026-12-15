@@ -60,7 +60,7 @@ impl ProductIconTheme {
             })
             .with_context(|| format!("no product icon theme {settings_id}"))?;
         let document_path = extension.location.join(path);
-        let document: Value = serde_json::from_str(&crate::theme::strip_jsonc(&std::fs::read_to_string(&document_path)?))?;
+        let document: Value = serde_json::from_str(&crate::theme::strip_jsonc(&vfs::fs::read_to_string(&document_path)?))?;
         let folder = document_path.parent().expect("a theme file has a folder");
         let fonts = document["fonts"].as_array().context("product icon theme without fonts")?;
         let primary_font_id = fonts.first().and_then(|font| font["id"].as_str()).context("product icon theme without fonts")?;
@@ -69,7 +69,7 @@ impl ProductIconTheme {
             let Some(id) = font["id"].as_str().filter(|id| is_font_id(id)) else { continue };
             // The first source the font loads from, as the browser's @font-face falls back through `src`.
             let data = font["src"].as_array().into_iter().flatten().find_map(|source| {
-                let data = std::fs::read(folder.join(source["path"].as_str()?)).ok()?;
+                let data = vfs::fs::read(folder.join(source["path"].as_str()?)).ok()?;
                 match source["format"].as_str()? {
                     "woff" => wuff::decompress_woff1(&data).ok(),
                     "woff2" => wuff::decompress_woff2(&data).ok(),

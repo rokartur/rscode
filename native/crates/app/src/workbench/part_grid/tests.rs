@@ -23,7 +23,7 @@ pub(in crate::workbench) fn open<'a>(folder: Option<PathBuf>, stores: &Stores, c
     let (profile, workspace) = (stores.profile.clone(), stores.workspace.clone());
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root, folder.map(Workspace::folder), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), std::env::temp_dir().join("code-gpui-part-grid-keybindings.json"));
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), vfs::env::temp_dir().join("code-gpui-part-grid-keybindings.json"));
         workbench.restore_profile_state(profile.clone(), profile);
         workbench.restore_workspace_state(workspace);
         workbench
@@ -135,8 +135,8 @@ fn the_panel_sash_drags_back_a_snapped_editor_and_a_hidden_panel(cx: &mut TestAp
 #[gpui::test]
 fn dragging_the_side_bar_sash_resizes_it_stores_the_size_and_past_half_its_minimum_hides_it(cx: &mut TestAppContext) {
     let stores = stores();
-    let dir = std::env::temp_dir().join(format!("code-gpui-part-grid-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-part-grid-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let (workbench, window_cx) = open(Some(dir.clone()), &stores, cx);
     let side_bar_width = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.part_grid.grid.as_ref().unwrap().part_bounds(Part::SideBar).map_or(0., |bounds| bounds[2]));
     let width = side_bar_width(window_cx);
@@ -154,14 +154,14 @@ fn dragging_the_side_bar_sash_resizes_it_stores_the_size_and_past_half_its_minim
     window_cx.simulate_mouse_move(sash - point(px(width + 40. - 80.), px(0.)), MouseButton::Left, Modifiers::none());
     window_cx.simulate_mouse_up(sash - point(px(width + 40. - 80.), px(0.)), MouseButton::Left, Modifiers::none());
     assert!(!side_bar_visible(&workbench, window_cx));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[gpui::test]
 fn explorer_pane_headers_toggle_with_the_mouse_and_keys_and_their_state_is_restored(cx: &mut TestAppContext) {
     let stores = stores();
-    let dir = std::env::temp_dir().join(format!("code-gpui-view-panes-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-view-panes-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let collapsed = |stores: &Stores, id: &str| {
         let state: serde_json::Value = serde_json::from_str(stores.workspace.lock().unwrap().get("workbench.explorer.views.state").unwrap()).unwrap();
         state[id]["collapsed"].as_bool().unwrap()
@@ -188,7 +188,7 @@ fn explorer_pane_headers_toggle_with_the_mouse_and_keys_and_their_state_is_resto
     window_cx.simulate_click(point(px(150.), px(35. + 1. + 32. + 14.)), Modifiers::none());
     assert!(!collapsed(&stores, "workbench.explorer.fileView"));
     assert!(collapsed(&stores, "outline"));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[gpui::test]
@@ -243,8 +243,8 @@ fn the_panel_moves_and_aligns_and_comes_back_where_it_was(cx: &mut TestAppContex
 #[gpui::test]
 fn zen_mode_hides_the_parts_and_puts_back_the_ones_it_hid(cx: &mut TestAppContext) {
     let stores = stores();
-    let dir = std::env::temp_dir().join(format!("code-gpui-zen-mode-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-zen-mode-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let (workbench, window_cx) = open(Some(dir.clone()), &stores, cx);
     let shown = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.is_part_visible(Part::SideBar), workbench.is_part_visible(Part::ActivityBar), workbench.is_status_bar_visible()));
     assert_eq!(shown(window_cx), (true, true, true));
@@ -263,21 +263,21 @@ fn zen_mode_hides_the_parts_and_puts_back_the_ones_it_hid(cx: &mut TestAppContex
     assert!(!reopened.read_with(window_cx, |workbench, _| workbench.is_main_editor_centered()));
 
     // The first escape reaches a focused text editor first, the chord still completes.
-    std::fs::write(dir.join("notes.txt"), "text\n").unwrap();
+    vfs::fs::write(dir.join("notes.txt"), "text\n").unwrap();
     reopened.update_in(window_cx, |workbench, window, cx| workbench.open_file(dir.join("notes.txt"), true, window, cx));
     window_cx.run_until_parked();
     window_cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k z"));
     assert!(reopened.read_with(window_cx, |workbench, _| workbench.zen_mode.active));
     window_cx.simulate_keystrokes("escape escape");
     assert!(reopened.read_with(window_cx, |workbench, _| !workbench.zen_mode.active));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[gpui::test]
 fn maximizing_the_secondary_side_bar_hides_the_other_parts_and_restore_brings_them_back(cx: &mut TestAppContext) {
     let stores = stores();
-    let dir = std::env::temp_dir().join(format!("code-gpui-auxiliary-maximized-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-auxiliary-maximized-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let (workbench, window_cx) = open(Some(dir.clone()), &stores, cx);
     window_cx.simulate_keystrokes(&crate::keybindings::primary_keys("alt-secondary-b"));
     let shown = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| [Part::SideBar, Part::Editor, Part::Panel, Part::AuxiliaryBar].map(|part| workbench.is_part_visible(part)));
@@ -305,7 +305,7 @@ fn maximizing_the_secondary_side_bar_hides_the_other_parts_and_restore_brings_th
     run("workbench.action.closeAuxiliaryBar", window_cx);
     assert_eq!(shown(window_cx), [true, true, false, false]);
     assert!(!workbench.read_with(window_cx, |workbench, _| workbench.is_auxiliary_bar_maximized()));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// layout.ts `showEditorIfHidden`: an editor opened under a maximized secondary side bar or panel brings the editor
@@ -314,10 +314,10 @@ fn maximizing_the_secondary_side_bar_hides_the_other_parts_and_restore_brings_th
 fn opening_an_editor_restores_a_maximized_part(cx: &mut TestAppContext) {
     let stores = stores();
     stores.workspace.lock().unwrap().set("workbench.panelpart.activepanelid", super::super::output_view::OUTPUT_VIEW_ID.to_string());
-    let dir = std::env::temp_dir().join(format!("code-gpui-maximized-open-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "a").unwrap();
-    std::fs::write(dir.join("b.txt"), "b").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-maximized-open-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "a").unwrap();
+    vfs::fs::write(dir.join("b.txt"), "b").unwrap();
     let (workbench, window_cx) = open(Some(dir.clone()), &stores, cx);
     let run = |command: &str, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
     let open_file = |name: &str, cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, cx| workbench.open_file_in_active_group("file", dir.join(name), true, window, cx));
@@ -332,7 +332,7 @@ fn opening_an_editor_restores_a_maximized_part(cx: &mut TestAppContext) {
     assert!(workbench.read_with(window_cx, |workbench, _| workbench.is_panel_maximized()));
     open_file("a.txt", window_cx);
     assert!(workbench.read_with(window_cx, |workbench, _| workbench.is_part_visible(Part::Editor) && !workbench.is_panel_maximized()));
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[gpui::test]
@@ -398,8 +398,8 @@ fn progress_at_a_view_container_badges_its_activity_bar_item(cx: &mut TestAppCon
 #[gpui::test]
 fn the_source_control_run_and_debug_and_extensions_items_open_their_views(cx: &mut TestAppContext) {
     use crate::workbench::search_view::SideBarView;
-    let dir = std::env::temp_dir().join(format!("code-gpui-activity-clicks-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-activity-clicks-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let (workbench, window_cx) = open(Some(dir.clone()), &stores(), cx);
     for (container, view) in [("workbench.view.scm", SideBarView::Scm), ("workbench.view.debug", SideBarView::Debug), ("workbench.view.extensions", SideBarView::Extensions)] {
         window_cx.run_until_parked();
@@ -407,7 +407,7 @@ fn the_source_control_run_and_debug_and_extensions_items_open_their_views(cx: &m
         window_cx.simulate_click(center, Modifiers::none());
         assert!(workbench.read_with(window_cx, |workbench, _| workbench.side_bar_view == view), "{container} opens its view");
     }
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// scm/browser/activity.ts `SCMActiveRepositoryController` count badge and extensionsViewlet.ts `StatusUpdater`: the
@@ -464,8 +464,8 @@ fn the_testing_item_spins_during_a_run_then_counts_failures(cx: &mut TestAppCont
 fn progress_at_a_view_container_shows_its_progress_bar_under_the_title(cx: &mut TestAppContext) {
     use std::time::Duration;
     let stores = stores();
-    let dir = std::env::temp_dir().join(format!("code-gpui-composite-progress-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-composite-progress-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
     let (workbench, window_cx) = open(Some(dir), &stores, cx);
     let bar = |window_cx: &mut VisualTestContext| {
         window_cx.run_until_parked();
@@ -496,8 +496,8 @@ fn progress_at_a_view_container_shows_its_progress_bar_under_the_title(cx: &mut 
 fn customize_layout_shows_the_layout_live_and_restores_the_defaults(cx: &mut TestAppContext) {
     use crate::main_thread_quick_open::Owner;
     use crate::quick_input::{Entry, Event};
-    let dir = std::env::temp_dir().join(format!("code-gpui-customize-layout-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-customize-layout-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let stores = stores();
     stores.workspace.lock().unwrap().set("workbench.panelpart.activepanelid", super::super::output_view::OUTPUT_VIEW_ID.to_string());
     let (workbench, window_cx) = open(Some(dir.clone()), &stores, cx);
@@ -573,14 +573,14 @@ fn customize_layout_shows_the_layout_live_and_restores_the_defaults(cx: &mut Tes
     assert_eq!(rows(window_cx).0[15..17], ["$(arrow-up) Top $(check)", "$(circle) Center"]);
     run("workbench.action.customizeLayout", window_cx);
     assert_eq!(picker(window_cx), None);
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// sidebarPart.ts `toggleActivityBarVisibility`: hiding remembers the location, showing restores it.
 #[gpui::test]
 fn toggling_the_activity_bar_restores_its_location(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("code-gpui-activity-bar-toggle-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-activity-bar-toggle-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let (workbench, window_cx) = open(Some(dir.clone()), &stores(), cx);
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
     workbench.update(window_cx, |workbench, _| *workbench.settings.lock().unwrap() = settings);
@@ -590,5 +590,5 @@ fn toggling_the_activity_bar_restores_its_location(cx: &mut TestAppContext) {
         locations.push(workbench.read_with(window_cx, |workbench, _| workbench.setting("workbench.activityBar.location")));
     }
     assert_eq!(locations, ["top", "hidden", "top"]);
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }

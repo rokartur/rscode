@@ -195,6 +195,9 @@ impl Workbench {
                 exthost::hide_console(&mut command);
                 command.arg("-ano").output().ok()?
             };
+            // The browser runs no process, so nothing lists the listeners and no port is freed.
+            #[cfg(target_family = "wasm")]
+            let listing = std::io::Result::<std::process::Output>::Err(std::io::ErrorKind::Unsupported.into()).ok()?;
             let listing = String::from_utf8_lossy(&listing.stdout).into_owned();
             let line = listing.lines().find(|line| line.contains(&port) && !line.trim().is_empty())?;
             let pid = capture_pid(line)?;
@@ -205,6 +208,8 @@ impl Workbench {
             };
             #[cfg(windows)]
             let _ = crate::ps::kill(pid as u32);
+            #[cfg(target_family = "wasm")]
+            let _ = pid;
             Some(())
         });
         cx.spawn_in(window, async move |workbench, cx| {
@@ -284,7 +289,7 @@ mod tests {
         let written = Rc::new(std::cell::RefCell::new(String::new()));
         let sink = written.clone();
         workbench.update_in(cx, |workbench, window, cx| {
-            let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+            let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: vfs::env::temp_dir(), ..Default::default() };
             let id = workbench.add_terminal(launch, None, window, cx);
             workbench.terminal_view.instance_mut(id).unwrap().process_input = Some(Box::new(move |data: &str| sink.borrow_mut().push_str(data)));
             let output = "fatal: The current branch feat has no upstream branch.\r\n\r\n    git push --set-upstream origin feat\r\n\r\n";

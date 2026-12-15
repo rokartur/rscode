@@ -47,11 +47,11 @@ fn reads_cursor_and_vscodium() {
 
 #[test]
 fn writes_into_the_profile_keeping_what_it_has() {
-    let root = std::env::temp_dir().join(format!("app-settings-import-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("snippets")).unwrap();
-    std::fs::write(root.join("settings.json"), "{\n\t// mine\n\t\"editor.fontSize\": 12,\n\t\"files.trimTrailingWhitespace\": true\n}").unwrap();
-    std::fs::write(root.join("keybindings.json"), "[\n\t{ \"key\": \"cmd+k cmd+t\", \"command\": \"workbench.action.selectTheme\" }\n]").unwrap();
+    let root = vfs::env::temp_dir().join(format!("app-settings-import-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&root);
+    vfs::fs::create_dir_all(root.join("snippets")).unwrap();
+    vfs::fs::write(root.join("settings.json"), "{\n\t// mine\n\t\"editor.fontSize\": 12,\n\t\"files.trimTrailingWhitespace\": true\n}").unwrap();
+    vfs::fs::write(root.join("keybindings.json"), "[\n\t{ \"key\": \"cmd+k cmd+t\", \"command\": \"workbench.action.selectTheme\" }\n]").unwrap();
     let configuration = config::service::Settings::load(config::registry::Registry::core(), root.join("User"), None).configuration;
     let target = Target { settings: &root.join("settings.json"), keybindings: &root.join("keybindings.json"), snippets_home: &root.join("snippets") };
 
@@ -60,35 +60,35 @@ fn writes_into_the_profile_keeping_what_it_has() {
     let written = write(&read(&source("Cursor")), &target, &configuration).unwrap();
     assert_eq!(written, Written { settings: 2, keybindings: 1, snippets: 0 });
 
-    let settings = std::fs::read_to_string(root.join("settings.json")).unwrap();
+    let settings = vfs::fs::read_to_string(root.join("settings.json")).unwrap();
     assert!(settings.contains("// mine"));
     let settings = json::parse(&settings, &mut Vec::new(), parse_options()).unwrap();
     assert_eq!(settings["editor.fontSize"], 15);
     assert_eq!(settings["files.trimTrailingWhitespace"], true);
     assert_eq!(settings["workbench.colorTheme"], "Monokai");
     assert_eq!(settings["editor.tabSize"], 2);
-    let keybindings = json::parse(&std::fs::read_to_string(root.join("keybindings.json")).unwrap(), &mut Vec::new(), parse_options()).unwrap();
+    let keybindings = json::parse(&vfs::fs::read_to_string(root.join("keybindings.json")).unwrap(), &mut Vec::new(), parse_options()).unwrap();
     assert_eq!(keybindings.as_array().unwrap().len(), 2);
-    assert!(root.join("snippets/rust.json").is_file());
-    std::fs::remove_dir_all(&root).unwrap();
+    assert!(vfs::is_file(root.join("snippets/rust.json")));
+    vfs::fs::remove_dir_all(&root).unwrap();
 }
 
 /// A profile without keybindings gets `keybindings.json` as the user wrote it: its comments stay.
 #[test]
 fn an_empty_profile_takes_keybindings_json_with_its_comments() {
-    let root = std::env::temp_dir().join(format!("app-settings-import-comments-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = vfs::env::temp_dir().join(format!("app-settings-import-comments-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&root);
+    vfs::fs::create_dir_all(&root).unwrap();
     let configuration = config::service::Settings::load(config::registry::Registry::core(), root.join("User"), None).configuration;
     let target = Target { settings: &root.join("settings.json"), keybindings: &root.join("keybindings.json"), snippets_home: &root.join("snippets") };
 
     let written = write(&Import { snippets: Vec::new(), ..read(&source("VS Code")) }, &target, &configuration).unwrap();
     assert_eq!(written.keybindings, 1);
-    let keybindings = std::fs::read_to_string(root.join("keybindings.json")).unwrap();
+    let keybindings = vfs::fs::read_to_string(root.join("keybindings.json")).unwrap();
     // jsonEdit.ts `removeProperty` formats the lines it touches: the entry before the removed one.
     let expected = "// Place your key bindings in this file to override the defaults\n[\n\t{\n\t\t\"key\": \"cmd+k cmd+t\",\n\t\t\"command\": \"workbench.action.selectTheme\"\n\t}\n]";
     assert_eq!(keybindings.trim_end(), expected);
-    std::fs::remove_dir_all(&root).unwrap();
+    vfs::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -104,32 +104,32 @@ fn finds_an_extensions_folder_by_extensions_json_else_by_its_manifest() {
 /// database is opened read-only.
 #[test]
 fn reads_the_disabled_extensions() {
-    let home = std::env::temp_dir().join(format!("app-settings-import-disabled-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
+    let home = vfs::env::temp_dir().join(format!("app-settings-import-disabled-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&home);
     let source = Source { name: "VS Code", user_dir: home.join("Code/User"), extensions_dir: home.join(".vscode/extensions"), shared_dir: home.join(".vscode-shared") };
-    std::fs::create_dir_all(source.user_dir.join("globalStorage")).unwrap();
-    std::fs::create_dir_all(&source.extensions_dir).unwrap();
-    std::fs::write(source.extensions_dir.join("extensions.json"), r#"[{ "identifier": { "id": "alpha.one" } }, { "identifier": { "id": "Beta.Two" } }]"#).unwrap();
+    vfs::fs::create_dir_all(source.user_dir.join("globalStorage")).unwrap();
+    vfs::fs::create_dir_all(&source.extensions_dir).unwrap();
+    vfs::fs::write(source.extensions_dir.join("extensions.json"), r#"[{ "identifier": { "id": "alpha.one" } }, { "identifier": { "id": "Beta.Two" } }]"#).unwrap();
     let database = source.user_dir.join("globalStorage/state.vscdb");
     storage::Storage::open(&database).set("extensionsIdentifiers/disabled", r#"[{ "id": "beta.two" }, { "id": "github.copilot-chat" }]"#.into());
-    let modified = std::fs::metadata(&database).unwrap().modified().unwrap();
+    let modified = vfs::fs::metadata(&database).unwrap().modified().unwrap();
 
     let import = read(&source);
     assert_eq!(import.extensions, ["alpha.one", "beta.two"]);
     assert_eq!(import.disabled_extensions, ["beta.two"]);
-    assert_eq!(std::fs::metadata(&database).unwrap().modified().unwrap(), modified);
-    std::fs::remove_dir_all(&home).unwrap();
+    assert_eq!(vfs::fs::metadata(&database).unwrap().modified().unwrap(), modified);
+    vfs::fs::remove_dir_all(&home).unwrap();
 }
 
 /// The recently opened list comes from the shared storage (`~/.vscode-shared`, VS Code 1.150), else from the global
 /// storage, where Cursor's older VS Code keeps it; remote entries and ones of no known kind are left out.
 #[test]
 fn reads_the_recently_opened_from_the_shared_storage_else_the_global_one() {
-    let home = std::env::temp_dir().join(format!("app-settings-import-recent-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
+    let home = vfs::env::temp_dir().join(format!("app-settings-import-recent-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&home);
     let source = Source { name: "VS Code", user_dir: home.join("Code/User"), extensions_dir: home.join(".vscode/extensions"), shared_dir: home.join(".vscode-shared") };
-    std::fs::create_dir_all(source.user_dir.join("globalStorage")).unwrap();
-    std::fs::create_dir_all(source.shared_dir.join("sharedStorage")).unwrap();
+    vfs::fs::create_dir_all(source.user_dir.join("globalStorage")).unwrap();
+    vfs::fs::create_dir_all(source.shared_dir.join("sharedStorage")).unwrap();
     let key = crate::recently_opened::STORAGE_KEY;
     storage::Storage::open(&source.user_dir.join("globalStorage/state.vscdb")).set(key, r#"{ "entries": [{ "folderUri": "file:///old" }] }"#.into());
     assert_eq!(read(&source).recently_opened, [json!({ "folderUri": "file:///old" })]);
@@ -137,5 +137,5 @@ fn reads_the_recently_opened_from_the_shared_storage_else_the_global_one() {
     let shared = r#"{ "entries": [{ "folderUri": "file:///a" }, { "fileUri": "file:///a/b.rs" }, { "folderUri": "vscode-remote://ssh-remote+box/srv" }, { "other": 1 }] }"#;
     storage::Storage::open(&source.shared_dir.join("sharedStorage/state.vscdb")).set(key, shared.into());
     assert_eq!(read(&source).recently_opened, [json!({ "folderUri": "file:///a" }), json!({ "fileUri": "file:///a/b.rs" })]);
-    std::fs::remove_dir_all(&home).unwrap();
+    vfs::fs::remove_dir_all(&home).unwrap();
 }

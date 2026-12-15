@@ -36,7 +36,7 @@ fn upstream(path: &str) -> PathBuf {
 }
 
 fn read(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    vfs::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
 fn repeated(path: &Path) -> String {
@@ -72,9 +72,9 @@ fn dark_modern() -> Theme {
 
 fn textmate_registry() -> Registry {
     let mut extensions = Vec::new();
-    for entry in std::fs::read_dir(upstream("extensions")).unwrap() {
+    for entry in vfs::fs::read_dir(upstream("extensions")).unwrap() {
         let location = entry.unwrap().path();
-        if let Ok(manifest) = std::fs::read_to_string(location.join("package.json")) {
+        if let Ok(manifest) = vfs::fs::read_to_string(location.join("package.json")) {
             extensions.push((location, serde_json::from_str::<Value>(&manifest).unwrap()));
         }
     }
@@ -150,7 +150,7 @@ fn lines_of(text: &str) -> Vec<String> {
 }
 
 fn typescript_grammar() -> Arc<Grammar> {
-    let wasm = std::fs::read(upstream(
+    let wasm = vfs::fs::read(upstream(
         "node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-typescript.wasm",
     ))
     .unwrap();
@@ -445,7 +445,7 @@ fn keystroke(c: &mut Criterion<BenchMeasurement>, fixture: &Fixture) {
 
 fn resident_kib() -> i64 {
     let output = std::process::Command::new("ps")
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .args(["-o", "rss=", "-p", &vfs::process::id().to_string()])
         .output()
         .unwrap();
     String::from_utf8(output.stdout).unwrap().trim().parse().unwrap()

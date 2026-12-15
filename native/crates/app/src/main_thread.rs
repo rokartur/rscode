@@ -75,7 +75,7 @@ impl MainThread for WorkbenchMainThread {
             // `DataTransferFileCache.resolveFileData`: the workbench names the transfer's file, its bytes are read here.
             ("MainThreadLanguageFeatures", "$resolvePasteFileData" | "$resolveDocumentOnDropFileData") => {
                 return Some(self.ask(proxy, method, args).and_then(|path| {
-                    std::fs::read(path.as_str().unwrap_or_default()).map(Reply::Buffer).map_err(|error| serialized_error(&error.to_string()))
+                    vfs::fs::read(path.as_str().unwrap_or_default()).map(Reply::Buffer).map_err(|error| serialized_error(&error.to_string()))
                 }));
             }
             _ if crate::main_thread_commands::path(proxy, method) != Some(Path::Blocking) => return None,

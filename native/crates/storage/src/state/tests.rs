@@ -7,11 +7,11 @@ use serde_json::{Value, json};
 use super::FileStorage;
 
 fn storage_file(test: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("vsctests-statemainservice-{}-{test}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("vsctests-statemainservice-{}-{test}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("storage.json");
-    std::fs::write(&file, "").unwrap();
+    vfs::fs::write(&file, "").unwrap();
     file
 }
 
@@ -89,7 +89,7 @@ fn used_after_close() {
     }
     service.close();
     service.set_item("some.key5", Some(json!("some.marker")));
-    let contents = std::fs::read_to_string(&file).unwrap();
+    let contents = vfs::fs::read_to_string(&file).unwrap();
     assert!(contents.contains("some.value1"));
     assert!(!contents.contains("some.marker"));
 }
@@ -102,7 +102,7 @@ fn closed_before_init() {
         service.set_item(&format!("some.key{index}"), Some(json!(format!("some.value{index}"))));
     }
     service.close();
-    assert_eq!(std::fs::read_to_string(&file).unwrap().len(), 0);
+    assert_eq!(vfs::fs::read_to_string(&file).unwrap().len(), 0);
 }
 
 #[test]
@@ -111,5 +111,5 @@ fn writes_json_stringify_with_four_spaces() {
     let mut service = FileStorage::open(&file);
     service.set_item("b", Some(json!({ "x": [1] })));
     service.set_item("a", Some(json!(true)));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n    \"b\": {\n        \"x\": [\n            1\n        ]\n    },\n    \"a\": true\n}");
+    assert_eq!(vfs::fs::read_to_string(&file).unwrap(), "{\n    \"b\": {\n        \"x\": [\n            1\n        ]\n    },\n    \"a\": true\n}");
 }

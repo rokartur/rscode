@@ -45,6 +45,9 @@ impl Workbench {
         if self.zen_mode.active && self.setting("zenMode.hideStatusBar") != json!(false) {
             return false;
         }
+        if self.editor_only_hides_bars() {
+            return false;
+        }
         self.setting("workbench.statusBar.visible") != json!(false)
     }
 
@@ -52,6 +55,10 @@ impl Workbench {
     /// zen mode's `enforcePartOptions` sets to `zenMode.showTabs` on the main part. Modal and panel groups keep tabs.
     pub(super) fn editor_show_tabs(&self) -> &'static str {
         let Some(part) = self.part_of_group(self.editors.id) else { return "multiple" };
+        // Full Screen View: no tab bar while the bars are away, and none for a single tab, which has nothing to switch to.
+        if self.editor_only_view.is_some() && part == super::editor_groups::MAIN_PART && (!self.editor_only_bars || self.editors.editors.len() < 2) {
+            return "none";
+        }
         let value = match self.zen_mode.active && part == super::editor_groups::MAIN_PART {
             true => self.setting("zenMode.showTabs"),
             false => self.setting("workbench.editor.showTabs"),

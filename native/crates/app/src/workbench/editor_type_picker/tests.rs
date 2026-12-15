@@ -33,13 +33,13 @@ fn markdown_editor_files_offer_their_editors_in_the_breadcrumbs(cx: &mut TestApp
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let markdown = scan_extension(&app_root.join("extensions/markdown-language-features"), true).unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-editor-type-picker-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-editor-type-picker-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let (a, b, code) = (dir.join("a.txt"), dir.join("b.txt"), dir.join("c.rs"));
-    std::fs::write(&a, "one\n").unwrap();
-    std::fs::write(&b, "two\n").unwrap();
-    std::fs::write(&code, "fn main() {}\n").unwrap();
+    vfs::fs::write(&a, "one\n").unwrap();
+    vfs::fs::write(&b, "two\n").unwrap();
+    vfs::fs::write(&code, "fn main() {}\n").unwrap();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -129,7 +129,7 @@ fn markdown_editor_files_offer_their_editors_in_the_breadcrumbs(cx: &mut TestApp
         workbench.editor_type_controls.borrow_mut().clear();
     });
     assert!(!shown(cx));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 fn editor(id: &str, universal_option: bool) -> (String, String, String, u8, bool) {

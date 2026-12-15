@@ -591,7 +591,7 @@ fn contributed_keybindings_use_the_platform_key() {
 #[test]
 fn menu_key_equivalents_follow_the_macos_layout() {
     let path = std::path::Path::new(env!("VSCODE_SRC")).join("src/vs/workbench/services/keybinding/test/node/mac_pt_pt.json");
-    let raw: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let raw: Value = serde_json::from_str(&vfs::fs::read_to_string(path).unwrap()).unwrap();
     let mapper = crate::keyboard_mapper::KeyboardMapper::new(false, &raw, false);
     let keystroke = |key: &str| parse_keybinding(key)[0].menu_keystroke_in(&mapper);
     assert_eq!(keystroke("cmd+[Equal]").as_deref(), Some("cmd-+"));

@@ -17,9 +17,9 @@ fn open(cx: &mut TestAppContext, supports_resolve: bool) -> (gpui::Entity<Workbe
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-rename-{}-{}", std::process::id(), crate::test_name()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "main();\nfunction main() {}\n").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-rename-{}-{}", vfs::process::id(), crate::test_name()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "main();\nfunction main() {}\n").unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -163,7 +163,7 @@ fn cmd_enter_previews_the_edit_and_apply_runs_its_file_and_text_edits(cx: &mut T
     let (workbench, cx, receiver) = open(cx, false);
     let uri = document_uri(&workbench, cx);
     let dir = Path::new(&crate::uri::json_fs_path(&uri)).parent().unwrap().to_path_buf();
-    std::fs::write(dir.join("main.txt"), "").unwrap();
+    vfs::fs::write(dir.join("main.txt"), "").unwrap();
     let file_uri = |name: &str| exthost::scan::file_uri(&dir.join(name));
     run(&workbench, cx, "editor.action.rename");
     workbench.update(cx, |workbench, _| workbench.rename.widget.as_mut().unwrap().input.set_value("start".into()));
@@ -182,7 +182,7 @@ fn cmd_enter_previews_the_edit_and_apply_runs_its_file_and_text_edits(cx: &mut T
     }
     cx.run_until_parked();
     assert_eq!(text(&workbench, cx), "start();\nfunction start() {}\n");
-    assert!(!dir.join("main.txt").exists() && dir.join("start.txt").exists(), "the file edit ran between the text edits");
+    assert!(!vfs::exists(dir.join("main.txt")) && vfs::exists(dir.join("start.txt")), "the file edit ran between the text edits");
 
     run(&workbench, cx, "undo");
     for message in receiver.try_iter() {
@@ -193,6 +193,6 @@ fn cmd_enter_previews_the_edit_and_apply_runs_its_file_and_text_edits(cx: &mut T
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt(), "the edit's elements are one group");
     assert_eq!(text(&workbench, cx), "main();\nfunction main() {}\n");
-    assert!(dir.join("main.txt").exists() && !dir.join("start.txt").exists(), "one undo takes back the file edit too");
-    std::fs::remove_file(dir.join("main.txt")).unwrap();
+    assert!(vfs::exists(dir.join("main.txt")) && !vfs::exists(dir.join("start.txt")), "one undo takes back the file edit too");
+    vfs::fs::remove_file(dir.join("main.txt")).unwrap();
 }

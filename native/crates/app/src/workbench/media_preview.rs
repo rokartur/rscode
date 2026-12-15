@@ -2,7 +2,7 @@
 //! in place of the text editor. Each draws its page in a webview panel without an extension.
 
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{Context, Window};
 use serde_json::{Value, json};
@@ -21,9 +21,17 @@ use crate::quick_input::{Entry, Event, Item, Kind, QuickInput};
 pub const IMAGE_PREVIEW_EDITOR_ID: &str = "imagePreview.previewEditor";
 const VIDEO_PREVIEW_EDITOR_ID: &str = "vscode.videoPreview";
 const AUDIO_PREVIEW_EDITOR_ID: &str = "vscode.audioPreview";
+/// The browser build's own: a PDF drawn by the browser (webview/web.rs `DomPreview`), where the desktop has the
+/// pdf-preview extension's custom editor.
+#[cfg(target_family = "wasm")]
+const PDF_PREVIEW_EDITOR_ID: &str = "rscode.pdfPreview";
 const IMAGE_PREVIEW_FILE_PATTERN: &str = "*.{jpg,jpe,jpeg,png,bmp,gif,ico,webp,avif,svg}";
 const VIDEO_PREVIEW_FILE_PATTERN: &str = "*.{mp4,webm}";
 const AUDIO_PREVIEW_FILE_PATTERN: &str = "*.{mp3,wav,ogg,oga}";
+/// The extensions of the file patterns above and the browser build's PDF preview.
+const PREVIEWED_EXTENSIONS: [&str; 17] = ["jpg", "jpe", "jpeg", "png", "bmp", "gif", "ico", "webp", "avif", "svg", "mp4", "webm", "mp3", "wav", "ogg", "oga", "pdf"];
+const SHOW_RAW_DATA_COMMAND_ID: &str = "workbench.action.mediaPreview.showRawData";
+const SHOW_PREVIEW_COMMAND_ID: &str = "workbench.action.mediaPreview.showPreview";
 const SELECT_IMAGE_ZOOM_LEVEL_COMMAND_ID: &str = "imagePreview.selectZoomLevel";
 /// `webviewGenericCspSource`.
 const CSP_SOURCE: &str = "'self' https://*.vscode-cdn.net";
@@ -61,6 +69,12 @@ pub(super) struct MediaPreview {
     view_state: Value,
     /// The video shows in the modal part, opened by the player's fullscreen control (`_fullscreenGroup`).
     pub(super) expanded: bool,
+    /// The browser: the element of the page that draws the file while the preview shows.
+    #[cfg(target_family = "wasm")]
+    pub(super) dom: Option<std::rc::Rc<crate::webview::DomPreview>>,
+    /// The page a PDF was opened at: a search match's line is its page (search memory.rs).
+    #[cfg(target_family = "wasm")]
+    pub(super) page: Option<u32>,
 }
 
 /// The built-in previews as the editor resolver ranks them (`RegisteredEditorPriority.builtin`).
@@ -76,16 +90,23 @@ pub(super) fn media_preview_contributions() -> Vec<Contribution> {
         max_file_size: None,
         accessibility_help: None,
     };
-    vec![
+    #[allow(unused_mut, reason = "the browser build adds its PDF preview")]
+    let mut contributions = vec![
         contribution(IMAGE_PREVIEW_EDITOR_ID, "Image Preview", IMAGE_PREVIEW_FILE_PATTERN),
         contribution(VIDEO_PREVIEW_EDITOR_ID, "Video Preview", VIDEO_PREVIEW_FILE_PATTERN),
         contribution(AUDIO_PREVIEW_EDITOR_ID, "Audio Preview", AUDIO_PREVIEW_FILE_PATTERN),
-    ]
+    ];
+    #[cfg(target_family = "wasm")]
+    contributions.push(contribution(PDF_PREVIEW_EDITOR_ID, "PDF Preview", "*.pdf"));
+    contributions
 }
 
 pub(super) fn media_kind(editor_id: &str) -> Option<MediaKind> {
     match editor_id {
         IMAGE_PREVIEW_EDITOR_ID => Some(MediaKind::Image),
+        // Placed and switched as an image's preview is; the page element tells the kinds apart by the file's type.
+        #[cfg(target_family = "wasm")]
+        PDF_PREVIEW_EDITOR_ID => Some(MediaKind::Image),
         VIDEO_PREVIEW_EDITOR_ID => Some(MediaKind::Video),
         AUDIO_PREVIEW_EDITOR_ID => Some(MediaKind::Audio),
         _ => None,
@@ -101,6 +122,16 @@ impl Workbench {
                 workbench.show_zoom_level_picker(window, cx);
             }
             Outcome::done()
+        });
+        // The browser build's switch in the editor title, for every file a preview shows: the raw data in the text
+        // editor, and back.
+        self.commands.register(SHOW_RAW_DATA_COMMAND_ID, |workbench, _, window, cx| workbench.reopen_active_editor_with(Some("default".into()), window, cx));
+        self.commands.register(SHOW_PREVIEW_COMMAND_ID, |workbench, _, window, cx| {
+            let preview = workbench.editors.active().and_then(|editor| workbench.custom_editor_for(&editor.document().scheme, &editor.document().path));
+            match preview.filter(|view_type| media_kind(view_type).is_some()) {
+                Some(view_type) => workbench.reopen_active_editor_with(Some(view_type), window, cx),
+                None => Outcome::done(),
+            }
         });
         // mediaPreviewActions.ts: reopening as text or as preview are offered for SVG files.
         self.commands.register("imagePreview.reopenAsText", |workbench, _, window, cx| workbench.reopen_active_editor_with(Some("default".into()), window, cx));
@@ -129,7 +160,7 @@ impl Workbench {
                 let retain = kind != MediaKind::Image;
                 let custom = Some(CustomEditor { resource: resource.clone(), resolved: true, backup_id: None, navigation: super::custom_editors::Navigation::None, diff: None });
                 let mut panel = WebviewPanel::new(handle.clone(), WEBVIEW_PANEL_SCHEME.into(), placeholder, view_type, title, &Value::Null, roots, retain, custom);
-                let media = MediaPreview { kind, resource: media_resource.clone(), file_size: None, git_lfs: false, scale: Value::Null, dimensions: None, view_state: Value::Null, expanded: false };
+                let media = MediaPreview { kind, resource: media_resource.clone(), file_size: None, git_lfs: false, scale: Value::Null, dimensions: None, view_state: Value::Null, expanded: false, #[cfg(target_family = "wasm")] dom: None, #[cfg(target_family = "wasm")] page: None };
                 panel.media = Some(media);
                 panel.allow_fullscreen = self.can_open_media_fullscreen(kind);
                 self.webview_panels.panels.push(panel);
@@ -139,6 +170,15 @@ impl Workbench {
                 handle
             }
         };
+        #[cfg(target_family = "wasm")]
+        if let Some(page) = options["selection"]["startLineNumber"].as_u64()
+            && let Some(media) = self.webview_panels.panels.iter_mut().find(|panel| panel.handle == handle).and_then(|panel| panel.media.as_mut())
+        {
+            media.page = Some(page as u32);
+            if let Some(dom) = &media.dom {
+                dom.show_page(page as u32);
+            }
+        }
         let (_, index) = self.webview_editor_group(&handle).expect("the preview's editor is open");
         self.editors.activate(index);
         if options["pinned"] == true {
@@ -298,6 +338,24 @@ impl Workbench {
             entries.push((format_size(size), "", "", "status.mediaPreview.fileSize"));
         }
         entries
+    }
+
+    /// The browser build's context keys of its preview switch: `mediaPreviewShown` on a preview, `mediaPreviewAvailable`
+    /// on the text editor of a file a preview shows.
+    pub(super) fn media_switch_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+        if !cfg!(target_family = "wasm") {
+            return;
+        }
+        let Some(editor) = self.editors.active() else { return };
+        if self.active_media_preview().is_some() {
+            context.insert("mediaPreviewShown".into(), json!(true));
+            return;
+        }
+        let document = editor.document();
+        let extension = document.path.extension().and_then(|extension| extension.to_str()).unwrap_or_default().to_ascii_lowercase();
+        if document.scheme == "file" && PREVIEWED_EXTENSIONS.contains(&extension.as_str()) {
+            context.insert("mediaPreviewAvailable".into(), json!(true));
+        }
     }
 
     fn active_media_preview(&self) -> Option<&MediaPreview> {
@@ -575,7 +633,7 @@ mod tests {
     fn fills_every_placeholder_of_the_pages() {
         for kind in [MediaKind::Image, MediaKind::Video, MediaKind::Audio] {
             for git_lfs in [false, true] {
-                let media = MediaPreview { kind, resource: files::Resource::file("/w/a.png"), file_size: None, git_lfs, scale: Value::Null, dimensions: None, view_state: json!({ "x": "</script>" }), expanded: false };
+                let media = MediaPreview { kind, resource: files::Resource::file("/w/a.png"), file_size: None, git_lfs, scale: Value::Null, dimensions: None, view_state: json!({ "x": "</script>" }), expanded: false, #[cfg(target_family = "wasm")] dom: None, #[cfg(target_family = "wasm")] page: None };
                 let page = media.page(&json!(true), &json!(false), true);
                 assert!(!page.contains("{{"), "{page}");
                 assert!(!page.contains("\"</script>"), "{page}");

@@ -21,7 +21,13 @@ pub fn running_bundle() -> Option<PathBuf> {
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn running_bundle() -> Option<PathBuf> {
     let folder = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    folder.join("resources/app").is_dir().then_some(folder)
+    vfs::is_dir(folder.join("resources/app")).then_some(folder)
+}
+
+/// The browser serves the app: there is no installed bundle to replace, so the update service stays disabled.
+#[cfg(target_family = "wasm")]
+pub fn running_bundle() -> Option<PathBuf> {
+    None
 }
 
 /// Squirrel.Mac's `<bundle id>.ShipIt` cache folder: the download (`update`, removed at startup) and the helper's log.
@@ -54,9 +60,9 @@ pub fn check_writable(bundle: &Path) -> anyhow::Result<()> {
 pub fn verify_download(zip: &Path, sha256hash: &str, staging: &Path, installed: &Path) -> anyhow::Result<PathBuf> {
     check_sha256(zip, sha256hash)?;
     let extracted = staging.join("extracted");
-    let _ = std::fs::remove_dir_all(&extracted);
+    let _ = vfs::fs::remove_dir_all(&extracted);
     run(Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(zip).arg(&extracted)).context("Could not extract the update")?;
-    let mut entries = std::fs::read_dir(&extracted)?.collect::<Result<Vec<_>, _>>()?;
+    let mut entries = vfs::fs::read_dir(&extracted)?.collect::<Result<Vec<_>, _>>()?;
     let app = match entries.pop() {
         Some(entry) if entries.is_empty() && entry.path().extension().is_some_and(|extension| extension == "app") && entry.file_type()?.is_dir() => entry.path(),
         _ => bail!("The update zip does not hold exactly one app bundle"),
@@ -75,7 +81,7 @@ pub fn check_sha256(path: &Path, sha256hash: &str) -> anyhow::Result<()> {
 }
 
 fn sha256_file(path: &Path) -> anyhow::Result<String> {
-    let mut file = std::fs::File::open(path)?;
+    let mut file = vfs::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; 1 << 20];
     loop {
@@ -141,9 +147,9 @@ pub const APPLY_UPDATE: &str = "--apply-update";
 #[cfg(unix)]
 pub fn spawn_helper(staged: &Path, installed: &Path, relaunch: bool) -> anyhow::Result<()> {
     use std::os::unix::process::CommandExt;
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(shipit_dir().join("ShipIt_stderr.log"))?;
+    let log = vfs::fs::OpenOptions::new().create(true).append(true).open(shipit_dir().join("ShipIt_stderr.log"))?;
     let mut command = Command::new(std::env::current_exe()?);
-    command.arg(APPLY_UPDATE).arg(std::process::id().to_string()).arg(staged).arg(installed);
+    command.arg(APPLY_UPDATE).arg(vfs::process::id().to_string()).arg(staged).arg(installed);
     if relaunch {
         command.arg("--relaunch").args(std::env::args_os().skip(1));
     }
@@ -171,7 +177,7 @@ pub fn apply_update(args: &[String]) -> anyhow::Result<()> {
         log(format!("relaunched {}", executable.display()));
     }
     if swapped.is_ok() {
-        std::fs::remove_dir_all(&aside)?;
+        vfs::fs::remove_dir_all(&aside)?;
     }
     swapped
 }
@@ -195,6 +201,17 @@ pub fn spawn_helper(setup: &Path, _installed: &Path, relaunch: bool) -> anyhow::
         .spawn()
         .with_context(|| format!("running {}", setup.display()))?;
     Ok(())
+}
+
+/// The browser starts no process: no update is installed.
+#[cfg(target_family = "wasm")]
+pub fn spawn_helper(_staged: &Path, _installed: &Path, _relaunch: bool) -> anyhow::Result<()> {
+    bail!("an update cannot be installed in the browser")
+}
+
+#[cfg(target_family = "wasm")]
+fn wait_for_exit(_pid: u32) -> anyhow::Result<()> {
+    bail!("{APPLY_UPDATE} is the macOS helper: the browser has no process to wait for")
 }
 
 #[cfg(windows)]
@@ -223,15 +240,17 @@ fn bundle_executable(bundle: &Path) -> anyhow::Result<PathBuf> {
 /// Moves `installed` to `aside`, then `new` to `installed` (a copy with ditto across volumes); any failure after the
 /// first move puts the installed app back, so a failed update never leaves a broken install.
 pub fn replace(new: &Path, installed: &Path, aside: &Path) -> anyhow::Result<()> {
-    let _ = std::fs::remove_dir_all(aside);
-    std::fs::rename(installed, aside).with_context(|| format!("Could not move {} aside", installed.display()))?;
-    let moved = match std::fs::rename(new, installed) {
+    let _ = vfs::fs::remove_dir_all(aside);
+    vfs::fs::rename(installed, aside).with_context(|| format!("Could not move {} aside", installed.display()))?;
+    let moved = match vfs::fs::rename(new, installed) {
+        // wasm32's libc names no errno, and a page moves nothing across volumes.
+        #[cfg(not(target_family = "wasm"))]
         Err(error) if error.raw_os_error() == Some(libc::EXDEV) => run(Command::new("/usr/bin/ditto").arg(new).arg(installed)).map(drop),
         moved => moved.map_err(anyhow::Error::from),
     };
     let Err(error) = moved else { return Ok(()) };
-    let _ = std::fs::remove_dir_all(installed);
-    std::fs::rename(aside, installed).with_context(|| format!("Could not move the update in ({error:#}), nor {} back", aside.display()))?;
+    let _ = vfs::fs::remove_dir_all(installed);
+    vfs::fs::rename(aside, installed).with_context(|| format!("Could not move the update in ({error:#}), nor {} back", aside.display()))?;
     Err(error).context("Could not move the update in; the installed app was put back")
 }
 

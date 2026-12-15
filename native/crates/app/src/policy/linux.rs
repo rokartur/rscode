@@ -9,7 +9,7 @@ pub const WATCHED_PATH: &str = "/etc/vscode/policy.json";
 
 /// FilePolicyService `read()`: the file's object, empty when the file is missing; any other failure is logged.
 pub(super) fn read_policy_file(path: &Path) -> Map<String, Value> {
-    let text = match std::fs::read_to_string(path) {
+    let text = match vfs::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Map::new(),
         Err(error) => {
@@ -58,11 +58,11 @@ mod tests {
 
     #[test]
     fn the_policy_file_is_read_as_an_object_and_missing_or_malformed_reads_empty() {
-        let file = std::env::temp_dir().join(format!("rscode-policy-{}.json", std::process::id()));
+        let file = vfs::env::temp_dir().join(format!("rscode-policy-{}.json", vfs::process::id()));
         assert!(read_policy_file(&file).is_empty());
-        std::fs::write(&file, "[1]").unwrap();
+        vfs::fs::write(&file, "[1]").unwrap();
         assert!(read_policy_file(&file).is_empty());
-        std::fs::write(&file, r#"{ "UpdateMode": "none", "Other": [1] }"#).unwrap();
+        vfs::fs::write(&file, r#"{ "UpdateMode": "none", "Other": [1] }"#).unwrap();
         assert_eq!(serde_json::Value::Object(read_policy_file(&file)), json!({ "UpdateMode": "none", "Other": [1] }));
     }
 }

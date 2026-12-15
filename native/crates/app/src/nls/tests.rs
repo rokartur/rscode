@@ -96,15 +96,15 @@ fn chinese_locales() {
 
 #[test]
 fn argv_locale_is_written_and_cleared() {
-    let file = std::env::temp_dir().join(format!("rscode-argv-locale-{}/argv.json", std::process::id()));
-    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    let file = vfs::env::temp_dir().join(format!("rscode-argv-locale-{}/argv.json", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(file.parent().unwrap());
     let options = |_: &str| FormattingOptions { tab_size: 4, insert_spaces: false, eol: "\n".into() };
     write_argv_locale(&file, Some("fr"), options).unwrap();
     assert_eq!(user_locale(None, &file), "fr");
     assert_eq!(user_locale(Some("DE"), &file), "de", "--locale wins");
     write_argv_locale(&file, None, options).unwrap();
-    assert!(!std::fs::read_to_string(&file).unwrap().contains("locale"));
-    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    assert!(!vfs::fs::read_to_string(&file).unwrap().contains("locale"));
+    vfs::fs::remove_dir_all(file.parent().unwrap()).unwrap();
 }
 
 /// Chromium's locale on Windows is a BCP 47 tag of the UI language (`en-US`, `pl-PL`).

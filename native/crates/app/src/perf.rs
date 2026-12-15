@@ -3,7 +3,7 @@
 //! (workbench/perf_view.rs) reads them. Global as upstream's `vs/base/common/performance` is.
 
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 

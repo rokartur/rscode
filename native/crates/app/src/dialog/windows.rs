@@ -66,7 +66,7 @@ pub fn show(owner: HWND, level: PromptLevel, message: &str, detail: Option<&str>
 #[cfg(test)]
 pub(crate) fn wait_for_dialog(title: &str) -> HWND {
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GW_CHILD, GetWindow};
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = web_time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
         // SAFETY: a lookup by class and title, whose strings outlive the call.
         let found = unsafe { FindWindowW(windows::core::w!("#32770"), &HSTRING::from(title)) };
@@ -74,7 +74,7 @@ pub(crate) fn wait_for_dialog(title: &str) -> HWND {
         if let Ok(window) = found && unsafe { GetWindow(window, GW_CHILD) }.is_ok() {
             return window;
         }
-        assert!(std::time::Instant::now() < deadline, "no dialog titled {title}");
+        assert!(web_time::Instant::now() < deadline, "no dialog titled {title}");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }

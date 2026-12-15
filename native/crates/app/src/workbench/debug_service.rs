@@ -1011,7 +1011,7 @@ impl Workbench {
         }
         let Some(path) = frame.path() else { return };
         let path = PathBuf::from(path);
-        if !path.is_file() {
+        if !vfs::is_file(&path) {
             return;
         }
         let editor_focused = self.editor_focus.is_focused(window);
@@ -2199,9 +2199,9 @@ mod tests {
             workbench.skip_dialogs = true;
             workbench
         });
-        let dir = std::env::temp_dir().join(format!("code-gpui-guess-debugger-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("notes.txt"), "notes").unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-guess-debugger-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&dir).unwrap();
+        vfs::fs::write(dir.join("notes.txt"), "notes").unwrap();
         workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("notes.txt"), true, window, cx));
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.debug.start", Vec::new(), window, cx)));
         for _ in 0..5 {
@@ -2213,7 +2213,7 @@ mod tests {
             }
         }
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.search.value.clone()), "@category:debuggers 'Plain Text'");
-        std::fs::remove_dir_all(dir).unwrap();
+        vfs::fs::remove_dir_all(dir).unwrap();
     }
 
     /// debugSession.ts `handleStop`: `openOnDebugBreak` opens the view only for a `breakpoint` stop, and not with `suppressDebugView`.

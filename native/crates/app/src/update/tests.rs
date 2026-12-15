@@ -158,8 +158,8 @@ fn config(update_url: String, bundle: &std::path::Path) -> Config {
 }
 
 fn writable_bundle(name: &str) -> PathBuf {
-    let bundle = std::env::temp_dir().join(format!("rscode-service-{name}-{}/RSCode.app", std::process::id()));
-    std::fs::create_dir_all(&bundle).unwrap();
+    let bundle = vfs::env::temp_dir().join(format!("rscode-service-{name}-{}/RSCode.app", vfs::process::id()));
+    vfs::fs::create_dir_all(&bundle).unwrap();
     bundle
 }
 
@@ -209,7 +209,7 @@ fn an_explicit_check_without_an_update_says_so_once(cx: &mut gpui::TestAppContex
 #[cfg(target_os = "macos")]
 fn a_read_only_bundle_fails_the_check_with_squirrels_message_when_explicit(cx: &mut gpui::TestAppContext) {
     let bundle = PathBuf::from("/System/Applications/Calculator.app");
-    let (service, events) = service_with(Ok(Config { bundle, staging: std::env::temp_dir().join("rscode-service-unused"), ..config("http://127.0.0.1:9".into(), std::path::Path::new("/unused")) }), cx);
+    let (service, events) = service_with(Ok(Config { bundle, staging: vfs::env::temp_dir().join("rscode-service-unused"), ..config("http://127.0.0.1:9".into(), std::path::Path::new("/unused")) }), cx);
     service.update(cx, |service, cx| {
         service.reconfigure("manual", "latest", cx);
         service.check_for_updates(false, cx);
@@ -359,7 +359,7 @@ fn a_user_setup_install_downloads_the_setup_of_its_feed(cx: &mut gpui::TestAppCo
     }
     let State::Ready { app, .. } = service.read_with(cx, |service, _| service.state().clone()) else { panic!("not ready") };
     assert_eq!(app, bundle.with_file_name("staging").join("RSCodeSetup-bbbb.exe"));
-    assert_eq!(std::fs::read_to_string(&app).unwrap(), setup);
+    assert_eq!(vfs::fs::read_to_string(&app).unwrap(), setup);
     assert_eq!(paths.try_iter().collect::<Vec<_>>(), [format!("/latest/download/{platform}.json"), "/latest/download/RSCodeUserSetup.exe".to_owned()]);
 }
 

@@ -128,9 +128,9 @@ fn restricted_settings_in_an_untrusted_workspace_get_a_warning() {
 fn an_untrusted_setting_offers_to_manage_workspace_trust(cx: &mut gpui::TestAppContext) {
     let app_root = std::path::Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-untrusted-setting-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join(".vscode")).unwrap();
-    std::fs::write(dir.join(".vscode/settings.json"), "{\n\t\"test.restricted\": \"\"\n}").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-untrusted-setting-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(dir.join(".vscode")).unwrap();
+    vfs::fs::write(dir.join(".vscode/settings.json"), "{\n\t\"test.restricted\": \"\"\n}").unwrap();
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(registry(), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|window, cx| {

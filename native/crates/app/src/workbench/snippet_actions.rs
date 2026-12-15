@@ -358,9 +358,9 @@ impl Workbench {
             let _ = workbench.update_in(cx, |workbench, window, cx| match pick {
                 ConfigurePick::Open(path) => workbench.open_snippets_file(path, window, cx),
                 ConfigurePick::CreateLanguage(path, label) => {
-                    if !path.exists() {
-                        let _ = std::fs::create_dir_all(path.parent().expect("in the snippets folder"));
-                        if let Err(error) = std::fs::write(&path, language_snippets_template(&label)) {
+                    if !vfs::exists(&path) {
+                        let _ = vfs::fs::create_dir_all(path.parent().expect("in the snippets folder"));
+                        if let Err(error) = vfs::fs::write(&path, language_snippets_template(&label)) {
                             return workbench.notify_error(format!("Unable to write '{}': {error}", path.display()));
                         }
                     }
@@ -381,7 +381,7 @@ impl Workbench {
 
     /// `createSnippetFile`: the folder is created, then the name is asked and checked as typed.
     fn ask_snippet_file_name(&mut self, folder: PathBuf, scope: String, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = std::fs::create_dir_all(&folder);
+        let _ = vfs::fs::create_dir_all(&folder);
         let mut input = QuickInput::new(0, Kind::InputBox);
         input.placeholder = Some("Type snippet file name".into());
         let id = self.quick_inputs.add(input, Owner::SnippetFileName(SnippetFileInput { folder, scope }));
@@ -404,7 +404,7 @@ impl Workbench {
             Event::Accept(_) if snippet_file_name_error(&folder, &value).is_none() => {
                 self.hide_quick_input_by_id(id, window, cx);
                 let path = snippet_file_path(&folder, &value);
-                if let Err(error) = std::fs::write(&path, global_snippets_template(&scope)) {
+                if let Err(error) = vfs::fs::write(&path, global_snippets_template(&scope)) {
                     return self.notify_error(format!("Unable to write '{}': {error}", path.display()));
                 }
                 self.open_snippets_file(path, window, cx);
@@ -522,7 +522,7 @@ fn snippet_file_name_error(folder: &Path, name: &str) -> Option<String> {
     if !crate::file_actions::is_valid_basename(name) {
         return Some(format!("'{name}' is not a valid file name"));
     }
-    if snippet_file_path(folder, name).exists() {
+    if vfs::exists(snippet_file_path(folder, name)) {
         return Some(format!("'{name}' already exists"));
     }
     None
@@ -610,11 +610,11 @@ mod tests {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = load_theme(&[themes], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("code-gpui-snippet-actions-{}-{}", std::process::id(), crate::test_name()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("User/snippets")).unwrap();
-        std::fs::write(dir.join("a.txt"), "word").unwrap();
-        std::fs::write(dir.join("User/snippets/plaintext.json"), r#"{ "Bold": { "prefix": "b", "body": "<b>$TM_SELECTED_TEXT</b>" }, "Plain": { "prefix": "p", "body": "plain" }, "Wrap": { "prefix": "word", "body": "[$0]" } }"#).unwrap();
+        let dir = vfs::env::temp_dir().join(format!("code-gpui-snippet-actions-{}-{}", vfs::process::id(), crate::test_name()));
+        let _ = vfs::fs::remove_dir_all(&dir);
+        vfs::fs::create_dir_all(dir.join("User/snippets")).unwrap();
+        vfs::fs::write(dir.join("a.txt"), "word").unwrap();
+        vfs::fs::write(dir.join("User/snippets/plaintext.json"), r#"{ "Bold": { "prefix": "b", "body": "<b>$TM_SELECTED_TEXT</b>" }, "Plain": { "prefix": "p", "body": "plain" }, "Wrap": { "prefix": "word", "body": "[$0]" } }"#).unwrap();
         let workspace = config::workspace::Workspace::folder(dir.clone());
         let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
         let (workbench, cx) = cx.add_window_view(|window, cx| {
@@ -689,16 +689,16 @@ mod tests {
 
     #[test]
     fn snippet_file_names_get_the_extension_and_are_checked() {
-        let folder = std::env::temp_dir().join(format!("snippet-names-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("taken.code-snippets"), "{}").unwrap();
+        let folder = vfs::env::temp_dir().join(format!("snippet-names-{}", vfs::process::id()));
+        vfs::fs::create_dir_all(&folder).unwrap();
+        vfs::fs::write(folder.join("taken.code-snippets"), "{}").unwrap();
         assert_eq!(snippet_file_path(&folder, "mine"), folder.join("mine.code-snippets"));
         assert_eq!(snippet_file_path(&folder, "mine.code-snippets"), folder.join("mine.code-snippets"));
         assert_eq!(snippet_file_name_error(&folder, ""), Some("Invalid file name".into()));
         assert_eq!(snippet_file_name_error(&folder, "a/b"), Some("'a/b' is not a valid file name".into()));
         assert_eq!(snippet_file_name_error(&folder, "taken"), Some("'taken' already exists".into()));
         assert_eq!(snippet_file_name_error(&folder, "mine"), None);
-        std::fs::remove_dir_all(&folder).unwrap();
+        vfs::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

@@ -168,8 +168,8 @@ impl Workbench {
         let mut children: Vec<(String, PathBuf, bool)> = match self.folder.as_ref().filter(|tree| tree.provider_resource(&folder).is_some()) {
             Some(tree) => tree.listed_items(&folder),
             None => {
-                let Ok(entries) = std::fs::read_dir(&folder) else { return };
-                entries.flatten().map(|entry| (entry.file_name().to_string_lossy().into_owned(), entry.path(), entry.path().is_dir())).collect()
+                let Ok(entries) = vfs::fs::read_dir(&folder) else { return };
+                entries.flatten().map(|entry| (entry.file_name().to_string_lossy().into_owned(), entry.path(), vfs::is_dir(entry.path()))).collect()
             }
         };
         children.retain(|(name, _, _)| !crate::explorer::EXCLUDED_NAMES.contains(&name.as_str()));

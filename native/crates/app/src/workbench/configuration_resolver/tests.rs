@@ -18,12 +18,12 @@ use crate::workbench::Workbench;
 fn string_arguments_resolve_against_the_active_file_and_its_folder(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark 2026").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-resolver-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("project/src")).unwrap();
-    std::fs::write(dir.join("project/src/main.ts"), "let answer = 42;\n").unwrap();
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), "{ \"editor.tabSize\": 2 }").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-resolver-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("project/src")).unwrap();
+    vfs::fs::write(dir.join("project/src/main.ts"), "let answer = 42;\n").unwrap();
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
+    vfs::fs::write(dir.join("User/settings.json"), "{ \"editor.tabSize\": 2 }").unwrap();
     let folder = dir.join("project");
     let workspace = Workspace { file: None, folders: vec![WorkspaceFolder::file(folder.clone(), "project".into())], transient: false };
     let settings = Arc::new(Mutex::new(Settings::load(Registry::core(), dir.join("User"), Some(workspace.clone()))));
@@ -51,7 +51,7 @@ fn string_arguments_resolve_against_the_active_file_and_its_folder(cx: &mut Test
         let error = workbench.resolve_string_arguments(json!({ "query": "${workspaceFolder:missing}" })).unwrap_err();
         assert_eq!(error.message, "Variable workspaceFolder can not be resolved. No such folder 'missing'.");
     });
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Accepts the shown quick input as Enter does: the active item, or the typed value.
@@ -69,8 +69,8 @@ fn accept_quick_input(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::Visual
 fn interactive_variables_ask_in_order_and_remember_the_last_values(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark 2026").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-interactive-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-interactive-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(dir.join("User")).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::core(), dir.join("User"), None)));
     let (sender, _messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx));
@@ -129,7 +129,7 @@ fn interactive_variables_ask_in_order_and_remember_the_last_values(cx: &mut Test
     let stored = workbench.read_with(cx, |workbench, _| workbench.workspace_storage.lock().unwrap().get("configResolveInputLru").map(str::to_owned));
     // The second run's pick moved its value to the newest end.
     assert_eq!(stored.as_deref(), Some(r#"[["tasks.name","typed"],["tasks.pick","b"]]"#));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

@@ -54,11 +54,11 @@ pub fn icon_ids(id: &str) -> Vec<&str> {
 }
 
 fn read_aliases(mapping: &Path, icons: &Path) -> HashMap<String, String> {
-    let Ok(text) = std::fs::read_to_string(mapping) else { return HashMap::new() };
+    let Ok(text) = vfs::fs::read_to_string(mapping) else { return HashMap::new() };
     let groups: HashMap<String, Vec<String>> = serde_json::from_str(&text).expect("codicons mapping.json is a map of code points to names");
     let mut aliases = HashMap::new();
     for names in groups.into_values() {
-        let Some(file) = names.iter().find(|name| icons.join(format!("{name}.svg")).exists()) else { continue };
+        let Some(file) = names.iter().find(|name| vfs::exists(icons.join(format!("{name}.svg")))) else { continue };
         for name in &names {
             if name != file {
                 aliases.insert(name.clone(), file.clone());
@@ -97,7 +97,7 @@ mod tests {
         let mut code_points = std::collections::BTreeMap::new();
         let register = regex::Regex::new(r"register\('([\w-]+)', (?:0x([0-9a-fA-F]+)|'([\w-]+)')\)").unwrap();
         for file in ["src/vs/base/common/codiconsLibrary.ts", "src/vs/base/common/codicons.ts"] {
-            let source = std::fs::read_to_string(app_root.join(file)).unwrap();
+            let source = vfs::fs::read_to_string(app_root.join(file)).unwrap();
             for captures in register.captures_iter(&source) {
                 let code_point = match (captures.get(2), captures.get(3)) {
                     (Some(hex), _) => u32::from_str_radix(hex.as_str(), 16).unwrap(),
@@ -109,13 +109,13 @@ mod tests {
         }
         let registry: std::collections::HashMap<String, String> = serde_json::from_str(include_str!("icon_registry.json")).unwrap();
         let mapping: std::collections::HashMap<u32, Vec<String>> =
-            serde_json::from_str(&std::fs::read_to_string(app_root.join("node_modules/@vscode/codicons/src/template/mapping.json")).unwrap()).unwrap();
+            serde_json::from_str(&vfs::fs::read_to_string(app_root.join("node_modules/@vscode/codicons/src/template/mapping.json")).unwrap()).unwrap();
         let mut wrong = Vec::new();
         for id in code_points.keys().chain(registry.keys()) {
             let codicon = *super::icon_ids(id).last().unwrap();
             let path = super::svg_path(&app_root, crate::symbol_icons::svg_name(codicon));
             let file = path.file_stem().unwrap().to_string_lossy().into_owned();
-            if !path.exists() || !mapping[&code_points[codicon]].contains(&file) {
+            if !vfs::exists(&path) || !mapping[&code_points[codicon]].contains(&file) {
                 wrong.push(format!("{id}: {file}"));
             }
         }

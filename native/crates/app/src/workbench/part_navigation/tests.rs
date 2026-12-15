@@ -19,9 +19,9 @@ fn f6_walks_the_visible_parts(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-f6-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-f6-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "one\n").unwrap();
     let workspace = Workspace::open(dir.clone());
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -48,7 +48,7 @@ fn f6_walks_the_visible_parts(cx: &mut TestAppContext) {
     assert_eq!(walk("f6 f6 shift-f6 shift-f6", cx), [Some(Panel), Some(StatusBar), Some(Panel), Some(Editor)]);
     assert_eq!(walk("shift-f6 shift-f6", cx), [Some(SideBar), Some(ActivityBar)]);
     // Windows cannot remove a folder while the live workbench holds a file in it.
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// The browser's Tab order is the DOM order of the parts (workbench.ts `renderWorkbench`): title bar, activity bar,
@@ -58,9 +58,9 @@ fn tab_walks_the_parts_in_the_dom_order(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-tab-order-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-tab-order-{}", vfs::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "one\n").unwrap();
     let workspace = Workspace::open(dir.clone());
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -104,7 +104,7 @@ fn tab_walks_the_parts_in_the_dom_order(cx: &mut TestAppContext) {
     let back = ["Some(Editor)", "Some(SideBar)", "Some(ActivityBar)", "title bar", "Some(StatusBar)", "Some(Panel)", "Some(Editor)"];
     assert_eq!(walk("shift-tab", cx), back, "Shift+Tab from the editor");
     // Windows cannot remove a folder while the live workbench holds a file in it.
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// panelActions.ts: showing the panel focuses its active view; hiding it focuses the editor (layout.ts
@@ -114,9 +114,9 @@ fn toggle_panel_moves_focus(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-toggle-panel-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-toggle-panel-{}", std::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "one\n").unwrap();
     let workspace = Workspace::open(dir.clone());
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -144,7 +144,7 @@ fn toggle_panel_moves_focus(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(focused(cx), Some(FocusPart::Editor), "hiding the focused panel gives the editor back");
     // Windows cannot remove a folder while the live workbench holds a file in it.
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }
 
 /// layout.ts `setPanelHidden`: every way to hide the panel focuses the editor, here viewsService.ts `closeView` from
@@ -154,9 +154,9 @@ fn toggle_problems_gives_the_editor_the_focus(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-toggle-problems-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-toggle-problems-{}", std::process::id()));
+    vfs::fs::create_dir_all(&dir).unwrap();
+    vfs::fs::write(dir.join("a.txt"), "one\n").unwrap();
     let workspace = Workspace::open(dir.clone());
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -176,5 +176,5 @@ fn toggle_problems_gives_the_editor_the_focus(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(focused(cx), Some(FocusPart::Editor), "hiding the panel gives the editor the focus");
     // Windows cannot remove a folder while the live workbench holds a file in it.
-    let _ = std::fs::remove_dir_all(dir);
+    let _ = vfs::fs::remove_dir_all(dir);
 }

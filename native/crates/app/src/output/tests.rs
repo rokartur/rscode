@@ -5,13 +5,13 @@ use serde_json::json;
 use super::*;
 
 fn temp_file(name: &str, text: &str) -> PathBuf {
-    let file = std::env::temp_dir().join(format!("output-test-{}-{name}", std::process::id()));
-    std::fs::write(&file, text).unwrap();
+    let file = vfs::env::temp_dir().join(format!("output-test-{}-{name}", vfs::process::id()));
+    vfs::fs::write(&file, text).unwrap();
     file
 }
 
 fn append(file: &Path, text: &str) {
-    std::fs::OpenOptions::new().append(true).open(file).unwrap().write_all(text.as_bytes()).unwrap();
+    vfs::fs::OpenOptions::new().append(true).open(file).unwrap().write_all(text.as_bytes()).unwrap();
 }
 
 /// extHostOutput.ts `ExtHostOutputChannel`: clear and replace send the byte offset written so far as `till`.
@@ -34,9 +34,9 @@ fn a_channel_reads_its_file_from_the_reset_offset() {
     channel.reset(None);
     append(&file, "four");
     assert_eq!(channel.read_appended(), Content::Append("four".into()));
-    std::fs::write(&file, "x").unwrap();
+    vfs::fs::write(&file, "x").unwrap();
     assert_eq!(channel.read_appended(), Content::Reset("x".into()), "a shorter file restarts at 0");
-    std::fs::remove_file(file).unwrap();
+    vfs::fs::remove_file(file).unwrap();
 }
 
 #[test]

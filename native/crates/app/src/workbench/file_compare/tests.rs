@@ -13,12 +13,12 @@ use crate::workbench::Workbench;
 fn the_compare_commands_open_diff_editors(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-file-compare-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-file-compare-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(&dir).unwrap();
     let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
-    std::fs::write(&a, "one\ntwo\n").unwrap();
-    std::fs::write(&b, "one\nTWO\n").unwrap();
+    vfs::fs::write(&a, "one\ntwo\n").unwrap();
+    vfs::fs::write(&b, "one\nTWO\n").unwrap();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -74,5 +74,5 @@ fn the_compare_commands_open_diff_editors(cx: &mut TestAppContext) {
     assert_eq!(active_diff(cx), ("file".into(), a.clone(), b.clone(), "a.txt \u{2194} b.txt".into()));
     let original_cursor = workbench.read_with(cx, |workbench, _| workbench.editors.active_diff().unwrap().original_editor.as_ref().map(|editor| editor.selections[0].head));
     assert_eq!(original_cursor, Some(crate::editor::Position::new(0, 0)), "the original side has its own cursor, not a.txt's text editor's at (0, 1)");
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

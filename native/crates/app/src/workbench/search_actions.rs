@@ -337,7 +337,7 @@ impl Workbench {
     /// searchActionsFind.ts `searchWithFolderCommand` and searchView.ts `_searchWithIncludeOrExclude`: the folders of
     /// `resources` go into the include or exclude input of the Search view, or of a search editor by `search.mode`.
     fn search_with_folder(&mut self, resources: &[PathBuf], include: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let folders: Vec<PathBuf> = resources.iter().map(|path| if path.is_dir() { path.clone() } else { path.parent().unwrap_or(path).to_path_buf() }).collect();
+        let folders: Vec<PathBuf> = resources.iter().map(|path| if vfs::is_dir(&path) { path.clone() } else { path.parent().unwrap_or(path).to_path_buf() }).collect();
         let workspace_folders: Vec<_> = self.workspace().iter().flat_map(|workspace| &workspace.folders).map(|folder| (folder.fs_path().to_path_buf(), folder.name.clone())).collect();
         let workspace_folders: Vec<WorkspaceFolder> = workspace_folders.iter().map(|(path, name)| WorkspaceFolder { path, name }).collect();
         let workspace = search_paths::Workspace { folders: &workspace_folders, single_folder: workspace_folders.len() == 1 && self.workspace().is_some_and(|workspace| workspace.file.is_none()), home: None };
@@ -923,7 +923,7 @@ impl Workbench {
         let other_schemes: Vec<&Path> = self.workspace().iter().flat_map(|workspace| &workspace.folders).filter(|folder| folder.local_path().is_none()).map(|folder| folder.fs_path()).collect();
         query.folder_queries.retain(|folder_query| !other_schemes.contains(&folder_query.folder.as_path()));
         let searched = query.folder_queries.len();
-        query.folder_queries.retain(|folder_query| folder_query.folder.exists());
+        query.folder_queries.retain(|folder_query| vfs::exists(&folder_query.folder));
         if searched > 0 && query.folder_queries.is_empty() {
             let missing = search_paths::expanded_text_query(&pattern, &workspace, include, exclude, &options, &setting).map(|query| query.folder_queries[0].folder.clone());
             return Err(format!("Search path not found: {}", missing.unwrap_or_default().display()));

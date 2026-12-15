@@ -612,9 +612,9 @@ fn trust_editor_window<'a>(name: &str, cx: &'a mut gpui::TestAppContext) -> (Pat
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("old")).unwrap();
+    let dir = vfs::env::temp_dir().join(format!("code-gpui-{name}-{}", vfs::process::id()));
+    let _ = vfs::fs::remove_dir_all(&dir);
+    vfs::fs::create_dir_all(dir.join("old")).unwrap();
     let host = crate::host_sync::HostSync::new(std::sync::mpsc::channel().0);
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), host, cx));
     workbench.update_in(cx, |workbench, window, cx| {
@@ -644,7 +644,7 @@ fn edit_path_replaces_the_trusted_folder_on_enter_and_keeps_it_on_escape(cx: &mu
     cx.simulate_keystrokes("enter");
     assert_eq!(trusted(cx), [dir.join("new")]);
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.trust_editor.selected.clone()), Some(dir.join("new")));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 /// The root's keydown: Down from the editor focuses the header, Up from the header wraps to the trusted folders.
@@ -661,7 +661,7 @@ fn up_and_down_move_the_focus_between_the_sections(cx: &mut gpui::TestAppContext
     assert_eq!(focused(cx), Some(CONFIGURATION));
     cx.simulate_keystrokes("escape");
     assert_eq!(focused(cx), None);
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }
 
 #[cfg(test)]
@@ -682,7 +682,7 @@ fn trusted_entries_sort_workspace_files_last_and_mark_the_parents_of_the_window(
 #[gpui::test]
 fn add_folder_trusts_the_picked_folder_and_selects_its_row(cx: &mut gpui::TestAppContext) {
     let (dir, workbench, cx) = trust_editor_window("trust-add-folder", cx);
-    std::fs::create_dir_all(dir.join("new")).unwrap();
+    vfs::fs::create_dir_all(dir.join("new")).unwrap();
     let folder = dir.join("new").join("").to_string_lossy().into_owned();
     workbench.update_in(cx, |workbench, window, cx| {
         let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
@@ -700,5 +700,5 @@ fn add_folder_trusts_the_picked_folder_and_selects_its_row(cx: &mut gpui::TestAp
     let (trusted, selected) = workbench.read_with(cx, |workbench, _| (workbench.workspace_trust.trusted_paths().collect::<Vec<_>>(), workbench.trust_editor.selected.clone()));
     assert_eq!(trusted, [dir.join("old"), dir.join("new")]);
     assert_eq!(selected, Some(dir.join("new")));
-    std::fs::remove_dir_all(dir).unwrap();
+    vfs::fs::remove_dir_all(dir).unwrap();
 }

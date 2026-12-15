@@ -410,7 +410,7 @@ fn report_stale_line(line: usize, lines: usize) {
     eprintln!("{message}");
     if let Some(user_data) = crate::workbench::command_line::USER_DATA.get() {
         let file = exthost::session::window_logs_path(user_data).join("renderer.log");
-        let _ = std::fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut file| std::io::Write::write_all(&mut file, format!("[error] {message}\n").as_bytes()));
+        let _ = vfs::fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut file| std::io::Write::write_all(&mut file, format!("[error] {message}\n").as_bytes()));
     }
 }
 

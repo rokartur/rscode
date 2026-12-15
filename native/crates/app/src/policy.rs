@@ -19,6 +19,10 @@ pub use macos::{WATCHED_PATH, watch_policy_changes};
 mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{WATCHED_PATH, watch_policy_changes};
+#[cfg(target_family = "wasm")]
+mod web;
+#[cfg(target_family = "wasm")]
+pub use web::{WATCHED_PATH, watch_policy_changes};
 
 /// product.json `darwinBundleIdentifier`.
 pub const BUNDLE_IDENTIFIER: &str = "com.rokartur.rscode";
@@ -27,6 +31,7 @@ pub const BUNDLE_IDENTIFIER: &str = "com.rokartur.rscode";
 /// defines, read as the type `PolicyConfiguration.toPolicyDefinitionType` gives its setting.
 /// filePolicyService.ts on Linux reads any JSON value under a defined policy name: no bundle id, no type check.
 #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(unused_variables, reason = "only macOS reads the application's bundle id"))]
+#[cfg_attr(target_family = "wasm", allow(unused_variables, reason = "the browser reads no policy store"))]
 pub fn read_native_policies(registry: &Registry, application: &str) -> PolicyValues {
     #[cfg(target_os = "linux")]
     let file = linux::read_policy_file(std::path::Path::new(WATCHED_PATH));
@@ -41,6 +46,8 @@ pub fn read_native_policies(registry: &Registry, application: &str) -> PolicyVal
         let value = macos::read_preference(application, &name, kind);
         #[cfg(target_os = "windows")]
         let value = windows::read_policy(&name, kind);
+        #[cfg(target_family = "wasm")]
+        let value: Option<Value> = None;
         if let Some(value) = value {
             values.insert(name, value);
         }

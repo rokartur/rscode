@@ -25,9 +25,9 @@ fn item(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -
 /// window.ts: a folder inside the packaged app's installation folder shows the warning; the close button hides it.
 #[gpui::test]
 fn a_folder_in_the_installation_folder_shows_the_warning_until_closed(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("rscode-banner-{}", std::process::id()));
+    let dir = vfs::env::temp_dir().join(format!("rscode-banner-{}", vfs::process::id()));
     let folder = dir.join("RSCode.app/folder");
-    std::fs::create_dir_all(&folder).unwrap();
+    vfs::fs::create_dir_all(&folder).unwrap();
     let (workbench, cx) = workbench_on(config::workspace::Workspace::folder(folder), &dir, cx);
     assert_eq!(item(&workbench, cx), None, "run from the checkout the app is not installed");
     workbench.update(cx, |workbench, _| workbench.app_root = dir.join("RSCode.app").join(crate::product::BUNDLED_APP));
@@ -54,19 +54,19 @@ fn a_folder_in_the_installation_folder_shows_the_warning_until_closed(cx: &mut T
     assert_eq!(hover(cx), (None, false, true));
     workbench.update(cx, |workbench, cx| workbench.close_banner("appRootWarning.banner", None, cx));
     assert_eq!(item(&workbench, cx), None);
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// window.ts compares `folder.uri` with the installation folder's `file` URI (`extUri.isEqualOrParent`): a folder of
 /// another scheme at a path inside it shows no warning.
 #[gpui::test]
 fn a_folder_of_another_scheme_in_the_installation_folder_shows_no_warning(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("rscode-banner-vfs-{}", std::process::id()));
+    let dir = vfs::env::temp_dir().join(format!("rscode-banner-vfs-{}", vfs::process::id()));
     let folder = dir.join("RSCode.app/folder");
-    std::fs::create_dir_all(&folder).unwrap();
+    vfs::fs::create_dir_all(&folder).unwrap();
     let folders = vec![config::workspace::WorkspaceFolder::new(crate::vfs(&folder), "folder".into())];
     let (workbench, cx) = workbench_on(config::workspace::Workspace { file: None, folders, transient: false }, &dir, cx);
     workbench.update(cx, |workbench, _| workbench.app_root = dir.join("RSCode.app").join(crate::product::BUNDLED_APP));
     assert_eq!(item(&workbench, cx), None);
-    std::fs::remove_dir_all(&dir).unwrap();
+    vfs::fs::remove_dir_all(&dir).unwrap();
 }

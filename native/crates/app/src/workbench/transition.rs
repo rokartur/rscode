@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::hash::Hash;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use gpui::{IntoElement, Rgba, Styled, canvas};
 

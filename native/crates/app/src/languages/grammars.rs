@@ -46,9 +46,9 @@ impl TreeSitterGrammar {
         let root = app_root();
         let language_id = self.language_id;
         let wasm_path = root.join(format!("node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-{language_id}.wasm"));
-        let wasm = std::fs::read(&wasm_path).map_err(|error| format!("{}: {error}", wasm_path.display()))?;
+        let wasm = vfs::fs::read(&wasm_path).map_err(|error| format!("{}: {error}", wasm_path.display()))?;
         let highlights_path = root.join(format!("src/vs/editor/common/languages/highlights/{language_id}.scm"));
-        let highlights = std::fs::read_to_string(&highlights_path).map_err(|error| format!("{}: {error}", highlights_path.display()))?;
+        let highlights = vfs::fs::read_to_string(&highlights_path).map_err(|error| format!("{}: {error}", highlights_path.display()))?;
         let language = treesitter::load_language(language_id, &wasm).map_err(|error| error.to_string())?;
         // Without injections every token is in the model's language, so no id needs telling apart.
         treesitter::Grammar::new(treesitter::GrammarOptions { language_id, encoded_language_id: 1, language, highlights: &highlights }).map_err(|error| error.to_string())
