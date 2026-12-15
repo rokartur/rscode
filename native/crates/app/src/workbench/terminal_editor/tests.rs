@@ -907,6 +907,7 @@ fn processes_revive_as_the_revive_setting_and_the_shutdown_reason_ask() {
 
 /// terminalService.ts `_onBeforeShutdownAsync` on Linux and Windows: closing the only window with its close button
 /// quits the app, and its panel terminals are stored to revive on the next start as quitting stores them.
+#[cfg(not(target_os = "macos"))]
 #[gpui::test]
 fn closing_the_only_window_stores_its_terminals_to_revive(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
