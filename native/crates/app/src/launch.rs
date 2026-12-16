@@ -1,4 +1,4 @@
-//! launchMainService.ts and main.ts `claimInstance`: the first instance listens on `<user data>/<version>-main.sock`
+//! launchMainService.ts and main.ts `claimInstance`: the first instance listens on `<user data>/<version[..4]>-main.sock`
 //! (on Windows the pipe `\\.\pipe\<hash>-<version>-main-sock`); a later start with the same user data hands its
 //! arguments and working directory to it and exits.
 
@@ -27,7 +27,19 @@ pub fn socket_path(user_data: &Path) -> PathBuf {
     if cfg!(windows) {
         return windows_pipe_name(user_data, &crate::VERSION);
     }
-    user_data.join(format!("{}-main.sock", *crate::VERSION))
+    user_data.join(unix_socket_name(&crate::VERSION))
+}
+
+/// `createStaticIPCHandle` off Windows: `${version.substr(0, 4)}-main.sock`, so a long version never lengthens the path.
+fn unix_socket_name(version: &str) -> String {
+    let short: String = version.chars().take(4).collect();
+    format!("{short}-main.sock")
+}
+
+/// ipc.net.ts `validateIPCHandleLength`: the longest socket path `sockaddr_un` holds (103 bytes on macOS, 107 on Linux).
+fn handle_too_long(socket: &Path) -> bool {
+    let limit = if cfg!(target_os = "macos") { 103 } else { 107 };
+    !cfg!(windows) && socket.as_os_str().len() > limit
 }
 
 /// `createStaticIPCHandle` on Windows: the first 8 hex digits of the user data path's SHA-256.
@@ -72,6 +84,9 @@ pub fn request_main_diagnostics(socket: &Path) -> Option<crate::diagnostics::Mai
 
 /// The first instance: each second instance's launch, answered once it is read.
 pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
+    if handle_too_long(socket) {
+        eprintln!("[launch] the main socket path is longer than a unix socket allows, a second instance may fail to reach this one: {}", socket.display());
+    }
     #[cfg_attr(unix, expect(unused_mut, reason = "accept takes &mut on Windows"))]
     let mut listener = Listener::bind(socket).inspect_err(|error| eprintln!("[launch] listening on {}: {error}", socket.display())).ok()?;
     let (sender, receiver) = unbounded();
@@ -153,6 +168,19 @@ mod tests {
         // Node: createHash('sha256').update('C:\\Users\\Ann\\AppData\\Roaming\\RSCode').digest('hex').substr(0, 8)
         let name = windows_pipe_name(Path::new(r"C:\Users\Ann\AppData\Roaming\RSCode"), "1.147.0");
         assert_eq!(name, PathBuf::from(r"\\.\pipe\bce52311-1.147.0-main-sock"));
+    }
+
+    #[test]
+    fn the_unix_socket_name_keeps_four_characters_of_the_version_as_create_static_ipc_handle() {
+        assert_eq!(unix_socket_name("1.151.0"), "1.15-main.sock");
+        assert_eq!(unix_socket_name("1.9"), "1.9-main.sock");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_socket_path_over_the_sockaddr_limit_is_reported() {
+        assert!(!handle_too_long(Path::new("/tmp/1.15-main.sock")));
+        assert!(handle_too_long(&PathBuf::from(format!("/{}/1.15-main.sock", "a".repeat(120)))));
     }
 
     #[test]
