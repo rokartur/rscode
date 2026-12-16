@@ -1,0 +1,113 @@
+#!/bin/bash
+# sshd container for the Remote-SSH end-to-end run (port/fixtures/remote/README.md).
+#   remote-fixture up                       build the image, generate a key + ssh config, start on 127.0.0.1
+#   remote-fixture down                     remove the container and the generated key/config
+#   remote-fixture status                   container state and the ssh config path (exit 1 when not running)
+#   remote-fixture exec <cmd> [args...]     docker exec as `test` (VSR_FIXTURE_USER overrides)
+#   remote-fixture install-server <tarball> extract a build-reh tarball where open-remote-ssh looks for the server
+#   remote-fixture -h | --help              this text
+# State dir: $VSR_FIXTURE_DIR, else $XDG_RUNTIME_DIR/vsr-remote-fixture, else $TMPDIR/vsr-remote-fixture-<uid>.
+set -euo pipefail
+
+CTR=vsr-sshd
+IMG=vsr-sshd
+HOST=vsr-test
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ctx=$here/../fixtures/remote
+if [ -n "${VSR_FIXTURE_DIR:-}" ]; then state=$VSR_FIXTURE_DIR
+elif [ -n "${XDG_RUNTIME_DIR:-}" ]; then state=$XDG_RUNTIME_DIR/vsr-remote-fixture
+else state=${TMPDIR:-/tmp}/vsr-remote-fixture-$(id -u); fi
+
+usage() { sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+die() { echo "remote-fixture: $*" >&2; exit 1; }
+running() { [ "$(docker inspect -f '{{.State.Running}}' "$CTR" 2>/dev/null)" = true ]; }
+
+cmd_up() {
+	[ $# -eq 0 ] || { echo "up: unexpected argument: $1" >&2; exit 2; }
+	command -v docker >/dev/null || die "docker not found"
+	docker info >/dev/null 2>&1 || die "docker is not usable by this user (no sudo workaround)"
+	docker rm -f "$CTR" >/dev/null 2>&1 || true
+	rm -rf "$state"
+	(umask 077; mkdir -p "$state")
+	chmod 700 "$state"
+	ssh-keygen -q -t ed25519 -N '' -C vsr-fixture -f "$state/id_ed25519"
+	chmod 600 "$state/id_ed25519"
+	docker build -q -t "$IMG" "$ctx" >/dev/null
+	docker run -d --name "$CTR" -p 127.0.0.1::22 -e "VSR_AUTHORIZED_KEY=$(cat "$state/id_ed25519.pub")" "$IMG" >/dev/null
+	local port
+	port=$(docker port "$CTR" 22/tcp | sed -n 's/^127\.0\.0\.1://p' | head -1)
+	[ -n "$port" ] || die "container has no 127.0.0.1 port mapping"
+	cat > "$state/ssh_config" <<CFG
+Host $HOST
+  HostName 127.0.0.1
+  Port $port
+  User test
+  IdentityFile $state/id_ed25519
+  IdentitiesOnly yes
+  StrictHostKeyChecking accept-new
+  UserKnownHostsFile $state/known_hosts
+CFG
+	chmod 600 "$state/ssh_config"
+	local _
+	for _ in $(seq 30); do
+		ssh -F "$state/ssh_config" -o BatchMode=yes -o ConnectTimeout=2 "$HOST" true 2>/dev/null && { echo "$state/ssh_config"; return 0; }
+		sleep 1
+	done
+	docker logs "$CTR" >&2 || true
+	die "sshd did not accept the key within 30 s"
+}
+
+cmd_down() {
+	[ $# -eq 0 ] || { echo "down: unexpected argument: $1" >&2; exit 2; }
+	docker rm -f "$CTR" >/dev/null 2>&1 || true
+	rm -rf "$state"
+	echo "down: $CTR removed"
+}
+
+cmd_status() {
+	[ $# -eq 0 ] || { echo "status: unexpected argument: $1" >&2; exit 2; }
+	if running; then
+		echo "running: $CTR $(docker port "$CTR" 22/tcp | head -1)"
+		echo "ssh config: $state/ssh_config"
+	else
+		echo "not running"; exit 1
+	fi
+}
+
+cmd_exec() {
+	[ $# -ge 1 ] || { echo "exec: command required" >&2; exit 2; }
+	running || die "$CTR is not running (remote-fixture up)"
+	exec docker exec -u "${VSR_FIXTURE_USER:-test}" -w /home/test/proj "$CTR" "$@"
+}
+
+cmd_install_server() {
+	[ $# -eq 1 ] || { echo "install-server: exactly one tarball required" >&2; exit 2; }
+	local tb=$1
+	[ -f "$tb" ] || die "no such tarball: $tb"
+	running || die "$CTR is not running (remote-fixture up)"
+	local pj
+	pj=$(tar -xOzf "$tb" --wildcards '*/product.json' --no-wildcards-match-slash 2>/dev/null | head -c 1000000) || true
+	[ -n "$pj" ] || die "no top-level product.json in $tb"
+	local commit app data
+	commit=$(printf '%s' "$pj" | sed -n 's/.*"commit"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{7,\}\)".*/\1/p' | head -1)
+	app=$(printf '%s' "$pj" | sed -n 's/.*"serverApplicationName"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._-]*\)".*/\1/p' | head -1)
+	data=$(printf '%s' "$pj" | sed -n 's/.*"serverDataFolderName"[[:space:]]*:[[:space:]]*"\([A-Za-z0-9._-]*\)".*/\1/p' | head -1)
+	[ -n "$commit" ] && [ -n "$app" ] && [ -n "$data" ] || die "product.json lacks commit/serverApplicationName/serverDataFolderName"
+	local dir=/home/test/$data/bin/$commit
+	docker exec -u test "$CTR" mkdir -p "$dir"
+	docker exec -i -u test "$CTR" tar -xz -C "$dir" --strip-components 1 < "$tb"
+	docker exec -u test "$CTR" test -s "$dir/bin/$app" || die "$dir/bin/$app missing after extraction"
+	echo "installed: $dir (bin/$app)"
+}
+
+[ $# -ge 1 ] || { usage >&2; exit 2; }
+c=$1; shift
+case $c in
+	-h|--help) usage; exit 0 ;;
+	up) cmd_up "$@" ;;
+	down) cmd_down "$@" ;;
+	status) cmd_status "$@" ;;
+	exec) cmd_exec "$@" ;;
+	install-server) cmd_install_server "$@" ;;
+	*) echo "remote-fixture: unknown argument: $c" >&2; usage >&2; exit 2 ;;
+esac
