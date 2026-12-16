@@ -22,11 +22,32 @@ pub(super) fn line_text_pieces(runs: Vec<(Range<usize>, HighlightStyle)>, text: 
         if start < end || start_column == 0 {
             let piece_runs: Vec<_> = runs.iter().filter(|(range, _)| range.end > start && range.start < end).map(|(range, style)| (range.start.max(start) - start..range.end.min(end) - start, *style)).collect();
             let left = layout.char_x(start_column) * char_width;
-            pieces.push(div().absolute().top_0().left(px(left)).whitespace_nowrap().child(StyledText::new(rendered[start..end].to_string()).with_highlights(piece_runs)));
+            pieces.push(div().absolute().top_0().left(px(left)).whitespace_nowrap().child(code_text(rendered[start..end].to_string(), piece_runs)));
         }
         start_column = end_column;
     }
     pieces
+}
+
+/// viewLineRenderer.ts isolates RTL text in a left-to-right code line. GPUI infers the paragraph
+/// direction separately for each piece, so anchor it after splitting at injections and expanding tabs.
+pub(super) fn code_text(mut text: String, mut runs: Vec<(Range<usize>, HighlightStyle)>) -> StyledText {
+    keep_code_ltr(&mut text, &mut runs);
+    StyledText::new(text).with_highlights(runs)
+}
+
+fn keep_code_ltr(text: &mut String, runs: &mut [(Range<usize>, HighlightStyle)]) {
+    if text.is_ascii() || unicode_bidi::get_base_direction(text.as_str()) != unicode_bidi::Direction::Rtl {
+        return;
+    }
+    // Only the string passed to the shaper gets a zero-width left-to-right mark. Highlight offsets
+    // are bytes in that string; the model and LineLayout still count the original characters.
+    const LRM: char = '\u{200e}';
+    text.insert(0, LRM);
+    for (range, _) in runs {
+        range.start += LRM.len_utf8();
+        range.end += LRM.len_utf8();
+    }
 }
 
 /// viewLineRenderer.ts `_renderLine`: the line with each tab expanded to the tab stop after the injected chars
@@ -87,6 +108,33 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arabic_first_keeps_the_indent_on_the_left_and_the_identifier_on_the_right() {
+        let source = r#"    {"قانون:" + " " + ruletext}"#;
+        let mut text = source.to_string();
+        let mut runs = ["قانون", "ruletext"].map(|token| {
+            let start = source.find(token).unwrap();
+            (start..start + token.len(), HighlightStyle::default())
+        });
+        keep_code_ltr(&mut text, &mut runs);
+
+        let bidi = unicode_bidi::BidiInfo::new(&text, None);
+        let visual = bidi.reorder_line(&bidi.paragraphs[0], 0..text.len());
+        assert_eq!(visual.trim_start_matches('\u{200e}'), r#"    {"نوناق:" + " " + ruletext}"#);
+        assert_eq!(&text[runs[0].0.clone()], "قانون");
+        assert_eq!(&text[runs[1].0.clone()], "ruletext");
+    }
+
+    #[test]
+    fn a_latin_first_piece_needs_no_mark_even_with_rtl_text() {
+        let source = r#"const message = "سلام دنیا";"#;
+        let mut text = source.to_string();
+        let mut runs = [(0..5, HighlightStyle::default())];
+        keep_code_ltr(&mut text, &mut runs);
+        assert_eq!(text, source);
+        assert_eq!(runs[0].0, 0..5);
+    }
 
     #[test]
     fn a_tab_after_injected_chars_draws_to_their_tab_stop() {

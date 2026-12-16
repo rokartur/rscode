@@ -3,7 +3,7 @@
 
 use std::ops::Range;
 
-use gpui::{BoxShadow, ClickEvent, Context, Div, FocusHandle, HighlightStyle, Modifiers, ModifiersChangedEvent, MouseButton, MouseMoveEvent, Rgba, Stateful, StyledText, Task, UnderlineStyle, Window, div, point, prelude::*, px};
+use gpui::{BoxShadow, ClickEvent, Context, Div, FocusHandle, HighlightStyle, Modifiers, ModifiersChangedEvent, MouseButton, MouseMoveEvent, Rgba, Stateful, Task, UnderlineStyle, Window, div, point, prelude::*, px};
 use serde_json::json;
 
 use super::{DECORATIONS_WIDTH, EditorMetrics, FoldControls, Workbench};
@@ -208,7 +208,7 @@ impl Workbench {
                     let column = span_at_x(workbench, event.position().x).map_or(0, |(_, span)| span.start);
                     workbench.click_sticky_line(end_line, Some(Position::new(line - 1, column)), event, window, cx);
                 }))
-                .child(div().absolute().top_0().left(px(-scroll_left)).when_some(wrapped_width, |text, width| text.w(px(width)).overflow_hidden()).whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
+                .child(div().absolute().top_0().left(px(-scroll_left)).when_some(wrapped_width, |text, width| text.w(px(width)).overflow_hidden()).whitespace_nowrap().child(super::injected_text_view::code_text(expand_tabs(text, tab_size), highlights.collect())));
             // workbench.css `[tabindex="0"]:focus`: a 1px focusBorder outline inside the focused line.
             if focused_index == Some(index) {
                 content = content.child(div().absolute().inset_0().border_1().border_color(focus_border));

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     Axis, Bounds, Context, DispatchPhase, Div, DragMoveEvent, ElementInputHandler, ExternalPaths, Hitbox, HitboxBehavior, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point,
-    PathBuilder, Rgba, ScrollDelta, ScrollEvent, Stateful, StyledText, Task, Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
+    PathBuilder, Rgba, ScrollDelta, ScrollEvent, Stateful, Task, Window, canvas, div, fill, font, point, prelude::*, px, rgb, size,
 };
 
 pub(super) mod diff_editor_view;
@@ -2492,7 +2492,7 @@ impl Workbench {
                         let rendered = expand_tabs(&text[..byte], tab_size);
                         let len = rendered.len();
                         let runs: Vec<_> = runs.filter(|(range, _)| range.start < len).map(|(range, style)| (range.start..range.end.min(len), style)).collect();
-                        content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(rendered).with_highlights(runs)));
+                        content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(injected_text_view::code_text(rendered, runs)));
                         let foreground = self.theme.color("button.foreground").unwrap_or(colors.text);
                         let span = div()
                             .absolute()
