@@ -112,6 +112,8 @@ impl Workbench {
         self.webview_views = Default::default();
         self.urls.handlers.clear();
         self.urls.openers.clear();
+        // MainThreadLabelService.
+        self.dispose_label_formatters();
         // MainThreadDiagnostics: `changeAll(owner, [])` for each owner the host used.
         let host_markers = self.diagnostics.service.read(ReadOptions::default());
         let mut owners: Vec<String> = host_markers.iter().filter(|marker| marker.origin.as_deref() == Some(super::diagnostics::EXT_HOST_ID)).map(|marker| marker.owner.clone()).collect();
@@ -193,12 +195,17 @@ impl Workbench {
 
     /// abstractExtensionService.ts `_onExtensionHostCrashOrExit`: the exit of an extension development window's
     /// current host closes the window (nativeExtensionService.ts `_onExtensionHostExit`). A host a restart replaced
-    /// does not count.
+    /// does not count. `_doStopExtensionHosts`, which runs first, disposes the host's MainThreadLabelService
+    /// formatters; the rest of what it disposes stays a gap of main's (port/notes.md Extension host seam).
     pub fn extension_host_exited(&mut self, start: u32, window: &mut Window, cx: &mut Context<Self>) {
-        if start != self.extension_host_starts || !self.extension_development {
+        if start != self.extension_host_starts {
             return;
         }
-        _ = self.execute_command("workbench.action.closeWindow", vec![], window, cx);
+        self.dispose_label_formatters();
+        cx.notify();
+        if self.extension_development {
+            drop(self.execute_command("workbench.action.closeWindow", vec![], window, cx));
+        }
     }
 
     /// The extension under development without its tests: a restarted host does not run them again.

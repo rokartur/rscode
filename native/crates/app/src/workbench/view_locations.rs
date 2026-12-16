@@ -12,7 +12,7 @@ use super::search_view::SideBarView;
 use super::tree_view::static_id;
 use super::debug_view::{BREAKPOINTS_VIEW, CALL_STACK_VIEW, DEBUG_CONTAINER, DEBUG_WELCOME_VIEW, LOADED_SCRIPTS_VIEW, VARIABLES_VIEW, WATCH_VIEW};
 use super::notebook_variables::NOTEBOOK_VARIABLES_VIEW;
-use super::view_panes::{EMPTY_VIEW, FILE_VIEW, OPEN_EDITORS_VIEW, OUTLINE_VIEW, PaneContainer, SCM_CHANGES_VIEW, SCM_HISTORY_VIEW, SCM_REPOSITORIES_VIEW, TIMELINE_VIEW, ViewPane};
+use super::view_panes::{EMPTY_VIEW, FILE_VIEW, OPEN_EDITORS_VIEW, OUTLINE_VIEW, PaneContainer, SCM_CHANGES_VIEW, SCM_HISTORY_VIEW, SCM_REPOSITORIES_VIEW, TIMELINE_VIEW, ViewPane, can_move};
 use crate::commands::Outcome;
 use crate::quick_input::{Entry, Item, Kind, QuickInput};
 
@@ -593,8 +593,9 @@ impl Workbench {
     fn pick_view_to_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut entries = Vec::new();
         let mut views = Vec::new();
+        let movable = self.movable_views();
         for (part, container, title) in self.containers_by_location() {
-            let shown: Vec<MovableView> = self.views_in(container).into_iter().filter(|view| self.movable_view_shown(view)).collect();
+            let shown: Vec<MovableView> = self.views_in(container).into_iter().filter(|view| self.movable_view_shown(view) && can_move(&movable, view.id)).collect();
             if shown.is_empty() {
                 continue;
             }
@@ -647,7 +648,7 @@ impl Workbench {
             drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, "There is no view currently focused.", None, &["OK"], None, cx));
             return;
         };
-        let Some(view) = self.movable_view(view) else {
+        let Some(view) = self.movable_view(view).filter(|view| self.can_move_view(view.id)) else {
             drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, "The currently focused view is not movable.", None, &["OK"], None, cx));
             return;
         };
@@ -730,7 +731,7 @@ pub(super) fn pane_container(container: &'static str) -> PaneContainer {
         SEARCH_CONTAINER => PaneContainer::Search,
         DEBUG_CONTAINER => PaneContainer::Debug,
         super::extensions_view::VIEWLET_ID => PaneContainer::Extensions,
-        other if other.starts_with("workbench.view.extension.") => PaneContainer::Contributed(other),
+        other if other.starts_with("workbench.view.extension.") || other == super::view_containers::REMOTE_EXPLORER => PaneContainer::Contributed(other),
         other => PaneContainer::Generated(other),
     }
 }

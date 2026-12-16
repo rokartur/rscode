@@ -95,6 +95,7 @@ impl Workbench {
             development,
             host_debug: self.extension_host_debug.clone(),
             watch_errors: self.watch_errors.clone(),
+            remote_authority: self.remote.authority.clone(),
         };
         let window_closed = Arc::new(AtomicBool::new(false));
         let (session_ended, ended) = oneshot::channel::<()>();
@@ -126,9 +127,10 @@ impl Workbench {
                     let _ = workbench.update_in(cx, |workbench, window, cx| workbench.extension_host_exited(start, window, cx));
                 }
                 if line.starts_with(HANDSHAKE_PREFIX) {
-                    let _ = workbench.update(cx, |workbench, _| {
+                    let _ = workbench.update_in(cx, |workbench, window, cx| {
                         workbench.host.installed_extensions_registered = true;
                         workbench.store_custom_editors_memento();
+                        workbench.resolve_remote_authority(window, cx);
                     });
                     if start == 1 {
                         perf::mark("code/didLoadExtensions");
@@ -162,6 +164,7 @@ struct WindowState {
     host_debug: ExtensionHostDebug,
     /// fileService.ts `onDidWatchError`: the session's watchers report to the workbench's.
     watch_errors: files::watcher::OnError,
+    remote_authority: Option<String>,
 }
 
 /// The extension host bundle: in the app files of VSRustium.app, else port/tools/build-exthost's output in the checkout.
@@ -184,12 +187,15 @@ fn run_extension_host(
     status: &UnboundedSender<String>,
     window_closed: &AtomicBool,
 ) -> anyhow::Result<()> {
-    let WindowState { launch, app_root, extensions, settings, mut storage, workspace_trusted, workspace, development, host_debug, watch_errors } = window_state;
+    let WindowState { launch, app_root, extensions, settings, mut storage, workspace_trusted, workspace, development, host_debug, watch_errors, remote_authority } = window_state;
     let user_data = launch.user_data;
     let paths = SessionPaths { app_root: &app_root, user_data: &user_data, workspace: workspace.as_ref() };
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
     let mut init = init_data(&paths, &extensions, &crate::VERSION);
     init["quality"] = json!(product::quality());
+    // localProcessExtensionHost.ts: the local host of a remote window knows the authority (`vscode.env.remoteName`) and
+    // is not remote.
+    init["remote"]["authority"] = json!(remote_authority);
     // localProcessExtensionHost.ts: console stacks are forwarded unless a packaged (built) stable build runs.
     init["consoleForward"]["includeStack"] = json!(!(product::is_bundled(&app_root) && product::is_stable()));
     // StateService of main.ts: `storage.json` in the global storage folder.

@@ -44,26 +44,26 @@ Release builds of both with default settings and the same built-in extensions, A
 ## Coverage
 
 <!-- coverage:start -->
-**514 of 556 items done (92%).** 439 of the 439 parts of VS Code 1.148.0 the port covers match upstream 1:1. 42 work items are still open: 7 for Linux, 35 for Windows. 155 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
+**514 of 560 items done (91%).** 439 of the 443 parts of VS Code 1.148.0 the port covers match upstream 1:1. The other 4 work, with open gaps listed below. 42 work items are still open: 7 for Linux, 35 for Windows. 151 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
 
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
 pie showData
     "Matches VS Code 1:1" : 439
-    "Works, with open gaps" : 0
+    "Works, with open gaps" : 4
     "Work items still open" : 42
-    "Left out on purpose" : 155
+    "Left out on purpose" : 151
 ```
 
 <details><summary>By area</summary>
 
 | What | Matches 1:1 | With gaps | Left out | Done |
 |---|---:|---:|---:|---|
-| Platform services: files, configuration, keybindings, windows, updates | 69 | 0 | 43 | `████████████████████` 100% |
-| Workbench features: debug, Git, terminal, search, settings, extensions view | 72 | 0 | 33 | `████████████████████` 100% |
-| Workbench services: editors, views, layout, themes, storage | 66 | 0 | 30 | `████████████████████` 100% |
+| Platform services: files, configuration, keybindings, windows, updates | 69 | 1 | 42 | `███████████████████░` 98% |
+| Workbench features: debug, Git, terminal, search, settings, extensions view | 72 | 1 | 32 | `███████████████████░` 98% |
+| Workbench services: editors, views, layout, themes, storage | 66 | 1 | 29 | `███████████████████░` 98% |
 | Built-in extensions: languages, themes, Git, Markdown, npm | 89 | 0 | 6 | `████████████████████` 100% |
-| Extension API: the calls extensions make into the editor | 59 | 0 | 31 | `████████████████████` 100% |
+| Extension API: the calls extensions make into the editor | 59 | 1 | 30 | `███████████████████░` 98% |
 | Editor features: find, folding, suggest, hover, multi-cursor | 57 | 0 | 3 | `████████████████████` 100% |
 | Window parts: title bar, activity bar, side bar, panel, status bar | 12 | 0 | 2 | `████████████████████` 100% |
 | Extension host: runs unmodified VS Code extensions | 7 | 0 | 0 | `████████████████████` 100% |
@@ -71,9 +71,11 @@ pie showData
 | Whole-app checks: look, memory, no telemetry, Open VSX gallery | 5 | 0 | 0 | `████████████████████` 100% |
 | Text editor core: model, view, cursor | 2 | 0 | 2 | `████████████████████` 100% |
 | Port-only features: settings import from VS Code | 1 | 0 | 0 | `████████████████████` 100% |
-| **All** | **439** | **0** | **155** | `████████████████████` 100% |
+| **All** | **439** | **4** | **151** | `███████████████████░` 99% |
 
-"Matches 1:1" means upstream's tests or a named check against VS Code pass. No part works with open gaps.
+"Matches 1:1" means upstream's tests or a named check against VS Code pass. Parts that work with open gaps, by gap count:
+
+`workbench/services/remote` 4, `workbench/contrib/remote` 3, `mainthread/MainThreadLabelService` 1, `platform/remote` 1.
 
 | Milestone work | Done | Open | Progress |
 |---|---:|---:|---|
@@ -84,7 +86,7 @@ pie showData
 </details>
 <!-- coverage:end -->
 
-Left out on purpose: AI features, Microsoft services, telemetry, remote and tunnels, by decision ([port/notes.md](port/notes.md)), and upstream's test infrastructure and the Electron process, IPC and DOM layers the native app replaces.
+Left out on purpose: AI features, Microsoft services, telemetry, remote and tunnels, by decision ([port/notes.md](port/notes.md); Remote-SSH is a proposal there, "Remote (proposal)"), and upstream's test infrastructure and the Electron process, IPC and DOM layers the native app replaces.
 
 ## Cost
 
