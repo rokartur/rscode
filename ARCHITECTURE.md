@@ -6,11 +6,11 @@ The file names code as a path plus a symbol, never a line number: `app/src/main.
 
 ## What the app is
 
-RSCode is VS Code 1.150.0 with the Electron, DOM and TypeScript workbench replaced by one native Rust process that draws with GPUI. Extensions do not change: they run in VS Code's own extension host, a JavaScript process on Bun, and talk to the Rust side over upstream's RPC protocol.
+RSCode is VS Code 1.151.0 with the Electron, DOM and TypeScript workbench replaced by one native Rust process that draws with GPUI. Extensions do not change: they run in VS Code's own extension host, a JavaScript process on Bun, and talk to the Rust side over upstream's RPC protocol.
 
 The port is 1:1. Each Rust module follows a named upstream file and ports its behavior and its tests. The module header names that file, so the upstream source is the specification. A deliberate difference is a decision in `port/notes.md`.
 
-Upstream VS Code is a checkout of the `1.150.0` tag in `upstream/`. The build reads it and never edits it. The repository holds only the port: `native/` (Rust), `port/` (ledger, notes, patches, tools, fixtures) and the documents.
+Upstream VS Code is a checkout of the `1.151.0` release in `upstream/`. The build reads it and never edits it. The repository holds only the port: `native/` (Rust), `port/` (ledger, notes, patches, tools, fixtures) and the documents.
 
 ## Process model
 
@@ -109,7 +109,7 @@ GPUI gives entities (state the app context owns), a `render` function per view t
 
 - Entities. One `Workbench` per window holds the state. `app/src/workbench/part_view.rs::PartView` is a thin view per workbench part (title bar, side bar, editor, panel, status bar) that draws its part from the `Workbench` and lets GPUI cache it. Other entities are rare: `app/src/workbench/auxiliary_windows.rs::AuxiliaryWindow`, `app/src/update.rs::UpdateService`.
 - Render. `Workbench::render` in `app/src/workbench.rs` builds the grid of parts from `app/src/workbench/layout.rs`. Sizes are upstream's CSS pixels. Render functions read state and build elements. They must not do I/O.
-- Notify. `cx.notify()` on the `Workbench` draws every part again. A change inside one part notifies only its part view: `app/src/workbench/part_view.rs::notify_editor_view`.
+- Notify. `cx.notify()` on the `Workbench` draws every part again. A change inside one part notifies only its part view: `app/src/workbench/part_view.rs::notify_editor_view`. A change several parts read notifies those parts: `app/src/workbench/part_view.rs::notify_parts`.
 - Keys. The port does not use GPUI's action and keymap system for commands. `app/src/workbench.rs` intercepts every keystroke and `app/src/workbench/keyboard.rs::dispatch_key` resolves it as upstream does: `app/src/keybindings.rs::Resolver` over the default, extension and user keybindings, with the `when` clauses of `app/src/contextkey.rs` evaluated against `app/src/workbench/keyboard.rs::key_context`. A key that no keybinding takes goes to the focused element (`app/src/workbench/text_input.rs`).
 - Commands. Every action is a command with upstream's id in `app/src/commands.rs::Commands`. Keybindings, menus (`app/src/menus.rs`), the command palette and `vscode.commands.executeCommand` all call `app/src/commands.rs::execute_command`.
 - Focus. Each focusable part has a GPUI `FocusHandle` field on `Workbench`. Context keys such as `editorTextFocus` come from which handle has the focus.
@@ -174,7 +174,7 @@ All user data is under `~/.rscode` (`--user-data-dir` changes it), in upstream's
 
 The tools in `port/tools` each start with a header that states their use. The main groups:
 
-- Where things run. `port/tools/studio` mirrors the checkout to the build machine (the Studio) and runs a command there. `port/tools/linux-build` runs it in a Linux container, `port/tools/windows-build` with the Windows cross toolchain. `port/tools/gui-lane` gives a GUI tool its own desktop. Builds and tests do not run on a laptop.
+- Where things run. `port/tools/studio` mirrors the checkout to the build machine (the Studio) and runs a command there. `port/tools/linux-build` runs it in a Linux container, `port/tools/windows-build` with the Windows cross toolchain. If the Studio is unavailable, you can [build and run non-GUI tests locally](docs/testing.md). GUI tools run on the Studio, where `port/tools/gui-lane` gives each one its own desktop.
 - Comparison with VS Code. `port/tools/pixel-check` compares a still window with the reference. `port/tools/ui-pair` drives both apps through the same steps and saves both screenshots. `port/tools/ref-dom`, `port/tools/ref-hover` and their siblings read sizes and styles from the reference.
 - Extension API. `port/tools/api-tests` runs upstream's `vscode-api-tests` against the port. `port/tools/extension-tests` runs the tests of a built-in extension.
 - Performance. `port/tools/bench` measures startup, memory, idle CPU and quit of whole apps from outside.
@@ -185,7 +185,7 @@ The tools in `port/tools` each start with a header that states their use. The ma
 
 - Build inputs. The build needs the upstream checkout: `native/vscode_src.rs` resolves it for the build scripts. `app/build.rs` makes the NLS index from upstream's `localize` calls and renders the Dock icons. A few modules embed upstream files, and tests read upstream fixtures. A binary outside a package also reads the checkout at run time as its app root: `product.json`, icons and the built-in extensions.
 - Build order. Compile upstream once, run `bun port/tools/build-exthost`, then `cargo gc build --release -p app`. `README.md` has the commands. The debug profile builds dependencies with optimization and the port's crates without (`native/Cargo.toml`).
-- Packaging. `port/tools/package-app` makes the signed macOS app and its update files. `port/tools/package-linux` makes the Linux archive. `port/tools/app-files.ts` lists the files a package ships.
+- Packaging. `port/tools/package-app` makes the signed macOS app and its update files. `port/tools/package-linux` makes the Linux archive, AppImage, Debian package and RPM package. `port/tools/app-files.ts` lists the files a package ships.
 - CI. `.github/workflows/ci.yml` runs the repository checks and every crate's tests on macOS and Linux for each push to `main` and each pull request (Windows, paused, by hand in `windows.yml`). By hand, `.github/workflows/linux.yml` builds a package, and `.github/workflows/windows.yml` builds the app and runs its tests without a package. A release is a manual step.
 
 ## Cross-cutting rules
