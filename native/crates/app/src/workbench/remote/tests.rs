@@ -1,15 +1,22 @@
 use std::path::Path;
+use std::io::{Read, Write};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
-use super::{ConnectionState, truncate};
+use ::remote::connection::{Address, ConnectionEvent, MAX_ATTEMPTS, Socket, SocketFactory};
+use ::remote::testing::{EnvironmentReply, FakeEnvironment, FakeServerConfig, FakeSocketFactory, TestClock};
+
+use super::{ConnectionState, RemoteConnector, truncate};
 use crate::host_sync::{HostMessage, HostSync};
 use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 use crate::workbench::host::tests::{window_of, windows_by};
 use crate::workbench::layout::Part;
+use crate::workbench::lifecycle::{self, ShutdownReason};
 use crate::workbench::view_containers::REMOTE_EXPLORER;
 
 /// A workbench whose host requests arrive on the receiver, in a window opened for `authority`.
@@ -25,7 +32,158 @@ fn remote_workbench<'a>(authority: Option<&str>, cx: &'a mut TestAppContext) -> 
         workbench.remote.authority = authority.map(String::from);
         workbench.update_remote_host_label();
     });
+    fake_remote(&workbench, cx, 0);
     (workbench, cx, host)
+}
+
+/// The window's connector: the remote crate's fake server, the addresses the connection
+/// asks for, a gate a test can hold the connect at, and a stall for the client's writes.
+struct FakeRemote {
+    sockets: FakeSocketFactory,
+    environment: Arc<FakeEnvironment>,
+    ports: Mutex<Vec<u16>>,
+    gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    stall: Arc<Stall>,
+}
+
+impl SocketFactory for FakeRemote {
+    fn connect(&self, address: &Address) -> std::io::Result<Box<dyn Socket>> {
+        self.ports.lock().unwrap().push(address.port);
+        if let Some(gate) = self.gate.lock().unwrap().take() {
+            let _ = gate.recv();
+        }
+        Ok(Box::new(StalledSocket { inner: self.sockets.connect(address)?, stall: self.stall.clone() }))
+    }
+}
+
+/// How long a stalled write waits for the test to release it before it goes through anyway.
+const STALL_LIMIT: Duration = Duration::from_secs(5);
+
+/// A peer that stops reading: while armed, a client write that carries the pattern (any write, for an empty one)
+/// blocks until the test releases it, or `STALL_LIMIT` passes (an overrun: the write held up whoever waited on it).
+#[derive(Default)]
+struct Stall {
+    state: Mutex<StallState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct StallState {
+    armed: Option<Vec<u8>>,
+    held: usize,
+    overruns: usize,
+}
+
+impl Stall {
+    fn arm(&self, pattern: &[u8]) {
+        self.state.lock().unwrap().armed = Some(pattern.to_vec());
+    }
+
+    fn release(&self) {
+        self.state.lock().unwrap().armed = None;
+        self.changed.notify_all();
+    }
+
+    /// Writes blocked right now.
+    fn held(&self) -> usize {
+        self.state.lock().unwrap().held
+    }
+
+    fn overruns(&self) -> usize {
+        self.state.lock().unwrap().overruns
+    }
+
+    fn hold(&self, buf: &[u8]) {
+        let mut state = self.state.lock().unwrap();
+        if !state.armed.as_deref().is_some_and(|pattern| pattern.is_empty() || buf.windows(pattern.len()).any(|window| window == pattern)) {
+            return;
+        }
+        state.held += 1;
+        let (mut state, wait) = self.changed.wait_timeout_while(state, STALL_LIMIT, |state| state.armed.is_some()).unwrap();
+        state.held -= 1;
+        state.overruns += usize::from(wait.timed_out());
+    }
+}
+
+struct StalledSocket {
+    inner: Box<dyn Socket>,
+    stall: Arc<Stall>,
+}
+
+impl Read for StalledSocket {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl Write for StalledSocket {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stall.hold(buf);
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl Socket for StalledSocket {
+    fn try_clone_socket(&self) -> std::io::Result<Box<dyn Socket>> {
+        Ok(Box::new(Self { inner: self.inner.try_clone_socket()?, stall: self.stall.clone() }))
+    }
+
+    fn set_read_timeout(&mut self, timeout: Option<Duration>) -> std::io::Result<()> {
+        self.inner.set_read_timeout(timeout)
+    }
+
+    fn shutdown(&self) {
+        self.inner.shutdown();
+    }
+}
+
+impl FakeRemote {
+    /// The fake server's log lines of every connection so far.
+    fn server_lines(&self) -> Vec<String> {
+        self.sockets.servers.lock().unwrap().iter().flat_map(|server| server.log.lock().unwrap().lines.clone()).collect()
+    }
+}
+
+/// Puts a fresh fake server behind the window's connection; it refuses the first `refuse_first` connects.
+fn fake_remote(workbench: &Entity<Workbench>, cx: &mut VisualTestContext, refuse_first: usize) -> Arc<FakeRemote> {
+    let clock = Arc::new(TestClock::default());
+    let environment = Arc::new(FakeEnvironment::new("/home/dev"));
+    let config = FakeServerConfig { channels: vec![(::remote::environment::CHANNEL.into(), environment.clone())], ..FakeServerConfig::default() };
+    let mut sockets = FakeSocketFactory::new(config, clock.clone());
+    sockets.refuse_first = refuse_first;
+    let remote = Arc::new(FakeRemote { sockets, environment, ports: Mutex::default(), gate: Mutex::default(), stall: Arc::default() });
+    let connector = RemoteConnector { socket_factory: remote.clone(), clock, read_poll: Duration::from_millis(2) };
+    workbench.update(cx, |workbench, _| workbench.remote.connector = Some(connector));
+    remote
+}
+
+/// Runs the window until `done`: the connection's threads wake it from outside the test scheduler.
+fn wait_until(cx: &mut VisualTestContext, what: &str, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+    cx.executor().allow_parking();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting until {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Waits until `getRawEnvironment` settled, and returns it.
+fn settled_environment(workbench: &Entity<Workbench>, cx: &mut VisualTestContext) -> Result<::remote::environment::RemoteEnvironment, String> {
+    wait_until(cx, "the environment settled", |cx| workbench.read_with(cx, |workbench, _| workbench.remote.environment.is_some()));
+    workbench.read_with(cx, |workbench, _| workbench.remote.environment.clone().unwrap())
+}
+
+/// The primary choices of each notification.
+fn choices(workbench: &Entity<Workbench>, cx: &mut VisualTestContext) -> Vec<Vec<String>> {
+    workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().map(|item| item.primary.iter().map(|action| action.label.clone()).collect()).collect())
 }
 
 /// The text a window lays out. The test platform's `NoopTextSystem` paints no glyphs, but GPUI shapes a line
@@ -151,14 +309,21 @@ fn remote_keys(workbench: &Entity<Workbench>, cx: &mut VisualTestContext) -> (Va
     })
 }
 
-/// abstractExtensionService.ts `_resolveAuthorityInitial` through the local host, then remoteIndicator.ts and
-/// remoteAgentService.ts of a window that has no connection to the resolved server.
+/// abstractExtensionService.ts `_resolveAuthorityInitial` through the local host, then abstractRemoteAgentService.ts
+/// `_createConnection` and `getRawEnvironment`, and remoteIndicator.ts of the connected window.
 #[gpui::test]
-fn remote_window_resolves_through_the_host_and_reports_that_it_cannot_connect(cx: &mut TestAppContext) {
+fn remote_window_resolves_through_the_host_and_connects(cx: &mut TestAppContext) {
     let (workbench, cx, host) = remote_workbench(Some("ssh-remote+test"), cx);
+    let remote = fake_remote(&workbench, cx, 0);
+    let dir = std::env::temp_dir().join(format!("vsrustium-remote-connects-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("renderer.log");
     // The resolver's `registerResourceLabelFormatter`, as open-remote-ssh's `SSH: <host>`.
     let formatter = json!({ "scheme": "vscode-remote", "authority": "ssh-remote+test", "formatting": { "label": "${path}", "separator": "/", "workspaceSuffix": "SSH: test" } });
     workbench.update_in(cx, |workbench, window, cx| {
+        workbench.register_window_log(log.clone());
+        // Trace, for the connection's grace time line.
+        workbench.output.log_level = 1;
         drop(workbench.register_label_formatter(&[json!(1), formatter], cx));
         workbench.resolve_remote_authority(window, cx);
     });
@@ -174,19 +339,36 @@ fn remote_window_resolves_through_the_host_and_reports_that_it_cannot_connect(cx
     let second = resolve_requests(&host).pop().unwrap();
     assert_eq!(second.args[1], json!(2));
     second.reply.unwrap().send(ok("127.0.0.1", 40123)).unwrap();
-    cx.run_until_parked();
 
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.remote.state), ConnectionState::Disconnected);
-    assert_eq!(status_text(&workbench, cx), Some(("$(alert) Disconnected from SSH: test".into(), false)));
-    assert_eq!(remote_keys(&workbench, cx), (json!("ssh-remote"), json!("disconnected")));
-    assert_eq!(
-        notifications(&workbench, cx),
-        ["Failed to connect to the remote extension host server (Error: Remote connections are not supported yet: VSRustium cannot connect to the remote extension host server at WebSocket(127.0.0.1:40123))"]
-    );
+    let environment = settled_environment(&workbench, cx).unwrap();
+    assert_eq!(environment.reconnection_grace_time, 10_800_000.0);
+    assert_eq!(*remote.ports.lock().unwrap(), [40123]);
+    // The default profile is not named (abstractRemoteAgentService.ts L61).
+    assert_eq!(*remote.environment.requests.lock().unwrap(), [json!({ "remoteAuthority": "ssh-remote+test" })]);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.remote.state), ConnectionState::Connected);
+    assert_eq!(status_text(&workbench, cx), Some(("$(remote) SSH: test".into(), false)));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.remote_status_entry().unwrap().tooltip), Some("Editing on SSH: test".into()));
+    assert_eq!(remote_keys(&workbench, cx), (json!("ssh-remote"), json!("connected")));
+    assert_eq!(notifications(&workbench, cx), Vec::<String>::new());
+    // The connection's lines at their levels (Trace, Info), then the grace time (abstractRemoteAgentService.ts L64,
+    // remoteAgentConnection.ts `updateGraceTime`).
+    let lines = window_log(&log);
+    for line in [
+        "[info] Creating a socket (renderer-Management-<token>)...",
+        "[trace] [remote-connection][Management   ][<short>][initial][WebSocket(127.0.0.1:40123)] 6/6. handshake finished, connection is up and running after 0 ms!",
+        "[info] [reconnection-grace-time] Client received grace time from server: 10800000ms (10800s)",
+        "[trace] [remote-connection][Management   ][<short>][initial] Applying reconnection grace time: 10800000ms (10800s)",
+    ] {
+        assert_eq!(lines.iter().filter(|logged| *logged == line).count(), 1, "{line} in {lines:#?}");
+    }
 
-    // Unregistered, the host label is the authority.
+    // Unregistered, the host label is the authority; a formatter's `workspaceTooltip` is the tooltip.
     workbench.update(cx, |workbench, cx| drop(workbench.unregister_label_formatter(&[json!(1)], cx)));
-    assert_eq!(status_text(&workbench, cx), Some(("$(alert) Disconnected from ssh-remote+test".into(), false)));
+    assert_eq!(status_text(&workbench, cx), Some(("$(remote) ssh-remote+test".into(), false)));
+    let formatter = json!({ "scheme": "vscode-remote", "authority": "ssh-remote+test", "formatting": { "label": "${path}", "separator": "/", "workspaceTooltip": "Remote over SSH" } });
+    workbench.update(cx, |workbench, cx| drop(workbench.register_label_formatter(&[json!(2), formatter], cx)));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.remote_status_entry().unwrap().tooltip), Some("Remote over SSH".into()));
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// remoteAgentService.ts: a resolver error is the notification's error, unless the resolver handled it
@@ -198,12 +380,17 @@ fn remote_window_reports_the_resolver_error_unless_it_was_handled(cx: &mut TestA
         (error("NotAvailable", "Connection refused", json!(true)), vec![]),
     ] {
         let (workbench, cx, host) = remote_workbench(Some("ssh-remote+test"), cx);
+        let remote = fake_remote(&workbench, cx, 0);
         workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
         cx.run_until_parked();
         resolve_requests(&host).pop().unwrap().reply.unwrap().send(reply).unwrap();
-        cx.run_until_parked();
+        // The connection's five attempts all get the resolve's error; no connect, no new resolve, no environment
+        // notification (nativeExtensionService.ts L402-417).
+        let message = settled_environment(&workbench, cx).unwrap_err();
+        assert!(remote.ports.lock().unwrap().is_empty());
         assert!(resolve_requests(&host).is_empty());
         assert_eq!(notifications(&workbench, cx), expected);
+        assert!(expected.iter().all(|notification| notification.contains(&message)), "{message}");
         assert_eq!(status_text(&workbench, cx), Some(("$(alert) Disconnected from ssh-remote+test".into(), false)));
     }
 }
@@ -233,13 +420,15 @@ fn the_authority_resolves_once(cx: &mut TestAppContext) {
 /// asking.
 #[gpui::test]
 fn remote_window_of_a_direct_authority_skips_the_resolver(cx: &mut TestAppContext) {
-    for (authority, error) in [("localhost:8000", "Remote connections are not supported yet: VSRustium cannot connect to the remote extension host server at WebSocket(localhost:8000)"), ("LOCALHOST:8000", "Remote connections are not supported yet: VSRustium cannot connect to the remote extension host server at WebSocket(LOCALHOST:8000)"), ("[::1]:8000", "Remote connections are not supported yet: VSRustium cannot connect to the remote extension host server at WebSocket([::1]:8000)")] {
+    for (authority, error) in [("localhost:8000", None::<&str>), ("LOCALHOST:8000", None), ("[::1]:8000", None)] {
         let (workbench, cx, host) = remote_workbench(Some(authority), cx);
         workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
-        cx.run_until_parked();
+        let environment = settled_environment(&workbench, cx);
         assert!(resolve_requests(&host).is_empty());
-        assert_eq!(notifications(&workbench, cx), [format!("Failed to connect to the remote extension host server (Error: {error})")]);
-        assert_eq!(remote_keys(&workbench, cx).0, json!(authority));
+        let expected: Vec<String> = error.iter().map(|error| format!("Failed to connect to the remote extension host server (Error: {error})")).collect();
+        assert_eq!(notifications(&workbench, cx), expected);
+        assert_eq!(environment.is_ok(), error.is_none());
+        assert_eq!(remote_keys(&workbench, cx), (json!(authority), json!(if error.is_none() { "connected" } else { "disconnected" })));
     }
 }
 
@@ -247,7 +436,7 @@ fn remote_window_of_a_direct_authority_skips_the_resolver(cx: &mut TestAppContex
 /// the user allows it; refused, the resolve fails as `NotAvailable` (no retry) with upstream's message.
 #[gpui::test]
 fn a_direct_authority_that_is_not_loopback_asks_first(cx: &mut TestAppContext) {
-    for (button, error) in [(1, "Connection to 'example.com:8000' was not allowed."), (0, "Remote connections are not supported yet: VSRustium cannot connect to the remote extension host server at WebSocket(example.com:8000)")] {
+    for (button, error) in [(1, Some("Connection to 'example.com:8000' was not allowed.")), (0, None)] {
         let (workbench, cx, host) = remote_workbench(Some("example.com:8000"), cx);
         workbench.update_in(cx, |workbench, window, cx| {
             workbench.update_user_setting("window.dialogStyle", "custom".into());
@@ -259,9 +448,12 @@ fn a_direct_authority_that_is_not_loopback_asks_first(cx: &mut TestAppContext) {
         assert_eq!(shown, [("Allow connecting to the remote server 'example.com:8000'?".to_owned(), Some(detail.to_owned()), vec!["Connect".to_owned(), "Cancel".to_owned()])]);
         assert!(notifications(&workbench, cx).is_empty(), "nothing resolves before the answer");
         workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(button, cx));
-        cx.run_until_parked();
+        // Allowed, the window connects to the fake server on threads of its own.
+        drop(settled_environment(&workbench, cx));
         assert!(resolve_requests(&host).is_empty());
-        assert_eq!(notifications(&workbench, cx), [format!("Failed to connect to the remote extension host server (Error: {error})")]);
+        let expected: Vec<String> = error.iter().map(|error| format!("Failed to connect to the remote extension host server (Error: {error})")).collect();
+        assert_eq!(notifications(&workbench, cx), expected);
+        assert_eq!(remote_keys(&workbench, cx).1, json!(if error.is_none() { "connected" } else { "disconnected" }));
         assert!(workbench.read_with(cx, |workbench, _| workbench.dialogs.is_empty()), "asked once");
     }
 }
@@ -333,20 +525,37 @@ fn remote_host_label_follows_the_formatters_extensions_and_authority(cx: &mut Te
 fn remote_indicator_and_failure_message_are_localized() {
     with_drawn_text(|cx, drawn| {
         let _pack = crate::nls::test_pack::set(json!({
-            "vs/workbench/contrib/remote/browser/remoteIndicator": { "host.open": "Remote wird geöffnet...", "disconnectedFrom": "Getrennt von {0}", "remoteHost": "Remotehost" },
+            "vs/workbench/contrib/remote/browser/remoteIndicator": { "host.open": "Remote wird geöffnet...", "disconnectedFrom": "Getrennt von {0}", "remoteHost": "Remotehost", "host.reconnecting": "Verbindung mit {0} wird wiederhergestellt...", "host.tooltip": "Bearbeitung auf {0}" },
             "vs/workbench/services/remote/electron-browser/remoteAgentService": { "connectionError": "Verbindung fehlgeschlagen (Fehler: {0})" },
         }));
-        let (workbench, cx, _host) = remote_workbench(Some("localhost:8000"), cx);
+        let (workbench, cx, _host) = remote_workbench(Some("example.com:8000"), cx);
         let entry = |workbench: &Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.remote_status_entry().map(|entry| (entry.name, entry.tooltip)));
         draw(cx);
         assert!(drawn.take_contains("Remote wird geöffnet..."));
         assert_eq!(entry(&workbench, cx), Some(("Remotehost".into(), Some("Remote wird geöffnet...".into()))));
-        workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
+        // Refused at `_confirmDirectRemoteConnection`: the resolve fails, the window is disconnected.
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.update_user_setting("window.dialogStyle", "custom".into());
+            workbench.resolve_remote_authority(window, cx);
+        });
+        cx.run_until_parked();
+        workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(1, cx));
+        drop(settled_environment(&workbench, cx));
         draw(cx);
         let lines = drawn.lines.lock().unwrap().clone();
-        assert!(drawn.take_contains("Getrennt von localhost:8000"), "{lines:?}");
-        assert!(lines.iter().any(|line| line.contains("Verbindung fehlgeschlagen (Fehler: Remote connections are not supported yet: VSRustium cannot connect to the remote extension host server at WebSocket(localhost:8000))")), "the toast draws the notification: {lines:?}");
+        assert!(drawn.take_contains("Getrennt von example.com:8000"), "{lines:?}");
+        assert!(lines.iter().any(|line| line.contains("Verbindung fehlgeschlagen (Fehler: Connection to 'example.com:8000' was not allowed.)")), "the toast draws the notification: {lines:?}");
         assert_eq!(entry(&workbench, cx), Some(("Remotehost".into(), None)));
+        workbench.update(cx, |workbench, cx| workbench.set_connection_state(ConnectionState::Connected, cx));
+        assert_eq!(status_text(&workbench, cx), Some(("$(remote) example.com:8000".into(), false)));
+        assert_eq!(entry(&workbench, cx), Some(("Remotehost".into(), Some("Bearbeitung auf example.com:8000".into()))));
+        workbench.update(cx, |workbench, cx| workbench.remote_agent_state(&ConnectionEvent::ConnectionLost { millis_since_last_incoming_data: 0 }, cx));
+        draw(cx);
+        assert!(drawn.take_contains("Verbindung mit example.com:8000 wird wiederhergestellt..."));
+        assert_eq!(entry(&workbench, cx), Some(("Remotehost".into(), None)));
+        assert!(status_text(&workbench, cx).unwrap().1, "progress");
+        // `setConnectionState`: the context key has no `reconnecting`.
+        assert_eq!(remote_keys(&workbench, cx).1, json!("disconnected"));
     });
 }
 
@@ -687,4 +896,342 @@ fn truncate_counts_utf16_units() {
     assert_eq!(truncate("😀😀x", 2), "😀…");
     assert_eq!(truncate("abc", 3), "abc");
     assert_eq!(truncate("abcd", 3), "abc…");
+}
+
+/// The `$resolveAuthority` request the host gets next, once the connection's thread asked for it.
+fn next_resolve_request(host: &std::sync::mpsc::Receiver<HostMessage>, cx: &mut VisualTestContext) -> HostMessage {
+    let mut requests = Vec::new();
+    wait_until(cx, "the host gets a resolve request", |_| {
+        requests.extend(resolve_requests(host));
+        !requests.is_empty()
+    });
+    requests.remove(0)
+}
+
+/// The Window log's lines without their time, the connection's reconnection token as `<token>` and its short form as
+/// `<short>`.
+fn window_log(log: &Path) -> Vec<String> {
+    let text = std::fs::read_to_string(log).unwrap();
+    let token = text.split("(renderer-Management-").nth(1).and_then(|rest| rest.split(')').next()).unwrap_or("-").to_owned();
+    let short = format!("{}…", token.get(..5).unwrap_or("-"));
+    text.lines().map(|line| line.splitn(3, ' ').nth(2).unwrap_or_default().replace(&token, "<token>").replace(&short, "<short>")).collect()
+}
+
+const GRACEFUL: &str = "The client has disconnected gracefully, so the connection will be disposed.";
+
+/// abstractRemoteAgentService.ts `_createConnection`'s address provider (L229-237): every attempt after the first
+/// re-resolves (nativeExtensionService.ts L431 `_resolveAuthorityAgain`) with the window's next attempt number
+/// (abstractExtensionService.ts L715) and connects to that resolve's address.
+#[gpui::test]
+fn later_attempts_resolve_again(cx: &mut TestAppContext) {
+    let (workbench, cx, host) = remote_workbench(Some("ssh-remote+test"), cx);
+    let remote = fake_remote(&workbench, cx, 2);
+    workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
+    for (attempt, port) in [(1, 1001), (2, 1002), (3, 1003)] {
+        let request = next_resolve_request(&host, cx);
+        assert_eq!(request.args, [json!("ssh-remote+test"), json!(attempt)]);
+        request.reply.unwrap().send(ok("127.0.0.1", port)).unwrap();
+    }
+    assert!(settled_environment(&workbench, cx).is_ok());
+    assert_eq!(*remote.ports.lock().unwrap(), [1001, 1002, 1003]);
+    assert!(resolve_requests(&host).is_empty());
+    assert_eq!(notifications(&workbench, cx), Vec::<String>::new());
+}
+
+/// remoteAgentService.ts L51-73 then nativeExtensionService.ts L438-441: a connection that fails after a successful
+/// resolve reports the connection error with "Open in browser" (`_getTroubleshootingURL`, the last resolve's address)
+/// and the missing environment; `status.host` stays `connected` (remoteIndicator.ts L353-377, and the initial
+/// failure's `triggerPermanentFailure` reaches no connection, remoteAgentConnection.ts L534-540).
+#[gpui::test]
+fn a_connection_that_fails_after_the_resolve_reports_both_failures(cx: &mut TestAppContext) {
+    let (workbench, cx, host) = remote_workbench(Some("ssh-remote+test"), cx);
+    let remote = fake_remote(&workbench, cx, 5);
+    let dir = std::env::temp_dir().join(format!("vsrustium-remote-refused-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let log = dir.join("renderer.log");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.register_window_log(log.clone());
+        workbench.resolve_remote_authority(window, cx);
+    });
+    for port in 1001..=1005 {
+        next_resolve_request(&host, cx).reply.unwrap().send(ok("127.0.0.1", port)).unwrap();
+    }
+    assert_eq!(settled_environment(&workbench, cx), Err("connect ECONNREFUSED".into()));
+    assert_eq!(remote.ports.lock().unwrap().len(), 5);
+    // Newest first: the connection error shows first.
+    assert_eq!(notifications(&workbench, cx), ["Could not fetch remote environment", "Failed to connect to the remote extension host server (Error: connect ECONNREFUSED)"]);
+    assert_eq!(choices(&workbench, cx), [vec![], vec!["Open in browser".to_owned()]]);
+    assert_eq!(status_text(&workbench, cx), Some(("$(remote) ssh-remote+test".into(), false)));
+    assert_eq!(remote_keys(&workbench, cx).1, json!("connected"));
+    let key = workbench.read_with(cx, |workbench, _| workbench.notifications.model.items[1].key);
+    workbench.update_in(cx, |workbench, window, cx| workbench.run_notification_action(key, 0, window, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.opened_url().as_deref(), Some("http://127.0.0.1:1005/version"));
+    // remoteAgentConnection.ts `connectRemoteAgentManagement`'s last attempt, at Error.
+    let lines = window_log(&log);
+    assert_eq!(lines.iter().filter(|line| *line == "[error] [remote-connection][attempt 5]  An error occurred in initial connection! It will be treated as a permanent error. Error:").count(), 1, "{lines:#?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// remoteAgentService.ts L51-73: a rejected `getEnvironmentData` is the connection error with the rejection's
+/// message; after a successful resolve the environment's failure follows (nativeExtensionService.ts L438-441).
+#[gpui::test]
+fn an_environment_the_server_refuses_reports_both_failures(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = remote_workbench(Some("localhost:8000"), cx);
+    let remote = fake_remote(&workbench, cx, 0);
+    *remote.environment.reply.lock().unwrap() = EnvironmentReply::Reject("no environment here".into());
+    workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
+    assert_eq!(settled_environment(&workbench, cx), Err("no environment here".into()));
+    // Newest first: the connection error shows first.
+    assert_eq!(notifications(&workbench, cx), ["Could not fetch remote environment", "Failed to connect to the remote extension host server (Error: no environment here)"]);
+    assert_eq!(choices(&workbench, cx), [vec![], vec!["Open in browser".to_owned()]]);
+    // The connection stays up.
+    assert!(workbench.read_with(cx, |workbench, _| workbench.remote.agent.is_some()));
+}
+
+/// abstractRemoteAgentService.ts L61: `getEnvironmentData` names the window's profile unless it is the default
+/// one, whatever its id.
+#[gpui::test]
+fn the_environment_request_names_a_non_default_profile(cx: &mut TestAppContext) {
+    for (is_default, expected) in [(false, json!({ "remoteAuthority": "localhost:8000", "profile": "1a2b3c" })), (true, json!({ "remoteAuthority": "localhost:8000" }))] {
+        let (workbench, cx, _host) = remote_workbench(Some("localhost:8000"), cx);
+        let remote = fake_remote(&workbench, cx, 0);
+        let current = storage::profiles::Profile { id: "1a2b3c".into(), is_default, name: "Work".into(), ..Default::default() };
+        workbench.update_in(cx, |workbench, window, cx| {
+            workbench.user_data_profiles.state = Some(crate::user_data_profile::ProfileState { current, workspace: None });
+            workbench.resolve_remote_authority(window, cx);
+        });
+        assert!(settled_environment(&workbench, cx).is_ok());
+        assert_eq!(*remote.environment.requests.lock().unwrap(), [expected]);
+    }
+}
+
+/// A window that goes while it connects: the connection that arrives after it ends (Disconnect), and the server does
+/// not wait out its grace time.
+#[gpui::test]
+fn a_window_closed_while_connecting_disconnects_once_connected(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = remote_workbench(Some("localhost:8000"), cx);
+    let remote = fake_remote(&workbench, cx, 0);
+    let (open, gate) = std::sync::mpsc::channel();
+    *remote.gate.lock().unwrap() = Some(gate);
+    workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
+    wait_until(cx, "the connect started", |_| !remote.ports.lock().unwrap().is_empty());
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    open.send(()).unwrap();
+    wait_until(cx, "the server saw the disconnect", |_| remote.server_lines().iter().any(|line| line == GRACEFUL));
+}
+
+/// abstractExtensionService.ts `onWillShutdown` -> `endConnection`: a window that closes while the environment is
+/// still coming ends its connection (Disconnect, so the server disposes it at once); nothing is reported.
+#[gpui::test]
+fn a_window_closed_while_fetching_the_environment_disconnects(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = remote_workbench(Some("localhost:8000"), cx);
+    let remote = fake_remote(&workbench, cx, 0);
+    *remote.environment.reply.lock().unwrap() = EnvironmentReply::Hold;
+    workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
+    wait_until(cx, "the server got the environment request", |_| !remote.environment.requests.lock().unwrap().is_empty());
+    // The test holds the workbench, so only the shutdown can end the connection.
+    workbench.update_in(cx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Close, window, cx, |_, window, _| window.remove_window()));
+    wait_until(cx, "the server saw the disconnect", |_| remote.server_lines().iter().any(|line| line == GRACEFUL));
+    assert_eq!(notifications(&workbench, cx), Vec::<String>::new());
+}
+
+/// lifecycle quit: every window's connection ends, off the UI thread, before the app quits.
+#[gpui::test]
+fn quitting_disconnects_the_remote_window(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = remote_workbench(Some("localhost:8000"), cx);
+    let remote = fake_remote(&workbench, cx, 0);
+    let dir = std::env::temp_dir().join(format!("vsrustium-remote-quit-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
+    let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    let app_state = crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: dir.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage };
+    cx.update(|_, cx| cx.set_global(app_state));
+    workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
+    assert!(settled_environment(&workbench, cx).is_ok());
+    remote.stall.arm(b"");
+    workbench.update_in(cx, |_, window, cx| cx.spawn_in(window, async move |_, cx| {
+        lifecycle::quit_all_windows(cx).await;
+    })
+    .detach());
+    wait_until(cx, "the Disconnect write is held", |_| remote.stall.held() > 0);
+    assert!(!cx.did_quit(), "the app quit before the Disconnect was out");
+    remote.stall.release();
+    wait_until(cx, "the app quit", |cx| cx.did_quit());
+    wait_until(cx, "the server saw the disconnect", |_| remote.server_lines().iter().any(|line| line == GRACEFUL));
+    assert_eq!(remote.stall.overruns(), 0, "the held write blocked the UI thread");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// abstractExtensionService.ts `onWillShutdown` joins `endConnection` (L211-221): a closing window goes only once its
+/// Disconnect is out, and a peer that stops reading does not block the UI thread meanwhile.
+#[gpui::test]
+fn closing_waits_for_the_disconnect_off_the_ui_thread(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = remote_workbench(Some("localhost:8000"), cx);
+    let remote = fake_remote(&workbench, cx, 0);
+    workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
+    assert!(settled_environment(&workbench, cx).is_ok());
+    remote.stall.arm(b"");
+    let closed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let then_closed = closed.clone();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.shutdown(ShutdownReason::Close, window, cx, move |_, window, _| {
+            then_closed.set(true);
+            window.remove_window();
+        });
+    });
+    wait_until(cx, "the Disconnect write is held", |_| remote.stall.held() > 0);
+    assert!(!closed.get(), "the window went before the Disconnect was out");
+    remote.stall.release();
+    wait_until(cx, "the window closed", |_| closed.get());
+    wait_until(cx, "the server saw the disconnect", |_| remote.server_lines().iter().any(|line| line == GRACEFUL));
+    assert_eq!(remote.stall.overruns(), 0, "the held write blocked the UI thread");
+}
+
+/// A connection dropped without a shutdown still ends (Disconnect), on a thread of its own: the UI thread that drops
+/// it does not wait on a peer that stops reading.
+#[gpui::test]
+fn a_dropped_connection_disconnects_off_the_ui_thread(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = remote_workbench(Some("localhost:8000"), cx);
+    let remote = fake_remote(&workbench, cx, 0);
+    workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
+    assert!(settled_environment(&workbench, cx).is_ok());
+    remote.stall.arm(b"");
+    workbench.update(cx, |workbench, _| workbench.remote.agent = None);
+    wait_until(cx, "the Disconnect write is held", |_| remote.stall.held() > 0);
+    remote.stall.release();
+    wait_until(cx, "the server saw the disconnect", |_| remote.server_lines().iter().any(|line| line == GRACEFUL));
+    assert_eq!(remote.stall.overruns(), 0, "the held write blocked the UI thread");
+}
+
+/// `getEnvironmentData` writes its request off the UI thread: a peer that stops reading leaves the window running.
+#[gpui::test]
+fn the_environment_request_is_written_off_the_ui_thread(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = remote_workbench(Some("localhost:8000"), cx);
+    let remote = fake_remote(&workbench, cx, 0);
+    remote.stall.arm(::remote::environment::CHANNEL.as_bytes());
+    workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
+    wait_until(cx, "the environment request is held", |_| remote.stall.held() > 0);
+    remote.stall.release();
+    assert!(settled_environment(&workbench, cx).is_ok());
+    assert_eq!(remote.stall.overruns(), 0, "the held write blocked the UI thread");
+}
+
+/// remoteIndicator.ts L273-292 and nativeExtensionService.ts L426-428: a lost connection is `reconnecting` (the
+/// resolved authority cleared), then, with no reconnect yet (P6), `disconnected`, which the state change redraws;
+/// nothing is reported.
+#[test]
+fn a_lost_connection_leaves_the_window_disconnected() {
+    with_drawn_text(|cx, drawn| {
+        let (workbench, cx, _host) = remote_workbench(Some("localhost:8000"), cx);
+        let remote = fake_remote(&workbench, cx, 0);
+        workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
+        assert!(settled_environment(&workbench, cx).is_ok());
+        assert!(workbench.read_with(cx, |workbench, _| workbench.remote.connect_to.is_some()));
+        draw(cx);
+        drawn.take_contains("");
+        remote.sockets.servers.lock().unwrap()[0].kill();
+        wait_until(cx, "the window is disconnected", |cx| workbench.read_with(cx, |workbench, _| workbench.remote.state == ConnectionState::Disconnected));
+        // No `draw`: the frame the state change asks for draws it.
+        assert!(drawn.take_contains("Disconnected from localhost:8000"));
+        assert_eq!(status_text(&workbench, cx), Some(("$(alert) Disconnected from localhost:8000".into(), false)));
+        assert_eq!(remote_keys(&workbench, cx).1, json!("disconnected"));
+        assert!(workbench.read_with(cx, |workbench, _| workbench.remote.connect_to.is_none()));
+        assert_eq!(notifications(&workbench, cx), Vec::<String>::new());
+    });
+}
+
+/// abstractRemoteAgentService.ts L253-255: the permanent failure disposes the protocol, whose `onDidDispose` disposes
+/// the connection and its ipc client, so the pending `getEnvironmentData` rejects `Canceled`. remoteAgentService.ts
+/// L51-73 reports it (no "Open in browser": the lost connection cleared the resolved authority) and
+/// nativeExtensionService.ts L440-441 the missing environment.
+#[gpui::test]
+fn a_connection_lost_while_fetching_the_environment_reports_the_failure(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = remote_workbench(Some("localhost:8000"), cx);
+    let remote = fake_remote(&workbench, cx, 0);
+    *remote.environment.reply.lock().unwrap() = EnvironmentReply::Hold;
+    workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
+    wait_until(cx, "the server got the environment request", |_| !remote.environment.requests.lock().unwrap().is_empty());
+    remote.sockets.servers.lock().unwrap()[0].kill();
+    assert_eq!(settled_environment(&workbench, cx), Err("Canceled".into()));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.remote.state == ConnectionState::Disconnected));
+    assert_eq!(notifications(&workbench, cx), ["Could not fetch remote environment", "Failed to connect to the remote extension host server (Error: Canceled)"]);
+    assert_eq!(choices(&workbench, cx), [Vec::<String>::new(), vec![]]);
+}
+
+/// port/notes.md "Remote (proposal)": a local window's remote entry points read no setting, write no storage key and
+/// never connect.
+#[gpui::test]
+fn a_local_window_reads_no_setting_writes_no_key_and_never_connects(cx: &mut TestAppContext) {
+    let (workbench, cx, host) = remote_workbench(None, cx);
+    let remote = fake_remote(&workbench, cx, 0);
+    let keys = |workbench: &Entity<Workbench>, cx: &mut VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| [&workbench.profile_storage, &workbench.workspace_storage].map(|storage| storage.lock().unwrap().items().map(|(key, _)| key.to_owned()).collect::<Vec<_>>()))
+    };
+    let before = keys(&workbench, cx);
+    // Positive control: a read is recorded.
+    config::configuration::read_recorder::start();
+    workbench.read_with(cx, |workbench, _| drop(workbench.setting("files.hotExit")));
+    assert_eq!(config::configuration::read_recorder::stop(), [Some("files.hotExit".to_owned())]);
+    config::configuration::read_recorder::start();
+    workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| assert!(workbench.end_remote_connection().is_none()));
+    assert_eq!(config::configuration::read_recorder::stop(), Vec::<Option<String>>::new());
+    assert_eq!(keys(&workbench, cx), before);
+    assert!(resolve_requests(&host).is_empty());
+    assert!(remote.ports.lock().unwrap().is_empty());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.remote.agent.is_none() && workbench.remote.environment.is_none()));
+}
+
+/// abstractExtensionService.ts `_resolveAuthorityAgain` -> `_setResolvedAuthorityError`: with every re-resolve failing,
+/// `getConnectionData` has no address, so the connection error has no "Open in browser" (`_getTroubleshootingURL`).
+#[gpui::test]
+fn a_connection_whose_re_resolves_fail_offers_no_troubleshooting_address(cx: &mut TestAppContext) {
+    let (workbench, cx, host) = remote_workbench(Some("ssh-remote+test"), cx);
+    let remote = fake_remote(&workbench, cx, 1);
+    workbench.update_in(cx, |workbench, window, cx| workbench.resolve_remote_authority(window, cx));
+    next_resolve_request(&host, cx).reply.unwrap().send(ok("127.0.0.1", 1001)).unwrap();
+    // Every attempt after the first re-resolves.
+    for _ in 2..=MAX_ATTEMPTS {
+        next_resolve_request(&host, cx).reply.unwrap().send(error("TemporarilyNotAvailable", "the host is busy", Value::Null)).unwrap();
+    }
+    assert_eq!(settled_environment(&workbench, cx), Err("the host is busy".into()));
+    assert_eq!(*remote.ports.lock().unwrap(), [1001]);
+    assert_eq!(notifications(&workbench, cx), ["Could not fetch remote environment", "Failed to connect to the remote extension host server (Error: the host is busy)"]);
+    assert_eq!(choices(&workbench, cx), [Vec::<String>::new(), vec![]]);
+}
+
+/// remoteAgentService.ts L70 `err ? err.message : ''` through nls.ts `_format`, over the values the IPC decoder
+/// produces (`Value::from_json`): a falsy rejection shows nothing, a string `message` itself, a number, boolean or null
+/// one `String(arg)`, an object one `{0}`, and a rejection without one `undefined`.
+#[test]
+fn a_rejection_shows_as_nls_format_shows_it() {
+    use ::remote::ipc::{CallError, ErrorData, Value as IpcValue};
+    let decoded = |json: Value| CallError::Value(IpcValue::from_json(json));
+    for (error, message) in [
+        (CallError::Error(ErrorData { message: "no environment".into(), ..ErrorData::default() }), "no environment"),
+        (CallError::Canceled, "Canceled"),
+        (CallError::Value(IpcValue::Undefined), ""),
+        (decoded(Value::Null), ""),
+        (decoded(json!(false)), ""),
+        (decoded(json!("")), ""),
+        (decoded(json!(0)), ""),
+        (decoded(json!(true)), "undefined"),
+        (decoded(json!(1)), "undefined"),
+        (decoded(json!(0.5)), "undefined"),
+        (decoded(json!("refused")), "undefined"),
+        (decoded(json!([])), "undefined"),
+        (CallError::Value(IpcValue::Buffer(Vec::new())), "undefined"),
+        (decoded(json!({ "message": "refused" })), "refused"),
+        (decoded(json!({ "code": 1 })), "undefined"),
+        (decoded(json!({ "message": 5 })), "5"),
+        (decoded(json!({ "message": 1.5 })), "1.5"),
+        (decoded(json!({ "message": true })), "true"),
+        (decoded(json!({ "message": null })), "null"),
+        (decoded(json!({ "message": { "text": "refused" } })), "{0}"),
+    ] {
+        assert_eq!(super::agent::call_error_message(&error), message, "{error:?}");
+    }
+    assert_eq!(super::connection_error(&super::agent::call_error_message(&decoded(json!({ "message": [] })))), "Failed to connect to the remote extension host server (Error: {0})");
 }

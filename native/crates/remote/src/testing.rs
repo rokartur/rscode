@@ -8,8 +8,10 @@ use std::io::{self, Read, Write};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+mod environment;
 mod fake_server;
 pub mod transcript;
+pub use environment::{EnvironmentReply, FakeEnvironment};
 pub use fake_server::{FakeServer, FakeServerConfig, FakeServerLog, FakeSocketFactory};
 
 /// A clock that moves only when the test calls `advance`.

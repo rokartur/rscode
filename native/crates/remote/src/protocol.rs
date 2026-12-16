@@ -21,6 +21,8 @@ pub const ACKNOWLEDGE_TIME: Duration = Duration::from_millis(2000);
 pub const TIMEOUT_TIME: Duration = Duration::from_millis(20000);
 /// `ProtocolConstants.KeepAliveSendTime`.
 pub const KEEP_ALIVE_SEND_TIME: Duration = Duration::from_millis(5000);
+/// `ProtocolConstants.ReconnectionGraceTime`, in milliseconds (a JS number, as the server sends it): 3 hours.
+pub const RECONNECTION_GRACE_TIME_MS: f64 = 3.0 * 60.0 * 60.0 * 1000.0;
 /// `_receiveMessage`: a `ReplayRequest` at most once every 10 s.
 const REPLAY_REQUEST_INTERVAL: Duration = Duration::from_millis(10000);
 /// `_sendAckCheck` waits `AcknowledgeTime - elapsed + 5` ms.

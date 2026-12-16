@@ -30,6 +30,35 @@ pub struct Configuration {
     pub(crate) context_keys: RefCell<Option<HashMap<String, Value>>>,
 }
 
+/// Test seam (port/notes.md "Remote (proposal)"): the sections `Configuration::get_value` reads on this thread while a recording
+/// runs, so a test can show a code path reads no setting. Thread-local, so parallel tests do not see each other.
+#[cfg(any(test, feature = "test-support"))]
+pub mod read_recorder {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static READS: RefCell<Option<Vec<Option<String>>>> = const { RefCell::new(None) };
+    }
+
+    /// Starts recording, dropping an earlier recording.
+    pub fn start() {
+        READS.with_borrow_mut(|reads| *reads = Some(Vec::new()));
+    }
+
+    /// Stops recording and returns the sections read since `start` (`None` reads the whole configuration).
+    pub fn stop() -> Vec<Option<String>> {
+        READS.with_borrow_mut(Option::take).unwrap_or_default()
+    }
+
+    pub(crate) fn record(section: Option<&str>) {
+        READS.with_borrow_mut(|reads| {
+            if let Some(reads) = reads {
+                reads.push(section.map(str::to_owned));
+            }
+        });
+    }
+}
+
 type FolderAndLanguage = (Option<PathBuf>, Option<String>);
 
 /// `IConfigurationOverrides`: a file the value is read for, and a language.
@@ -61,6 +90,8 @@ pub struct Layer {
 impl Configuration {
     /// `getValue(section, overrides)`.
     pub fn get_value(&self, section: Option<&str>, overrides: &Overrides) -> Option<Value> {
+        #[cfg(any(test, feature = "test-support"))]
+        read_recorder::record(section);
         let folder = self.folder_for(overrides.resource).map(Path::to_path_buf);
         let key = (folder, overrides.override_identifier.map(str::to_string));
         let mut consolidated = self.consolidated.borrow_mut();
@@ -221,3 +252,6 @@ fn insert_context_keys(prefix: &str, sections: serde_json::Map<String, Value>, c
 fn file_uri(path: &Path) -> Value {
     json!({ "$mid": 1, "scheme": "file", "authority": "", "path": path.to_string_lossy(), "query": "", "fragment": "" })
 }
+
+#[cfg(test)]
+mod tests;

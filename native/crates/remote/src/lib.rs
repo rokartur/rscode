@@ -6,6 +6,7 @@
 pub mod cancellation;
 pub mod clock;
 pub mod connection;
+pub mod environment;
 pub mod ipc;
 pub mod protocol;
 #[cfg(any(test, feature = "test-support"))]

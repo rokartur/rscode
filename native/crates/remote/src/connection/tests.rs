@@ -494,4 +494,22 @@ fn a_silent_link_times_out() {
     drop(connection);
 }
 
+#[test]
+fn grace_time_is_sanitized() {
+    // remoteAgentConnection.ts `sanitizeGraceTime`.
+    for (candidate, sanitized) in [(f64::NAN, 7.0), (f64::INFINITY, 7.0), (-1.0, 7.0), (0.0, 0.0), (1500.9, 1500.0), (1e300, 9_007_199_254_740_991.0)] {
+        assert_eq!(sanitize_grace_time(candidate, 7.0), sanitized, "{candidate}");
+    }
+}
+
+#[test]
+fn applying_the_grace_time_logs_it() {
+    let setup = Setup::new(FakeServerConfig::default(), None);
+    let connection = setup.connect().unwrap();
+    connection.update_grace_time(10_800_500.7);
+    let token = connection.reconnection_token().to_owned();
+    let line = format!("[remote-connection][Management   ][{}…][initial] Applying reconnection grace time: 10800500ms (10800s)", &token[..5]);
+    assert_eq!(count(&setup.lines(), &line), 1, "{:#?}", setup.lines());
+}
+
 mod transcript;

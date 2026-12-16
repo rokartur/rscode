@@ -3,9 +3,11 @@
 //! `_resolveExtensions`), the `status.host` entry (remoteIndicator.ts), the label formatters it names the host with
 //! (labelService.ts, mainThreadLabelService.ts), the `remoteName` and `remoteConnectionState` context keys, and the
 //! window commands a resolver extension calls (workspaceCommands.ts `vscode.newWindow`, `vscode.openFolder`;
-//! remoteIndicator.ts `workbench.action.remote.close`). No remote agent connection exists yet (P1): a resolved window
-//! ends `disconnected` with a notification that says so. A local window has no entry, `remoteName` and
-//! `remoteConnectionState` empty, and only in a virtual workspace "Close Remote Connection", as upstream does.
+//! remoteIndicator.ts `workbench.action.remote.close`). Once resolved, the window connects to the remote agent
+//! (`agent`, P1). A local window has no entry, `remoteName` and `remoteConnectionState` empty, no connection, and
+//! only in a virtual workspace "Close Remote Connection", as upstream does.
+
+mod agent;
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -20,6 +22,7 @@ use super::workspace_actions::OpenConfig;
 use crate::commands::Outcome;
 use crate::main_thread_status_bar::StatusEntry;
 use crate::remote_authority::{self, ConnectTo, ErrorCode, ResolvedAuthority, ResolverError, remote_name};
+pub(crate) use agent::RemoteConnector;
 
 const CLOSE_REMOTE_COMMAND_ID: &str = "workbench.action.remote.close";
 
@@ -34,9 +37,30 @@ pub(crate) struct Remote {
     formatters: Vec<(u64, Value)>,
     /// labelService.ts `formatters` as the service starts: the profile's cached ones (`storedFormatters`).
     cached_formatters: Vec<Value>,
-    /// remoteIndicator.ts `updateRemoteStatusIndicator`'s host label, truncated: computed as the authority, the
+    /// remoteIndicator.ts `updateRemoteStatusIndicator`'s host label and tooltip: computed as the authority, the
     /// formatters or the extensions contributing them change (`onDidChangeFormatters`), not on every render.
-    host_label: Option<String>,
+    host_label: Option<HostLabel>,
+    /// The sockets the connection uses; `None` is TCP (a test sets its fake server).
+    pub connector: Option<RemoteConnector>,
+    /// abstractExtensionService.ts `_resolveAuthorityAttempt`: the host resolves of this window so far.
+    resolve_attempt: u32,
+    /// The initial resolve succeeded (nativeExtensionService.ts L419-444 run only then).
+    resolved: bool,
+    /// remoteAuthorityResolverService `getConnectionData`'s address: the last resolve's (`None` after an error), cleared
+    /// when the connection is lost.
+    connect_to: Option<ConnectTo>,
+    /// abstractRemoteAgentService.ts `_connection`'s management connection, once connected.
+    agent: Option<agent::AgentConnection>,
+    /// `getRawEnvironment`'s memoized promise once settled: the environment, or the rejection's message.
+    pub environment: Option<Result<::remote::environment::RemoteEnvironment, String>>,
+}
+
+/// labelService.ts `getHostLabel` of the window's authority, truncated for `status.host`, and `getHostTooltip`.
+struct HostLabel {
+    label: String,
+    full: String,
+    /// The formatter's `workspaceTooltip`, if it has one.
+    tooltip: Option<String>,
 }
 
 /// labelService.ts `storedFormattersMemento`: `Memento('cachedResourceLabelFormatters2')` in StorageScope.PROFILE.
@@ -54,6 +78,8 @@ fn localize(key: &str, english: &str) -> String {
 pub(crate) enum ConnectionState {
     #[default]
     Initializing,
+    Connected,
+    Reconnecting,
     Disconnected,
 }
 
@@ -82,55 +108,58 @@ impl Workbench {
     /// workbench/common/contextkeys.ts `RemoteNameContext` and remoteIndicator.ts `remoteConnectionState`.
     pub(super) fn remote_context(&self, context: &mut HashMap<String, Value>) {
         context.insert("remoteName".into(), json!(self.remote.authority.as_deref().map(remote_name).unwrap_or_default()));
-        // `RawContextKey('remoteConnectionState', '')`: empty in a local window.
+        // `RawContextKey('remoteConnectionState', '')`: empty in a local window; `setConnectionState` has no
+        // `reconnecting`.
         let state = match (&self.remote.authority, self.remote.state) {
             (None, _) => "",
             (Some(_), ConnectionState::Initializing) => "initializing",
-            (Some(_), ConnectionState::Disconnected) => "disconnected",
+            (Some(_), ConnectionState::Connected) => "connected",
+            (Some(_), ConnectionState::Reconnecting | ConnectionState::Disconnected) => "disconnected",
         };
         context.insert("remoteConnectionState".into(), json!(state));
     }
 
     /// nativeExtensionService.ts `_resolveExtensions` of a remote window, once the local host runs: resolve with
-    /// retries, then the connection, which P0 does not have.
+    /// retries, then the connection.
     /// The first host handshake while the window is `Initializing` resolves, whichever start it is.
     pub(crate) fn resolve_remote_authority(&mut self, window: &Window, cx: &Context<Self>) {
         let Some(authority) = self.remote.authority.clone().filter(|_| !self.remote.resolve_started && self.remote.state == ConnectionState::Initializing) else { return };
         self.remote.resolve_started = true;
         cx.spawn_in(window, async move |this, cx| {
             let attempt_cx = cx.clone();
-            let result = remote_authority::resolve_initial(|attempt| resolve_with_logging(this.clone(), attempt_cx.clone(), authority.clone(), attempt)).await;
-            let _ = this.update(cx, |workbench, cx| workbench.remote_authority_resolved(result, cx));
+            let result = remote_authority::resolve_initial(|_| resolve_with_logging(this.clone(), attempt_cx.clone(), authority.clone())).await;
+            let _ = this.update_in(cx, |workbench, window, cx| workbench.remote_authority_resolved(result, window, cx));
         })
         .detach();
     }
 
-    fn remote_authority_resolved(&mut self, result: Result<ResolvedAuthority, ResolverError>, cx: &mut Context<Self>) {
-        self.remote.state = ConnectionState::Disconnected;
-        // remoteAgentService.ts `RemoteConnectionFailureNotificationContribution`, unless the resolver handled it
-        // (`RemoteAuthorityResolverError.isHandled`: `NotAvailable(message, true)`).
-        let error = match result {
-            Ok(resolved) => Some(format!("Remote connections are not supported yet: VSRustium cannot connect to the remote extension host server at {}", resolved.connect_to)),
-            Err(error) if error.handled => None,
-            Err(error) => Some(error.message),
-        };
-        if let Some(error) = error {
-            self.notify_error(connection_error(&error));
-        }
-        cx.notify();
+    /// remoteIndicator.ts `updateWhenInstalledExtensionsRegistered` (L353-377): `connected` or `disconnected`; then
+    /// the connection, which `getRawEnvironment` creates on the resolve (a failed one fails it: one notification,
+    /// unless the resolver handled the error).
+    fn remote_authority_resolved(&mut self, result: Result<ResolvedAuthority, ResolverError>, window: &mut Window, cx: &mut Context<Self>) {
+        self.remote.resolved = result.is_ok();
+        self.remote.connect_to = result.as_ref().ok().map(|resolved| resolved.connect_to.clone());
+        self.set_connection_state(if result.is_ok() { ConnectionState::Connected } else { ConnectionState::Disconnected }, cx);
+        self.start_remote_agent(&result, window, cx);
     }
 
     /// remoteIndicator.ts `status.host` of a remote window, leftmost (priority Infinity).
     pub(super) fn remote_status_entry(&self) -> Option<StatusEntry> {
         const NLS: &str = "vs/workbench/contrib/remote/browser/remoteIndicator";
-        let host_label = self.remote.host_label.as_deref()?;
+        let host_label = self.remote.host_label.as_ref()?;
         // A disconnected window's entry has no tooltip of its own.
         let (text, tooltip, show_progress) = match self.remote.state {
             ConnectionState::Initializing => {
                 let opening = localize(&format!("{NLS}#host.open"), "Opening Remote...");
                 (opening.clone(), Some(opening), true)
             }
-            ConnectionState::Disconnected => (format!("$(alert) {}", localize(&format!("{NLS}#disconnectedFrom"), "Disconnected from {0}").replace("{0}", host_label)), None, false),
+            ConnectionState::Reconnecting => (localize(&format!("{NLS}#host.reconnecting"), "Reconnecting to {0}...").replace("{0}", &host_label.label), None, true),
+            ConnectionState::Disconnected => (format!("$(alert) {}", localize(&format!("{NLS}#disconnectedFrom"), "Disconnected from {0}").replace("{0}", &host_label.label)), None, false),
+            // labelService.ts `getHostTooltip` (the formatter's `workspaceTooltip`), else "Editing on" the whole label.
+            ConnectionState::Connected => {
+                let tooltip = host_label.tooltip.clone().unwrap_or_else(|| localize(&format!("{NLS}#host.tooltip"), "Editing on {0}").replace("{0}", &host_label.full));
+                (format!("$(remote) {}", host_label.label), Some(tooltip), false)
+            }
         };
         Some(StatusEntry {
             entry_id: "status.host".into(),
@@ -163,8 +192,10 @@ impl Workbench {
     /// `getHostLabel`, the formatter's `workspaceSuffix`, else the authority.
     pub(crate) fn update_remote_host_label(&mut self) {
         self.remote.host_label = self.remote.authority.as_deref().map(|authority| {
-            let host_label = self.find_label_formatting(remote_authority::REMOTE_SCHEME, authority).and_then(|formatting| formatting["workspaceSuffix"].as_str().filter(|suffix| !suffix.is_empty()).map(String::from)).unwrap_or_else(|| authority.to_owned());
-            truncate(&host_label, REMOTE_STATUS_LABEL_MAX_LENGTH)
+            let formatting = self.find_label_formatting(remote_authority::REMOTE_SCHEME, authority);
+            let label_of = |key: &str| formatting.and_then(|formatting| formatting[key].as_str().filter(|text| !text.is_empty()).map(String::from));
+            let full = label_of("workspaceSuffix").unwrap_or_else(|| authority.to_owned());
+            HostLabel { label: truncate(&full, REMOTE_STATUS_LABEL_MAX_LENGTH), tooltip: label_of("workspaceTooltip"), full }
         });
     }
 
@@ -262,8 +293,9 @@ fn connection_error(error: &str) -> String {
 }
 
 /// abstractExtensionService.ts `_resolveAuthorityWithLogging` over `_resolveAuthority`: an authority without `+` is a
-/// direct `host:port` (nativeExtensionService.ts), any other goes to the local host's `$resolveAuthority`.
-async fn resolve_with_logging(this: WeakEntity<Workbench>, mut cx: AsyncWindowContext, authority: String, attempt: u32) -> Result<ResolvedAuthority, ResolverError> {
+/// direct `host:port` (nativeExtensionService.ts), any other goes to the local host's `$resolveAuthority` with the
+/// window's next attempt number (L715 `_resolveAuthorityAttempt++`).
+async fn resolve_with_logging(this: WeakEntity<Workbench>, mut cx: AsyncWindowContext, authority: String) -> Result<ResolvedAuthority, ResolverError> {
     let prefix = remote_name(&authority).to_owned();
     let started = Instant::now();
     let log = |cx: &mut AsyncWindowContext, level: u8, message: String| {
@@ -274,7 +306,10 @@ async fn resolve_with_logging(this: WeakEntity<Workbench>, mut cx: AsyncWindowCo
     crate::perf::mark(&format!("code/willResolveAuthority/{prefix}"));
     let result = match authority.contains('+') {
         false => resolve_direct(this.clone(), &mut cx, &authority).await,
-        true => match this.update(&mut cx, |workbench, _| workbench.host.call("ExtHostExtensionService", "$resolveAuthority", vec![json!(authority), json!(attempt)])) {
+        true => match this.update(&mut cx, |workbench, _| {
+            workbench.remote.resolve_attempt += 1;
+            workbench.host.call("ExtHostExtensionService", "$resolveAuthority", vec![json!(authority), json!(workbench.remote.resolve_attempt)])
+        }) {
             Ok(reply) => remote_authority::parse_result(reply.await.unwrap_or_else(|_| Err(json!({ "message": "Cannot resolve authority" })))),
             Err(_) => Err(ResolverError { message: "Cannot resolve authority".into(), code: ErrorCode::Unknown, handled: false }),
         },

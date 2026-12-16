@@ -1,8 +1,7 @@
 //! platform/remote: the remote authority of a window (remoteHosts.ts), the resolver's answer
 //! (remoteAuthorityResolver.ts `IResolveAuthorityResult`) and the workbench's retry of it
 //! (abstractExtensionService.ts `_resolveAuthorityInitial`). P0 of the remote plan (port/notes.md "Remote (proposal)"):
-//! a remote window resolves its authority through the local extension host and stops there, as no remote agent
-//! connection exists yet.
+//! a remote window resolves its authority through the local extension host.
 
 use std::future::Future;
 

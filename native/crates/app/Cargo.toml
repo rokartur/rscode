@@ -38,6 +38,7 @@ semver = "1"
 sha2 = "0.10"
 serde_json.workspace = true
 storage = { path = "../storage" }
+remote = { path = "../remote" }
 regex = "1"
 onig = { version = "6.5", default-features = false }
 search = { path = "../search" }
@@ -102,7 +103,9 @@ regex = "1"
 serde_json.workspace = true
 
 [dev-dependencies]
+config = { path = "../config", features = ["test-support"] }
 exthost = { path = "../exthost", features = ["test-support"] }
+remote = { path = "../remote", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["font-kit", "test-support"] }
 

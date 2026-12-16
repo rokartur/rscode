@@ -462,6 +462,7 @@ pub struct ManagementConnection {
     client: Arc<IpcClient>,
     reader: Option<JoinHandle<()>>,
     reconnection_token: String,
+    log: Log,
 }
 
 impl ManagementConnection {
@@ -472,6 +473,7 @@ impl ManagementConnection {
         let ctx = Value::Object(json!({ "remoteAuthority": remote_authority, "clientId": client_id }));
         let client = Arc::new(IpcClient::new(Arc::new(Sender(shared.clone())), ctx, options.clock.clone()));
         let socket = shared.socket.try_clone_socket();
+        let log = options.log.clone();
         let reader = match socket {
             Ok(socket) => {
                 let run = Reader { shared: shared.clone(), client: client.clone(), options, on_state, reconnection_token: reconnection_token.clone(), socket };
@@ -483,7 +485,7 @@ impl ManagementConnection {
                 None
             }
         };
-        Self { shared, client, reader, reconnection_token }
+        Self { shared, client, reader, reconnection_token, log }
     }
 
     /// `client`: the ipc channels to the server.
@@ -493,6 +495,14 @@ impl ManagementConnection {
 
     pub fn reconnection_token(&self) -> &str {
         &self.reconnection_token
+    }
+
+    /// `PersistentConnection.updateGraceTime`: the server's grace time, sanitized. Only the reconnecting loop (not
+    /// ported, P6) waits for it, so it is logged and not kept.
+    pub fn update_grace_time(&self, grace_time_ms: f64) {
+        let sanitized = sanitize_grace_time(grace_time_ms, crate::protocol::RECONNECTION_GRACE_TIME_MS);
+        let log_prefix = common_log_prefix(ConnectionType::Management, &self.reconnection_token, false);
+        (self.log)(LogLevel::Trace, &format!("{log_prefix} Applying reconnection grace time: {sanitized}ms ({}s)", (sanitized / 1000.0).floor()));
     }
 
     /// `endConnection` on window close or reload: `sendDisconnect` and drain, so the server disposes the connection
@@ -601,6 +611,16 @@ impl Reader {
         lose_connection(&self.shared, &self.client, &self.options, &self.on_state);
         false
     }
+}
+
+/// `sanitizeGraceTime`: a negative or non-finite time is `fallback`, a larger one than `Number.MAX_SAFE_INTEGER` is
+/// capped, any other is floored.
+fn sanitize_grace_time(candidate: f64, fallback: f64) -> f64 {
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    if !candidate.is_finite() || candidate < 0.0 {
+        return fallback;
+    }
+    candidate.min(MAX_SAFE_INTEGER).floor()
 }
 
 /// `_beginReconnecting` up to where this port stops: `ConnectionLost`, then the permanent failure the loop would end

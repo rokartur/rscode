@@ -110,16 +110,26 @@ impl Workbench {
         });
     }
 
-    /// `lifecycleService.shutdown`: the `onBeforeShutdown` vetoes, then `then` unless one vetoed.
+    /// `lifecycleService.shutdown`: the `onBeforeShutdown` vetoes, then, unless one vetoed, the `onWillShutdown` joins
+    /// (the remote connection's end) and `then`.
     pub(super) fn shutdown(&mut self, reason: ShutdownReason, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Self>) + 'static) {
         let veto = self.veto_shutdown(reason, window, cx);
         cx.spawn_in(window, async move |workbench, cx| {
-            if veto.await == Ok(false) {
-                let _ = workbench.update_in(cx, |workbench, window, cx| {
-                    workbench.will_save_state();
-                    then(workbench, window, cx)
-                });
+            if veto.await != Ok(false) {
+                return;
             }
+            let Ok(ending) = workbench.update(cx, |workbench, _| {
+                workbench.will_save_state();
+                workbench.end_remote_connection()
+            }) else {
+                return;
+            };
+            // abstractExtensionService.ts `onWillShutdown` joins `endConnection` before it stops the extension hosts:
+            // the Disconnect is out before the window and its extension host go.
+            if let Some(ending) = ending {
+                let _ = ending.await;
+            }
+            let _ = workbench.update_in(cx, |workbench, window, cx| then(workbench, window, cx));
         })
         .detach();
     }
@@ -197,13 +207,22 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
         }
     }
     // An app update, not `cx.update`: a window update checks this window out, and `handle.update` of it fails.
-    AsyncApp::update(cx, |cx| {
+    let ending = AsyncApp::update(cx, |cx| {
         save_windows_state(cx);
+        let mut ending = Vec::new();
         for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
-            let _ = handle.update(cx, |workbench, _, _| workbench.delete_wait_markers());
+            let _ = handle.update(cx, |workbench, _, _| {
+                ending.extend(workbench.end_remote_connection());
+                workbench.delete_wait_markers();
+            });
         }
-        cx.quit();
+        ending
     });
+    // abstractExtensionService.ts `onWillShutdown` joins `endConnection`: the Disconnect is out before the app goes.
+    for ended in ending {
+        let _ = ended.await;
+    }
+    AsyncApp::update(cx, |cx| cx.quit());
     true
 }
 

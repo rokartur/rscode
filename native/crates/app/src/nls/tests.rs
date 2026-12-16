@@ -52,7 +52,7 @@ fn the_build_index_holds_workbench_messages() {
         assert!(INDEX.lines().any(|indexed| indexed == line), "{line}");
     }
     // The keys the remote window's messages are looked up by.
-    for line in ["vs/workbench/contrib/remote/browser/remoteIndicator\thost.open\tOpening Remote...", "vs/workbench/contrib/remote/browser/remoteIndicator\tdisconnectedFrom\tDisconnected from {0}", "vs/workbench/contrib/remote/browser/remoteIndicator\tremoteHost\tRemote Host", "vs/workbench/services/remote/electron-browser/remoteAgentService\tconnectionError\tFailed to connect to the remote extension host server (Error: {0})", "vs/workbench/contrib/remote/browser/remote\tremote.explorer\tRemote Explorer"] {
+    for line in ["vs/workbench/contrib/remote/browser/remoteIndicator\thost.open\tOpening Remote...", "vs/workbench/contrib/remote/browser/remoteIndicator\tdisconnectedFrom\tDisconnected from {0}", "vs/workbench/contrib/remote/browser/remoteIndicator\tremoteHost\tRemote Host", "vs/workbench/services/remote/electron-browser/remoteAgentService\tconnectionError\tFailed to connect to the remote extension host server (Error: {0})", "vs/workbench/services/remote/electron-browser/remoteAgentService\tdirectUrl\tOpen in browser", "vs/workbench/contrib/remote/browser/remoteIndicator\thost.reconnecting\tReconnecting to {0}...", "vs/workbench/contrib/remote/browser/remoteIndicator\thost.tooltip\tEditing on {0}", "vs/workbench/services/extensions/electron-browser/nativeExtensionService\tgetEnvironmentFailure\tCould not fetch remote environment", "vs/workbench/contrib/remote/browser/remote\tremote.explorer\tRemote Explorer"] {
         assert!(INDEX.lines().any(|indexed| indexed == line), "{line}");
     }
 }

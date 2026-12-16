@@ -75,7 +75,7 @@ pie showData
 
 "Matches 1:1" means upstream's tests or a named check against VS Code pass. Parts that work with open gaps, by gap count:
 
-`workbench/services/remote` 4, `workbench/contrib/remote` 3, `mainthread/MainThreadLabelService` 1, `platform/remote` 1.
+`workbench/services/remote` 4, `platform/remote` 3, `workbench/contrib/remote` 3, `mainthread/MainThreadLabelService` 1.
 
 | Milestone work | Done | Open | Progress |
 |---|---:|---:|---|
