@@ -504,8 +504,16 @@ impl WindowsPlatform {
                         break;
                     };
                     for hwnd in all_windows.read().iter() {
+                        // Consume the wake request even when there is no visible surface.
+                        // GPUI keeps its dirty views until it can draw them.
+                        let requested = crate::fast::frame_schedule::take_request(
+                            hwnd.as_raw(),
+                            &hwnd.fast_frame_request,
+                        );
                         let presentable = is_window_presentable(hwnd.as_raw());
-                        if hwnd.presentable.swap(presentable, Ordering::Relaxed) != presentable {
+                        let visibility_changed =
+                            hwnd.presentable.swap(presentable, Ordering::Relaxed) != presentable;
+                        if visibility_changed {
                             unsafe {
                                 PostMessageW(
                                     Some(hwnd.as_raw()),
@@ -520,14 +528,10 @@ impl WindowsPlatform {
                             // A hidden, minimized or cloaked window gets no
                             // frames until it can be seen, as `WindowVisibility::Hidden`
                             // promises, so don't latch a signal or invalidate it.
-                            // The first vsync that finds it presentable does both.
                             hwnd.frame_signal.take();
                             continue;
                         }
-                        if !crate::fast::frame_schedule::take_request(
-                            hwnd.as_raw(),
-                            &hwnd.fast_frame_request,
-                        ) {
+                        if !requested && !visibility_changed {
                             continue;
                         }
                         if let Some(signal_at) = signal_at {
