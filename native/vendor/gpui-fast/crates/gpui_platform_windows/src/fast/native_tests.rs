@@ -1,5 +1,5 @@
 //! Opt-in native Windows regression checks. Run one case per process on an interactive desktop.
-//! Select `GPUI_NATIVE_CASE=paint_race`, `input_restore`, or `recovery`, and
+//! Select `GPUI_NATIVE_CASE=paint_race`, `hidden_wake`, `input_restore`, or `recovery`, and
 //! `GPUI_NATIVE_DCOMP=1` or `0`. Recovery additionally requires explicit reset opt-in.
 
 use gpui::{
@@ -26,7 +26,8 @@ use windows::Win32::{
             MOUSEEVENTF_MOVE_NOCOALESCE, MOUSEINPUT, SendInput,
         },
         WindowsAndMessaging::{
-            GetCursorPos, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN, SetCursorPos,
+            GetCursorPos, GetSystemMetrics, IsWindowVisible, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
+            SW_SHOWNA, SetCursorPos, ShowWindow,
         },
     },
 };
@@ -39,6 +40,9 @@ static STATE: OnceLock<parking_lot::Mutex<Trace>> = OnceLock::new();
 static PAINT_TARGET: AtomicUsize = AtomicUsize::new(0);
 static PAINT_PHASE: AtomicUsize = AtomicUsize::new(0);
 static PAINT_RETAINED: AtomicBool = AtomicBool::new(false);
+static HIDDEN_TARGET: AtomicUsize = AtomicUsize::new(0);
+static HIDDEN_SCANS: AtomicUsize = AtomicUsize::new(0);
+static HIDDEN_INVALIDATIONS: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static COUNTED_PRESENTS: Cell<Option<(HWND, usize)>> = const { Cell::new(None) };
@@ -86,6 +90,9 @@ pub(crate) fn paint_started(hwnd: HWND) {
     }
 }
 pub(crate) fn paint_invalidated(hwnd: HWND) {
+    if HIDDEN_TARGET.load(Ordering::SeqCst) == hwnd.0 as usize {
+        HIDDEN_INVALIDATIONS.fetch_add(1, Ordering::SeqCst);
+    }
     if PAINT_TARGET.load(Ordering::SeqCst) == hwnd.0 as usize
         && PAINT_PHASE
             .compare_exchange(3, 4, Ordering::SeqCst, Ordering::SeqCst)
@@ -102,6 +109,9 @@ pub(crate) fn paint_invalidated(hwnd: HWND) {
     }
 }
 pub(crate) fn before_frame_request(hwnd: HWND) {
+    if HIDDEN_TARGET.load(Ordering::SeqCst) == hwnd.0 as usize {
+        HIDDEN_SCANS.fetch_add(1, Ordering::SeqCst);
+    }
     if PAINT_TARGET.load(Ordering::SeqCst) != hwnd.0 as usize {
         return;
     }
@@ -295,6 +305,59 @@ async fn pause(cx: &AsyncApp, ms: u64) {
         .timer(Duration::from_millis(ms))
         .await;
 }
+
+async fn wait_for(cx: &AsyncApp, ready: impl Fn() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if ready() {
+            return true;
+        }
+        pause(cx, 10).await;
+    }
+    ready()
+}
+
+async fn hidden_wake(cx: &mut AsyncApp, window: WindowHandle<View>) -> anyhow::Result<()> {
+    let raw = window.update(cx, |_, window, _| native(window))?;
+    let hwnd = HWND(raw as _);
+    anyhow::ensure!(
+        wait_for(cx, || !successes(raw).is_empty()).await,
+        "initial paint timed out"
+    );
+    // SAFETY: the test owns this live window and runs on its UI thread.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+    // SAFETY: hwnd still belongs to the test window.
+    let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+    anyhow::ensure!(!visible, "window did not hide");
+
+    HIDDEN_TARGET.store(raw, Ordering::SeqCst);
+    window.update(cx, |view, _, cx| {
+        view.value = !view.value;
+        cx.notify();
+    })?;
+    let scanned_hidden = wait_for(cx, || HIDDEN_SCANS.load(Ordering::SeqCst) > 0).await;
+    anyhow::ensure!(
+        HIDDEN_INVALIDATIONS.load(Ordering::SeqCst) == 0,
+        "worker invalidated a hidden window"
+    );
+
+    // Showing without activation isolates the visibility wake from focus and resize.
+    // SAFETY: the test owns this live window and runs on its UI thread.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNA);
+    }
+    anyhow::ensure!(
+        wait_for(cx, || HIDDEN_INVALIDATIONS.load(Ordering::SeqCst) > 0).await,
+        "showing the window did not wake the worker to invalidate its HWND"
+    );
+    anyhow::ensure!(
+        scanned_hidden,
+        "worker skipped the pending request while the window was hidden"
+    );
+    Ok(())
+}
 fn chain(window: &Window, completed: Arc<AtomicUsize>, left: usize) {
     window.on_next_frame(move |window, _| {
         completed.fetch_add(1, Ordering::SeqCst);
@@ -326,7 +389,7 @@ fn interactive_frame_lifecycle() {
     let case = std::env::var("GPUI_NATIVE_CASE").unwrap_or_else(|_| "input_restore".into());
     assert!(matches!(
         case.as_str(),
-        "input_restore" | "paint_race" | "recovery"
+        "input_restore" | "paint_race" | "hidden_wake" | "recovery"
     ));
     let recovery = case == "recovery";
     if recovery {
@@ -371,6 +434,19 @@ fn interactive_frame_lifecycle() {
     Application::with_platform(Rc::new(crate::WindowsPlatform::new(false).unwrap())).run(move |cx| {
         cx.set_quit_mode(QuitMode::Explicit);
         let (first, first_renders) = open(cx, 0);
+        if case == "hidden_wake" {
+            cx.spawn(async move |cx| {
+                let result = hidden_wake(cx, first.await.unwrap()).await;
+                HIDDEN_TARGET.store(0, Ordering::SeqCst);
+                match result {
+                    Ok(()) => DONE.store(true, Ordering::SeqCst),
+                    Err(error) => mark(&format!("FAIL: {error:#}")),
+                }
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+            return;
+        }
         let (second, second_renders) = open(cx, 1);
         cx.spawn(async move |cx| {
             let first = first.await.unwrap();

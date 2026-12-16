@@ -139,6 +139,16 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 	// vscode-languagedetection by the language detection worker.
 	const hostPackages = ['@vscode/proxy-agent', '@vscode/ripgrep-universal', '@vscode/spdlog', 'http-proxy-agent', 'https-proxy-agent', 'kerberos', 'minimist', 'undici', 'vscode-regexpp', '@vscode/codicons', '@vscode/vscode-languagedetection'];
 	install(vscodeSrc, hostPackages, app);
+	// codicons.rs reads these from the packaged node_modules, including the SVG sources.
+	const codiconAssets = 'node_modules/@vscode/codicons/src';
+	const codicons = join(app, codiconAssets);
+	const sourceIcons = join(vscodeSrc, codiconAssets, 'icons');
+	const svgFiles = existsSync(sourceIcons) ? readdirSync(sourceIcons).filter(name => name.endsWith('.svg')) : [];
+	for (const entry of ['icons/files.svg', 'template/mapping.json', ...svgFiles.map(name => join('icons', name))]) {
+		if (!existsSync(join(codicons, entry))) {
+			throw new Error(`Missing packaged Codicons asset: ${entry}. Install the upstream dependencies before packaging.`);
+		}
+	}
 	// The encoding guess worker (encoding_guess/worker.mjs, embedded in the binary) loads these from the app's
 	// node_modules; upstream's notices come from its build, so their licenses are appended to the shipped copy.
 	const guessPackages = ['jschardet', '@vscode/iconv-lite-umd'];

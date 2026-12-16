@@ -58,6 +58,7 @@ pub(crate) fn on_restored(window: &WindowsWindowInner, wparam: WPARAM) -> Option
             .callbacks
             .request_frame
             .set(current.or(Some(saved)));
+        window.state.fast_frame_request.request();
     }
     Some(true)
 }

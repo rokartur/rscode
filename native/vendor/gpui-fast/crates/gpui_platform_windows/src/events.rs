@@ -854,7 +854,10 @@ impl WindowsWindowInner {
 
         let this = self.clone();
 
-        if !activated {
+        if activated {
+            // Activation can follow uncloaking without a show or resize message.
+            this.state.fast_frame_request.request();
+        } else {
             this.state.cursor_visible.store(true, Ordering::Relaxed);
         }
 
@@ -1436,6 +1439,7 @@ impl WindowsWindowInner {
     ) -> Option<isize> {
         self.report_visibility();
         if wparam.0 == 1 {
+            self.state.fast_frame_request.request();
             self.draw_window(handle, false);
         }
         None
