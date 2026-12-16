@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Div, DragMoveEvent, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, TextRun, Window, div,
-    prelude::FluentBuilder, px, svg,
+    prelude::FluentBuilder, px,
 };
 use serde_json::json;
 
@@ -117,8 +117,8 @@ type TabLayoutKey = (Pixels, Vec<&'static str>, Option<&'static str>, bool);
 pub(super) struct DraggedComposite {
     pub id: &'static str,
     pub label: SharedString,
-    /// The SVG of an activity item's icon.
-    pub icon: Option<SharedString>,
+    /// The icon of an activity item, drawn as its mask (`IconSvg::mask`).
+    pub icon: Option<super::view_containers::IconSvg>,
     pub foreground: Rgba,
     pub background: Rgba,
 }
@@ -126,7 +126,7 @@ pub(super) struct DraggedComposite {
 impl Render for DraggedComposite {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         if let Some(icon) = &self.icon {
-            return div().debug_selector(|| "dragged-composite-icon".into()).size(px(36.)).flex().items_center().justify_center().opacity(0.8).child(svg().external_path(icon.clone()).size(px(24.)).text_color(self.foreground));
+            return div().debug_selector(|| "dragged-composite-icon".into()).size(px(36.)).flex().items_center().justify_center().opacity(0.8).child(icon.mask().size(px(24.)).text_color(self.foreground));
         }
         div().h(px(TITLE_HEIGHT)).px(px(16.)).flex().items_center().text_size(px(13.)).text_color(self.foreground).bg(self.background).opacity(0.8).child(self.label.clone())
     }
@@ -140,14 +140,15 @@ impl Workbench {
             Outcome::done()
         });
         self.panel.views.push(view);
+        *self.movable_views_cache.borrow_mut() = None;
     }
 
     /// panelActions.ts and auxiliaryBarActions.ts.
     pub(super) fn register_panel_actions(&mut self) {
-        self.commands.register("workbench.action.togglePanel", |workbench, _, _, cx| {
+        self.commands.register("workbench.action.togglePanel", |workbench, _, window, cx| {
             match workbench.is_part_visible(Part::Panel) {
                 true => workbench.hide_panel(cx),
-                false => workbench.show_panel(cx),
+                false => workbench.show_panel_focused(window, cx),
             }
             Outcome::done()
         });
@@ -165,7 +166,7 @@ impl Workbench {
         self.commands.register("workbench.action.toggleMaximizedPanel", |workbench, _, _, cx| {
             let arrangement = workbench.arrangement();
             if arrangement.alignment != Alignment::Center && arrangement.panel.is_horizontal() {
-                workbench.notify_warning("Maximizing the panel is only supported when it is center aligned.");
+                workbench.notify_warning(crate::nls::localize_key(Some("vs/workbench/browser/parts/panel/panelActions#panelMaxNotSupported"), "Maximizing the panel is only supported when it is center aligned.").into_owned());
                 return Outcome::done();
             }
             if !workbench.is_part_visible(Part::Panel) {
@@ -207,7 +208,7 @@ impl Workbench {
     /// containers keep an entry (`saveViewCustomizations` skips the default location).
     pub(super) fn move_view_container(&mut self, id: &'static str, part: Part, window: &mut Window, cx: &mut Context<Self>) {
         let at_default = part == self.default_container_location(id) && !is_generated_container(id);
-        let mut customizations = self.view_customizations();
+        let mut customizations = Rc::unwrap_or_clone(self.view_customizations());
         let locations = customizations["viewContainerLocations"].as_object_mut().expect("normalized");
         match at_default {
             true => drop(locations.remove(id)),
@@ -288,7 +289,7 @@ impl Workbench {
         if !self.panel_view_visible(id) {
             return;
         }
-        let container = match self.moved_panel_view(id).and_then(|view| self.movable_views().into_iter().find(|movable| movable.id == view)) {
+        let container = match self.moved_panel_view(id).and_then(|view| self.movable_view(view)) {
             Some(view) => self.view_container(&view),
             None => id,
         };
@@ -299,10 +300,18 @@ impl Workbench {
         }
     }
 
-    /// `setPanelHidden(true)`: a maximized panel gives the editor back first.
+    /// `setPanelHidden(true)`: a maximized panel gives the editor back first, and the focus with it.
     pub(super) fn hide_panel(&mut self, cx: &mut Context<Self>) {
         self.set_part_hidden(Part::Panel, true, cx);
         self.editors_changed(cx);
+    }
+
+    /// `setPanelHidden(false)` opens the panel's view focused; with no view to open nothing takes the focus.
+    fn show_panel_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_panel(cx);
+        if self.active_container_in(Part::Panel).is_some() {
+            self.focus_pane_composite(Part::Panel, window, cx);
+        }
     }
 
     /// panelActions.ts `MoveViewsBetweenPanelsAction`: every container of `source` moves to `destination`, which shows,
@@ -314,7 +323,7 @@ impl Workbench {
         }
         let active = self.is_part_visible(source).then(|| self.active_container_in(source)).flatten();
         let destination_was_empty = self.part_containers(destination).is_empty();
-        let mut customizations = self.view_customizations();
+        let mut customizations = Rc::unwrap_or_clone(self.view_customizations());
         let locations = customizations["viewContainerLocations"].as_object_mut().expect("normalized");
         for tab in moving {
             // Only moved containers keep an entry (`saveViewCustomizations` skips the default location).
@@ -358,7 +367,7 @@ impl Workbench {
         let mut tabs = Vec::new();
         for view in &self.panel.views {
             if self.container_location(view.id) == part && self.moved_panel_view(view.id).is_none() {
-                tabs.push(CompositeTab { id: view.id, title: view.title, view: view.view_id });
+                tabs.push(CompositeTab { id: view.id, title: super::activity_bar_menu::composite_label(view.id, view.title), view: view.view_id });
             }
         }
         // viewsExtensionPoint.ts: an extension's panel containers order after the built-in ones and `hideIfEmpty`.
@@ -370,10 +379,10 @@ impl Workbench {
         }
         // The side bar's Extensions and Testing moved here.
         if self.container_location(super::extensions_view::VIEWLET_ID) == part {
-            tabs.push(CompositeTab { id: super::extensions_view::VIEWLET_ID, title: "Extensions", view: super::extensions_view::VIEW_IDS[0] });
+            tabs.push(CompositeTab { id: super::extensions_view::VIEWLET_ID, title: super::activity_bar_menu::composite_label(super::extensions_view::VIEWLET_ID, "Extensions"), view: super::extensions_view::VIEW_IDS[0] });
         }
         if self.testing_container_shown() && self.container_location(super::view_locations::TESTING_CONTAINER) == part {
-            tabs.push(CompositeTab { id: super::view_locations::TESTING_CONTAINER, title: "Testing", view: super::testing_view::TESTING_VIEW });
+            tabs.push(CompositeTab { id: super::view_locations::TESTING_CONTAINER, title: super::activity_bar_menu::composite_label(super::view_locations::TESTING_CONTAINER, "Testing"), view: super::testing_view::TESTING_VIEW });
         }
         for id in self.generated_containers_in(part) {
             let view = self.generated_container_view(id).expect("a container with a view");
@@ -763,6 +772,8 @@ impl Workbench {
         });
         div()
             .id(id)
+            .role(gpui::Role::Tab)
+            .aria_label(view.title)
             .relative()
             .h_full()
             .flex_none()
@@ -990,7 +1001,7 @@ impl Workbench {
             .justify_center()
             .text_color(self.foreground_or("foreground"))
             .when(drop_feedback, |message| message.bg(self.color("editorGroup.dropBackground")))
-            .child("Drag a view here to display.")
+            .child(crate::nls::localize_key(Some("vs/workbench/browser/parts/paneCompositePart#pane.emptyMessage"), "Drag a view here to display.").into_owned())
     }
 }
 
@@ -1037,7 +1048,7 @@ impl Workbench {
 /// compositeBarActions.ts `getActions`: a tab's name with its number badge, "{0} ({1})".
 fn panel_tab_label(view: &CompositeTab, workbench: &Workbench) -> String {
     match workbench.tab_badge(view) {
-        Some(badge) => format!("{} ({})", view.title, badge.number),
+        Some(badge) => crate::nls::localize_args("vs/workbench/browser/parts/compositeBarActions#numberBadge", "{0} ({1})", &[view.title, &badge.number.to_string()]),
         None => view.title.to_string(),
     }
 }
