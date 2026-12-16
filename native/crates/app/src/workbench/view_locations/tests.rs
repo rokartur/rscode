@@ -59,7 +59,6 @@ fn view_customizations_reuse_the_parsed_maps_until_profile_storage_changes(cx: &
 /// provider, as in the panel. Drawing it ran `movable_view_pane`'s "Graph shows with a history provider" and aborted.
 #[gpui::test]
 fn a_graph_moved_into_another_container_is_not_drawn_without_a_history_provider(cx: &mut TestAppContext) {
-    use crate::workbench::view_panes::SCM_HISTORY_VIEW;
     let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.move_view_to_container(SCM_HISTORY_VIEW, EXPLORER_CONTAINER, cx);
