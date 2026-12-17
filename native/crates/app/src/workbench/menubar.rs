@@ -5,7 +5,7 @@ mod focus;
 #[cfg(test)]
 mod tests;
 
-pub(super) use focus::{MenubarFocus, MenubarState, mnemonic, underlined_mnemonic};
+pub(super) use focus::{MenubarFocus, MenubarState, OVERFLOW_INDEX, mnemonic, mnemonic_title, underlined_mnemonic};
 
 use std::collections::BTreeMap;
 
@@ -13,7 +13,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Action, AnyWindowHandle, App, Bounds, Context, Div, InteractiveElement, IntoElement, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, MouseButton, OsAction, ParentElement, Pixels, Rgba, SharedString, Styled, SystemMenuType, Window, WindowControlArea, actions, div, px,
+    Action, AnyWindowHandle, App, Bounds, Context, Div, InteractiveElement, IntoElement, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, MouseButton, OsAction, ParentElement, Pixels, Rgba, SharedString, Styled, SystemMenuType, TextRun, Window, WindowControlArea, actions, canvas, div, px,
 };
 use gpui::prelude::{FluentBuilder, StatefulInteractiveElement};
 #[cfg(target_os = "macos")]
@@ -333,6 +333,8 @@ impl Workbench {
                 .justify_center()
                 .hover(|menu| menu.bg(selection))
                 .child(self.icon("menu", 16., 16., foreground));
+            // Compact: the button's menu holds every menu.
+            self.menubar_focus.overflow.set(Some(0));
             return Some(menubar.child(menu));
         }
         let focused_bar = self.menubar_focus.state == MenubarState::Focused;
@@ -345,10 +347,29 @@ impl Workbench {
                 &own_context
             }
         };
+        let menu_titles = self.menubar_titles_in(context);
+        // menubar.ts `updateOverflowAction`: the titles that fit before the window title, the rest in the More menu.
+        // The Linux menu bar's row of its own has the window's width.
+        let widths: Vec<f32> = menu_titles.iter().map(|title| menu_title_width(&mnemonic_title(title).0, window)).collect();
+        let overflow = match self.has_native_menu() {
+            true => None,
+            false => menubar_overflow(&widths, self.menubar_room()),
+        };
+        self.menubar_focus.overflow.set(overflow);
+        let shown = overflow.unwrap_or(menu_titles.len());
+        // Where the titles end in this frame, which places the window title (workbench.rs `title_bar`).
+        let start = self.menubar_focus.menubar_bounds.get();
+        if start.size.height > px(0.) && !self.has_native_menu() {
+            let more = if overflow.is_some() { MORE_BUTTON_WIDTH } else { 0. };
+            self.menubar_focus.menubar_end.set(Some(f32::from(start.origin.x) + widths[..shown].iter().sum::<f32>() + more));
+        }
         let mut titles = Vec::new();
-        let mut index = 0;
-        for action in menu_actions(&self.menus, MenuId::MenubarMainMenu, context) {
-            let MenuAction::Submenu { title, .. } = action else { continue };
+        for (index, title) in menu_titles.into_iter().enumerate() {
+            if index >= shown {
+                // Not drawn: no pointer over it switches menus (`title_at`).
+                self.menubar_focus.title_bounds(index).set(Bounds::default());
+                continue;
+            }
             let group: SharedString = format!("menubar-{index}").into();
             let highlighted = self.menubar_focus.highlighted(index);
             let label = match self.menubar_focus.show_mnemonics {
@@ -378,17 +399,77 @@ impl Workbench {
                 }))
                 .child(label);
             titles.push(title_button);
-            index += 1;
         }
-        Some(menubar.children(titles).when_some(self.menubar_focus.handle().filter(|_| focused_bar), |menubar, handle| menubar.track_focus(handle)))
+        // menubar.ts `createOverflowMenu`: the More button (`menuBarMore`) after the titles that fit, or alone as the
+        // hamburger menu (menubar.css `.menubar-menu-button:first-child .toolbar-toggle-more` takes the `menu` icon).
+        let more = overflow.map(|shown| {
+            let bounds = self.menubar_focus.more_bounds.clone();
+            let highlighted = self.menubar_focus.more_highlighted();
+            let icon = div()
+                .w(px(MORE_BUTTON_WIDTH))
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .when(!focused_bar, |icon| icon.group_hover("menubar-more", move |icon| icon.bg(selection)))
+                .when(highlighted, |icon| icon.bg(selection))
+                .when(highlighted && focused_bar, |icon| icon.relative().child(div().absolute().inset_0().rounded(px(5.)).border_1().border_color(focus_border)))
+                .child(self.icon(if shown == 0 { "menu" } else { "more" }, 16., 16., foreground));
+            // menubar.ts `createOverflowMenu`: the More button is `OVERFLOW_INDEX` to the press, the pointer and the
+            // arrow keys.
+            button("menubar-more".into(), bounds)
+                .group("menubar-more")
+                .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| {
+                    cx.stop_propagation();
+                    workbench.menubar_title_mouse_down(OVERFLOW_INDEX, window, cx)
+                }))
+                .on_hover(cx.listener(|workbench, hovered: &bool, window, cx| {
+                    if *hovered {
+                        workbench.menubar_title_hover(OVERFLOW_INDEX, window, cx);
+                    }
+                }))
+                .child(icon)
+        });
+        Some(
+            menubar
+                .relative()
+                .child(layout_tracker(self.menubar_focus.menubar_bounds.clone()))
+                .children(titles)
+                .children(more)
+                .when_some(self.menubar_focus.handle().filter(|_| focused_bar), |menubar, handle| menubar.track_focus(handle)),
+        )
     }
 
-    /// Opens the menu bar's menu `index` below `anchor`, or under `compact` (`None`) a menu of the menus.
+    /// titlebarpart.css: the room of the menu bar's titles, from where the bar starts to 10px before the centered
+    /// window title (`.titlebar-center`'s margin), or to 16px before the toolbar without one (`.titlebar-right`'s
+    /// padding). Unbounded before a frame drew the bar: `layout_tracker` draws the next one with the bounds.
+    fn menubar_room(&self) -> f32 {
+        let start = self.menubar_focus.menubar_bounds.get();
+        let center = self.menubar_focus.center_start.get();
+        let mut end = f32::INFINITY;
+        if let Some(center) = center {
+            end = end.min(center - 10.);
+        }
+        if let Some(toolbar) = self.menubar_focus.toolbar_start.get() {
+            end = end.min(toolbar - if center.is_some() { 0. } else { 16. });
+        }
+        match start.size.height > px(0.) {
+            true => (end - f32::from(start.origin.x)).max(0.),
+            false => f32::INFINITY,
+        }
+    }
+
+    /// Opens the menu bar's menu `index` below `anchor`, or (`None`) the More menu: the menus the bar has no room
+    /// for, every menu under `compact`.
     fn show_custom_menu(&mut self, index: Option<usize>, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let menubar = self.menubar(window);
         let actions = match index {
             Some(index) => custom_menu_actions(&menubar, &menubar.menus[index].1),
-            None => menubar.menus.iter().map(|(title, actions)| MenuAction::Submenu { title: title.clone(), actions: custom_menu_actions(&menubar, actions), checked: false }).collect(),
+            None => {
+                let from = self.menubar_focus.overflow.get().unwrap_or(0);
+                menubar.menus.iter().skip(from).map(|(title, actions)| MenuAction::Submenu { title: title.clone(), actions: custom_menu_actions(&menubar, actions), checked: false }).collect()
+            }
         };
         let context = self.key_context(window);
         self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
@@ -584,6 +665,89 @@ fn native_command(id: &str, title: &str, enabled: bool, checked: bool, menubar: 
         false => action_item(label, DisabledMenuCommand { id: id.to_string() }, os_action, key_equivalent, key_equivalents, cx),
     };
     item.checked(checked)
+}
+
+/// menubar.css `.toolbar-toggle-more`: 22px wide plus 8px of padding on each side (`.overflow-menu-only`'s 38px).
+const MORE_BUTTON_WIDTH: f32 = 38.;
+
+/// menubar.ts `updateOverflowAction`: how many of the titles, `widths` wide, the bar draws in `available` before the
+/// More button, which holds the rest; `None` when they all fit. With a quarter of the titles or fewer left
+/// (`numMenusShown - 1 <= length / 4`), `Some(0)`: the More button alone, as the hamburger menu.
+pub fn menubar_overflow(widths: &[f32], available: f32) -> Option<usize> {
+    let mut size = 0.;
+    let mut shown = 0;
+    for width in widths {
+        if size + width > available {
+            break;
+        }
+        size += width;
+        shown += 1;
+    }
+    if shown as f32 - 1. <= widths.len() as f32 / 4. {
+        return Some(0);
+    }
+    if shown == widths.len() {
+        return None;
+    }
+    // Can't fit the More button: fewer titles.
+    while size + MORE_BUTTON_WIDTH > available && shown > 0 {
+        shown -= 1;
+        size -= widths[shown];
+    }
+    Some(shown)
+}
+
+/// titlebarpart.css `.has-center`: where the window title, `width` wide, starts in a bar `bar` wide and how much of
+/// it shows. `.titlebar-left` and `.titlebar-right` grow alike, so it centers in the bar while that leaves 10px
+/// (`.titlebar-center`'s margin) to the left part, ending at `left_end`, and to the toolbar, starting at
+/// `right_start`; past that it moves aside, and between them `.window-title`'s `overflow: hidden` clips its end.
+pub fn title_center_span(bar: f32, width: f32, left_end: f32, right_start: f32) -> (f32, f32) {
+    let min = left_end + 10.;
+    let max = right_start - 10.;
+    let mut start = ((bar - width) / 2.).max(min);
+    if start + width > max {
+        start = (max - width).max(min);
+    }
+    (start, (max - start).clamp(0., width))
+}
+
+/// A title's width: its text at the bar's 13px and the label's 8px padding on each side.
+fn menu_title_width(text: &str, window: &Window) -> f32 {
+    let run = TextRun { len: text.len(), font: window.text_style().font(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    f32::from(window.text_system().shape_line(text.to_string().into(), px(13.), &[run], None).width) + 16.
+}
+
+/// Records where the window title was drawn and the title bar's `width` it was laid out at, and draws the window
+/// once more only when its width is not the `predicted` one the frame placed it and fitted the menu bar with.
+pub(super) fn center_tracker(bounds: Rc<Cell<Bounds<Pixels>>>, viewport: Rc<Cell<f32>>, predicted: Rc<Cell<f32>>, width: f32) -> impl IntoElement {
+    canvas(
+        move |painted, window, _| {
+            viewport.set(width);
+            bounds.set(painted);
+            if (f32::from(painted.size.width) - predicted.get()).abs() > 0.5 {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// Records where its parent was drawn, and draws the window once more when its size changed: the menu bar fits its
+/// titles to the sizes the title bar's last frame measured (menubar.ts schedules `updateOverflowAction` after a
+/// layout). A resize moves the parent without a new size, and the frame already placed it from the window's width.
+pub(super) fn layout_tracker(bounds: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+    canvas(
+        move |painted, window, _| {
+            if bounds.replace(painted).size != painted.size {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
 }
 
 /// strings.ts `truncateMiddle` with its one-character ellipsis.

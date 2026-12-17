@@ -243,7 +243,7 @@ impl Workbench {
 
     /// `SubmenuMenuActionViewItem.createSubmenu`: the submenu of item `index` of `level` opens beside it, placed by
     /// `calculateSubmenuMenuLayout`, replacing any submenu open from that level.
-    fn open_context_submenu(&mut self, level: usize, index: usize, select_first: bool, window: &Window, cx: &mut Context<Self>) {
+    pub(in crate::workbench) fn open_context_submenu(&mut self, level: usize, index: usize, select_first: bool, window: &Window, cx: &mut Context<Self>) {
         let Some(menu) = self.context_menu.as_mut() else { return };
         menu.submenu_timer = None;
         // `Menu.trigger`: the submenu's item keeps the focus in its menu.
