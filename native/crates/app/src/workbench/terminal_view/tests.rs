@@ -165,6 +165,34 @@ fn dragging_the_single_terminal_tab_over_an_editor_group_moves_it_into_the_group
     });
 }
 
+/// terminalInstance.ts `TerminalInstanceDragAndDropController.onDrop`: files dropped from the file manager focus the
+/// terminal under the pointer and type the first one's path, quoted for its shell (`sendPath(path, false)`), unexecuted.
+#[gpui::test]
+fn a_file_dropped_from_finder_types_its_quoted_path_at_the_prompt(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx) = workbench_with_terminals(1, cx);
+    cx.update(|window, _| window.activate_window());
+    let (id, center) = workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.terminal_view.group_instances()[0][0];
+        workbench.terminal_view.instance_mut(id).unwrap().recording = Some(crate::terminal::Recording { events: Vec::new(), last_event: std::time::Instant::now() });
+        window.blur(cx);
+        (id, workbench.terminal_view.pane_bounds[&id].center())
+    });
+    cx.run_until_parked();
+    let paths = gpui::ExternalPaths(["/tmp/a folder/it's.txt", "/tmp/second.txt"].into_iter().map(std::path::PathBuf::from).collect());
+    cx.simulate_event(gpui::FileDropEvent::Entered { position: center, paths });
+    cx.simulate_event(gpui::FileDropEvent::Pending { position: center });
+    cx.simulate_event(gpui::FileDropEvent::Submit { position: center });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, _| {
+        assert!(workbench.terminal_view.focus.is_focused(window), "the drop focuses the terminal");
+        let instance = workbench.terminal_view.instance_mut(id).unwrap();
+        let quoted = instance.prepare_path_for_shell("/tmp/a folder/it's.txt");
+        assert_ne!(quoted, "/tmp/a folder/it's.txt", "the shell reads the path back quoted");
+        let events = instance.recording.take().unwrap().events;
+        assert_eq!(events, vec![serde_json::json!({ "type": "sendText", "data": quoted })],"only the first path, without a carriage return");
+    });
+}
+
 /// terminalResizeDimensionsOverlay.ts hides `cols x rows` on a 500ms timeout, not on the next frame that happens to paint.
 #[gpui::test]
 fn the_resize_overlay_hides_half_a_second_after_the_resize(cx: &mut gpui::TestAppContext) {
