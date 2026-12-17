@@ -121,11 +121,11 @@ fn a_file_dropped_on_the_output_terminal_types_nothing(cx: &mut TestAppContext) 
         workbench.testing_view.results_subject = Some(InspectSubject::Task { result: "r1".into(), task: 0 });
     });
     cx.run_until_parked();
-    workbench.update_in(cx, |workbench, _, _| {
+    let center = workbench.update_in(cx, |workbench, _, _| {
         let id = workbench.testing_view.results_terminal.as_ref().expect("the results terminal").0;
         workbench.terminal_view.instance_mut(id).unwrap().recording = Some(crate::terminal::Recording { events: Vec::new(), last_event: std::time::Instant::now() });
+        workbench.terminal_view.pane_bounds.get(&id).expect("the output terminal is painted").center()
     });
-    let center = cx.debug_bounds("test-results-output").expect("the output is drawn").center();
     let paths = gpui::ExternalPaths(["/tmp/dropped.txt"].into_iter().map(std::path::PathBuf::from).collect());
     cx.simulate_event(gpui::FileDropEvent::Entered { position: center, paths });
     cx.simulate_event(gpui::FileDropEvent::Pending { position: center });
