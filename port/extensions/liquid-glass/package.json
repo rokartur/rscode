@@ -1,0 +1,31 @@
+{
+	"name": "liquid-glass",
+	"displayName": "Liquid Glass",
+	"description": "Translucent frosted-glass theme: the desktop shows through a blurred window, tuned by the glass settings.",
+	"version": "1.0.0",
+	"publisher": "rscode",
+	"license": "Apache-2.0",
+	"engines": {
+		"vscode": "^1.148.0"
+	},
+	"categories": [
+		"Themes"
+	],
+	"contributes": {
+		"themes": [
+			{
+				"id": "Liquid Glass",
+				"label": "Liquid Glass",
+				"uiTheme": "vs-dark",
+				"path": "./themes/liquid-glass.json"
+			}
+		],
+		"configurationDefaults": {
+			"workbench.colorTheme": "Liquid Glass",
+			"workbench.preferredDarkColorTheme": "Liquid Glass",
+			"workbench.preferredLightColorTheme": "Liquid Glass",
+			"workbench.preferredHighContrastColorTheme": "Liquid Glass",
+			"workbench.preferredHighContrastLightColorTheme": "Liquid Glass"
+		}
+	}
+}
