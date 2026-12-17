@@ -1,4 +1,4 @@
-//! launchMainService.ts and main.ts `claimInstance`: the first instance listens on `<user data>/<version[..4]>-main.sock`
+//! launchMainService.ts and main.ts `claimInstance`: the first instance listens on a Unix socket scoped to the user data directory
 //! (on Windows the pipe `\\.\pipe\<hash>-<version>-main-sock`); a later start with the same user data hands its
 //! arguments and working directory to it and exits.
 
@@ -27,13 +27,29 @@ pub fn socket_path(user_data: &Path) -> PathBuf {
     if cfg!(windows) {
         return windows_pipe_name(user_data, &crate::VERSION);
     }
-    user_data.join(unix_socket_name(&crate::VERSION))
+    let runtime = if cfg!(target_os = "linux") && std::env::var_os("VSCODE_PORTABLE").is_none_or(|value| value.is_empty()) {
+        std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from)
+    } else {
+        None
+    };
+    unix_socket_path(user_data, &crate::VERSION, runtime.as_deref())
+}
+
+fn unix_socket_path(user_data: &Path, version: &str, runtime: Option<&Path>) -> PathBuf {
+    let name = unix_socket_name(version);
+    match runtime {
+        Some(dir) => dir.join(format!("vscode-{}-{name}", socket_scope(user_data))),
+        None => user_data.join(name),
+    }
 }
 
 /// `createStaticIPCHandle` off Windows: `${version.substr(0, 4)}-main.sock`, so a long version never lengthens the path.
 fn unix_socket_name(version: &str) -> String {
     let short: String = version.chars().take(4).collect();
-    format!("{short}-main.sock")
+    match version.split_once('-') {
+        Some((_, quality)) => format!("{short}-{quality}-main.sock"),
+        None => format!("{short}-main.sock"),
+    }
 }
 
 /// ipc.net.ts `validateIPCHandleLength`: the longest socket path `sockaddr_un` holds (103 bytes on macOS, 107 on Linux).
@@ -42,11 +58,15 @@ fn handle_too_long(socket: &Path) -> bool {
     !cfg!(windows) && socket.as_os_str().len() > limit
 }
 
-/// `createStaticIPCHandle` on Windows: the first 8 hex digits of the user data path's SHA-256.
-fn windows_pipe_name(user_data: &Path, version: &str) -> PathBuf {
+/// The first eight hex digits of the user data path's SHA-256, as in ipc.net.ts.
+fn socket_scope(user_data: &Path) -> String {
     use sha2::Digest;
-    let scope = sha2::Sha256::digest(user_data.to_string_lossy().as_bytes());
-    let scope: String = scope[..4].iter().map(|byte| format!("{byte:02x}")).collect();
+    let digest = sha2::Sha256::digest(user_data.to_string_lossy().as_bytes());
+    digest[..4].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn windows_pipe_name(user_data: &Path, version: &str) -> PathBuf {
+    let scope = socket_scope(user_data);
     PathBuf::from(format!(r"\\.\pipe\{scope}-{version}-main-sock"))
 }
 
@@ -85,7 +105,7 @@ pub fn request_main_diagnostics(socket: &Path) -> Option<crate::diagnostics::Mai
 /// The first instance: each second instance's launch, answered once it is read.
 pub fn listen(socket: &Path) -> Option<UnboundedReceiver<Launch>> {
     if handle_too_long(socket) {
-        eprintln!("[launch] the main socket path is longer than a unix socket allows, a second instance may fail to reach this one: {}", socket.display());
+        eprintln!("[launch] the main socket path is longer than a unix socket allows, try a shorter --user-data-dir: {}", socket.display());
     }
     #[cfg_attr(unix, expect(unused_mut, reason = "accept takes &mut on Windows"))]
     let mut listener = Listener::bind(socket).inspect_err(|error| eprintln!("[launch] listening on {}: {error}", socket.display())).ok()?;
@@ -173,7 +193,19 @@ mod tests {
     #[test]
     fn the_unix_socket_name_keeps_four_characters_of_the_version_as_create_static_ipc_handle() {
         assert_eq!(unix_socket_name("1.151.0"), "1.15-main.sock");
+        assert_eq!(unix_socket_name("1.151.0-insider"), "1.15-insider-main.sock");
         assert_eq!(unix_socket_name("1.9"), "1.9-main.sock");
+    }
+
+    #[test]
+    fn runtime_sockets_fit_long_user_paths_and_distinguish_profiles() {
+        let runtime = Path::new("/run/user/1000");
+        let profile = PathBuf::from(format!("/profile/{}", "a".repeat(120)));
+        let socket = unix_socket_path(&profile, "1.151.0", Some(runtime));
+        assert_eq!(socket.parent(), Some(runtime));
+        assert!(socket.as_os_str().len() < 107);
+        assert_ne!(socket, unix_socket_path(&profile.join("other"), "1.151.0", Some(runtime)));
+        assert_eq!(unix_socket_path(&profile, "1.151.0", None), profile.join("1.15-main.sock"));
     }
 
     #[test]
@@ -207,6 +239,8 @@ mod tests {
         let Some(Launch::Status(reply)) = futures::executor::block_on(launches.next()) else { panic!("a status request") };
         reply.send(crate::diagnostics::MainDiagnostics { main_pid: 7, ..Default::default() }).unwrap();
         assert_eq!(request.join().unwrap().map(|info| info.main_pid), Some(7));
+        #[cfg(unix)]
+        std::fs::remove_file(&socket).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
