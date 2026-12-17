@@ -1782,9 +1782,12 @@ impl Workbench {
 
     pub(super) fn terminal_pane(&self, id: u32, border_left: bool, border: gpui::Rgba, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
-        // terminal.css `.terminal-drop-overlay`: only the panel's terminals style it, a terminal editor's stays unpainted.
+        // terminalInstance.ts `TerminalInstanceDragAndDropController` takes drops in the panel's terminals only: a terminal
+        // editor's go to editorDropTarget.ts's overlay, and the Test Results output is a `DetachedTerminal`, which has none.
+        let detached = self.terminal_view.detached.iter().any(|instance| instance.id == id);
+        let takes_drops = !detached && !self.terminal_view.editor_instances.contains(&id);
         let drop_group = SharedString::from(format!("terminal-drop-{id}"));
-        let drop_overlay = (!self.terminal_view.editor_instances.contains(&id)).then(|| {
+        let drop_overlay = takes_drops.then(|| {
             let background = self.theme.color("terminal.dropBackground").unwrap_or(self.color("editorGroup.dropBackground"));
             div()
                 .absolute()
@@ -1812,14 +1815,16 @@ impl Workbench {
             .children(self.terminal_decorations(id, cx))
             .children(self.terminal_initial_hint(id, cx))
             .children(drop_overlay)
-            .on_drop(cx.listener(move |workbench, paths: &ExternalPaths, window, cx| {
-                cx.stop_propagation();
-                workbench.drop_path_on_terminal(id, paths.paths().first(), window, cx);
-            }))
-            .on_drop(cx.listener(move |workbench, items: &DraggedItems, window, cx| {
-                cx.stop_propagation();
-                workbench.drop_path_on_terminal(id, items.paths.first(), window, cx);
-            }))
+            .when(takes_drops, |pane| {
+                pane.on_drop(cx.listener(move |workbench, paths: &ExternalPaths, window, cx| {
+                    cx.stop_propagation();
+                    workbench.drop_path_on_terminal(id, paths.paths().first(), window, cx);
+                }))
+                .on_drop(cx.listener(move |workbench, items: &DraggedItems, window, cx| {
+                    cx.stop_propagation();
+                    workbench.drop_path_on_terminal(id, items.paths.first(), window, cx);
+                }))
+            })
             .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
                 workbench.terminal_view.hovered = hovered.then_some(id);
                 if !hovered {
