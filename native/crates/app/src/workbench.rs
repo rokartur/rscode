@@ -1548,12 +1548,22 @@ impl Workbench {
             && (self.native_title_bar || !self.window_controls_hidden);
         let layout_control_enabled = self.setting("workbench.layoutControl.enabled") != Value::Bool(false);
         let disabled = self.color("disabledForeground");
+        // The menu bar draws over the centered command center (titlebarpart.css `has-center` lays the left, center and
+        // right areas side by side); on a narrow window its titles would run under the box, so the box gives way.
+        let menubar_visible = OS != Os::Macintosh && !auxiliary && !self.native_title_bar && !self.has_native_menu() && matches!(menubar::menubar_visibility(&self.setting("window.menuBarVisibility")), "classic" | "visible");
+        let menu_right: f32 = if menubar_visible { f32::from(self.menubar_focus.right_edge()) } else { 0. };
+        let navigation: f32 = if contextkey::truthy(Some(&self.setting("workbench.navigationControl.enabled"))) { 58. } else { 0. };
+        // 12px between the bar and the box (`.titlebar-center`'s 10px margin), the 6px the centre ends with, and the
+        // navigation buttons ahead of the box.
+        let center_room = (viewport_width - 2. * (menu_right + 12.) - navigation - 6.).max(0.);
+        let center_width = (viewport_width * 0.38 + 2.).min(center_room);
         let command_center = div()
             .id("command-center-center")
             .flex()
             .items_center()
+            .overflow_hidden()
             // .command-center-center is 38vw wide plus its border (titlebarpart.css).
-            .w(px(viewport_width * 0.38 + 2.))
+            .w(px(center_width))
             .relative()
             .cursor_pointer()
             .h(px(24.))
@@ -1569,13 +1579,13 @@ impl Workbench {
             // share the width (`flex: 1`) around commandCenterControl.ts's `circleSmallFilled` spacer.
             .map(|center| match self.command_center_debug_actions(window, cx) {
                 Some(actions) => center
-                    .w(px(viewport_width * 0.38 + 2. + 24.))
+                    .w(px(center_width + 24.))
                     .pl(px(12.))
                     .pr(px(12.))
                     .child(actions.flex_1().min_w_0().overflow_hidden())
                     .child(div().debug_selector(|| "command-center-spacer".into()).px(px(8.)).opacity(0.5).child(self.icon("circle-small-filled", 16., 16., self.color("commandCenter.foreground"))))
                     .child(div().debug_selector(|| "command-center-label".into()).flex_1().min_w_0().child(div().pl(px(8.)).child(self.command_center_label()))),
-                None => center.child(div().debug_selector(|| "command-center-label".into()).child(self.command_center_label())),
+                None => center.child(div().debug_selector(|| "command-center-label".into()).min_w_0().truncate().child(self.command_center_label())),
             })
             .child(self.hover_target("command-center", HoverContent::Text(self.command_center_tooltip()), HoverOptions::instant()))
             .on_mouse_down(MouseButton::Right, cx.listener(show_command_center_context_menu))
