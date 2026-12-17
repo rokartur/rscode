@@ -1655,3 +1655,5 @@ VS Code's workbench is opaque: `titlebarPart.ts updateStyles` runs the title bar
 Two port settings tune the glass: `window.glass.opacity` (the percentage of the theme's own alpha a glass theme paints, `Theme::set_glass_opacity`) and `window.glass.blur` (KWin's `Effect-blur/BlurStrength`, written with `kwriteconfig6` and pushed with `org.kde.kwin.Effects.reconfigureEffect`; `0` leaves the desktop's setting alone).
 
 The theme ships as the port's built-in `liquid-glass` extension (port/extensions): its `configurationDefaults` make Liquid Glass the default of `workbench.colorTheme` and of the four preferred color theme settings, so a fresh profile opens in it.
+
+The title bar's `settings` button (menubar.rs `glass_button`, after the menu bar) opens a menu that steps `window.glass.opacity` (5% a click) and `window.glass.blur` (1 a click); while the blur setting is unset the menu shows KWin's own strength (`kwin_blur_strength`, `kreadconfig6`).

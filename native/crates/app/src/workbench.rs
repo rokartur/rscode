@@ -1550,12 +1550,15 @@ impl Workbench {
         let disabled = self.color("disabledForeground");
         // The menu bar draws over the centered command center (titlebarpart.css `has-center` lays the left, center and
         // right areas side by side); on a narrow window its titles would run under the box, so the box gives way.
-        let menubar_visible = OS != Os::Macintosh && !auxiliary && !self.native_title_bar && !self.has_native_menu() && matches!(menubar::menubar_visibility(&self.setting("window.menuBarVisibility")), "classic" | "visible");
-        let menu_right: f32 = if menubar_visible { f32::from(self.menubar_focus.right_edge()) } else { 0. };
+        let title_controls = OS != Os::Macintosh && !auxiliary && !self.native_title_bar && !self.has_native_menu();
+        let menubar_visible = title_controls && matches!(menubar::menubar_visibility(&self.setting("window.menuBarVisibility")), "classic" | "visible");
+        // The glass button (`glass_button`) follows the menu bar: its 4px margin, 16px icon and 10px padding; with the
+        // bar hidden it follows the 35px app icon.
+        let glass_button = if title_controls { if menubar_visible { 30. } else { 65. } } else { 0. };
+        let menu_right: f32 = if menubar_visible { f32::from(self.menubar_focus.right_edge()) } else { 0. } + glass_button;
         let navigation: f32 = if contextkey::truthy(Some(&self.setting("workbench.navigationControl.enabled"))) { 58. } else { 0. };
-        // 12px between the bar and the box (`.titlebar-center`'s 10px margin), the 6px the centre ends with, and the
-        // navigation buttons ahead of the box.
-        let center_room = (viewport_width - 2. * (menu_right + 12.) - navigation - 6.).max(0.);
+        // 4px between the bar and the box, and the navigation buttons ahead of the box.
+        let center_room = (viewport_width - 2. * (menu_right + 4.) - navigation).max(0.);
         let center_width = (viewport_width * 0.38 + 2.).min(center_room);
         let command_center = div()
             .id("command-center-center")
