@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use ghostty_vt::{Cell, Color, ColorOverrides, Column, CursorShape, Flags, Line, Point, Side};
-use gpui::{BoxShadow, Corners, Bounds, Font, FontStyle, FontWeight, Hsla, Pixels, Rgba, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, Window, fill, font, outline, point, px, size};
+use gpui::{App, BoxShadow, Corners, Bounds, ContentMask, Font, FontStyle, FontWeight, Hsla, Pixels, Rgba, SharedString, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, fill, font, outline, point, px, size};
 
 use crate::editor::Scrollbar;
 use crate::terminal::TerminalInstance;
@@ -478,6 +478,31 @@ struct CellText {
 
 /// Shapes a row's text in one pass and paints each glyph at its cell, as xterm draws every cell on the grid
 /// whatever the font's advance.
+/// xterm.js `CompositionHelper.updateCompositionElements`: the input method's composition at the cursor, while the
+/// cursor is in the viewport, as `.composition-view` styles it (xterm.css: white on black, in the terminal's font).
+/// It is at most as wide as the columns from the cursor to the right edge and shows the text's end (`direction: rtl`).
+pub fn paint_composition(bounds: Bounds<Pixels>, instance: &TerminalInstance, text: &str, metrics: &CellMetrics, window: &mut Window, cx: &mut App) {
+    let term = &instance.term;
+    let (cols, rows) = (term.columns(), term.screen_lines());
+    let cursor = term.cursor().point;
+    let row = cursor.line.0 + term.display_offset() as i32;
+    if text.is_empty() || cols == 0 || !(0..rows as i32).contains(&row) {
+        return;
+    }
+    let column = cursor.column.0.min(cols - 1);
+    let origin = grid_origin(bounds, instance) + point(px(column as f32 * metrics.cell_width), px(row as f32 * metrics.cell_height));
+    let run = TextRun { len: text.len(), font: metrics.font(false, false), color: Hsla::white(), background_color: None, underline: None, strikethrough: None };
+    let line = window.text_system().shape_line(SharedString::from(text.to_owned()), px(metrics.font_size), &[run], None);
+    let width = line.width.min(px((cols - column) as f32 * metrics.cell_width));
+    let view = Bounds::new(origin, size(width, px(metrics.cell_height)));
+    window.paint_quad(fill(view, Hsla::black()));
+    window.with_content_mask(Some(ContentMask { bounds: view }), |window| {
+        if let Err(error) = line.paint(point(view.right() - line.width, origin.y), px(metrics.cell_height), TextAlign::Left, None, window, cx) {
+            eprintln!("[terminal] painting the composition: {error}");
+        }
+    });
+}
+
 fn paint_row_text(line: RowText, left: Pixels, baseline: Pixels, metrics: &CellMetrics, runs: &mut Vec<TextRun>, window: &mut Window) {
     if line.cells.is_empty() {
         return;

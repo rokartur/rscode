@@ -151,6 +151,13 @@ fn evaluate_character(keystroke: &Keystroke, key: &str, mac_option_is_meta: bool
     }
 }
 
+/// The key types its character, with Shift at most: `evaluate`'s keypress/input path, which an input method may
+/// compose. Option keeps its own path (`_isThirdLevelShift`, `macOptionIsMeta`).
+pub fn types_text(keystroke: &Keystroke) -> bool {
+    let m = &keystroke.modifiers;
+    !(m.control || m.alt || m.platform || m.function) && keystroke.key_char.as_deref().is_some_and(|text| !text.is_empty() && !text.chars().any(char::is_control))
+}
+
 /// `KEYCODE_KEY_MAPPINGS`: the US layout's shifted character of a digit or punctuation key.
 fn shifted(character: char) -> char {
     let (plain, shift) = ("0123456789;=,-./`[\\]'", ")!@#$%^&*(:+<_>?~{|}\"");
@@ -172,6 +179,22 @@ mod tests {
 
     fn send(text: &str) -> KeyResult {
         KeyResult::Send(text.into())
+    }
+
+    #[test]
+    fn only_a_plain_or_shifted_character_types_text() {
+        let typed = |text: &str, key_char: Option<&str>| {
+            let mut keystroke = crate::parse_keystroke(text).unwrap();
+            keystroke.key_char = key_char.map(Into::into);
+            types_text(&keystroke)
+        };
+        assert!(typed("a", Some("a")));
+        assert!(typed("shift-a", Some("A")));
+        assert!(typed("space", Some(" ")));
+        assert!(typed("2", Some("ă")), "a Vietnamese layout's letter");
+        for (text, key_char) in [("ctrl-a", Some("a")), ("alt-e", Some("´")), ("cmd-a", Some("a")), ("fn-a", Some("a")), ("enter", Some("\r")), ("tab", Some("\t")), ("backspace", None), ("left", None), ("a", Some(""))] {
+            assert!(!typed(text, key_char), "{text}");
+        }
     }
 
     #[test]

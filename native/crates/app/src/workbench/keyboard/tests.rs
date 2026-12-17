@@ -194,6 +194,56 @@ fn linux_terminal_dispatches_russian_layout_text_once(cx: &mut TestAppContext) {
     assert!(received.borrow().is_empty());
 }
 
+/// macOS: the character a plain key types goes to the input method, which composes Vietnamese Telex ("aa" is "â"),
+/// before it reaches the shell; Ctrl, Option and the keys that type no character keep the terminal's key path.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn mac_terminal_leaves_typed_characters_to_the_input_method(cx: &mut TestAppContext) {
+    use gpui::{KeyDownEvent, Keystroke, Modifiers, PlatformInput};
+
+    let (workbench, cx, _) = workbench_with(Vec::new(), cx);
+    let received = Rc::new(RefCell::new(String::new()));
+    let sink = received.clone();
+    cx.update(|window, _| window.activate_window());
+    let id = workbench.update_in(cx, |workbench, window, cx| {
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        let id = workbench.add_terminal(launch, None, window, cx);
+        workbench.terminal_view.instance_mut(id).unwrap().process_input = Some(Box::new(move |text| sink.borrow_mut().push_str(text)));
+        workbench.show_terminal_tab(window, cx);
+        id
+    });
+    cx.run_until_parked();
+
+    // The window's dispatch alone: what the platform would give the input method stays unhandled.
+    let key_down = |cx: &mut VisualTestContext, key: &str, text: Option<&str>, modifiers: Modifiers| {
+        let keystroke = Keystroke { key: key.into(), key_char: text.map(Into::into), modifiers };
+        let event = KeyDownEvent { keystroke, is_held: false, prefer_character_input: false };
+        cx.update(|window, cx| window.dispatch_event(PlatformInput::KeyDown(event), cx).propagate)
+    };
+    for (key, text, modifiers) in [("a", "a", Modifiers::none()), ("a", "A", Modifiers::shift()), ("space", " ", Modifiers::none()), ("1", "!", Modifiers::shift())] {
+        assert!(key_down(cx, key, Some(text), modifiers), "{text:?} is left to the input method");
+    }
+    assert_eq!(received.borrow().as_str(), "");
+    assert!(!key_down(cx, "c", Some("c"), Modifiers::control()));
+    assert!(!key_down(cx, "enter", None, Modifiers::none()));
+    assert!(!key_down(cx, "left", None, Modifiers::none()));
+    assert!(!key_down(cx, "e", Some("´"), Modifiers::alt()));
+    assert_eq!(received.borrow().as_str(), "\x03\r\x1b[D´");
+    received.borrow_mut().clear();
+
+    // isKeyInComposition: while the input method composes, the keys it does not take reach neither shell nor keybindings.
+    workbench.update(cx, |workbench, _| workbench.terminal_view.composition = Some((id, "tiê".into())));
+    key_down(cx, "c", Some("c"), Modifiers::control());
+    key_down(cx, "left", None, Modifiers::none());
+    assert_eq!(received.borrow().as_str(), "");
+    workbench.update(cx, |workbench, _| workbench.terminal_view.composition = None);
+
+    // Without an input method the platform gives the key's character to the input handler, once.
+    cx.simulate_keystrokes("t i e e n g shift-v enter");
+    cx.run_until_parked();
+    assert_eq!(received.borrow().as_str(), "tieengV\r");
+}
+
 #[gpui::test]
 fn can_trigger_command_that_is_sharing_keybinding_with_chord(cx: &mut TestAppContext) {
     let (workbench, cx, calls) = workbench_with(vec![kb_item("cmd+k cmd+x", "chordCommand", None), kb_item("cmd+k", "simpleCommand", Some("key1"))], cx);

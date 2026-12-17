@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use super::search_view::SideBarView;
+use super::terminal_view::TerminalKey;
 use crate::command_palette::MenuItem;
 use crate::commands::Outcome;
 use crate::editor::TextDocument;
@@ -283,7 +284,7 @@ impl Workbench {
             self.log_keybinding(&format!("| Converted keydown event - modifiers: [{}], code: {code}, keyCode: {} ('{}')", modifiers.join(","), chord.key, crate::keybindings::key_codes::KEY_CODES[chord.key].0));
         }
         // isKeyInComposition: the IME owns the keys while it composes.
-        if self.marked_text.is_some() || self.input_composing() {
+        if self.marked_text.is_some() || self.input_composing() || self.terminal_view.composition.is_some() {
             self.cancel_keybinding_repeat();
             self.log_keybinding("+ Ignoring keybinding dispatch because an IME composition is in progress.");
             return;
@@ -306,13 +307,12 @@ impl Workbench {
             }
             // XKB names composed and non-US characters by keysym (aacute, numerosign).
             // Only plain text and Shift belong to the terminal's unknown-key fallback.
-            if !is_modifier_name(keystroke)
-                && self.keybindings.chords.is_empty()
-                && (!cfg!(target_os = "linux") || keystroke.modifiers.is_subset_of(&gpui::Modifiers::shift()))
-                && self.terminal_key(keystroke, &Resolution::NoMatchingKb, window, cx)
-            {
-                cx.stop_propagation();
-                return;
+            if !is_modifier_name(keystroke) && self.keybindings.chords.is_empty() && (!cfg!(target_os = "linux") || keystroke.modifiers.is_subset_of(&gpui::Modifiers::shift())) {
+                match self.terminal_key(keystroke, &Resolution::NoMatchingKb, window, cx) {
+                    TerminalKey::Handled => return cx.stop_propagation(),
+                    TerminalKey::InputMethod => return,
+                    TerminalKey::Unhandled => {}
+                }
             }
             self.log_keybinding("\\ Keyboard event cannot be dispatched in keydown phase.");
             if is_lone_modifier_up(keystroke) {
@@ -339,9 +339,13 @@ impl Workbench {
             cx.stop_propagation();
             return;
         }
-        if !in_chord_mode && self.terminal_key(keystroke, &resolution, window, cx) {
-            cx.stop_propagation();
-            return;
+        if !in_chord_mode {
+            match self.terminal_key(keystroke, &resolution, window, cx) {
+                TerminalKey::Handled => return cx.stop_propagation(),
+                // The key's text reaches the terminal through the input method, after this dispatch.
+                TerminalKey::InputMethod => return,
+                TerminalKey::Unhandled => {}
+            }
         }
         // The list's own keydown listener runs before the window's keybindings.
         if !in_chord_mode && self.list_type_navigation(keystroke, resolution == Resolution::NoMatchingKb, window, cx) {

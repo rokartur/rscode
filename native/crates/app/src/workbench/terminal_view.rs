@@ -2,7 +2,7 @@
 //! side by side when split, with the tabs list at their right once there are two terminals.
 
 pub(super) mod grid;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod ime;
 mod pty_turn;
 #[cfg(test)]
@@ -122,6 +122,8 @@ pub struct TerminalView {
     pub(super) initial_hint_dismissed: std::collections::HashSet<u32>,
     /// Where the title's "..." painted, the anchor of its menu.
     more_actions_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// The input method's composition (xterm.js `CompositionHelper`): its instance and text, not sent to the shell yet.
+    pub(super) composition: Option<(u32, String)>,
 }
 
 #[derive(Default)]
@@ -135,6 +137,17 @@ pub(super) struct HostTerminals {
     pub reported: HashMap<u32, super::terminal_host::Reported>,
     /// `$registerProfileProvider`: the extension and profile id of each provider.
     pub profile_providers: Vec<(String, String)>,
+}
+
+/// What the terminal did with a key press.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum TerminalKey {
+    /// The key is not the terminal's: the workbench dispatches it.
+    Unhandled,
+    /// The terminal sent or did what the key asks.
+    Handled,
+    /// The key types text: the window leaves it to the platform's input method, which composes it.
+    InputMethod,
 }
 
 pub(super) struct Group {
@@ -247,6 +260,7 @@ impl TerminalView {
             extension_links: Default::default(),
             initial_hint_dismissed: Default::default(),
             more_actions_bounds: Default::default(),
+            composition: None,
         }
     }
 
@@ -1388,24 +1402,36 @@ impl Workbench {
     /// terminalInstance.ts `attachCustomKeyEventHandler` and xterm.js `_keyDown`: a chord in progress and the
     /// commands to skip the shell go to the workbench, every other key the terminal turns into input. Returns
     /// whether the terminal took the key.
-    pub(super) fn terminal_key(&mut self, keystroke: &Keystroke, resolution: &Resolution, window: &Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn terminal_key(&mut self, keystroke: &Keystroke, resolution: &Resolution, window: &Window, cx: &mut Context<Self>) -> TerminalKey {
         // The quick fix widget takes the keys while it shows, as its list has the focus upstream.
         if !self.terminal_view.focus.is_focused(window) || self.action_widget_visible() {
-            return false;
+            return TerminalKey::Unhandled;
         }
         // `restartBlinkAnimation` on a key: the cursor shows.
         self.terminal_view.cursor_blink_off = false;
         match resolution {
-            Resolution::MoreChordsNeeded if self.setting("terminal.integrated.allowChords") == true && keystroke.key != "escape" => return false,
-            Resolution::KbFound { command, .. } if self.setting("terminal.integrated.sendKeybindingsToShell") != true && (keystroke.modifiers.platform || self.skips_shell(command)) => return false,
+            Resolution::MoreChordsNeeded if self.setting("terminal.integrated.allowChords") == true && keystroke.key != "escape" => return TerminalKey::Unhandled,
+            Resolution::KbFound { command, .. } if self.setting("terminal.integrated.sendKeybindingsToShell") != true && (keystroke.modifiers.platform || self.skips_shell(command)) => return TerminalKey::Unhandled,
             _ => {}
         }
         // terminalInstance.ts: with Tab Focus Mode on, Tab and Shift+Tab move the focus as the browser's Tab order does.
         if keystroke.key == "tab" && self.tab_focus_mode() {
-            return false;
+            return TerminalKey::Unhandled;
         }
+        #[cfg(target_os = "macos")]
+        let input_method = keys::types_text(keystroke)
+            && self.terminal_view.active_instance_id().is_some_and(|id| self.terminal_view.instance(id).is_some_and(|instance| !instance.waiting_on_exit) && self.terminal_takes_input_method_text(id, window));
+        #[cfg(not(target_os = "macos"))]
+        let input_method = false;
         let mac_option_is_meta = self.setting("terminal.integrated.macOptionIsMeta") == true;
-        let Some(instance) = self.terminal_view.active_instance_mut() else { return false };
+        let Some(instance) = self.terminal_view.active_instance_mut() else { return TerminalKey::Unhandled };
+        // Chromium gives a key to the input method before xterm.js sees it (keyCode 229, `CompositionHelper.keydown`),
+        // and xterm.js types a character through its textarea. AppKit offers GPUI's input handler only a key the window
+        // leaves, so the character a plain key types goes there: an input method (Vietnamese Telex, a dead key) composes
+        // it, and the text comes back through `TerminalIme::replace_text_in_range`.
+        if input_method {
+            return TerminalKey::InputMethod;
+        }
         let application_cursor = instance.term.mode().contains(TermMode::APP_CURSOR);
         let shown = instance.id;
         match keys::evaluate(keystroke, application_cursor, mac_option_is_meta) {
@@ -1422,11 +1448,11 @@ impl Workbench {
             KeyResult::PageUp => instance.scroll(Scroll::PageUp),
             KeyResult::PageDown => instance.scroll(Scroll::PageDown),
             KeyResult::SelectAll => instance.select_all(),
-            KeyResult::None => return false,
+            KeyResult::None => return TerminalKey::Unhandled,
         }
         self.sync_terminals_to_host();
         self.notify_terminal_parts(shown, cx);
-        true
+        TerminalKey::Handled
     }
 
     fn terminal_did_type(&mut self, id: u32, data: &str) {
@@ -1822,6 +1848,10 @@ impl Workbench {
         let cursor_inactive_style = self.setting("terminal.integrated.cursorStyleInactive");
         let find_matches = if self.terminal_view.active_instance_id() == Some(id) { self.terminal_view.find.matches.clone() } else { Vec::new() };
         let focused = self.terminal_view.focus.is_focused(window) && self.terminal_view.active_instance_id() == Some(id);
+        // A blur ends the composition: the input method discards it and the next focus starts a new one.
+        if !focused && self.terminal_view.composition.as_ref().is_some_and(|(owner, _)| *owner == id) {
+            self.terminal_view.composition = None;
+        }
         // xterm `isCursorInitialized`: no cursor until the terminal was focused, typed into or switched screens.
         let cursor_initialized = self.terminal_view.instance_mut(id).is_some_and(|instance| {
             instance.cursor_initialized |= focused || instance.term.mode().contains(TermMode::ALT_SCREEN);
@@ -1884,13 +1914,17 @@ impl Workbench {
         self.terminal_view.pane_bounds.insert(id, xterm_bounds);
         let sticky = self.terminal_sticky_scroll(id);
         let instance = self.terminal_view.instance(id).expect("resized above");
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if focused && !detached {
             let handler = ime::TerminalIme::new(cx.weak_entity(), instance, xterm_bounds);
             window.handle_input(&self.terminal_view.focus, handler, cx);
         }
+        let composition = self.terminal_view.composition.as_ref().filter(|(owner, _)| focused && !detached && *owner == id).map(|(_, text)| text.as_str());
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             grid::paint(xterm_bounds, instance, &look, window);
+            if let Some(text) = composition {
+                grid::paint_composition(xterm_bounds, instance, text, &metrics, window, cx);
+            }
             if let Some(sticky) = &sticky {
                 grid::paint_sticky_scroll(xterm_bounds, instance, sticky, &sticky_look, &look, window);
             }
