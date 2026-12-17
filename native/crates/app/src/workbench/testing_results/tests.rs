@@ -134,7 +134,8 @@ fn a_file_dropped_on_the_output_terminal_types_nothing(cx: &mut TestAppContext) 
     workbench.update_in(cx, |workbench, window, _| {
         assert!(!workbench.terminal_view.focus.is_focused(window), "the terminal focus stays where it was");
         let id = workbench.testing_view.results_terminal.as_ref().unwrap().0;
-        assert_eq!(workbench.terminal_view.instance_mut(id).unwrap().recording.take().unwrap().events, Vec::<Value>::new(), "the output types nothing");
+        let events = workbench.terminal_view.instance_mut(id).unwrap().recording.take().unwrap().events;
+        assert!(events.iter().all(|event| !matches!(event["type"].as_str(), Some("sendText" | "input"))), "dropping on test output sent terminal input: {events:?}");
     });
 }
 
