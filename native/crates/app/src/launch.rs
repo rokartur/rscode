@@ -61,6 +61,9 @@ fn handle_too_long(socket: &Path) -> bool {
 /// The first eight hex digits of the user data path's SHA-256, as in ipc.net.ts.
 fn socket_scope(user_data: &Path) -> String {
     use sha2::Digest;
+    #[cfg(unix)]
+    let digest = sha2::Sha256::digest(user_data.as_os_str().as_encoded_bytes());
+    #[cfg(windows)]
     let digest = sha2::Sha256::digest(user_data.to_string_lossy().as_bytes());
     digest[..4].iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -206,6 +209,14 @@ mod tests {
         assert!(socket.as_os_str().len() < 107);
         assert_ne!(socket, unix_socket_path(&profile.join("other"), "1.151.0", Some(runtime)));
         assert_eq!(unix_socket_path(&profile, "1.151.0", None), profile.join("1.15-main.sock"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_socket_scope_uses_the_original_profile_path_bytes() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let profile = |byte: &'static [u8]| Path::new(OsStr::from_bytes(byte));
+        assert_ne!(socket_scope(profile(&[0xfe])), socket_scope(profile(&[0xff])));
     }
 
     #[test]
