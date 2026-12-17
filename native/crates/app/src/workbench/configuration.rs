@@ -240,7 +240,7 @@ impl Workbench {
             self.restore_product_icon_theme();
         }
         if ["workbench.colorCustomizations", "editor.tokenColorCustomizations", "editor.semanticTokenColorCustomizations"].iter().any(|key| affects(change, key)) {
-            self.customize_theme();
+            self.customize_theme(cx);
             self.semantic_tokens_settings_changed(true, cx);
             // themeService.ts fires `onDidColorThemeChange` for customizations too.
             self.host.send_color_theme(self.theme.kind);

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use gpui::{Context, Task, Window};
+use gpui::{Context, Task, Window, WindowBackgroundAppearance};
 use config::service::Settings;
 use serde_json::json;
 
@@ -333,7 +333,7 @@ impl Workbench {
     }
 
     /// `ThemeConfiguration`'s `workbench.colorCustomizations` and `editor.tokenColorCustomizations` on the current theme.
-    pub(crate) fn customize_theme(&mut self) {
+    pub(crate) fn customize_theme(&mut self, cx: &mut Context<Self>) {
         let settings = self.settings.lock().unwrap();
         let value = |key| settings.get_value(Some(key), &Default::default()).unwrap_or_default();
         let (colors, token_colors) = (value("workbench.colorCustomizations"), value("editor.tokenColorCustomizations"));
@@ -345,6 +345,11 @@ impl Workbench {
             editor.model.borrow_mut().document.tokens.theme_changed();
         }
         self.restyle_webviews();
+        // A theme or a customization can turn the glass on or off; main.rs sets it when the window opens.
+        let background = if self.theme.glass() { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque };
+        for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
+            let _ = handle.update(cx, |_, window, _| window.set_background_appearance(background));
+        }
     }
 
     /// `restoreColorTheme`: applies the theme the settings name for the host scheme, without writing it back.
@@ -402,7 +407,7 @@ impl Workbench {
                 }
             };
             self.theme = theme;
-            self.customize_theme();
+            self.customize_theme(cx);
             self.semantic_tokens_settings_changed(true, cx);
             self.host.send_color_theme(self.theme.kind);
             self.host.send_syntax_highlighting_theme_changed();

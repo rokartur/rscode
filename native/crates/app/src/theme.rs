@@ -347,6 +347,18 @@ impl Theme {
         self.resolve(key).map(|color| Rgba { a: ((color.a * 100.).round() / 100. * 255.).round() / 255., ..color })
     }
 
+    /// A translucent `modernUI.shellBackground` is the theme asking for a glass window: `main.rs` creates the window
+    /// `Blurred` and `shell_background` and `title_bar` keep the alpha instead of compositing it onto an opaque color.
+    pub fn glass(&self) -> bool {
+        self.color("modernUI.shellBackground").is_some_and(|color| color.a < 1.)
+    }
+
+    /// `make_opaque(color, background)` composites a translucent color the way the CSS would; a glass theme keeps the
+    /// alpha so the blurred desktop still shows through.
+    pub(crate) fn flattened(&self, color: Rgba, background: Rgba) -> Rgba {
+        if self.glass() { color } else { make_opaque(color, background) }
+    }
+
     fn resolve(&self, key: &str) -> Option<Rgba> {
         match self.custom_colors.get(key) {
             Some(Some(color)) => Some(*color),
@@ -493,7 +505,7 @@ impl Theme {
         let editor = self.color("editor.background");
         // `flattenTabBackground`, emitted only while the theme does not define the action color.
         let action = |modern_action: &str, focused: &str, unfocused: &str, modern: &[&str]| {
-            let flattened = |color: Option<Rgba>| color.filter(|_| !self.defines(modern_action)).map(|color| editor.map_or(color, |editor| make_opaque(color, editor)));
+            let flattened = |color: Option<Rgba>| color.filter(|_| !self.defines(modern_action)).map(|color| editor.map_or(color, |editor| self.flattened(color, editor)));
             let focused_value = flattened(self.legacy_tab_color(focused, modern, &[])).or_else(|| self.color(modern_action));
             match active_group {
                 true => focused_value,
@@ -1933,6 +1945,24 @@ mod tests {
     fn builtin_theme(id: &str) -> Theme {
         let folder = Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults");
         load_theme(&[scan_extension(&folder, true).unwrap()], id).unwrap()
+    }
+
+    /// A translucent `modernUI.shellBackground` asks for a glass window: `Theme::glass` turns the window's background
+    /// appearance to `Blurred` (main.rs) and `Theme::flattened` keeps the theme's alpha where opaque themes composite it
+    /// (`opaque_on_workbench`, the title bar's `makeOpaque` upstream).
+    #[test]
+    fn a_translucent_shell_background_asks_for_a_glass_window() {
+        let mut theme = builtin_theme("Dark 2026");
+        assert!(!theme.glass(), "2026 Dark's shell background is opaque");
+        let editor = theme.color("editor.background").unwrap();
+        let tabs = parse_hex("#12161E59").unwrap();
+        assert_eq!(hex(theme.flattened(tabs, editor)), hex(make_opaque(tabs, editor)), "an opaque theme composites the tab strip as before");
+        theme.set_customizations(&json!({ "modernUI.shellBackground": "#0E1116A6", "editorGroupHeader.tabsBackground": "#12161E59" }), &json!({}));
+        assert!(theme.glass(), "a translucent shell background asks for glass");
+        assert_eq!(hex(theme.color("modernUI.shellBackground").unwrap()), "#0e1116a6");
+        assert_eq!(hex(theme.flattened(tabs, editor)), "#12161e59", "glass keeps the tab strip's alpha");
+        theme.set_customizations(&json!({}), &json!({}));
+        assert!(!theme.glass(), "without the customization the theme is opaque again");
     }
 
     /// The reference's hovered inactive tab under Dark Modern: `color(srgb 0.20651 ...)`, foreground 6% over #2B2B2B.

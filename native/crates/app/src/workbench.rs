@@ -1307,7 +1307,7 @@ impl Workbench {
         workbench.window_controls_hidden = workbench.setting("window.controlsStyle") == "hidden";
         workbench.stores = workbench.configured_stores();
         workbench.register_store_searches(&exthost::stores::Stores::default());
-        workbench.customize_theme();
+        workbench.customize_theme(cx);
         workbench.editors.set_previews_disabled(workbench.setting("workbench.editor.enablePreview") == false);
         workbench
     }
@@ -1527,7 +1527,12 @@ impl Workbench {
             true => self.color("titleBar.activeForeground"),
             false => self.theme.color("titleBar.inactiveForeground").unwrap_or_else(|| self.color("foreground")),
         };
-        let background = self.theme.opaque_on_workbench(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.opaque_on_workbench("titleBar.activeBackground"));
+        let background = if self.theme.glass() {
+            // A glass theme keeps its alpha: the window is Blurred (main.rs) and the desktop shows through.
+            self.theme.color(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.color("titleBar.activeBackground"))
+        } else {
+            self.theme.opaque_on_workbench(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.opaque_on_workbench("titleBar.activeBackground"))
+        };
         let opacity = if active { 1. } else { 0.6 };
         let command_center_visible = !compact && self.setting("window.commandCenter") != Value::Bool(false);
         // Linux (title_bar_style.rs): a window without the desktop's title bar draws the window controls and moves
@@ -1802,6 +1807,10 @@ impl Workbench {
     /// The modern UI shell around the floating parts (floatingPanels.css), opaque as titlebarPart.ts sets it.
     fn shell_background(&self, active: bool) -> Rgba {
         let shell = if active { "modernUI.shellBackground" } else { "modernUI.inactiveShellBackground" };
+        // A glass theme keeps its alpha: the window is Blurred (main.rs) and the desktop shows through.
+        if self.theme.glass() {
+            return self.theme.color(shell).or_else(|| self.theme.color("modernUI.shellBackground")).unwrap_or_else(|| self.color("titleBar.activeBackground"));
+        }
         self.theme.opaque_on_workbench(shell).or_else(|| self.theme.opaque_on_workbench("modernUI.shellBackground")).unwrap_or_else(|| self.color("titleBar.activeBackground"))
     }
 
