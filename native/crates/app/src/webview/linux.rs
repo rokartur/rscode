@@ -18,7 +18,7 @@ use std::time::Duration;
 use async_openssl::SslStream;
 use base64::Engine;
 use futures::channel::oneshot;
-use futures::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use futures::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use gpui::{
     AnyWindowHandle, App, Bounds, ContentMask, DevicePixels, DispatchPhase, DynamicTexture, Hitbox, HitboxBehavior, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollDelta, ScrollEvent,
     Window, canvas, point, prelude::*, px, size,
@@ -972,21 +972,17 @@ struct Head {
     proxy_authorization: Option<String>,
 }
 
+const MAX_LINE_BYTES: usize = 8192;
+
 /// A request line and its headers, of which `Range` and `Proxy-Authorization` are kept; `None` once the connection closed or exceeded bounds.
 async fn read_head(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<Head> {
     let line = read_line(reader).await?;
-    if line.len() > 8192 {
-        return None;
-    }
     let mut range = None;
     let mut proxy_authorization = None;
     for _ in 0..64 {
         let header = read_line(reader).await?;
         if header.is_empty() {
             return Some(Head { line, range, proxy_authorization });
-        }
-        if header.len() > 8192 {
-            return None;
         }
         if let Some((name, value)) = header.split_once(':') {
             if name.eq_ignore_ascii_case("range") {
@@ -999,11 +995,12 @@ async fn read_head(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<Head> {
     None
 }
 
-/// A line without its line break; `None` once the connection closed.
+/// A line without its line break; `None` once the connection closed or exceeded `MAX_LINE_BYTES`.
 async fn read_line(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<String> {
     let mut line = String::new();
-    match reader.read_line(&mut line).await {
+    match reader.take((MAX_LINE_BYTES + 1) as u64).read_line(&mut line).await {
         Ok(0) | Err(_) => None,
+        Ok(n) if n > MAX_LINE_BYTES => None,
         Ok(_) => Some(line.trim_end().to_string()),
     }
 }
