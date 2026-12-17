@@ -867,13 +867,13 @@ struct ProxyState {
 fn proxy_credentials() -> (String, String) {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).expect("the OS random source is readable");
-    let mut token = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        use std::fmt::Write;
-        let _ = write!(&mut token, "{byte:02x}");
-    }
+    let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
     let header = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("rscode:{token}")));
     (token, header)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -888,7 +888,7 @@ fn authorize_proxy_client(own_connection: bool, provided: Option<&str>, expected
         return ProxyAuth::Allowed;
     }
     match provided {
-        Some(value) if value == expected => ProxyAuth::Allowed,
+        Some(value) if constant_time_eq(value.as_bytes(), expected.as_bytes()) => ProxyAuth::Allowed,
         None => ProxyAuth::Challenge,
         Some(_) => ProxyAuth::Denied,
     }
@@ -972,15 +972,21 @@ struct Head {
     proxy_authorization: Option<String>,
 }
 
-/// A request line and its headers, of which `Range` and `Proxy-Authorization` are kept; `None` once the connection closed.
+/// A request line and its headers, of which `Range` and `Proxy-Authorization` are kept; `None` once the connection closed or exceeded bounds.
 async fn read_head(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<Head> {
     let line = read_line(reader).await?;
+    if line.len() > 8192 {
+        return None;
+    }
     let mut range = None;
     let mut proxy_authorization = None;
-    loop {
+    for _ in 0..64 {
         let header = read_line(reader).await?;
         if header.is_empty() {
             return Some(Head { line, range, proxy_authorization });
+        }
+        if header.len() > 8192 {
+            return None;
         }
         if let Some((name, value)) = header.split_once(':') {
             if name.eq_ignore_ascii_case("range") {
@@ -990,6 +996,7 @@ async fn read_head(reader: &mut (impl AsyncBufRead + Unpin)) -> Option<Head> {
             }
         }
     }
+    None
 }
 
 /// A line without its line break; `None` once the connection closed.
