@@ -77,7 +77,7 @@ pub fn pump_gtk(cx: &mut App) {
             return;
         }
         let Some(view) = keyboard_view(window) else { return };
-        if view.send_key(&event.keystroke) {
+        if view.deliver(&event.keystroke) {
             cx.stop_propagation();
         }
     })
@@ -167,6 +167,8 @@ pub struct Offscreen {
     web: webkit2gtk::WebView,
     window: gtk::OffscreenWindow,
     state: RefCell<OffscreenState>,
+    /// The keys typed since the last press until its page reports it (`PressOrder`).
+    order: RefCell<press_order::PressOrder<Keystroke>>,
 }
 
 #[derive(Default)]
@@ -223,7 +225,8 @@ impl Offscreen {
         }
         window.set_app_paintable(true);
         window.add(&web);
-        let view = Rc::new(Offscreen { web, window, state: RefCell::new(OffscreenState { zoom: 1., ..Default::default() }) });
+        let view = Rc::new(Offscreen { web, window, state: RefCell::new(OffscreenState { zoom: 1., ..Default::default() }), order: RefCell::default() });
+        view.follow_press_reports();
         let weak = Rc::downgrade(&view);
         view.window.connect_damage_event(move |window, event| {
             let Some(view) = weak.upgrade() else { return false };
@@ -341,12 +344,8 @@ impl Offscreen {
                 view.send_pointer(gdk_pointer(Pointer::Leave, event.modifiers), event.position - origin);
             }
         });
-        let (view, boxes) = (self.clone(), hitboxes.clone());
-        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-            if phase != DispatchPhase::Bubble || !over(&boxes, window) {
-                return;
-            }
-            cx.stop_propagation();
+        let view = self.clone();
+        on_press(window, hitboxes.clone(), move |event, _, _| {
             view.take_keyboard();
             view.state.borrow_mut().pressed = true;
             view.send_pointer(gdk_pointer(Pointer::Down { button: event.button }, event.modifiers), event.position - origin);
@@ -454,7 +453,9 @@ impl Offscreen {
         }
     }
 
-    fn release_keyboard(&self) {
+    fn release_keyboard(self: &Rc<Self>) {
+        // Keys typed for the page before it gave the keyboard up are still its own.
+        self.release_held_keys();
         if std::mem::replace(&mut self.state.borrow_mut().keyboard, false) {
             self.send_focus(false);
         }
@@ -514,10 +515,112 @@ impl Offscreen {
         }
     }
 
-    /// Presses and releases `keystroke` in the view; false for a key GTK has no key value for.
-    fn send_key(&self, keystroke: &Keystroke) -> bool {
+    /// Pastes the clipboard's image into the page when it holds one, else runs WebKit's Paste editing command.
+    /// WebKitGTK before 2.54.1 hands a DOM paste event no clipboard image (`paste_events_lack_images`), so the image goes
+    /// in by script: a PNG file, with the clipboard's text beside it, in a paste event dispatched at the focused element
+    /// of the content frame (`paste_image_script`).
+    fn paste(self: &Rc<Self>) {
+        if !paste_events_lack_images() {
+            self.web.execute_editing_command("Paste");
+            return;
+        }
+        let clipboard = gtk::Clipboard::get(&gdk::Atom::intern("CLIPBOARD"));
+        let view = Rc::downgrade(self);
+        clipboard.request_contents(&gdk::Atom::intern("TARGETS"), move |clipboard, targets| {
+            let Some(this) = view.upgrade() else { return };
+            if !targets.targets_include_image(false) {
+                this.web.execute_editing_command("Paste");
+                return;
+            }
+            let text = targets.targets_include_text();
+            // The PNG bytes as the owner offers them (screenshot tools do): decoding them into a pixbuf and encoding
+            // them again would hold GPUI's main thread for a large image; another format goes through a pixbuf.
+            clipboard.request_contents(&gdk::Atom::intern("image/png"), move |clipboard, selection| {
+                let png = selection.data();
+                if !png.is_empty() {
+                    return paste_image(clipboard, view, png, text);
+                }
+                clipboard.request_image(move |clipboard, image| match image.and_then(|image| image.save_to_bufferv("png", &[]).ok()) {
+                    Some(png) => paste_image(clipboard, view, png, text),
+                    None => {
+                        if let Some(this) = view.upgrade() {
+                            this.web.execute_editing_command("Paste");
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    /// Holds the keys typed after a press until the page reports it (`PressOrder`): a press reaches WebKit through the
+    /// view's `button-press-event`, and the page reports it to the script message handler `PRESS_SCRIPT` posts to.
+    fn follow_press_reports(self: &Rc<Self>) {
+        let view = Rc::downgrade(self);
+        self.web.connect_button_press_event(move |_, event| {
+            // A double or a triple press follows a press of its own: the page sees no other `mousedown` for it.
+            if event.event_type() == gdk::EventType::ButtonPress
+                && let Some(view) = view.upgrade()
+            {
+                view.press_sent();
+            }
+            glib::Propagation::Proceed
+        });
+        let Some(content) = self.web.user_content_manager() else { return };
+        let view = Rc::downgrade(self);
+        content.connect_script_message_received(Some(press_order::PRESS_HANDLER), move |_, _| {
+            if let Some(view) = view.upgrade() {
+                let keys = view.order.borrow_mut().reported();
+                view.send_keys(keys);
+            }
+        });
+    }
+
+    /// A press went to WebKit: the keys typed after it wait for the page's report (`PressOrder`).
+    fn press_sent(self: &Rc<Self>) {
+        let press = self.order.borrow_mut().press();
+        let view = Rc::downgrade(self);
+        glib::timeout_add_local_once(press_order::PRESS_REPORT_TIMEOUT, move || {
+            let Some(view) = view.upgrade() else { return };
+            let keys = view.order.borrow_mut().timed_out(press);
+            view.send_keys(keys);
+        });
+    }
+
+    /// Sends the keys held behind a press, in order.
+    fn release_held_keys(self: &Rc<Self>) {
+        let keys = self.order.borrow_mut().release();
+        self.send_keys(keys);
+    }
+
+    /// Takes `keystroke` on `send_key`'s terms and sends it to the page now, or after the pending press's report
+    /// (`PressOrder`); false for a key the view does not take.
+    fn deliver(self: &Rc<Self>, keystroke: &Keystroke) -> bool {
+        if !takes_key(keystroke, self.web.window().is_some()) {
+            return false;
+        }
+        let now = self.order.borrow_mut().key(keystroke.clone());
+        self.send_keys(now);
+        true
+    }
+
+    fn send_keys(self: &Rc<Self>, keystrokes: impl IntoIterator<Item = Keystroke>) {
+        for keystroke in keystrokes {
+            self.send_key(&keystroke);
+        }
+    }
+
+    /// Presses and releases `keystroke` in the view; false for a key GTK has no key value for, or while the view has no
+    /// GDK window. A paste key is not pressed while paste events lack images: it pastes (`paste`), as forwarded, Ctrl+V
+    /// pasted only through the workbench, the host page preventing its default and sending it back as `did-keydown`
+    /// (rscode#402). It is taken on the same terms as any other key, so the keys `pump_gtk` stops stay those GTK can name
+    /// in a realized view.
+    fn send_key(self: &Rc<Self>, keystroke: &Keystroke) -> bool {
         let Some(keyval) = gdk_keyval(keystroke) else { return false };
         let Some(target) = self.web.window() else { return false };
+        if is_paste_key(keystroke) && paste_events_lack_images() {
+            self.paste();
+            return true;
+        }
         let keymap = gdk::Keymap::for_display(&target.display());
         let keycode = keymap.and_then(|keymap| keymap.entries_for_keyval(keyval).first().map(|key| key.keycode())).unwrap_or(0);
         for kind in [gdk::ffi::GDK_KEY_PRESS, gdk::ffi::GDK_KEY_RELEASE] {
@@ -646,6 +749,64 @@ fn gdk_keyval(keystroke: &Keystroke) -> Option<u32> {
     keyval_from_name(named)
 }
 
+/// Ctrl+V and Shift+Insert, the keys WebKitGTK pastes on.
+fn is_paste_key(keystroke: &Keystroke) -> bool {
+    (keystroke.modifiers == gpui::Modifiers::control() && keystroke.key == "v") || (keystroke.modifiers == gpui::Modifiers::shift() && keystroke.key == "insert")
+}
+
+/// Pastes `png`, and the clipboard's text when it offers some (`text`), into the page of `view` (`paste_image_script`).
+fn paste_image(clipboard: &gtk::Clipboard, view: std::rc::Weak<Offscreen>, png: Vec<u8>, text: bool) {
+    let run = move |text: Option<&str>| {
+        if let Some(this) = view.upgrade() {
+            this.web.evaluate_javascript(&paste_image_script(&png, text), None, None, None::<&gio::Cancellable>, |_| {});
+        }
+    };
+    if text {
+        clipboard.request_text(move |_, text| run(text));
+    } else {
+        run(None);
+    }
+}
+
+/// Whether the running WebKitGTK hands a DOM paste event no clipboard image (`lacks_image_paste`).
+fn paste_events_lack_images() -> bool {
+    // SAFETY: pure version queries.
+    let version = unsafe { (webkit2gtk::ffi::webkit_get_major_version(), webkit2gtk::ffi::webkit_get_minor_version(), webkit2gtk::ffi::webkit_get_micro_version()) };
+    lacks_image_paste(version)
+}
+
+/// WebKitGTK exposes the clipboard's files and images to a DOM paste event on Cocoa only until WebKit 321801@main
+/// (4b76c46), which reached WebKitGTK in 2.54.1 (a177813af8c8), not 2.54.0: before it a paste event in a WebKitGTK
+/// page never carries a clipboard image.
+fn lacks_image_paste(version: (u32, u32, u32)) -> bool {
+    version < (2, 54, 1)
+}
+
+/// The script, run in the host page, that pastes `png` as a file: a paste event, made in the realm of the content frame
+/// (`active-frame`, upstream's pre/index.html), dispatched at the element with the focus there, as a paste of an image
+/// copied in a browser would be.
+/// A browser's paste event carries the clipboard's image and text together and, unless the page cancels it, inserts the
+/// text; a script-made event has no default action, so the script inserts the text itself when the page left it (a
+/// LibreOffice Calc cell offers an image beside its text: a plain input still gets the text).
+fn paste_image_script(png: &[u8], text: Option<&str>) -> String {
+    let png = glib::base64_encode(png);
+    let text = text.map_or("null".to_owned(), |text| serde_json::to_string(text).expect("a string serializes"));
+    format!(
+        r#"(() => {{
+  const frame = document.getElementById('active-frame');
+  const w = frame ? frame.contentWindow : window;
+  let target = w.document.activeElement || w.document.body;
+  while (target.shadowRoot && target.shadowRoot.activeElement) target = target.shadowRoot.activeElement;
+  const data = new w.DataTransfer();
+  data.items.add(new w.File([Uint8Array.from(w.atob('{png}'), c => c.charCodeAt(0))], 'image.png', {{ type: 'image/png' }}));
+  const text = {text};
+  if (text !== null) data.setData('text/plain', text);
+  const pasted = target.dispatchEvent(new w.ClipboardEvent('paste', {{ clipboardData: data, bubbles: true, cancelable: true, composed: true }}));
+  if (pasted && text !== null) w.document.execCommand('insertText', false, text);
+}})()"#
+    )
+}
+
 /// `gdk_keyval_from_name`, `None` for GDK_KEY_VoidSymbol.
 fn keyval_from_name(name: &str) -> Option<u32> {
     let name = std::ffi::CString::new(name).ok()?;
@@ -653,6 +814,26 @@ fn keyval_from_name(name: &str) -> Option<u32> {
     let keyval = unsafe { gdk::ffi::gdk_keyval_from_name(name.as_ptr()) };
     (keyval != 0xff_ffff).then_some(keyval)
 }
+
+/// Runs `press` for a press over `hitboxes`, the view's, which GPUI then sees no more. No GPUI element keeps the focus
+/// after it, as a mousedown in upstream's iframe moves the DOM focus into it before anything else runs; webviewElement.ts
+/// only records that focus later, from the host page's `did-focus`. With a GPUI element still focused, the workbench's
+/// next render took the keyboard back (`update_webview_panels`) and the view had it again only once `did-focus` came,
+/// which the host page polls every 250 ms (index.html `trackFocus`): the caret showed late, never when the poll missed
+/// the short focus, and keys typed meanwhile went to the GPUI element.
+fn on_press(window: &mut Window, hitboxes: Rc<Vec<Hitbox>>, press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) {
+    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+        if phase != DispatchPhase::Bubble || !hitboxes.iter().any(|hitbox| hitbox.is_hovered(window)) {
+            return;
+        }
+        window.blur(cx);
+        cx.stop_propagation();
+        press(event, window, cx);
+    });
+}
+
+#[cfg(test)]
+mod press_tests;
 
 /// `region` (device pixels) of `surface` as straight-alpha BGRA rows into `out`, and their stride, when `surface` is an
 /// ARGB32 image surface holding all of `region`: its rows are copied straight out, without the paint, the surface and
@@ -754,6 +935,8 @@ impl Native {
             resources.receive(&text);
         });
         content.add_script(&UserScript::new(BRIDGE_SCRIPT, UserContentInjectedFrames::TopFrame, UserScriptInjectionTime::Start, &[], &[]));
+        content.register_script_message_handler_in_world(press_order::PRESS_HANDLER, press_order::PRESS_WORLD);
+        content.add_script(&UserScript::for_world(press_order::PRESS_SCRIPT, UserContentInjectedFrames::AllFrames, UserScriptInjectionTime::Start, press_order::PRESS_WORLD, &[], &[]));
 
         let web = webkit2gtk::WebView::builder().web_context(&context).user_content_manager(&content).build();
         // The page background shows until the host page paints, as the transparent iframe does upstream.
@@ -776,12 +959,13 @@ impl Native {
         self.view.hide();
     }
 
-    /// WebKitGTK's editing commands in the page, as Ctrl+C runs them, for the reason macos.rs gives.
+    /// WebKitGTK's editing commands in the page, as Ctrl+C runs them, for the reason macos.rs gives; a paste takes the
+    /// clipboard's image when it holds one (`Offscreen::paste`).
     pub(super) fn edit_command(&self, command: &str) {
         let command = match command {
             "cut" => "Cut",
             "copy" => "Copy",
-            "paste" => "Paste",
+            "paste" => return self.view.paste(),
             "selectAll" => "SelectAll",
             "undo" => "Undo",
             "redo" => "Redo",
@@ -875,9 +1059,12 @@ fn load_with_http_rules(view: &webkit2gtk::WebView, content: &UserContentManager
     }
 }
 
+mod press_order;
+
 impl Drop for Native {
     fn drop(&mut self) {
         self.content.unregister_script_message_handler(MESSAGE_HANDLER);
+        self.content.unregister_script_message_handler_in_world(press_order::PRESS_HANDLER, press_order::PRESS_WORLD);
         self.release_keyboard();
         self.proxy.stop();
         self.proxy.close();
@@ -1184,6 +1371,42 @@ mod tests {
         assert!(is_own_connection(table, loopback(1, 0xD431), 0xA2F0, 1000));
         assert!(!is_own_connection(table, loopback(1, 0xD432), 0xA2F0, 1000));
         assert!(!is_own_connection(table, loopback(1, 0xD431), 0xA2F1, 1000));
+    }
+
+    fn keystroke(modifiers: gpui::Modifiers, key: &str) -> gpui::Keystroke {
+        gpui::Keystroke { modifiers, key: key.into(), key_char: None }
+    }
+
+    #[test]
+    fn image_paste_into_paste_events_starts_at_webkitgtk_2_54_1() {
+        assert!(super::lacks_image_paste((2, 52, 6)));
+        assert!(super::lacks_image_paste((2, 54, 0)));
+        assert!(!super::lacks_image_paste((2, 54, 1)));
+        assert!(!super::lacks_image_paste((2, 56, 0)));
+    }
+
+    /// rscode#402: a paste key never goes back to WebKit as a key, which pastes only through the keymap.
+    #[test]
+    fn paste_keys_run_the_paste_command_while_paste_events_lack_images() {
+        assert!(super::is_paste_key(&keystroke(gpui::Modifiers::control(), "v")));
+        assert!(super::is_paste_key(&keystroke(gpui::Modifiers::shift(), "insert")));
+        assert!(!super::is_paste_key(&keystroke(gpui::Modifiers::none(), "v")));
+        assert!(!super::is_paste_key(&keystroke(gpui::Modifiers::control(), "c")));
+        // `Offscreen::send_key` pastes only for a key GTK names, as it presses any other: a view takes a paste key on the
+        // same terms as the rest.
+        assert!(super::gdk_keyval(&keystroke(gpui::Modifiers::control(), "v")).is_some());
+        assert!(super::gdk_keyval(&keystroke(gpui::Modifiers::shift(), "insert")).is_some());
+    }
+
+    /// A clipboard image beside text (a LibreOffice Calc cell) pastes both, as a browser's paste event carries them,
+    /// and the page that leaves the event still gets the text: a script-made event inserts nothing by itself.
+    #[test]
+    fn an_image_paste_carries_the_clipboard_text_and_inserts_it_when_the_page_leaves_it() {
+        let script = super::paste_image_script(b"png", Some("a\"b"));
+        assert!(script.contains(r#"const text = "a\"b";"#), "{script}");
+        assert!(script.contains("data.setData('text/plain', text)"));
+        assert!(script.contains("if (pasted && text !== null) w.document.execCommand('insertText', false, text)"));
+        assert!(super::paste_image_script(b"png", None).contains("const text = null;"));
     }
 
     /// Another user binds 127.0.0.2 on the proxy's port: the proxy's accepted socket, ours, then shows the same ports
