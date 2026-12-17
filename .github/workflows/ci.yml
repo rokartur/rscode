@@ -35,10 +35,13 @@ jobs:
       deps: ${{ steps.paths.outputs.deps }}
       macos: ${{ steps.paths.outputs.macos }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # A pull request's checkout is its merge commit: the first parent is the base.
           fetch-depth: 2
+          sparse-checkout: port/tools/ci/ci-changes
+          sparse-checkout-cone-mode: false
       - id: paths
         run: |
           if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
