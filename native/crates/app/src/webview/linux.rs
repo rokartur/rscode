@@ -42,6 +42,7 @@ use super::{BRIDGE_SCRIPT, PAGE_KEY, HOST_SITE, HTTP_LOOPBACK_ONLY_RULES, MESSAG
 /// The view of a webview, which `place` shows.
 pub type View = Rc<Offscreen>;
 
+mod clipboard;
 mod pump;
 
 thread_local! {
@@ -94,6 +95,9 @@ pub fn pump_gtk(cx: &mut App) {
                     dispatched = true;
                 }
                 cx.update(upload_painted);
+                if clipboard::bridged() {
+                    cx.update(clipboard::sync);
+                }
                 pump.ran(&context, dispatched);
             }
             pump.wait(cx.background_executor()).await;
@@ -436,6 +440,12 @@ impl Offscreen {
         Some(stride)
     }
 
+    /// WebKit's Paste, from GTK's clipboard.
+    fn paste_from_gtk(&self) {
+        self.web.execute_editing_command("Paste");
+        pump::nudge_pump();
+    }
+
     fn take_keyboard(&self) {
         if std::mem::replace(&mut self.state.borrow_mut().keyboard, true) {
             return;
@@ -776,11 +786,13 @@ impl Native {
         self.view.hide();
     }
 
-    /// WebKitGTK's editing commands in the page, as Ctrl+C runs them, for the reason macos.rs gives.
+    /// WebKitGTK's editing commands in the page, as Ctrl+C runs them, for the reason macos.rs gives. GTK on Wayland
+    /// reads no other program's clipboard: a paste puts GPUI's into GTK's first (`clipboard`).
     pub(super) fn edit_command(&self, command: &str) {
         let command = match command {
             "cut" => "Cut",
             "copy" => "Copy",
+            "paste" if clipboard::bridged() => return clipboard::paste(&self.view),
             "paste" => "Paste",
             "selectAll" => "SelectAll",
             "undo" => "Undo",
