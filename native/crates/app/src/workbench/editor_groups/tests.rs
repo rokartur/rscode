@@ -814,6 +814,10 @@ fn model_commands_answer_for_a_model_in_another_group(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_with("other-group-model-commands", &["a.txt"], cx);
     move_active_editor_to_another_group(&workbench, cx);
     let uri = exthost::scan::file_uri(&dir.join("a.txt"));
+    // smartSelect.ts answers synchronously for the model when there are no providers.
+    let answer = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeSelectionRangeProvider", vec![uri.clone(), json!([{ "lineNumber": 1, "column": 2 }])], window, cx));
+    let crate::commands::Outcome::Ready(Ok(ranges)) = answer else { panic!("answered at once without providers") };
+    assert!(!ranges[0].as_array().unwrap().is_empty(), "{ranges}");
     let (highlights, symbols) = workbench.update_in(cx, |workbench, window, cx| {
         let highlights = workbench.execute_command("_executeDocumentHighlights", vec![uri.clone(), json!({ "lineNumber": 1, "column": 1 })], window, cx);
         let symbols = workbench.execute_command("_executeDocumentSymbolProvider", vec![uri], window, cx);
@@ -833,19 +837,6 @@ fn a_dirty_file_in_another_group_sets_dirty_working_copies(cx: &mut TestAppConte
     move_active_editor_to_another_group(&workbench, cx);
     let dirty = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window)["dirtyWorkingCopies"].clone());
     assert_eq!(dirty, json!(true));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// smartSelect.ts `_executeSelectionRangeProvider` takes the model from `modelService.getModel(resource)`: a file
-/// shown only in another group answers its ranges, not an empty list.
-#[gpui::test]
-fn selection_ranges_answer_for_a_model_in_another_group(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = workbench_with("other-group-selection-ranges", &["a.txt"], cx);
-    move_active_editor_to_another_group(&workbench, cx);
-    let uri = exthost::scan::file_uri(&dir.join("a.txt"));
-    let answer = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeSelectionRangeProvider", vec![uri, json!([{ "lineNumber": 1, "column": 2 }])], window, cx));
-    let crate::commands::Outcome::Ready(Ok(ranges)) = answer else { panic!("answered at once without providers") };
-    assert!(!ranges[0].as_array().unwrap().is_empty(), "{ranges}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -942,5 +933,31 @@ fn keybinding_repeat_focuses_and_moves_real_editor_groups(cx: &mut TestAppContex
     assert_eq!(groups(&workbench, cx), (vec![vec!["b.txt".to_string()], vec!["a.txt".to_string()]], 0));
     press("right", cx);
     assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_string()], vec!["b.txt".to_string()]], 1));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// multiEditorTabsControl.ts handles a tab's events for the editor it drew: a tab of an earlier frame whose neighbor
+/// closed since acts on its own editor, and one closed since does nothing (rscode#867, rscode#905).
+#[gpui::test]
+fn a_click_on_a_tab_of_an_earlier_frame_acts_on_the_editor_it_drew(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    let (dir, workbench, cx) = workbench_with("stale-tab-click", &["a.txt", "b.txt", "c.txt"], cx);
+    let second = cx.debug_bounds("tab-name-1").expect("the second tab").center();
+    let name = |workbench: &Workbench| workbench.editors.active().unwrap().document().path.file_name().unwrap().to_string_lossy().into_owned();
+    let press = |position, button, click_count, cx: &mut VisualTestContext| {
+        cx.simulate_event(MouseDownEvent { position, modifiers: Modifiers::none(), button, click_count, first_mouse: false });
+        cx.simulate_event(MouseUpEvent { position, modifiers: Modifiers::none(), button, click_count });
+    };
+    workbench.update(cx, |workbench, _| {
+        workbench.editors.activate(0);
+        workbench.editors.close(0);
+    });
+    press(second, MouseButton::Left, 2, cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!(name(workbench), "b.txt"));
+    let last = cx.debug_bounds("tab-name-1").expect("c.txt's tab").center();
+    workbench.update(cx, |workbench, _| workbench.editors.close(1));
+    press(last, MouseButton::Left, 2, cx);
+    press(last, MouseButton::Middle, 1, cx);
+    workbench.read_with(cx, |workbench, _| assert_eq!((name(workbench), workbench.editors.editors.len()), ("b.txt".to_string(), 1)));
     std::fs::remove_dir_all(dir).unwrap();
 }

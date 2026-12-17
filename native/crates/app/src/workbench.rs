@@ -1791,12 +1791,21 @@ impl Workbench {
         self.theme.opaque_on_workbench(shell).or_else(|| self.theme.opaque_on_workbench("modernUI.shellBackground")).unwrap_or_else(|| self.color("titleBar.activeBackground"))
     }
 
+    /// The notebook input owns the title while its embedded cell editor has focus.
+    fn title_editor(&self) -> Option<&crate::editor::OpenEditor> {
+        let editor = self.editors.active()?;
+        if editor.document().scheme == crate::notebook::CELL_SCHEME {
+            return self.editors.active_tab().filter(|tab| tab.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME).or(Some(editor));
+        }
+        Some(editor)
+    }
+
     /// windowTitle.ts `getFullWindowTitle` with the macOS `window.title` default
     /// `${activeEditorShort}${separator}${rootName}${separator}${folderLocation}${separator}${profileName}`, the last two
     /// empty here, or `nameLong` when it is empty, with the title decorations.
     pub(crate) fn window_title(&self) -> String {
         let root_name = self.workspace().map(Workspace::label).unwrap_or_default();
-        let active_editor = self.editors.active().map(|editor| self.editor_name(editor)).unwrap_or_default();
+        let active_editor = self.title_editor().map(|editor| self.editor_name(editor)).unwrap_or_default();
         let parts: Vec<_> = [active_editor, root_name].into_iter().filter(|part| !part.is_empty()).collect();
         let title = match parts.is_empty() {
             true => crate::product::name_long().to_string(),
@@ -1817,7 +1826,7 @@ impl Workbench {
     /// windowTitle.ts `getCommandCenterLabel` with commandCenterControl.ts `showFileName: showTabs === 'none'`: the
     /// active editor's short title, dirty marked, else the workspace name, else "Search", after the title decorations.
     fn command_center_label(&self) -> String {
-        let file_name = self.editors.active().filter(|_| self.editor_show_tabs() == "none").map(|editor| {
+        let file_name = self.title_editor().filter(|_| self.editor_show_tabs() == "none").map(|editor| {
             let dirty = if self.editor_shows_dirty(editor) { "\u{25cf} " } else { "" };
             format!("{dirty}{}", self.editor_name(editor))
         });
@@ -2248,7 +2257,7 @@ impl Workbench {
                     .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| {
                         let modifiers = event.modifiers();
                         let mode = workbench.list_click_mode();
-                        let multi_select = if mode.alt_multi_select { modifiers.alt } else { modifiers.platform };
+                        let multi_select = mode.multi_select(modifiers);
                         let double_click = event.click_count() == 2;
                         window.focus(&workbench.explorer.focus.clone(), cx);
                         let tree = workbench.folder.as_mut().expect("rows exist only with a folder");
