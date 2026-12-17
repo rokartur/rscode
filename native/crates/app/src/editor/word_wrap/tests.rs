@@ -35,12 +35,9 @@ impl Case {
         self
     }
 
-    fn breaks(&self, column: isize, text: &str) -> Option<LineBreaks> {
-        if column == -1 {
-            return None;
-        }
-        let options = WrapOptions {
-            column: column as usize,
+    fn options(&self, column: usize) -> WrapOptions {
+        WrapOptions {
+            column,
             viewport_wrapping: false,
             tab_size: self.tab_size,
             indent: self.indent,
@@ -50,7 +47,14 @@ impl Case {
             two_cell_full_width: self.two_cells,
             break_before: self.before.into(),
             break_after: self.after.into(),
-        };
+        }
+    }
+
+    fn breaks(&self, column: isize, text: &str) -> Option<LineBreaks> {
+        if column == -1 {
+            return None;
+        }
+        let options = self.options(column as usize);
         line_breaks(&Classifier::new(self.before, self.after), text, &options, &[])
     }
 
@@ -222,11 +226,14 @@ fn two_cell_width_preserves_natural_control_character_metrics() {
     }
 }
 
+/// Intentional difference (`port/notes.md`): grapheme-protected `line_breaks` keeps a base character and its
+/// combining mark together instead of splitting mid-cluster.
 #[test]
 fn two_cell_width_treats_combining_marks_independently() {
-    for two_cells in [false, true] {
-        assert_eq!(Case::new("(", "\t)").full_width(3., two_cells).annotated(4, "\u{3042}\u{301}aa"), "\u{3042}|\u{301}aa");
-    }
+    assert_eq!(Case::new("(", "\t)").full_width(3., false).annotated(4, "\u{3042}\u{301}aa"), "\u{3042}\u{301}|aa");
+    let two_cells = Case::new("(", "\t)").full_width(3., true);
+    assert_eq!(two_cells.annotated(4, "\u{3042}\u{301}aa"), "\u{3042}\u{301}aa");
+    assert_eq!(two_cells.annotated(3, "\u{3042}\u{301}aa"), "\u{3042}\u{301}|aa");
 }
 
 #[test]
@@ -441,4 +448,49 @@ fn bracket_pair_guides_skip_the_view_lines_past_a_wrap() {
             vec![(None, 10, Some((false, 13)))],
         ]
     );
+}
+
+#[test]
+fn shaped_line_breaks_keep_combining_clusters_intact_and_measure_zero_width_marks() {
+    let classifier = Classifier::new(BREAK_BEFORE, BREAK_AFTER);
+    let options = Case::defaults().options(3);
+    let shaped = [0., 1., 1., 1., 2., 2., 2., 3., 3., 3., 4., 4., 4.];
+    let breaks = line_breaks_shaped(&classifier, "ที่ที่ที่ที่", &options, &[], Some(&shaped)).unwrap();
+    assert_eq!(breaks.offsets, [9, 12]);
+
+    let options_five = Case::defaults().options(5);
+    let fallback = line_breaks_shaped(&classifier, "aaaa\u{0301} bbbb", &options_five, &[], None).unwrap();
+    assert_eq!(fallback.offsets, [6, 10]);
+
+    let emoji = "👨\u{200d}👩\u{200d}👧👍🏽";
+    let emoji_line = format!("{emoji} aa");
+    let emoji_options = Case::defaults().options(4);
+    let emoji_breaks = line_breaks_shaped(&classifier, &emoji_line, &emoji_options, &[], None).unwrap();
+    assert_eq!(emoji_breaks.offsets, [emoji.chars().count(), emoji_line.chars().count()]);
+}
+
+#[test]
+fn rewrapping_a_line_above_the_viewport_keeps_the_scroll_anchor_stationary() {
+    let mut group = editor("ที่นี่มีน้ำใสๆabc\n1\n2\n3\n4\n5\n6\n7\n8\n9", 4);
+    let editor = group.active_mut().unwrap();
+    let viewport = crate::editor::Viewport {
+        width: 120.,
+        height: 3. * crate::editor::LINE_HEIGHT,
+        char_width: 10.,
+        line_height: crate::editor::LINE_HEIGHT,
+        ..Default::default()
+    };
+    assert_eq!(editor.view_line(1), 3);
+    editor.set_scroll(2.5 * crate::editor::LINE_HEIGHT, 0., viewport);
+    let old_offset = editor.line_top(editor.view_line(1), viewport) - editor.scroll.top;
+
+    // Shaping line 0 shrinks it from 3 wrapped view lines to 1 above the anchor model line (line 1).
+    let shaped: std::rc::Rc<[f32]> = std::rc::Rc::from([0., 0.35, 0.35, 0.35, 0.7, 0.7, 0.7, 1.05, 1.05, 1.4, 1.4, 1.4, 1.75, 2.1, 2.45, 2.8, 3.15, 3.5]);
+    editor.set_shaped_context(1, None);
+    editor.store_shaped_line(0, shaped);
+
+    assert!(editor.sync_shaped_wraps_anchored(2..5, viewport));
+    assert_eq!(editor.view_line(1), 1);
+    let new_offset = editor.line_top(editor.view_line(1), viewport) - editor.scroll.top;
+    assert!((new_offset - old_offset).abs() < 1e-4);
 }

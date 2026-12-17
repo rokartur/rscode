@@ -283,15 +283,43 @@ impl OpenEditor {
         let hidden = self.folding.hidden().to_vec();
         let injected = self.injected_text.clone();
         let mut heads_past = (0..self.selections.len()).map(|index| self.head_past_injections(index)).collect::<Vec<_>>().into_iter();
-        self.move_cursors(select, |lines, selection, leftover| {
+        let line_count = self.document().lines.len();
+        let last_line = folding::last_shown_line(line_count, &hidden);
+        let last = Position::new(last_line, self.document().lines[last_line].chars().count());
+        let mut results = Vec::with_capacity(self.selections.len());
+        for (index, &selection) in self.selections.iter().enumerate() {
             let head_past = heads_past.next().expect("one past count per cursor");
+            let (_, head_leftover) = self.leftover(index);
             let (from, past) = match (select || selection.is_empty(), down) {
                 (true, _) => (selection.head, head_past),
                 (false, false) => (selection.start(), if selection.start() == selection.head { head_past } else { 0 }),
                 (false, true) => (selection.end(), if selection.end() == selection.head { head_past } else { 0 }),
             };
-            cursor::vertical_over_injections(lines, &injected, &hidden, from, past, leftover, down, tab_size)
-        });
+            let neighbour = folding::shown_neighbour(line_count, &hidden, from.line, down);
+            let use_shaped = self.cached_text_x(from.line).is_some() || neighbour.is_some_and(|line| self.cached_text_x(line).is_some());
+            let step = if use_shaped {
+                let from_layout = self.line_layout(from.line);
+                let target_x = from_layout.cursor_x(from.column, past) + head_leftover as f32;
+                let visible = target_x.round() as isize;
+                let was_at_edge = if down { from == last } else { from == Position::default() };
+                let (moved, moved_visible) = match neighbour {
+                    None if down => (last, self.line_layout(last_line).width().round() as isize),
+                    None => (Position::default(), 0),
+                    Some(line) => {
+                        let to_layout = self.line_layout(line);
+                        let column = to_layout.column_at(target_x.max(0.));
+                        let end_x = to_layout.cursor_x(column, if down { usize::MAX } else { 0 }).round() as isize;
+                        (Position::new(line, column), end_x)
+                    }
+                };
+                (moved, if was_at_edge { 0 } else { visible - moved_visible })
+            } else {
+                cursor::vertical_over_injections(&self.document().lines, &injected, &hidden, from, past, head_leftover, down, tab_size)
+            };
+            results.push(step);
+        }
+        let mut results = results.into_iter();
+        self.move_cursors(select, |_, _, _| results.next().expect("one result per cursor"));
         self.set_heads_past_all_injections(down);
     }
 
@@ -1198,6 +1226,7 @@ impl OpenEditor {
         self.injected_text.sort_by_key(|injection| injection.position);
         super::decoration_types::place_decoration_content(&self.text_decorations, &mut self.injected_text);
         self.word_wrap.lines_changed_elsewhere(lines, &self.injected_text);
+        self.shaped_lines.borrow_mut().clear();
         drop(model);
         self.seen_version = version;
         self.selections = selections;
@@ -1276,7 +1305,9 @@ impl OpenEditor {
         let start_byte = prefix.len();
         let joined = prefix + text + &suffix;
         lines.splice(start.line..=end.line, joined.split('\n').map(String::from));
-        self.word_wrap.lines_replaced(lines, start.line, end.line, text.split('\n').count(), &self.injected_text);
+        let inserted = text.split('\n').count();
+        self.shaped_lines.borrow_mut().lines_replaced(start.line, end.line, inserted);
+        self.word_wrap.lines_replaced(lines, start.line, end.line, inserted, &self.injected_text);
         let document = &mut model.document;
         document.tokens.accept_edit(&document.lines, start.line, start_byte, &removed, text);
         model.semantic_tokens.accept_edit(&change);

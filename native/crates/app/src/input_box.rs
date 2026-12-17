@@ -101,7 +101,13 @@ impl InputBox {
     pub fn delete(&mut self, motion: Motion) {
         let range = self.selected_range();
         if range.is_empty() {
-            let target = self.motion_target(motion);
+            let target = match motion {
+                Motion::Left => {
+                    let chars: Vec<char> = self.value.chars().collect();
+                    crate::editor::graphemes::left_delete_offset(range.start.min(chars.len()), &chars)
+                }
+                _ => self.motion_target(motion),
+            };
             self.insert(Some(target.min(range.start)..target.max(range.start)), "");
         } else {
             self.insert(Some(range), "");
@@ -129,8 +135,10 @@ impl InputBox {
         let caret = self.selection.1.min(chars.len());
         let is_word = |c: char| c.is_alphanumeric() || c == '_';
         match motion {
-            Motion::Left => caret.saturating_sub(1),
-            Motion::Right => (caret + 1).min(chars.len()),
+            Motion::Left if caret == 0 => 0,
+            Motion::Left => caret - crate::editor::graphemes::prev_char_length(&chars, caret),
+            Motion::Right if caret >= chars.len() => chars.len(),
+            Motion::Right => caret + crate::editor::graphemes::next_char_length(&chars, caret),
             Motion::Home => chars[..caret].iter().rposition(|&c| c == '\n').map_or(0, |newline| newline + 1),
             Motion::End => chars[caret..].iter().position(|&c| c == '\n').map_or(chars.len(), |newline| caret + newline),
             Motion::ValueStart => 0,
@@ -156,5 +164,36 @@ impl InputBox {
                 at
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caret_motion_steps_by_thai_grapheme_clusters() {
+        let mut input = InputBox::default();
+        input.set_value("ที่นี่".into());
+        input.selection = (0, 0);
+
+        input.move_caret(Motion::Right, false);
+        assert_eq!(input.selection.1, 3);
+        input.move_caret(Motion::Right, false);
+        assert_eq!(input.selection.1, 6);
+
+        input.move_caret(Motion::Left, false);
+        assert_eq!(input.selection.1, 3);
+        input.move_caret(Motion::Left, false);
+        assert_eq!(input.selection.1, 0);
+
+        // Backspace removes one combining codepoint, while forward Delete deletes the whole cluster.
+        input.selection = (3, 3);
+        input.delete(Motion::Left);
+        assert_eq!(input.value, "ทีนี่");
+
+        input.selection = (0, 0);
+        input.delete(Motion::Right);
+        assert_eq!(input.value, "นี่");
     }
 }

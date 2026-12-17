@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use super::Workbench;
+use super::editor_view::injected_text_view::{shaped_closest_byte_for_x, shaped_x_for_byte};
 use super::search_editor_widget::SEARCH_EDITOR_FIELDS;
 use super::search_view::{SEARCH_FIELDS, SearchField};
 use crate::commands::Outcome;
@@ -133,7 +134,7 @@ impl InputText {
     fn index_at(&self, x: f32, y: f32) -> usize {
         let row = ((y - self.top) / self.line_height).floor().max(0.) as usize;
         let Some((start, line)) = self.lines.get(row.min(self.lines.len().saturating_sub(1))) else { return 0 };
-        let byte = line.closest_index_for_x(px(x - self.left + self.scroll));
+        let byte = shaped_closest_byte_for_x(line, &line.text, x - self.left + self.scroll);
         start + line.text[..byte.min(line.text.len())].chars().count()
     }
 }
@@ -167,7 +168,7 @@ impl InputView {
 
 fn x_of_char(text: &InputText, value: &str, index: usize) -> f32 {
     let Some((_, line, byte)) = text.line_of(index.min(value.chars().count())) else { return 0. };
-    f32::from(line.x_for_index(byte)) - text.scroll
+    shaped_x_for_byte(line, &line.text, byte) - text.scroll
 }
 
 /// What the input element draws besides its value.
@@ -858,7 +859,7 @@ impl Workbench {
                             char_start += line_text.chars().count() + 1;
                         }
                         let caret_row = lines.iter().rposition(|(start, _, _)| *start <= caret).unwrap_or(0);
-                        let caret_x = f32::from(lines[caret_row].2.x_for_index(caret - lines[caret_row].0));
+                        let caret_x = shaped_x_for_byte(&lines[caret_row].2, &lines[caret_row].2.text, caret - lines[caret_row].0);
                         let width = f32::from(bounds.size.width);
                         let content_width = lines.iter().map(|(_, _, line)| f32::from(line.width())).fold(0., f32::max);
                         let mut text = layout.borrow_mut();
@@ -886,8 +887,8 @@ impl Workbench {
                             let row_top = px(top + row as f32 * f32::from(line_height));
                             let end = start + line.text.len();
                             if !selection.is_empty() && selection.start <= end && selection.end > *start {
-                                let from = f32::from(line.x_for_index(selection.start.max(*start) - start));
-                                let to = f32::from(line.x_for_index(selection.end.min(end) - start));
+                                let from = shaped_x_for_byte(line, &line.text, selection.start.max(*start) - start);
+                                let to = shaped_x_for_byte(line, &line.text, selection.end.min(end) - start);
                                 window.paint_quad(fill(gpui::Bounds::new(point(px(left + from), row_top), size(px(to - from), line_height)), selection_color));
                             }
                             let _ = line.paint(point(px(left), row_top), line_height, gpui::TextAlign::Left, None, window, cx);
