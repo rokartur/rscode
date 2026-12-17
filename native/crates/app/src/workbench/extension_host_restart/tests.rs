@@ -96,6 +96,29 @@ fn a_host_restart_starts_the_host_as_the_window_did(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A window closed while its host still starts ends the session, whose end a reload waits for to open the window again:
+/// the host may wait for an answer only the closed window could give.
+#[gpui::test]
+fn a_window_closed_while_its_host_starts_ends_the_session(cx: &mut TestAppContext) {
+    let (workbench, cx, host_opened, dir) = silent_host_window(cx, "closed");
+    // The host reads what it is sent, so no write to it blocks (a Windows pipe buffers 64 KB), and never answers
+    // `$startExtensionHost`.
+    let (_, mut peer) = restart_silent_host(&workbench, cx, &host_opened);
+    std::thread::spawn(move || std::io::copy(&mut peer, &mut std::io::sink()));
+    let mut ended = workbench.update(cx, |workbench, _| workbench.lifecycle.session_ended.take()).expect("the host's session is watched");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(ended.try_recv(), Ok(None), "the session waits for its host");
+    drop(workbench);
+    cx.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ended.try_recv() == Ok(None) {
+        assert!(Instant::now() < deadline, "the session outlives its window");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// abstractExtensionService.ts `_onExtensionHostCrashed` -> `_doStopExtensionHosts`: a host whose session fails after
 /// the handshake has gone as an exited one has, and takes the commands it registered (MainThreadCommands) with it.
 #[gpui::test]

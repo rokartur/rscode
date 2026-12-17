@@ -195,7 +195,7 @@ fn run_extension_host(
     workbench_replies: Receiver<(u32, Result<Value, Value>)>,
     inbox: Inbox,
     status: &UnboundedSender<String>,
-    window_closed: &AtomicBool,
+    window_closed: &Arc<AtomicBool>,
 ) -> anyhow::Result<()> {
     let WindowState { launch, app_root, extensions, settings, mut storage, workspace_trusted, workspace, development, host_debug, watch_errors, file_changes } = window_state;
     let user_data = launch.user_data;
@@ -241,10 +241,30 @@ fn run_extension_host(
     // secrets.ts: without encryption the secret storage falls back to memory.
     session.secrets = Some(match extension_tests {
         true => MainThreadSecretState::in_memory(),
-        false => MainThreadSecretState::keychain().unwrap_or_else(|error| {
-            eprintln!("[secrets] the Keychain is unavailable, secrets stay in memory: {error}");
-            MainThreadSecretState::in_memory()
-        }),
+        false => {
+            // Credential Manager never asks for a password.
+            #[cfg(target_os = "windows")]
+            let keychain = MainThreadSecretState::keychain();
+            // Unlocking a keyring waits for the user's password: on a thread of its own, so a window closed meanwhile
+            // does not hold up the one a reload opens.
+            #[cfg(not(target_os = "windows"))]
+            let keychain = {
+                use std::sync::mpsc::RecvTimeoutError;
+                let (sender, keychain) = channel();
+                std::thread::Builder::new().name("keychain".into()).spawn(move || sender.send(MainThreadSecretState::keychain()))?;
+                loop {
+                    match keychain.recv_timeout(std::time::Duration::from_millis(50)) {
+                        Err(RecvTimeoutError::Timeout) if window_closed.load(Ordering::Relaxed) => return Ok(()),
+                        Err(RecvTimeoutError::Timeout) => {}
+                        result => break result?,
+                    }
+                }
+            };
+            keychain.unwrap_or_else(|error| {
+                eprintln!("[secrets] the Keychain is unavailable, secrets stay in memory: {error}");
+                MainThreadSecretState::in_memory()
+            })
+        }
     });
     session.forward(main_thread_commands::path, move |request| {
         let _ = workbench_requests.unbounded_send(request);
@@ -252,12 +272,16 @@ fn run_extension_host(
     session.main_thread = Some(Box::new(main_thread));
     session.notify("ExtHostStatusBar", "$acceptStaticEntries", vec![json!(main_thread_status_bar::static_entry_dtos(&extensions))]);
     perf::mark("code/willStartExtensionHost");
+    // A starting host may wait for an answer of the window: one that closed gives none.
+    session.window_closed = Some(window_closed.clone());
     session.start(&extensions, workspace.as_ref().map(|workspace| workspace_data(&init, workspace)))?;
     perf::mark("code/didStartExtensionHost");
     // A copy of every manifest (3 MB for the built-ins); the loop below runs for the window's life.
     drop(init);
     // No timeout: a host paused in a debugger answers once it runs on.
     let reply = session.request("ExtHostExtensionService", "$test_latency", vec![Arg::Json(json!(7))], None)?;
+    // From here on the loop below ends the session, between two messages: a file operation in progress completes.
+    session.window_closed = None;
     let _ = status.unbounded_send(format!("main -> host: $test_latency(7) = {reply:?}"));
     let _ = status.unbounded_send(format!("host -> main: {} requests so far", session.log.host_calls.values().sum::<u32>()));
     let _ = status.unbounded_send(format!("{ACTIVATED_PREFIX}{}", session.log.activated.join(", ")));

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -243,6 +244,8 @@ pub struct Session {
     forward: Option<Forward>,
     /// The workbench's handler for the MainThread* requests it answers while the session thread waits.
     pub main_thread: Option<Box<dyn MainThread>>,
+    /// Set while the host starts: once true, `pump` ends every wait.
+    pub window_closed: Option<Arc<AtomicBool>>,
     waiting: Waiting,
 }
 
@@ -288,6 +291,7 @@ impl Session {
             workspace_trusted: true,
             forward: None,
             main_thread: None,
+            window_closed: None,
             waiting: Waiting::default(),
         }
     }
@@ -573,8 +577,12 @@ impl Session {
         }
     }
 
-    /// Handles one incoming message, waiting up to `timeout`. Returns false once the host is gone or the extension tests are done.
+    /// Handles one incoming message, waiting up to `timeout`. Returns false once the host is gone, the extension tests are
+    /// done or `window_closed` is set.
     pub fn pump(&mut self, mut timeout: Duration) -> anyhow::Result<bool> {
+        if self.window_closed.as_ref().is_some_and(|closed| closed.load(Ordering::Relaxed)) {
+            return Ok(false);
+        }
         for event in self.files.as_mut().map(MainThreadFiles::take_events).unwrap_or_default() {
             self.notify("ExtHostFileSystemEventService", "$onFileEvent", vec![event]);
         }
