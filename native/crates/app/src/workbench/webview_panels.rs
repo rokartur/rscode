@@ -864,6 +864,7 @@ impl Workbench {
 
     /// Sends the theme to every webview, as `WebviewThemeDataProvider.onThemeDataChanged` does.
     pub(super) fn restyle_webviews(&mut self) {
+        webview::set_popup_theme(&self.theme);
         let styles = self.webview_styles();
         for webview in self.webview_panels.panels.iter_mut().filter_map(|panel| panel.webview.as_mut()) {
             webview.send("styles", styles.clone());
