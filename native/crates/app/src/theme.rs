@@ -57,6 +57,8 @@ pub struct Theme {
     pub semantic_highlighting: bool,
     /// colorExtensionPoint.ts: the `contributes.colors` defaults of every extension, by color id.
     extension_colors: Arc<ExtensionColors>,
+    /// `window.glass.opacity`: the share of the theme's own alpha a glass theme paints; 1 keeps the theme's colors.
+    glass_opacity: f32,
 }
 
 /// `Theme::editor_tab_colors`: one group's Modern UI editor tab colors.
@@ -149,6 +151,7 @@ impl ColorThemeEntry {
             semantic,
             semantic_highlighting: file_semantic_highlighting,
             extension_colors: self.extension_colors.clone(),
+            glass_opacity: 1.,
         };
         theme.tokens = crate::syntax::token_theme(&theme, &theme.token_rules);
         theme.set_semantic_customizations(&Value::Null, &Value::Null);
@@ -344,13 +347,21 @@ impl Theme {
     /// The alpha has two decimals, as `Color.toString` writes it into the workbench's `--vscode-*` variables, and
     /// then 8 bits, as Blink paints it.
     pub fn color(&self, key: &str) -> Option<Rgba> {
-        self.resolve(key).map(|color| Rgba { a: ((color.a * 100.).round() / 100. * 255.).round() / 255., ..color })
+        let color = self.resolve(key)?;
+        // `window.glass.opacity` scales what a glass theme leaves to the desktop; an opaque color is the theme's own.
+        let opacity = if color.a < 1. && self.glass() { self.glass_opacity } else { 1. };
+        Some(Rgba { a: ((color.a * opacity * 100.).round() / 100. * 255.).round() / 255., ..color })
     }
 
     /// A translucent `modernUI.shellBackground` is the theme asking for a glass window: `main.rs` creates the window
     /// `Blurred` and `shell_background` and `title_bar` keep the alpha instead of compositing it onto an opaque color.
     pub fn glass(&self) -> bool {
-        self.color("modernUI.shellBackground").is_some_and(|color| color.a < 1.)
+        self.resolve("modernUI.shellBackground").is_some_and(|color| color.a < 1.)
+    }
+
+    /// `window.glass.opacity`: scales the alpha of every color a glass theme paints, 1 keeps the theme's own alphas.
+    pub fn set_glass_opacity(&mut self, opacity: f32) {
+        self.glass_opacity = opacity;
     }
 
     /// `make_opaque(color, background)` composites a translucent color the way the CSS would; a glass theme keeps the
@@ -1963,6 +1974,22 @@ mod tests {
         assert_eq!(hex(theme.flattened(tabs, editor)), "#12161e59", "glass keeps the tab strip's alpha");
         theme.set_customizations(&json!({}), &json!({}));
         assert!(!theme.glass(), "without the customization the theme is opaque again");
+    }
+
+    /// `window.glass.opacity` scales the alpha of the colors a glass theme paints; opaque colors and opaque themes keep
+    /// the theme's own.
+    #[test]
+    fn glass_opacity_scales_the_translucent_colors() {
+        let mut theme = builtin_theme("Dark 2026");
+        let foreground = theme.color("foreground").unwrap();
+        theme.set_glass_opacity(0.5);
+        assert_eq!(hex(theme.color("foreground").unwrap()), hex(foreground), "an opaque theme ignores the opacity");
+        theme.set_customizations(&json!({ "modernUI.shellBackground": "#0E1116A6", "editor.background": "#0E1116B8" }), &json!({}));
+        theme.set_glass_opacity(1.);
+        assert_eq!(hex(theme.color("editor.background").unwrap()), "#0e1116b8");
+        theme.set_glass_opacity(0.5);
+        assert_eq!(hex(theme.color("editor.background").unwrap()), "#0e11165c", "half of the theme's 0.72 alpha");
+        assert_eq!(hex(theme.color("foreground").unwrap()), hex(foreground), "opaque colors stay opaque");
     }
 
     /// The reference's hovered inactive tab under Dark Modern: `color(srgb 0.20651 ...)`, foreground 6% over #2B2B2B.

@@ -338,7 +338,11 @@ impl Workbench {
         let value = |key| settings.get_value(Some(key), &Default::default()).unwrap_or_default();
         let (colors, token_colors) = (value("workbench.colorCustomizations"), value("editor.tokenColorCustomizations"));
         let semantic_colors = value("editor.semanticTokenColorCustomizations");
+        // `window.glass.opacity`: the percent of a glass theme's own alpha kept, 100 leaves the theme's colors as they are.
+        let glass_opacity = value("window.glass.opacity").as_f64().map_or(1., |percent| (percent / 100.).clamp(0.05, 1.) as f32);
+        let glass_blur = value("window.glass.blur").as_i64().filter(|&strength| strength > 0);
         drop(settings);
+        self.theme.set_glass_opacity(glass_opacity);
         self.theme.set_customizations(&colors, &token_colors);
         self.theme.set_semantic_customizations(&token_colors, &semantic_colors);
         for editor in self.editors.all_editors() {
@@ -349,6 +353,9 @@ impl Workbench {
         let background = if self.theme.glass() { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque };
         for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
             let _ = handle.update(cx, |_, window, _| window.set_background_appearance(background));
+        }
+        if self.theme.glass() && let Some(strength) = glass_blur {
+            set_kwin_blur_strength(strength);
         }
     }
 
@@ -513,6 +520,24 @@ fn theme_description(theme: &ColorThemeEntry) -> Option<String> {
         DEFAULT_DARK => Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#defaultDark"), "Default Dark").into_owned()),
         _ => theme.description.clone().or_else(|| (theme.label != theme.settings_id).then(|| theme.settings_id.clone())),
     }
+}
+
+/// KWin blurs every window at one strength, `Effect-blur/BlurStrength` (System Settings → Desktop Effects → Blur):
+/// `window.glass.blur` writes it and asks the running effect to reconfigure. Desktops without KWin, and the other
+/// platforms, have no such switch.
+fn set_kwin_blur_strength(strength: i64) {
+    #[cfg(target_os = "linux")]
+    {
+        let tool = |name: &str| {
+            ["/usr/sbin", "/usr/bin"].iter().map(|directory| std::path::Path::new(directory).join(name)).find(|path| path.is_file()).unwrap_or_else(|| std::path::PathBuf::from(name))
+        };
+        let wrote = std::process::Command::new(tool("kwriteconfig6")).args(["--file", "kwinrc", "--group", "Effect-blur", "--key", "BlurStrength", &strength.to_string()]).status().is_ok_and(|status| status.success());
+        if wrote {
+            let _ = std::process::Command::new(tool("qdbus6")).args(["org.kde.KWin", "/Effects", "org.kde.kwin.Effects.reconfigureEffect", "blur"]).status();
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = strength;
 }
 
 #[cfg(test)]
