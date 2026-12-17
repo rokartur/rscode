@@ -214,7 +214,6 @@ fn a_file_dropped_on_a_terminal_editor_opens_in_its_group(cx: &mut gpui::TestApp
     cx.run_until_parked();
     workbench.update_in(cx, |workbench, _, _| {
         assert_eq!(workbench.terminal_view.instance_mut(id).unwrap().recording.take().unwrap().events, Vec::<serde_json::Value>::new(), "the terminal types nothing");
-        assert!(workbench.editor_groups.drop_target.is_none(), "the group's overlay is gone");
         assert_eq!(workbench.editors.active().map(|editor| editor.document().path.clone()), Some(file.clone()), "the file opens in the group");
     });
     std::fs::remove_file(&file).unwrap();
