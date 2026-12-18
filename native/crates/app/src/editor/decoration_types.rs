@@ -754,7 +754,7 @@ impl InstanceRenderOptions {
 }
 
 /// One decoration of a type in an editor: 0-based model positions, the `renderOptions` and `hoverMessage` of
-/// `IDecorationOptions`, and the stickiness of its type.
+/// `IDecorationOptions`, and the stickiness and `isWholeLine` of its type.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextDecoration {
     pub key: String,
@@ -764,11 +764,25 @@ pub struct TextDecoration {
     /// The `IMarkdownString`s of `hoverMessage`.
     pub hover_message: Vec<Value>,
     pub stickiness: Stickiness,
+    /// Set for an extension's type, which can have `before` and `after` content.
+    pub is_whole_line: bool,
 }
 
 impl TextDecoration {
     pub fn new(key: impl Into<String>, start: Position, end: Position) -> Self {
-        TextDecoration { key: key.into(), start, end, render_options: None, hover_message: Vec::new(), stickiness: Stickiness::default() }
+        TextDecoration { key: key.into(), start, end, render_options: None, hover_message: Vec::new(), stickiness: Stickiness::default(), is_whole_line: false }
+    }
+
+    /// Where the `before` (`side` 0) or `after` (1) content goes: the start or end of the range, which
+    /// inlineDecorations.ts `_getOrCreateViewModelDecoration` widens to column 1 of its first line and the max column
+    /// of its last line when it is `isWholeLine`.
+    pub fn content_position(&self, side: usize, lines: &[String]) -> Position {
+        match (side, self.is_whole_line) {
+            (0, false) => self.start,
+            (0, true) => Position::new(self.start.line, 0),
+            (_, false) => self.end,
+            (_, true) => Position::new(self.end.line, lines[self.end.line].chars().count()),
+        }
     }
 
     /// The decoration is a tracked range of the model: it moves through the replace of `start..end` by text ending
@@ -832,16 +846,16 @@ fn host_position(line: usize, column: usize) -> Position {
     }
 }
 
-/// Puts each `before` and `after` injected text at its decoration's start and end, which their own stickiness
-/// would not keep.
-pub(super) fn place_decoration_content(decorations: &[TextDecoration], injected_text: &mut [InjectedText]) {
+/// Puts each `before` and `after` injected text at its decoration's `content_position` in `lines`, the text after the
+/// edit, which their own stickiness would not keep.
+pub(super) fn place_decoration_content(decorations: &[TextDecoration], injected_text: &mut [InjectedText], lines: &[String]) {
     if decorations.is_empty() {
         return;
     }
     let mut moved = false;
     for injection in injected_text.iter_mut().filter(|injection| injection.owner == InjectionOwner::DecorationContent) {
         let Some(decoration) = decorations.get(injection.id / 2) else { continue };
-        let position = if injection.id % 2 == 0 { decoration.start } else { decoration.end };
+        let position = decoration.content_position(injection.id % 2, lines);
         moved |= injection.position != position;
         injection.position = position;
     }
@@ -880,7 +894,6 @@ impl super::OpenEditor {
         for decoration in &mut self.text_decorations {
             decoration.track(start, end, new_end);
         }
-        place_decoration_content(&self.text_decorations, &mut self.injected_text);
     }
 }
 
@@ -1077,6 +1090,21 @@ mod tests {
         assert_eq!(style("none; opacity: NaN").opacity, None);
         assert_eq!(style("none; opacity: 3").opacity, Some(1.));
         assert_eq!(style("none; box-shadow: inset 2px 0 rgba(63, 185, 80, 0.4)").inset_shadow, Some((CssLength::Px(2.), CssLength::Px(0.), CssValue::Css("rgba(63, 185, 80, 0.4)".into()))));
+    }
+
+    /// Error Lens's decoration (#890): an empty range at the error's column, `after` content, `isWholeLine`.
+    #[test]
+    fn a_whole_line_decorations_content_goes_at_the_start_and_end_of_its_lines() {
+        let lines = ["foo(bar.missingMember),".to_owned(), "baz();".to_owned()];
+        let positions = |decoration: &TextDecoration| [0, 1].map(|side| decoration.content_position(side, &lines));
+        let error = TextDecoration { is_whole_line: true, ..TextDecoration::new("errorlens", Position::new(0, 8), Position::new(0, 8)) };
+        assert_eq!(positions(&error), [Position::new(0, 0), Position::new(0, 23)]);
+        // Over two lines: `before` at the first one's start, `after` at the last one's end.
+        let mut span = TextDecoration { is_whole_line: true, ..TextDecoration::new("span", Position::new(0, 4), Position::new(1, 3)) };
+        assert_eq!(positions(&span), [Position::new(0, 0), Position::new(1, 6)]);
+        // Without `isWholeLine` the content stays at the range's ends.
+        span.is_whole_line = false;
+        assert_eq!(positions(&span), [Position::new(0, 4), Position::new(1, 3)]);
     }
 
     /// intervalTree.ts `nodeAcceptEdit`: what each stickiness does with typing at either edge of `1..3`, and a

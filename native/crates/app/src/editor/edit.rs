@@ -1196,7 +1196,7 @@ impl OpenEditor {
             (decoration.start, decoration.end) = (clamp(decoration.start), clamp(decoration.end));
         }
         self.injected_text.sort_by_key(|injection| injection.position);
-        super::decoration_types::place_decoration_content(&self.text_decorations, &mut self.injected_text);
+        super::decoration_types::place_decoration_content(&self.text_decorations, &mut self.injected_text, lines);
         self.word_wrap.lines_changed_elsewhere(lines, &self.injected_text);
         drop(model);
         self.seen_version = version;
@@ -1276,6 +1276,7 @@ impl OpenEditor {
         let start_byte = prefix.len();
         let joined = prefix + text + &suffix;
         lines.splice(start.line..=end.line, joined.split('\n').map(String::from));
+        super::decoration_types::place_decoration_content(&self.text_decorations, &mut self.injected_text, lines);
         self.word_wrap.lines_replaced(lines, start.line, end.line, text.split('\n').count(), &self.injected_text);
         let document = &mut model.document;
         document.tokens.accept_edit(&document.lines, start.line, start_byte, &removed, text);
