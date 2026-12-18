@@ -1269,6 +1269,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance);
     fn minimize(&self);
     fn zoom(&self);
+    /// Scales the whole UI like a browser zoom (1.0 = none) where the platform supports it.
+    fn set_ui_zoom(&self, _zoom: f32) {}
     fn toggle_fullscreen(&self);
     fn is_fullscreen(&self) -> bool;
     /// Platform-specific diagnostic state, for [`App::debug_state`].

@@ -139,7 +139,7 @@ impl WindowsWindowState {
     ) -> Result<Self> {
         let scale_factor = {
             let monitor_dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
-            monitor_dpi / USER_DEFAULT_SCREEN_DPI as f32
+            monitor_dpi / USER_DEFAULT_SCREEN_DPI as f32 * ui_zoom()
         };
         let origin = logical_point(
             client_bounds.origin.x.0 as f32,
@@ -752,6 +752,22 @@ impl PlatformWindow for WindowsWindow {
 
     fn scale_factor(&self) -> f32 {
         self.state.scale_factor.get()
+    }
+
+    // UI zoom = the DPI scale times a zoom factor, applied like a DPI change without touching the window.
+    fn set_ui_zoom(&self, zoom: f32) {
+        store_ui_zoom(zoom);
+        let hwnd = self.inner.hwnd;
+        let dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
+        let scale = dpi / USER_DEFAULT_SCREEN_DPI as f32 * ui_zoom();
+        self.state.scale_factor.set(scale);
+        #[cfg(feature = "d3d11")]
+        gpui_renderer_d3d11::fast::release_tiles(&mut self.state.renderer.borrow_mut());
+        self.state.direct_manipulation.set_scale_factor(scale);
+        let mut client = RECT::default();
+        unsafe { GetClientRect(hwnd, &mut client) }.log_err();
+        let device_size = size(DevicePixels(client.right), DevicePixels(client.bottom));
+        self.state.logical_size.set(device_size.to_pixels(scale));
     }
 
     fn appearance(&self) -> WindowAppearance {
@@ -2052,4 +2068,15 @@ mod tests {
             1
         );
     }
+}
+
+// The UI zoom factor shared by the windows (f32 bits).
+static UI_ZOOM_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+pub(crate) fn ui_zoom() -> f32 {
+    f32::from_bits(UI_ZOOM_BITS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+fn store_ui_zoom(zoom: f32) {
+    UI_ZOOM_BITS.store(zoom.clamp(0.25, 5.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
 }

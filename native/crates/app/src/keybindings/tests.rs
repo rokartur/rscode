@@ -631,11 +631,11 @@ fn only_the_eight_default_group_keybindings_repeat_in_editor_context() {
 }
 
 #[test]
-fn unsupported_window_zoom_has_no_default_shortcuts() {
+fn window_zoom_has_default_shortcuts_only_where_gpui_applies_it() {
     for os in [Os::Macintosh, Os::Linux, Os::Windows] {
         let defaults = super::default_keybindings_in(os, &[]);
         for command in ["workbench.action.zoomIn", "workbench.action.zoomOut", "workbench.action.zoomReset"] {
-            assert!(defaults.iter().all(|item| item.command != command), "{os:?}: {command}");
+            assert_eq!(defaults.iter().any(|item| item.command == command), cfg!(windows), "{os:?}: {command}");
         }
     }
 }
