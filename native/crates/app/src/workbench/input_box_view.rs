@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     Context, DispatchPhase, ElementInputHandler, FocusHandle, Font, HitboxBehavior, KeyDownEvent, MouseButton, MouseDownEvent, Modifiers, MouseMoveEvent,
-    ScrollEvent, ShapedLine, Task, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, prelude::*, px, size,
+    ScrollDelta, ScrollEvent, ShapedLine, Task, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
 use super::Workbench;
@@ -17,6 +17,7 @@ use super::search_editor_widget::SEARCH_EDITOR_FIELDS;
 use super::search_view::{SEARCH_FIELDS, SearchField};
 use crate::commands::Outcome;
 use crate::input_box::{InputBox, Motion};
+use crate::keybindings::{OS, Os};
 use crate::workbench::editor_options::CURSOR_BLINKING;
 
 /// Which input element: the quick input's, the Explorer's inline editor, the find widget's, one of the Search view's
@@ -183,6 +184,25 @@ pub struct InputLook {
     pub focused: bool,
 }
 
+/// What Chromium does with Ctrl and a caret or delete key in an `<input>` off macOS: by words, and Home and End to the
+/// value's ends. macOS has these on Option and Cmd, which `input_key_down` takes.
+fn ctrl_edit(key: &str, modifiers: Modifiers) -> Option<Box<dyn FnOnce(&mut InputBox)>> {
+    if OS == Os::Macintosh || modifiers.alt || modifiers.platform {
+        return None;
+    }
+    let extend = modifiers.shift;
+    let motion = match key {
+        "left" => Motion::WordLeft,
+        "right" => Motion::WordRight,
+        "home" => Motion::ValueStart,
+        "end" => Motion::ValueEnd,
+        "backspace" if !extend => return Some(Box::new(|input| input.delete(Motion::WordLeft))),
+        "delete" if !extend => return Some(Box::new(|input| input.delete(Motion::WordRight))),
+        _ => return None,
+    };
+    Some(Box::new(move |input| input.move_caret(motion, extend)))
+}
+
 impl Workbench {
     pub(super) fn input_view(&self, id: InputId) -> &InputView {
         match id {
@@ -310,7 +330,7 @@ impl Workbench {
         }
     }
 
-    fn input_box(&self, id: InputId) -> Option<&InputBox> {
+    pub(super) fn input_box(&self, id: InputId) -> Option<&InputBox> {
         match id {
             InputId::QuickInput => self.quick_inputs.current().map(|input| &input.input_box),
             InputId::Explorer => self.explorer.edit.as_ref().map(|edit| &edit.input),
@@ -586,7 +606,14 @@ impl Workbench {
             self.edit_input_box(id, window, cx, |input| input.insert(None, "\n"));
             return;
         }
-        if modifiers.control || self.input_view(id).marked.is_some() {
+        if self.input_view(id).marked.is_some() {
+            return;
+        }
+        if modifiers.control {
+            if let Some(edit) = ctrl_edit(&keystroke.key, modifiers) {
+                cx.stop_propagation();
+                self.edit_input_box(id, window, cx, edit);
+            }
             return;
         }
         let word = modifiers.alt;
@@ -920,13 +947,13 @@ impl Workbench {
                                 if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
                                     return;
                                 }
-                                let delta = event.delta.pixel_delta_for_viewport(px(50.), bounds.size);
-                                if delta.x.abs() > delta.y.abs() {
-                                    return;
-                                }
+                                let (x, y) = match event.delta {
+                                    ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
+                                    ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => (delta.x, delta.y),
+                                };
+                                let (_, delta_top) = crate::list_tree::wheel_scroll_delta(x, y, event.modifiers.alt, 1., 5.);
                                 let mut text = layout.borrow_mut();
-                                let speed = if event.modifiers.alt { 5. } else { 1. };
-                                let next = (text.scroll_y - f32::from(delta.y) * speed).clamp(0., max_scroll_y);
+                                let next = (text.scroll_y + delta_top).clamp(0., max_scroll_y);
                                 if next != text.scroll_y {
                                     text.scroll_y = next;
                                     text.wheel_scrolled = true;
