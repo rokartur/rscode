@@ -639,7 +639,7 @@ Scope (milestone 13): diagnostics, hover, completion, go to definition and peek,
 
 - Channels are files, as upstream: the host writes each extension channel and logger to its file under `<userData>/logs/<session>/window1/exthost`, the workbench reads the file from the channel's start offset (`output.rs`, `FileContentProvider`). `$update` with Replace or Clear moves the start offset to `till`.
 - `MainThreadOutputService` and `MainThreadLogger` are forwarded from the session to the workbench (`main_thread_output.rs`), as `MainThreadQuickOpen` is. A visible logger is a log channel (`LogOutputChannels`); the host registers its own `exthost` logger, so the Extension Host channel comes from the host.
-- The Window channel is the workbench's own logger, `renderer.log` in the window's logs folder (`logService.ts`), written by `Output::log_window`. `exthost::session::window_logs_path` gives the host and the workbench the same session folder.
+- The Window channel is the workbench's own logger, `renderer.log` in the window's logs folder (`logService.ts`), written by `Output::log_window`. `exthost::session::window_logs_path` gives the host and the workbench the same session folder. Once per process the Window log reports GPUI's selected adapter, warning on CPU emulation; it does not infer the graphics backend.
 - The Output view is a panel view since milestone 11 (see its notes).
 - shortcut: a logger's `group` and `when` are ignored, every logger is its own channel; the port's host registers no grouped logger.
 - The Output view's title row (channel dropdown, filter box, Clear, Toggle Auto Scrolling, gear, Open Output in Editor) is in the panel's title bar since milestone 11, as upstream.
