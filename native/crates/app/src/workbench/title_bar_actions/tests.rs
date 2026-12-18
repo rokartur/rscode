@@ -66,9 +66,12 @@ fn the_title_bar_menus_toggle_the_command_center_and_the_layout_controls(cx: &mu
     let bar = point(px(width - 150.), px(15.));
     let title = point(px(full_width / 2.), px(17.));
     let user_settings = || serde_json::from_str::<Value>(&std::fs::read_to_string(dir.join("User/settings.json")).unwrap()).unwrap();
+    // layoutActions.ts adds Menu Bar, checked while the custom menu bar shows, first in the bar's menus off macOS.
+    let toggles = |items: &[&str]| -> Vec<String> { cfg!(not(target_os = "macos")).then_some("Menu Bar [x]").into_iter().chain(items.iter().copied()).map(str::to_owned).collect() };
+    let down = if cfg!(target_os = "macos") { "" } else { "down " };
 
     right_click(bar, cx);
-    assert_eq!(menu_titles(&workbench, cx), ["Command Center [x]", "Navigation Controls [x]", "Layout Controls [x]"]);
+    assert_eq!(menu_titles(&workbench, cx), toggles(&["Command Center [x]", "Navigation Controls [x]", "Layout Controls [x]"]));
     cx.simulate_keystrokes("escape");
     cx.simulate_click(point(px(width - 20.), px(17.)), Modifiers::default());
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.editor_focus.is_focused(window)), "focus goes back to the editor");
@@ -98,7 +101,8 @@ fn the_title_bar_menus_toggle_the_command_center_and_the_layout_controls(cx: &mu
 
     // The command center's own toolbar menu: its Configure Keybinding, then the bar's toggles.
     right_click(title, cx);
-    assert_eq!(menu_titles(&workbench, cx), ["Configure Keybinding", "---", "Command Center [x]", "Navigation Controls [x]", "Layout Controls [x]"]);
+    assert_eq!(menu_titles(&workbench, cx)[..2], ["Configure Keybinding", "---"]);
+    assert_eq!(menu_titles(&workbench, cx)[2..], toggles(&["Command Center [x]", "Navigation Controls [x]", "Layout Controls [x]"]));
     cx.simulate_keystrokes("escape");
 
     // Cmd+click over the title shows the title's menu, which leads with the file's path, from the file up to `/`.
@@ -111,7 +115,7 @@ fn the_title_bar_menus_toggle_the_command_center_and_the_layout_controls(cx: &mu
     assert_eq!(titles[path_items - 1], "/");
     let opened = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().path.clone());
     assert_eq!(path_items, opened.components().count());
-    assert_eq!(titles[path_items + 1..], ["Command Center [x]", "Navigation Controls [x]", "Layout Controls [x]"]);
+    assert_eq!(titles[path_items + 1..], toggles(&["Command Center [x]", "Navigation Controls [x]", "Layout Controls [x]"]));
     cx.simulate_keystrokes("escape");
 
     // Off, the command center leaves the window title, and Navigation Controls leave the menu with it.
@@ -124,17 +128,17 @@ fn the_title_bar_menus_toggle_the_command_center_and_the_layout_controls(cx: &mu
     right_click(title, cx);
     let titles = menu_titles(&workbench, cx);
     assert_eq!(titles[0], "notes.txt");
-    assert_eq!(titles[path_items + 1..], ["Command Center", "Layout Controls [x]"]);
+    assert_eq!(titles[path_items + 1..], toggles(&["Command Center", "Layout Controls [x]"]));
     cx.simulate_keystrokes("escape");
     right_click(bar, cx);
-    assert_eq!(menu_titles(&workbench, cx), ["Command Center", "Layout Controls [x]"]);
-    cx.simulate_keystrokes("down down enter");
+    assert_eq!(menu_titles(&workbench, cx), toggles(&["Command Center", "Layout Controls [x]"]));
+    cx.simulate_keystrokes(&format!("{down}down down enter"));
     assert_eq!(user_settings(), json!({ "window.commandCenter": false, "workbench.layoutControl.enabled": false }));
 
     // Back to the default value, the key leaves settings.json.
     right_click(bar, cx);
-    assert_eq!(menu_titles(&workbench, cx), ["Command Center", "Layout Controls"]);
-    cx.simulate_keystrokes("down enter");
+    assert_eq!(menu_titles(&workbench, cx), toggles(&["Command Center", "Layout Controls"]));
+    cx.simulate_keystrokes(&format!("{down}down enter"));
     assert_eq!(user_settings(), json!({ "workbench.layoutControl.enabled": false }));
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -1906,16 +1906,18 @@ impl Workbench {
                     .when(self.side_bar_visible() && !left, |bar| bar.rounded_r(px(8.)))
                     .when(!self.side_bar_visible(), |bar| bar.rounded(px(8.))),
             })
-            .child(self.action_bar(
-                "activity",
-                true,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(if compact { 4. } else { 8. }))
-                    .children(items.into_iter().map(|(_, item)| item)),
-                cx,
-            ))
+            .child(
+                div().flex().flex_col().gap(px(if compact { 4. } else { 8. })).children(self.activity_bar_compact_menu(window, cx)).child(self.action_bar(
+                    "activity",
+                    true,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(if compact { 4. } else { 8. }))
+                        .children(items.into_iter().map(|(_, item)| item)),
+                    cx,
+                )),
+            )
             .map(|bar| self.with_bar_end_drop("activity", bar, layout::Part::SideBar, cx))
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
             .child(self.action_bar("global-activity", true, div().child(self.action_bar_item("global-activity", "manage",
