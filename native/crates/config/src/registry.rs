@@ -159,6 +159,10 @@ impl Registry {
         }
         if !cfg!(target_os = "macos") {
             settings.extend(windows_and_linux_settings());
+            // desktop.contribution.ts: `isMacintosh ? 'off' : 'on'`; the dump is macOS's (rscode#1092).
+            if let Some(Value::Object(schema)) = settings.get_mut("window.openWithoutArgumentsInNewWindow") {
+                schema.insert("default".into(), json!("on"));
+            }
         }
         // externalTerminal.contribution.ts: the external terminal settings default to the platform's terminal.
         for (key, default) in [
@@ -675,6 +679,15 @@ fn default_for_type(type_: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// desktop.contribution.ts: a second launch without arguments opens a new empty window off macOS, and focuses the
+    /// last window on macOS (rscode#1092).
+    #[test]
+    fn a_launch_without_arguments_opens_a_new_window_off_macos() {
+        let registry = Registry::with_extensions(&[]);
+        let default = &registry.properties["window.openWithoutArgumentsInNewWindow"].schema["default"];
+        assert_eq!(default, &json!(if cfg!(target_os = "macos") { "off" } else { "on" }));
+    }
 
     #[test]
     fn the_unc_settings_are_registered_only_on_windows_and_restrict_by_default() {
