@@ -1174,6 +1174,7 @@ impl X11Client {
                 state.modifiers = modifiers;
                 state.pre_key_char_down.take();
                 let key_event_state = xkb_state_for_key_event(&state.xkb, event.state);
+                crate::set_active_keyboard(&key_event_state);
 
                 let keystroke = {
                     let code = event.detail.into();
@@ -1224,11 +1225,13 @@ impl X11Client {
                     keystroke
                 };
                 drop(state);
-                window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
-                    keystroke,
-                    is_held: false,
-                    prefer_character_input: false,
-                }));
+                crate::with_key_down(event.detail.into(), modifiers, || {
+                    window.handle_input(PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: false,
+                        prefer_character_input: false,
+                    }))
+                });
             }
             Event::KeyRelease(event) => {
                 let window = self.get_window(event.event)?;

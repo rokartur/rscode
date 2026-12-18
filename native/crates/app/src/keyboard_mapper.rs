@@ -125,23 +125,33 @@ pub fn install_windows(mapper: Option<WindowsKeyboardMapper>) {
     *CURRENT_WINDOWS.write().expect("the keyboard mapper lock is never poisoned") = mapper.map(Arc::new);
 }
 
-/// The layout info and settings the installed mapper was made for.
-static INSTALLED_FOR: Mutex<Option<(Value, bool, bool)>> = Mutex::new(None);
+/// The layout info and settings the installed mapper was made for, then its key map and that map's `keymap_id`.
+static INSTALLED_FOR: Mutex<Option<((Value, bool, bool), Value, usize)>> = Mutex::new(None);
 
 /// Installs the mapper of the current input source unless the installed one was made for it with the same
 /// settings; returns whether it changed.
 pub fn refresh(dispatch_key_code: bool, map_alt_gr_to_ctrl_alt: bool) -> bool {
     let signature = (crate::keyboard_layout::current_layout_info(), dispatch_key_code, map_alt_gr_to_ctrl_alt);
     let mut installed_for = INSTALLED_FOR.lock().expect("the keyboard mapper lock is never poisoned");
-    if installed_for.as_ref() == Some(&signature) {
+    let keymap_id = crate::keyboard_layout::keymap_id();
+    let same_signature = installed_for.as_ref().is_some_and(|(installed, ..)| *installed == signature);
+    if same_signature && installed_for.as_ref().is_some_and(|(.., id)| *id == keymap_id) {
         return false;
     }
     let raw_mapping = crate::keyboard_layout::current_raw_mapping();
+    // The first key down brings GPUI's keymap, most often the one read from the X server at startup.
+    if same_signature
+        && let Some((_, installed, id)) = installed_for.as_mut()
+        && *installed == raw_mapping
+    {
+        *id = keymap_id;
+        return false;
+    }
     match OS {
         Os::Windows => install_windows((!dispatch_key_code).then(|| WindowsKeyboardMapper::new(signature.0["name"] == "00000409", &raw_mapping, map_alt_gr_to_ctrl_alt))),
         _ => install(for_layout(&signature.0, &raw_mapping, dispatch_key_code, map_alt_gr_to_ctrl_alt)),
     }
-    *installed_for = Some(signature);
+    *installed_for = Some((signature, raw_mapping, keymap_id));
     true
 }
 
@@ -179,9 +189,7 @@ pub fn event_chord(keystroke: &gpui::Keystroke) -> Chord {
     }
     let Some(mapper) = current() else { return fallback };
     let Some(event) = crate::keyboard_layout::current_key_event() else { return fallback };
-    let chord = mapper.resolve_keyboard_event(event, Some(fallback.key), false);
-    let key = mapper.key_code_of(&chord).unwrap_or(fallback.key);
-    Chord { ctrl: chord.ctrl, shift: chord.shift, alt: chord.alt, meta: chord.meta, key, scan_code: Some(chord.scan_code) }
+    mapper.event_chord(event, fallback)
 }
 
 /// The event's key code as Electron reads it on Windows, the virtual key: GPUI names the character the key types, which
@@ -441,6 +449,13 @@ impl KeyboardMapper {
         }
         let alt_gr = self.map_alt_gr_to_ctrl_alt && alt_graph;
         ScanCodeChord { ctrl: ctrl || alt_gr, shift, alt: alt || alt_gr, meta, scan_code: code }
+    }
+
+    /// The scan code chord of a key down, standing for the key code it types first, else for `fallback`'s.
+    pub(crate) fn event_chord(&self, event: KeyEvent, fallback: Chord) -> Chord {
+        let chord = self.resolve_keyboard_event(event, Some(fallback.key), false);
+        let key = self.key_code_of(&chord).unwrap_or(fallback.key);
+        Chord { ctrl: chord.ctrl, shift: chord.shift, alt: chord.alt, meta: chord.meta, key, scan_code: Some(chord.scan_code) }
     }
 
     /// The key code a scan code combo types first (`lookupScanCodeCombo`), else its immutable one.

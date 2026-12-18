@@ -1,0 +1,35 @@
+//! The physical key behind a key down, which GPUI's `Keystroke` drops: VS Code dispatches keybindings by it.
+
+use std::cell::{Cell, RefCell};
+
+use gpui::Modifiers;
+use xkbcommon::xkb::{Keymap, STATE_LAYOUT_EFFECTIVE, State};
+
+thread_local! {
+    static KEY_DOWN: Cell<Option<(u32, Modifiers)>> = const { Cell::new(None) };
+    static KEYBOARD: RefCell<Option<(Keymap, u32)>> = const { RefCell::new(None) };
+}
+
+/// The XKB keycode and the modifiers held of the key down being dispatched on this thread.
+pub fn current_key_down() -> Option<(u32, Modifiers)> {
+    KEY_DOWN.get()
+}
+
+/// The keymap and the active layout in it as of this thread's last key down.
+pub fn active_keyboard() -> Option<(Keymap, u32)> {
+    KEYBOARD.with_borrow(Clone::clone)
+}
+
+/// Keeps the keymap and layout that `state` types with.
+pub fn set_active_keyboard(state: &State) {
+    let layout = state.serialize_layout(STATE_LAYOUT_EFFECTIVE);
+    KEYBOARD.set(Some((state.get_keymap(), layout)));
+}
+
+/// Runs `dispatch` with `keycode` as the key down being dispatched.
+pub fn with_key_down<R>(keycode: u32, modifiers: Modifiers, dispatch: impl FnOnce() -> R) -> R {
+    let previous = KEY_DOWN.replace(Some((keycode, modifiers)));
+    let result = dispatch();
+    KEY_DOWN.set(previous);
+    result
+}

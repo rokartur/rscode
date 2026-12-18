@@ -107,6 +107,8 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# The key code and the keymap of a key down.
+gpui_platform_linux.workspace = true
 # The zbus gpui_platform_linux's ashpd and oo7 use.
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy", "service"] }
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "file_chooser", "global_shortcuts", "raw_handle", "wayland"] }
