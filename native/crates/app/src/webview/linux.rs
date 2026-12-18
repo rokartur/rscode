@@ -20,7 +20,7 @@ use base64::Engine;
 use futures::channel::oneshot;
 use futures::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use gpui::{
-    AnyWindowHandle, App, Bounds, ContentMask, DevicePixels, DispatchPhase, DynamicTexture, Hitbox, HitboxBehavior, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, ScrollDelta, ScrollEvent,
+    AnyWindowHandle, App, Bounds, ContentMask, DevicePixels, DispatchPhase, DynamicTexture, Hitbox, HitboxBehavior, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, ScrollDelta, ScrollEvent, TouchPhase,
     Window, canvas, point, prelude::*, px, size,
 };
 use gtk::glib::translate::{FromGlibPtrFull, ToGlibPtr};
@@ -358,6 +358,23 @@ impl Offscreen {
             }
             view.send_pointer(gdk_pointer(Pointer::Up { button: event.button }, event.modifiers), event.position - origin);
         });
+        // Chromium hands a page a touchpad pinch as Ctrl+wheel events (touchpad_pinch_event_queue.cc), which PDF.js
+        // zooms by (`isPinchToZoom`); WebKitGTK would zoom the whole page instead. GPUI gives each update's change of
+        // the gesture's scale, so the scale it changes from is kept here.
+        let (view, boxes) = (self.clone(), hitboxes.clone());
+        let scale = std::cell::Cell::new(1.0_f32);
+        window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble || !over(&boxes, window) {
+                return;
+            }
+            cx.stop_propagation();
+            if event.phase == TouchPhase::Started {
+                scale.set(1.);
+            }
+            let Some(y) = pinch_wheel_delta(scale.get(), event.delta) else { return };
+            scale.set(scale.get() + event.delta);
+            view.send_scroll(event.position - origin, 0., y, gpui::Modifiers { control: true, ..event.modifiers });
+        });
         let (view, boxes) = (self.clone(), hitboxes);
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble || !over(&boxes, window) {
@@ -616,6 +633,20 @@ fn gdk_state(modifiers: gpui::Modifiers) -> u32 {
 
 /// The GDK key value of `keystroke`: the character it types unless a command modifier is held, else its key's.
 fn gdk_keyval(keystroke: &Keystroke) -> Option<u32> {
+    // GPUI names the keypad's operators by their keysym less `kp_` (platform.rs `keystroke_from_xkb`): their own key
+    // values, which type the same character and give the page the keypad's `code` and `keyCode` (PDF.js zooms on
+    // Ctrl and the keypad's +, rscode#1218).
+    let keypad = match keystroke.key.as_str() {
+        "add" => Some("KP_Add"),
+        "subtract" => Some("KP_Subtract"),
+        "multiply" => Some("KP_Multiply"),
+        "divide" => Some("KP_Divide"),
+        "decimal" => Some("KP_Decimal"),
+        _ => None,
+    };
+    if let Some(name) = keypad {
+        return keyval_from_name(name);
+    }
     let modifiers = keystroke.modifiers;
     let command = modifiers.control || modifiers.alt || modifiers.platform;
     let mut chars = keystroke.key_char.as_deref().filter(|_| !command).unwrap_or(&keystroke.key).chars();
@@ -1139,6 +1170,18 @@ fn is_own_connection(table: &str, client: SocketAddrV4, proxy_port: u16, uid: u3
     })
 }
 
+/// The page's wheel `deltaY` per GDK smooth scroll unit, measured with WebKitGTK 2.54 on Wayland (KDE, scale 1) and on
+/// X11 (Xvfb): 75 to 77 pixels.
+const PAGE_PIXELS_PER_GDK_UNIT: f64 = 76.;
+
+/// The GDK smooth delta of the Ctrl+wheel Chromium sends for a pinch that changes the gesture's scale from `scale`
+/// by `delta`: a wheel `deltaY` of `-100 * ln(ratio)` pixels (`touchpad_pinch_event_queue.cc`, the sign the DOM sees),
+/// which PDF.js turns back into the ratio (`Math.exp(-deltaY / 100)`).
+fn pinch_wheel_delta(scale: f32, delta: f32) -> Option<f64> {
+    let ratio = f64::from(scale + delta) / f64::from(scale);
+    (delta != 0. && ratio.is_finite() && ratio > 0.).then(|| -100. * ratio.ln() / PAGE_PIXELS_PER_GDK_UNIT)
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::{Ipv4Addr, SocketAddrV4};
@@ -1147,6 +1190,29 @@ mod tests {
     use gtk::gdk;
 
     use super::{GdkPointer, OffscreenState, Pointer, ProxyAuth, authorize_proxy_client, gdk_pointer, is_own_connection, proxied_host, proxy_credentials, read_image, unpremultiply_bgra};
+
+    /// A pinch reaches the page as Chromium's Ctrl+wheel: zooming in by 10% is a `deltaY` of -100 * ln 1.1.
+    #[test]
+    fn a_pinch_is_a_wheel_delta_of_the_scale_s_log() {
+        let page_delta = |scale: f32, delta: f32| super::pinch_wheel_delta(scale, delta).map(|delta| delta * super::PAGE_PIXELS_PER_GDK_UNIT);
+        assert!((page_delta(1., 0.1).unwrap() - (-100. * 1.1_f64.ln())).abs() < 1e-4);
+        assert!((page_delta(2., -1.).unwrap() - (100. * 2_f64.ln())).abs() < 1e-4, "halving the scale zooms out");
+        assert_eq!(page_delta(1., 0.), None);
+        assert_eq!(page_delta(1., -1.), None);
+    }
+
+    /// The keypad's operators press their own GDK keys, with or without Ctrl; other keys as before.
+    #[test]
+    fn keypad_operators_press_their_own_gdk_keys() {
+        fn keyval(text: &'static str) -> Option<u32> {
+            super::gdk_keyval(&gpui::Keystroke::parse(text).unwrap())
+        }
+        let name = |name: &str| super::keyval_from_name(name).unwrap();
+        assert_eq!(keyval("ctrl-add"), Some(name("KP_Add")));
+        assert_eq!(keyval("subtract"), Some(name("KP_Subtract")));
+        assert_eq!(keyval("ctrl-="), Some(name("equal")));
+        assert_eq!(keyval("ctrl--"), Some(name("minus")));
+    }
 
     #[test]
     fn unpremultiply_matches_the_division_for_every_alpha_and_channel() {
