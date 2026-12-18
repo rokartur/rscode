@@ -10,6 +10,12 @@
 - [x] 2.2 Run the Rust regression checks.
 - [x] 2.3 Verify the project and close scenarios in a local macOS GUI session.
 
+## 3. Window geometry and title bar
+
+- [x] 3.1 Cover platform and setting selection, the command center and custom title bar visibility.
+- [x] 3.2 Restore the outer frame without adding a title bar and position independent windows without moving a group.
+- [x] 3.3 Verify repeated restores, independent windows and tab operations in a local macOS GUI session.
+
 ## GUI verification for 2.3
 
 1. Set `window.nativeTabs` to true and restart the app. With macOS set to Always prefer tabs and `window.openFoldersInNewWindow` set to `on`, open A and then B. Check the native tab labels, active Explorer, terminal and window bounds.
@@ -27,3 +33,9 @@ The local debug build used runtime Metal shaders and temporary placeholder icon 
 - Manual mode supported showing and hiding the tab bar, adding empty tabs and opening folders in them. Reloading the first and last projects preserved A, B, C order.
 - Cancelling the native save dialog kept the edit in B across switches, detach and merge. Process Explorer stayed outside the group.
 - Disabling native tabs restored separate windows and the custom title bar. The palette contained zero tab commands with the setting off and six with it on.
+
+## Geometry regression check
+
+Use a fresh profile with `window.nativeTabs` on and `window.restoreWindows` set to `all`. Open a folder, quit normally and launch twice without a folder argument, quitting between launches. Compare the outer AppKit frame each time. With manual tabbing, open a second window and check its top-left offset. With automatic tabbing, open a second project and check that the first frame stays in place.
+
+On one macOS display, the original heights were 800, 832 and 864 points. The corrected frame stayed at 1024 × 768 points in the same position across all three launches. A separate window moved 30 points right and down. An automatic tab kept the original frame. The full-screen group returned to the original frame on exit. Multiple displays were not tested.

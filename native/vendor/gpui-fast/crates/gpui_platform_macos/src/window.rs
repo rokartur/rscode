@@ -509,7 +509,12 @@ unsafe fn build_window_class(name: &CStr, superclass: &AnyClass) -> *const AnyCl
                 as extern "C" fn(_, Sel, *mut AnyObject, NSPoint, NSDragOperation),
         );
 
-        // AppKit draws the tab bar and navigates its current order, including dragged tabs.
+        decl.add_method(
+            sel!(addTitlebarAccessoryViewController:),
+            add_titlebar_accessory_view_controller as extern "C" fn(_, Sel, *mut AnyObject),
+        );
+
+        // Let AppKit navigate the current tab order, including dragged tabs.
         decl.add_method(
             sel!(moveTabToNewWindow:),
             move_tab_to_new_window as extern "C" fn(_, Sel, *mut AnyObject),
@@ -1100,9 +1105,19 @@ impl MacWindow {
                 ),
             );
 
+            // bounds() includes the title bar. Restore the content size without changing the
+            // top-left point used to position the frame (rscode#1180).
+            let mut content_rect = window_rect;
+            if tabbing_identifier.is_some()
+                && !style_mask.contains(NSWindowStyleMask::FullSizeContentView)
+            {
+                content_rect.size =
+                    NSWindow::contentRectForFrameRect_styleMask(window_rect, style_mask, marker).size;
+            }
+
             let native_window: *mut AnyObject = msg_send![
                 native_window,
-                initWithContentRect: window_rect,
+                initWithContentRect: content_rect,
                 styleMask: style_mask,
                 backing: NSBackingStoreType::Buffered,
                 defer: Bool::NO,
@@ -1344,7 +1359,11 @@ impl MacWindow {
                 }
             }
 
-            if show && tabbing_identifier.is_some()
+            // Native title bars use AppKit's automatic grouping. Only full-size content
+            // needs GPUI to join the main window explicitly.
+            if show
+                && tabbing_identifier.is_some()
+                && style_mask.contains(NSWindowStyleMask::FullSizeContentView)
                 && !main_window.is_null()
                 && main_window != native_window
             {
@@ -1382,8 +1401,12 @@ impl MacWindow {
             // the window position might be incorrect if the main screen (the screen that contains the window that has focus)
             //  is different from the primary screen.
             // A maximized window was positioned before it was zoomed.
-            // windowImpl.ts: a tab's restore position must not move the whole group.
-            if !is_maximized && !(tabbing_identifier.is_some() && !main_window.is_null()) {
+            // Only a shared frame belongs to the group. A separate window still needs its
+            // requested position even if another workbench is active.
+            if !is_maximized
+                && !(tabbing_identifier.is_some()
+                    && ns_window.tabbedWindows().is_some_and(|tabs| tabs.count() > 1))
+            {
                 let _: () = msg_send![native_window, setFrameTopLeftPoint: window_rect.origin];
             }
             {
@@ -4355,6 +4378,29 @@ unsafe fn remove_layer_background(layer: *mut AnyObject) {
                 remove_layer_background(sublayer);
             }
         }
+    }
+}
+
+extern "C" fn add_titlebar_accessory_view_controller(
+    this: &AnyObject,
+    _: Sel,
+    view_controller: *mut AnyObject,
+) {
+    // SAFETY: AppKit calls this NSWindow override on the main thread with a live accessory controller.
+    unsafe {
+        let _: () = msg_send![super(this, class!(NSWindow)), addTitlebarAccessoryViewController: view_controller];
+
+        // Full-size content draws its own tabs. Native title bars belong to AppKit.
+        let style_mask: NSWindowStyleMask = msg_send![this, styleMask];
+        if !style_mask.contains(NSWindowStyleMask::FullSizeContentView) {
+            return;
+        }
+
+        let accessory_view: *mut AnyObject = msg_send![view_controller, view];
+        let _: () = msg_send![accessory_view, setHidden: Bool::YES];
+        let mut frame: NSRect = msg_send![accessory_view, frame];
+        frame.size.height = 0.0;
+        let _: () = msg_send![accessory_view, setFrame: frame];
     }
 }
 

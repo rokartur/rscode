@@ -571,8 +571,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let mut settings = load_settings(&extensions);
     perf::mark("code/didInitWorkspaceService");
     let setting = |key: &str| settings.get_value(Some(key), &Overrides::default());
-    // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs).
-    let window_decorations = workbench::title_bar_style::window_options_decorations(setting("window.titleBarStyle") == Some(json!("native")));
+    let options = main_window_options(keybindings::OS, setting);
     // windowsMainService.ts: `--skip-add-to-recently-opened` (cli.ts sets it for the stdin file) and an open's
     // `noRecentEntry` keep them out.
     if !no_recent_entry && !args.iter().any(|arg| arg == "--skip-add-to-recently-opened") {
@@ -628,13 +627,12 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|handle| handle.downcast::<Workbench>());
     let last_active_bounds = last_active.and_then(|handle| handle.update(cx, |_, window, _| window.window_bounds()).ok());
     let default_bounds = windows_state::new_window_bounds(keybindings::OS, last_active_bounds, bounds, &open_windows, |key| settings.get_value(Some(key), &Overrides::default()));
-    let native_tabs = cfg!(target_os = "macos") && settings.get_value(Some("window.nativeTabs"), &Overrides::default()) == Some(serde_json::Value::Bool(true));
     let settings = Arc::new(Mutex::new(settings));
     let (display_id, window_bounds) = ui.and_then(|ui| windows_state::window_bounds(ui, cx)).map_or((None, default_bounds), |(display, bounds)| (Some(display), bounds));
     // window.ts `WindowMinimumSize`.
     let window_min_size = Some(size(px(400.), px(270.)));
     #[cfg(target_os = "macos")]
-    let parent = tab_parent.filter(|_| native_tabs).and_then(|(handle, order)| {
+    let parent = tab_parent.filter(|_| options.tabbing_identifier.is_some()).and_then(|(handle, order)| {
         handle.update(cx, |_, window, _| dialog::app_kit_window(window)).ok().flatten().map(|window| (window, order))
     });
     #[cfg(target_os = "macos")]
@@ -647,8 +645,8 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let options = WindowOptions {
         #[cfg(target_os = "macos")]
         show,
-        window_bounds: Some(window_bounds), display_id, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, window_decorations,
-        ..workbench_window_options(native_tabs)
+        window_bounds: Some(window_bounds), display_id, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized,
+        ..options
     };
     perf::mark("code/willOpenNewWindow");
     perf::mark("code/willCreateCodeWindow");
@@ -817,33 +815,42 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     Ok(window)
 }
 
-/// windows.ts `defaultBrowserWindowOptions` and window.ts `getTitleBarStyle`.
-fn workbench_window_options(native_tabs: bool) -> WindowOptions {
-    let titlebar = TitlebarOptions {
-        title: None,
-        appears_transparent: !native_tabs,
-        traffic_light_position: (!native_tabs).then(|| point(px(10.), px(10.))),
-    };
-    WindowOptions {
-        tabbing_identifier: native_tabs.then(|| product::name_short().to_owned()),
-        titlebar: Some(titlebar),
-        app_owns_titlebar_drag: !native_tabs,
-        ..Default::default()
+/// windows.ts `defaultBrowserWindowOptions`: use the product's short name to opt into macOS window tabs.
+fn main_window_options(os: keybindings::Os, setting: impl Fn(&str) -> Option<serde_json::Value>) -> WindowOptions {
+    // window.ts `getTitleBarStyle`: tabs require the native title bar, including its buttons and drag region.
+    if os == keybindings::Os::Macintosh && setting("window.nativeTabs") == Some(json!(true)) {
+        return WindowOptions { tabbing_identifier: Some(product::name_short().to_owned()), ..Default::default() };
     }
+    // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs).
+    let window_decorations = workbench::title_bar_style::window_options_decorations(setting("window.titleBarStyle") == Some(json!("native")));
+    let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
+    WindowOptions { titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_decorations, ..Default::default() }
 }
 
+/// windows.ts `defaultBrowserWindowOptions` and window.ts `getTitleBarStyle` (rscode#1157).
 #[test]
 fn native_tabs_require_system_window_decorations() {
-    let custom = workbench_window_options(false);
-    assert!(custom.tabbing_identifier.is_none());
-    assert!(custom.app_owns_titlebar_drag);
-    assert!(custom.titlebar.unwrap().appears_transparent);
-    let native = workbench_window_options(true);
-    assert_eq!(native.tabbing_identifier.as_deref(), Some(product::name_short()));
-    assert!(!native.app_owns_titlebar_drag);
-    let titlebar = native.titlebar.unwrap();
+    use keybindings::Os;
+
+    let options = |os, value: Option<serde_json::Value>| main_window_options(os, |key| match key {
+        "window.nativeTabs" => value.clone(),
+        "window.titleBarStyle" => Some(json!("custom")),
+        _ => None,
+    });
+    for (os, value) in [(Os::Macintosh, None), (Os::Macintosh, Some(json!(false))), (Os::Macintosh, Some(json!("true"))), (Os::Linux, Some(json!(true))), (Os::Windows, Some(json!(true)))] {
+        let window = options(os, value);
+        assert_eq!(window.tabbing_identifier, None);
+        assert!(window.app_owns_titlebar_drag);
+        let titlebar = window.titlebar.unwrap();
+        assert!(titlebar.appears_transparent);
+        assert_eq!(titlebar.traffic_light_position, Some(point(px(10.), px(10.))));
+    }
+    let window = options(Os::Macintosh, Some(json!(true)));
+    assert_eq!(window.tabbing_identifier.as_deref(), Some(product::name_short()));
+    assert!(!window.app_owns_titlebar_drag);
+    let titlebar = window.titlebar.unwrap();
     assert!(!titlebar.appears_transparent);
-    assert!(titlebar.traffic_light_position.is_none());
+    assert_eq!(titlebar.traffic_light_position, None);
 }
 
 /// package.json `version`, with `-<quality>` on a build that is not stable (`insider`), as gulpfile.vscode.ts writes it.

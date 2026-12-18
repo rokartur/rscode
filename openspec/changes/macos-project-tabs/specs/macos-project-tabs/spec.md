@@ -19,6 +19,20 @@ RSCode SHALL honor `window.nativeTabs` on macOS after restart and apply the syst
 - **WHEN** the setting is off or the platform is not macOS
 - **THEN** workbenches use their existing window decorations and omit native tab commands from the palette
 
+### Requirement: Window geometry
+
+RSCode SHALL preserve the saved outer frame of a normal window on the same display when native tabs are enabled.
+
+#### Scenario: Repeated restore
+
+- **WHEN** a single project window is restored twice with the same display configuration
+- **THEN** the title bar adds no height to the saved frame on either restore
+
+#### Scenario: Independent positioning
+
+- **WHEN** a second workbench opens with saved bounds
+- **THEN** a separate window uses its own position and a new tab keeps the existing group's frame
+
 ### Requirement: Independent project state
 
 Each project tab SHALL have its own workbench and close lifecycle.
