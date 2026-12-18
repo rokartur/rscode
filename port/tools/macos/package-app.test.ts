@@ -4,6 +4,14 @@ import { join } from 'node:path';
 
 const packageApp = readFileSync(join(import.meta.dir, 'package-app'), 'utf8');
 
+// A Mach-O in Contents/MacOS is registered by LaunchServices as the bundle's executable: the bun extension host
+// then gets its own app registration and a second, bouncing Dock icon. Guard that bun is staged in Resources and
+// that its signature is looked up there too (a stale MacOS path would leave the bundle unsigned).
+test('bun is packaged in Contents/Resources and signed there', () => {
+	expect(packageApp).toContain("join(contents, 'Resources/bun')");
+	expect(packageApp).not.toContain("join(contents, 'MacOS/bun')");
+});
+
 // The hardened runtime denies a capture device unless the bundle both declares why it wants it (Info.plist) and is
 // signed for it (build/azure-pipelines/darwin/app-entitlements.plist). Missing either one fails silently at runtime,
 // with no prompt and no entry in System Settings, so the only cheap guard is the packaging script itself.
