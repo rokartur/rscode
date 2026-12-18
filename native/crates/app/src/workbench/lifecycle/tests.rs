@@ -97,6 +97,41 @@ fn quitting_the_only_window_saves_it_as_the_last_active_window(cx: &mut TestAppC
     assert_eq!(last_active.unwrap().folder, Some(Uri::file(&dir.to_string_lossy())));
 }
 
+#[gpui::test]
+fn closing_the_last_window_saves_it_before_quitting_from_the_dock(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, r#"{ "files.hotExit": "off", "window.restoreWindows": "one" }"#);
+    register_app_state(&dir, cx);
+    let old = WindowState { folder: Some(Uri::file(&dir.join(".vscode").to_string_lossy())), ..Default::default() };
+    windows_state::save(&dir, Some(&old), &[], None);
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.skip_dialogs = true;
+        workbench.close_window(window, cx);
+    });
+    cx.run_until_parked();
+
+    assert!(cx.windows().is_empty());
+    let restored = crate::last_session_windows(&dir, false, false);
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].folder, Some(Uri::file(&dir.to_string_lossy())));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn native_quit_saves_the_last_open_window(cx: &mut TestAppContext) {
+    let (_, window, dir) = open(cx, r#"{ "window.restoreWindows": "one" }"#);
+    register_app_state(&dir, window);
+    window.update(|_, cx| watch_macos_quit(cx));
+
+    cx.quit();
+
+    let restored = crate::last_session_windows(&dir, false, false);
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].folder, Some(Uri::file(&dir.to_string_lossy())));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// windowsStateHandler.ts `toWindowState`: a window on a folder of another scheme is saved with its `folderUri`.
 #[gpui::test]
 fn quitting_a_window_of_another_scheme_saves_its_uri(cx: &mut TestAppContext) {
@@ -134,13 +169,17 @@ fn reloading_reads_the_workspace_file_its_shutdown_saved(cx: &mut TestAppContext
 /// Quits the app from the window `open` made, its user data the window's folder; that folder.
 fn quit_the_only_window((workbench, cx, dir): (gpui::Entity<Workbench>, &mut VisualTestContext, PathBuf)) -> PathBuf {
     workbench.update(cx, |workbench, _| workbench.skip_dialogs = true);
-    std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
-    let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
-    let app_state = crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: dir.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage };
-    cx.update(|_, cx| cx.set_global(app_state));
+    register_app_state(&dir, cx);
     workbench.update_in(cx, |_, window, cx| cx.spawn_in(window, async move |_, cx| _ = quit_all_windows(cx).await).detach());
     cx.run_until_parked();
     dir
+}
+
+fn register_app_state(dir: &Path, cx: &mut VisualTestContext) {
+    std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
+    let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    let app_state = crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: dir.to_path_buf(), app_root: dir.to_path_buf(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage };
+    cx.update(|_, cx| cx.set_global(app_state));
 }
 
 /// Leaves dirty `a.txt` in its group and opens `b.txt` in a new active group.
