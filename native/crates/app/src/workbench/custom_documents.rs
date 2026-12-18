@@ -368,7 +368,12 @@ impl Workbench {
     pub(super) fn restore_custom_document(&mut self, meta: &Value) {
         let (Some(view_type), Some(backup_id)) = (meta["viewType"].as_str(), meta["backupId"].as_str()) else { return };
         let resource = meta["editorResource"].clone();
-        if self.webview_panels.panels.iter().any(|panel| panel.view_type == view_type && panel.custom.as_ref().is_some_and(|custom| custom.resource == resource)) {
+        let shows = |panel: &super::webview_panels::WebviewPanel| panel.view_type == view_type && panel.custom.as_ref().is_some_and(|custom| custom.resource == resource);
+        if let Some(panel) = self.webview_panels.panels.iter_mut().find(|panel| shows(panel)) {
+            // `isOpen`: the editor the part state restored creates its document from the backup.
+            if let Some(custom) = panel.custom.as_mut().filter(|custom| !custom.resolved && custom.backup_id.is_none()) {
+                custom.backup_id = Some(backup_id.to_owned());
+            }
             return;
         }
         drop(self.host.activate_by_event(&format!("onCustomEditor:{view_type}")));

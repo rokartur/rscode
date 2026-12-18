@@ -948,3 +948,41 @@ fn open_uri_waits_for_a_custom_text_editor_in_the_modal_group(cx: &mut TestAppCo
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// customEditorInputFactory.ts `CustomEditorInputSerializer`: a custom document's editor comes back after a restart,
+/// in its group, and resolves once its provider registers; a clean one too, as LaTeX Workshop's PDF viewer (rscode#1186).
+#[gpui::test]
+fn a_custom_document_editor_comes_back_after_a_restart(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let storage = {
+        let (workbench, receiver, cx) = open(cx, &dir);
+        register_provider(&workbench, cx);
+        open_document(&workbench, &receiver, &dir, cx);
+        workbench.update(cx, |workbench, _| {
+            workbench.save_editor_part_state();
+            workbench.workspace_storage.clone()
+        })
+    };
+    let (workbench, receiver, cx) = open(cx, &dir);
+    workbench.update(cx, |workbench, _| {
+        workbench.workspace_storage = storage;
+        workbench.restore_editor_part_state();
+        assert_eq!(workbench.editors.active().unwrap().document().scheme, WEBVIEW_PANEL_SCHEME);
+        let panel = &workbench.webview_panels.panels[0];
+        assert_eq!((panel.view_type.as_str(), panel.title.as_str()), (VIEW_TYPE, "a.bin"));
+        assert_eq!(panel.custom.as_ref().map(|custom| (custom.resource.clone(), custom.resolved)), Some((resource(&dir), false)));
+        // backup_tracker.rs: a dirty document's backup gives this editor its backup id rather than opening another.
+        workbench.restore_custom_document(&json!({ "viewType": VIEW_TYPE, "backupId": "b1", "editorResource": resource(&dir) }));
+        assert_eq!(workbench.webview_panels.panels.len(), 1);
+        assert_eq!(workbench.webview_panels.panels[0].custom.as_ref().unwrap().backup_id.as_deref(), Some("b1"));
+    });
+    cx.run_until_parked();
+    while receiver.try_recv().is_ok() {}
+    register_provider(&workbench, cx);
+    let create = next(&receiver, "$createCustomDocument");
+    assert_eq!((create.args[0].clone(), create.args[2].clone()), (resource(&dir), json!("b1")));
+    answer(create, json!({ "editable": true }), cx);
+    let resolve = next(&receiver, "$resolveCustomEditor");
+    assert_eq!(resolve.args[0], resource(&dir));
+    let _ = std::fs::remove_dir_all(dir);
+}

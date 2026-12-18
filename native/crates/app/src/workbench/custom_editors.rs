@@ -1101,13 +1101,61 @@ impl Workbench {
 
     /// A custom document's own editor: a webview panel with the placeholder model `webview-panel/webview-<viewType>-<handle>`.
     pub(super) fn add_custom_document_editor(&mut self, view_type: &str, title: String, extension: &Value, retain: bool, custom: Option<CustomEditor>, preview: bool) -> String {
+        let (handle, document) = self.custom_document_panel(view_type, title, extension, retain, custom);
+        self.leave_locked_group(WEBVIEW_PANEL_SCHEME, &document.path);
+        self.editors.open(document, preview);
+        handle
+    }
+
+    /// The panel of a custom document's editor, and its placeholder model for the tab.
+    fn custom_document_panel(&mut self, view_type: &str, title: String, extension: &Value, retain: bool, custom: Option<CustomEditor>) -> (String, TextDocument) {
         let handle = self.next_custom_editor_handle();
         let placeholder = super::webview_panels::webview_panel_path(Some(view_type), &handle);
         let document = TextDocument::from_text(WEBVIEW_PANEL_SCHEME, &placeholder, "", "utf8".into(), None, &self.languages, &self.settings.lock().unwrap());
-        self.webview_panels.panels.push(WebviewPanel::new(handle.clone(), WEBVIEW_PANEL_SCHEME.into(), placeholder.clone(), view_type, title, extension, Value::Null, retain, custom));
-        self.leave_locked_group(WEBVIEW_PANEL_SCHEME, &placeholder);
-        self.editors.open(document, preview);
-        handle
+        self.webview_panels.panels.push(WebviewPanel::new(handle.clone(), WEBVIEW_PANEL_SCHEME.into(), placeholder, view_type, title, extension, Value::Null, retain, custom));
+        (handle, document)
+    }
+
+    /// customEditorInputFactory.ts `CustomEditorInputSerializer.serialize` of a custom document's own editor: a custom
+    /// text editor's tab is its file's editor, and a diff's sides are not restored.
+    pub(super) fn serialized_custom_editor(&self, editor: &crate::editor::OpenEditor) -> Option<Value> {
+        let panel = self.webview_panels.panels.iter().find(|panel| panel.scheme == WEBVIEW_PANEL_SCHEME && panel.shows(editor))?;
+        let custom = panel.custom.as_ref().filter(|custom| custom.diff.is_none())?;
+        let mut options = panel.content_options.clone();
+        options["enableFindWidget"] = json!(panel.find_enabled);
+        options["retainContextWhenHidden"] = json!(panel.retain_context_when_hidden);
+        // A dirty document comes back from its backup (`restore_custom_document`), which finds this editor.
+        let dirty = editor.is_dirty();
+        Some(json!({
+            "origin": panel.origin,
+            "viewType": panel.view_type,
+            "title": panel.title,
+            "options": options,
+            "extensionId": panel.extension_id,
+            "state": panel.state,
+            "editorResource": custom.resource,
+            "dirty": dirty,
+        }))
+    }
+
+    /// customEditorInputFactory.ts `deserialize`: the editor waits for its provider, which the view type's activation
+    /// event registers, and `resolve_custom_editors` fills it in.
+    pub(super) fn restore_custom_editor(&mut self, value: &Value) -> Option<TextDocument> {
+        let view_type = value["viewType"].as_str()?;
+        let resource = value["editorResource"].clone();
+        if !resource.is_object() {
+            return None;
+        }
+        drop(self.host.activate_by_event(&format!("onCustomEditor:{view_type}")));
+        let options = &value["options"];
+        let custom = CustomEditor { resource, resolved: false, backup_id: None, navigation: Navigation::None, outline: None, diff: None };
+        let title = value["title"].as_str().unwrap_or_default().to_owned();
+        let extension = json!({ "id": value["extensionId"] });
+        let (handle, document) = self.custom_document_panel(view_type, title, &extension, options["retainContextWhenHidden"] == true, Some(custom));
+        let panel = self.webview_panel_mut(&handle).expect("just added");
+        panel.find_enabled = options["enableFindWidget"] == true;
+        panel.state = value["state"].clone();
+        Some(document)
     }
 
     /// The registered provider's extension description and whether it retains hidden webviews.
