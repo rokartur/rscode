@@ -240,7 +240,7 @@ pub(super) async fn quit_all_windows(cx: &mut AsyncWindowContext) -> bool {
 
 /// windowsStateHandler.ts `saveWindowsState`: the last window closed, else the active window, else the first; all
 /// windows when there are two or more.
-fn save_windows_state(cx: &mut App) {
+pub(crate) fn save_windows_state(cx: &mut App) {
     let mut last_active = cx.try_global::<LastClosedWindow>().and_then(|closed| closed.0.clone());
     let exact = cx.try_global::<NextExactRestore>().and_then(|next| next.0);
     let mut active = None;
@@ -264,7 +264,7 @@ fn save_windows_state(cx: &mut App) {
     if opened.len() < 2 {
         opened.clear();
     }
-    let user_data = cx.global::<crate::AppState>().user_data.clone();
+    let Some(user_data) = cx.try_global::<crate::AppState>().map(|app| app.user_data.clone()) else { return };
     windows_state::save(&user_data, last_active.as_ref(), &opened, exact);
 }
 

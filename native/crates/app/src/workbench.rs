@@ -64,6 +64,7 @@ mod backup_tracker;
 mod banner;
 mod dialogs;
 mod lifecycle;
+pub(crate) use lifecycle::save_windows_state;
 mod editor_commands;
 mod editor_menus;
 mod add_tab;

@@ -263,6 +263,23 @@ fn dragging_the_toc_sash_resizes_the_toc_and_stores_its_width(cx: &mut TestAppCo
     assert_eq!(toc_width(&workbench, cx), 150., "reopening starts at the stored width");
 }
 
+#[gpui::test]
+fn clicking_a_text_setting_opens_its_input_and_writes_its_value(cx: &mut TestAppContext) {
+    let (workbench, cx) = settings_editor_window(cx);
+    cx.simulate_input("editor.fontSize");
+    cx.executor().advance_clock(SEARCH_DELAY);
+    cx.run_until_parked();
+    let input = cx.debug_bounds("setting-text-editor.fontSize").expect("the fontSize text input");
+    cx.simulate_click(input.center(), gpui::Modifiers::none());
+    let editing = workbench.read_with(cx, |workbench, _| workbench.settings_editor.value.as_ref().map(|(index, _)| workbench.settings_editor.model.settings[*index].key.clone()));
+    assert_eq!(editing.as_deref(), Some("editor.fontSize"));
+    cx.simulate_input("18");
+    cx.executor().advance_clock(SLOW_UPDATE_DELAY);
+    cx.run_until_parked();
+    let font_size = workbench.read_with(cx, |workbench, _| workbench.setting("editor.fontSize"));
+    assert_eq!(font_size.as_f64(), Some(18.0));
+}
+
 /// Clicking a text setting's input box focuses the box directly without the parent row's mouse-down stealing focus
 /// back to the settings tree (rscode#495).
 #[gpui::test]

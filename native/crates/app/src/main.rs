@@ -784,6 +784,12 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     if minimized {
         window.update(cx, |_, window, _| window.minimize_window())?;
     }
+    if !extension_tests {
+        cx.spawn(async move |cx| {
+            let _ = cx.update(|cx| workbench::save_windows_state(cx));
+        })
+        .detach();
+    }
     perf::mark("code/didCreateCodeWindow");
     Ok(window)
 }

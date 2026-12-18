@@ -425,4 +425,12 @@ mod tests {
         assert_eq!(to_restore("all", Some(memfs.clone()), Vec::new()), vec![memfs], "not checked on the disk");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn corrupt_storage_json_falls_back_to_empty_state() {
+        let dir = scratch("corrupt");
+        std::fs::write(storage_file(&dir), "{not valid json").unwrap();
+        assert_eq!(load(&dir), (None, Vec::new()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
