@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
-use gpui::{Animation, AnimationExt, AnyElement, BorderStyle, Bounds, Context, Div, Stateful, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Rgba, StatefulInteractiveElement, Styled, Transformation, Window, canvas, div, outline, percentage, point, px, svg};
+use gpui::{Animation, AnimationExt, AnyElement, BorderStyle, Bounds, Context, Div, Stateful, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Rgba, StatefulInteractiveElement, Styled, Transformation, Window, canvas, div, outline, percentage, point, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -66,23 +66,9 @@ impl Workbench {
         };
         // statusbarItem.ts `applyColor`: an own color is the label's inline style, above statusbarpart.css's `a:hover` color.
         let hover = own_color.is_none().then(|| self.color(&status_item_hover_key(entry.kind, "Foreground")));
-        let mut label = self.status_entry_label(&entry.text, color, hover);
-        if entry.show_progress {
-            // statusbarItem.ts: a non-breaking space between the spinner and the text.
-            label = self.status_entry_label(&format!("\u{a0}{}", entry.text), color, hover);
-            // codicon-animations.css: `codicon-modifier-spin` turns once in 1.5s in 30 steps.
-            let path = self.app_root.join("node_modules/@vscode/codicons/src/icons/loading.svg");
-            let spinner = svg()
-                .external_path(path.to_string_lossy().into_owned())
-                .size(px(16.))
-                .flex_none()
-                .text_color(color)
-                .when_some(hover, |spinner, hover| spinner.group_hover(STATUS_ITEM_GROUP, move |spinner| spinner.text_color(hover)))
-                .with_animation("status-progress-spin", Animation::new(Duration::from_millis(1500)).repeat(), |spinner, delta| {
-                    spinner.with_transformation(Transformation::rotate(percentage((delta * 30.).floor() / 30.)))
-                });
-            label = div().flex().items_center().child(spinner).child(label);
-        }
+        // statusbarItem.ts: a non-breaking space between the progress icon and the label.
+        let progress = entry.show_progress.then(|| format!("$(loading~spin)\u{a0}{}", entry.text));
+        let label = self.status_entry_label(progress.as_deref().unwrap_or(&entry.text), color, hover);
         let label = label.when_some(own_color, |label, color| label.text_color(color));
         let command = entry.command.clone();
         let (margin, padding) = self.status_label_spacing(has_background(entry), first_visible);
@@ -147,7 +133,14 @@ impl Workbench {
             if !segment.is_empty() {
                 label = label.child(std::mem::take(&mut segment));
             }
-            label = label.child(self.styled_icon(&name, 16., 16., |icon| icon.text_color(color).when_some(hover, |icon, hover| icon.group_hover(STATUS_ITEM_GROUP, move |icon| icon.text_color(hover)))));
+            label = label.child(self.styled_icon(&name, 16., 16., |icon| {
+                let icon = icon.text_color(color).when_some(hover, |icon, hover| icon.group_hover(STATUS_ITEM_GROUP, move |icon| icon.text_color(hover)));
+                if status_icon_spins(&name) && !self.is_motion_reduced() {
+                    icon.with_animation(("status-spin", index), Animation::new(Duration::from_millis(1500)).repeat().with_steps(30), |icon, phase| icon.with_transformation(Transformation::rotate(percentage(phase)))).into_any_element()
+                } else {
+                    icon.into_any_element()
+                }
+            }));
             index += length;
         }
         if !segment.is_empty() {
@@ -332,6 +325,11 @@ fn status_item_hover_key(kind: Option<&str>, part: &str) -> String {
     }
 }
 
+/// codicon-modifiers.css: only these codicons spin; loading also spins without a modifier.
+fn status_icon_spins(id: &str) -> bool {
+    matches!(id.split_once('~').unwrap_or((id, "")), ("loading", _) | ("sync" | "gear" | "notebook-state-executing", "spin"))
+}
+
 /// The name of an editor status entry (editorStatus.ts, editorStatusBar.ts, mediaPreviewStatusBar.ts).
 pub(super) fn editor_status_entry_name(id: &str) -> String {
     match id {
@@ -366,6 +364,15 @@ mod tests {
     use crate::menus::MenuAction;
     use crate::theme::load_theme;
     use crate::workbench::Workbench;
+
+    #[test]
+    fn a_status_label_spins_only_the_upstream_icons() {
+        for (id, spins) in [("sync~spin", true), ("sync", false), ("loading", true), ("sync~disabled", false), ("check~spin", false)] {
+            let chars: Vec<_> = format!("$({id})").chars().collect();
+            let (name, _) = super::super::quick_input_view::icon_at(&chars).unwrap();
+            assert_eq!(super::status_icon_spins(&name), spins, "{id}");
+        }
+    }
 
     fn right_click(workbench: &gpui::Entity<Workbench>, selector: &'static str, cx: &mut VisualTestContext) -> Vec<(String, String, bool)> {
         cx.update(|window, cx| drop(window.draw(cx)));

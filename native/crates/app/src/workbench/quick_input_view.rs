@@ -1268,7 +1268,7 @@ fn item_height(row: &Row) -> f32 {
     if row.item.detail.as_ref().is_some_and(|detail| !detail.is_empty()) { DETAIL_ROW_HEIGHT } else { ROW_HEIGHT }
 }
 
-/// `$(name)` or `$(name~spin)` at the start of `chars`: the codicon name and the chars it spans.
+/// The codicon ID (including its modifier) at the start of `chars` and the chars it spans.
 pub(super) fn icon_at(chars: &[char]) -> Option<(String, usize)> {
     if chars.len() < 4 || chars[0] != '$' || chars[1] != '(' {
         return None;
@@ -1277,7 +1277,7 @@ pub(super) fn icon_at(chars: &[char]) -> Option<(String, usize)> {
     let inner: String = chars[2..close].iter().collect();
     let name = inner.split('~').next().unwrap_or_default();
     let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-    valid.then(|| (name.to_owned(), close + 1))
+    valid.then_some((inner, close + 1))
 }
 
 /// Chromium's `prefers-reduced-transparency: reduce`: the macOS Reduce Transparency setting, read on each call.

@@ -2490,7 +2490,7 @@ impl Workbench {
     }
 
     /// An icon whose SVG `style` colors.
-    fn styled_icon(&self, name: &str, box_size: f32, icon_size: f32, style: impl FnOnce(gpui::Svg) -> gpui::Svg) -> Div {
+    fn styled_icon<E: IntoElement>(&self, name: &str, box_size: f32, icon_size: f32, style: impl FnOnce(gpui::Svg) -> E) -> Div {
         let ids = self.tree_views.extension_icons.resolve_ids(name);
         let icon = match self.icon_glyph(&ids, icon_size) {
             Some(glyph) => svg().data(&glyph),
