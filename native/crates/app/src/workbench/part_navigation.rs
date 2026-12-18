@@ -71,6 +71,12 @@ impl Workbench {
         window.focused(cx).map(|_| FocusPart::Editor)
     }
 
+    /// `layoutService.hasFocus(Parts.EDITOR_PART)` or the focus on the document's body: an editor group may take the
+    /// focus, which no other part holds.
+    pub(super) fn focus_is_in_editor_part_or_nowhere(&self, window: &Window, cx: &App) -> bool {
+        matches!(self.focused_part(window, cx), None | Some(FocusPart::Editor))
+    }
+
     /// navigationActions.ts `findVisibleNeighbour`: the part after `part` in F6's order, skipping the hidden ones; an
     /// auxiliary window has only its editor and status bar.
     fn visible_neighbour(&self, part: FocusPart, next: bool, window: &Window) -> FocusPart {
