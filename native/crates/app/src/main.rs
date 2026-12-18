@@ -203,13 +203,6 @@ fn main() -> anyhow::Result<()> {
     }
     let runtime = if args.iter().any(|arg| arg == "--node") { Runtime::Node } else { Runtime::Bun };
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
-    let startup_args = &args[if cli_start { 2 } else { 1 }..];
-    let user_data = match argv::user_data_dir(startup_args) {
-        Some(dir) => PathBuf::from(dir),
-        None => default_user_data()?,
-    };
-    std::fs::create_dir_all(&user_data).with_context(|| format!("creating {}", user_data.display()))?;
-    workbench::command_line::USER_DATA.set(user_data.clone()).expect("set once");
     // Packaged (product::BUNDLED_APP) the app files sit beside the binary's folder; run from the
     // checkout they are the VS Code tree (VSCODE_SRC, native/vscode_src.rs).
     #[cfg(target_os = "macos")]
@@ -229,10 +222,12 @@ fn main() -> anyhow::Result<()> {
     }
     encoding_guess::set_app_root(&app_root);
     languages::set_app_root(&app_root);
-    treesitter::set_module_cache_directory(user_data.join("CachedData/tree-sitter"));
     if cli_start {
-        std::process::exit(cli::main(args, &user_data, &working_dir, &app_root));
+        std::process::exit(cli::main(args, &working_dir, &app_root));
     }
+    let user_data = prepare_user_data(argv::user_data_dir(&args[1..]).as_deref())?;
+    workbench::command_line::USER_DATA.set(user_data.clone()).expect("set once");
+    treesitter::set_module_cache_directory(user_data.join("CachedData/tree-sitter"));
     log_panics_to(exthost::session::window_logs_path(&user_data).parent().expect("a session folder").join("main.log"));
     if args.iter().any(|arg| arg == "--version" || arg == "-v") {
         println!("{}", cli::version_message());
@@ -295,7 +290,7 @@ fn main() -> anyhow::Result<()> {
     let builtins = scan_system_extensions(&app_root)?;
     perf::mark("code/didScanExtensions");
     // Artur: user extensions live in ~/.rscode/extensions, the default user data dir's extensions folder.
-    let extensions_folder = flag_value("--extensions-dir").map_or_else(|| user_data.join("extensions"), PathBuf::from);
+    let extensions_folder = parsed.non_empty_string("extensions-dir").map_or_else(|| user_data.join("extensions"), PathBuf::from);
     configure_unc_access(&user_data, &extensions_folder);
     // code/electron-main/main.ts `initServices` makes the extensions folder; the extensions watcher watches it.
     std::fs::create_dir_all(&extensions_folder)?;
@@ -304,7 +299,7 @@ fn main() -> anyhow::Result<()> {
     let extension_tests = development.as_ref().is_some_and(|development| development.tests_path.is_some());
     let shared_storage = match extension_tests {
         true => Arc::new(Mutex::new(storage::Storage::in_memory())),
-        false => Arc::new(Mutex::new(open_shared_storage(flag_value("--shared-data-dir").map(PathBuf::from))?)),
+        false => Arc::new(Mutex::new(open_shared_storage(parsed.non_empty_string("shared-data-dir").map(PathBuf::from))?)),
     };
     let cli_profile = CliProfile::from_args(&args, std::env::var("VSCODE_CLI").is_ok_and(|cli| cli == "1"));
     // app.ts: a start with a forced profile opens only its new empty window.
@@ -1083,12 +1078,18 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 
-fn default_user_data() -> anyhow::Result<PathBuf> {
-    let home = home_dir().ok_or_else(|| anyhow::anyhow!("HOME or USERPROFILE is not set"))?;
-    // Artur: all user data lives in ~/.rscode, product.json `dataFolderName`.
-    let dir = home.join(".rscode");
-    move_legacy_user_data(&home.join(".vsrustium"), &dir)?;
-    std::fs::create_dir_all(&dir)?;
+fn prepare_user_data(override_dir: Option<&str>) -> anyhow::Result<PathBuf> {
+    let dir = match override_dir {
+        Some(dir) => PathBuf::from(dir),
+        None => {
+            let home = home_dir().context("HOME or USERPROFILE is not set")?;
+            // Artur: all user data lives in ~/.rscode, product.json `dataFolderName`.
+            let dir = home.join(".rscode");
+            move_legacy_user_data(&home.join(".vsrustium"), &dir)?;
+            dir
+        }
+    };
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     Ok(dir)
 }
 
