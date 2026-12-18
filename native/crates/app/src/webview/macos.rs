@@ -20,7 +20,7 @@ use objc2_foundation::{NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObjec
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKScriptMessage, WKScriptMessageHandler, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::{BRIDGE_SCRIPT, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, Resources, Response, Webview, is_host_page};
+use super::{BRIDGE_SCRIPT, LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, Resources, Response, Webview, is_host_page};
 
 /// The native view of a webview, which `place` shows.
 pub type View = Retained<WKWebView>;
@@ -175,7 +175,7 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     let handler = SchemeHandler::new(mtm, SchemeState { resources: resources.clone(), tasks: RefCell::default(), session: OnceLock::new() });
     // SAFETY: allow_https_scheme_handler ran, so WebKit takes a handler for https instead of raising; the configuration retains `handler`.
     unsafe { configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str("https")) };
-    // SAFETY: WKProcessPoolPrivate.h, macOS 10.13+. HTTP_LOOPBACK_ONLY_RULES keep http to loopback.
+    // SAFETY: WKProcessPoolPrivate.h, macOS 10.13+. LOOPBACK_ONLY_RULES keep http to loopback.
     unsafe {
         let pool: *mut objc2::runtime::AnyObject = msg_send![&*configuration, processPool];
         let _: () = msg_send![pool, _registerURLSchemeAsSecure: &*NSString::from_str("http")];
@@ -210,7 +210,7 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     let loading = view.clone();
     let loaded = RcBlock::new(move |rules: *mut WKContentRuleList, error: *mut NSError| {
         // SAFETY: WebKit passes a rule list or an error.
-        let rules = unsafe { rules.as_ref() }.unwrap_or_else(|| panic!("HTTP_LOOPBACK_ONLY_RULES: {:?}", unsafe { error.as_ref() }));
+        let rules = unsafe { rules.as_ref() }.unwrap_or_else(|| panic!("LOOPBACK_ONLY_RULES: {:?}", unsafe { error.as_ref() }));
         // SAFETY: WebKit calls this on the main thread with `rules` non-null (checked above).
         unsafe {
             content.addContentRuleList(rules);
@@ -220,7 +220,7 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     // SAFETY: `mtm` proves the main thread.
     let store = unsafe { WKContentRuleListStore::defaultStore(mtm) }.expect("a default content rule list store");
     // SAFETY: the store copies the block; the strings are alive for the call.
-    unsafe { store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str("http-loopback-only")), Some(&NSString::from_str(HTTP_LOOPBACK_ONLY_RULES)), Some(&loaded)) };
+    unsafe { store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str("http-loopback-only")), Some(&NSString::from_str(LOOPBACK_ONLY_RULES)), Some(&loaded)) };
     // The scheme and message handlers are retained by the configuration the view copied.
     view
 }

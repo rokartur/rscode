@@ -71,13 +71,20 @@ const MESSAGE_HANDLER: &str = "vscodeWebviewHost";
 /// WebKit blocks every http load in the https host page, loopback included, where Chromium lets loopback through (the
 /// Simple Browser's dev servers). With `http` registered secure, these content rules block the rest: http stays loopback
 /// only. A rule ends at `(:port)?/` so `http://localhost:1@evil.com/` (a user name) does not match. WebView2 is Chromium.
+/// `ws` gets the same rules: WebKitGTK 2.50 (the AppImage's) blocks a `ws://127.0.0.1` socket from a loopback http frame
+/// as mixed content, LaTeX Workshop's PDF viewer's (rscode#1217); Chromium lets loopback sockets through too.
 #[cfg(not(target_os = "windows"))]
-const HTTP_LOOPBACK_ONLY_RULES: &str = r#"[
+const LOOPBACK_ONLY_RULES: &str = r#"[
     { "trigger": { "url-filter": "^http:" }, "action": { "type": "block" } },
     { "trigger": { "url-filter": "^http://localhost(:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } },
     { "trigger": { "url-filter": "^http://[^/:@]*\\.localhost(:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } },
     { "trigger": { "url-filter": "^http://127\\.[0-9.]+(:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } },
-    { "trigger": { "url-filter": "^http://\\[::1\\](:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } }
+    { "trigger": { "url-filter": "^http://\\[::1\\](:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } },
+    { "trigger": { "url-filter": "^ws:" }, "action": { "type": "block" } },
+    { "trigger": { "url-filter": "^ws://localhost(:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } },
+    { "trigger": { "url-filter": "^ws://[^/:@]*\\.localhost(:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } },
+    { "trigger": { "url-filter": "^ws://127\\.[0-9.]+(:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } },
+    { "trigger": { "url-filter": "^ws://\\[::1\\](:[0-9]+)?/" }, "action": { "type": "ignore-previous-rules" } }
 ]"#;
 
 /// What the host page sends the workbench: the `FromWebviewMessage` channels of webviewMessages.d.ts, and
@@ -907,6 +914,32 @@ const FIND_SCRIPT: &str = r#"(theme, icons, labels) => {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WebKit's content rules in order: a `block` match blocks, a later `ignore-previous-rules` match lifts it.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn plain_http_and_ws_load_only_from_loopback() {
+        let rules: Vec<serde_json::Value> = serde_json::from_str(LOOPBACK_ONLY_RULES).unwrap();
+        let blocked = |url: &str| {
+            rules.iter().fold(false, |blocked, rule| {
+                let filter = regex::Regex::new(&format!("(?i){}", rule["trigger"]["url-filter"].as_str().unwrap())).unwrap();
+                match (filter.is_match(url), rule["action"]["type"].as_str()) {
+                    (true, Some("block")) => true,
+                    (true, Some("ignore-previous-rules")) => false,
+                    _ => blocked,
+                }
+            })
+        };
+        for scheme in ["http", "ws"] {
+            for host in ["127.0.0.1:41234", "localhost:1", "a.localhost", "[::1]:8080"] {
+                assert!(!blocked(&format!("{scheme}://{host}/viewer")), "{scheme}://{host}");
+            }
+            for host in ["192.168.1.2:80", "example.com", "localhost:1@evil.com", "127.0.0.1.evil.com"] {
+                assert!(blocked(&format!("{scheme}://{host}/")), "{scheme}://{host}");
+            }
+        }
+        assert!(!blocked("wss://example.com/") && !blocked("https://example.com/"), "secure schemes are not these rules'");
+    }
 
     #[test]
     fn host_messages_use_the_origin_assigned_to_the_view() {

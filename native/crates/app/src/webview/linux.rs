@@ -37,7 +37,7 @@ use webkit2gtk::{
 };
 use x11::xlib;
 
-use super::{BRIDGE_SCRIPT, PAGE_KEY, HOST_SITE, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, is_host_page, is_subdomain, reason};
+use super::{BRIDGE_SCRIPT, PAGE_KEY, HOST_SITE, LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, is_host_page, is_subdomain, reason};
 
 /// The view of a webview, which `place` shows.
 pub type View = Rc<Offscreen>;
@@ -744,8 +744,10 @@ impl Native {
         let mut settings = NetworkProxySettings::new(None, &[]);
         settings.add_proxy_for_scheme("https", &format!("http://rscode:{proxy_token}@127.0.0.1:{port}"));
         context.website_data_manager().expect("a context has a data manager").set_network_proxy_settings(NetworkProxyMode::Custom, Some(&mut settings));
-        // HTTP_LOOPBACK_ONLY_RULES keep http to loopback.
-        context.security_manager().expect("a context has a security manager").register_uri_scheme_as_secure("http");
+        // LOOPBACK_ONLY_RULES keep http and ws to loopback.
+        let security = context.security_manager().expect("a context has a security manager");
+        security.register_uri_scheme_as_secure("http");
+        security.register_uri_scheme_as_secure("ws");
 
         let content = UserContentManager::new();
         content.register_script_message_handler(MESSAGE_HANDLER);
@@ -864,7 +866,7 @@ fn reload_on_own_certificate(view: &webkit2gtk::WebView, context: WebContext, ce
     });
 }
 
-/// Loads `url` in `view` once HTTP_LOOPBACK_ONLY_RULES are a filter of `content`; webkit2gtk-rs binds no filter store.
+/// Loads `url` in `view` once LOOPBACK_ONLY_RULES are a filter of `content`; webkit2gtk-rs binds no filter store.
 fn load_with_http_rules(view: &webkit2gtk::WebView, content: &UserContentManager, url: String) {
     unsafe extern "C" fn saved(store: *mut glib::gobject_ffi::GObject, result: *mut gio::ffi::GAsyncResult, data: glib::ffi::gpointer) {
         // SAFETY: `data` is the box made below, `store` the filter store it saved to.
@@ -873,7 +875,7 @@ fn load_with_http_rules(view: &webkit2gtk::WebView, content: &UserContentManager
         // SAFETY: `store` and `result` are what GIO passed this callback; `error` is a local the call fills.
         let filter = unsafe { webkit2gtk::ffi::webkit_user_content_filter_store_save_finish(store.cast(), result, &mut error) };
         // SAFETY: a null filter means the call set `error`, owned by us.
-        assert!(!filter.is_null(), "HTTP_LOOPBACK_ONLY_RULES: {}", unsafe { glib::Error::from_glib_full(error) });
+        assert!(!filter.is_null(), "LOOPBACK_ONLY_RULES: {}", unsafe { glib::Error::from_glib_full(error) });
         // SAFETY: `filter` is non-null (asserted above); the manager takes its own reference, so ours is dropped here.
         unsafe {
             webkit2gtk::ffi::webkit_user_content_manager_add_filter(content.to_glib_none().0, filter);
@@ -882,7 +884,7 @@ fn load_with_http_rules(view: &webkit2gtk::WebView, content: &UserContentManager
         view.load_uri(&url);
     }
     let path = glib::user_cache_dir().join("rscode").join("webview-content-filters");
-    let rules = glib::Bytes::from_static(HTTP_LOOPBACK_ONLY_RULES.as_bytes());
+    let rules = glib::Bytes::from_static(LOOPBACK_ONLY_RULES.as_bytes());
     let data = Box::into_raw(Box::new((view.clone(), content.clone(), url)));
     // SAFETY: webkit_user_content_filter_store_save (WebKitGTK 2.24+) holds the store until `saved` runs.
     unsafe {
