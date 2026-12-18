@@ -86,3 +86,37 @@ fn focus_side_bar_shows_the_hidden_side_bar(cx: &mut TestAppContext) {
     assert!(workbench.read_with(cx, |workbench, _| workbench.is_part_visible(crate::workbench::layout::Part::SideBar)));
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.search.input(crate::workbench::search_view::SearchField::Query).focus.is_focused(window)));
 }
+
+/// coreCommands.ts `RevealLine` (rscode#1227): LaTeX Workshop's reverse SyncTeX and outline call
+/// `revealLine({ lineNumber, at: 'center' })`. The line is 0-based, a number or a string, and the arguments are checked.
+#[gpui::test]
+fn reveal_line_scrolls_the_line_to_the_top_center_or_bottom(cx: &mut TestAppContext) {
+    let text: String = (0..300).map(|line| format!("line {line}\n")).collect();
+    let (workbench, cx, _, dir) = open(cx, "reveal-line", &text);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let reveal = |args: Vec<serde_json::Value>, cx: &mut gpui::VisualTestContext| {
+        let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("revealLine", args, window, cx));
+        let Outcome::Ready(result) = outcome else { panic!("answers at once") };
+        workbench.read_with(cx, |workbench, _| {
+            let lines = workbench.editors.active().unwrap().visible_lines(workbench.editors.viewport);
+            result.map(|_| (lines.start, lines.end))
+        })
+    };
+    // `_computeScrollTopToRevealRange` keeps the sticky scroll's lines (5) as context above and, less one, below.
+    let (start, _) = reveal(vec![json!({ "lineNumber": 150, "at": "top" })], cx).unwrap();
+    assert_eq!(start, 145, "at top, five lines of context above the line");
+    let (start, end) = reveal(vec![json!({ "lineNumber": "200", "at": "center" })], cx).unwrap();
+    assert!((start + end).abs_diff(2 * 200) <= 2, "at center: {start}..{end}");
+    // At bottom: four lines of context and one more for the horizontal scrollbar under the line.
+    let (_, end) = reveal(vec![json!({ "lineNumber": 100, "at": "bottom" })], cx).unwrap();
+    assert!((100 + 5..=100 + 7).contains(&end), "at bottom: ..{end}");
+    // The minimal scroll: a line already shown leaves the view where it is.
+    assert_eq!(reveal(vec![json!({ "lineNumber": 99 })], cx).unwrap().1, end);
+    // Past the end, the last line.
+    assert_eq!(reveal(vec![json!({ "lineNumber": 10_000, "at": "top" })], cx).unwrap().1, 301);
+    for args in [vec![], vec![json!({ "at": "top" })], vec![json!({ "lineNumber": 1, "at": 2 })], vec![json!(5)]] {
+        assert!(reveal(args.clone(), cx).is_err(), "{args:?} fails the constraint");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

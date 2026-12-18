@@ -17,7 +17,7 @@ use crate::commands::Outcome;
 use crate::editor::auto_closing::{self, AutoClose};
 use crate::editor::auto_indent::{AutoIndent, Strategy};
 use crate::editor::word_operations::{self, AutoClosing, WordClassifier, WordDelete};
-use crate::editor::{CaseTransform, ContentChanged, LineCommentKind, OpenEditor, Pasted, Selection, clipboard, commands, smart_select};
+use crate::editor::{CaseTransform, ContentChanged, LineCommentKind, OpenEditor, Pasted, Selection, VerticalReveal, clipboard, commands, smart_select};
 
 type EditorCommand = fn(&mut OpenEditor) -> Option<ContentChanged>;
 
@@ -305,6 +305,29 @@ impl Workbench {
             let next = if workbench.global_editor_option(&MULTI_CURSOR_MODIFIER) == "ctrlCmd" { "alt" } else { "ctrlCmd" };
             workbench.update_setting("editor.multiCursorModifier", json!(next));
             cx.notify();
+            Outcome::done()
+        });
+        // coreCommands.ts `RevealLine`: `lineNumber` is 0-based, a number or a string `parseInt` reads; `at` is top,
+        // center or bottom, anything else the minimal scroll. LaTeX Workshop's reverse SyncTeX runs it (rscode#1227).
+        self.commands.register_with_constraints("revealLine", &[reveal_line_arguments], |workbench, args, _, cx| {
+            // `validateConstraints` checks a missing argument too: `isRevealLineArgs(undefined)` is false.
+            let Some(args) = args.first().cloned() else { return reveal_line_without_arguments() };
+            let line = match &args["lineNumber"] {
+                Value::String(text) => parse_int(text),
+                number => number.as_f64().unwrap_or(0.),
+            };
+            let reveal = match args["at"].as_str() {
+                Some("top") => VerticalReveal::Top,
+                Some("center") => VerticalReveal::Center,
+                Some("bottom") => VerticalReveal::Bottom,
+                _ => VerticalReveal::Simple,
+            };
+            if workbench.editors.active().is_none() {
+                return Outcome::done();
+            }
+            if workbench.scroll_smoothly(cx, |editor, viewport| editor.reveal_line(line.max(0.) as usize, reveal, viewport)) {
+                workbench.editor_scrolled(cx);
+            }
             Outcome::done()
         });
         self.commands.register("cursorUndo", |workbench, _, _, cx| workbench.run_cursor_undo(false, cx));
@@ -739,6 +762,25 @@ impl Workbench {
 }
 
 /// folding.ts `foldingArgumentsConstraint`: an object whose `levels`, `direction` and `selectionLines` have their types.
+/// coreCommands.ts `isRevealLineArgs`.
+fn reveal_line_arguments(args: &Value) -> bool {
+    args.is_object() && (args["lineNumber"].is_number() || args["lineNumber"].is_string()) && (args.get("at").is_none() || args["at"].is_string())
+}
+
+fn reveal_line_without_arguments() -> Outcome {
+    Outcome::error("argument does not match one of these constraints: arg instanceof constraint, arg.constructor === constraint, nor constraint(arg) === true")
+}
+
+/// JavaScript's `parseInt` of a line number: the leading integer after white space, 0 for none (`NaN` upstream, which
+/// reveals nothing useful either).
+fn parse_int(text: &str) -> f64 {
+    let text = text.trim_start();
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let end = digits.find(|char: char| !char.is_ascii_digit()).unwrap_or(digits.len());
+    let value: f64 = digits[..end].parse().unwrap_or(0.);
+    if text.starts_with('-') { -value } else { value }
+}
+
 fn folding_arguments(args: &Value) -> bool {
     let Some(args) = args.as_object() else { return false };
     let wrong = |key: &str, right: fn(&Value) -> bool| args.get(key).is_some_and(|value| !right(value));

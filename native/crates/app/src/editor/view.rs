@@ -68,6 +68,7 @@ pub enum VerticalReveal {
     Top,
     NearTop,
     NearTopIfOutsideViewport,
+    Bottom,
 }
 
 impl OpenEditor {
@@ -238,6 +239,16 @@ impl OpenEditor {
         self.reveal_columns(&[(start, end)], false, viewport);
     }
 
+    /// coreCommands.ts `RevealLine`: the whole model line (0-based), vertically only (`revealHorizontal` false).
+    pub fn reveal_line(&mut self, line: usize, reveal: VerticalReveal, viewport: Viewport) {
+        let line = line.min(self.document().lines.len() - 1);
+        let (start, end) = (self.position_view_line(Position::new(line, 0), false), self.position_view_line(Position::new(line, super::cursor::line_len(&self.document().lines, line)), false));
+        let box_lines = (self.line_top(start, viewport), self.line_top(end, viewport) + viewport.line_height);
+        if let Some(top) = scroll_top_to_reveal(self.scroll.top, viewport, box_lines, reveal, false, true) {
+            self.set_scroll(top, self.scroll.left, viewport);
+        }
+    }
+
     /// `revealTopMostCursor`/`revealBottomMostCursor`: one cursor position, vertically and horizontally.
     pub fn reveal_position(&mut self, position: Position, source: &str, viewport: Viewport) {
         let view_line = self.position_view_line(position, false);
@@ -278,7 +289,7 @@ impl OpenEditor {
             return;
         }
         let viewport_end = self.scroll.left + viewport.width - viewport.vertical_scrollbar_width;
-        let left = minimum_scrolling(self.scroll.left, viewport_end, box_start, box_end, false);
+        let left = minimum_scrolling(self.scroll.left, viewport_end, box_start, box_end, false, false);
         self.set_scroll(self.scroll.top, left, viewport);
     }
 }
@@ -337,8 +348,8 @@ fn scroll_top_to_reveal(viewport_top: f32, viewport: Viewport, (box_start, box_e
         padding_top = context * line_height;
         padding_bottom = (context - 1.).max(0.) * line_height;
     }
-    // Reveal one line more when the last line would be under the horizontal scrollbar.
-    if reveal == VerticalReveal::Simple {
+    // Reveal one line more when the last line would be under the horizontal scrollbar, or is revealed at the bottom.
+    if matches!(reveal, VerticalReveal::Simple | VerticalReveal::Bottom) {
         padding_bottom += line_height;
     }
     let (box_start, box_end) = (box_start - padding_top, box_end + padding_bottom);
@@ -351,16 +362,19 @@ fn scroll_top_to_reveal(viewport_top: f32, viewport: Viewport, (box_start, box_e
         // A gap of 20% of the viewport above the box, at least 5 lines, unless that pushes the box out.
         VerticalReveal::NearTop | VerticalReveal::NearTopIfOutsideViewport => (box_start - (5. * line_height).max(viewport_height * 0.2)).max(box_end - viewport_height),
         VerticalReveal::Center | VerticalReveal::CenterIfOutsideViewport => ((box_start + box_end) / 2. - viewport_height / 2.).max(0.),
-        VerticalReveal::Simple | VerticalReveal::Top => minimum_scrolling(viewport_top, viewport_end, box_start, box_end, reveal == VerticalReveal::Top),
+        VerticalReveal::Simple | VerticalReveal::Top | VerticalReveal::Bottom => minimum_scrolling(viewport_top, viewport_end, box_start, box_end, reveal == VerticalReveal::Top, reveal == VerticalReveal::Bottom),
     })
 }
 
 /// viewLines.ts `_computeMinimumScrolling`, with its integer truncation.
-fn minimum_scrolling(viewport_start: f32, viewport_end: f32, box_start: f32, box_end: f32, at_start: bool) -> f32 {
+fn minimum_scrolling(viewport_start: f32, viewport_end: f32, box_start: f32, box_end: f32, at_start: bool, at_end: bool) -> f32 {
     let (viewport_start, viewport_end, box_start, box_end) = (viewport_start.trunc(), viewport_end.trunc(), box_start.trunc(), box_end.trunc());
     let viewport_length = viewport_end - viewport_start;
-    if box_end - box_start >= viewport_length || at_start || box_start < viewport_start {
+    if box_end - box_start >= viewport_length || at_start || (!at_end && box_start < viewport_start) {
         return box_start;
+    }
+    if at_end {
+        return (box_end - viewport_length).max(0.);
     }
     if box_end > viewport_end {
         return (box_end - viewport_length).max(0.);
