@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, ElementInputHandler, FocusHandle, Font, KeyDownEvent, MouseButton, MouseDownEvent, Modifiers, MouseMoveEvent, ShapedLine, Task, TextRun, UTF16Selection, UnderlineStyle,
-    Window, canvas, div, fill, point, prelude::*, px, size,
+    Context, DispatchPhase, ElementInputHandler, FocusHandle, Font, HitboxBehavior, KeyDownEvent, MouseButton, MouseDownEvent, Modifiers, MouseMoveEvent,
+    ScrollDelta, ScrollEvent, ShapedLine, Task, TextRun, UTF16Selection, UnderlineStyle, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
 use super::Workbench;
@@ -105,7 +105,7 @@ pub struct InputView {
     /// On the executor's clock, which the blink timer runs on: a test's clock in tests.
     caret_moved: Instant,
     blink: Option<Task<()>>,
-    /// The shaped text, its window position, and the scroll that keeps the caret visible.
+    /// The shaped text, its window position, and its scroll offsets.
     text: Rc<RefCell<InputText>>,
 }
 
@@ -119,6 +119,8 @@ struct InputText {
     line_height: f32,
     scroll: f32,
     scroll_y: f32,
+    /// SCM wheel scrolling can leave the caret offscreen until the next edit or caret move.
+    wheel_scrolled: bool,
 }
 
 impl InputText {
@@ -146,6 +148,10 @@ impl Default for InputView {
 }
 
 impl InputView {
+    pub(super) fn reveal_caret(&mut self) -> bool {
+        std::mem::take(&mut self.text.borrow_mut().wheel_scrolled)
+    }
+
     /// The element hides: the IME composition and the caret blink end.
     pub fn reset(&mut self) {
         self.marked = None;
@@ -839,8 +845,8 @@ impl Workbench {
             .on_mouse_up_out(MouseButton::Left, cx.listener(move |workbench, _, _, _| workbench.input_view_mut(id).selecting = false))
             .child(
                 canvas(
-                    move |_, _, _| (),
-                    move |bounds, _, window, cx| {
+                    move |bounds, window, _| (id == InputId::ScmInput).then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal)),
+                    move |bounds, wheel_hitbox, window, cx| {
                         let font: Font = window.text_style().font();
                         let font_size = window.text_style().font_size.to_pixels(window.rem_size());
                         let line_height = px(18.);
@@ -899,14 +905,19 @@ impl Workbench {
                         scroll = scroll.min((content_width - width + 1.).max(0.)).max(0.);
                         let left = f32::from(bounds.origin.x) - scroll;
                         let mut scroll_y = 0.;
+                        let mut max_scroll_y = 0.;
                         if multiline {
                             let (height, pitch) = (f32::from(bounds.size.height), f32::from(line_height));
-                            // Chromium reveals the caret's glyph box, centered in its line, not the line with the padding.
-                            let caret_line = &lines[caret_row].2;
-                            let glyph_height = f32::from(caret_line.ascent + caret_line.descent);
-                            let caret_top = 2. + caret_row as f32 * pitch + (pitch - glyph_height) / 2.;
-                            scroll_y = text.scroll_y.max(caret_top + glyph_height - height).min(caret_top);
-                            scroll_y = scroll_y.min(lines.len() as f32 * pitch + 4. - height).max(0.);
+                            max_scroll_y = (lines.len() as f32 * pitch + 4. - height).max(0.);
+                            scroll_y = text.scroll_y;
+                            if !text.wheel_scrolled {
+                                // Chromium reveals the caret's glyph box, centered in its line, not the line with the padding.
+                                let caret_line = &lines[caret_row].2;
+                                let glyph_height = f32::from(caret_line.ascent + caret_line.descent);
+                                let caret_top = 2. + caret_row as f32 * pitch + (pitch - glyph_height) / 2.;
+                                scroll_y = scroll_y.max(caret_top + glyph_height - height).min(caret_top);
+                            }
+                            scroll_y = scroll_y.clamp(0., max_scroll_y);
                         }
                         let top = f32::from(content_top) - scroll_y;
                         for (row, (start, _, line)) in lines.iter().enumerate() {
@@ -925,8 +936,32 @@ impl Workbench {
                             window.paint_quad(fill(gpui::Bounds::new(point(px(left + caret_x), caret_y), size(px(1.), caret_height)), text_color));
                         }
                         let lines = lines.into_iter().map(|(_, char_start, line)| (char_start, line)).collect();
-                        *text = InputText { lines, left: f32::from(bounds.origin.x), top, line_height: f32::from(line_height), scroll, scroll_y };
+                        *text = InputText { lines, left: f32::from(bounds.origin.x), top, line_height: f32::from(line_height), scroll, scroll_y, wheel_scrolled: text.wheel_scrolled };
                         drop(text);
+                        if let Some(hitbox) = wheel_hitbox.filter(|_| max_scroll_y > 0.) {
+                            let layout = layout.clone();
+                            let view = window.current_view();
+                            // scmInput.ts: the input takes the wheel before the Changes list, but yields at its bounds.
+                            // Capture before the list's scroll layer, painted after the rows.
+                            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                                if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
+                                    return;
+                                }
+                                let (x, y) = match event.delta {
+                                    ScrollDelta::Pixels(delta) => (f32::from(delta.x) / 40., f32::from(delta.y) / 40.),
+                                    ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => (delta.x, delta.y),
+                                };
+                                let (_, delta_top) = crate::list_tree::wheel_scroll_delta(x, y, event.modifiers.alt, 1., 5.);
+                                let mut text = layout.borrow_mut();
+                                let next = (text.scroll_y + delta_top).clamp(0., max_scroll_y);
+                                if next != text.scroll_y {
+                                    text.scroll_y = next;
+                                    text.wheel_scrolled = true;
+                                    cx.stop_propagation();
+                                    cx.notify(view);
+                                }
+                            });
+                        }
                         window.handle_input(&focus, ElementInputHandler::new(bounds, workbench), cx);
                     },
                 )
