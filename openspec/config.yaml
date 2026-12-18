@@ -1,0 +1,4 @@
+schema: spec-driven
+context: |
+  RSCode ports VS Code to Rust and GPUI. Use the upstream version in README.md.
+  Follow AGENTS.md for platform checks and record deliberate differences in port/notes.md.

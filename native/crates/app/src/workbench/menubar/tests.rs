@@ -141,6 +141,25 @@ fn the_selection_menu_names_the_multi_cursor_modifier_it_switches_to(cx: &mut Te
     assert_eq!(title(cx), "Switch to Alt+Click for Multi-Cursor");
 }
 
+/// layoutService.ts `shouldShowCustomTitleBar`: the macOS tab bar owns the title, but the workbench
+/// still draws its command center and layout controls unless the user hides them.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn native_tabs_keep_the_command_center_but_allow_hiding_the_custom_title_bar(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{ "window.nativeTabs": true }"#, cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("command-center-label").is_some());
+    workbench.update_in(cx, |workbench, window, _| {
+        workbench.update_setting("window.customTitleBarVisibility", json!("never"));
+        assert!(!workbench.shows_custom_title_bar(window));
+        workbench.update_setting("window.customTitleBarVisibility", json!("auto"));
+        workbench.update_setting("window.commandCenter", json!(false));
+        assert!(workbench.shows_custom_title_bar(window), "layout controls still visible");
+        workbench.update_setting("workbench.layoutControl.enabled", json!(false));
+        assert!(!workbench.shows_custom_title_bar(window), "nothing left to draw");
+    });
+}
+
 // The macOS app menu holds Preferences and the Cmd key equivalents.
 #[cfg(target_os = "macos")]
 #[gpui::test]
@@ -241,6 +260,30 @@ fn a_custom_menu_bar_title_opens_its_menu(cx: &mut TestAppContext) {
         _ => "-".into(),
     }).collect();
     assert_eq!(titles, main_menu_titles());
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn native_tabs_open_an_independent_workbench_from_the_window_menu(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{"window.nativeTabs":true}"#, cx);
+    let (menus, _) = cx.update(|window, cx| {
+        let workbench = workbench.read(cx);
+        let picks = crate::command_palette::enabled_commands(&workbench.quick_access.menu, &workbench.key_context(window), &workbench.commands);
+        assert!(picks.iter().any(|pick| pick.id == "workbench.action.newWindowTab"));
+        assert!(picks.iter().any(|pick| pick.id == "workbench.action.mergeAllWindowTabs"));
+        native_menus(&workbench.menubar(window), cx)
+    });
+    let menu = menus.iter().find(|menu| menu.name.as_ref() == "Window").unwrap();
+    let titles: Vec<_> = menu.items.iter().filter_map(|item| match item {
+        MenuItem::Action { name, .. } => Some(name.to_string()),
+        _ => None,
+    }).collect();
+    assert!(titles.ends_with(&["New Tab".into(), "Show Previous Tab".into(), "Show Next Tab".into(), "Move Tab to New Window".into(), "Merge All Windows".into()]));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let _ = workbench.execute_command("workbench.action.newWindowTab", vec![], window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).count(), 2);
 }
 
 /// menubar.ts `setMacWindowMenu`: Always on Top, checked from the window level, then Switch Window.

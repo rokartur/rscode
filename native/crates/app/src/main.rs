@@ -412,6 +412,9 @@ impl gpui::Global for AppState {}
 /// development, URL, capture and export flags.
 #[derive(Default)]
 pub(crate) struct WindowRequest {
+    /// The workbench to join for New Window Tab or when replacing a tab on folder load.
+    #[cfg(target_os = "macos")]
+    pub tab_parent: Option<(gpui::AnyWindowHandle, objc2_app_kit::NSWindowOrderingMode)>,
     pub workspace: Option<Workspace>,
     pub files: workbench::command_line::FilesToOpen,
     pub development: Option<ExtensionDevelopment>,
@@ -496,7 +499,11 @@ pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
 /// windowsMainService.ts `openInBrowserWindow`: a window with its own settings, storage, trust, extension host and
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
-    let WindowRequest { workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile, no_recent_entry } = request;
+    let WindowRequest {
+        #[cfg(target_os = "macos")]
+        tab_parent,
+        workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile, no_recent_entry,
+    } = request;
     let app = cx.global::<AppState>();
     let (args, runtime, user_data, app_root, builtins, shared_storage) = (app.args.clone(), app.runtime, app.user_data.clone(), app.app_root.clone(), app.builtins.clone(), app.shared_storage.clone());
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
@@ -564,8 +571,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let mut settings = load_settings(&extensions);
     perf::mark("code/didInitWorkspaceService");
     let setting = |key: &str| settings.get_value(Some(key), &Overrides::default());
-    // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs).
-    let window_decorations = workbench::title_bar_style::window_options_decorations(setting("window.titleBarStyle") == Some(json!("native")));
+    let options = main_window_options(keybindings::OS, setting);
     // windowsMainService.ts: `--skip-add-to-recently-opened` (cli.ts sets it for the stdin file) and an open's
     // `noRecentEntry` keep them out.
     if !no_recent_entry && !args.iter().any(|arg| arg == "--skip-add-to-recently-opened") {
@@ -622,13 +628,26 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let last_active_bounds = last_active.and_then(|handle| handle.update(cx, |_, window, _| window.window_bounds()).ok());
     let default_bounds = windows_state::new_window_bounds(keybindings::OS, last_active_bounds, bounds, &open_windows, |key| settings.get_value(Some(key), &Overrides::default()));
     let settings = Arc::new(Mutex::new(settings));
-    // The workbench draws its own title bar, as the reference does with window.titleBarStyle custom (on Linux the
-    // desktop draws it under `native`).
-    let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
     let (display_id, window_bounds) = ui.and_then(|ui| windows_state::window_bounds(ui, cx)).map_or((None, default_bounds), |(display, bounds)| (Some(display), bounds));
     // window.ts `WindowMinimumSize`.
     let window_min_size = Some(size(px(400.), px(270.)));
-    let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, window_decorations, ..Default::default() };
+    #[cfg(target_os = "macos")]
+    let parent = tab_parent.filter(|_| options.tabbing_identifier.is_some()).and_then(|(handle, order)| {
+        handle.update(cx, |_, window, _| dialog::app_kit_window(window)).ok().flatten().map(|window| (window, order))
+    });
+    #[cfg(target_os = "macos")]
+    let (show, window_bounds) = if parent.is_some() {
+        // The group owns the frame and full-screen state. Attach before showing the window.
+        (false, gpui::WindowBounds::Windowed(window_bounds.get_bounds()))
+    } else {
+        (true, window_bounds)
+    };
+    let options = WindowOptions {
+        #[cfg(target_os = "macos")]
+        show,
+        window_bounds: Some(window_bounds), display_id, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized,
+        ..options
+    };
     perf::mark("code/willOpenNewWindow");
     perf::mark("code/willCreateCodeWindow");
     let window = {
@@ -781,11 +800,57 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
             })
         })?
     };
+    #[cfg(target_os = "macos")]
+    if let Some((parent, order)) = parent {
+        let child = window.update(cx, |_, window, _| dialog::ns_window(window))?;
+        if parent.tabbingIdentifier() == child.tabbingIdentifier() {
+            parent.addTabbedWindow_ordered(&child, order);
+        }
+        child.makeKeyAndOrderFront(None);
+    }
     if minimized {
         window.update(cx, |_, window, _| window.minimize_window())?;
     }
     perf::mark("code/didCreateCodeWindow");
     Ok(window)
+}
+
+/// windows.ts `defaultBrowserWindowOptions`: use the product's short name to opt into macOS window tabs.
+fn main_window_options(os: keybindings::Os, setting: impl Fn(&str) -> Option<serde_json::Value>) -> WindowOptions {
+    // window.ts `getTitleBarStyle`: tabs require the native title bar, including its buttons and drag region.
+    if os == keybindings::Os::Macintosh && setting("window.nativeTabs") == Some(json!(true)) {
+        return WindowOptions { tabbing_identifier: Some(product::name_short().to_owned()), ..Default::default() };
+    }
+    // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs).
+    let window_decorations = workbench::title_bar_style::window_options_decorations(setting("window.titleBarStyle") == Some(json!("native")));
+    let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
+    WindowOptions { titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_decorations, ..Default::default() }
+}
+
+/// windows.ts `defaultBrowserWindowOptions` and window.ts `getTitleBarStyle` (rscode#1157).
+#[test]
+fn native_tabs_require_system_window_decorations() {
+    use keybindings::Os;
+
+    let options = |os, value: Option<serde_json::Value>| main_window_options(os, |key| match key {
+        "window.nativeTabs" => value.clone(),
+        "window.titleBarStyle" => Some(json!("custom")),
+        _ => None,
+    });
+    for (os, value) in [(Os::Macintosh, None), (Os::Macintosh, Some(json!(false))), (Os::Macintosh, Some(json!("true"))), (Os::Linux, Some(json!(true))), (Os::Windows, Some(json!(true)))] {
+        let window = options(os, value);
+        assert_eq!(window.tabbing_identifier, None);
+        assert!(window.app_owns_titlebar_drag);
+        let titlebar = window.titlebar.unwrap();
+        assert!(titlebar.appears_transparent);
+        assert_eq!(titlebar.traffic_light_position, Some(point(px(10.), px(10.))));
+    }
+    let window = options(Os::Macintosh, Some(json!(true)));
+    assert_eq!(window.tabbing_identifier.as_deref(), Some(product::name_short()));
+    assert!(!window.app_owns_titlebar_drag);
+    let titlebar = window.titlebar.unwrap();
+    assert!(!titlebar.appears_transparent);
+    assert_eq!(titlebar.traffic_light_position, None);
 }
 
 /// package.json `version`, with `-<quality>` on a build that is not stable (`insider`), as gulpfile.vscode.ts writes it.

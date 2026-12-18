@@ -47,7 +47,8 @@ use objc2_app_kit::{
     NSTrackingAreaOptions, NSView, NSViewLayerContentsPlacement, NSViewLayerContentsRedrawPolicy,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSWindow,
     NSWindowAnimationBehavior, NSWindowButton, NSWindowCollectionBehavior, NSWindowOcclusionState,
-    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTitleVisibility, NSWorkspace,
+    NSWindowOrderingMode, NSWindowStyleMask, NSWindowTabbingMode, NSWindowTitleVisibility,
+    NSWindowUserTabbingPreference, NSWorkspace,
 };
 use objc2_core_graphics::CGColor;
 use objc2_foundation::{
@@ -94,12 +95,6 @@ const NSNormalWindowLevel: NSInteger = 0;
 const NSFloatingWindowLevel: NSInteger = 3;
 #[allow(non_upper_case_globals)]
 const NSPopUpWindowLevel: NSInteger = 101;
-#[derive(PartialEq)]
-pub(crate) enum UserTabbingPreference {
-    Never,
-    Always,
-    InFullScreen,
-}
 
 #[ctor(unsafe)]
 unsafe fn build_classes() {
@@ -519,6 +514,7 @@ unsafe fn build_window_class(name: &CStr, superclass: &AnyClass) -> *const AnyCl
             add_titlebar_accessory_view_controller as extern "C" fn(_, Sel, *mut AnyObject),
         );
 
+        // Let AppKit navigate the current tab order, including dragged tabs.
         decl.add_method(
             sel!(moveTabToNewWindow:),
             move_tab_to_new_window as extern "C" fn(_, Sel, *mut AnyObject),
@@ -527,16 +523,6 @@ unsafe fn build_window_class(name: &CStr, superclass: &AnyClass) -> *const AnyCl
         decl.add_method(
             sel!(mergeAllWindows:),
             merge_all_windows as extern "C" fn(_, Sel, *mut AnyObject),
-        );
-
-        decl.add_method(
-            sel!(selectNextTab:),
-            select_next_tab as extern "C" fn(_, Sel, *mut AnyObject),
-        );
-
-        decl.add_method(
-            sel!(selectPreviousTab:),
-            select_previous_tab as extern "C" fn(_, Sel, *mut AnyObject),
         );
 
         decl.add_method(
@@ -714,8 +700,6 @@ pub(crate) struct MacWindowState {
     pub(crate) simple_fullscreen_state: Option<SimpleFullscreenState>,
     move_tab_to_new_window_callback: Option<Box<dyn FnMut()>>,
     merge_all_windows_callback: Option<Box<dyn FnMut()>>,
-    select_next_tab_callback: Option<Box<dyn FnMut()>>,
-    select_previous_tab_callback: Option<Box<dyn FnMut()>>,
     toggle_tab_bar_callback: Option<Box<dyn FnMut()>>,
     activated_least_once: bool,
     closed: Arc<AtomicBool>,
@@ -1051,13 +1035,6 @@ impl MacWindow {
         let bounds = window_bounds.get_bounds();
         autoreleasepool(|_| unsafe {
             let renderer = renderer::new_renderer(renderer_context, false, use_display_p3)?;
-            let allows_automatic_window_tabbing = tabbing_identifier.is_some();
-            if allows_automatic_window_tabbing {
-                let () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: Bool::YES];
-            } else {
-                let () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: Bool::NO];
-            }
-
             let mut style_mask;
             if let Some(titlebar) = titlebar.as_ref() {
                 style_mask = NSWindowStyleMask::Closable | NSWindowStyleMask::Titled;
@@ -1128,15 +1105,28 @@ impl MacWindow {
                 ),
             );
 
+            // bounds() includes the title bar. Restore the content size without changing the
+            // top-left point used to position the frame (rscode#1180).
+            let mut content_rect = window_rect;
+            if tabbing_identifier.is_some()
+                && !style_mask.contains(NSWindowStyleMask::FullSizeContentView)
+            {
+                content_rect.size =
+                    NSWindow::contentRectForFrameRect_styleMask(window_rect, style_mask, marker).size;
+            }
+
             let native_window: *mut AnyObject = msg_send![
                 native_window,
-                initWithContentRect: window_rect,
+                initWithContentRect: content_rect,
                 styleMask: style_mask,
                 backing: NSBackingStoreType::Buffered,
                 defer: Bool::NO,
                 screen: target_screen.as_deref()
             ];
             assert!(!native_window.is_null());
+            // SAFETY: initWithContentRect returned a live NSWindow on the main thread.
+            let ns_window = &*native_window.cast::<NSWindow>();
+            configure_tabbing(ns_window, tabbing_identifier.as_deref());
             #[expect(
                 deprecated,
                 reason = "File-drop decoding expects a property-list array of paths; replacing NSFilenamesPboardType requires migrating both registration and decoding to file URLs"
@@ -1238,8 +1228,6 @@ impl MacWindow {
                     simple_fullscreen_state: None,
                     move_tab_to_new_window_callback: None,
                     merge_all_windows_callback: None,
-                    select_next_tab_callback: None,
-                    select_previous_tab_callback: None,
                     toggle_tab_bar_callback: None,
                     activated_least_once: false,
                     closed: Arc::new(AtomicBool::new(false)),
@@ -1342,13 +1330,6 @@ impl MacWindow {
                         let _: () = msg_send![native_window, setAcceptsMouseMovedEvents: Bool::NO];
                         add_mouse_tracking_area(tracking_view);
                     }
-
-                    if let Some(tabbing_identifier) = tabbing_identifier {
-                        let tabbing_id = ns_string(tabbing_identifier.as_str());
-                        let _: () = msg_send![native_window, setTabbingIdentifier: tabbing_id];
-                    } else {
-                        let _: () = msg_send![native_window, setTabbingIdentifier:ptr::null_mut::<AnyObject>()];
-                    }
                 }
                 WindowKind::PopUp | WindowKind::AnchoredPopup(_) => {
                     add_mouse_tracking_area(tracking_view);
@@ -1378,33 +1359,32 @@ impl MacWindow {
                 }
             }
 
-            if allows_automatic_window_tabbing
+            // Native title bars use AppKit's automatic grouping. Only full-size content
+            // needs GPUI to join the main window explicitly.
+            if show
+                && tabbing_identifier.is_some()
+                && style_mask.contains(NSWindowStyleMask::FullSizeContentView)
                 && !main_window.is_null()
                 && main_window != native_window
             {
-                let main_window_is_fullscreen = (&*main_window.cast::<NSWindow>())
-                    .styleMask()
-                    .contains(NSWindowStyleMask::FullScreen);
-                let user_tabbing_preference = Self::get_user_tabbing_preference()
-                    .unwrap_or(UserTabbingPreference::InFullScreen);
-                let should_add_as_tab = user_tabbing_preference == UserTabbingPreference::Always
-                    || user_tabbing_preference == UserTabbingPreference::InFullScreen
+                // SAFETY: AppKit returned its current main window on the main thread.
+                let main = &*main_window.cast::<NSWindow>();
+                let main_window_is_fullscreen = main.styleMask().contains(NSWindowStyleMask::FullScreen);
+                let preference = NSWindow::userTabbingPreference(marker);
+                let should_add_as_tab = preference == NSWindowUserTabbingPreference::Always
+                    || preference == NSWindowUserTabbingPreference::InFullScreen
                         && main_window_is_fullscreen;
 
-                if should_add_as_tab {
-                    let main_window_can_tab: Bool =
-                        msg_send![main_window, respondsToSelector: sel!(addTabbedWindow:ordered:)];
-                    let main_window_visible: Bool = msg_send![main_window, isVisible];
+                if should_add_as_tab
+                    && main.isVisible()
+                    && main.tabbingMode() != NSWindowTabbingMode::Disallowed
+                    && main.tabbingIdentifier() == ns_window.tabbingIdentifier()
+                {
+                    main.addTabbedWindow_ordered(ns_window, NSWindowOrderingMode::Above);
 
-                    if main_window_can_tab == Bool::YES && main_window_visible == Bool::YES {
-                        let _: () = msg_send![main_window, addTabbedWindow: native_window, ordered: NSWindowOrderingMode::Above];
-
-                        // Ensure the window is visible immediately after adding the tab, since the tab bar is updated with a new entry at this point.
-                        // Note: Calling orderFront here can break fullscreen mode (makes fullscreen windows exit fullscreen), so only do this if the main window is not fullscreen.
-                        if !main_window_is_fullscreen {
-                            let _: () =
-                                msg_send![native_window, orderFront: ptr::null_mut::<AnyObject>()];
-                        }
+                    // Ordering a full-screen window to the front can leave full screen.
+                    if !main_window_is_fullscreen {
+                        let _: () = msg_send![native_window, orderFront: ptr::null_mut::<AnyObject>()];
                     }
                 }
             }
@@ -1421,7 +1401,12 @@ impl MacWindow {
             // the window position might be incorrect if the main screen (the screen that contains the window that has focus)
             //  is different from the primary screen.
             // A maximized window was positioned before it was zoomed.
-            if !is_maximized {
+            // Only a shared frame belongs to the group. A separate window still needs its
+            // requested position even if another workbench is active.
+            if !is_maximized
+                && !(tabbing_identifier.is_some()
+                    && ns_window.tabbedWindows().is_some_and(|tabs| tabs.count() > 1))
+            {
                 let _: () = msg_send![native_window, setFrameTopLeftPoint: window_rect.origin];
             }
             {
@@ -1469,26 +1454,15 @@ impl MacWindow {
             window_handles
         }
     }
+}
 
-    pub(crate) fn get_user_tabbing_preference() -> Option<UserTabbingPreference> {
-        unsafe {
-            let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
-            let domain = ns_string("NSGlobalDomain");
-            let key = ns_string("AppleWindowTabbingMode");
-
-            let dict: *mut AnyObject = msg_send![defaults, persistentDomainForName: domain];
-            let value: *mut AnyObject = if !dict.is_null() {
-                msg_send![dict, objectForKey: key]
-            } else {
-                ptr::null_mut::<AnyObject>()
-            };
-
-            match value.to_str() {
-                "manual" => Some(UserTabbingPreference::Never),
-                "always" => Some(UserTabbingPreference::Always),
-                _ => Some(UserTabbingPreference::InFullScreen),
-            }
-        }
+// Tabbing is a per-window choice. A popup must never disable tabs for the entire app.
+fn configure_tabbing(window: &NSWindow, identifier: Option<&str>) {
+    if let Some(identifier) = identifier {
+        window.setTabbingIdentifier(&NSString::from_str(identifier));
+        window.setTabbingMode(NSWindowTabbingMode::Automatic);
+    } else {
+        window.setTabbingMode(NSWindowTabbingMode::Disallowed);
     }
 }
 
@@ -1642,22 +1616,9 @@ impl PlatformWindow for MacWindow {
 
     fn set_tabbing_identifier(&self, tabbing_identifier: Option<String>) {
         let native_window = self.0.lock().native_window;
-        unsafe {
-            let allows_automatic_window_tabbing = tabbing_identifier.is_some();
-            if allows_automatic_window_tabbing {
-                let () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: Bool::YES];
-            } else {
-                let () = msg_send![class!(NSWindow), setAllowsAutomaticWindowTabbing: Bool::NO];
-            }
-
-            if let Some(tabbing_identifier) = tabbing_identifier {
-                let tabbing_id = ns_string(tabbing_identifier.as_str());
-                let _: () = msg_send![native_window, setTabbingIdentifier: tabbing_id];
-            } else {
-                let _: () =
-                    msg_send![native_window, setTabbingIdentifier:ptr::null_mut::<AnyObject>()];
-            }
-        }
+        // SAFETY: MacWindow owns the NSWindow and GPUI calls this on the main thread.
+        let window = unsafe { &*native_window.cast::<NSWindow>() };
+        configure_tabbing(window, tabbing_identifier.as_deref());
     }
 
     fn native_window_state(&self) -> Option<Vec<u8>> {
@@ -2268,14 +2229,6 @@ impl PlatformWindow for MacWindow {
 
     fn on_merge_all_windows(&self, callback: Box<dyn FnMut()>) {
         self.0.as_ref().lock().merge_all_windows_callback = Some(callback);
-    }
-
-    fn on_select_next_tab(&self, callback: Box<dyn FnMut()>) {
-        self.0.as_ref().lock().select_next_tab_callback = Some(callback);
-    }
-
-    fn on_select_previous_tab(&self, callback: Box<dyn FnMut()>) {
-        self.0.as_ref().lock().select_previous_tab_callback = Some(callback);
     }
 
     fn on_toggle_tab_bar(&self, callback: Box<dyn FnMut()>) {
@@ -4433,10 +4386,16 @@ extern "C" fn add_titlebar_accessory_view_controller(
     _: Sel,
     view_controller: *mut AnyObject,
 ) {
+    // SAFETY: AppKit calls this NSWindow override on the main thread with a live accessory controller.
     unsafe {
         let _: () = msg_send![super(this, class!(NSWindow)), addTitlebarAccessoryViewController: view_controller];
 
-        // Hide the native tab bar and set its height to 0, since we render our own.
+        // Full-size content draws its own tabs. Native title bars belong to AppKit.
+        let style_mask: NSWindowStyleMask = msg_send![this, styleMask];
+        if !style_mask.contains(NSWindowStyleMask::FullSizeContentView) {
+            return;
+        }
+
         let accessory_view: *mut AnyObject = msg_send![view_controller, view];
         let _: () = msg_send![accessory_view, setHidden: Bool::YES];
         let mut frame: NSRect = msg_send![accessory_view, frame];
@@ -4471,26 +4430,6 @@ extern "C" fn merge_all_windows(this: &AnyObject, _: Sel, _: *mut AnyObject) {
             callback();
             window_state.lock().merge_all_windows_callback = Some(callback);
         }
-    }
-}
-
-extern "C" fn select_next_tab(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
-    let window_state = unsafe { get_window_state(this) };
-    let mut lock = window_state.as_ref().lock();
-    if let Some(mut callback) = lock.select_next_tab_callback.take() {
-        drop(lock);
-        callback();
-        window_state.lock().select_next_tab_callback = Some(callback);
-    }
-}
-
-extern "C" fn select_previous_tab(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
-    let window_state = unsafe { get_window_state(this) };
-    let mut lock = window_state.as_ref().lock();
-    if let Some(mut callback) = lock.select_previous_tab_callback.take() {
-        drop(lock);
-        callback();
-        window_state.lock().select_previous_tab_callback = Some(callback);
     }
 }
 

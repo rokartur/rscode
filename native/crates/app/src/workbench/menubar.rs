@@ -72,6 +72,7 @@ pub struct Menubar {
     pub recent_workspaces: usize,
     /// The Window menu's Always on Top check.
     pub always_on_top: bool,
+    pub native_tabs: bool,
     /// `getUpdateMenuItems`: the app menu's update item after About, its title, command and enablement.
     pub update_item: Option<(String, &'static str, bool)>,
 }
@@ -175,7 +176,7 @@ impl Workbench {
             State::Ready { .. } => Some((main_label("miRestartToUpdate", "Restart to &&Update"), "update.restartToUpdate", true)),
             State::Uninitialized | State::Disabled(_) | State::Downloaded { .. } | State::Restarting { .. } => None,
         };
-        Menubar { menus, keybindings, recent, recent_workspaces, always_on_top, update_item }
+        Menubar { menus, keybindings, recent, recent_workspaces, always_on_top, native_tabs: self.native_tabs, update_item }
     }
 
     /// `updateMenubar`: `menuUpdater` updates the menu 200 ms later. Every render asks, so a frame does not build the
@@ -515,11 +516,24 @@ fn native_menus(menubar: &Menubar, cx: &App) -> (Vec<Menu>, Vec<KeyBinding>) {
     let mut menus = vec![Menu::new(name).items(app_items)];
     // menubar.ts `setMacWindowMenu`: fix_up_app_kit_menus makes it the windows menu and adds the AppKit role items.
     let window_menu = |key_equivalents: &mut Vec<KeyBinding>| {
-        Menu::new(main_label("mWindow", "Window")).items([
+        let mut items = vec![
             native_command("workbench.action.toggleWindowAlwaysOnTop", &main_label("mAlwaysOnTop", "Always on Top"), true, menubar.always_on_top, menubar, key_equivalents, cx),
             MenuItem::separator(),
             native_command("workbench.action.switchWindow", &main_label("miSwitchWindow", "Switch &&Window..."), true, false, menubar, key_equivalents, cx),
-        ])
+        ];
+        if menubar.native_tabs {
+            items.push(MenuItem::separator());
+            for (id, key, label) in [
+                ("workbench.action.newWindowTab", "mNewTab", "New Tab"),
+                ("workbench.action.showPreviousWindowTab", "mShowPreviousTab", "Show Previous Tab"),
+                ("workbench.action.showNextWindowTab", "mShowNextTab", "Show Next Tab"),
+                ("workbench.action.moveWindowTabToNewWindow", "mMoveTabToNewWindow", "Move Tab to New Window"),
+                ("workbench.action.mergeAllWindowTabs", "mMergeAllWindows", "Merge All Windows"),
+            ] {
+                items.push(native_command(id, &main_label(key, label), true, false, menubar, key_equivalents, cx));
+            }
+        }
+        Menu::new(main_label("mWindow", "Window")).items(items)
     };
     for (title, actions) in &menubar.menus {
         match title.as_str() {

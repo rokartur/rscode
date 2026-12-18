@@ -734,7 +734,8 @@ impl Platform for MacPlatform {
             renderer_context,
             self.1,
         )?;
-        if is_fullscreen {
+        // A tab can already be in the full-screen group when MacWindow::open returns.
+        if is_fullscreen && !window.is_fullscreen() {
             window.toggle_fullscreen();
         }
         Ok(Box::new(window))
