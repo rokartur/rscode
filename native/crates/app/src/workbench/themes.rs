@@ -415,11 +415,15 @@ impl Workbench {
             editor.model.borrow_mut().document.tokens.theme_changed();
         }
         self.restyle_webviews();
-        // A theme or a customization can turn the glass on or off; main.rs sets it when the window opens.
+        // A theme or a customization can turn the glass on or off; main.rs sets it when the window opens. Deferred:
+        // this runs inside the workbench's own update (a Settings edit, the glass menu, the theme picker), and
+        // updating its window here would lease the entity a second time ("cannot update ... already being updated").
         let background = if self.theme.glass() { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque };
-        for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
-            let _ = handle.update(cx, |_, window, _| window.set_background_appearance(background));
-        }
+        cx.defer(move |cx| {
+            for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
+                let _ = handle.update(cx, |_, window, _| window.set_background_appearance(background));
+            }
+        });
         if self.theme.glass() && let Some(strength) = glass_blur {
             set_kwin_blur_strength(strength);
         }

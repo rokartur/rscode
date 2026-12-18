@@ -409,6 +409,32 @@ fn defining_a_border_color_moves_nothing(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A Settings edit, the glass menu and the theme picker all call `customize_theme` inside the workbench's own
+/// update; re-leasing its window there panicked ("cannot update rscode::workbench::Workbench while it is already
+/// being updated"), so the appearance sync is deferred to the end of the effect cycle.
+#[gpui::test]
+fn customizing_the_theme_inside_a_workbench_update_does_not_lease_it_twice(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let mut extensions = Vec::new();
+    for entry in std::fs::read_dir(app_root.join("extensions")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.file_name().unwrap().to_string_lossy().starts_with("theme-") {
+            extensions.push(scan_extension(&path, true).unwrap());
+        }
+    }
+    let theme = load_theme(&extensions, "Dark 2026").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-customize-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (sender, _messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(sender), cx));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| workbench.customize_theme(cx));
+    cx.run_until_parked();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn localized_icon_theme_entries_keep_contributed_labels_and_settings_ids() {
     use crate::quick_input::Entry;
