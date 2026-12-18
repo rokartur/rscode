@@ -354,3 +354,30 @@ fn the_editor_actions_toggle_restores_the_hidden_location(cx: &mut TestAppContex
     assert!(!menu(cx).iter().any(|title| title.starts_with("Editor Actions")), "tabs with the default location hold the actions");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// layoutActions.ts and auxiliaryBarActions.ts `MenuId.LayoutControlMenu` (rscode#1193): with the Primary Side Bar on
+/// the right its toggle comes last and the Secondary Side Bar's first, each with the icon of its side.
+#[gpui::test]
+fn the_side_bar_toggles_follow_the_side_bar_location(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-title-bar-toggles-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    let order = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let left = |selector: &'static str, cx: &mut VisualTestContext| cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn")).left();
+        let side_bar = left("workbench.action.toggleSidebarVisibility", cx);
+        let panel = left("workbench.action.togglePanel", cx);
+        let auxiliary_bar = left("workbench.action.toggleAuxiliaryBar", cx);
+        (side_bar < panel, panel < auxiliary_bar)
+    };
+    assert_eq!(order(cx), (true, true), "on the left: Primary Side Bar, Panel, Secondary Side Bar");
+    workbench.update(cx, |workbench, _| workbench.update_setting("workbench.sideBar.location", json!("right")));
+    assert_eq!(order(cx), (false, false), "on the right: Secondary Side Bar, Panel, Primary Side Bar");
+    std::fs::remove_dir_all(dir).unwrap();
+}

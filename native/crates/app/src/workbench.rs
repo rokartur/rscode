@@ -1644,12 +1644,24 @@ impl Workbench {
             editor_action_items = self.editor_title_primary_actions(Some(actions_bar), foreground, &context, window, cx);
             editor_action_items.push(div().w(px(1.)).h(px(16.)).my(px(3.)).mx(px(4.)).bg(disabled).into_any_element());
         }
-        let side_bar_toggle = if self.side_bar_visible() { "layout-sidebar-left" } else { "layout-sidebar-left-off" };
+        // layoutActions.ts and auxiliaryBarActions.ts: with `workbench.sideBar.location` right the Primary Side Bar's
+        // toggle is last (order 2) with the right panel icons and the Secondary Side Bar's first (order 0) with the left
+        // ones, so each toggle stays on the side of its part (rscode#1193).
+        let side_bar_right = self.setting("workbench.sideBar.location") == "right";
+        let toggle_icon = |left: bool, visible: bool| match (left, visible) {
+            (true, true) => "layout-sidebar-left",
+            (true, false) => "layout-sidebar-left-off",
+            (false, true) => "layout-sidebar-right",
+            (false, false) => "layout-sidebar-right-off",
+        };
+        let side_bar_toggle = (toggle_icon(!side_bar_right, self.side_bar_visible()), "Toggle Primary Side Bar", "workbench.action.toggleSidebarVisibility");
+        let auxiliary_bar_toggle = (toggle_icon(side_bar_right, self.is_part_visible(layout::Part::AuxiliaryBar)), "Toggle Secondary Side Bar", "workbench.action.toggleAuxiliaryBar");
+        let (first_toggle, last_toggle) = if side_bar_right { (auxiliary_bar_toggle, side_bar_toggle) } else { (side_bar_toggle, auxiliary_bar_toggle) };
         let mut layout_actions = vec![
             ("layout", "Customize Layout...", "workbench.action.customizeLayout"),
-            (side_bar_toggle, "Toggle Primary Side Bar", "workbench.action.toggleSidebarVisibility"),
+            first_toggle,
             (if self.is_part_visible(layout::Part::Panel) { "layout-panel" } else { "layout-panel-off" }, "Toggle Panel", "workbench.action.togglePanel"),
-            (if self.is_part_visible(layout::Part::AuxiliaryBar) { "layout-sidebar-right" } else { "layout-sidebar-right-off" }, "Toggle Secondary Side Bar", "workbench.action.toggleAuxiliaryBar"),
+            last_toggle,
         ];
         // windowActions.ts `DisableWindowAlwaysOnTopAction` (1.150.0, #349285): the main window shows it, order -1, only
         // while it is on top.
