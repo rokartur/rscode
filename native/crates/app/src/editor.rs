@@ -1081,6 +1081,9 @@ pub struct EditorGroup {
     pub opened_first_editor: Option<u32>,
     /// `workbench.editor.enablePreview` is off: editorGroupView.ts `openEditor` pins every editor it opens.
     pub previews_disabled: bool,
+    /// The editors opened since the workbench last looked, as (group, model id): editorsObserver.ts checks
+    /// `workbench.editor.limit` on each `GroupModelChangeKind.EDITOR_OPEN`.
+    pub opened: Vec<(u32, u32)>,
 }
 
 impl EditorGroup {
@@ -1610,6 +1613,7 @@ impl EditorGroup {
             let source = self.active_tab().expect("copied from the active tab").model_id;
             self.copy_side_by_side(source, copy.model_id);
             group.recent.push(copy.model_id);
+            self.opened.push((id, copy.model_id));
             group.editors.push(copy);
             self.opened_first_editor = Some(id);
         }
@@ -1817,6 +1821,7 @@ impl EditorGroup {
             editor.preview = false;
         }
         self.restore_view_state(&mut editor);
+        self.opened.push((self.id, editor.model_id));
         let preview_index = self.editors.iter().position(|editor| editor.preview).filter(|_| preview);
         let index = match preview_index {
             Some(index) => {
@@ -1855,6 +1860,7 @@ impl EditorGroup {
         self.restore_view_state(&mut editor);
         let index = self.open_index(false);
         let id = editor.model_id;
+        self.opened.push((self.id, id));
         self.editors.insert(index, editor);
         if self.recent.is_empty() {
             self.activate(index);

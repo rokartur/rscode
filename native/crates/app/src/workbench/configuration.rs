@@ -257,6 +257,9 @@ impl Workbench {
         if affects(change, "workbench.editor.enablePreview") {
             self.editors.set_previews_disabled(self.setting("workbench.editor.enablePreview") == false);
         }
+        if affects(change, "workbench.editor.limit") {
+            self.editor_limit_changed(cx);
+        }
         if affects(change, "scm.repositories.selectionMode") {
             self.scm_selection_mode_changed();
         }

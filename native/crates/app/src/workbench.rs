@@ -1405,6 +1405,7 @@ impl Workbench {
 
     /// A terminal reveal can keep input in a different visible pane. Use its owner throughout the update.
     fn editors_changed_with_terminal(&mut self, terminal: Option<u32>, cx: &mut Context<Self>) {
+        self.ensure_opened_editors_limit();
         if std::mem::take(&mut self.editors.closed_last_editor) {
             self.close_group_if_empty(self.editors.id);
         }
