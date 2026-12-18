@@ -486,6 +486,44 @@ fn the_disable_flags_come_from_the_window_s_own_command_line() {
     assert_eq!(of(&["code"]), (false, Vec::new()));
 }
 
+/// windows.ts `defaultBrowserWindowOptions`: use the product's short name to opt into macOS window tabs.
+fn main_window_options(os: keybindings::Os, setting: impl Fn(&str) -> Option<serde_json::Value>) -> WindowOptions {
+    // window.ts `getTitleBarStyle`: tabs require the native title bar, including its buttons and drag region.
+    if os == keybindings::Os::Macintosh && setting("window.nativeTabs") == Some(json!(true)) {
+        return WindowOptions { tabbing_identifier: Some(product::name_short().to_owned()), ..Default::default() };
+    }
+    // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs).
+    let window_decorations = workbench::title_bar_style::window_options_decorations(setting("window.titleBarStyle") == Some(json!("native")));
+    let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
+    WindowOptions { titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_decorations, ..Default::default() }
+}
+
+/// windows.ts `defaultBrowserWindowOptions` and window.ts `getTitleBarStyle` (rscode#1157).
+#[test]
+fn native_tabs_use_the_product_identifier_and_native_title_bar_only_on_macos() {
+    use keybindings::Os;
+
+    let options = |os, value: Option<serde_json::Value>| main_window_options(os, |key| match key {
+        "window.nativeTabs" => value.clone(),
+        "window.titleBarStyle" => Some(json!("custom")),
+        _ => None,
+    });
+    for (os, value) in [(Os::Macintosh, None), (Os::Macintosh, Some(json!(false))), (Os::Macintosh, Some(json!("true"))), (Os::Linux, Some(json!(true))), (Os::Windows, Some(json!(true)))] {
+        let window = options(os, value);
+        assert_eq!(window.tabbing_identifier, None);
+        assert!(window.app_owns_titlebar_drag);
+        let titlebar = window.titlebar.unwrap();
+        assert!(titlebar.appears_transparent);
+        assert_eq!(titlebar.traffic_light_position, Some(point(px(10.), px(10.))));
+    }
+    let window = options(Os::Macintosh, Some(json!(true)));
+    assert_eq!(window.tabbing_identifier.as_deref(), Some(product::name_short()));
+    assert!(!window.app_owns_titlebar_drag);
+    let titlebar = window.titlebar.unwrap();
+    assert!(!titlebar.appears_transparent);
+    assert_eq!(titlebar.traffic_light_position, None);
+}
+
 /// `open_window` from a window's command: a failure is logged, the other windows stay.
 pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
     if let Err(error) = open_window(request, cx) {
@@ -564,8 +602,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let mut settings = load_settings(&extensions);
     perf::mark("code/didInitWorkspaceService");
     let setting = |key: &str| settings.get_value(Some(key), &Overrides::default());
-    // Linux: `window.titleBarStyle` custom opens the window without the desktop's title bar (title_bar_style.rs).
-    let window_decorations = workbench::title_bar_style::window_options_decorations(setting("window.titleBarStyle") == Some(json!("native")));
+    let options = main_window_options(keybindings::OS, setting);
     // windowsMainService.ts: `--skip-add-to-recently-opened` (cli.ts sets it for the stdin file) and an open's
     // `noRecentEntry` keep them out.
     if !no_recent_entry && !args.iter().any(|arg| arg == "--skip-add-to-recently-opened") {
@@ -622,13 +659,10 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let last_active_bounds = last_active.and_then(|handle| handle.update(cx, |_, window, _| window.window_bounds()).ok());
     let default_bounds = windows_state::new_window_bounds(keybindings::OS, last_active_bounds, bounds, &open_windows, |key| settings.get_value(Some(key), &Overrides::default()));
     let settings = Arc::new(Mutex::new(settings));
-    // The workbench draws its own title bar, as the reference does with window.titleBarStyle custom (on Linux the
-    // desktop draws it under `native`).
-    let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
     let (display_id, window_bounds) = ui.and_then(|ui| windows_state::window_bounds(ui, cx)).map_or((None, default_bounds), |(display, bounds)| (Some(display), bounds));
     // window.ts `WindowMinimumSize`.
     let window_min_size = Some(size(px(400.), px(270.)));
-    let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, window_decorations, ..Default::default() };
+    let options = WindowOptions { window_bounds: Some(window_bounds), display_id, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, ..options };
     perf::mark("code/willOpenNewWindow");
     perf::mark("code/willCreateCodeWindow");
     let window = {
