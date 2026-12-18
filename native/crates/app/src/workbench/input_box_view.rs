@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, ElementInputHandler, FocusHandle, Font, KeyDownEvent, MouseButton, MouseDownEvent, Modifiers, MouseMoveEvent, ShapedLine, Task, TextRun, UTF16Selection, UnderlineStyle,
+    Context, ElementInputHandler, FocusHandle, Font, KeyDownEvent, MouseButton, MouseDownEvent, Modifiers, MouseMoveEvent, Pixels, ShapedLine, Task, TextRun, UTF16Selection, UnderlineStyle,
     Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
@@ -105,14 +105,20 @@ pub struct InputView {
     /// On the executor's clock, which the blink timer runs on: a test's clock in tests.
     caret_moved: Instant,
     blink: Option<Task<()>>,
+    /// The caret's char offset while it shows at the end of a wrapped row, not at the start of the next one, which is the
+    /// same offset (the view position's affinity).
+    row_end: Option<usize>,
     /// The shaped text, its window position, and the scroll that keeps the caret visible.
     text: Rc<RefCell<InputText>>,
 }
 
 #[derive(Default)]
 struct InputText {
-    /// Each line of the value (the find widget's textarea holds several) with its char offset into the value.
+    /// Each row of the value (the find widget's textarea holds several lines, the SCM input wraps them) with its char
+    /// offset into the value.
     lines: Vec<(usize, ShapedLine)>,
+    /// How the lines wrapped into the rows.
+    wrap: Option<InputWrap>,
     left: f32,
     /// The window y of the first line's top, and the distance between lines.
     top: f32,
@@ -121,27 +127,120 @@ struct InputText {
     scroll_y: f32,
 }
 
+/// The wrapping of an input that is a code editor with `wordWrap`, as it was last drawn.
+#[derive(Clone, PartialEq)]
+struct InputWrap {
+    font: Font,
+    font_size: Pixels,
+    width: Pixels,
+}
+
+/// `editor.wordWrap`.
+#[derive(Clone, Copy, PartialEq)]
+enum WordWrap {
+    Off,
+    On,
+    Column,
+    Bounded,
+}
+
+impl InputWrap {
+    /// The SCM input's wrapping in a text box `box_width` wide. editorOptions.ts `EditorLayoutInfoComputer`: `on` wraps at
+    /// the content width less the (hidden) 14px scrollbar and 2px for the cursor, in whole
+    /// `typicalHalfwidthCharacterWidth`s, `wordWrapColumn` at 80 of them (scmInput.ts does not pass the setting on) and
+    /// `bounded` at the smaller. The content starts at the 6px `lineDecorationsWidth` and reaches the editor's right edge,
+    /// 6px past the text box.
+    fn new(mode: WordWrap, box_width: f32, font: Font, font_size: Pixels, window: &Window) -> Option<InputWrap> {
+        let run = TextRun { len: 1, font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let half_width = f32::from(window.text_system().shape_line("n".into(), font_size, &[run], None).width());
+        let viewport_column = ((box_width + 6. - 14. - 2.) / half_width).floor().max(1.);
+        let column = match mode {
+            WordWrap::Off => return None,
+            WordWrap::On => viewport_column,
+            WordWrap::Column => 80.,
+            WordWrap::Bounded => viewport_column.min(80.),
+        };
+        Some(InputWrap { font, font_size, width: px((column * half_width).round()) })
+    }
+
+    /// domLineBreaksComputer.ts (`wrappingStrategy: advanced`): the rows Chromium breaks `line` into.
+    fn rows<'a>(&self, line: &'a str, window: &Window) -> Vec<&'a str> {
+        if line.is_empty() {
+            return vec![line];
+        }
+        let run = TextRun { len: line.len(), font: self.font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let shaped = window.text_system().shape_text(line.to_owned().into(), self.font_size, &[run], Some(self.width), None).unwrap_or_default();
+        let Some(shaped) = shaped.first() else { return vec![line] };
+        let mut rows = Vec::new();
+        let mut start = 0;
+        for boundary in shaped.wrap_boundaries() {
+            let end = shaped.runs()[boundary.run_ix].glyphs[boundary.glyph_ix].index;
+            rows.push(&line[start..end]);
+            start = end;
+        }
+        rows.push(&line[start..]);
+        rows
+    }
+}
+
 impl InputText {
-    /// The line holding the char at `index`, and the index's byte offset in it.
-    fn line_of(&self, index: usize) -> Option<(usize, &ShapedLine, usize)> {
+    /// The char offset after row `row`, when the line goes on in the next row.
+    fn wraps_at(&self, row: usize) -> Option<usize> {
+        let (start, line) = self.lines.get(row)?;
+        let end = start + line.text.chars().count();
+        self.lines.get(row + 1).is_some_and(|(next, _)| *next == end).then_some(end)
+    }
+
+    /// The row the caret at `index` shows in; at a wrap, the next one unless `row_end` keeps it at the row's end.
+    fn row_of(&self, index: usize, row_end: Option<usize>) -> Option<usize> {
         let row = self.lines.iter().rposition(|(start, _)| *start <= index)?;
+        let at_end = row_end == Some(index) && row > 0 && self.wraps_at(row - 1) == Some(index);
+        Some(if at_end { row - 1 } else { row })
+    }
+
+    /// The line holding the char at `index`, and the index's byte offset in it.
+    fn line_of(&self, index: usize, row_end: Option<usize>) -> Option<(usize, &ShapedLine, usize)> {
+        let row = self.row_of(index, row_end)?;
         let (start, line) = &self.lines[row];
         let byte = line.text.char_indices().nth(index - start).map_or(line.text.len(), |(byte, _)| byte);
         Some((row, line, byte))
     }
 
-    /// The char offset closest to a window point.
-    fn index_at(&self, x: f32, y: f32) -> usize {
+    /// The char offset closest to a window point, and the `row_end` of a caret there.
+    fn index_at(&self, x: f32, y: f32) -> (usize, Option<usize>) {
         let row = ((y - self.top) / self.line_height).floor().max(0.) as usize;
-        let Some((start, line)) = self.lines.get(row.min(self.lines.len().saturating_sub(1))) else { return 0 };
+        let row = row.min(self.lines.len().saturating_sub(1));
+        let Some((start, line)) = self.lines.get(row) else { return (0, None) };
         let byte = line.closest_index_for_x(px(x - self.left + self.scroll));
-        start + line.text[..byte.min(line.text.len())].chars().count()
+        let index = start + line.text[..byte.min(line.text.len())].chars().count();
+        (index, self.wraps_at(row).filter(|end| *end == index))
+    }
+
+    /// Home and End with wrapped rows (cursorMoveCommands.ts `_moveToLineStart`, `_moveToLineEnd`): the edge of the caret's
+    /// row, and from there the line's. The char offset and its `row_end`.
+    fn row_edge(&self, caret: usize, row_end: Option<usize>, end: bool) -> Option<(usize, Option<usize>)> {
+        let row = self.row_of(caret, row_end)?;
+        let row_length = |row: usize| self.lines[row].1.text.chars().count();
+        if end {
+            let edge = self.lines[row].0 + row_length(row);
+            if caret != edge {
+                return Some((edge, self.wraps_at(row)));
+            }
+            let last = (row..self.lines.len()).find(|row| self.wraps_at(*row).is_none())?;
+            return Some((self.lines[last].0 + row_length(last), None));
+        }
+        let edge = self.lines[row].0;
+        if caret != edge {
+            return Some((edge, None));
+        }
+        let first = (0..=row).rev().find(|row| *row == 0 || self.wraps_at(*row - 1).is_none())?;
+        Some((self.lines[first].0, None))
     }
 }
 
 impl Default for InputView {
     fn default() -> Self {
-        InputView { marked: None, selecting: false, caret_moved: Instant::now(), blink: None, text: Rc::default() }
+        InputView { marked: None, selecting: false, caret_moved: Instant::now(), blink: None, row_end: None, text: Rc::default() }
     }
 }
 
@@ -151,6 +250,7 @@ impl InputView {
         self.marked = None;
         self.selecting = false;
         self.blink = None;
+        self.row_end = None;
         self.text = Rc::default();
     }
 
@@ -160,6 +260,13 @@ impl InputView {
         move |value, index| x_of_char(&text.borrow(), value, index)
     }
 
+    /// `InputText::row_edge` of an input that wraps.
+    fn wrapped_row_edge(&self, caret: usize, end: bool) -> Option<(usize, Option<usize>)> {
+        let text = self.text.borrow();
+        text.wrap.as_ref()?;
+        text.row_edge(caret, self.row_end, end)
+    }
+
     /// The x of the char at `index` of `value` from the input's left edge, as last painted.
     pub fn x_of_char(&self, value: &str, index: usize) -> f32 {
         x_of_char(&self.text.borrow(), value, index)
@@ -167,7 +274,7 @@ impl InputView {
 }
 
 fn x_of_char(text: &InputText, value: &str, index: usize) -> f32 {
-    let Some((_, line, byte)) = text.line_of(index.min(value.chars().count())) else { return 0. };
+    let Some((_, line, byte)) = text.line_of(index.min(value.chars().count()), None) else { return 0. };
     f32::from(line.x_for_index(byte)) - text.scroll
 }
 
@@ -382,6 +489,7 @@ impl Workbench {
     /// Runs `edit` on the element's value and restarts the caret blink.
     pub(super) fn edit_input_box(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>, edit: impl FnOnce(&mut InputBox)) -> Outcome {
         self.input_view_mut(id).caret_moved = cx.background_executor().now();
+        self.input_view_mut(id).row_end = None;
         match id {
             InputId::QuickInput => {
                 let before = self.quick_inputs.current().map(|input| input.input_box.value.clone());
@@ -669,6 +777,21 @@ impl Workbench {
             return;
         }
         let extend = modifiers.shift;
+        let row_edge = match keystroke.key.as_str() {
+            "home" => Some(false),
+            "end" => Some(true),
+            "left" if line => Some(false),
+            "right" if line => Some(true),
+            _ => None,
+        };
+        if let Some(end) = row_edge
+            && let Some(caret) = self.input_box(id).map(|input| input.selection.1)
+            && let Some((target, row_end)) = self.input_view(id).wrapped_row_edge(caret, end)
+        {
+            cx.stop_propagation();
+            self.move_input_caret(id, target, row_end, extend, window, cx);
+            return;
+        }
         let edit: Box<dyn FnOnce(&mut InputBox)> = match keystroke.key.as_str() {
             "left" => Box::new(move |input| input.move_caret(motion(true), extend)),
             "right" => Box::new(move |input| input.move_caret(motion(false), extend)),
@@ -676,9 +799,11 @@ impl Workbench {
             "end" => Box::new(move |input| input.move_caret(Motion::End, extend)),
             "up" if line => Box::new(move |input| input.move_caret(Motion::ValueStart, extend)),
             "down" if line => Box::new(move |input| input.move_caret(Motion::ValueEnd, extend)),
-            "up" | "down" if self.input_box(id).is_some_and(|input| input.value.contains('\n')) => {
-                let Some(target) = self.input_vertical_target(id, keystroke.key == "down") else { return };
-                Box::new(move |input| input.selection = if extend { (input.selection.0, target) } else { (target, target) })
+            "up" | "down" if self.input_box(id).is_some_and(|input| input.value.contains('\n')) || self.input_view(id).text.borrow().lines.len() > 1 => {
+                let Some((target, row_end)) = self.input_vertical_target(id, keystroke.key == "down") else { return };
+                cx.stop_propagation();
+                self.move_input_caret(id, target, row_end, extend, window, cx);
+                return;
             }
             "backspace" => Box::new(move |input| input.delete(motion(true))),
             "delete" => Box::new(move |input| input.delete(motion(false))),
@@ -690,6 +815,12 @@ impl Workbench {
         self.edit_input_box(id, window, cx, edit);
     }
 
+    /// Moves the caret to `target`, or with `extend` the selection's moving end.
+    fn move_input_caret(&mut self, id: InputId, target: usize, row_end: Option<usize>, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_input_box(id, window, cx, |input| input.selection = if extend { (input.selection.0, target) } else { (target, target) });
+        self.input_view_mut(id).row_end = row_end;
+    }
+
     /// A press in the input text puts the caret there; a double press selects the word, a triple one all.
     fn input_mouse_down(&mut self, id: InputId, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.input_focus(id).clone(), cx);
@@ -697,7 +828,7 @@ impl Workbench {
         if let (InputId::QuickInput, Some(input)) = (id, self.quick_inputs.current_mut()) {
             input.list_focused = false;
         }
-        let index = self.input_view(id).text.borrow().index_at(f32::from(event.position.x), f32::from(event.position.y));
+        let (index, row_end) = self.input_view(id).text.borrow().index_at(f32::from(event.position.x), f32::from(event.position.y));
         self.input_view_mut(id).selecting = true;
         let extend = event.modifiers.shift;
         let clicks = event.click_count;
@@ -707,30 +838,54 @@ impl Workbench {
             2 => input.select_word_at(index),
             _ => input.select_all(),
         });
+        if clicks == 1 {
+            self.input_view_mut(id).row_end = row_end;
+        }
     }
 
     fn input_mouse_move(&mut self, id: InputId, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.input_view(id).selecting || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
-        let index = self.input_view(id).text.borrow().index_at(f32::from(event.position.x), f32::from(event.position.y));
-        self.edit_input_box(id, window, cx, |input| input.selection.1 = index);
+        let (index, row_end) = self.input_view(id).text.borrow().index_at(f32::from(event.position.x), f32::from(event.position.y));
+        self.move_input_caret(id, index, row_end, true, window, cx);
     }
 
     /// Up and Down in a textarea: the caret goes to the closest x on the line above or below, past the first or
-    /// last line to the value's start or end.
-    fn input_vertical_target(&self, id: InputId, down: bool) -> Option<usize> {
+    /// last line to the value's start or end. The char offset and its `row_end`.
+    fn input_vertical_target(&self, id: InputId, down: bool) -> Option<(usize, Option<usize>)> {
         let input = self.input_box(id)?;
-        let text = self.input_view(id).text.borrow();
-        let (row, line, byte) = text.line_of(input.selection.1)?;
+        let view = self.input_view(id);
+        let text = view.text.borrow();
+        let (row, line, byte) = text.line_of(input.selection.1, view.row_end)?;
         let x = f32::from(line.x_for_index(byte)) + text.left - text.scroll;
         let target = match (down, row) {
-            (false, 0) => return Some(0),
-            (true, row) if row + 1 == text.lines.len() => return Some(input.len()),
+            (false, 0) => return Some((0, None)),
+            (true, row) if row + 1 == text.lines.len() => return Some((input.len(), None)),
             (true, row) => row + 1,
             (false, row) => row - 1,
         };
         Some(text.index_at(x, text.top + (target as f32 + 0.5) * text.line_height))
+    }
+
+    /// The SCM input's `wordWrap` (scmInput.ts `_getEditorLanguageConfiguration`): `editor.wordWrap` only as a `[scminput]`
+    /// override sets it, else `on`. No other input wraps.
+    fn input_word_wrap(&self, id: InputId) -> WordWrap {
+        if id != InputId::ScmInput {
+            return WordWrap::Off;
+        }
+        match self.setting("[scminput]")["editor.wordWrap"].as_str() {
+            Some("off") => WordWrap::Off,
+            Some("wordWrapColumn") => WordWrap::Column,
+            Some("bounded") => WordWrap::Bounded,
+            _ => WordWrap::On,
+        }
+    }
+
+    /// The rows `value` shows in, wrapped as the input was last drawn; its lines before the first draw.
+    pub(super) fn input_rows<'a>(&self, id: InputId, value: &'a str, window: &Window) -> Vec<&'a str> {
+        let text = self.input_view(id).text.borrow();
+        value.split('\n').flat_map(|line| text.wrap.as_ref().map_or_else(|| vec![line], |wrap| wrap.rows(line, window))).collect()
     }
 
     /// The input handler's view of the value: UTF-16 offsets.
@@ -764,7 +919,8 @@ impl Workbench {
         let display: String = if look.password { input.value.chars().map(|_| '\u{2022}').collect() } else { input.value.clone() };
         let byte_at = |chars: usize| display.char_indices().nth(chars).map_or(display.len(), |(byte, _)| byte);
         let selection = byte_at(input.selected_range().start)..byte_at(input.selected_range().end);
-        let caret = byte_at(input.selection.1);
+        let caret_index = input.selection.1;
+        let caret = byte_at(caret_index);
         let marked = view.marked.clone().map(|range| byte_at(utf16_to_chars(&input.value, range.start))..byte_at(utf16_to_chars(&input.value, range.end)));
         let placeholder = look.placeholder.filter(|_| input.value.is_empty());
         let text_color = if id == InputId::AppearanceName {
@@ -784,6 +940,8 @@ impl Workbench {
         // scmInput.ts: the SCM input is a code editor, so its first line, caret and placeholder sit at the 2px top
         // padding whatever the field's height, and stay there when a line is added.
         let top_aligned = id == InputId::ScmInput;
+        let word_wrap = self.input_word_wrap(id);
+        let row_end = view.row_end;
         let layout = view.text.clone();
         let focus = self.input_focus(id).clone();
         let workbench = cx.entity();
@@ -866,7 +1024,14 @@ impl Workbench {
                         let (line_height, content_top) = if multiline { (multiline_height, bounds.origin.y + px(2.)) } else { (line_height, origin_y) };
                         let mut lines = Vec::new();
                         let (mut byte_start, mut char_start) = (0, 0);
-                        for line_text in display.split('\n') {
+                        let wrap = InputWrap::new(word_wrap, f32::from(bounds.size.width), font.clone(), font_size, window);
+                        // Each row, and whether its line ends with it.
+                        let rows = display.split('\n').flat_map(|line| {
+                            let rows = wrap.as_ref().map_or_else(|| vec![line], |wrap| wrap.rows(line, window));
+                            let last = rows.len() - 1;
+                            rows.into_iter().enumerate().map(move |(index, row)| (row, index == last))
+                        });
+                        for (line_text, line_ends) in rows.collect::<Vec<_>>() {
                             let byte_end = byte_start + line_text.len();
                             let mut runs = Vec::new();
                             match marked.as_ref().map(|marked| marked.start.clamp(byte_start, byte_end)..marked.end.clamp(byte_start, byte_end)) {
@@ -881,10 +1046,14 @@ impl Workbench {
                             runs.retain(|run| run.len > 0);
                             let line = window.text_system().shape_line(line_text.to_string().into(), font_size, &runs, None);
                             lines.push((byte_start, char_start, line));
-                            byte_start = byte_end + 1;
-                            char_start += line_text.chars().count() + 1;
+                            byte_start = byte_end + usize::from(line_ends);
+                            char_start += line_text.chars().count() + usize::from(line_ends);
                         }
-                        let caret_row = lines.iter().rposition(|(start, _, _)| *start <= caret).unwrap_or(0);
+                        let mut caret_row = lines.iter().rposition(|(start, _, _)| *start <= caret).unwrap_or(0);
+                        // At a wrap the caret shows at the next row's start unless it was put at this one's end.
+                        if row_end == Some(caret_index) && caret_row > 0 && lines[caret_row].0 == caret && lines[caret_row - 1].0 + lines[caret_row - 1].2.text.len() == caret {
+                            caret_row -= 1;
+                        }
                         let caret_x = f32::from(lines[caret_row].2.x_for_index(caret - lines[caret_row].0));
                         let width = f32::from(bounds.size.width);
                         let content_width = lines.iter().map(|(_, _, line)| f32::from(line.width())).fold(0., f32::max);
@@ -897,6 +1066,9 @@ impl Workbench {
                             scroll = caret_x;
                         }
                         scroll = scroll.min((content_width - width + 1.).max(0.)).max(0.);
+                        if wrap.is_some() {
+                            scroll = 0.;
+                        }
                         let left = f32::from(bounds.origin.x) - scroll;
                         let mut scroll_y = 0.;
                         if multiline {
@@ -925,8 +1097,14 @@ impl Workbench {
                             window.paint_quad(fill(gpui::Bounds::new(point(px(left + caret_x), caret_y), size(px(1.), caret_height)), text_color));
                         }
                         let lines = lines.into_iter().map(|(_, char_start, line)| (char_start, line)).collect();
-                        *text = InputText { lines, left: f32::from(bounds.origin.x), top, line_height: f32::from(line_height), scroll, scroll_y };
+                        let rewrapped = text.wrap != wrap;
+                        *text = InputText { lines, wrap, left: f32::from(bounds.origin.x), top, line_height: f32::from(line_height), scroll, scroll_y };
                         drop(text);
+                        if rewrapped {
+                            // scmInput.ts `layout` after a resize: the new width may change how many rows the input is high.
+                            let workbench = workbench.clone();
+                            cx.defer(move |cx| workbench.update(cx, |_, cx| cx.notify()));
+                        }
                         window.handle_input(&focus, ElementInputHandler::new(bounds, workbench), cx);
                     },
                 )
@@ -941,6 +1119,14 @@ impl Workbench {
     pub(super) fn input_first_line(&self, id: InputId) -> (f32, f32) {
         let text = self.input_view(id).text.borrow();
         (text.top, text.lines.first().map_or(0., |(_, line)| f32::from(line.font_size)))
+    }
+
+    /// The rows of an input and the one its caret shows in, as last drawn, and the window point of that row's start.
+    pub(super) fn input_drawn_rows(&self, id: InputId) -> (Vec<String>, usize, gpui::Point<Pixels>) {
+        let view = self.input_view(id);
+        let text = view.text.borrow();
+        let row = text.row_of(self.input_box(id).unwrap().selection.1, view.row_end).unwrap();
+        (text.lines.iter().map(|(_, line)| line.text.to_string()).collect(), row, point(px(text.left), px(text.top + (row as f32 + 0.5) * text.line_height)))
     }
 }
 

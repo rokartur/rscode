@@ -330,6 +330,113 @@ fn the_scm_input_keeps_its_first_line_at_the_top_in_its_font_size(cx: &mut TestA
     assert_eq!(first_line(&workbench, cx), (3., 20., 2. * 30. + 4. + 2.));
 }
 
+/// A window with two repositories and the first one's SCM input focused.
+fn wrapping_input<'a>(name: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+    let (workbench, _receiver, cx) = workbench_in(name, cx);
+    cx.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(0, "/w/zeta"), window, cx));
+        drop(workbench.handle_scm_request("$registerSourceControl", &register(1, "/w/alpha"), window, cx));
+        drop(workbench.execute_command("workbench.view.scm", vec![], window, cx));
+        workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
+        workbench.focus_scm_input(window, cx);
+    });
+    cx.run_until_parked();
+    (workbench, cx)
+}
+
+fn drawn_rows(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> (Vec<String>, usize) {
+    cx.run_until_parked();
+    let (rows, row, _) = workbench.read_with(cx, |workbench, _| workbench.input_drawn_rows(crate::workbench::input_box_view::InputId::ScmInput));
+    (rows, row)
+}
+
+const LONG_LINE: &str = "Wrap the long lines of the commit message input as VS Code does, so that all of a long subject shows while it is typed";
+
+/// scmInput.ts (rscode#1170): `wordWrap: 'on'` shows a long line in several rows between words, the input is as high as
+/// its rows, also of a repository it does not edit, and the value keeps its one line; `"[scminput]": {
+/// "editor.wordWrap": "off" }` turns it off, `editor.wordWrap` alone does not.
+#[gpui::test]
+fn the_scm_input_wraps_long_lines_and_grows_with_their_rows(cx: &mut TestAppContext) {
+    let (workbench, cx) = wrapping_input("scm-input-wrap", cx);
+    let height = |handle: u64, cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let selector = if handle == 0 { "scm-input-field-0" } else { "scm-input-field-1" };
+        f32::from(cx.debug_bounds(selector).expect("the view draws the input").size.height)
+    };
+    let field_height = |rows: usize| rows as f32 * 20. + 4. + 2.;
+    cx.simulate_input(LONG_LINE);
+    let (rows, caret_row) = drawn_rows(&workbench, cx);
+    assert!(rows.len() > 2, "{rows:?}");
+    assert_eq!(rows.concat(), LONG_LINE);
+    assert!(rows[..rows.len() - 1].iter().all(|row| row.ends_with(' ')), "rows break between words: {rows:?}");
+    assert_eq!(caret_row, rows.len() - 1);
+    assert_eq!(height(0, cx), field_height(rows.len()));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.scm.model.provider(0).unwrap().input.value.clone()), LONG_LINE);
+
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_scm_request("$setInputBoxValue", &[json!(1), json!(LONG_LINE)], window, cx));
+        cx.notify();
+    });
+    assert_eq!(height(1, cx), field_height(rows.len()), "the other repository's input wraps too");
+
+    // No break between words: between characters.
+    workbench.update_in(cx, |workbench, window, cx| workbench.edit_scm_input(|input| input.set_value("x".repeat(200)), window, cx));
+    let (rows, _) = drawn_rows(&workbench, cx);
+    assert!(rows.len() > 2 && rows.concat() == "x".repeat(200), "{rows:?}");
+
+    let set = |key: &str, value: Value, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, _, cx| {
+            workbench.update_user_setting(key, value);
+            cx.notify();
+        })
+    };
+    set("editor.wordWrap", json!("off"), cx);
+    assert_eq!(drawn_rows(&workbench, cx).0, rows);
+    set("[scminput]", json!({ "editor.wordWrap": "off" }), cx);
+    assert_eq!(drawn_rows(&workbench, cx).0, ["x".repeat(200)]);
+    assert_eq!(height(0, cx), field_height(1));
+}
+
+/// cursorMoveCommands.ts over wrapped rows: Up and Down go by rows, Home and End to the row's edge and then the line's, and
+/// a press past a row's end keeps the caret in that row.
+#[gpui::test]
+fn the_scm_inputs_caret_moves_by_wrapped_rows(cx: &mut TestAppContext) {
+    let (workbench, cx) = wrapping_input("scm-input-rows", cx);
+    cx.simulate_input(LONG_LINE);
+    let (rows, last) = drawn_rows(&workbench, cx);
+    let caret = |cx: &mut VisualTestContext| {
+        let row = drawn_rows(&workbench, cx).1;
+        (workbench.read_with(cx, |workbench, _| workbench.scm.input.selection), row)
+    };
+    let start = |row: usize| rows[..row].concat().chars().count();
+    let at = |index: usize| (index, index);
+
+    cx.simulate_keystrokes("home");
+    assert_eq!(caret(cx), (at(start(last)), last));
+    cx.simulate_keystrokes("up");
+    assert_eq!(caret(cx), (at(start(last - 1)), last - 1));
+    cx.simulate_keystrokes("end");
+    assert_eq!(caret(cx), (at(start(last)), last - 1), "the end of the row is the next one's start");
+    cx.simulate_keystrokes("down");
+    assert_eq!(caret(cx).1, last);
+    cx.simulate_keystrokes("up up home home");
+    assert_eq!(caret(cx), (at(0), 0));
+    cx.simulate_keystrokes("shift-end");
+    assert_eq!(caret(cx), ((0, start(1)), 0));
+    cx.simulate_keystrokes("end end");
+    assert_eq!(caret(cx), (at(LONG_LINE.len()), last), "from the row's end to the line's");
+
+    cx.simulate_keystrokes("home home");
+    cx.run_until_parked();
+    let row = workbench.read_with(cx, |workbench, _| workbench.input_drawn_rows(crate::workbench::input_box_view::InputId::ScmInput).2);
+    let field = cx.debug_bounds("scm-input-field-0").unwrap();
+    cx.simulate_click(gpui::point(field.right() - gpui::px(9.), row.y), gpui::Modifiers::default());
+    assert_eq!(caret(cx), (at(start(1)), 0));
+    cx.simulate_input("!");
+    assert_eq!(caret(cx).0, at(start(1) + 1), "typing goes on at the next row's start");
+}
+
 /// snippetController2 in scmInput.ts (#966): `editor.action.insertSnippet` with the SCM input focused writes the snippet
 /// there, at its selection with `$TM_SELECTED_TEXT` resolved and the first placeholder selected, not into the active
 /// editor.
