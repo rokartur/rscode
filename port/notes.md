@@ -1657,3 +1657,5 @@ Two port settings tune the glass: `window.glass.opacity` (the percentage of the 
 The theme ships as the port's built-in `liquid-glass` extension (port/extensions): its `configurationDefaults` make Liquid Glass the default of `workbench.colorTheme` and of the four preferred color theme settings, so a fresh profile opens in it.
 
 The title bar's `settings` button (menubar.rs `glass_button`, after the menu bar) opens a menu that steps `window.glass.opacity` (5% a click) and `window.glass.blur` (1 a click); while the blur setting is unset the menu shows KWin's own strength (`kwin_blur_strength`, `kreadconfig6`).
+
+`customize_theme` syncs every Workbench window's background appearance after a theme or glass change, through `App::defer`: a Settings edit, the glass menu's commands and the theme picker all call it inside the workbench's own update, and updating the window from its handle there leases the workbench a second time (`cannot update rscode::workbench::Workbench while it is already being updated`, the crash the 2026-12-17 logs show).
