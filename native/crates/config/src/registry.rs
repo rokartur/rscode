@@ -626,10 +626,27 @@ fn windows_settings() -> Map<String, Value> {
     settings
 }
 
-/// electron-browser/desktop.contribution.ts: `window.controlsStyle` is `included: !isMacintosh`, so the macOS dump in
-/// core-settings.json has none.
+/// electron-browser/desktop.contribution.ts: `window.controlsStyle` is `included: !isMacintosh`, and
+/// workbench.contribution.ts `window.menuBarVisibility` `included: isWindows || isLinux || isWeb`, so the macOS dump in
+/// core-settings.json has neither.
 fn windows_and_linux_settings() -> Map<String, Value> {
     let Value::Object(settings) = json!({
+        "window.menuBarVisibility": {
+            "type": "string",
+            "enum": ["classic", "visible", "toggle", "hidden", "compact"],
+            "markdownEnumDescriptions": [
+                "Menu is displayed at the top of the window and only hidden in full screen mode.",
+                "Menu is always visible at the top of the window even in full screen mode.",
+                "Menu is hidden but can be displayed at the top of the window via the Alt key.",
+                "Menu is always hidden.",
+                "Menu is displayed as a compact button in the side bar. This value is ignored when `#window.titleBarStyle#` is `native` and `#window.menuStyle#` is either `native` or `inherit`.",
+            ],
+            "default": "classic",
+            "scope": 1,
+            "markdownDescription": "Control the visibility of the menu bar. A setting of 'toggle' means that the menu bar is hidden and a single press of the Alt key will show it. A setting of 'compact' will move the menu into the side bar.",
+            "section": { "id": "window", "title": "Window", "order": 8 },
+            "restricted": false,
+        },
         "window.controlsStyle": {
             "type": "string",
             "enum": ["native", "custom", "hidden"],
@@ -682,6 +699,19 @@ mod tests {
         assert_eq!(registry.properties.contains_key("security.allowedUNCHosts"), cfg!(windows));
         assert_eq!(windows_settings()["security.restrictUNCAccess"]["default"], json!(true));
         assert_eq!(windows_settings()["security.allowedUNCHosts"]["default"], json!([]));
+    }
+
+    /// workbench.contribution.ts registers `window.menuBarVisibility` on Windows and Linux only.
+    #[test]
+    fn the_menu_bar_visibility_setting_is_registered_off_macos() {
+        let registry = Registry::with_extensions(&[]);
+        let property = registry.properties.get("window.menuBarVisibility");
+        assert_eq!(property.is_some(), cfg!(not(target_os = "macos")));
+        if let Some(property) = property {
+            assert_eq!(property.scope, Scope::Application);
+            assert_eq!(property.schema["enum"], json!(["classic", "visible", "toggle", "hidden", "compact"]));
+            assert_eq!(property.schema["default"], json!("classic"));
+        }
     }
 
     #[test]

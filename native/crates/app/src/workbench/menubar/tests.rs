@@ -228,7 +228,7 @@ fn a_custom_menu_bar_title_opens_its_menu(cx: &mut TestAppContext) {
     let anchor = gpui::bounds(gpui::point(px(0.), px(0.)), gpui::size(px(30.), px(30.)));
     let shown = |index, cx: &mut gpui::VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| {
-            workbench.show_custom_menu(index, anchor, window, cx);
+            workbench.show_custom_menu(index, anchor, false, window, cx);
             let actions = workbench.context_menu.as_ref().unwrap().levels[0].actions.clone();
             workbench.hide_context_menu(window, cx);
             actions
@@ -552,4 +552,109 @@ fn the_custom_open_recent_menu_lists_the_entries(cx: &mut TestAppContext) {
     let entry = |index: usize, title: &str| MenuAction::Command { id: format!("{OPEN_RECENT_ENTRY}{index}"), title: title.into(), enabled: true, checked: false, alt: None };
     let recent = vec![entry(0, "/a"), MenuAction::Separator, entry(1, "/b.txt"), MenuAction::Separator, more];
     assert_eq!(file, [MenuAction::Submenu { title: "Open &&Recent".into(), actions: recent, checked: false }]);
+}
+
+fn compact_menu_placement(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> (bool, bool) {
+    cx.update(|window, cx| {
+        workbench.update(cx, |workbench, cx| (workbench.custom_menubar(gpui::rgba(0xffffffff), None, window, cx).is_some(), workbench.activity_bar_compact_menu(window, cx).is_some()))
+    })
+}
+
+/// activitybarPart.ts `shouldInstallMenubar` and titlebarPart.ts `updateMenubarInstallation`: a compact menu goes to
+/// the top of a side activity bar, and stays in the title bar when the activity bar is at the top, bottom or hidden.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn a_compact_menu_moves_to_the_activity_bar(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{ "window.menuBarVisibility": "compact" }"#, cx);
+    assert_eq!(compact_menu_placement(&workbench, cx), (false, true), "(title bar, activity bar)");
+    for location in ["top", "bottom", "hidden"] {
+        workbench.update(cx, |workbench, _| workbench.update_setting("workbench.activityBar.location", json!(location)));
+        assert_eq!(compact_menu_placement(&workbench, cx), (true, false), "{location}");
+    }
+    workbench.update(cx, |workbench, _| workbench.update_setting("window.menuBarVisibility", json!("classic")));
+    assert_eq!(compact_menu_placement(&workbench, cx), (true, false), "a classic menu bar stays in the title bar");
+}
+
+/// menubar.ts `compactMode`: the activity bar's compact menu lists the menus beside its button.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_activity_bar_compact_menu_lists_the_menus(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{ "window.menuBarVisibility": "compact" }"#, cx);
+    let anchor = gpui::bounds(gpui::point(px(4.), px(40.)), gpui::size(px(36.), px(36.)));
+    let titles = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.show_custom_menu(None, anchor, true, window, cx);
+        let menu = &workbench.context_menu.as_ref().unwrap().levels[0];
+        let titles: Vec<String> = menu.actions.iter().map(|action| match action {
+            MenuAction::Submenu { title, .. } => title.clone(),
+            _ => "-".into(),
+        }).collect();
+        (titles, menu.origin.x >= px(40.))
+    });
+    assert_eq!(titles, (main_menu_titles().into_iter().map(str::to_owned).collect(), true), "the menus, right of the button");
+}
+
+/// layout.ts `toggleMenuBar`: a shown menu bar goes compact, a compact, hidden or toggled one comes back as classic.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn toggle_menu_bar_switches_between_classic_and_compact(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    let mut values = Vec::new();
+    for _ in 0..2 {
+        cx.update(|window, cx| workbench.update(cx, |workbench, cx| drop(workbench.execute_command("workbench.action.toggleMenuBar", Vec::new(), window, cx))));
+        values.push(workbench.read_with(cx, |workbench, _| workbench.setting("window.menuBarVisibility")));
+    }
+    assert_eq!(values, [json!("compact"), json!("classic")]);
+    workbench.update(cx, |workbench, _| workbench.update_setting("window.menuBarVisibility", json!("hidden")));
+    cx.update(|window, cx| workbench.update(cx, |workbench, cx| drop(workbench.execute_command("workbench.action.toggleMenuBar", Vec::new(), window, cx))));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("window.menuBarVisibility")), json!("classic"));
+}
+
+/// layoutActions.ts `ToggleMenubarAction`: View > Appearance > Menu Bar, checked while the custom menu bar shows
+/// (`CustomMenuBarVisibleContext`), and View: Toggle Menu Bar in the Command Palette.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn appearance_and_the_command_palette_toggle_the_menu_bar(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    let menu_bar_item = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            let workbench = workbench.read(cx);
+            let context = workbench.key_context(window);
+            crate::menus::menu_actions(&workbench.menus, MenuId::MenubarAppearanceMenu, &context).into_iter().find_map(|action| match action {
+                MenuAction::Command { id, title, checked, .. } if id == "workbench.action.toggleMenuBar" => Some((title, checked)),
+                _ => None,
+            })
+        })
+    };
+    assert_eq!(menu_bar_item(cx), Some(("Menu &&Bar".to_owned(), true)));
+    workbench.update(cx, |workbench, _| workbench.update_setting("window.menuBarVisibility", json!("compact")));
+    assert_eq!(menu_bar_item(cx), Some(("Menu &&Bar".to_owned(), false)));
+    let palette = crate::command_palette::menu(&[]);
+    let item = palette.iter().find(|item| item.id == "workbench.action.toggleMenuBar").expect("a Command Palette item");
+    assert_eq!(item.label(), "View: Toggle Menu Bar");
+    assert_eq!(crate::command_palette::reference_label("workbench.action.toggleMenuBar"), Some("View: Toggle Menu Bar"));
+}
+
+/// activitybarPart.ts `fillContextMenuActions`: Menu, checked while compact, leads the activity bar's context menu once
+/// the menu bar is compact, hidden or toggled; Hide Menu comes before it on the compact menu itself.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_activity_bar_context_menu_toggles_the_compact_menu(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    let leading = |on_compact_menu: bool, cx: &mut gpui::VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| {
+            workbench.activity_bar_menu_toggles(on_compact_menu).into_iter().filter_map(|action| match action {
+                MenuAction::Command { id, checked, .. } => Some((id, checked)),
+                _ => None,
+            }).collect::<Vec<_>>()
+        })
+    };
+    assert!(leading(false, cx).is_empty(), "classic: no Menu item");
+    workbench.update(cx, |workbench, _| workbench.update_setting("window.menuBarVisibility", json!("compact")));
+    assert_eq!(leading(false, cx), [("toggleMenuVisibility".to_owned(), true)]);
+    assert_eq!(leading(true, cx), [("hideCompactMenu".to_owned(), false), ("toggleMenuVisibility".to_owned(), true)]);
+    cx.update(|window, cx| workbench.update(cx, |workbench, cx| drop(workbench.execute_command("toggleMenuVisibility", Vec::new(), window, cx))));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("window.menuBarVisibility")), json!("toggle"));
+    assert_eq!(leading(false, cx), [("toggleMenuVisibility".to_owned(), false)]);
+    cx.update(|window, cx| workbench.update(cx, |workbench, cx| drop(workbench.execute_command("toggleMenuVisibility", Vec::new(), window, cx))));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("window.menuBarVisibility")), json!("compact"));
 }

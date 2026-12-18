@@ -975,6 +975,11 @@ const APPEARANCE_TOGGLES: [ToggleRow; 35] = [
     ),
 ];
 
+/// layoutActions.ts `ToggleMenubarAction`.
+pub const TOGGLE_MENU_BAR: &str = "workbench.action.toggleMenuBar";
+/// contextkeys.ts `CustomMenuBarVisibleContext`.
+const CUSTOM_MENU_BAR_VISIBLE: &str = "!isMacNative && config.window.menuBarVisibility != 'hidden' && config.window.menuBarVisibility != 'toggle' && config.window.menuBarVisibility != 'compact'";
+
 /// themes.contribution.ts: `ThemesSubMenu` items.
 const THEMES_SUBMENU: [(&str, &str, f64); 3] = [("workbench.action.selectTheme", "Color Theme", 1.), ("workbench.action.selectIconTheme", "File Icon Theme", 2.), ("workbench.action.selectProductIconTheme", "Product Icon Theme", 3.)];
 
@@ -1190,6 +1195,16 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
         let entry = Entry::Command { id: id.into(), precondition: None, toggled: Toggled::when(Expr::deserialize(toggled)), alt: None };
         items.push(MenuItem { menu, entry, title: title.into(), group: group.into(), order, when: Expr::deserialize(when) });
     }
+    // layoutActions.ts registers `ToggleMenubarAction` on Windows and Linux only, so the macOS dump has none of it: the
+    // Appearance item, and the title bar context menus' item with a title of its own.
+    if cfg!(not(target_os = "macos")) {
+        let entry = || Entry::Command { id: TOGGLE_MENU_BAR.into(), precondition: Expr::deserialize("!isSessionsWindow"), toggled: Toggled::when(Expr::deserialize(CUSTOM_MENU_BAR_VISIBLE)), alt: None };
+        items.push(MenuItem { menu: MenuId::MenubarAppearanceMenu, entry: entry(), title: "Menu &&Bar".into(), group: "2_workbench_layout".into(), order: 0., when: Expr::deserialize("!isSessionsWindow") });
+        for menu in [MenuId::TitleBarContext, MenuId::TitleBarTitleContext] {
+            let when = Expr::deserialize("!isAuxiliaryWindowFocusedContext && titleBarStyle != 'native' && !isFullscreen");
+            items.push(MenuItem { menu, entry: entry(), title: "Menu Bar".into(), group: "2_config".into(), order: 0., when });
+        }
+    }
     for (id, title, order) in THEMES_SUBMENU {
         let entry = Entry::Command { id: id.to_string(), precondition: None, toggled: None, alt: None };
         items.push(MenuItem { menu: MenuId::ThemesSubMenu, entry, title: title.to_string(), group: String::new(), order, when: None });
@@ -1220,6 +1235,8 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
             // Short titles and stable-only entries absent from the OSS reference's menu dump, and the menus it has
             // no scope for.
             let value = match (item.menu, title.as_str()) {
+                (MenuId::MenubarAppearanceMenu, "Menu &&Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#miMenuBar"), title),
+                (MenuId::TitleBarContext | MenuId::TitleBarTitleContext, "Menu Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#miMenuBarNoMnemonic"), title),
                 (MenuId::MenubarAppearanceMenu, "&&Primary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/actions/layoutActions#primary sidebar mnemonic"), title),
                 (MenuId::MenubarAppearanceMenu, "&&Secondary Side Bar") => crate::nls::localize_key(Some("vs/workbench/browser/parts/auxiliarybar/auxiliaryBarActions#miCloseSecondarySideBar"), title),
                 (MenuId::MenubarAppearanceMenu, "&&Panel") => crate::nls::localize_key(Some("vs/workbench/browser/parts/panel/panelActions#miTogglePanelMnemonic"), title),
