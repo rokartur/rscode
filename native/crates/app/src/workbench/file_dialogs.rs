@@ -170,34 +170,39 @@ impl Workbench {
         }
     }
 
-    /// The native open dialog. On Linux a portal that cannot show a chooser (no xdg-desktop-portal backend runs) falls
-    /// back to the simple dialog: its error alone would read as a cancel and Open Folder would do nothing.
+    /// The native open dialog; Linux shares its portal fallback with Save As.
     fn native_open_dialog(&mut self, dialog: FileDialog, pick: Option<Pick>, cx: &mut Context<Self>) -> oneshot::Receiver<Vec<PathBuf>> {
         #[cfg(not(target_os = "linux"))]
         let _ = pick;
         #[cfg(target_os = "linux")]
         if !cfg!(test) {
-            let portal = file_dialog::try_show_open_dialog(dialog.clone(), cx);
-            let (sender, receiver) = oneshot::channel();
-            cx.spawn(async move |workbench, cx| {
-                let paths = match portal.await {
-                    Ok(Ok(paths)) => paths,
-                    Ok(Err(error)) => {
-                        eprintln!("[DialogMainService]: the file dialog failed, showing the simple dialog: {error:#}");
-                        let Ok(picked) = workbench.update(cx, |workbench, cx| match pick {
-                            Some(pick) => workbench.pick_to_open_with_style(pick, true, cx),
-                            None => workbench.simple_file_dialog(dialog, false, cx),
-                        }) else { return };
-                        picked.await.unwrap_or_default()
-                    }
-                    Err(_) => Vec::new(),
-                };
-                let _ = sender.send(paths);
-            })
-            .detach();
-            return receiver;
+            return self.linux_portal_dialog(dialog, pick, false, cx);
         }
         file_dialog::show_open_dialog(dialog, cx)
+    }
+
+    /// A failed Linux chooser falls back to a simple dialog. A cancelled chooser does not open a second prompt.
+    #[cfg(target_os = "linux")]
+    fn linux_portal_dialog(&mut self, dialog: FileDialog, pick: Option<Pick>, save: bool, cx: &mut Context<Self>) -> oneshot::Receiver<Vec<PathBuf>> {
+        let portal = file_dialog::try_show_portal_dialog(dialog.clone(), save, cx);
+        let (sender, receiver) = oneshot::channel();
+        cx.spawn(async move |workbench, cx| {
+            let paths = match portal.await {
+                Ok(Ok(paths)) => paths,
+                Ok(Err(error)) => {
+                    eprintln!("[DialogMainService]: the file dialog failed, showing the simple dialog: {error:#}");
+                    let Ok(picked) = workbench.update(cx, |workbench, cx| match pick {
+                        Some(pick) => workbench.pick_to_open_with_style(pick, true, cx),
+                        None => workbench.simple_file_dialog(dialog, save, cx),
+                    }) else { return };
+                    picked.await.unwrap_or_default()
+                }
+                Err(_) => Vec::new(),
+            };
+            let _ = sender.send(paths);
+        })
+        .detach();
+        receiver
     }
 
     /// fileDialogService.ts `showSaveDialog`, at the default file path unless `dialog` names one.
@@ -208,10 +213,13 @@ impl Workbench {
 
     /// The native save panel, or the simple dialog when `shouldUseSimplified`.
     fn show_save_panel(&mut self, dialog: FileDialog, cx: &mut Context<Self>) -> oneshot::Receiver<Option<PathBuf>> {
-        if !self.uses_simple_file_dialog() {
-            return file_dialog::show_save_dialog(dialog, cx);
-        }
-        let picked = self.simple_file_dialog(dialog, true, cx);
+        let picked = match self.uses_simple_file_dialog() {
+            true => self.simple_file_dialog(dialog, true, cx),
+            #[cfg(all(target_os = "linux", not(test)))]
+            false => self.linux_portal_dialog(dialog, None, true, cx),
+            #[cfg(any(not(target_os = "linux"), test))]
+            false => return file_dialog::show_save_dialog(dialog, cx),
+        };
         let (sender, receiver) = oneshot::channel();
         cx.background_executor()
             .spawn(async move {

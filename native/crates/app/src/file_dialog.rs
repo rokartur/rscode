@@ -51,11 +51,10 @@ pub fn show_open_dialog(dialog: FileDialog, cx: &App) -> oneshot::Receiver<Vec<P
     gpui_prompt(picked, cx, |picked| picked.unwrap_or_default())
 }
 
-/// The portal's answer to the open dialog, for a caller that tells a failure from a cancel: `Err` when no chooser could
-/// show (no xdg-desktop-portal backend runs), where `show_open_dialog` reads it as nothing picked.
+/// A portal chooser result, preserving backend failure separately from cancellation.
 #[cfg(target_os = "linux")]
-pub fn try_show_open_dialog(dialog: FileDialog, cx: &App) -> oneshot::Receiver<anyhow::Result<Vec<PathBuf>>> {
-    let picked = linux::prompt_for_paths(dialog, cx);
+pub fn try_show_portal_dialog(dialog: FileDialog, save: bool, cx: &App) -> oneshot::Receiver<anyhow::Result<Vec<PathBuf>>> {
+    let picked = if save { linux::prompt_for_new_path(dialog, cx) } else { linux::prompt_for_paths(dialog, cx) };
     let (sender, receiver) = oneshot::channel();
     let open = crate::dialog::OpenDialog::new();
     cx.foreground_executor()
@@ -78,6 +77,7 @@ fn portal_picked(answer: Result<anyhow::Result<Option<Vec<PathBuf>>>, oneshot::C
 }
 
 /// The picked path, `None` when cancelled or when the same dialog already shows for this window.
+#[cfg(any(not(target_os = "linux"), test))]
 pub fn show_save_dialog(dialog: FileDialog, cx: &App) -> oneshot::Receiver<Option<PathBuf>> {
     #[cfg(target_os = "macos")]
     if !cfg!(test) {
@@ -86,10 +86,6 @@ pub fn show_save_dialog(dialog: FileDialog, cx: &App) -> oneshot::Receiver<Optio
     #[cfg(target_os = "windows")]
     if !cfg!(test) {
         return windows::show_save_dialog(dialog, cx);
-    }
-    #[cfg(target_os = "linux")]
-    if !cfg!(test) {
-        return gpui_prompt(linux::prompt_for_new_path(dialog, cx), cx, |picked| picked.and_then(|paths| paths.into_iter().next()));
     }
     let (directory, name) = default_location(dialog.default_path.as_deref());
     let picked = cx.prompt_for_new_path(&directory.unwrap_or_default(), name.as_deref());

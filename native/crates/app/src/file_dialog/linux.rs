@@ -12,7 +12,7 @@ use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use super::{FileDialog, default_location};
 
 pub(super) fn prompt_for_paths(dialog: FileDialog, cx: &App) -> oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>> {
-    prompt(cx, async move |identifier| {
+    prompt(cx, false, async move |identifier| {
         let label = accept_label(&dialog);
         let folder = dialog.default_path.as_deref().and_then(|path| default_location(Some(path)).0);
         OpenFileRequest::default()
@@ -31,7 +31,7 @@ pub(super) fn prompt_for_paths(dialog: FileDialog, cx: &App) -> oneshot::Receive
 }
 
 pub(super) fn prompt_for_new_path(dialog: FileDialog, cx: &App) -> oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>> {
-    prompt(cx, async move |identifier| {
+    prompt(cx, true, async move |identifier| {
         let label = accept_label(&dialog);
         let (folder, name) = default_location(dialog.default_path.as_deref());
         SaveFileRequest::default()
@@ -49,19 +49,24 @@ pub(super) fn prompt_for_new_path(dialog: FileDialog, cx: &App) -> oneshot::Rece
 }
 
 /// Sends the request for the active window and reads the picked file URIs; a cancelled chooser is `None`.
-fn prompt(cx: &App, request: impl AsyncFnOnce(Option<WindowIdentifier>) -> ashpd::Result<SelectedFiles> + 'static) -> oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>> {
+fn prompt(cx: &App, save: bool, request: impl AsyncFnOnce(Option<WindowIdentifier>) -> ashpd::Result<SelectedFiles> + 'static) -> oneshot::Receiver<anyhow::Result<Option<Vec<PathBuf>>>> {
     let (sender, receiver) = oneshot::channel();
     cx.spawn(async move |cx| {
         let identifier = window_identifier(cx).await;
         let picked = match request(identifier).await {
             Ok(files) => Ok(Some(files.uris().iter().filter_map(|uri| url::Url::parse(uri.as_str()).ok()?.to_file_path().ok()).collect())),
-            Err(ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled)) => Ok(None),
+            Err(error) if chooser_dismissed(&error, save) => Ok(None),
             Err(error) => Err(error.into()),
         };
         let _ = sender.send(picked);
     })
     .detach();
     receiver
+}
+
+/// GTK can report a closed Save chooser (including Escape) as response code 2, rather than cancellation (1).
+fn chooser_dismissed(error: &ashpd::Error, save: bool) -> bool {
+    matches!(error, ashpd::Error::Response(response) if save || matches!(response, ashpd::desktop::ResponseError::Cancelled))
 }
 
 /// `targetWindowId` is the active window; Wayland needs its surface and display, X11 its id.
@@ -94,6 +99,16 @@ fn filters(dialog: &FileDialog) -> Vec<FileFilter> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_dismissal_is_not_a_portal_failure() {
+        let dismissed = ashpd::Error::Response(ashpd::desktop::ResponseError::Other);
+        let cancelled = ashpd::Error::Response(ashpd::desktop::ResponseError::Cancelled);
+        assert!(chooser_dismissed(&dismissed, true));
+        assert!(!chooser_dismissed(&dismissed, false));
+        assert!(chooser_dismissed(&cancelled, true) && chooser_dismissed(&cancelled, false));
+        assert!(!chooser_dismissed(&ashpd::Error::NoResponse, true));
+    }
 
     #[test]
     fn filters_become_globs_and_mnemonics_gtk_underscores() {
