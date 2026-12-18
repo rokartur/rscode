@@ -17,7 +17,10 @@ target=${2:-$os-$arch}
 cd "$VSCODE_SRC"
 # jq on Windows ends lines with CRLF, and the \r in the version made curl exit 3 (malformed URL).
 jq -r '(.builtInExtensions // []) + (.portBuiltInExtensions // []) | .[] | "\(.name) \(.version) \(.sha256 // "-") \(.activationEvents | tojson)"' product.json "$port_product" | tr -d '\r' | while read -r name version sha256 events; do
-  if [[ "$(jq -r .version "$folder/$name/package.json" 2>/dev/null)" != "$version" ]]; then
+  # A shared folder can be retargeted without changing versions; Tombi ships a different binary per target.
+  target_file=$folder/.$name.target
+  if [[ "$(jq -r .version "$folder/$name/package.json" 2>/dev/null)" != "$version" ||
+        "$(cat "$target_file" 2>/dev/null)" != "$target" ]]; then
     publisher=${name%%.*}
     extension=${name#*.}
     url=$(curl -sf "https://open-vsx.org/api/$publisher/$extension/$version" | jq -r --arg target "$target" '.downloads[$target] // .downloads.universal')
@@ -41,6 +44,7 @@ jq -r '(.builtInExtensions // []) + (.portBuiltInExtensions // []) | .[] | "\(.n
     fi
     rm -rf "${folder:?}/$name"
     mv "$unpacked/extension" "$folder/$name"
+    printf '%s\n' "$target" >"$target_file"
     rm -rf "$vsix" "$unpacked"
     echo "$name $version $target"
   fi
