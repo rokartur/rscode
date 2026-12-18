@@ -836,3 +836,36 @@ fn scm_input_keeps_gits_localized_hint_and_substitutes_the_configured_binding(cx
         assert_eq!(workbench.scm_input_placeholder("Changes"), "Changes");
     });
 }
+
+/// scmViewPane.ts `SCMActionButton.setButton` (rscode#1210): the action button's dropdown lists the secondary
+/// commands with a separator between their groups, and an item runs its command with its own arguments.
+#[gpui::test]
+fn the_action_button_dropdown_runs_a_secondary_command_with_its_arguments(cx: &mut TestAppContext) {
+    let (workbench, _receiver, cx) = workbench_in("scm-action-dropdown", cx);
+    let ran = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let groups = json!([
+        [{ "id": "test.commit", "title": "Commit", "arguments": [1] }, { "id": "test.commitAmend", "title": "Commit (Amend)", "arguments": [2] }],
+        [{ "id": "test.commitPush", "title": "Commit & Push", "arguments": [3, "push"] }],
+    ]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        for id in ["test.commit", "test.commitAmend", "test.commitPush"] {
+            let ran = ran.clone();
+            workbench.commands.register(id, move |_, args, _, _| {
+                ran.borrow_mut().push((id, args.to_vec()));
+                crate::commands::Outcome::done()
+            });
+        }
+        workbench.show_scm_secondary_commands(groups.as_array().unwrap(), gpui::Bounds::default(), window, cx);
+        let menu = workbench.context_menu.as_ref().expect("the dropdown's menu");
+        let items: Vec<String> = menu.levels[0].actions.iter().map(|action| match action {
+            crate::menus::MenuAction::Command { title, .. } => title.clone(),
+            crate::menus::MenuAction::Separator => "-".into(),
+            crate::menus::MenuAction::Submenu { title, .. } => title.clone(),
+        }).collect();
+        assert_eq!(items, ["Commit", "Commit (Amend)", "-", "Commit & Push"]);
+        workbench.run_context_menu_item(0, 3, false, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(*ran.borrow(), [("test.commitPush", vec![json!(3), json!("push")])]);
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.is_none()), "the menu hides");
+}

@@ -2,10 +2,11 @@
 //! repository's input box and action button, the resource groups with their resources and inline actions, the
 //! `scm/title` actions, the activity bar badge and the status bar entries of the active repository.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, Rgba, Window, div, img, prelude::*, px};
+use gpui::{Bounds, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, Pixels, Rgba, Window, div, img, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -17,7 +18,7 @@ use crate::commands::Outcome;
 use crate::editor::TextDocument;
 use crate::input_box::InputBox;
 use crate::main_thread_status_bar::{StatusEntry, set_or_update_entry};
-use crate::menus::{CommandIcon, MenuId};
+use crate::menus::{CommandIcon, MenuAction, MenuId};
 use crate::scm::{Group, Provider, Resource, Scm, ScmChange};
 use crate::workbench::host_requests::uri_parts;
 
@@ -1282,14 +1283,28 @@ impl Workbench {
                 }
             }))
             .child(label);
-        let secondary = button["secondaryCommands"].as_array().is_some_and(|commands| !commands.is_empty());
-        let dropdown = secondary.then(|| {
+        let secondary = button["secondaryCommands"].as_array().filter(|commands| !commands.is_empty()).cloned();
+        let dropdown = secondary.map(|groups| {
+            let bounds = Rc::new(Cell::new(Bounds::default()));
+            let measured = bounds.clone();
             div()
                 .flex()
                 .h_full()
                 .items_center()
                 .child(div().w(px(1.)).h(px(16.)).bg(self.theme.color("button.separator").unwrap_or(foreground)))
-                .child(self.icon("chevron-down", 26., 16., foreground).cursor_pointer())
+                .child(
+                    self.icon("chevron-down", 26., 16., foreground)
+                        .h_full()
+                        .id(gpui::SharedString::from(format!("scm-action-button-dropdown-{handle}")))
+                        .debug_selector(move || format!("scm-action-button-dropdown-{handle}"))
+                        .when(enabled, |icon| icon.cursor_pointer().hover(|icon| icon.bg(self.color("button.hoverBackground"))))
+                        .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
+                            if enabled {
+                                workbench.show_scm_secondary_commands(&groups, bounds.get(), window, cx);
+                            }
+                        }))
+                        .child(gpui::canvas(move |element_bounds, _, _| measured.set(element_bounds), |_, _, _, _| {}).absolute().size_full()),
+                )
         });
         // scmViewPane.ts `ListDelegate.getHeight`: the row is `DEFAULT_HEIGHT` 28 plus 8, the button centered in it.
         div()
@@ -1300,6 +1315,33 @@ impl Workbench {
             .pl(px(scm_control_inset(level)))
             .pr(px(8.))
             .child(div().flex_1().h(px(26.)).flex().rounded(px(2.)).bg(background).text_color(foreground).when(!enabled, |button| button.opacity(0.4)).child(main).children(dropdown))
+    }
+
+    /// scmViewPane.ts `SCMActionButton.setButton`: the `ButtonWithDropdown`'s menu, anchored on the dropdown button,
+    /// lists the secondary commands group by group with a separator between groups (`addPrimaryActionToDropdown:
+    /// false`); each item runs its command with its own arguments.
+    pub(super) fn show_scm_secondary_commands(&mut self, groups: &[Value], anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut actions = Vec::new();
+        let mut runs: HashMap<String, super::context_menu::ItemRun> = HashMap::new();
+        for commands in groups.iter().filter_map(Value::as_array) {
+            for command in commands {
+                let Some(id) = command["id"].as_str() else { continue };
+                let title = command["title"].as_str().unwrap_or_default().to_string();
+                actions.push(MenuAction::Command { id: id.to_string(), title, enabled: true, checked: false, alt: None });
+                let command = command.clone();
+                runs.insert(id.to_string(), Rc::new(move |workbench, window, cx| drop(workbench.run_dto_command(&command, window, cx))));
+            }
+            if !commands.is_empty() {
+                actions.push(MenuAction::Separator);
+            }
+        }
+        // Remove last separator
+        actions.pop();
+        let context = self.key_context(window);
+        self.show_context_menu_actions(actions, &context, anchor, Vec::new(), window, cx);
+        if let Some(menu) = self.context_menu.as_mut() {
+            menu.item_runs = runs;
+        }
     }
 
     fn scm_group_row(&self, provider: &Provider, group: &Group, level: usize, context: Rc<crate::contextkey::KeyContext>, window: &Window, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
