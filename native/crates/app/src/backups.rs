@@ -2,7 +2,9 @@
 //! working copy, a `<resource> <meta>\n` preamble before the content) and backupMainService.ts (`Backups/workspaces.json`,
 //! the folders, workspaces and empty windows that have a backup folder).
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 
@@ -70,9 +72,17 @@ pub fn write(home: &Path, resource: &Uri, type_id: &str, meta: Option<&Value>, c
         preamble = self::preamble(resource, type_id, None);
     }
     std::fs::create_dir_all(path.parent().expect("a backup has a scheme folder"))?;
-    let temporary = PathBuf::from(format!("{}{TEMP_SUFFIX}", path.display()));
-    std::fs::write(&temporary, [preamble.as_bytes(), content].concat())?;
-    std::fs::rename(&temporary, &path)
+    static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed);
+    let temporary = path.with_extension(format!("{}-{sequence}{TEMP_SUFFIX}", std::process::id()));
+    let mut file = std::fs::File::create(&temporary)?;
+    let written = file.write_all(preamble.as_bytes()).and_then(|()| file.write_all(content));
+    drop(file);
+    let written = written.and_then(|()| std::fs::rename(&temporary, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(temporary);
+    }
+    written
 }
 
 fn preamble(resource: &Uri, type_id: &str, meta: Option<&Value>) -> String {
