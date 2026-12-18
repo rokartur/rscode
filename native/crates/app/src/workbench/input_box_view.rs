@@ -105,6 +105,8 @@ pub struct InputView {
     /// On the executor's clock, which the blink timer runs on: a test's clock in tests.
     caret_moved: Instant,
     blink: Option<Task<()>>,
+    /// The snippet session of an input with a `SnippetController2`.
+    pub(super) snippet: Option<super::input_snippet::InputSnippet>,
     /// The shaped text, its window position, and the scroll that keeps the caret visible.
     text: Rc<RefCell<InputText>>,
 }
@@ -141,7 +143,7 @@ impl InputText {
 
 impl Default for InputView {
     fn default() -> Self {
-        InputView { marked: None, selecting: false, caret_moved: Instant::now(), blink: None, text: Rc::default() }
+        InputView { marked: None, selecting: false, caret_moved: Instant::now(), blink: None, snippet: None, text: Rc::default() }
     }
 }
 
@@ -151,6 +153,7 @@ impl InputView {
         self.marked = None;
         self.selecting = false;
         self.blink = None;
+        self.snippet = None;
         self.text = Rc::default();
     }
 
@@ -380,7 +383,7 @@ impl Workbench {
     }
 
     /// Runs `edit` on the element's value and restarts the caret blink.
-    pub(super) fn edit_input_box(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>, edit: impl FnOnce(&mut InputBox)) -> Outcome {
+    pub(super) fn apply_input_edit(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>, edit: impl FnOnce(&mut InputBox)) -> Outcome {
         self.input_view_mut(id).caret_moved = cx.background_executor().now();
         match id {
             InputId::QuickInput => {
@@ -775,6 +778,9 @@ impl Workbench {
         let placeholder_color = self.color("input.placeholderForeground");
         let selection_color = self.color(if look.focused { "selection.background" } else { "editor.inactiveSelectionBackground" });
         let selection_color = if self.theme.color("selection.background").is_some() { selection_color } else { self.color("editor.selectionBackground") };
+        let colors = |key: &str| (self.theme.color(&format!("editor.snippet{key}HighlightBackground")), self.theme.color(&format!("editor.snippet{key}HighlightBorder")));
+        let (tabstop, final_tabstop) = (colors("Tabstop"), colors("FinalTabstop"));
+        let placeholders: Vec<_> = self.input_snippet(id).map(|snippet| snippet.placeholders()).unwrap_or_default().into_iter().map(|(range, is_final)| (byte_at(range.start)..byte_at(range.end), is_final)).collect();
         let caret_on = look.focused && self.input_caret_on(id, cx.background_executor().now().saturating_duration_since(view.caret_moved));
         // A Monaco cursor is `lineHeight` tall; these inputs' elements are one editor line.
         let full_height_caret = matches!(id, InputId::SettingsSearch | InputId::DebugConsole);
@@ -912,6 +918,16 @@ impl Workbench {
                         for (row, (start, _, line)) in lines.iter().enumerate() {
                             let row_top = px(top + row as f32 * f32::from(line_height));
                             let end = start + line.text.len();
+                            // snippetSession.css `.snippet-placeholder` and `.finish-snippet-placeholder`: an empty one is 2px wide.
+                            for (range, is_final) in placeholders.iter().filter(|(range, _)| range.start <= end && range.end >= *start) {
+                                let from = f32::from(line.x_for_index(range.start.max(*start) - start));
+                                let to = f32::from(line.x_for_index(range.end.min(end) - start));
+                                let (background, border) = if *is_final { final_tabstop } else { tabstop };
+                                let width = (to - from).max(if *is_final { 0. } else { 2. });
+                                let transparent = gpui::transparent_black();
+                                let bounds = gpui::Bounds::new(point(px(left + from), row_top), size(px(width), line_height));
+                                window.paint_quad(gpui::quad(bounds, px(0.), background.map_or(transparent, Into::into), px(if border.is_some() { 1. } else { 0. }), border.map_or(transparent, Into::into), gpui::BorderStyle::Solid));
+                            }
                             if !selection.is_empty() && selection.start <= end && selection.end > *start {
                                 let from = f32::from(line.x_for_index(selection.start.max(*start) - start));
                                 let to = f32::from(line.x_for_index(selection.end.min(end) - start));
