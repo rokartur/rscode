@@ -177,6 +177,38 @@ fn quick_open_lists_history_and_files_and_opens_at_the_line(cx: &mut TestAppCont
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()), "the button closes the picker");
 }
 
+/// quickAccessActions.ts: `workbench.action.quickOpenPreviousEditor` opens Quick Open with the second pick active, so
+/// Enter switches to the previous editor.
+#[gpui::test]
+fn quick_open_previous_editor_activates_the_second_pick(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder.clone())), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("keybindings-unused.json"));
+        workbench.open_file(folder.join("docs/guide.md"), true, window, cx);
+        workbench.open_file(folder.join("src/main.ts"), true, window, cx);
+        workbench
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.quickOpenPreviousEditor", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(workbench.read_with(cx, labels), ["--recently opened--main.ts", "guide.md"]);
+    let focused = workbench.read_with(cx, |workbench, _| {
+        let input = workbench.quick_inputs.current().expect("the picker");
+        let row = input.focused.expect("a focused pick");
+        (input.input_box.value.clone(), input.rows[row].item.label.clone())
+    });
+    assert_eq!(focused, (String::new(), "guide.md".to_string()), "the previous editor, not the active one");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_none()), "Enter closes the picker");
+    let active = workbench.read_with(cx, |workbench, _| workbench.editors.active().expect("an editor").document().path.clone());
+    assert_eq!(active, folder.join("docs/guide.md"), "Enter opens the previous editor");
+}
+
 /// iconlabel.css: the description sits 0.5em of its 11.7px after the highlighted name's exact width.
 #[gpui::test]
 fn the_description_follows_the_highlighted_name_s_exact_width(cx: &mut TestAppContext) {

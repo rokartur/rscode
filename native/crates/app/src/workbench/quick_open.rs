@@ -351,7 +351,7 @@ impl Workbench {
         state.file_results.push_back(results);
         // The value did not change; a cleared last filter keeps the `:line` check in file_picks from skipping the update.
         state.last_filter = None;
-        self.update_quick_access_picks(id, window, cx);
+        self.update_quick_access_picks_preserving_active(id, window, cx);
         self.flush_quick_input_events(window, cx);
         cx.notify();
     }
@@ -365,9 +365,23 @@ impl Workbench {
         }
         // The value did not change; a cleared last filter keeps the `:line` check in file_picks from skipping the update.
         state.last_filter = None;
-        self.update_quick_access_picks(id, window, cx);
+        self.update_quick_access_picks_preserving_active(id, window, cx);
         self.flush_quick_input_events(window, cx);
         cx.notify();
+    }
+
+    /// pickerQuickAccess.ts `applyFastAndSlowPicks`: when the slow file results replace picks the fast phase already
+    /// showed, the pick that was active among them stays active if it is still in the merged items; otherwise replacing
+    /// the items would make the first pick active again (for Quick Open, the active editor instead of the previous one).
+    fn update_quick_access_picks_preserving_active(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.quick_inputs.get(id).and_then(|input| input.active_handles().first().copied());
+        self.update_quick_access_picks(id, window, cx);
+        let Some(input) = self.quick_inputs.get_mut(id) else { return };
+        let in_items = |handle: i64| input.items().iter().any(|entry| matches!(entry, Entry::Item(item) if item.handle == handle));
+        let is_focused = |handle: i64| input.focused.and_then(|row| input.rows.get(row)).is_some_and(|row| row.item.handle == handle);
+        if let Some(handle) = active.filter(|handle| in_items(*handle) && !is_focused(*handle)) {
+            input.set_active_items(&[handle]);
+        }
     }
 
     /// `openAnything`: the file opens pinned unless `workbench.editor.enablePreviewFromQuickOpen`, at the `:line`
