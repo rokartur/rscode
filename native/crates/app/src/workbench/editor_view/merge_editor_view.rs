@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use diff::LineRange;
-use gpui::{Context, Div, MouseButton, Rgba, ScrollEvent, StyledText, Window, div, prelude::*, px, relative};
+use gpui::{Context, Div, MouseButton, Rgba, ScrollEvent, Window, div, prelude::*, px, relative};
 use serde_json::{Value, json};
 
 use super::diff_editor_view::{char_ranges, diagonal_fill};
@@ -1209,7 +1209,7 @@ impl Workbench {
         let text = &editor.document().lines[index];
         let tab_size = editor.document().indentation.tab_size;
         let highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, index, tab_size);
-        let content = div().absolute().top_0().bottom_0().right_0().left(px(metrics.content_left())).children(self.merge_base_decorations(editor, index, metrics.char_width)).child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
+        let content = div().absolute().top_0().bottom_0().right_0().left(px(metrics.content_left())).children(self.merge_base_decorations(editor, index, metrics.char_width)).child(div().absolute().top_0().left_0().whitespace_nowrap().child(super::injected_text_view::code_text(expand_tabs(text, tab_size), highlights)));
         div()
             .h(px(metrics.line_height))
             .flex()

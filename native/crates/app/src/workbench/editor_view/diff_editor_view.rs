@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use diff::{LineRange, LinesDiff};
-use gpui::{Context, Div, PathBuilder, Rgba, ScrollEvent, StyledText, Window, canvas, div, fill, point, prelude::*, px, size};
+use gpui::{Context, Div, PathBuilder, Rgba, ScrollEvent, Window, canvas, div, fill, point, prelude::*, px, size};
 use serde_json::{Value, json};
 
 use super::unchanged_regions_view::{PLACEHOLDER_HEIGHT, zero_based};
@@ -772,7 +772,7 @@ impl Workbench {
                 content = content.children(char_ranges(change, ZoneSide::Original, line_number, text, tab_size, char_width, false).into_iter().map(|(left, width)| self.char_background(ZoneSide::Original, left, width)));
             }
             let highlights = original.document().tokens.highlights(&self.theme, &self.languages, &original.document().lines, line_number - 1, tab_size);
-            content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
+            content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(super::injected_text_view::code_text(expand_tabs(text, tab_size), highlights)));
             let metrics = EditorMetrics { font_family: super::EDITOR_FONT, font_weight: gpui::FontWeight::NORMAL, font_size: 0., line_height, char_width, line_numbers: LineNumbers::Off, line_numbers_width: 0., decorations_width: 0., glyph_margin: true };
             let sign_left = content_left - diff_decorations_width(char_width);
             block = block.child(
