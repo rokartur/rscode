@@ -930,7 +930,7 @@ impl Workbench {
     fn push_scm_repository_children(&self, rows: &mut ScmRows, provider: &Provider, repository_count: usize, level: usize, window: &Window, cx: &mut Context<Self>) {
         if provider.input.visible {
             // scmViewPane.ts `InputRenderer.getHeight`: the input editor's content height and 10px around it.
-            let height = self.scm_input_content_height(&provider.input.value) + 10.;
+            let height = self.scm_input_content_height(&provider.input.value, window) + 10.;
             rows.push(1 + level, false, height, self.scm_input_row(provider, level, window, cx).into_any_element());
         }
         let button = provider.action_button.as_ref().filter(|button| button["command"].is_object() && self.setting("scm.showActionButton") != json!(false));
@@ -1152,13 +1152,13 @@ impl Workbench {
         (self.scm_input_font_size() * 1.5).round()
     }
 
-    /// scmInput.ts `SCMInputWidget.getContentHeight`: the value's lines with the editor's 2px top and bottom padding,
+    /// scmInput.ts `SCMInputWidget.getContentHeight`: the value's wrapped lines with the editor's 2px top and bottom padding,
     /// grown from `scm.inputMinLineCount` lines up to `scm.inputMaxLineCount` (1 and 10, each clamped to 1..50).
-    pub(super) fn scm_input_content_height(&self, value: &str) -> f32 {
+    pub(super) fn scm_input_content_height(&self, value: &str, window: &Window) -> f32 {
         let line_height = self.scm_input_line_height();
         let lines = |key: &str, default: f32| self.setting(key).as_f64().map_or(default, |lines| lines.clamp(1., 50.) as f32);
         let (min, max) = (lines("scm.inputMinLineCount", 1.), lines("scm.inputMaxLineCount", 10.));
-        let content = value.split('\n').count() as f32 * line_height + 4.;
+        let content = self.input_rows(InputId::ScmInput, value, window).len() as f32 * line_height + 4.;
         // `clamp` of base/common/numbers.ts: the maximum wins over a larger minimum.
         content.max(min * line_height + 4.).min(max * line_height + 4.)
     }
@@ -1207,7 +1207,7 @@ impl Workbench {
                 let line = |text: String| div().h(line_height).flex().items_center().whitespace_nowrap().child(text);
                 let lines: Vec<_> = match provider.input.value.is_empty() {
                     true => vec![line(look.placeholder.unwrap_or_default()).text_color(self.color("input.placeholderForeground"))],
-                    false => provider.input.value.split('\n').map(|text| line(text.to_string())).collect(),
+                    false => self.input_rows(InputId::ScmInput, &provider.input.value, window).into_iter().map(|text| line(text.to_string())).collect(),
                 };
                 div().size_full().overflow_hidden().pt(px(2.)).flex().flex_col().children(lines).into_any_element()
             }
@@ -1219,7 +1219,7 @@ impl Workbench {
         let field = div()
             .debug_selector(move || format!("scm-input-field-{handle}"))
             // The editor's content height inside the 1px border.
-            .h(px(self.scm_input_content_height(&provider.input.value) + 2.))
+            .h(px(self.scm_input_content_height(&provider.input.value, window) + 2.))
             .px(px(6.))
             // scmInput.ts sets the editor's `fontSize` from `scm.inputFontSize`, with the line height.
             .text_size(px(self.scm_input_font_size()))
