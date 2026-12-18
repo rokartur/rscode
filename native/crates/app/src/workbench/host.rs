@@ -35,6 +35,8 @@ impl gpui::Global for RelaunchesInFlight {}
 
 impl Workbench {
     pub(super) fn register_host_commands(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.register_native_tab_commands();
         self.commands.register("workbench.action.reloadWindow", |workbench, _, window, cx| {
             let workspace = workbench.workspace().cloned();
             workbench.relaunch(ShutdownReason::Reload, workspace, FilesToOpen::default(), window, cx)
@@ -69,6 +71,35 @@ impl Workbench {
             workbench.show_switch_window(window, cx);
             Outcome::done()
         });
+    }
+
+    /// desktop.contribution.ts and nativeHostMainService.ts use AppKit's window actions.
+    #[cfg(target_os = "macos")]
+    fn register_native_tab_commands(&mut self) {
+        use objc2_app_kit::NSWindow;
+
+        self.commands.register("workbench.action.newWindowTab", |workbench, _, window, cx| {
+            if workbench.native_tabs {
+                let request = WindowRequest { tab_parent: Some((window.window_handle(), objc2_app_kit::NSWindowOrderingMode::Above)), ..WindowRequest::default() };
+                open_window_request(None, request, cx);
+            }
+            Outcome::done()
+        });
+        for (id, action) in [
+            ("workbench.action.showPreviousWindowTab", NSWindow::selectPreviousTab as fn(&NSWindow, _)),
+            ("workbench.action.showNextWindowTab", NSWindow::selectNextTab),
+            ("workbench.action.moveWindowTabToNewWindow", NSWindow::moveTabToNewWindow),
+            ("workbench.action.mergeAllWindowTabs", NSWindow::mergeAllWindows),
+            ("workbench.action.toggleWindowTabsBar", NSWindow::toggleTabBar),
+        ] {
+            self.commands.register(id, move |workbench, _, window, cx| {
+                if workbench.native_tabs && let Some(target) = crate::dialog::app_kit_window(window) {
+                    // Finish command dispatch before AppKit changes the focused GPUI window.
+                    cx.defer(move |_| action(&target, None));
+                }
+                Outcome::done()
+            });
+        }
     }
 
     /// contextkeys.ts `IsMainWindowFullscreenContext`.
@@ -146,7 +177,21 @@ impl Workbench {
             };
             // windowImpl.ts `reload` resolves `config.workspace` after the vetoes: a workspace file saved by one counts.
             let workspace = workspace.as_ref().map(|workspace| workspace.file.clone().map_or_else(|| workspace.clone(), config::workspace::Workspace::from_file));
-            let request = WindowRequest { workspace, backup_folder, ui: Some(crate::windows_state::ui_state(window, cx)), profile, files, development, host_debug, no_recent_entry, ..WindowRequest::default() };
+            // The replacement workbench joins a surviving sibling even under the manual tab preference.
+            #[cfg(target_os = "macos")]
+            let tab_parent = window.tabbed_windows().and_then(|tabs| {
+                let index = tabs.iter().position(|tab| tab.handle == window.window_handle())?;
+                if index == 0 {
+                    tabs.get(1).map(|next| (next.handle, objc2_app_kit::NSWindowOrderingMode::Below))
+                } else {
+                    Some((tabs[index - 1].handle, objc2_app_kit::NSWindowOrderingMode::Above))
+                }
+            });
+            let request = WindowRequest {
+                #[cfg(target_os = "macos")]
+                tab_parent,
+                workspace, backup_folder, ui: Some(crate::windows_state::ui_state(window, cx)), profile, files, development, host_debug, no_recent_entry, ..WindowRequest::default()
+            };
             workbench.lifecycle.window_closed = true;
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);

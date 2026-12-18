@@ -34,6 +34,29 @@ fn empty_window(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, gpui::AnyW
     (workbench, vcx.update(|window, _| window.window_handle()))
 }
 
+/// desktop.contribution.ts registers the commands on macOS. windowActions.ts gates their effects.
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn native_tabs_commands_are_registered_and_inert_by_default(cx: &mut TestAppContext) {
+    let (current, handle) = empty_window(cx);
+    let vcx = &mut VisualTestContext::from_window(handle, cx);
+    current.update_in(vcx, |workbench, window, cx| {
+        for id in [
+            "workbench.action.newWindowTab",
+            "workbench.action.showPreviousWindowTab",
+            "workbench.action.showNextWindowTab",
+            "workbench.action.moveWindowTabToNewWindow",
+            "workbench.action.mergeAllWindowTabs",
+            "workbench.action.toggleWindowTabsBar",
+        ] {
+            assert!(workbench.commands.get(id).is_some(), "{id}");
+            let _ = workbench.execute_command(id, vec![], window, cx);
+        }
+    });
+    vcx.run_until_parked();
+    assert_eq!(vcx.windows().len(), 1);
+}
+
 /// rawDebugSession.ts `launchVsCode`: js-debug's `launchVSCode` opens an extension development window with the
 /// debug flags, and the adapter hears it opened.
 #[gpui::test]

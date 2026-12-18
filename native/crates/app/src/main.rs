@@ -412,6 +412,9 @@ impl gpui::Global for AppState {}
 /// development, URL, capture and export flags.
 #[derive(Default)]
 pub(crate) struct WindowRequest {
+    /// The workbench to join for New Window Tab or when replacing a tab on folder load.
+    #[cfg(target_os = "macos")]
+    pub tab_parent: Option<(gpui::AnyWindowHandle, objc2_app_kit::NSWindowOrderingMode)>,
     pub workspace: Option<Workspace>,
     pub files: workbench::command_line::FilesToOpen,
     pub development: Option<ExtensionDevelopment>,
@@ -496,7 +499,11 @@ pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
 /// windowsMainService.ts `openInBrowserWindow`: a window with its own settings, storage, trust, extension host and
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
-    let WindowRequest { workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile, no_recent_entry } = request;
+    let WindowRequest {
+        #[cfg(target_os = "macos")]
+        tab_parent,
+        workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile, no_recent_entry,
+    } = request;
     let app = cx.global::<AppState>();
     let (args, runtime, user_data, app_root, builtins, shared_storage) = (app.args.clone(), app.runtime, app.user_data.clone(), app.app_root.clone(), app.builtins.clone(), app.shared_storage.clone());
     let flag_value = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|i| args.get(i + 1)).cloned();
@@ -621,14 +628,28 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     let last_active = cx.window_stack().unwrap_or_else(|| cx.windows()).into_iter().find_map(|handle| handle.downcast::<Workbench>());
     let last_active_bounds = last_active.and_then(|handle| handle.update(cx, |_, window, _| window.window_bounds()).ok());
     let default_bounds = windows_state::new_window_bounds(keybindings::OS, last_active_bounds, bounds, &open_windows, |key| settings.get_value(Some(key), &Overrides::default()));
+    let native_tabs = cfg!(target_os = "macos") && settings.get_value(Some("window.nativeTabs"), &Overrides::default()) == Some(serde_json::Value::Bool(true));
     let settings = Arc::new(Mutex::new(settings));
-    // The workbench draws its own title bar, as the reference does with window.titleBarStyle custom (on Linux the
-    // desktop draws it under `native`).
-    let titlebar = TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(10.), px(10.))) };
     let (display_id, window_bounds) = ui.and_then(|ui| windows_state::window_bounds(ui, cx)).map_or((None, default_bounds), |(display, bounds)| (Some(display), bounds));
     // window.ts `WindowMinimumSize`.
     let window_min_size = Some(size(px(400.), px(270.)));
-    let options = WindowOptions { window_bounds: Some(window_bounds), display_id, titlebar: Some(titlebar), app_owns_titlebar_drag: true, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, window_decorations, ..Default::default() };
+    #[cfg(target_os = "macos")]
+    let parent = tab_parent.filter(|_| native_tabs).and_then(|(handle, order)| {
+        handle.update(cx, |_, window, _| dialog::app_kit_window(window)).ok().flatten().map(|window| (window, order))
+    });
+    #[cfg(target_os = "macos")]
+    let (show, window_bounds) = if parent.is_some() {
+        // The group owns the frame and full-screen state. Attach before showing the window.
+        (false, gpui::WindowBounds::Windowed(window_bounds.get_bounds()))
+    } else {
+        (true, window_bounds)
+    };
+    let options = WindowOptions {
+        #[cfg(target_os = "macos")]
+        show,
+        window_bounds: Some(window_bounds), display_id, window_min_size, app_id: crate::app_icon::window_app_id(), icon: crate::app_icon::window_icon(), focus: !minimized, window_decorations,
+        ..workbench_window_options(native_tabs)
+    };
     perf::mark("code/willOpenNewWindow");
     perf::mark("code/willCreateCodeWindow");
     let window = {
@@ -781,11 +802,48 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
             })
         })?
     };
+    #[cfg(target_os = "macos")]
+    if let Some((parent, order)) = parent {
+        let child = window.update(cx, |_, window, _| dialog::ns_window(window))?;
+        if parent.tabbingIdentifier() == child.tabbingIdentifier() {
+            parent.addTabbedWindow_ordered(&child, order);
+        }
+        child.makeKeyAndOrderFront(None);
+    }
     if minimized {
         window.update(cx, |_, window, _| window.minimize_window())?;
     }
     perf::mark("code/didCreateCodeWindow");
     Ok(window)
+}
+
+/// windows.ts `defaultBrowserWindowOptions` and window.ts `getTitleBarStyle`.
+fn workbench_window_options(native_tabs: bool) -> WindowOptions {
+    let titlebar = TitlebarOptions {
+        title: None,
+        appears_transparent: !native_tabs,
+        traffic_light_position: (!native_tabs).then(|| point(px(10.), px(10.))),
+    };
+    WindowOptions {
+        tabbing_identifier: native_tabs.then(|| product::name_short().to_owned()),
+        titlebar: Some(titlebar),
+        app_owns_titlebar_drag: !native_tabs,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn native_tabs_require_system_window_decorations() {
+    let custom = workbench_window_options(false);
+    assert!(custom.tabbing_identifier.is_none());
+    assert!(custom.app_owns_titlebar_drag);
+    assert!(custom.titlebar.unwrap().appears_transparent);
+    let native = workbench_window_options(true);
+    assert_eq!(native.tabbing_identifier.as_deref(), Some(product::name_short()));
+    assert!(!native.app_owns_titlebar_drag);
+    let titlebar = native.titlebar.unwrap();
+    assert!(!titlebar.appears_transparent);
+    assert!(titlebar.traffic_light_position.is_none());
 }
 
 /// package.json `version`, with `-<quality>` on a build that is not stable (`insider`), as gulpfile.vscode.ts writes it.

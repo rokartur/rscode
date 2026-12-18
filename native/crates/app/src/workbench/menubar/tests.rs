@@ -243,6 +243,30 @@ fn a_custom_menu_bar_title_opens_its_menu(cx: &mut TestAppContext) {
     assert_eq!(titles, main_menu_titles());
 }
 
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn native_tabs_open_an_independent_workbench_from_the_window_menu(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{"window.nativeTabs":true}"#, cx);
+    let (menus, _) = cx.update(|window, cx| {
+        let workbench = workbench.read(cx);
+        let picks = crate::command_palette::enabled_commands(&workbench.quick_access.menu, &workbench.key_context(window), &workbench.commands);
+        assert!(picks.iter().any(|pick| pick.id == "workbench.action.newWindowTab"));
+        assert!(picks.iter().any(|pick| pick.id == "workbench.action.mergeAllWindowTabs"));
+        native_menus(&workbench.menubar(window), cx)
+    });
+    let menu = menus.iter().find(|menu| menu.name.as_ref() == "Window").unwrap();
+    let titles: Vec<_> = menu.items.iter().filter_map(|item| match item {
+        MenuItem::Action { name, .. } => Some(name.to_string()),
+        _ => None,
+    }).collect();
+    assert!(titles.ends_with(&["New Tab".into(), "Show Previous Tab".into(), "Show Next Tab".into(), "Move Tab to New Window".into(), "Merge All Windows".into()]));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let _ = workbench.execute_command("workbench.action.newWindowTab", vec![], window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()).count(), 2);
+}
+
 /// menubar.ts `setMacWindowMenu`: Always on Top, checked from the window level, then Switch Window.
 #[gpui::test]
 fn the_window_menu_has_always_on_top_and_switch_window(cx: &mut TestAppContext) {

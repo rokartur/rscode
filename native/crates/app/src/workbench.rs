@@ -419,6 +419,8 @@ pub struct Workbench {
     /// `window.titleBarStyle` is `native` when the app started: a change applies after a restart (relauncher.rs), so
     /// the windows keep this one until then.
     native_title_bar: bool,
+    /// AppKit tabbing and the window frame are fixed when the window opens.
+    native_tabs: bool,
     /// `window.controlsStyle` is `hidden` when the app started, which applies after a restart too.
     window_controls_hidden: bool,
     /// The update service's last state (update.ts `UpdateContribution.state`).
@@ -897,6 +899,7 @@ impl Workbench {
             relauncher: Default::default(),
             title_bar_press: Default::default(),
             native_title_bar: false,
+            native_tabs: false,
             window_controls_hidden: false,
             update_state: crate::update::State::Uninitialized,
             update_title_bar: Default::default(),
@@ -1303,7 +1306,8 @@ impl Workbench {
             workbench.save_named_layout_on_shutdown();
         })
         .detach();
-        workbench.native_title_bar = workbench.setting("window.titleBarStyle") == "native";
+        workbench.native_tabs = cfg!(target_os = "macos") && workbench.setting("window.nativeTabs") == true;
+        workbench.native_title_bar = workbench.native_tabs || workbench.setting("window.titleBarStyle") == "native";
         workbench.window_controls_hidden = workbench.setting("window.controlsStyle") == "hidden";
         workbench.stores = workbench.configured_stores();
         workbench.register_store_searches(&exthost::stores::Stores::default());
@@ -1533,7 +1537,7 @@ impl Workbench {
         // Linux (title_bar_style.rs): a window without the desktop's title bar draws the window controls and moves
         // itself; one with it shows the window title there (titlebarPart.ts `createTitle`).
         let draws_frame = title_bar_style::draws_window_frame(window);
-        let native_title = cfg!(target_os = "linux") && !draws_frame;
+        let native_title = (cfg!(target_os = "linux") && !draws_frame) || (self.native_tabs && !auxiliary);
         // titlebarPart.ts `window-controls-container`, none when window.ts `getWindowControlsStyle` is `hidden` (only
         // under the custom title bar) or in full screen (titlebarpart.css `.fullscreen`). Electron's window controls
         // overlay (`native`) and the custom controls (`custom`) both draw minimize, maximize and close; the port draws
