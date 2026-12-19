@@ -192,12 +192,22 @@ impl Webview {
     /// `webviewElement.ts` `cut`, `copy`, `paste`, `selectAll`, `undo`, `redo`. WebView2's Chromium runs the host page's
     /// `execCommand` as Electron's does; WebKit's needs clipboard access that every page in the webview would get, so it
     /// runs its own command.
-    pub fn edit_command(&mut self, command: &str) {
+    ///
+    /// WebView2 refuses `execCommand('paste')` to web content, so on Windows a paste inserts `clipboard`, the
+    /// workbench's clipboard text, with `insertText` in the content frame's focused element instead.
+    pub fn edit_command(&mut self, command: &str, clipboard: Option<String>) {
         self.native.take_keyboard();
         #[cfg(target_os = "windows")]
-        self.send("execCommand", json!(command));
+        match (command, clipboard) {
+            ("paste", Some(text)) => self.native.evaluate(&format!("({INSERT_TEXT_SCRIPT})({})", json!(text))),
+            ("paste", None) => {}
+            _ => self.send("execCommand", json!(command)),
+        }
         #[cfg(not(target_os = "windows"))]
-        self.native.edit_command(command);
+        {
+            let _ = clipboard;
+            self.native.edit_command(command);
+        }
     }
 
     /// Keeps a focused `contenteditable`'s selection while a GPUI menu has the keyboard: WebKit clears it then and puts
@@ -737,6 +747,19 @@ const BRIDGE_SCRIPT: &str = concat!(
 
 /// `Webview::save_selection` in the host page: the content frame (index.html's `active-frame`, same origin) keeps a
 /// copy of its selection while a `contenteditable` has the focus.
+/// `Webview::edit_command`'s paste on Windows: inserts the text at the content frame's selection, as a typed
+/// paste would, firing `input` on the focused element.
+#[cfg(target_os = "windows")]
+const INSERT_TEXT_SCRIPT: &str = r#"(text) => {
+  const frame = document.getElementById('active-frame');
+  const doc = frame?.contentDocument;
+  if (!doc) {
+    return;
+  }
+  frame.contentWindow?.focus();
+  doc.execCommand('insertText', false, text);
+}"#;
+
 const SAVE_SELECTION_SCRIPT: &str = r#"(() => {
   const doc = document.getElementById('active-frame')?.contentDocument;
   const selection = doc?.getSelection();
