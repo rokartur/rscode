@@ -247,15 +247,17 @@ fn a_double_click_on_the_title_bar_of_a_frameless_linux_window_maximizes_it(cx: 
     assert_eq!(cx.window_requests(), [gpui::TestWindowRequest::Zoom]);
 }
 
-/// Linux: a frameless window in full screen has no frame, so its title bar neither moves nor maximizes it.
-#[cfg(target_os = "linux")]
+/// titlebarpart.css: a full-screen window has no caption controls or draggable frame.
+#[cfg(any(windows, target_os = "linux"))]
 #[gpui::test]
-fn the_title_bar_of_a_full_screen_linux_window_does_not_drag(cx: &mut TestAppContext) {
+fn full_screen_hides_the_window_controls_and_disables_title_bar_drag(cx: &mut TestAppContext) {
     let (bar, cx) = title_bar_drag_region("code-gpui-title-bar-full-screen", true, cx);
+    assert!(cx.debug_bounds("window-close").is_some());
     cx.update(|window, _| window.toggle_fullscreen());
     cx.run_until_parked();
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
+    assert!(cx.debug_bounds("window-close").is_none());
     press(bar, 1, cx);
     drag_to(point(bar.x - px(20.), bar.y), cx);
     press(bar, 2, cx);

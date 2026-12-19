@@ -1540,6 +1540,7 @@ impl Workbench {
         // under the custom title bar) or in full screen (titlebarpart.css `.fullscreen`). Electron's window controls
         // overlay (`native`) and the custom controls (`custom`) both draw minimize, maximize and close; the port draws
         // its own for both.
+        let windows_controls = OS == Os::Windows && !window.is_fullscreen();
         let linux_controls = draws_frame
             && !window.is_fullscreen()
             && (self.native_title_bar || !self.window_controls_hidden);
@@ -1750,8 +1751,8 @@ impl Workbench {
         let right = div()
             .absolute()
             .top(px(7.5 - lift))
-            // On Windows and in a frameless Linux window the toolbar ends at the window controls.
-            .right(px(if OS == Os::Windows || linux_controls { 138. + 12. } else { 12. }))
+            // Leave room only when the three 46px caption buttons are drawn.
+            .right(px(if windows_controls || linux_controls { 138. + 12. } else { 12. }))
             .opacity(opacity)
             .flex()
             .gap(px(4.))
@@ -1774,14 +1775,14 @@ impl Workbench {
             .when(OS != Os::Macintosh, |bar| bar.child(self.title_bar_left(auxiliary, foreground, global_context, window, cx).absolute().left_0().top_0().h_full().opacity(opacity)))
             // titlebarPart.ts on Windows: the window controls at the right, and the rest of the bar Windows' caption,
             // which moves, snaps and maximizes the window.
-            .when(OS == Os::Windows, |bar| {
+            .when(windows_controls, |bar| {
                 bar.window_control_area(gpui::WindowControlArea::Drag)
                     .child(div().absolute().right_0().top_0().h_full().child(self.window_controls(foreground, background, window, cx)))
             })
             .when(linux_controls, |bar| bar.child(div().absolute().right_0().top_0().h_full().opacity(opacity).child(self.window_controls(foreground, background, window, cx))))
             // titlebarpart.css `.titlebar-drag-region`: the bar drags the window and a double click runs the system's
             // title bar action; the no-drag parts stop the press before it gets here.
-            .when(!cfg!(target_os = "linux"), |bar| {
+            .when(OS == Os::Macintosh || windows_controls, |bar| {
                 bar.on_mouse_down(MouseButton::Left, |event, window, _| match event.click_count {
                     2 => window.titlebar_double_click(),
                     _ => window.start_window_move(),
