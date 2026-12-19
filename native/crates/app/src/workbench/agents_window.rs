@@ -34,6 +34,8 @@ mod changes;
 mod attachments;
 mod automations;
 mod browser_mirror;
+mod dashboard;
+mod plan;
 mod browser_prefs;
 mod policy_store;
 mod customize;
@@ -70,6 +72,8 @@ struct AgentSession {
     id: String,
     title: String,
     preview: String,
+    dashboard_peek: Option<String>,
+    working_directory: Option<PathBuf>,
     /// Full transcript. Kept for drafts, the active chat, and any running session.
     body: Option<Session>,
     persisted: bool,
@@ -95,6 +99,7 @@ impl AgentSession {
         if let Some(session) = &self.body {
             self.title = session.title.clone();
             self.preview = rscode_agent::session::preview_text(session);
+            self.dashboard_peek = Some(dashboard::peek(session));
         }
     }
 }
@@ -155,6 +160,8 @@ impl AgentsController {
                                         id: id.to_owned(),
                                         title: listing.title,
                                         preview: listing.preview,
+                                        dashboard_peek: None,
+                                        working_directory: None,
                                         body: None,
                                         persisted: true,
                                         archived: rscode_agent::archive::contains(root, id),
@@ -352,6 +359,8 @@ impl AgentsController {
                 id: id.clone(),
                 title,
                 preview: String::new(),
+                dashboard_peek: None,
+                working_directory: None,
                 body: Some(session),
                 persisted,
                 archived: false,
@@ -668,7 +677,8 @@ fn render_transcript(colors: AgentsColors, session: &Session, scroll: &ScrollHan
                 let function = message["tool_call_id"].as_str().and_then(|id| calls.remove(id));
                 let name = function.and_then(|f| f["name"].as_str()).unwrap_or("tool");
                 let args = function.and_then(|f| f["arguments"].as_str()).and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(Value::Null);
-                let summary = tool_cards::transcript_summary(name, &args, &text);
+                let plan_turn = message.get("metadata").and_then(|m| m.get("plan_mode")).and_then(Value::as_bool).unwrap_or(false);
+                let summary = tool_cards::header_label(name, &args, &text, plan_turn);
                 let key = (session_id.to_owned(), index);
                 let expanded = disclosure.expanded.contains(&key);
                 let owner = disclosure.owner.clone();
@@ -735,14 +745,13 @@ fn render_transcript(colors: AgentsColors, session: &Session, scroll: &ScrollHan
 /// future side-bar view.
 fn render_agents_panel(
     workbench: &Workbench,
-    _scroll: &UniformListScrollHandle,
-    transcript_scroll: &ScrollHandle,
     show_sidebar: bool,
     rail_width: f32,
     sash: AnyElement,
     select: &SelectHandler,
     new_chat: &NewChatHandler,
-    composer: AnyElement,
+    conversation: AnyElement,
+    composer: Option<AnyElement>,
     disclosure: &Disclosure<'_>,
     menu: Option<AnyElement>,
     cx: &gpui::App,
@@ -775,7 +784,7 @@ fn render_agents_panel(
         .when(show_sidebar, |d| d.child(sidebar))
         .bg(colors.sidebar_bg).pr(px(6.)).pb(px(6.)).when(!show_sidebar, |d| d.pl(px(6.)))
         .child(div().flex_1().min_w_0().h_full().flex().flex_col().overflow_hidden().bg(colors.window_bg).rounded(px(SURFACE_RADIUS)).border_1().border_color(colors.stroke())
-            .child(render_conversation(workbench, transcript_scroll, new_chat, disclosure)).child(composer))
+            .child(conversation).children(composer))
         .when_some(menu, |root, menu| root.child(menu))
         .into_any_element()
 }
@@ -806,6 +815,7 @@ pub struct AgentsWindow {
     automation_started: bool,
     customize: Option<customize::State>,
     modes: modes::State,
+    dashboard: dashboard::State,
     _activation: Subscription,
     draft: crate::input_box::InputBox,
     drafts: rscode_agent::draft_store::DraftStore<crate::input_box::InputBox>,
@@ -866,6 +876,7 @@ impl AgentsWindow {
             attachments: Default::default(),
             automations: Default::default(), automation_started: false,
             customize: None, modes: Default::default(),
+            dashboard: Default::default(),
             _activation: activation,
         }
     }
@@ -1006,6 +1017,67 @@ impl AgentsWindow {
         }
     }
 
+    fn select_handler(&self, cx: &Context<Self>) -> SelectHandler {
+        Rc::new({
+            let workbench = self.workbench.clone();
+            let agents = cx.weak_entity();
+            move |id: &str, window: &mut Window, cx: &mut App| {
+                let outcome = workbench
+                    .update(cx, |workbench, cx| {
+                        workbench.ensure_agents_loaded();
+                        let previous = workbench.agents.active_id().map(str::to_owned);
+                        let changed = workbench.agents.select(id);
+                        if changed {
+                            cx.notify();
+                        }
+                        (changed, previous)
+                    })
+                    .ok();
+                if let Some((changed, previous)) = outcome {
+                    let _ = agents.update(cx, |this, cx| {
+                        if this.dashboard.open {
+                            this.dashboard.cursor = None;
+                            window.focus(&this.focus, cx);
+                        }
+                        if changed && let Some(previous) = previous
+                            && previous != id
+                        {
+                            this.nav_back.push(previous);
+                            this.nav_forward.clear();
+                        }
+                        this.rail.menu = None;
+                        cx.notify();
+                    });
+                }
+            }
+        })
+    }
+
+    fn new_chat_handler(&self, cx: &Context<Self>) -> NewChatHandler {
+        Rc::new({
+            let workbench = self.workbench.clone();
+            let agents = cx.weak_entity();
+            move |window: &mut Window, cx: &mut App| {
+                let changed = workbench
+                    .update(cx, |workbench, cx| {
+                        workbench.ensure_agents_loaded();
+                        let changed = workbench.agents.new_chat();
+                        if changed {
+                            cx.notify();
+                        }
+                        changed
+                    })
+                    .unwrap_or(false);
+                if changed {
+                    let _ = agents.update(cx, |this, cx| {
+                        if this.dashboard.open { window.focus(&this.focus, cx); }
+                        cx.notify();
+                    });
+                }
+            }
+        })
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key == "escape" && self.rail.menu.take().is_some() {
             cx.notify();
@@ -1035,6 +1107,11 @@ impl AgentsWindow {
             cx.stop_propagation(); return;
         }
         if !self.focus.is_focused(_window) { return; }
+        if self.dashboard.open && self.workbench.upgrade().is_some_and(|w| !w.read(cx).agents.workspace_mode) {
+            self.dashboard_key(event, _window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.context_key(event, _window, cx) { cx.stop_propagation(); return; }
         if self.compose_key(event, _window, cx) { cx.stop_propagation(); return; }
         if event.keystroke.modifiers.modified() {
@@ -1103,59 +1180,22 @@ impl Render for AgentsWindow {
             self.routes.active=active.into();
             self.sync_profile();
         }
+        self.dashboard.sync(workbench);
+        let first_draft = (self.dashboard.open && !workbench.agents.workspace_mode && self.drafts.current().is_none()
+            && workbench.agents.active_id().is_some() && !self.draft.value.is_empty())
+            .then(|| std::mem::take(&mut self.draft));
         self.drafts.switch(workbench.agents.active_id(), &mut self.draft);
+        if let Some(draft) = first_draft && self.draft.value.is_empty() {
+            self.draft = draft;
+        }
         let colors = AgentsColors::from_workbench(workbench);
-        let select: SelectHandler = Rc::new({
-            let workbench = self.workbench.clone();
-            let agents = cx.weak_entity();
-            move |id: &str, _window: &mut Window, cx: &mut App| {
-                let outcome = workbench
-                    .update(cx, |workbench, cx| {
-                        workbench.ensure_agents_loaded();
-                        let previous = workbench.agents.active_id().map(str::to_owned);
-                        let changed = workbench.agents.select(id);
-                        if changed {
-                            cx.notify();
-                        }
-                        (changed, previous)
-                    })
-                    .ok();
-                if let Some((true, previous)) = outcome {
-                    let _ = agents.update(cx, |this, cx| {
-                        if let Some(previous) = previous
-                            && previous != id
-                        {
-                            this.nav_back.push(previous);
-                            this.nav_forward.clear();
-                        }
-                        this.rail.menu = None;
-                        cx.notify();
-                    });
-                }
-            }
-        });
-        let new_chat: NewChatHandler = Rc::new({
-            let workbench = self.workbench.clone();
-            let agents = cx.weak_entity();
-            move |_window: &mut Window, cx: &mut App| {
-                let changed = workbench
-                    .update(cx, |workbench, cx| {
-                        workbench.ensure_agents_loaded();
-                        let changed = workbench.agents.new_chat();
-                        if changed {
-                            cx.notify();
-                        }
-                        changed
-                    })
-                    .unwrap_or(false);
-                if changed {
-                    let _ = agents.update(cx, |_, cx| cx.notify());
-                }
-            }
-        });
+        let select = self.select_handler(cx);
+        let new_chat = self.new_chat_handler(cx);
         let streaming=workbench.agents.active_id().and_then(|id|self.jobs.get(id)).is_some_and(|job|job.streaming);
         let standalone=self.workspace_owner.is_some();
-        let standalone_composer=if standalone {Some(self.composer(workbench,colors,cx))} else {None};
+        let show_dashboard = self.dashboard.open && !workbench.agents.workspace_mode
+            && self.history.is_none() && self.routes.edit.is_none();
+        let composer = (!show_dashboard).then(|| self.composer(workbench, colors, cx));
         let disclosure=Disclosure { standalone, rail:&self.rail, streaming, expanded: &self.expanded, owner: cx.weak_entity(), can_back:!self.nav_back.is_empty(), can_forward:!self.nav_forward.is_empty() };
         let menu = rail::context_menu(&disclosure, colors, workbench);
         let drag_overlay = self.rail_sash_drag(cx);
@@ -1177,12 +1217,17 @@ impl Render for AgentsWindow {
             let shell = shell.child(div().flex_1().min_w_0().h_full().flex().flex_col()
                 .child(workspace::toolbar(workbench,colors,width,cx.weak_entity(),&new_chat))
                 .child(render_conversation(workbench,&self.transcript_scroll,&new_chat,&disclosure))
-                .child(self.composer(workbench,colors,cx)));
+                .children(composer));
             return shell
                 .children(drag_overlay)
                 .when_some(menu, |shell, menu| shell.child(menu))
                 .when_some(self.provider_popup(workbench, colors, cx), |shell, popup| shell.child(popup)).into_any_element();
         }
+        let conversation = if show_dashboard {
+            dashboard::render(workbench, colors, &self.jobs, &self.errors, self, cx)
+        } else {
+            render_conversation(workbench, &self.transcript_scroll, &new_chat, &disclosure).into_any_element()
+        };
         let panel = if embedded {
             let create=new_chat.clone();
             let focus=self.focus.clone();
@@ -1191,20 +1236,34 @@ impl Render for AgentsWindow {
                 .when_some(menu, |root, menu| root.child(menu))
                 .on_mouse_down(gpui::MouseButton::Left,move|_,window,cx|window.focus(&focus,cx))
                 .on_key_down(cx.listener(|agents,event:&KeyDownEvent,window,cx|agents.key_down(event,window,cx)))
-                .child(div().flex().flex_wrap().justify_between().items_center().gap(px(6.)).px(px(12.)).py(px(8.)).text_size(px(12.)).child(div().id("inline-new").cursor_pointer().rounded(px(6.)).bg(colors.primary_bg).text_color(colors.primary_fg).px(px(10.)).py(px(5.)).hover(move|d|d.bg(colors.primary_hover)).child("+ New chat").on_click(move|_,window,cx|create(window,cx)))
+                .child(div().flex().flex_wrap().justify_between().items_center().gap(px(6.)).px(px(12.)).py(px(8.)).text_size(px(12.)).when(!show_dashboard, |row| row.child(div().id("inline-new").cursor_pointer().rounded(px(6.)).bg(colors.primary_bg).text_color(colors.primary_fg).px(px(10.)).py(px(5.)).hover(move|d|d.bg(colors.primary_hover)).child("+ New Chat").on_click(move|_,window,cx|create(window,cx))))
+                .when(!show_dashboard, |row| row.child(div().id("inline-dashboard").role(Role::Button)
+                    .cursor_pointer().text_color(colors.description).hover(move |d| d.text_color(colors.foreground))
+                    .child("Dashboard").on_click(cx.listener(|this, _, window, cx| this.toggle_dashboard(window, cx)))))
                 .child(div().id("agent-workspace-open").cursor_pointer().text_color(colors.description).hover(move|d|d.text_color(colors.foreground)).child("Workspace").on_click(cx.listener(|this,_,window,cx|{
                     let owner=this.workbench.clone();
                     window.defer(cx,move|window,cx|{let _=owner.update(cx,|w,cx|w.set_agent_workspace(true,window,cx));});
                 })))
                 .child(div().id("inline-window").cursor_pointer().text_color(colors.description).hover(move|d|d.text_color(colors.foreground)).child("Pop out ↗").on_click(cx.listener(|this,_,_,cx|{let owner=this.workbench.clone();cx.defer(move|cx|{open_agents_window(owner,cx);});}))))
-                .child(render_conversation(workbench,&self.transcript_scroll,&new_chat,&disclosure)).child(self.composer(workbench,colors,cx))
+                .child(conversation).children(composer)
                 .when_some(self.provider_popup(workbench, colors, cx), |root, popup| root.child(popup)).into_any_element();
         } else {
             let chat_width = self.dock.chat_width(width);
             let rail_visible = self.frame.visible(chat_width, self.rail_width);
             let sash = self.rail_sash(colors, (chat_width - 340.).min(MAX_RAIL_WIDTH), cx);
-            let composer = standalone_composer.expect("standalone composer prepared above");
-            let body = render_agents_panel(workbench, &self.scroll, &self.transcript_scroll, rail_visible, self.rail_width, sash, &select, &new_chat, composer, &disclosure, None, cx);
+            let body = render_agents_panel(
+                workbench,
+                rail_visible,
+                self.rail_width,
+                sash,
+                &select,
+                &new_chat,
+                conversation,
+                composer,
+                &disclosure,
+                None,
+                cx,
+            );
             div().relative().size_full().flex().flex_col().bg(colors.sidebar_bg)
                 .child(self.frame.title(workbench, window, cx, &new_chat, chat_width, self.rail_width, self.dock.active))
                 .child(div().flex_1().min_h_0().child(self.workspace_split(body,width,workbench,colors,cx)))

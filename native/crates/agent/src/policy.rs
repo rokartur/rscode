@@ -1,4 +1,6 @@
 //! Immutable per-turn permissions. A trusted root is separately required by the runner.
+use std::path::Path;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Mode {
     #[default]
@@ -38,12 +40,32 @@ impl Policy {
 
     /// Tool arguments matter for Auto terminal classification.
     pub(crate) fn decision_with_args(self, name: &str, args: &serde_json::Value) -> Decision {
+        self.decision_with_plan(name, args, None)
+    }
+
+    pub(crate) fn decision_with_plan(
+        self,
+        name: &str,
+        args: &serde_json::Value,
+        plan_path: Option<&Path>,
+    ) -> Decision {
         use Decision::*;
         let permitted = match name {
             "list_files" | "read_file" | "search_workspace" | "git_status" | "git_diff" => true,
-            "edit_file" => self.mode != Mode::Plan,
-            "delegate_review" | "delegate_explore" | "web_search" | "bing_web_search" | "stack_overflow_search" => self.mode != Mode::Edit,
+            "edit_file" => match self.mode {
+                Mode::Plan => plan_path.is_some_and(|plan| edit_targets_plan(args, plan)),
+                _ => true,
+            },
+            "delegate_review"
+            | "delegate_explore"
+            | "delegate_swarm"
+            | "web_search"
+            | "bing_web_search"
+            | "stack_overflow_search" => self.mode != Mode::Edit,
             "delegate_edit" | "git_stage_file" | "terminal" => self.mode == Mode::Agent,
+            "team_begin" | "team_append" | "goal_set" | "goal_record_iteration" | "goal_advance_phase"
+            | "goal_complete" => self.mode == Mode::Agent,
+            "team_read" | "goal_status" => self.mode != Mode::Edit,
             _ => false,
         };
         if !permitted {
@@ -54,6 +76,23 @@ impl Policy {
             _ => Ask,
         };
         crate::auto_review::apply_auto(self, name, args, base)
+    }
+}
+
+fn edit_targets_plan(args: &serde_json::Value, plan: &Path) -> bool {
+    let Some(raw) = args.get("path").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    let edit = Path::new(raw);
+    if edit == plan {
+        return true;
+    }
+    if edit.file_name().is_some_and(|n| plan.file_name() == Some(n)) && plan.ends_with(edit) {
+        return true;
+    }
+    match (plan.canonicalize(), edit.canonicalize()) {
+        (Ok(plan), Ok(edit)) => plan == edit,
+        _ => false,
     }
 }
 
@@ -78,12 +117,37 @@ mod tests {
             for name in ["list_files", "read_file", "search_workspace", "git_status", "git_diff"] {
                 assert_eq!(policy.decision(name), Allow);
             }
+            let plan = std::path::Path::new("plan.md");
+            let on_plan = serde_json::json!({"path": "plan.md"});
+            assert_eq!(
+                policy.decision_with_plan("edit_file", &on_plan, Some(plan)),
+                if mode == Plan { Ask } else { Ask }
+            );
             assert_eq!(policy.decision("edit_file"), if mode == Plan { Deny } else { Ask });
             for name in ["terminal", "git_stage_file", "delegate_edit"] {
                 assert_eq!(policy.decision(name), if mode == Agent { Ask } else { Deny });
             }
-            for name in ["delegate_review", "delegate_explore", "web_search", "bing_web_search", "stack_overflow_search"] {
+            for name in [
+                "delegate_review",
+                "delegate_explore",
+                "delegate_swarm",
+                "team_read",
+                "goal_status",
+                "web_search",
+                "bing_web_search",
+                "stack_overflow_search",
+            ] {
                 assert_eq!(policy.decision(name), if mode == Edit { Deny } else { Ask });
+            }
+            for name in [
+                "team_begin",
+                "team_append",
+                "goal_set",
+                "goal_record_iteration",
+                "goal_advance_phase",
+                "goal_complete",
+            ] {
+                assert_eq!(policy.decision(name), if mode == Agent { Ask } else { Deny });
             }
             assert_eq!(policy.decision("unknown"), Deny);
         }
@@ -137,8 +201,27 @@ mod tests {
             for name in ["terminal", "delegate_edit", "git_stage_file"] {
                 assert_eq!(policy.decision(name), if mode == Agent { Allow } else { Deny }, "{mode:?}: {name}");
             }
-            for name in ["delegate_review", "delegate_explore", "web_search", "bing_web_search", "stack_overflow_search"] {
+            for name in [
+                "delegate_review",
+                "delegate_explore",
+                "delegate_swarm",
+                "team_read",
+                "goal_status",
+                "web_search",
+                "bing_web_search",
+                "stack_overflow_search",
+            ] {
                 assert_eq!(policy.decision(name), if mode == Edit { Deny } else { Allow }, "{mode:?}: {name}");
+            }
+            for name in [
+                "team_begin",
+                "team_append",
+                "goal_set",
+                "goal_record_iteration",
+                "goal_advance_phase",
+                "goal_complete",
+            ] {
+                assert_eq!(policy.decision(name), if mode == Agent { Allow } else { Deny }, "{mode:?}: {name}");
             }
         }
     }

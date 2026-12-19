@@ -57,6 +57,29 @@ pub fn url_from_output(text: &str) -> Option<String> {
     allowed_url(&text[start..end])
 }
 
+/// Plan mode may call read-only browser MCP tools (navigate / snapshot / screenshot).
+pub fn is_plan_safe_tool(tool: &str) -> bool {
+    let lower = tool.to_ascii_lowercase();
+    if !lower.contains("browser") {
+        return false;
+    }
+    if lower.contains("execute")
+        || lower.contains("click")
+        || lower.contains("type")
+        || lower.contains("fill")
+        || lower.contains("press")
+        || lower.contains("drag")
+        || lower.contains("batch")
+    {
+        return false;
+    }
+    lower.contains("navigate")
+        || lower.contains("snapshot")
+        || lower.contains("screenshot")
+        || lower.ends_with("_goto")
+        || lower.contains("open_url")
+}
+
 pub fn mirror_url(tool: &str, args: &Value, output: &str) -> Option<String> {
     navigate_url(tool, args).or_else(|| {
         let lower = tool.to_ascii_lowercase();
@@ -72,6 +95,14 @@ pub fn mirror_url(tool: &str, args: &Value, output: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn plan_safe_browser_tools() {
+        assert!(is_plan_safe_tool("browser_snapshot"));
+        assert!(is_plan_safe_tool("browser_navigate"));
+        assert!(!is_plan_safe_tool("browser_click"));
+        assert!(!is_plan_safe_tool("browser_execute"));
+    }
 
     #[test]
     fn finds_navigate_url() {

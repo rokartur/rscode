@@ -16,6 +16,13 @@ fn root_key(root: &Option<PathBuf>) -> Option<String> {
     root.as_ref().map(|p| p.to_string_lossy().into_owned())
 }
 
+pub(super) fn session_directory(w: &Workbench, session: &str) -> Option<PathBuf> {
+    let key = format!("{PREFIX}{session}");
+    let storage = w.workspace_storage.lock().unwrap();
+    let stored: Stored = serde_json::from_str(storage.get(&key)?).ok()?;
+    stored.root.map(PathBuf::from)
+}
+
 pub(super) fn load(w: &Workbench, session: &str, root: &Option<PathBuf>) -> Option<Policy> {
     let key = format!("{PREFIX}{session}");
     let storage = w.workspace_storage.lock().unwrap();

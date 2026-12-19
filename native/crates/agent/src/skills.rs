@@ -110,6 +110,28 @@ fn scan_managed_cache(
     }
 }
 
+const MAX_INDEX_SKILLS: usize = 24;
+const MAX_INDEX_BYTES: usize = 6_000;
+
+/// Compact skill index for the system prompt (paths only; model reads SKILL.md on demand).
+pub fn system_suffix(home: Option<&Path>, workspace: Option<&Path>) -> String {
+    let skills = discover(home, workspace);
+    if skills.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(
+        "Available agent skills (use read_file on the SKILL.md path when a skill applies):\n",
+    );
+    for skill in skills.iter().take(MAX_INDEX_SKILLS) {
+        let line = format!("- {} — {}\n", skill.name, skill.skill_md.display());
+        if out.len() + line.len() > MAX_INDEX_BYTES {
+            break;
+        }
+        out.push_str(&line);
+    }
+    out
+}
+
 /// Discover skills from project folders, user dot-directories and managed plugin trees.
 pub fn discover(home: Option<&Path>, workspace: Option<&Path>) -> Vec<SkillRef> {
     let mut out = Vec::new();

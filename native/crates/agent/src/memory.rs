@@ -530,12 +530,14 @@ fn merge_topic(
         .is_some_and(|m| m.is_file() && !m.file_type().is_symlink())
     {
         let existing = fs::read(path)?;
-        if existing.len() as u64 >= MAX_TOPIC_FILE_BYTES {
+        let existing_len = existing.len() as u64;
+        if existing_len >= MAX_TOPIC_FILE_BYTES {
             return Ok(());
         }
         let mut file = OpenOptions::new().append(true).open(path)?;
-        if existing.len() + block.len() as u64 > MAX_TOPIC_FILE_BYTES {
-            let room = MAX_TOPIC_FILE_BYTES.saturating_sub(existing.len() as u64) as usize;
+        let block_len = block.len() as u64;
+        if existing_len + block_len > MAX_TOPIC_FILE_BYTES {
+            let room = MAX_TOPIC_FILE_BYTES.saturating_sub(existing_len) as usize;
             file.write_all(truncate_bytes(&block, room).as_bytes())?;
         } else {
             file.write_all(block.as_bytes())?;

@@ -8,7 +8,7 @@ fn live_oauth_discovery() -> Result<(), String> {
     let name = std::env::var("RSCODE_MCP_OAUTH_SERVER")
         .map_err(|_| "Set RSCODE_MCP_OAUTH_SERVER to a configured server name")?;
     let target = target(&name, None)?;
-    if target.0.oauth.is_none() || !target.0.headers.is_empty() {
+    if target.server.oauth.is_none() || !target.server.headers.is_empty() {
         return Err("Expected an OAuth-only server without custom headers".into());
     }
     let client = target.connect(

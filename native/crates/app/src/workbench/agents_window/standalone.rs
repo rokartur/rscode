@@ -193,6 +193,10 @@ impl Frame {
                     .text_ellipsis()
                     .child(title),
             )
+            .when(!visible && !w.agents.workspace_mode, |bar| {
+                bar.child(button("agent-window-dashboard", "Dashboard", "dashboard")
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_dashboard(window, cx))))
+            })
             .when(!visible, |bar| {
                 bar.child(
                     button("agent-window-search", "Search chats", "search").on_click(cx.listener(

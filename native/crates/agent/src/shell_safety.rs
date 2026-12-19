@@ -79,14 +79,9 @@ mod tests {
 
     #[test]
     fn cargo_check_and_test_are_classified_read_only() {
-        let words = |cmd: &str| {
-            cmd.split([' ', '\t'])
-                .filter(|w| !w.is_empty())
-                .collect::<Vec<_>>()
-        };
-        assert!(terminal_read_only(&words("cargo check -p app --locked")));
-        assert!(terminal_read_only(&words("cargo test -p agent --lib runner")));
-        assert!(!terminal_read_only(&words("cargo test -p agent -- --ignored")));
-        assert!(!terminal_read_only(&words("cargo publish")));
+        assert!(terminal_read_only(&["cargo", "check", "-p", "app", "--locked"]));
+        assert!(terminal_read_only(&["cargo", "test", "-p", "agent", "--lib", "runner"]));
+        assert!(!terminal_read_only(&["cargo", "test", "-p", "agent", "--", "--ignored"]));
+        assert!(!terminal_read_only(&["cargo", "publish"]));
     }
 }

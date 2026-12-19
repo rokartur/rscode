@@ -1,6 +1,63 @@
 //! Grok-style labels for tool activity in the agents transcript.
 use serde_json::Value;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ToolKind {
+    Read,
+    Edit,
+    Shell,
+    Browser,
+    Search,
+    Git,
+    Delegate,
+    Mcp,
+    Other,
+}
+
+pub(super) fn tool_kind(name: &str) -> ToolKind {
+    let real = mcp_tool_name(name);
+    let lower = real.to_ascii_lowercase();
+    if real != name || name.starts_with("mcp_") {
+        if lower.contains("browser") {
+            return ToolKind::Browser;
+        }
+        return ToolKind::Mcp;
+    }
+    match real {
+        "read_file" | "list_files" => ToolKind::Read,
+        "edit_file" => ToolKind::Edit,
+        "terminal" => ToolKind::Shell,
+        "search_workspace" | "web_search" | "bing_web_search" | "stack_overflow_search" => {
+            ToolKind::Search
+        }
+        "git_status" | "git_diff" | "git_stage_file" => ToolKind::Git,
+        n if n.starts_with("delegate_") => ToolKind::Delegate,
+        n if n.contains("browser") => ToolKind::Browser,
+        _ => ToolKind::Other,
+    }
+}
+
+pub(super) fn badge(kind: ToolKind) -> &'static str {
+    match kind {
+        ToolKind::Read => "Read",
+        ToolKind::Edit => "Edit",
+        ToolKind::Shell => "Shell",
+        ToolKind::Browser => "Browser",
+        ToolKind::Search => "Search",
+        ToolKind::Git => "Git",
+        ToolKind::Delegate => "Delegate",
+        ToolKind::Mcp => "MCP",
+        ToolKind::Other => "Tool",
+    }
+}
+
+pub(super) fn header_label(name: &str, args: &Value, output: &str, plan_turn: bool) -> String {
+    let summary = transcript_summary(name, args, output);
+    let tag = badge(tool_kind(name));
+    let plan = if plan_turn { " [Plan]" } else { "" };
+    format!("{summary}  [{tag}]{plan}")
+}
+
 fn mcp_tool_name(name: &str) -> &str {
     let Some(rest) = name.strip_prefix("mcp_") else {
         return name;

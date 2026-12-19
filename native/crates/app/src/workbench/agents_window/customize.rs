@@ -54,7 +54,7 @@ fn local_file(base: &Path, relative: &Path) -> Option<PathBuf> {
 }
 
 fn read_text(base: &Path, relative: &Path, limit: u64) -> Option<String> {
-    read_file_limit(local_file(base, relative)?, limit)
+    read_file_limit(local_file(base, relative)?.as_path(), limit)
 }
 
 fn read_file_limit(path: &Path, limit: u64) -> Option<String> {
@@ -449,6 +449,10 @@ pub(super) fn render(
                 {
                     let default_name =
                         browser_prefs::read_default(w).unwrap_or_default();
+                    let extras = browser_prefs::read_extra(w);
+                    list = list.child(note(
+                        "Default server connects first. Toggle additional servers for the same turn (up to four total).",
+                    ));
                     for (index, server) in state.local.iter().enumerate() {
                         let selection = (id.to_owned(), root.clone(), server.clone());
                         let label = if default_name == *server {
@@ -477,6 +481,35 @@ pub(super) fn render(
                                     cx.notify();
                                 })),
                         );
+                        if default_name != *server {
+                            let enabled = extras.iter().any(|e| e == server);
+                            let mark = if enabled { "☑" } else { "☐" };
+                            let server_name = server.clone();
+                            list = list.child(
+                                div()
+                                    .id(("mcp-extra", index))
+                                    .role(Role::Button)
+                                    .cursor_pointer()
+                                    .p(px(10.))
+                                    .pl(px(20.))
+                                    .rounded(px(6.))
+                                    .hover(move |d| d.bg(c.hover))
+                                    .child(format!("{mark} Also connect · {server_name}"))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if let Some(owner) = this.workbench.upgrade() {
+                                            owner.update(cx, |w, _| {
+                                                let on = !browser_prefs::read_extra(w)
+                                                    .iter()
+                                                    .any(|e| e == &server_name);
+                                                browser_prefs::toggle_extra(w, &server_name, on);
+                                            });
+                                        }
+                                        this.customize = None;
+                                        window.focus(&this.focus, cx);
+                                        cx.notify();
+                                    })),
+                            );
+                        }
                     }
                 }
                 if state.servers.is_empty() && state.local.is_empty() {

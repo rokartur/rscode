@@ -28,6 +28,7 @@ Find the row of the code you are about to change and read its file before the fi
 | A file named after an OS, a `cfg(target_os)`, `app/src/win32.rs`, `app/src/x11.rs` | [platform.md](platform.md) |
 | `unsafe` code, FFI, a raw pointer, a `Send` or `Sync` impl | [memory-safety.md](memory-safety.md) |
 | A `render`, `key_context`, a list row, tokenization, startup | [performance.md](performance.md) |
+| Agent harness timings, MCP startup, tool throughput and replay | [agents-performance.md](agents-performance.md) |
 | A new view, a role or label, focus, an announcement, a High Contrast color | [accessibility.md](accessibility.md) |
 | `port/tools/macos/package-app`, `app/src/update.rs`, `port/product.json`, `.github/workflows`: packages, signing, the update feed | [packaging.md](packaging.md) |
 | Any test, a comparison with the reference, CI | [testing.md](testing.md) |

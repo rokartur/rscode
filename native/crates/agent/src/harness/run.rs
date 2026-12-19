@@ -9,6 +9,15 @@ use std::thread;
 
 const CHANNEL_CAP: usize = 64;
 
+pub type Chat = fn(
+    &crate::provider::Provider,
+    &[Value],
+    &[Value],
+    Option<&str>,
+    &AtomicBool,
+    &mut dyn FnMut(&str),
+) -> Result<Value, String>;
+
 #[derive(Debug)]
 pub enum Update {
     Text(String),
@@ -75,7 +84,18 @@ impl Run {
         policy: crate::policy::Policy,
         server: Option<String>,
     ) -> Self {
-        Self::start_with_routes(provider, messages, bearer, root, reviewer, None, policy, server)
+        let servers = server.into_iter().collect();
+        Self::start_with_routes(
+            provider,
+            messages,
+            bearer,
+            root,
+            reviewer,
+            None,
+            policy,
+            servers,
+            None,
+        )
     }
 
     /// Like `start_with_mcp`, but also carries a separate route a delegated subagent may use
@@ -88,7 +108,38 @@ impl Run {
         reviewer: Option<crate::settings::Route>,
         untrusted_reviewer: Option<crate::settings::Route>,
         policy: crate::policy::Policy,
-        server: Option<String>,
+        mcp_servers: Vec<String>,
+        plan_path: Option<PathBuf>,
+    ) -> Self {
+        Self::start_with_transport(
+            provider,
+            messages,
+            bearer,
+            root,
+            reviewer,
+            untrusted_reviewer,
+            policy,
+            mcp_servers,
+            plan_path,
+            |p, messages, tools, key, cancel, emit| {
+                crate::transport::chat(p, messages, tools, key, cancel, emit)
+            },
+        )
+    }
+
+    /// Use the same transport for the main turn and any delegated rounds.
+    /// As with `start_with_policy`, only supply a trusted workspace root.
+    pub fn start_with_transport(
+        provider: crate::provider::Provider,
+        messages: Vec<Value>,
+        bearer: Option<String>,
+        root: Option<PathBuf>,
+        reviewer: Option<crate::settings::Route>,
+        untrusted_reviewer: Option<crate::settings::Route>,
+        policy: crate::policy::Policy,
+        mcp_servers: Vec<String>,
+        plan_path: Option<PathBuf>,
+        chat: Chat,
     ) -> Self {
         let (tx, rx) = sync_channel(CHANNEL_CAP);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -101,6 +152,7 @@ impl Run {
 
         thread::spawn(move || {
             let result = run_inner(
+                chat,
                 reviewer,
                 untrusted_reviewer,
                 provider,
@@ -112,7 +164,8 @@ impl Run {
                 &tx,
                 &progress,
                 policy,
-                server,
+                mcp_servers,
+                plan_path,
             );
             send_final(&tx, c.as_ref(), Update::Finished(result));
         });

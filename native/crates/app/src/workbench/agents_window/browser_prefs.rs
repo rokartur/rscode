@@ -7,6 +7,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub(super) const DEFAULT_MCP_KEY: &str = "agents.mcp.default_server";
+const EXTRA_MCP_KEY: &str = "agents.mcp.extra_servers";
+const MAX_MCP_SERVERS: usize = 4;
 
 const BROWSER_TEMPLATE: &str = r#"{
   "mcpServers": {
@@ -28,6 +30,65 @@ pub(super) fn read_default(w: &Workbench) -> Option<String> {
     servers.iter().any(|s| s == &name).then_some(name)
 }
 
+pub(super) fn read_extra(w: &Workbench) -> Vec<String> {
+    let root = match trusted_root(w) {
+        Some(r) => r,
+        None => return Vec::new(),
+    };
+    let all: std::collections::BTreeSet<_> = rscode_agent::mcp::servers_for(Some(&root)).into_iter().collect();
+    let default = read_default(w);
+    let extra = {
+        let storage = w.workspace_storage.lock().unwrap();
+        storage.get(EXTRA_MCP_KEY).map(|s| s.to_owned())
+    };
+    let Some(extra) = extra else {
+        return Vec::new();
+    };
+    extra
+        .split(',')
+        .filter_map(|part| {
+            let name = part.trim().to_owned();
+            (!name.is_empty() && all.contains(&name) && default.as_deref() != Some(name.as_str()))
+                .then_some(name)
+        })
+        .take(MAX_MCP_SERVERS.saturating_sub(1))
+        .collect()
+}
+
+pub(super) fn set_extra(w: &Workbench, names: &[String]) {
+    let root = match trusted_root(w) {
+        Some(r) => r,
+        None => return,
+    };
+    let all: std::collections::BTreeSet<_> = rscode_agent::mcp::servers_for(Some(&root)).into_iter().collect();
+    let default = read_default(w);
+    let joined: String = names
+        .iter()
+        .filter(|name| all.contains(*name) && default.as_deref() != Some(name.as_str()))
+        .take(MAX_MCP_SERVERS.saturating_sub(1))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut storage = w.workspace_storage.lock().unwrap();
+    if joined.is_empty() {
+        storage.delete(EXTRA_MCP_KEY);
+    } else {
+        storage.set(EXTRA_MCP_KEY, joined);
+    }
+}
+
+pub(super) fn toggle_extra(w: &Workbench, server: &str, on: bool) {
+    let mut extra = read_extra(w);
+    if on {
+        if !extra.iter().any(|s| s == server) && extra.len() < MAX_MCP_SERVERS.saturating_sub(1) {
+            extra.push(server.to_owned());
+        }
+    } else {
+        extra.retain(|s| s != server);
+    }
+    set_extra(w, &extra);
+}
+
 pub(super) fn set_default(w: &Workbench, server: Option<&str>) {
     let mut storage = w.workspace_storage.lock().unwrap();
     match server {
@@ -38,6 +99,35 @@ pub(super) fn set_default(w: &Workbench, server: Option<&str>) {
             storage.delete(DEFAULT_MCP_KEY);
         }
     }
+}
+
+/// Primary default plus optional comma-separated extras from workspace storage.
+pub(super) fn read_enabled_servers(w: &Workbench) -> Vec<String> {
+    let root = match trusted_root(w) {
+        Some(r) => r,
+        None => return Vec::new(),
+    };
+    let all: std::collections::BTreeSet<_> = rscode_agent::mcp::servers_for(Some(&root))
+        .into_iter()
+        .collect();
+    let mut out = Vec::new();
+    let mut push = |name: String| {
+        if all.contains(&name) && !out.contains(&name) && out.len() < MAX_MCP_SERVERS {
+            out.push(name);
+        }
+    };
+    if let Some(name) = read_default(w) {
+        push(name);
+    }
+    if let Some(extra) = w.workspace_storage.lock().unwrap().get(EXTRA_MCP_KEY) {
+        for part in extra.split(',') {
+            let name = part.trim().to_owned();
+            if !name.is_empty() {
+                push(name);
+            }
+        }
+    }
+    out
 }
 
 pub(super) fn pick_browser_server(servers: &[String]) -> Option<String> {

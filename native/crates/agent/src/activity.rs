@@ -19,7 +19,14 @@ fn tool_status(last_tool: Option<&str>) -> &'static str {
     let tool=last_tool.map(|name|name.strip_prefix("implementation: ").or_else(||name.strip_prefix("review: ")).unwrap_or(name));
     match tool {
         Some("delegate_review") | Some("delegate_explore") => "Reviewing",
-        Some("delegate_edit")=>"Implementing",
+        Some("delegate_swarm") => "Coordinating team",
+        Some("delegate_edit") => "Implementing",
+        Some("team_begin") | Some("team_append") => "Updating team board",
+        Some("team_read") => "Reading team board",
+        Some(
+            "goal_set" | "goal_status" | "goal_record_iteration" | "goal_advance_phase"
+            | "goal_complete",
+        ) => "Checking goals",
         Some("bing_web_search"|"stack_overflow_search")=>"Searching web",
         Some("edit_file") | Some("child_implementation") => "Implementing",
         Some("read_file") | Some("review") => "Reviewing",

@@ -235,12 +235,14 @@ impl AgentsWindow {
 
     pub(super) fn draft_element(
         &self,
+        dispatch: bool,
         text_color: gpui::Rgba,
         selection_color: gpui::Rgba,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let value = &self.draft.value;
-        let (anchor, caret) = self.draft.selection;
+        let input = if dispatch { &self.dashboard.draft } else { &self.draft };
+        let value = &input.value;
+        let (anchor, caret) = input.selection;
         let caret = byte_at(value, caret);
         let anchor = byte_at(value, anchor);
         let range = anchor.min(caret)..anchor.max(caret);
@@ -260,19 +262,21 @@ impl AgentsWindow {
             .map(|(offset, _)| range.start + offset)
             .collect();
         let layout = text.layout().clone();
-        let press = cx.listener(|this, &(byte, shift): &(usize, bool), window, cx| {
+        let press = cx.listener(move |this, &(byte, shift): &(usize, bool), window, cx| {
             window.focus(&this.focus, cx);
-            let head = scalar_at(&this.draft.value, byte);
-            let anchor = if shift { this.draft.selection.0 } else { head };
+            let input = if dispatch { &mut this.dashboard.draft } else { &mut this.draft };
+            let head = scalar_at(&input.value, byte);
+            let anchor = if shift { input.selection.0 } else { head };
             // Finish the current typing group before placing the new selection.
-            this.draft.move_caret(crate::input_box::Motion::ValueStart, false);
-            this.draft.selection = (anchor, head);
+            input.move_caret(crate::input_box::Motion::ValueStart, false);
+            input.selection = (anchor, head);
             cx.notify();
         });
-        let drag = cx.listener(|this, &byte: &usize, _, cx| {
-            let head = scalar_at(&this.draft.value, byte);
-            if this.draft.selection.1 != head {
-                this.draft.selection.1 = head;
+        let drag = cx.listener(move |this, &byte: &usize, _, cx| {
+            let input = if dispatch { &mut this.dashboard.draft } else { &mut this.draft };
+            let head = scalar_at(&input.value, byte);
+            if input.selection.1 != head {
+                input.selection.1 = head;
                 cx.notify();
             }
         });

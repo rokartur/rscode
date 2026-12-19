@@ -1,7 +1,12 @@
 use serde_json::{Value, json};
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
 
 const MAX_MATCHES: usize = 50;
 const MAX_CHARS: usize = 240;
@@ -151,6 +156,156 @@ impl<'a> State<'a> {
     }
 }
 
+fn rg_available() -> bool {
+    Command::new("rg")
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn search_ripgrep(root: &Path, query: &str, cancel: &AtomicBool) -> Result<String, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_string());
+    }
+    let mut child = Command::new("rg")
+        .current_dir(root)
+        .args([
+            "--json",
+            "-F",
+            "--max-count",
+            "50",
+            "--max-filesize",
+            "1M",
+            "--no-config",
+            "--no-ignore",
+            "--sort",
+            "path",
+            "--case-sensitive",
+            "--glob",
+            "!**/node_modules/**",
+            "--glob",
+            "!**/target/**",
+            "--glob",
+            "!**/dist/**",
+            "-e",
+            query,
+            ".",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("rg spawn: {e}"))?;
+
+    let stdout = child.stdout.take().ok_or_else(|| "rg stdout".to_string())?;
+    let (tx, rx) = mpsc::channel::<Result<String, String>>();
+    let reader = thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if tx.send(Ok(line.clone())).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e.to_string()));
+                    break;
+                }
+            }
+        }
+    });
+
+    let mut matches = Vec::new();
+    let mut truncated = false;
+    let mut failed = false;
+    let collect = |matches: &mut Vec<Value>,
+                   truncated: &mut bool,
+                   failed: &mut bool,
+                   line: &str| {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            *failed = true;
+            return;
+        };
+        if value["type"] != "match" {
+            return;
+        }
+        let data = &value["data"];
+        let path = data["path"]["text"]
+            .as_str()
+            .or_else(|| data["path"]["bytes"].as_str())
+            .unwrap_or_default()
+            .trim_start_matches("./")
+            .replace('\\', "/");
+        let line_no = data["line_number"].as_u64().unwrap_or_default();
+        let text = data["lines"]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .trim_end_matches(['\n', '\r']);
+        if matches.len() >= MAX_MATCHES {
+            *truncated = true;
+            return;
+        }
+        matches.push(json!({
+            "path": path,
+            "line": line_no,
+            "text": snippet(text, query)
+        }));
+    };
+
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = reader.join();
+            return Err("cancelled".to_string());
+        }
+        match rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(Ok(line)) => {
+                collect(&mut matches, &mut truncated, &mut failed, &line);
+                if truncated {
+                    let _ = child.kill();
+                    break;
+                }
+            }
+            Ok(Err(_)) => {
+                failed = true;
+                break;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let _ = reader.join();
+    if failed {
+        return Err("rg failed".to_string());
+    }
+    if !status.success() && !(status.code() == Some(1) && matches.is_empty()) && !truncated {
+        return Err("rg failed".to_string());
+    }
+    Ok(json!({"matches": matches, "truncated": truncated}).to_string())
+}
+
+fn search_walk(root: &Path, query: &str, cancel: &AtomicBool) -> Result<String, String> {
+    let mut state = State {
+        root,
+        query,
+        cancel,
+        matches: Vec::new(),
+        entries: 0,
+        reads: 0,
+        truncated: false,
+    };
+    state.walk(root)?;
+    Ok(json!({"matches": state.matches, "truncated": state.truncated}).to_string())
+}
+
 pub fn search(root: &Path, args: &Value, cancel: &AtomicBool) -> Result<String, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".to_string());
@@ -173,17 +328,14 @@ pub fn search(root: &Path, args: &Value, cancel: &AtomicBool) -> Result<String, 
     if query.len() > 256 {
         return Err("query too long".to_string());
     }
-    let mut state = State {
-        root: root.as_path(),
-        query,
-        cancel,
-        matches: Vec::new(),
-        entries: 0,
-        reads: 0,
-        truncated: false,
-    };
-    state.walk(&root)?;
-    Ok(json!({"matches": state.matches, "truncated": state.truncated}).to_string())
+    if rg_available() {
+        match search_ripgrep(&root, query, cancel) {
+            Ok(out) => return Ok(out),
+            Err(e) if e == "cancelled" => return Err(e),
+            _ => {}
+        }
+    }
+    search_walk(root.as_path(), query, cancel)
 }
 
 #[cfg(test)]

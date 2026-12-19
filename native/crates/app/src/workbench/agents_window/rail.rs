@@ -1007,7 +1007,14 @@ pub(super) fn render(
                             let _ = customize.update(cx, |this, cx| this.open_customize(cx));
                         },
                     ),
-                ),
+                )
+                .when(!w.agents.workspace_mode, |header| {
+                    let owner = disclosure.owner.clone();
+                    header.child(cell("rail-dashboard", "Dashboard", "dashboard", w, style)
+                        .on_click(move |_, window, cx| {
+                            let _ = owner.update(cx, |this, cx| this.toggle_dashboard(window, cx));
+                        }))
+                }),
         );
     } else {
         header = header.child(

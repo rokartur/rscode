@@ -1,10 +1,12 @@
 use super::Update;
 use super::approval::{Gate, ask};
+use super::telemetry::{Event, RunLog};
 use crate::hooks::Hooks;
 use crate::permission_rules::PermissionRules;
 use crate::policy::{Approval, Decision, Policy};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError};
@@ -13,6 +15,7 @@ use std::thread;
 const CONTEXT_LIMIT: usize = 400_000;
 
 pub(super) fn run_inner(
+    chat: super::run::Chat,
     reviewer: Option<crate::settings::Route>,
     untrusted_reviewer: Option<crate::settings::Route>,
     provider: crate::provider::Provider,
@@ -24,15 +27,20 @@ pub(super) fn run_inner(
     tx: &SyncSender<Update>,
     appended: &Mutex<Vec<Value>>,
     policy: crate::policy::Policy,
-    server: Option<String>,
+    mcp_servers: Vec<String>,
+    plan_path: Option<PathBuf>,
 ) -> Result<Vec<Value>, String> {
+    let plan_for_filter = plan_path.clone();
     let mut access = ToolAccess {
+        log: RunLog::new(),
+        chat,
         policy,
         gate,
         tx,
         cancel,
         rules: PermissionRules::default(),
         hooks: Hooks::default(),
+        plan_path,
     };
     let mut tools = match &root {
         Some(root) => {
@@ -57,42 +65,185 @@ pub(super) fn run_inner(
             }}));
             schemas.push(json!({"type":"function","function":{
                 "name":"delegate_review",
-                "description":"Ask an independent read-only agent to investigate a focused workspace question. Send only the assignment, not conversation history. File access follows the session approval policy. Set untrusted to true only when the user explicitly asks for an untrusted subagent.",
-                "parameters":{"type":"object","properties":{"task":{"type":"string","minLength":1,"maxLength":16000},"untrusted":{"type":"boolean","description":"Route this subagent through the untrusted provider when the user explicitly asks for it."}},"required":["task"],"additionalProperties":false}
+                "description":"Ask an independent read-only agent to investigate a focused workspace question. Send only the assignment, not conversation history. File access follows the session approval policy. Set untrusted to true only when the user explicitly asks for an untrusted subagent. When a team mission is active, workers pin the current board revision unless pin_generation is set.",
+                "parameters":{"type":"object","properties":{"task":{"type":"string","minLength":1,"maxLength":16000},"untrusted":{"type":"boolean","description":"Route this subagent through the untrusted provider when the user explicitly asks for it."},"pin_generation":{"type":"integer","minimum":0,"description":"Pinned team board generation for this worker."}},"required":["task"],"additionalProperties":false}
             }}));
             schemas.push(json!({"type":"function","function":{
-                "name":"delegate_edit", "description":"Delegate a focused implementation task to an isolated coding agent. Reads and edits follow the session approval policy. No shell or recursive delegation. Set untrusted to true only when the user explicitly asks for an untrusted subagent.",
-                "parameters":{"type":"object","properties":{"task":{"type":"string","minLength":1,"maxLength":16000},"untrusted":{"type":"boolean","description":"Route this subagent through the untrusted provider when the user explicitly asks for it."}},"required":["task"],"additionalProperties":false}
+                "name":"delegate_edit", "description":"Delegate a focused implementation task to an isolated coding agent. Reads and edits follow the session approval policy. No shell or recursive delegation. Set untrusted to true only when the user explicitly asks for an untrusted subagent. When a team mission is active, workers pin the current board revision unless pin_generation is set.",
+                "parameters":{"type":"object","properties":{"task":{"type":"string","minLength":1,"maxLength":16000},"untrusted":{"type":"boolean","description":"Route this subagent through the untrusted provider when the user explicitly asks for it."},"pin_generation":{"type":"integer","minimum":0,"description":"Pinned team board generation for this worker."}},"required":["task"],"additionalProperties":false}
             }}));
             schemas.push(json!({"type":"function","function":{
-                "name":"delegate_explore", "description":"Ask a read-only exploration subagent to map files, trace code, or answer a focused workspace question. Send only the assignment, not conversation history. No edits, shell, web, or recursive delegation. Set untrusted to true only when the user explicitly asks for an untrusted subagent.",
-                "parameters":{"type":"object","properties":{"task":{"type":"string","minLength":1,"maxLength":16000},"untrusted":{"type":"boolean","description":"Route this subagent through the untrusted provider when the user explicitly asks for it."}},"required":["task"],"additionalProperties":false}
+                "name":"delegate_explore", "description":"Ask a read-only exploration subagent to map files, trace code, or answer a focused workspace question. Send only the assignment, not conversation history. No edits, shell, web, or recursive delegation. Set untrusted to true only when the user explicitly asks for an untrusted subagent. When a team mission is active, workers pin the current board revision unless pin_generation is set.",
+                "parameters":{"type":"object","properties":{"task":{"type":"string","minLength":1,"maxLength":16000},"untrusted":{"type":"boolean","description":"Route this subagent through the untrusted provider when the user explicitly asks for it."},"pin_generation":{"type":"integer","minimum":0,"description":"Pinned team board generation for this worker."}},"required":["task"],"additionalProperties":false}
             }}));
-            filter_schemas(&mut schemas, policy);
+            schemas.push(json!({"type":"function","function":{
+                "name":"delegate_swarm", "description":"Run several subagents against the same pinned team board (arranger maintains the board with team_append). Workers run one after another; each may set untrusted for the secondary provider group. Up to four workers per call.",
+                "parameters":{"type":"object","properties":{"workers":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","properties":{"kind":{"type":"string","enum":["explore","review","edit"]},"task":{"type":"string","minLength":1,"maxLength":16000},"untrusted":{"type":"boolean"}},"required":["kind","task"],"additionalProperties":false}},"pin_generation":{"type":"integer","minimum":0}},"required":["workers"],"additionalProperties":false}
+            }}));
+            schemas.push(json!({"type":"function","function":{
+                "name":"team_begin", "description":"Start a team mission board (arranger). Creates .rustcoderagent/teams/<mission_id>/ with append-only board.jsonl.",
+                "parameters":{"type":"object","properties":{"mission_id":{"type":"string","minLength":1,"maxLength":64},"title":{"type":"string","maxLength":200}},"required":["mission_id"],"additionalProperties":false}
+            }}));
+            schemas.push(json!({"type":"function","function":{
+                "name":"team_append", "description":"Append one event to the active team board (arranger only). Returns the new board generation.",
+                "parameters":{"type":"object","properties":{"kind":{"type":"string","minLength":1,"maxLength":40},"body":{"type":"string","minLength":1,"maxLength":8000}},"required":["kind","body"],"additionalProperties":false}
+            }}));
+            schemas.push(json!({"type":"function","function":{
+                "name":"team_read", "description":"Read team board events newer than since_generation from the active mission (or pass mission_id to read without activating).",
+                "parameters":{"type":"object","properties":{"since_generation":{"type":"integer","minimum":0},"mission_id":{"type":"string","maxLength":64}},"additionalProperties":false}
+            }}));
+            schemas.push(json!({"type":"function","function":{
+                "name":"goal_set", "description":"Start goal mode for circular execution: objective plus acceptance criteria with an iteration budget. Stores goal.json in the active team mission or a standalone goal id.",
+                "parameters":{"type":"object","properties":{"objective":{"type":"string","minLength":1,"maxLength":4000},"criteria":{"type":"array","minItems":1,"maxItems":32,"items":{"type":"string","minLength":1,"maxLength":500}},"mode":{"type":"string","enum":["verify_loop","implement_then_stabilize"]},"max_iterations":{"type":"integer","minimum":1,"maximum":128},"goal_id":{"type":"string","maxLength":64}},"required":["objective","criteria"],"additionalProperties":false}
+            }}));
+            schemas.push(json!({"type":"function","function":{
+                "name":"goal_status", "description":"Report goal progress, remaining criteria, iterations left, and whether the goal looks complete.",
+                "parameters":{"type":"object","properties":{},"additionalProperties":false}
+            }}));
+            schemas.push(json!({"type":"function","function":{
+                "name":"goal_record_iteration", "description":"Record one goal loop iteration with notes and optional verification command result.",
+                "parameters":{"type":"object","properties":{"note":{"type":"string","minLength":1,"maxLength":4000},"command":{"type":"string","maxLength":500},"exit_ok":{"type":"boolean"}},"required":["note"],"additionalProperties":false}
+            }}));
+            schemas.push(json!({"type":"function","function":{
+                "name":"goal_advance_phase", "description":"For implement_then_stabilize mode, move from implement phase to stabilize after functional work is done.",
+                "parameters":{"type":"object","properties":{},"additionalProperties":false}
+            }}));
+            schemas.push(json!({"type":"function","function":{
+                "name":"goal_complete", "description":"Mark the active goal complete after verification.",
+                "parameters":{"type":"object","properties":{},"additionalProperties":false}
+            }}));
+            filter_schemas(&mut schemas, policy, plan_for_filter.as_deref());
             schemas
         }
         None => Vec::new(),
     };
 
-    let mut external = None;
-    if let (Some(server), Some(root), crate::policy::Mode::Agent) =
-        (server, root.as_deref(), policy.mode)
+    struct McpSlot {
+        server: String,
+        client: Option<crate::mcp::Client>,
+        names: HashMap<String, String>,
+    }
+
+    enum ApprovedMcp {
+        Cached {
+            server: String,
+            tools: Vec<Value>,
+        },
+        Connect {
+            server: String,
+            target: Option<crate::mcp::Target>,
+        },
+    }
+
+    let mut external: Vec<McpSlot> = Vec::new();
+    if let Some(root) = root
+        .as_deref()
+        .filter(|_| matches!(policy.mode, crate::policy::Mode::Agent | crate::policy::Mode::Plan))
     {
-        let target = crate::mcp::target(&server, Some(root))?;
-        let request = json!({"server":server,"config":"~/.cursor/mcp.json","action":target.description(),"sharing":"Send tool descriptions to this model for this turn"});
-        if (policy.approval == crate::policy::Approval::Bypass
-            || ask(gate, tx, cancel, "Connect MCP server".into(), &request)?)
-            && !cancel.load(Ordering::SeqCst)
-        {
-            let client = target.connect(root, cancel)?;
-            let names = add_mcp_tools(&mut tools, client.tools());
-            if names.is_empty() {
-                return Err("MCP server returned no usable tool schemas".into());
+        const MAX_MCP: usize = 4;
+        let mut approved: Vec<ApprovedMcp> = Vec::new();
+        for server in mcp_servers.into_iter().take(MAX_MCP) {
+            if cancel.load(Ordering::SeqCst) {
+                return Err("cancelled".into());
             }
-            external = Some((server, client, names));
+            let target = crate::mcp::target(&server, Some(root))?;
+            let request = json!({"server":server,"config":"~/.cursor/mcp.json","action":target.description(),"sharing":"Send tool descriptions to this model for this turn"});
+            if policy.approval == crate::policy::Approval::Bypass
+                || ask(gate, tx, cancel, "Connect MCP server".into(), &request)?
+            {
+                if let Some(tools) = crate::mcp::cached_tools(&server, root) {
+                    approved.push(ApprovedMcp::Cached { server, tools });
+                } else {
+                    approved.push(ApprovedMcp::Connect {
+                        server,
+                        target: Some(target),
+                    });
+                }
+            }
+        }
+
+        let pending: Vec<(usize, String, crate::mcp::Target)> = approved
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(idx, entry)| match entry {
+                ApprovedMcp::Connect { server, target } => {
+                    target.take().map(|target| (idx, server.clone(), target))
+                }
+                ApprovedMcp::Cached { .. } => None,
+            })
+            .collect();
+        let mut outcomes: Vec<Option<Result<crate::mcp::Client, String>>> =
+            (0..approved.len()).map(|_| None).collect();
+        if !pending.is_empty() {
+            let connected = thread::scope(|scope| {
+                let handles: Vec<_> = pending
+                    .into_iter()
+                    .map(|(idx, server, target)| {
+                        let log = &access.log;
+                        scope.spawn(move || {
+                            let span = log.span(Event::McpConnect(&server));
+                            let result = target.connect(root, cancel);
+                            drop(span);
+                            (idx, result)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|handle| {
+                        handle
+                            .join()
+                            .unwrap_or_else(|_| (usize::MAX, Err("MCP connect failed".into())))
+                    })
+                    .collect::<Vec<_>>()
+            });
+            for (idx, result) in connected {
+                if let Some(slot) = outcomes.get_mut(idx) {
+                    *slot = Some(result);
+                } else {
+                    return Err("MCP connect failed".into());
+                }
+            }
+        }
+
+        let mut next_alias = 0usize;
+        for (idx, entry) in approved.into_iter().enumerate() {
+            match entry {
+                ApprovedMcp::Cached { server, tools: cached } => {
+                    let names = add_mcp_tools(&mut tools, cached, next_alias);
+                    next_alias += names.len();
+                    if !names.is_empty() {
+                        access.log.event(format_args!(
+                            "mcp cache hit {server:?} ({} tools)",
+                            names.len()
+                        ));
+                        external.push(McpSlot {
+                            server,
+                            client: None,
+                            names,
+                        });
+                    }
+                }
+                ApprovedMcp::Connect { server, .. } => {
+                    let client = outcomes[idx]
+                        .take()
+                        .ok_or_else(|| "MCP connect did not complete".to_string())??;
+                    let names = add_mcp_tools(&mut tools, client.tools(), next_alias);
+                    next_alias += names.len();
+                    if !names.is_empty() {
+                        external.push(McpSlot {
+                            server,
+                            client: Some(client),
+                            names,
+                        });
+                    }
+                }
+            }
         }
     }
-    let mut reviews_left = 3;
+    let mut reviews_left = 6;
+    let mut active_team: Option<PathBuf> = None;
+    let mut active_goal: Option<PathBuf> = None;
     let mut round = 0usize;
     loop {
         if cancel.load(Ordering::SeqCst) {
@@ -112,16 +263,18 @@ pub(super) fn run_inner(
             }
         }
 
-        let response = crate::transport::chat(
+        let model = access.log.span(Event::ModelRound(round + 1));
+        let response = chat(
             &provider,
             &fitted,
             &tools,
             bearer.as_deref(),
             cancel,
-            |piece: &str| {
+            &mut |piece: &str| {
                 send_update(tx, cancel, Update::Text(piece.to_string()));
             },
         )?;
+        drop(model);
 
         if cancel.load(Ordering::SeqCst) {
             return Err("cancelled".into());
@@ -136,6 +289,57 @@ pub(super) fn run_inner(
             return Ok(appended.lock().unwrap().clone());
         }
 
+        if calls.len() >= 2 && calls_parallel_readonly(&calls) {
+            let root = root.as_deref().ok_or("tools disabled")?;
+            let parsed: Vec<(String, String, Value)> = calls
+                .iter()
+                .enumerate()
+                .map(|(idx, call)| parse_call(call, round, idx))
+                .collect();
+            access.log.event(format_args!(
+                "parallel readonly tools x{}",
+                parsed.len()
+            ));
+            let outcomes: Vec<Result<String, String>> = thread::scope(|s| {
+                parsed
+                    .iter()
+                    .map(|(_, name, args)| {
+                        let name = name.clone();
+                        let args = args.clone();
+                        let log = &access.log;
+                        s.spawn(move || {
+                            let _tool = log.span(Event::Tool(&name));
+                            crate::tools::execute(root, &name, &args, cancel)
+                        })
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(|h| h.join().expect("readonly worker"))
+                    .collect()
+            });
+            for ((id, name, args), result) in parsed.into_iter().zip(outcomes) {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err("cancelled".into());
+                }
+                let approved = access.authorize(&tools, Origin::Builtin, &name, &args)?;
+                let result = if !approved {
+                    Err("denied".into())
+                } else {
+                    result
+                };
+                let content = access.finish(approved, &name, &args, result);
+                let tool_message = json!({
+                    "role": "tool",
+                    "tool_call_id": id,
+                    "content": content,
+                });
+                appended.lock().unwrap().push(tool_message.clone());
+                messages.push(tool_message);
+            }
+            round += 1;
+            continue;
+        }
+
         for (idx, call) in calls.iter().enumerate() {
             if cancel.load(Ordering::SeqCst) {
                 return Err("cancelled".into());
@@ -144,17 +348,21 @@ pub(super) fn run_inner(
             let (id, name, args) = parse_call(call, round, idx);
 
             let root = root.as_deref().ok_or("tools disabled")?;
-            let mcp = external.as_mut().and_then(|(server, client, names)| {
-                names.get(&name).map(|tool| (server, client, tool))
+            let mcp = external.iter_mut().find_map(|slot| {
+                slot.names
+                    .get(&name)
+                    .map(|tool| (slot.server.as_str(), &mut slot.client, tool.as_str()))
             });
             let origin = match &mcp {
                 Some((server, _, tool)) => Origin::Mcp { server, tool },
                 None => Origin::Builtin,
             };
             let approved = access.authorize(&tools, origin, &name, &args)?;
+            let tool_span = access.log.span(Event::Tool(&name));
             let result = if !approved {
                 Err("denied".into())
-            } else if let Some((_, client, tool)) = mcp {
+            } else if let Some((server, client_slot, tool)) = mcp {
+                let client = ensure_mcp_client(server, client_slot, root, cancel, &access.log)?;
                 client.call(tool, &args).inspect(|value| {
                     if let Some(url) = crate::browser::mirror_url(tool, &args, value) {
                         let _ = send_update(tx, cancel, Update::Browse(url));
@@ -174,31 +382,17 @@ pub(super) fn run_inner(
                 "delegate_review" | "delegate_edit" | "delegate_explore"
             ) {
                 if reviews_left == 0 {
-                    Err("review limit reached".into())
+                    Err("delegation limit reached".into())
                 } else {
                     reviews_left -= 1;
-                    let requested_untrusted = args
-                        .get("untrusted")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let selected = if requested_untrusted {
-                        Some(
-                            untrusted_reviewer
-                                .as_ref()
-                                .ok_or("Requested second provider group is unavailable")?,
-                        )
-                    } else {
-                        reviewer.as_ref()
-                    };
-                    let (target, key) = match selected {
-                        Some((p, key, _)) => (p, key.as_deref()),
-                        None => (&provider, bearer.as_deref()),
-                    };
+                    let (target, key) =
+                        select_delegate_route(&args, reviewer.as_ref(), untrusted_reviewer.as_ref(), &provider, bearer.as_deref())?;
                     let kind = match name.as_str() {
                         "delegate_edit" => DelegateKind::Edit,
                         "delegate_explore" => DelegateKind::Explore,
                         _ => DelegateKind::Review,
                     };
+                    let team_pin = team_pin_for_delegate(&active_team, &args)?;
                     delegate(
                         &access,
                         kind,
@@ -206,8 +400,116 @@ pub(super) fn run_inner(
                         key,
                         root,
                         args["task"].as_str().unwrap_or_default(),
+                        team_pin,
                     )
                 }
+            } else if name == "delegate_swarm" {
+                delegate_swarm(
+                    &access,
+                    &args,
+                    &mut reviews_left,
+                    &active_team,
+                    reviewer.as_ref(),
+                    untrusted_reviewer.as_ref(),
+                    &provider,
+                    bearer.as_deref(),
+                    root,
+                )
+            } else if name == "team_begin" {
+                let mission_id = args["mission_id"]
+                    .as_str()
+                    .ok_or("team_begin missing mission_id")?;
+                let title = args.get("title").and_then(Value::as_str).unwrap_or("");
+                let dir = crate::team::begin(root, mission_id, title)?;
+                active_team = Some(dir.clone());
+                active_goal = None;
+                Ok(json!({"mission_dir":dir.display().to_string(),"generation":0}).to_string())
+            } else if name == "team_append" {
+                let team = active_team
+                    .as_deref()
+                    .ok_or("no active team mission; call team_begin first")?;
+                let kind = args["kind"].as_str().ok_or("team_append missing kind")?;
+                let body = args["body"].as_str().ok_or("team_append missing body")?;
+                let generation = crate::team::append(team, "arranger", kind, body)?;
+                Ok(json!({"generation":generation}).to_string())
+            } else if name == "team_read" {
+                let (team, since) = if let Some(id) = args.get("mission_id").and_then(Value::as_str)
+                {
+                    (
+                        crate::team::mission_dir(root, id),
+                        args.get("since_generation")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0),
+                    )
+                } else {
+                    let team = active_team
+                        .as_deref()
+                        .ok_or("no active team; pass mission_id or call team_begin")?;
+                    (
+                        team.to_path_buf(),
+                        args.get("since_generation")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0),
+                    )
+                };
+                let text = crate::team::read_since(&team, since)?;
+                let generation = crate::team::generation(&team)?;
+                Ok(json!({"generation":generation,"board":text}).to_string())
+            } else if name == "goal_set" {
+                let objective = args["objective"]
+                    .as_str()
+                    .ok_or("goal_set missing objective")?;
+                let criteria: Vec<String> = args
+                    .get("criteria")
+                    .and_then(Value::as_array)
+                    .ok_or("goal_set missing criteria")?
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect();
+                let mode = match args.get("mode").and_then(Value::as_str) {
+                    Some("implement_then_stabilize") => crate::goal::GoalMode::ImplementThenStabilize,
+                    _ => crate::goal::GoalMode::VerifyLoop,
+                };
+                let max_it = args
+                    .get("max_iterations")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as u32);
+                let dir = if let Some(team) = active_team.clone() {
+                    team
+                } else if let Some(id) = args.get("goal_id").and_then(Value::as_str) {
+                    crate::goal::goal_dir(root, id)
+                } else {
+                    crate::goal::goal_dir(root, "default")
+                };
+                crate::goal::start(&dir, objective, criteria, mode, max_it)?;
+                active_goal = Some(dir.clone());
+                crate::goal::status(&dir).map(|v| v.to_string())
+            } else if name == "goal_status" {
+                let dir = active_goal
+                    .as_deref()
+                    .ok_or("no active goal; call goal_set first")?;
+                crate::goal::status(dir).map(|v| v.to_string())
+            } else if name == "goal_record_iteration" {
+                let dir = active_goal
+                    .as_deref()
+                    .ok_or("no active goal; call goal_set first")?;
+                let note = args["note"].as_str().ok_or("goal_record_iteration missing note")?;
+                let command = args.get("command").and_then(Value::as_str);
+                let exit_ok = args.get("exit_ok").and_then(Value::as_bool);
+                crate::goal::record_iteration(dir, note, command, exit_ok)?;
+                crate::goal::status(dir).map(|v| v.to_string())
+            } else if name == "goal_advance_phase" {
+                let dir = active_goal
+                    .as_deref()
+                    .ok_or("no active goal; call goal_set first")?;
+                crate::goal::advance_phase(dir)?;
+                crate::goal::status(dir).map(|v| v.to_string())
+            } else if name == "goal_complete" {
+                let dir = active_goal
+                    .as_deref()
+                    .ok_or("no active goal; call goal_set first")?;
+                crate::goal::mark_complete(dir)?;
+                crate::goal::status(dir).map(|v| v.to_string())
             } else if name == "edit_file" {
                 crate::tools::edit_with_checkpoint(root, &args).map(|(output, checkpoint)| {
                     if let Some(checkpoint) = checkpoint {
@@ -227,6 +529,7 @@ pub(super) fn run_inner(
                 return Err("cancelled".into());
             }
 
+            drop(tool_span);
             let content = access.finish(approved, &name, &args, result);
             let tool_message = json!({
                 "role": "tool",
@@ -242,10 +545,28 @@ pub(super) fn run_inner(
     }
 }
 
+fn ensure_mcp_client<'a>(
+    server: &str,
+    client: &'a mut Option<crate::mcp::Client>,
+    root: &Path,
+    cancel: &AtomicBool,
+    log: &RunLog,
+) -> Result<&'a mut crate::mcp::Client, String> {
+    if client.is_none() {
+        let target = crate::mcp::target(server, Some(root))?;
+        let connect = log.span(Event::McpConnect(server));
+        let connected = target.connect(root, cancel)?;
+        drop(connect);
+        *client = Some(connected);
+    }
+    Ok(client.as_mut().expect("client slot"))
+}
+
 // Never let a server shadow a built-in or dispatch a tool not advertised this turn.
 fn add_mcp_tools(
     schemas: &mut Vec<Value>,
     entries: Vec<Value>,
+    start: usize,
 ) -> std::collections::HashMap<String, String> {
     let mut names = std::collections::HashMap::new();
     let mut budget = 48 * 1024;
@@ -267,7 +588,7 @@ fn add_mcp_tools(
         }
         let alias = format!(
             "mcp_{}_{}",
-            names.len(),
+            start + names.len(),
             name.replace('.', "_").chars().take(54).collect::<String>()
         );
         let description = entry["description"]
@@ -301,6 +622,7 @@ fn external_tools_are_namespaced_and_bounded() {
             tool("bad\nname"),
             Value::Null,
         ],
+        0,
     );
     assert_eq!(names.len(), 3);
     assert_eq!(names["mcp_0_terminal"], "terminal");
@@ -309,11 +631,31 @@ fn external_tools_are_namespaced_and_bounded() {
     assert_eq!(names["mcp_2_a_b"], "a_b");
 }
 
-fn filter_schemas(schemas: &mut Vec<Value>, policy: crate::policy::Policy) {
+#[test]
+fn multiple_servers_keep_distinct_tool_aliases() {
+    let mut schemas = Vec::new();
+    let tool = |name: &str| json!({"name":name,"inputSchema":{"type":"object"}});
+    let first = add_mcp_tools(&mut schemas, vec![tool("browser_navigate")], 0);
+    let second = add_mcp_tools(&mut schemas, vec![tool("browser_navigate")], first.len());
+    assert_eq!(first["mcp_0_browser_navigate"], "browser_navigate");
+    assert_eq!(second["mcp_1_browser_navigate"], "browser_navigate");
+    assert_eq!(schemas.len(), 2);
+    assert_ne!(schemas[0]["function"]["name"], schemas[1]["function"]["name"]);
+}
+
+fn filter_schemas(
+    schemas: &mut Vec<Value>,
+    policy: crate::policy::Policy,
+    plan_path: Option<&Path>,
+) {
     schemas.retain(|schema| {
-        schema["function"]["name"]
-            .as_str()
-            .is_some_and(|name| policy.decision(name) != crate::policy::Decision::Deny)
+        schema["function"]["name"].as_str().is_some_and(|name| {
+            if name == "edit_file" && policy.mode == crate::policy::Mode::Plan {
+                plan_path.is_some()
+            } else {
+                policy.decision(name) != crate::policy::Decision::Deny
+            }
+        })
     });
 }
 
@@ -324,12 +666,15 @@ enum Origin<'a> {
 }
 
 struct ToolAccess<'a> {
+    log: RunLog,
+    chat: super::run::Chat,
     policy: Policy,
     rules: PermissionRules,
     hooks: Hooks,
     gate: &'a Gate,
     tx: &'a SyncSender<Update>,
     cancel: &'a AtomicBool,
+    plan_path: Option<PathBuf>,
 }
 
 impl ToolAccess<'_> {
@@ -352,14 +697,26 @@ impl ToolAccess<'_> {
             return Ok(false);
         }
         let default = match origin {
-            Origin::Mcp { .. }
-                if !args.is_object() || self.policy.mode != crate::policy::Mode::Agent =>
-            {
-                Decision::Deny
+            Origin::Mcp { .. } if !args.is_object() => Decision::Deny,
+            Origin::Mcp { tool, .. } if self.policy.mode == crate::policy::Mode::Plan => {
+                if crate::browser::is_plan_safe_tool(tool) {
+                    if self.policy.approval == Approval::Bypass {
+                        Decision::Allow
+                    } else {
+                        Decision::Ask
+                    }
+                } else {
+                    Decision::Deny
+                }
             }
+            Origin::Mcp { .. } if self.policy.mode != crate::policy::Mode::Agent => Decision::Deny,
             Origin::Mcp { .. } if self.policy.approval == Approval::Bypass => Decision::Allow,
             Origin::Mcp { .. } => Decision::Ask,
-            _ => self.policy.decision_with_args(name, args),
+            _ => self.policy.decision_with_plan(
+                name,
+                args,
+                self.plan_path.as_deref(),
+            ),
         };
         if default == Decision::Deny {
             return Ok(false);
@@ -415,6 +772,122 @@ enum DelegateKind {
     Explore,
 }
 
+fn select_delegate_route<'a>(
+    args: &Value,
+    reviewer: Option<&'a crate::settings::Route>,
+    untrusted_reviewer: Option<&'a crate::settings::Route>,
+    provider: &'a crate::provider::Provider,
+    bearer: Option<&'a str>,
+) -> Result<(&'a crate::provider::Provider, Option<&'a str>), String> {
+    let requested_untrusted = args
+        .get("untrusted")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let selected = if requested_untrusted {
+        Some(
+            untrusted_reviewer
+                .ok_or("Requested second provider group is unavailable")?,
+        )
+    } else {
+        reviewer
+    };
+    match selected {
+        Some((p, key, _)) => Ok((p, key.as_deref())),
+        None => Ok((provider, bearer)),
+    }
+}
+
+fn team_pin_for_delegate(
+    active_team: &Option<PathBuf>,
+    args: &Value,
+) -> Result<Option<(PathBuf, u64)>, String> {
+    let Some(dir) = active_team.clone() else {
+        return Ok(None);
+    };
+    let pin = match args.get("pin_generation").and_then(Value::as_u64) {
+        Some(revision) => revision,
+        None => crate::team::generation(&dir)?,
+    };
+    Ok(Some((dir, pin)))
+}
+
+fn delegate_swarm(
+    access: &ToolAccess<'_>,
+    args: &Value,
+    reviews_left: &mut usize,
+    active_team: &Option<PathBuf>,
+    reviewer: Option<&crate::settings::Route>,
+    untrusted_reviewer: Option<&crate::settings::Route>,
+    provider: &crate::provider::Provider,
+    bearer: Option<&str>,
+    root: &Path,
+) -> Result<String, String> {
+    let workers = args
+        .get("workers")
+        .and_then(Value::as_array)
+        .ok_or("delegate_swarm missing workers")?;
+    if workers.is_empty() || workers.len() > 4 {
+        return Err("delegate_swarm requires 1 to 4 workers".into());
+    }
+    let default_pin = if let Some((dir, pin)) = team_pin_for_delegate(active_team, args)? {
+        Some((dir, pin))
+    } else if let Some(dir) = active_team.clone() {
+        Some((dir.clone(), crate::team::generation(&dir)?))
+    } else {
+        None
+    };
+    let mut reports = Vec::new();
+    for (idx, worker) in workers.iter().enumerate() {
+        if *reviews_left == 0 {
+            reports.push(json!({"index":idx,"error":"delegation limit reached"}));
+            break;
+        }
+        *reviews_left -= 1;
+        let kind_str = worker["kind"].as_str().unwrap_or("");
+        let task = worker["task"].as_str().unwrap_or("");
+        if task.trim().is_empty() {
+            reports.push(json!({"index":idx,"error":"empty task"}));
+            continue;
+        }
+        let kind = match kind_str {
+            "edit" => DelegateKind::Edit,
+            "explore" => DelegateKind::Explore,
+            "review" => DelegateKind::Review,
+            _ => {
+                reports.push(json!({"index":idx,"error":"invalid kind"}));
+                continue;
+            }
+        };
+        let (target, key) = select_delegate_route(worker, reviewer, untrusted_reviewer, provider, bearer)?;
+        let team_pin = if worker.get("pin_generation").is_some() {
+            team_pin_for_delegate(active_team, worker)?
+        } else {
+            default_pin.clone()
+        };
+        match delegate(access, kind, target, key, root, task, team_pin) {
+            Ok(report) => reports.push(json!({"index":idx,"kind":kind_str,"report":serde_json::from_str::<Value>(&report).unwrap_or(json!(report))})),
+            Err(error) => reports.push(json!({"index":idx,"kind":kind_str,"error":error})),
+        }
+    }
+    Ok(json!({"workers":reports}).to_string())
+}
+
+fn inject_team_board(messages: &mut Vec<Value>, dir: &Path, pinned_gen: u64) -> Result<(), String> {
+    let block = crate::team::pin_prompt(dir, pinned_gen)?;
+  if block.trim().is_empty() {
+        return Ok(());
+    }
+    let Some(user) = messages
+        .iter_mut()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+    else {
+        return Ok(());
+    };
+    let prior = user.get("content").and_then(Value::as_str).unwrap_or("");
+    user["content"] = json!(format!("{prior}\n\n{block}"));
+    Ok(())
+}
+
 fn delegate(
     access: &ToolAccess<'_>,
     kind: DelegateKind,
@@ -422,6 +895,7 @@ fn delegate(
     bearer: Option<&str>,
     root: &std::path::Path,
     task: &str,
+    team_pin: Option<(PathBuf, u64)>,
 ) -> Result<String, String> {
     let (cancel, tx) = (access.cancel, access.tx);
     let (mut messages, mut schemas, label) = match kind {
@@ -441,11 +915,22 @@ fn delegate(
             "review",
         ),
     };
-    filter_schemas(&mut schemas, access.policy);
+    filter_schemas(
+        &mut schemas,
+        access.policy,
+        access.plan_path.as_deref(),
+    );
+    if let Some((dir, pin)) = team_pin.as_ref() {
+        inject_team_board(&mut messages, dir, *pin)?;
+    }
     let mut remaining = 8;
+    let mut board_seen = team_pin.as_ref().map(|(_, pin)| *pin).unwrap_or(0);
+    let team_dir = team_pin.as_ref().map(|(dir, _)| dir.clone());
     for round in 0..=8 {
         let fitted = crate::context::fit(&messages, CONTEXT_LIMIT)?;
-        let response = crate::transport::chat(provider, &fitted, &schemas, bearer, cancel, |_| {})?;
+        let model = access.log.span(Event::ModelRound(round + 1));
+        let response = (access.chat)(provider, &fitted, &schemas, bearer, cancel, &mut |_| {})?;
+        drop(model);
         let assistant = assistant_message(response);
         let calls = tool_calls(&assistant);
         if calls.is_empty() {
@@ -471,6 +956,7 @@ fn delegate(
             }
             remaining -= 1;
             let approved = access.authorize(&schemas, Origin::Delegate(label), &name, &args)?;
+            let tool_span = access.log.span(Event::Tool(&name));
             let result = if approved && matches!(kind, DelegateKind::Edit) && name == "edit_file" {
                 if cancel.load(Ordering::SeqCst) {
                     return Err("cancelled".into());
@@ -486,8 +972,20 @@ fn delegate(
             } else {
                 Err("denied".into())
             };
+            drop(tool_span);
             let content = access.finish(approved, &name, &args, result);
             messages.push(json!({"role":"tool","tool_call_id":id,"content":content}));
+            if let Some(dir) = team_dir.as_deref() {
+                if let Ok((delta, revision)) = crate::team::checkpoint_delta(dir, board_seen) {
+                    if !delta.trim().is_empty() {
+                        messages.push(json!({
+                            "role":"system",
+                            "content": format!("Team board updates since revision {board_seen}:\n{delta}")
+                        }));
+                    }
+                    board_seen = revision;
+                }
+            }
         }
     }
     Err("review round limit reached".into())
@@ -505,6 +1003,16 @@ fn assistant_message(mut value: Value) -> Value {
     }
 
     value
+}
+
+fn calls_parallel_readonly(calls: &[Value]) -> bool {
+    calls.iter().enumerate().all(|(idx, call)| {
+        let (_, name, _) = parse_call(call, 0, idx);
+        matches!(
+            name.as_str(),
+            "read_file" | "list_files" | "search_workspace" | "git_status" | "git_diff"
+        )
+    })
 }
 
 fn tool_calls(message: &Value) -> Vec<Value> {
@@ -613,12 +1121,15 @@ mod tests {
         };
         let check = |policy, schemas: &[Value], name| {
             ToolAccess {
+                log: RunLog::default(),
+                chat: |_, _, _, _, _, _| unreachable!(),
                 policy,
                 gate: &gate,
                 tx: &tx,
                 cancel: &cancel,
                 rules: PermissionRules::default(),
                 hooks: Hooks::default(),
+                plan_path: None,
             }
             .authorize(schemas, Origin::Delegate("worker"), name, &Value::Null)
         };
@@ -629,10 +1140,45 @@ mod tests {
         assert_eq!(check(plan, &[], "read_file"), Ok(false));
         assert_eq!(check(auto, &edit, "terminal"), Ok(false));
         let mut filtered = edit.clone();
-        filter_schemas(&mut filtered, plan);
+        filter_schemas(&mut filtered, plan, None);
         assert_eq!(filtered, review);
         cancel.store(true, Ordering::SeqCst);
         assert!(check(auto, &edit, "edit_file").is_err());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn plan_mode_allows_only_read_only_browser_mcp_tools() {
+        use crate::policy::{Approval, Mode, Policy};
+        let (tx, rx) = sync_channel(4);
+        let gate = Gate::new();
+        let cancel = AtomicBool::new(false);
+        let schemas = vec![
+            json!({"type":"function","function":{"name":"mcp_0_browser_navigate"}}),
+            json!({"type":"function","function":{"name":"mcp_1_browser_click"}}),
+            json!({"type":"function","function":{"name":"mcp_2_other"}}),
+        ];
+        let plan = Policy {
+            mode: Mode::Plan,
+            approval: Approval::Bypass,
+        };
+        let check = |name, tool| {
+            ToolAccess {
+                log: RunLog::default(),
+                chat: |_, _, _, _, _, _| unreachable!(),
+                policy: plan,
+                gate: &gate,
+                tx: &tx,
+                cancel: &cancel,
+                rules: PermissionRules::default(),
+                hooks: Hooks::default(),
+                plan_path: None,
+            }
+            .authorize(&schemas, Origin::Mcp { server: "pw", tool }, name, &json!({}))
+        };
+        assert_eq!(check("mcp_0_browser_navigate", "browser_navigate"), Ok(true));
+        assert_eq!(check("mcp_1_browser_click", "browser_click"), Ok(false));
+        assert_eq!(check("mcp_2_other", "other"), Ok(false));
         assert!(rx.try_recv().is_err());
     }
 

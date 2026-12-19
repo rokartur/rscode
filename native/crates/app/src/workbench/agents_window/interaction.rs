@@ -1,10 +1,29 @@
 //! The window owns running turns. Each is routed by session ID, never by the current selection.
 use super::*;
 use rscode_agent::runner::{Run, Update};
-use serde_json::json;
+use serde_json::{json, Value};
+
+fn stamp_plan_tool_messages(rows: &mut [Value]) {
+    for message in rows {
+        if message.get("role").and_then(Value::as_str) != Some("tool") {
+            continue;
+        }
+        let Some(obj) = message.as_object_mut() else {
+            continue;
+        };
+        let mut meta = obj
+            .get("metadata")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        meta.insert("plan_mode".into(), Value::Bool(true));
+        obj.insert("metadata".into(), Value::Object(meta));
+    }
+}
 
 pub(super) struct Job {
-    mcp: Option<String>,
+    mcp: Vec<String>,
+    plan_path: Option<PathBuf>,
     run: Option<Run>,
     policy: rscode_agent::policy::Policy,
     reviewer: Option<rscode_agent::settings::Route>,
@@ -21,6 +40,13 @@ pub(super) struct Job {
     elapsed: u64,
     pub(super) streaming: bool,
     ephemeral: bool,
+    plan_tag: bool,
+}
+
+impl Job {
+    pub(super) fn activity_label(&self) -> String {
+        rscode_agent::activity::label(self.pending.is_some(), self.approval.as_ref().map(|(name, _)| name.as_str()), self.last_tool.as_deref(), self.elapsed)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,9 +227,13 @@ impl AgentsWindow {
         }
     }
     pub(super) fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.send_turn(true, cx);
+    }
+
+    pub(super) fn send_turn(&mut self, include_composer_context: bool, cx: &mut Context<Self>) {
         let Some(owner) = self.workbench.upgrade() else { return };
         let attachment_id = owner.read(cx).agents.active_id().unwrap_or_default().to_owned();
-        let sending_files = self.routes.active == attachment_id && self.attachments.has(&attachment_id);
+        let sending_files = include_composer_context && self.routes.active == attachment_id && self.attachments.has(&attachment_id);
         let mut prompt = self.draft.value.trim().to_owned();
         if prompt.is_empty() {
             if !sending_files { return; }
@@ -212,7 +242,7 @@ impl AgentsWindow {
         let root = trusted_root(owner.read(cx));
         // Automations temporarily select a new chat without switching DraftStore.
         // Never attach or consume the visible editor's context for those runs.
-        let draft_key = (self.drafts.current() == owner.read(cx).agents.active_id())
+        let draft_key = (include_composer_context && self.drafts.current() == owner.read(cx).agents.active_id())
             .then(|| self.drafts.current().unwrap_or_default().to_owned());
         let attachment = match draft_key.as_deref().map(|key| self.context.payload(key, root.as_deref(), self.routes.untrusted_session(key))).transpose() {
             Ok(value) => value.flatten(),
@@ -294,6 +324,7 @@ impl AgentsWindow {
             let _ = w.agents.ensure_body(&id);
             let index = w.agents.active_index().unwrap();
             let entry = &mut w.agents.sessions[index];
+            entry.working_directory.clone_from(&root);
             let session = entry.body.get_or_insert_with(|| Session { title: entry.title.clone(), messages: Vec::new() });
             if !ephemeral && session.messages.is_empty() { session.title = rscode_agent::session_title::title(&prompt); }
             if !ephemeral { session.messages.push(json!({"role":"user","content":prompt})); }
@@ -315,9 +346,9 @@ impl AgentsWindow {
             Mode::Plan => "Plan mode: investigate read-only and propose a plan. Do not implement changes.",
         };
         let delegation = if untrusted_reviewer.is_some() {
-            " Subagents inherit your profile; pass untrusted: true on delegate_review or delegate_edit only when the user explicitly asks for an untrusted subagent for this task."
+            " Subagents inherit your profile; pass untrusted: true on delegate_review, delegate_edit, delegate_explore, or delegate_swarm workers when the user explicitly asks for the untrusted provider. Team swarm: team_begin then team_append for the arranger board; delegate_swarm or delegate_* with an active mission pins board revision and refreshes deltas between subagent tool rounds. Goal mode: goal_set, goal_record_iteration, goal_status, goal_advance_phase, goal_complete for verify-until-done loops."
         } else {
-            ""
+            " Team swarm: team_begin, team_append, team_read, delegate_swarm. Goal mode: goal_set, goal_status, goal_record_iteration, goal_advance_phase, goal_complete."
         };
         let mut system = format!("{} {instruction}{delegation}", messages[0]["content"].as_str().unwrap_or_default());
         if let Some(root) = root.as_deref() {
@@ -328,6 +359,12 @@ impl AgentsWindow {
             if !memory.is_empty() {
                 system.push_str("\n\n");
                 system.push_str(&memory);
+            }
+            let home = std::env::home_dir();
+            let skills = rscode_agent::skills::system_suffix(home.as_deref(), Some(root));
+            if !skills.is_empty() {
+                system.push_str("\n\n");
+                system.push_str(&skills);
             }
         }
         messages[0]["content"] = json!(system);
@@ -342,22 +379,34 @@ impl AgentsWindow {
         self.draft = Default::default();
         let idle = self.jobs.is_empty();
         self.scheduler.enqueue(id.clone(), None).expect("one pending turn per session");
-        let mcp = if public || policy.mode != Mode::Agent {
-            None
-        } else {
-            let explicit = self
+        let mcp = if public {
+            Vec::new()
+        } else if policy.mode == Mode::Agent || policy.mode == Mode::Plan {
+            let workbench = owner.read(cx);
+            let mut servers = browser_prefs::read_enabled_servers(workbench);
+            if let Some(explicit) = self
                 .next_mcp
                 .as_ref()
                 .filter(|(session, path, _)| {
                     Some(session.as_str()) == draft_key.as_deref() && root.as_ref() == Some(path)
                 })
-                .map(|(_, _, server)| server.clone());
-            explicit.or_else(|| {
-                let workbench = owner.read(cx);
-                browser_prefs::read_default(workbench)
-            })
+                .map(|(_, _, server)| server.clone())
+            {
+                if !servers.iter().any(|s| s == &explicit) {
+                    servers.insert(0, explicit);
+                }
+            }
+            servers
+        } else {
+            Vec::new()
         };
-        self.jobs.insert(id, Job { mcp, policy, streaming:false, started:std::time::Instant::now(), elapsed:0, last_tool:None, run: None, reviewer:None, untrusted_reviewer, review_label, pending: Some((provider,messages,key)), approval:None,root,prompt,start,terminal:String::new(), ephemeral });
+        let plan_path = root.as_deref().filter(|_| policy.mode == Mode::Plan).map(|r| {
+            let workbench = owner.read(cx);
+            let sid = draft_key.as_deref().unwrap_or(id.as_str());
+            policy_store::plan_path(workbench, sid, r)
+        });
+        let plan_tag = policy.mode == rscode_agent::policy::Mode::Plan;
+        self.jobs.insert(id, Job { mcp, plan_path, policy, streaming:false, started:std::time::Instant::now(), elapsed:0, last_tool:None, run: None, reviewer:None, untrusted_reviewer, review_label, pending: Some((provider,messages,key)), approval:None,root,prompt,start,terminal:String::new(), ephemeral, plan_tag });
         self.transcript_scroll.scroll_to_bottom();
         if idle {
             cx.spawn(async move |weak,cx| {
@@ -454,11 +503,21 @@ impl AgentsWindow {
                             let Some(session)=entry.body.as_mut() else {return};
                             session.messages.truncate(job.start);
                             if !job.ephemeral {
+                                let plan_tag = job.plan_tag;
                                 match outcome {
-                                    Ok(rows)=>session.messages.extend(rows),
-                                    Err(e)=>{
-                                        session.messages.extend(run.interrupted_messages());
-                                        self.errors.insert(id.clone(),e);
+                                    Ok(mut rows) => {
+                                        if plan_tag {
+                                            stamp_plan_tool_messages(&mut rows);
+                                        }
+                                        session.messages.extend(rows);
+                                    }
+                                    Err(e) => {
+                                        let mut rows = run.interrupted_messages();
+                                        if plan_tag {
+                                            stamp_plan_tool_messages(&mut rows);
+                                        }
+                                        session.messages.extend(rows);
+                                        self.errors.insert(id.clone(), e);
                                     }
                                 }
                             }
@@ -478,13 +537,27 @@ impl AgentsWindow {
             }
             true
         });
-        for (session, url) in browses {
-            self.browser_pending.insert(session, url);
+        if browser_mirror::is_mirror_enabled() {
+            for (session, url) in browses {
+                self.browser_pending.insert(session, url);
+            }
         }
         while let Some(id) = self.scheduler.start_next() {
             if let Some(job) = self.jobs.get_mut(&id) {
                 if let Some((provider, messages, key)) = job.pending.take() {
-                    job.run = Some(Run::start_with_routes(provider, messages, key, job.root.clone(), job.reviewer.take(), job.untrusted_reviewer.take(), job.policy, job.mcp.take()));
+                    let mcp = std::mem::take(&mut job.mcp);
+                    let plan_path = job.plan_path.clone();
+                    job.run = Some(Run::start_with_routes(
+                        provider,
+                        messages,
+                        key,
+                        job.root.clone(),
+                        job.reviewer.take(),
+                        job.untrusted_reviewer.take(),
+                        job.policy,
+                        mcp,
+                        plan_path,
+                    ));
                     changed = true;
                 }
             }
@@ -535,67 +608,30 @@ impl AgentsWindow {
         }
     }
 
-    pub(super) fn composer(&mut self,w:&Workbench,c:AgentsColors,cx:&Context<Self>)->AnyElement {
-        let id=w.agents.active_id().unwrap_or("");
-        let job=self.jobs.get(id);
-        let running=job.is_some();
-        let mut bar=div().flex_none().w_full().max_w(px(COLUMN_WIDTH)).self_center().flex().flex_col().gap(px(8.)).px(px(12.)).pb(px(12.)).pt(px(6.)).text_size(px(14.)).line_height(px(20.));
-        if (self.history.is_some() || (!running && !w.agents.workspace_mode && self.workspace_owner.is_none())) && self.routes.edit.is_none() && !self.routes.busy {
-            bar=bar.child(self.history_bar(w,c,cx));
-            if self.history.is_some(){return bar.into_any_element();}
-        }
-        bar=bar.child(self.provider_bar(c,running,cx));
-        let mcp_label = self
-            .next_mcp
-            .as_ref()
-            .filter(|(session, path, _)| session == id && trusted_root(w).as_ref() == Some(path))
-            .map(|(_, _, server)| server.clone())
-            .or_else(|| browser_prefs::read_default(w));
-        if let Some(server) = mcp_label {
-            bar = bar.child(
-                div()
-                    .id("clear-mcp")
-                    .cursor_pointer()
-                    .text_color(c.description)
-                    .child(format!("MCP · {server} · default  ×"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.next_mcp = None;
-                        if let Some(owner) = this.workbench.upgrade() {
-                            owner.update(cx, |w, _| browser_prefs::set_default(w, None));
-                        }
-                        cx.notify();
-                    })),
-            );
-        }
-        if self.routes.edit.is_some() || self.routes.busy {return bar.into_any_element();}
+    fn answer_approval(&mut self, id: &str, allow: bool, cx: &mut Context<Self>) {
+        let Some(owner) = self.workbench.upgrade() else { return };
+        let w = owner.read(cx);
+        if w.agents.active_id() != Some(id) { return; }
+        let Some(job) = self.jobs.get_mut(id) else { return };
+        let Some((name, _)) = job.approval.take() else { return };
+        let approved = allow && job.root.is_some() && job.root == trusted_root(w);
+        job.last_tool = approved.then_some(name);
+        if let Some(run) = &job.run { run.approve(approved); }
+        cx.notify();
+    }
+
+    pub(super) fn approval_bar(&self, mut bar: Div, id: &str, c: AgentsColors, compact: bool, cx: &Context<Self>) -> Div {
+        let job = self.jobs.get(id);
         if let Some(job)=job && job.approval.as_ref().is_some_and(|(n,_)|matches!(n.as_str(),"delegate_review"|"delegate_edit") || n.starts_with("review: ") || n.starts_with("implementation: ")) {
             bar=bar.child(job.review_label.clone());
         }
-        if self.undo_busy {
-            bar = bar.child("Restoring previous file contents…");
-        } else if let Some(review) = self.review_bar(w,c,cx) {
-            bar=bar.child(review);
-        }
-        if let Some(job)=job {
-            let status=rscode_agent::activity::label(job.pending.is_some(),job.approval.as_ref().map(|(name,_)|name.as_str()),job.last_tool.as_deref(),job.elapsed);
-            bar=bar.child(div().text_color(c.description).text_size(px(12.)).child(status));
-        } else if w.agents.running.get(id).and_then(|e|e.upgrade()).is_some(){
-            bar=bar.child("Running in the other Agents view");
-        }
-        if let Some(job) = job.filter(|j| !j.terminal.is_empty()) {
-            let display = rscode_agent::terminal_display::sanitize(&job.terminal);
-            let mut lines = display.lines().rev().take(5).collect::<Vec<_>>();
-            lines.reverse();
-            bar = bar.child(div().id("agent-terminal-live").max_h(px(110.)).overflow_y_scroll().child(format!("Terminal\n{}",lines.join("\n"))));
-        }
-        if let Some(error)=self.errors.get(id) {bar=bar.child(div().text_color(w.color("errorForeground")).child(error.clone()));}
         if let Some((name,args))=job.and_then(|j|j.approval.as_ref()) {
             let preview=if matches!(name.as_str(),"edit_file"|"implementation: edit_file") {rscode_agent::patch_preview::edit_preview(args)} else {serde_json::to_string_pretty(args).unwrap_or_default()};
             let mut actions=div().flex().flex_wrap().gap(px(8.)).child(match name.as_str(){"git_stage_file"=>"Stage all changes to this file?".into(),"git_diff"=>"Send this Git diff to the active model?".into(),_=>format!("Allow {name}?")});
             if matches!(name.as_str(),"edit_file"|"implementation: edit_file") {
                 let args=args.clone();
                 let key=id.to_owned();
-                actions=actions.child(div().id("agent-review-patch").cursor_pointer().child("Review full diff").on_click(cx.listener(move|this,_,window,cx|{
+                actions=actions.child(div().id("agent-review-patch").cursor_pointer().child("Review Full Diff").on_click(cx.listener(move|this,_,window,cx|{
                     let Some(owner)=this.workbench.upgrade() else{return};
                     let Some(root)=trusted_root(owner.read(cx)) else{return};
                     if !this.jobs.get(&key).is_some_and(|j|j.root.as_ref()==Some(&root) && j.approval.as_ref().is_some_and(|(_,a)|a==&args)){return;}
@@ -631,16 +667,73 @@ impl AgentsWindow {
                     });
                 })));
             }
-            for (label,allow) in [("Allow Once",true),("Deny",false)] {
+            for (label,allow) in [(if compact { "Allow" } else { "Allow Once" },true),("Deny",false)] {
                 let key=id.to_owned();
-                actions=actions.child(div().id(label).rounded(px(4.)).px(px(9.)).bg(if allow {c.primary_bg}else{c.new_session_bg}).text_color(if allow {c.primary_fg}else{c.new_session_fg}).cursor_pointer().child(label).on_click(cx.listener(move |this,_,_,cx| {
-                    let Some(owner)=this.workbench.upgrade() else{return};
-                    if let Some(job)=this.jobs.get_mut(&key) { if let Some((name,_))=job.approval.take() {job.last_tool=allow.then_some(name);if let Some(run) = &job.run { run.approve(allow && job.root.is_some() && job.root==trusted_root(owner.read(cx))); }} }
-                    cx.notify();
+                actions=actions.child(div().id(label).role(Role::Button).rounded(px(4.)).px(px(9.)).bg(if allow {c.primary_bg}else{c.new_session_bg}).text_color(if allow {c.primary_fg}else{c.new_session_fg}).cursor_pointer().child(label).on_click(cx.listener(move |this,_,_,cx| {
+                    this.answer_approval(&key, allow, cx);
                 })));
             }
-            bar=bar.child(div().id("agent-preview").max_h(px(170.)).overflow_y_scroll().child(preview)).child(actions);
+            bar=bar.child(div().id("agent-preview").max_h(px(if compact { 90. } else { 170. })).overflow_y_scroll().child(preview)).child(actions);
         }
+        bar
+    }
+
+    pub(super) fn composer(&mut self,w:&Workbench,c:AgentsColors,cx:&Context<Self>)->AnyElement {
+        let id=w.agents.active_id().unwrap_or("");
+        let job=self.jobs.get(id);
+        let running=job.is_some();
+        let mut bar=div().flex_none().w_full().max_w(px(COLUMN_WIDTH)).self_center().flex().flex_col().gap(px(8.)).px(px(12.)).pb(px(12.)).pt(px(6.)).text_size(px(14.)).line_height(px(20.));
+        if (self.history.is_some() || (!running && !w.agents.workspace_mode && self.workspace_owner.is_none())) && self.routes.edit.is_none() && !self.routes.busy {
+            bar=bar.child(self.history_bar(w,c,cx));
+            if self.history.is_some(){return bar.into_any_element();}
+        }
+        bar=bar.child(self.provider_bar(c,running,cx));
+        let mcp_label = self
+            .next_mcp
+            .as_ref()
+            .filter(|(session, path, _)| session == id && trusted_root(w).as_ref() == Some(path))
+            .map(|(_, _, server)| server.clone())
+            .or_else(|| browser_prefs::read_default(w));
+        if let Some(server) = mcp_label {
+            let extra = browser_prefs::read_enabled_servers(w).len().saturating_sub(1);
+            bar = bar.child(
+                div()
+                    .id("clear-mcp")
+                    .cursor_pointer()
+                    .text_color(c.description)
+                    .child(format!(
+                        "MCP · {server}{} · default  ×",
+                        if extra > 0 { format!(" +{extra}") } else { String::new() },
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.next_mcp = None;
+                        if let Some(owner) = this.workbench.upgrade() {
+                            owner.update(cx, |w, _| browser_prefs::set_default(w, None));
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        if self.routes.edit.is_some() || self.routes.busy {return bar.into_any_element();}
+        if self.undo_busy {
+            bar = bar.child("Restoring previous file contents…");
+        } else if let Some(review) = self.review_bar(w,c,cx) {
+            bar=bar.child(review);
+        }
+        if let Some(job)=job {
+            let status = job.activity_label();
+            bar=bar.child(div().text_color(c.description).text_size(px(12.)).child(status));
+        } else if w.agents.running.get(id).and_then(|e|e.upgrade()).is_some(){
+            bar=bar.child("Running in the other Agents view");
+        }
+        if let Some(job) = job.filter(|j| !j.terminal.is_empty()) {
+            let display = rscode_agent::terminal_display::sanitize(&job.terminal);
+            let mut lines = display.lines().rev().take(5).collect::<Vec<_>>();
+            lines.reverse();
+            bar = bar.child(div().id("agent-terminal-live").max_h(px(110.)).overflow_y_scroll().child(format!("Terminal\n{}",lines.join("\n"))));
+        }
+        if let Some(error)=self.errors.get(id) {bar=bar.child(div().text_color(w.color("errorForeground")).child(error.clone()));}
+        bar = self.approval_bar(bar, id, c, false, cx);
         if !running && let Some(result) = &self.model_picker {
             match result {
                 Err(message) => bar = bar.child(div().text_color(c.description).child(message.clone())),
@@ -670,6 +763,9 @@ impl AgentsWindow {
         let has_files = self.attachments.has(&self.routes.active);
         let (menu, controls) = self.mode_controls(w, c, running, cx);
         if let Some(menu) = menu { bar = bar.child(menu); }
+        if let Some(plan_row) = plan::composer_actions(self, w, c, running, cx) {
+            bar = bar.child(plan_row);
+        }
         // Glass .ai-input-full-input-box mixes the input background with 10% transparent.
         let surface = Rgba { a: c.input.a * 0.9, ..c.input };
         let text_color = if placeholder {
@@ -760,7 +856,7 @@ impl AgentsWindow {
                     .child(if placeholder {
                         div().child("Ask a question or describe a change…").into_any_element()
                     } else {
-                        self.draft_element(text_color, w.theme.color("editor.selectionBackground").unwrap_or(gpui::rgba(0x387acc99)), cx)
+                        self.draft_element(false, text_color, w.theme.color("editor.selectionBackground").unwrap_or(gpui::rgba(0x387acc99)), cx)
                     }),
             )
             .child(self.attachment_chips(c,cx))

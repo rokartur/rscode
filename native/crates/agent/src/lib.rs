@@ -20,6 +20,8 @@ pub mod context;
 pub mod context_summary;
 pub mod delegate;
 pub mod delegation;
+pub mod goal;
+pub mod team;
 pub mod draft_store;
 pub mod git_status;
 pub mod model_catalog;

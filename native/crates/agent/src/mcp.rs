@@ -18,6 +18,7 @@ const CLOSED: &str = "MCP transport closed";
 mod http;
 mod legacy;
 mod oauth;
+mod tool_cache;
 
 enum Transport {
     Http(http::Remote),
@@ -139,16 +140,19 @@ pub fn servers_for(workspace: Option<&Path>) -> Vec<String> {
     configured(workspace).into_keys().collect()
 }
 
-pub(crate) struct Target(Server);
+pub(crate) struct Target {
+    name: String,
+    server: Server,
+}
 impl Target {
     pub(crate) fn description(&self) -> String {
-        self.0
+        self.server
             .url
             .as_ref()
             .and_then(|s| http::endpoint(s))
             .map(|url| {
                 let auth = self
-                    .0
+                    .server
                     .oauth
                     .as_ref()
                     .map(|cfg| cfg.description())
@@ -162,22 +166,27 @@ impl Target {
         root: &Path,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<Client, String> {
-        if let Some(config) = self.0.oauth.take() {
-            let token = config.authorize(self.0.url.as_deref().ok_or(INVALID)?, cancel)?;
-            self.0
+        if let Some(config) = self.server.oauth.take() {
+            let token = config.authorize(self.server.url.as_deref().ok_or(INVALID)?, cancel)?;
+            self.server
                 .headers
                 .insert("Authorization".into(), format!("Bearer {token}"));
         }
         if cancel.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("cancelled".into());
         }
-        Client::start(self.0, root, Duration::from_secs(15))
+        let client = Client::start(self.server, root, Duration::from_secs(15))?;
+        store_tool_cache(&self.name, root, &client.tools());
+        Ok(client)
     }
 }
 pub(crate) fn target(name: &str, workspace: Option<&Path>) -> Result<Target, String> {
     configured(workspace)
         .remove(name)
-        .map(Target)
+        .map(|server| Target {
+            name: name.to_owned(),
+            server,
+        })
         .ok_or_else(|| "MCP server not configured".into())
 }
 pub fn connect(name: &str, root: &Path) -> Result<Client, String> {
@@ -449,6 +458,14 @@ impl Client {
         }
         Ok(output)
     }
+}
+
+pub(crate) fn store_tool_cache(server: &str, root: &Path, tools: &[Value]) {
+    tool_cache::store(server, root, tools);
+}
+
+pub(crate) fn cached_tools(server: &str, root: &Path) -> Option<Vec<Value>> {
+    tool_cache::get(server, root)
 }
 
 fn exchange(reader: &mut impl BufRead, writer: &mut impl Write, request: Exchange) -> Reply {
