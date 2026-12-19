@@ -1,6 +1,7 @@
 //! debugTaskRunner.ts: the tasks around a debug session (`preLaunchTask`, `postDebugTask`), the prompts after a
 //! failed task and the notification for a slow one.
 
+use std::path::Path;
 use std::time::Duration;
 
 use futures::channel::oneshot;
@@ -11,10 +12,11 @@ use serde_json::{Map, Value, json};
 use super::Workbench;
 use super::debug_service::on_workbench;
 use super::problems_view::MARKERS_VIEW_ID;
-use super::task_service::{DebugTaskWait, find_task};
+use super::task_service::{DebugTaskWait, find_task, find_task_in};
 use crate::commands::Outcome;
 use crate::markers::{ERROR, ReadOptions};
 use crate::notifications::{Action, Notification, Progress, Run, Severity};
+use crate::tasks::configuration::Task;
 
 const DEBUG_TASK_ERROR_CHOICE_KEY: &str = "debug.taskerrorchoice";
 /// `IRunnerTaskSummary`.
@@ -37,27 +39,27 @@ pub(crate) enum DebugTasks {
 }
 
 /// The tasks of `tasks` from the configuration: whether the session may start.
-pub(super) async fn run_debug_tasks(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, tasks: DebugTasks, config: &Value) -> Result<bool, String> {
+pub(super) async fn run_debug_tasks(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, tasks: DebugTasks, config: &Value, folder: Option<&Path>) -> Result<bool, String> {
     match tasks {
         DebugTasks::None => Ok(true),
-        DebugTasks::PreLaunch => run_task_and_check_errors(this, cx, &config["preLaunchTask"]).await,
+        DebugTasks::PreLaunch => run_task_and_check_errors(this, cx, &config["preLaunchTask"], folder).await,
         DebugTasks::Restart => {
-            run_task(this, cx, &config["preRestartTask"]).await?;
-            run_task(this, cx, &config["postDebugTask"]).await?;
-            if !run_task_and_check_errors(this, cx, &config["preLaunchTask"]).await? {
+            run_task(this, cx, &config["preRestartTask"], folder).await?;
+            run_task(this, cx, &config["postDebugTask"], folder).await?;
+            if !run_task_and_check_errors(this, cx, &config["preLaunchTask"], folder).await? {
                 return Ok(false);
             }
-            run_task_and_check_errors(this, cx, &config["postRestartTask"]).await
+            run_task_and_check_errors(this, cx, &config["postRestartTask"], folder).await
         }
     }
 }
 
 /// `runTaskAndCheckErrors`: whether the session may start (`TaskRunResult.Success`).
-pub(super) async fn run_task_and_check_errors(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, task_id: &Value) -> Result<bool, String> {
+pub(super) async fn run_task_and_check_errors(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, task_id: &Value, folder: Option<&Path>) -> Result<bool, String> {
     if no_task(task_id) {
         return Ok(true);
     }
-    let summary = match run_task(this, cx, task_id).await {
+    let summary = match run_task(this, cx, task_id, folder).await {
         Ok(summary) => summary,
         Err(message) => return task_error_choice(this, cx, message).await,
     };
@@ -132,13 +134,13 @@ async fn task_error_choice(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowCon
 
 /// `runTask`: the summary of the task's run, `None` with no task or when it did not need to run; an error for a
 /// task that cannot be found or a background task that never reports its start.
-pub(super) async fn run_task(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, task_id: &Value) -> Result<Option<TaskSummary>, String> {
+pub(super) async fn run_task(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, task_id: &Value, folder: Option<&Path>) -> Result<Option<TaskSummary>, String> {
     if no_task(task_id) {
         return Ok(None);
     }
     let fetched = on_workbench(this, cx, |workbench, _, cx| workbench.fetch_tasks(None, cx))?;
     let tasks = fetched.await.unwrap_or_default();
-    let Some(task) = find_task(&tasks, task_id) else {
+    let Some(task) = find_debug_task(&tasks, task_id, folder) else {
         return Err(match task_id.as_str() {
             Some(name) => crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugTaskRunner#DebugTaskNotFoundWithTaskId", "Could not find the task '{0}'.", &[name]),
             None => crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugTaskRunner#DebugTaskNotFound"), "Could not find the specified task.").into_owned(),
@@ -229,6 +231,23 @@ pub(super) async fn run_task(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowC
         })?;
     }
     result
+}
+
+/// Match the launch folder before the shared workspace-file or user tasks, never a sibling folder.
+fn find_debug_task(tasks: &[Task], reference: &Value, folder: Option<&Path>) -> Option<Task> {
+    use config::workspace::local_folder_key;
+
+    let Some(folder) = folder else { return find_task(tasks, reference) };
+    let folder = local_folder_key(folder);
+    let in_folder = |path: &Path| local_folder_key(path) == folder;
+    let local = tasks.iter().filter(|task| !task.from_workspace_file && match &task.source["scope"] {
+        scope @ Value::Object(_) => crate::debug::configuration_folder(scope).as_deref().is_some_and(in_folder),
+        // TaskScope.Global has no folder. Older DTOs can carry a scope without the folder URI.
+        scope => scope.as_u64() != Some(1) && task.workspace_folder.as_deref().is_some_and(in_folder) && !task.is_user(),
+    });
+    find_task_in(local, reference)
+        .or_else(|| find_task_in(tasks.iter().filter(|task| task.from_workspace_file), reference))
+        .or_else(|| find_task_in(tasks.iter().filter(|task| task.is_user()), reference))
 }
 
 /// `!taskId`.
@@ -322,6 +341,28 @@ mod tests {
             workbench.task_process_exited(terminal, Some(code), window, cx);
         });
         cx.run_until_parked();
+    }
+
+    #[test]
+    fn debug_tasks_prefer_the_launch_folder_for_a_shared_label() {
+        let task = |folder: &str| Task {
+            id: folder.into(),
+            label: "build".into(),
+            name: "build".into(),
+            workspace_folder: Some(Path::new(folder).to_path_buf()),
+            source: json!({ "label": "Workspace", "extensionId": "$core", "scope": { "scheme": "file", "path": folder } }),
+            ..Default::default()
+        };
+        let tasks = [task("alpha"), task("bravo")];
+        let user = Task { id: "user".into(), source: json!({ "label": "User" }), ..task("alpha") };
+        let global = Task { id: "global".into(), source: json!({ "extensionId": "$core", "scope": 1 }), ..task("bravo") };
+        let shared = Task { id: "shared".into(), from_workspace_file: true, ..task("alpha") };
+        let elsewhere = [task("alpha"), global, user, shared];
+        let reference = json!("build");
+        let scoped = |tasks: &[Task]| find_debug_task(tasks, &reference, Some(Path::new("bravo"))).map(|task| task.id);
+        assert_eq!((scoped(&tasks), scoped(&elsewhere[..2]), scoped(&elsewhere[..3]), scoped(&elsewhere)), (Some("bravo".into()), None, Some("user".into()), Some("shared".into())));
+        assert_eq!(find_debug_task(&tasks, &reference, Some(Path::new("BRAVO"))).is_some(), !cfg!(target_os = "linux"));
+        assert_eq!(find_debug_task(&tasks, &reference, None).unwrap().id, "alpha");
     }
 
     #[gpui::test]

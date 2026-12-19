@@ -1439,14 +1439,15 @@ impl Workbench {
         });
         match post_debug_task.is_null() {
             true => tell_waiters(waiters),
-            false => cx
-                .spawn_in(window, async move |this, cx| {
-                    if let Err(message) = run_task(&this, cx, &post_debug_task).await {
+            false => {
+                let folder = session.folder_uri.as_ref().and_then(crate::debug::configuration_folder);
+                cx.spawn_in(window, async move |this, cx| {
+                    if let Err(message) = run_task(&this, cx, &post_debug_task, folder.as_deref()).await {
                         let _ = on_workbench(&this, cx, |workbench, _, _| workbench.notify_error(message));
                     }
                     tell_waiters(waiters);
-                })
-                .detach(),
+                }).detach();
+            }
         }
         if self.debug.focus.session.as_deref() == Some(session_id) {
             self.debug.focus = self.debug.focus_target(None, None);
@@ -1654,7 +1655,7 @@ async fn start_compound(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
     let Some(names) = compound["configurations"].as_array() else {
         return Err(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugService#compoundMustHaveConfigurations"), "Compound must have \"configurations\" attribute set in order to start multiple configurations.").into_owned());
     };
-    if !run_task_and_check_errors(this, cx, &compound["preLaunchTask"]).await? {
+    if !run_task_and_check_errors(this, cx, &compound["preLaunchTask"], folder.as_deref()).await? {
         return Ok(false);
     }
     let mut all = true;
@@ -1929,7 +1930,7 @@ async fn finish_session(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContex
     let debug_type = config["type"].as_str().unwrap_or_default().to_owned();
     let registered = on_workbench(this, cx, |workbench, _, _| workbench.debug.adapter_types.contains(&debug_type))?;
     let Some(mut config) = substitute_variables(this, cx, &folder_uri, config, &inputs).await? else { return Ok(false) };
-    if !run_debug_tasks(this, cx, tasks, &config).await? {
+    if !run_debug_tasks(this, cx, tasks, &config, folder.as_deref()).await? {
         return Ok(false);
     }
     let Some(resolved) = resolve_with_substituted_variables(this, cx, &folder_uri, config).await? else { return Ok(false) };
@@ -2016,9 +2017,12 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
     })?;
     let tasks = if restart_data.is_some() { DebugTasks::None } else { DebugTasks::Restart };
     // An extension host session reloads its development window instead.
-    let extension_host = on_workbench(this, cx, |workbench, _, _| Some((workbench.extension_host_debug_session(session_id)?.id.clone(), workbench.debug.session(session_id)?.configuration.clone())))?;
-    if let Some((extension_session_id, configuration)) = extension_host {
-        if run_debug_tasks(this, cx, tasks, &configuration).await? {
+    let extension_host = on_workbench(this, cx, |workbench, _, _| {
+        let session = workbench.debug.session(session_id)?;
+        Some((workbench.extension_host_debug_session(session_id)?.id.clone(), session.configuration.clone(), session.folder_uri.as_ref().and_then(crate::debug::configuration_folder)))
+    })?;
+    if let Some((extension_session_id, configuration, folder)) = extension_host {
+        if run_debug_tasks(this, cx, tasks, &configuration, folder.as_deref()).await? {
             on_workbench(this, cx, |_, _, cx| super::host::run_in_extension_development_host(&extension_session_id, "workbench.action.reloadWindow", cx))?;
         }
         return Ok(());
@@ -2028,8 +2032,9 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
         Some((session.folder_uri.clone(), session.configuration.clone(), session.unresolved_configuration.clone(), session.capabilities["supportsRestartRequest"] == true))
     })?;
     let Some((folder_uri, configuration, unresolved_before, supports_restart)) = found else { return Ok(()) };
-    let launch = match folder_uri.as_ref().and_then(crate::debug::configuration_folder) {
-        Some(folder) => Some(on_workbench(this, cx, |workbench, _, _| workbench.folder_launch(&folder))?),
+    let folder = folder_uri.as_ref().and_then(crate::debug::configuration_folder);
+    let launch = match folder.as_deref() {
+        Some(folder) => Some(on_workbench(this, cx, |workbench, _, _| workbench.folder_launch(folder))?),
         None => None,
     };
     // launch.json changed since the start: its configuration is resolved again, else the one in memory stays.
@@ -2068,7 +2073,7 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
     })?;
     let Some(configuration) = configuration else { return Ok(()) };
     if supports_restart {
-        if run_debug_tasks(this, cx, tasks, &configuration).await? {
+        if run_debug_tasks(this, cx, tasks, &configuration, folder.as_deref()).await? {
             let reply = on_workbench(this, cx, |workbench, _, _| workbench.restart_request(session_id))?;
             answer(reply).await?;
         }
@@ -2082,7 +2087,7 @@ async fn restart_flow(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext,
     })?;
     let _ = stop.await;
     cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
-    if !run_debug_tasks(this, cx, tasks, &configuration).await? || resolved.is_none() {
+    if !run_debug_tasks(this, cx, tasks, &configuration, folder.as_deref()).await? || resolved.is_none() {
         return Ok(());
     }
     on_workbench(this, cx, |workbench, window, cx| workbench.relaunch_session(session_id, window, cx))?;

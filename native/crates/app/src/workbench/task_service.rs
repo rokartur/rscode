@@ -438,7 +438,10 @@ impl Workbench {
         if let Some(workspace_file) = workspace_file {
             let workspace_config = self.settings.lock().unwrap().configuration.inspect("tasks", &Default::default()).workspace.value;
             if let (Some(config), Some(folder)) = (workspace_config, folders.first()) {
-                tasks.extend(self.parse_configured_tasks(&config, folder, workspace_file));
+                tasks.extend(self.parse_configured_tasks(&config, folder, workspace_file).into_iter().map(|mut task| {
+                    task.from_workspace_file = true;
+                    task
+                }));
             }
         }
         let user_folder = folders.first().cloned().or_else(std::env::home_dir);
@@ -1036,11 +1039,15 @@ async fn run_dependencies(workbench: &WeakEntity<Workbench>, cx: &mut AsyncWindo
 
 /// `getTask`: a label (the configured name or `source: name`) or a task identifier.
 pub(super) fn find_task(tasks: &[Task], reference: &Value) -> Option<Task> {
+    find_task_in(tasks.iter(), reference)
+}
+
+pub(super) fn find_task_in<'a>(mut tasks: impl Iterator<Item = &'a Task> + Clone, reference: &Value) -> Option<Task> {
     match reference {
-        Value::String(label) => tasks.iter().find(|task| task.label == *label || task.name == *label || task.id == *label).cloned(),
+        Value::String(label) => tasks.find(|task| task.label == *label || task.name == *label || task.id == *label).cloned(),
         Value::Object(identifier) => {
             let matches = |task: &Task| identifier.iter().all(|(key, value)| key == "_key" || task.definition.get(key) == Some(value));
-            tasks.iter().find(|task| task.configures && matches(task)).or_else(|| tasks.iter().find(|task| matches(task))).cloned()
+            tasks.clone().find(|task| task.configures && matches(task)).or_else(|| tasks.find(|task| matches(task))).cloned()
         }
         _ => None,
     }

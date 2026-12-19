@@ -43,6 +43,8 @@ pub struct Task {
     pub depends_in_sequence: bool,
     pub run_options: Value,
     pub workspace_folder: Option<PathBuf>,
+    /// Configured in the workspace file, even when its execution directory is the first folder.
+    pub from_workspace_file: bool,
     /// A tasks.json entry for a contributed type (`ConfiguringTask`), merged with the provided task when run.
     pub configures: bool,
 }
@@ -113,6 +115,7 @@ impl Task {
             depends_in_sequence: false,
             run_options: dto["runOptions"].clone(),
             workspace_folder: workspace_folder.map(Path::to_path_buf),
+            from_workspace_file: false,
             configures: false,
         })
     }
@@ -124,6 +127,7 @@ impl Task {
         task.name = configuration.name.clone();
         task.label = configuration.label.clone();
         task.source = configuration.source.clone();
+        task.from_workspace_file = configuration.from_workspace_file;
         if configuration.group.is_some() {
             task.group = configuration.group.clone();
         }
@@ -269,6 +273,7 @@ fn common_properties(external: &Value, globals: &Map<String, Value>) -> Task {
         depends_in_sequence: external["dependsOrder"] == "sequence",
         run_options: external["runOptions"].clone(),
         workspace_folder: None,
+        from_workspace_file: false,
         configures: false,
     }
 }
