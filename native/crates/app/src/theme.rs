@@ -213,6 +213,7 @@ pub fn default_themes(extensions: &[ScannedExtension]) -> Vec<(String, Theme)> {
 
 /// A workspace can contain the entire application, including its theme extensions.
 /// In Restricted Mode use registry colors without loading any files from that workspace.
+#[cfg(feature = "agents")]
 pub fn registry_theme(extensions: &[ScannedExtension], id: &str) -> Theme {
     let kind = if id.contains("Light") { ThemeKind::Light } else { ThemeKind::Dark };
     let mut theme = Theme {

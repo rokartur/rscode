@@ -1,4 +1,5 @@
 //! Attachments are local draft state, never part of the persisted transcript.
+#![forbid(unsafe_code)]
 use super::*;
 fn trusted_root(w: &Workbench, untrusted: bool) -> Option<PathBuf> {
     if untrusted {

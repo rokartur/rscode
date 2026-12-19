@@ -28,8 +28,6 @@ fn preview(text: &str) -> String {
     line
 }
 
-// Same mission metadata and board as `rscode_agent::cli team status`, and the
-// mission's goal.json and evidence rules used by `goal status --mission`.
 fn load(workspace: &Path) -> Option<Strip> {
     let (_, dir, meta) = std::fs::read_dir(team::teams_root(workspace))
         .ok()?

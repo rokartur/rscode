@@ -30,6 +30,11 @@ pub(super) fn run_inner(
     mcp_servers: Vec<String>,
     plan_path: Option<PathBuf>,
 ) -> Result<Vec<Value>, String> {
+    // edit_file accepts only workspace-relative paths. Compare the entire target,
+    // including when the plan does not exist yet.
+    let plan_path = plan_path.and_then(|path| {
+        if path.is_absolute() { Some(path.strip_prefix(root.as_deref()?).ok()?.to_owned()) } else { Some(path) }
+    });
     let plan_for_filter = plan_path.clone();
     let mut access = ToolAccess {
         log: RunLog::new(),
@@ -129,12 +134,13 @@ pub(super) fn run_inner(
 
     struct McpSlot {
         server: String,
-        client: Option<crate::mcp::Client>,
+        client: McpConnection,
         names: HashMap<String, String>,
     }
 
     enum ApprovedMcp {
         Cached {
+            fingerprint: [u8; 32],
             server: String,
             tools: Vec<Value>,
         },
@@ -160,8 +166,8 @@ pub(super) fn run_inner(
             if policy.approval == crate::policy::Approval::Bypass
                 || ask(gate, tx, cancel, "Connect MCP server".into(), &request)?
             {
-                if let Some(tools) = crate::mcp::cached_tools(&server, root) {
-                    approved.push(ApprovedMcp::Cached { server, tools });
+                if let Some(tools) = target.cached_tools(root) {
+                    approved.push(ApprovedMcp::Cached { server, tools, fingerprint: target.fingerprint() });
                 } else {
                     approved.push(ApprovedMcp::Connect {
                         server,
@@ -218,7 +224,7 @@ pub(super) fn run_inner(
         let mut next_alias = 0usize;
         for (idx, entry) in approved.into_iter().enumerate() {
             match entry {
-                ApprovedMcp::Cached { server, tools: cached } => {
+                ApprovedMcp::Cached { server, tools: cached, fingerprint } => {
                     let names = add_mcp_tools(&mut tools, cached, next_alias);
                     next_alias += names.len();
                     if !names.is_empty() {
@@ -228,7 +234,7 @@ pub(super) fn run_inner(
                         ));
                         external.push(McpSlot {
                             server,
-                            client: None,
+                            client: McpConnection::Deferred(fingerprint),
                             names,
                         });
                     }
@@ -242,7 +248,7 @@ pub(super) fn run_inner(
                     if !names.is_empty() {
                         external.push(McpSlot {
                             server,
-                            client: Some(client),
+                            client: McpConnection::Connected(client),
                             names,
                         });
                     }
@@ -381,12 +387,13 @@ pub(super) fn run_inner(
             let result = if !approved {
                 Err("denied".into())
             } else if let Some((server, client_slot, tool)) = mcp {
-                let client = ensure_mcp_client(server, client_slot, root, cancel, &access.log)?;
-                client.call(tool, &args).inspect(|value| {
-                    if let Some(url) = crate::browser::mirror_url(tool, &args, value) {
-                        let _ = send_update(tx, cancel, Update::Browse(url));
-                    }
-                })
+                ensure_mcp_client(server, client_slot, root, cancel, &access.log)
+                    .and_then(|client| client.call(tool, &args))
+                    .inspect(|value| {
+                        if let Some(url) = crate::browser::mirror_url(tool, &args, value) {
+                            let _ = send_update(tx, cancel, Update::Browse(url));
+                        }
+                    })
             } else if name == "bing_web_search" {
                 crate::web::bing(args["query"].as_str().unwrap_or_default())
             } else if name == "stack_overflow_search" {
@@ -581,21 +588,32 @@ pub(super) fn run_inner(
     }
 }
 
+enum McpConnection {
+    Deferred([u8; 32]),
+    Connected(crate::mcp::Client),
+}
+
 fn ensure_mcp_client<'a>(
     server: &str,
-    client: &'a mut Option<crate::mcp::Client>,
+    client: &'a mut McpConnection,
     root: &Path,
     cancel: &AtomicBool,
     log: &RunLog,
 ) -> Result<&'a mut crate::mcp::Client, String> {
-    if client.is_none() {
+    if let McpConnection::Deferred(fingerprint) = client {
         let target = crate::mcp::target(server, Some(root))?;
+        if target.fingerprint() != *fingerprint {
+            return Err("MCP server configuration changed; start a new turn".into());
+        }
         let connect = log.span(Event::McpConnect(server));
         let connected = target.connect(root, cancel)?;
         drop(connect);
-        *client = Some(connected);
+        *client = McpConnection::Connected(connected);
     }
-    Ok(client.as_mut().expect("client slot"))
+    match client {
+        McpConnection::Connected(client) => Ok(client),
+        McpConnection::Deferred(_) => unreachable!(),
+    }
 }
 
 // Never let a server shadow a built-in or dispatch a tool not advertised this turn.
@@ -932,54 +950,6 @@ fn goal_autopilot(
         }
     }
     Ok(status.to_string())
-}
-
-/// Run a headless swarm against a caller-selected, trusted workspace.
-pub fn run_swarm_from_file(
-    root: &Path,
-    mission: &str,
-    file: &Path,
-    untrusted: bool,
-) -> Result<String, String> {
-    let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let mut args: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    if args.is_array() {
-        args = json!({"workers":args});
-    }
-    let workers = args.get_mut("workers").and_then(Value::as_array_mut)
-        .filter(|w| (1..=4).contains(&w.len())).ok_or("expected 1 to 4 workers")?;
-    let mut needs_second = false;
-    for worker in workers {
-        if !worker.is_object() || worker.get("untrusted").is_some_and(|v| !v.is_boolean()) {
-            return Err("invalid worker".into());
-        }
-        if untrusted && worker.get("untrusted").is_none() {
-            worker["untrusted"] = json!(true);
-        }
-        needs_second |= worker["untrusted"] == true;
-    }
-    let (provider, bearer, _) = crate::settings::resolve()?;
-    let second = needs_second.then(|| crate::settings::Profiles::load()?.route(true)).transpose()?;
-    let dir = crate::team::mission_dir(root, mission);
-    if !dir.exists() {
-        crate::team::begin(root, mission, "")?;
-    }
-    // Four delegates with eight calls each can emit at most 32 checkpoints.
-    let (tx, _rx) = std::sync::mpsc::sync_channel(32);
-    let access = ToolAccess {
-        log: RunLog::new(),
-        chat: |p, messages, tools, key, cancel, emit| crate::transport::chat(p, messages, tools, key, cancel, emit),
-        policy: Policy { mode: crate::policy::Mode::Agent, approval: Approval::Bypass },
-        gate: &Gate::new(),
-        tx: &tx,
-        cancel: &AtomicBool::new(false),
-        rules: PermissionRules::default(),
-        hooks: Hooks::default(),
-        plan_path: None,
-        approval_serial: None,
-    };
-    let mut budget = 4;
-    delegate_swarm(&access, &args, &mut budget, &Some(dir), None, second.as_ref(), &provider, bearer.as_deref(), root)
 }
 
 fn delegate_swarm(

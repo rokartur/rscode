@@ -203,7 +203,7 @@ impl AgentsWindow {
     fn apply_automation(
         &mut self,
         action: Action,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         let owner = self
@@ -289,7 +289,7 @@ impl AgentsWindow {
                     let picker = self.model_picker.take();
                     let model = self.model.clone();
                     self.draft.insert(None, &prompt);
-                    self.submit(window, cx);
+                    self.send_turn(false, cx);
                     self.draft = draft;
                     self.model_picker = picker;
                     self.model = model;

@@ -96,10 +96,10 @@ impl AgentsWindow {
                 cx.notify();
             }
         }));
-        let Some(mut events) = events else { return };
+        let Some(mut receiver) = events else { return };
         // The reader holds only a weak view. Dropping State cancels it and drops the PTY.
         self.shell.reader = Some(cx.spawn(async move |weak, cx| {
-            while let Some(first) = events.next().await {
+            while let Some(first) = receiver.events.next().await {
                 let keep = weak.update(cx, |this, cx| {
                     let Some(owner) = &this.workspace_owner else {
                         return false;
@@ -116,12 +116,13 @@ impl AgentsWindow {
                     };
                     cx.notify();
                     for event in std::iter::once(first)
-                        .chain(std::iter::from_fn(|| events.try_recv().ok()))
+                        .chain(std::iter::from_fn(|| receiver.events.try_recv().ok()))
                         .take(32)
                     {
                         match event {
                             PtyEvent::Data(bytes) => {
                                 t.process(&bytes, &colors);
+                                receiver.flow.ack(bytes.len());
                                 // Don't honor shell requests to read/write the system clipboard.
                                 t.clipboard_loads.clear();
                                 t.clipboard_requests.clear();

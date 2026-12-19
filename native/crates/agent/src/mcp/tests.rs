@@ -1,5 +1,112 @@
 use super::*;
 
+#[path = "../../tests/support/mod.rs"]
+mod support;
+
+#[test]
+fn cached_tools_follow_the_full_definition() {
+    let root = std::env::temp_dir();
+    let target = |data| Target {
+        name: "config-test".into(),
+        server: serde_json::from_value(data).unwrap(),
+    };
+    let first = target(json!({"command":"fixture","args":["a"]}));
+    let tools = [json!({"name":"one"})];
+    tool_cache::store(&first.name, &root, first.fingerprint(), &tools);
+    assert_eq!(first.cached_tools(&root).unwrap(), tools);
+    for config in [
+        json!({"command":"other","args":["a"]}),
+        json!({"command":"fixture","args":["b"]}),
+        json!({"command":"fixture","args":["a"],"env":{"MODE":"other"}}),
+    ] {
+        assert!(target(config).cached_tools(&root).is_none());
+    }
+    let http = target(json!({"url":"https://example.invalid/a"}));
+    tool_cache::store(&http.name, &root, http.fingerprint(), &tools);
+    assert!(
+        target(json!({"url":"https://example.invalid/b"}))
+            .cached_tools(&root)
+            .is_none()
+    );
+    assert!(
+        target(json!({"url":"https://example.invalid/a","headers":{"X-Mode":"other"}}))
+            .cached_tools(&root)
+            .is_none()
+    );
+}
+
+#[test]
+fn failed_lazy_connection_returns_a_tool_result_and_continues() {
+    if !support::isolated() {
+        return;
+    }
+    use crate::policy::{Approval, Mode, Policy};
+    use crate::runner::{Run, Update};
+    let root = std::env::home_dir().unwrap();
+    std::fs::create_dir(root.join(".rscode")).unwrap();
+    let file = root.join(".rscode/mcp.json");
+    std::fs::write(
+        &file,
+        br#"{"mcpServers":{"fixture":{"command":"nonexistent-fixture"}}}"#,
+    )
+    .unwrap();
+    let server = target("fixture", Some(&root)).unwrap();
+    tool_cache::store(
+        &server.name,
+        &root,
+        server.fingerprint(),
+        &[json!({"name":"example","inputSchema":{"type":"object"}})],
+    );
+    let run = Run::start_with_transport(
+        crate::provider::Provider::new("https://example.invalid", "fixture").unwrap(),
+        vec![json!({"role":"user", "content":"Check example"})],
+        None,
+        Some(root),
+        None,
+        None,
+        Policy {
+            mode: Mode::Agent,
+            approval: Approval::Bypass,
+        },
+        vec!["fixture".into()],
+        None,
+        |_, messages, tools, _, _, _| {
+            let last = messages.last().unwrap();
+            if last["role"] == "user" {
+                assert!(
+                    tools
+                        .iter()
+                        .any(|t| t["function"]["name"] == "mcp_0_example")
+                );
+                std::fs::remove_file(std::env::home_dir().unwrap().join(".rscode/mcp.json"))
+                    .unwrap();
+                return Ok(
+                    json!({"tool_calls":[{"id":"example-call","type":"function","function":{"name":"mcp_0_example","arguments":"{}"}}]}),
+                );
+            }
+            assert_eq!(last["role"], "tool");
+            assert_eq!(last["tool_call_id"], "example-call");
+            assert_eq!(last["content"], "MCP server not configured");
+            Ok(json!({"content":"server unavailable"}))
+        },
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline);
+        match run.poll() {
+            Some(Update::Finished(result)) => {
+                assert_eq!(
+                    result.unwrap().last().unwrap()["content"],
+                    "server unavailable"
+                );
+                break;
+            }
+            None => std::thread::sleep(Duration::from_millis(1)),
+            Some(other) => panic!("Unexpected update: {other:?}"),
+        }
+    }
+}
+
 // Explicitly opt in by naming a configured OAuth server. Only initialize and
 // discover tools; never invoke a tool or print account-specific metadata.
 #[test]

@@ -8,7 +8,7 @@ use std::{
 };
 use url::Url;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Config {
     client_id: String,
@@ -166,7 +166,7 @@ impl Config {
             };
             let _ = write!(
                 stream,
-                "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nReturn to RustCoderAgent to check sign-in."
+                "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nReturn to the Agents window to check sign-in."
             );
             if let Some(result) = result {
                 break result?;

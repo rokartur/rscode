@@ -262,7 +262,6 @@ impl Workbench {
 
     /// `getDefaultViewContainerLocation`: a generated container's is where it was made.
     pub(super) fn default_container_location(&self, container: &str) -> Part {
-        if container == "rustcoder.agents" { return Part::AuxiliaryBar; }
         if is_generated_container(container) {
             return self.container_location(container);
         }

@@ -25,7 +25,7 @@ enum Transport {
     Legacy(legacy::Legacy),
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 struct Server {
     oauth: Option<oauth::Config>,
     #[serde(default)]
@@ -109,7 +109,7 @@ fn merge(into: &mut BTreeMap<String, Server>, from: BTreeMap<String, Server>) {
 
 /// User configs first (`.grok` then `.cursor`), then workspace (`.rscode` then `.vscode`).
 /// Later files override earlier entries with the same server name.
-pub fn configured(workspace: Option<&Path>) -> BTreeMap<String, Server> {
+fn configured(workspace: Option<&Path>) -> BTreeMap<String, Server> {
     let mut map = BTreeMap::new();
     if let Some(home) = std::env::var_os("HOME") {
         let home = Path::new(&home);
@@ -145,6 +145,19 @@ pub(crate) struct Target {
     server: Server,
 }
 impl Target {
+    // Hash before OAuth adds a per-connection bearer. Descriptions deliberately omit
+    // command lines, path components and headers, so cannot identify a configuration.
+    pub(crate) fn fingerprint(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, &self.server).expect("serializing an MCP definition");
+        hash.finalize().into()
+    }
+
+    pub(crate) fn cached_tools(&self, root: &Path) -> Option<Vec<Value>> {
+        tool_cache::get(&self.name, root, self.fingerprint())
+    }
+
     pub(crate) fn description(&self) -> String {
         self.server
             .url
@@ -166,6 +179,7 @@ impl Target {
         root: &Path,
         cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<Client, String> {
+        let fingerprint = self.fingerprint();
         if let Some(config) = self.server.oauth.take() {
             let token = config.authorize(self.server.url.as_deref().ok_or(INVALID)?, cancel)?;
             self.server
@@ -176,7 +190,7 @@ impl Target {
             return Err("cancelled".into());
         }
         let client = Client::start(self.server, root, Duration::from_secs(15))?;
-        store_tool_cache(&self.name, root, &client.tools());
+        tool_cache::store(&self.name, root, fingerprint, &client.tools);
         Ok(client)
     }
 }
@@ -458,14 +472,6 @@ impl Client {
         }
         Ok(output)
     }
-}
-
-pub(crate) fn store_tool_cache(server: &str, root: &Path, tools: &[Value]) {
-    tool_cache::store(server, root, tools);
-}
-
-pub(crate) fn cached_tools(server: &str, root: &Path) -> Option<Vec<Value>> {
-    tool_cache::get(server, root)
 }
 
 fn exchange(reader: &mut impl BufRead, writer: &mut impl Write, request: Exchange) -> Reply {

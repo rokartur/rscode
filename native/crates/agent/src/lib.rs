@@ -1,9 +1,8 @@
-//! Provider and session primitives shared by the Agents window and sidebar.
+//! Provider and session primitives for the standalone Agents window.
 //! No UI dependencies: callers drive I/O off the GPUI thread.
 #![forbid(unsafe_code)]
 
 pub mod activity;
-pub mod agent_layout;
 pub mod rail_names;
 mod proposal;
 pub mod pulse;
@@ -20,7 +19,6 @@ pub mod context;
 pub mod context_summary;
 pub mod delegate;
 pub mod delegation;
-pub mod cli;
 pub mod goal;
 pub mod team;
 pub mod worktree;

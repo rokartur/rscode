@@ -106,11 +106,7 @@ impl Workbench {
 
                 // On Windows and Linux, closing the last window quits the app. Save state now.
                 if !cfg!(target_os = "macos") {
-                    // The last editor is already leased by shutdown. Save its captured
-                    // state directly instead of re-entering it via WindowHandle::update.
-                    let user_data = &cx.global::<crate::AppState>().user_data;
-                    let exact = cx.try_global::<NextExactRestore>().and_then(|next| next.0);
-                    windows_state::save(user_data, cx.global::<LastClosedWindow>().0.as_ref(), &[], exact);
+                    save_windows_state(cx);
                 }
             }
             workbench.lifecycle.window_closed = true;

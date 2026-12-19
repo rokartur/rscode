@@ -1,7 +1,7 @@
 //! In-process cache of MCP tool descriptors to avoid reconnect + list on every run.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -9,49 +9,41 @@ use serde_json::Value;
 const TTL: Duration = Duration::from_secs(5 * 60);
 
 struct Entry {
+    fingerprint: [u8; 32],
     tools: Vec<Value>,
     stored: Instant,
 }
 
-static CACHE: Mutex<Option<HashMap<(String, PathBuf), Entry>>> = Mutex::new(None);
+static CACHE: LazyLock<Mutex<HashMap<(String, PathBuf), Entry>>> = LazyLock::new(Mutex::default);
 
-fn map() -> std::sync::MutexGuard<'static, Option<HashMap<(String, PathBuf), Entry>>> {
-    let mut guard = CACHE.lock().unwrap();
-    if guard.is_none() {
-        *guard = Some(HashMap::new());
-    }
-    guard
+fn get_at(server: &str, root: &Path, fingerprint: [u8; 32], now: Instant) -> Option<Vec<Value>> {
+    let key = (server.to_owned(), root.canonicalize().ok()?);
+    let guard = CACHE.lock().unwrap();
+    let entry = guard.get(&key)?;
+    (entry.fingerprint == fingerprint && now.saturating_duration_since(entry.stored) < TTL)
+        .then(|| entry.tools.clone())
 }
 
-fn get_at(server: &str, root: &Path, now: Instant) -> Option<Vec<Value>> {
-    let root = root.canonicalize().ok()?;
-    let guard = map();
-    let entry = guard.as_ref()?.get(&(server.to_owned(), root))?;
-    (now.saturating_duration_since(entry.stored) < TTL).then(|| entry.tools.clone())
-}
-
-fn store_at(server: &str, root: &Path, tools: &[Value], now: Instant) {
+fn store_at(server: &str, root: &Path, fingerprint: [u8; 32], tools: &[Value], now: Instant) {
     let Ok(root) = root.canonicalize() else {
         return;
     };
-    let mut guard = map();
-    if let Some(map) = guard.as_mut() {
-        map.insert(
-            (server.to_owned(), root),
-            Entry {
-                tools: tools.to_vec(),
-                stored: now,
-            },
-        );
-    }
+    let entry = Entry {
+        fingerprint,
+        tools: tools.to_vec(),
+        stored: now,
+    };
+    let mut cache = CACHE.lock().unwrap();
+    cache.retain(|_, e| now.saturating_duration_since(e.stored) < TTL);
+    cache.insert((server.to_owned(), root), entry);
 }
 
-pub(crate) fn get(server: &str, root: &Path) -> Option<Vec<Value>> {
-    get_at(server, root, Instant::now())
+pub(super) fn get(server: &str, root: &Path, fingerprint: [u8; 32]) -> Option<Vec<Value>> {
+    get_at(server, root, fingerprint, Instant::now())
 }
 
-pub(crate) fn store(server: &str, root: &Path, tools: &[Value]) {
-    store_at(server, root, tools, Instant::now());
+pub(super) fn store(server: &str, root: &Path, fingerprint: [u8; 32], tools: &[Value]) {
+    store_at(server, root, fingerprint, tools, Instant::now());
 }
 
 #[cfg(test)]
@@ -77,11 +69,12 @@ mod tests {
     fn cache_hit_is_scoped_by_server_and_workspace() {
         let root = tmp();
         let other_root = tmp();
-        store("srv", &root, &tools());
-        let hit = get("srv", &root).expect("cache hit");
+        store("srv", &root, [1; 32], &tools());
+        let hit = get("srv", &root, [1; 32]).expect("cache hit");
         assert_eq!(hit[0]["name"], "demo");
-        assert!(get("other", &root).is_none());
-        assert!(get("srv", &other_root).is_none());
+        assert!(get("srv", &root, [2; 32]).is_none());
+        assert!(get("other", &root, [1; 32]).is_none());
+        assert!(get("srv", &other_root, [1; 32]).is_none());
         let _ = std::fs::remove_dir_all(root);
         let _ = std::fs::remove_dir_all(other_root);
     }
@@ -89,11 +82,11 @@ mod tests {
     #[test]
     fn cache_miss_on_unknown_entry_and_missing_workspace() {
         let root = tmp();
-        assert!(get("srv", &root).is_none());
+        assert!(get("srv", &root, [1; 32]).is_none());
         let missing = root.join("does-not-exist");
-        assert!(get("srv", &missing).is_none());
-        store("srv", &missing, &tools());
-        assert!(get("srv", &missing).is_none());
+        assert!(get("srv", &missing, [1; 32]).is_none());
+        store("srv", &missing, [1; 32], &tools());
+        assert!(get("srv", &missing, [1; 32]).is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -101,20 +94,32 @@ mod tests {
     fn cache_entry_expires_after_ttl() {
         let root = tmp();
         let stored = Instant::now();
-        store_at("ttl", &root, &tools(), stored);
-        assert!(get_at("ttl", &root, stored).is_some());
+        store_at("ttl", &root, [1; 32], &tools(), stored);
+        assert!(get_at("ttl", &root, [1; 32], stored).is_some());
         assert!(
-            get_at("ttl", &root, stored + TTL - Duration::from_millis(1)).is_some()
+            get_at(
+                "ttl",
+                &root,
+                [1; 32],
+                stored + TTL - Duration::from_millis(1)
+            )
+            .is_some()
         );
-        assert!(get_at("ttl", &root, stored + TTL).is_none());
-        assert!(get_at("ttl", &root, stored + TTL + Duration::from_secs(1)).is_none());
+        assert!(get_at("ttl", &root, [1; 32], stored + TTL).is_none());
+        assert!(get_at("ttl", &root, [1; 32], stored + TTL + Duration::from_secs(1)).is_none());
 
         let refreshed = stored + TTL;
-        store_at("ttl", &root, &tools(), refreshed);
+        store_at("ttl", &root, [1; 32], &tools(), refreshed);
         assert!(
-            get_at("ttl", &root, refreshed + TTL - Duration::from_millis(1)).is_some()
+            get_at(
+                "ttl",
+                &root,
+                [1; 32],
+                refreshed + TTL - Duration::from_millis(1)
+            )
+            .is_some()
         );
-        assert!(get_at("ttl", &root, refreshed + TTL).is_none());
+        assert!(get_at("ttl", &root, [1; 32], refreshed + TTL).is_none());
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -1,13 +1,3 @@
-<h1 align="center">AgentRust</h1>
-
-<p align="center">Native AI agent for your workspace — sessions, tools, MCP, trust, and Grok-style dock (files, changes, terminal).</p>
-
-<p align="center">Product spec: <a href="docs/agent-product.md"><code>docs/agent-product.md</code></a>. RSCode workbench chat is <b>not</b> part of this product (deprecated on this track). Optional <b>Open in RSCode</b> later; no ACP.</p>
-
-<p align="center">This repository still contains the historical RSCode port tree for builds during transition; AgentRust releases do not track <code>upstream/</code> or the port ledger.</p>
-
-<hr>
-
 <h1 align="center">
   <img src="port/assets/readme-banner.png" alt="RSCode — Visual Studio Code, rebuilt in Rust" width="100%">
 </h1>

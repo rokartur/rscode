@@ -170,70 +170,95 @@ fn search_ripgrep(root: &Path, query: &str, cancel: &AtomicBool) -> Result<Strin
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".to_string());
     }
-    let mut child = Command::new("rg")
-        .current_dir(root)
-        .args([
-            "--json",
-            "-F",
-            "--max-count",
-            "50",
-            "--max-filesize",
-            "1M",
-            "--no-config",
-            "--no-ignore",
-            "--sort",
-            "path",
-            "--case-sensitive",
-            "--glob",
-            "!**/node_modules/**",
-            "--glob",
-            "!**/target/**",
-            "--glob",
-            "!**/dist/**",
-            "-e",
-            query,
-            ".",
-        ])
+    let mut cmd = Command::new("rg");
+    cmd.current_dir(root).args([
+        "--json",
+        "-F",
+        "--max-count",
+        "50",
+        "--max-filesize",
+        "1M",
+        "--no-config",
+        "--no-ignore",
+        "--sort",
+        "path",
+        "--case-sensitive",
+        "--glob",
+        "!**/node_modules/**",
+        "--glob",
+        "!**/target/**",
+        "--glob",
+        "!**/dist/**",
+        "-e",
+        query,
+        ".",
+    ]);
+    collect_ripgrep(cmd, query, cancel, false)
+}
+
+// Both search engines can spend a long time scanning before producing a line.
+// Poll independently of the blocking pipe read and always reap the child.
+fn stream_lines(
+    mut cmd: Command,
+    cancel: &AtomicBool,
+    mut collect: impl FnMut(&str) -> bool,
+) -> Result<(), String> {
+    let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("rg spawn: {e}"))?;
-
-    let stdout = child.stdout.take().ok_or_else(|| "rg stdout".to_string())?;
-    let (tx, rx) = mpsc::channel::<Result<String, String>>();
+        .map_err(|e| e.to_string())?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let (tx, rx) = mpsc::sync_channel(8);
     let reader = thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) => break,
-                Ok(_) => {
-                    if tx.send(Ok(line.clone())).is_err() {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    let _ = tx.send(Err(e.to_string()));
-                    break;
-                }
+        for line in BufReader::new(stdout).lines() {
+            if tx.send(line).is_err() {
+                break;
             }
         }
     });
+    let result = loop {
+        if cancel.load(Ordering::Relaxed) {
+            break Err("cancelled".to_string());
+        }
+        match rx.recv_timeout(Duration::from_millis(25)) {
+            Ok(Ok(line)) if collect(&line) => continue,
+            Ok(Ok(_)) => break Ok(true),
+            Ok(Err(e)) => break Err(e.to_string()),
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break Ok(false),
+        }
+    };
+    drop(rx);
+    if !matches!(result, Ok(false)) {
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    let _ = reader.join();
+    let stopped = result?;
+    let status = status.map_err(|e| e.to_string())?;
+    if !stopped && !matches!(status.code(), Some(0 | 1)) {
+        return Err("search failed".into());
+    }
+    Ok(())
+}
 
+fn collect_ripgrep(
+    cmd: Command,
+    query: &str,
+    cancel: &AtomicBool,
+    symbols: bool,
+) -> Result<String, String> {
     let mut matches = Vec::new();
     let mut truncated = false;
     let mut failed = false;
-    let collect = |matches: &mut Vec<Value>,
-                   truncated: &mut bool,
-                   failed: &mut bool,
-                   line: &str| {
+    stream_lines(cmd, cancel, |line| {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
-            *failed = true;
-            return;
+            failed = true;
+            return false;
         };
         if value["type"] != "match" {
-            return;
+            return true;
         }
         let data = &value["data"];
         let path = data["path"]["text"]
@@ -248,49 +273,25 @@ fn search_ripgrep(root: &Path, query: &str, cancel: &AtomicBool) -> Result<Strin
             .unwrap_or_default()
             .trim_end_matches(['\n', '\r']);
         if matches.len() >= MAX_MATCHES {
-            *truncated = true;
-            return;
+            truncated = true;
+            return false;
         }
-        matches.push(json!({
-            "path": path,
-            "line": line_no,
-            "text": snippet(text, query)
-        }));
-    };
-
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = reader.join();
-            return Err("cancelled".to_string());
+        let mut row = json!({"path":path, "line":line_no, "text":snippet(text, query)});
+        if symbols {
+            row["kind"] = json!("definition");
+            row["name"] = json!(query);
         }
-        match rx.recv_timeout(Duration::from_millis(25)) {
-            Ok(Ok(line)) => {
-                collect(&mut matches, &mut truncated, &mut failed, &line);
-                if truncated {
-                    let _ = child.kill();
-                    break;
-                }
-            }
-            Ok(Err(_)) => {
-                failed = true;
-                let _ = child.kill();
-                break;
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
-    }
-    let status = child.wait().map_err(|e| e.to_string())?;
-    let _ = reader.join();
+        matches.push(row);
+        true
+    })?;
     if failed {
-        return Err("rg failed".to_string());
+        return Err("rg failed".into());
     }
-    if !truncated && !matches!(status.code(), Some(0 | 1)) {
-        return Err("rg failed".to_string());
+    let mut result = json!({"matches": matches, "truncated": truncated});
+    if symbols {
+        result["mode"] = json!("symbol");
     }
-    Ok(json!({"matches": matches, "truncated": truncated}).to_string())
+    Ok(result.to_string())
 }
 
 fn ctags_available() -> bool {
@@ -315,59 +316,47 @@ fn search_symbols_ctags(root: &Path, query: &str, cancel: &AtomicBool) -> Result
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".to_string());
     }
-    let mut child = Command::new("ctags")
-        .current_dir(root)
-        .args([
-            "--recurse",
-            "--fields=+nK",
-            "--output-format=json",
-            "-f",
-            "-",
-            "--exclude=node_modules",
-            "--exclude=target",
-            "--exclude=dist",
-            "--exclude=.git",
-            ".",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| format!("ctags spawn: {e}"))?;
-    let stdout = child.stdout.take().ok_or_else(|| "ctags stdout".to_string())?;
-    let reader = BufReader::new(stdout);
+    let mut cmd = Command::new("ctags");
+    cmd.current_dir(root).args([
+        "--recurse",
+        "--fields=+nK",
+        "--output-format=json",
+        "-f",
+        "-",
+        "--exclude=node_modules",
+        "--exclude=target",
+        "--exclude=dist",
+        "--exclude=.git",
+        ".",
+    ]);
     let query_lower = query.to_ascii_lowercase();
     let mut matches = Vec::new();
     let mut truncated = false;
-    for line in reader.lines() {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            return Err("cancelled".to_string());
-        }
-        let line = line.map_err(|e| e.to_string())?;
-        let Ok(value) = serde_json::from_str::<Value>(&line) else {
-            continue;
+    stream_lines(cmd, cancel, |line| {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            return true;
         };
         if value["_type"].as_str() == Some("ptag") {
-            continue;
+            return true;
         }
         let Some(name) = value["name"].as_str() else {
-            continue;
+            return true;
         };
-        if !name.eq_ignore_ascii_case(query)
-            && !name.to_ascii_lowercase().contains(&query_lower)
-        {
-            continue;
+        if !name.eq_ignore_ascii_case(query) && !name.to_ascii_lowercase().contains(&query_lower) {
+            return true;
         }
         if matches.len() >= MAX_MATCHES {
             truncated = true;
-            break;
+            return false;
         }
         let path = value["path"]
             .as_str()
             .unwrap_or_default()
             .trim_start_matches("./")
             .replace('\\', "/");
-        let line_no = value["line"].as_u64().or_else(|| value["lineNumber"].as_u64());
+        let line_no = value["line"]
+            .as_u64()
+            .or_else(|| value["lineNumber"].as_u64());
         let kind = value["kind"].as_str().unwrap_or("symbol");
         let text = value["signature"]
             .as_str()
@@ -381,12 +370,13 @@ fn search_symbols_ctags(root: &Path, query: &str, cancel: &AtomicBool) -> Result
             "name": name,
             "text": snippet(&text, name),
         }));
-    }
-    let _ = child.wait();
+        true
+    })?;
     Ok(json!({"matches": matches, "truncated": truncated, "mode": "symbol"}).to_string())
 }
 
 fn rg_symbol_patterns(query: &str) -> Vec<String> {
+    let query = query.replace('.', r"\.");
     vec![
         format!(r"^\s*(pub\s+)?(async\s+)?fn\s+{query}\b"),
         format!(r"^\s*(pub\s+)?(struct|enum|trait|impl|mod|type|const|static|macro)\s+{query}\b"),
@@ -402,59 +392,24 @@ fn search_symbols_rg(root: &Path, query: &str, cancel: &AtomicBool) -> Result<St
     }
     let mut cmd = Command::new("rg");
     cmd.current_dir(root)
-        .arg("--line-number")
-        .arg("--no-heading")
-        .arg("--color=never")
+        .args(["--json", "--no-config", "--max-filesize", "1M"])
         .arg("--max-count")
         .arg(MAX_MATCHES.to_string())
         .args([
-            "--glob", "!.git/**",
-            "--glob", "!**/node_modules/**",
-            "--glob", "!**/target/**",
-            "--glob", "!**/.*/**",
+            "--glob",
+            "!.git/**",
+            "--glob",
+            "!**/node_modules/**",
+            "--glob",
+            "!**/target/**",
+            "--glob",
+            "!**/.*/**",
         ]);
     for pattern in rg_symbol_patterns(query) {
         cmd.arg("-e").arg(pattern);
     }
     cmd.arg(".");
-    let output = cmd
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("rg spawn: {e}"))?;
-    if cancel.load(Ordering::Relaxed) {
-        return Err("cancelled".to_string());
-    }
-    if !matches!(output.status.code(), Some(0 | 1)) {
-        return Err("rg symbol search failed".to_string());
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut matches = Vec::new();
-    let mut truncated = false;
-    for line in text.lines() {
-        let Some((path_part, rest)) = line.split_once(':') else {
-            continue;
-        };
-        let Some((line_no, body)) = rest.split_once(':') else {
-            continue;
-        };
-        let Ok(line_no) = line_no.parse::<u64>() else {
-            continue;
-        };
-        if matches.len() >= MAX_MATCHES {
-            truncated = true;
-            break;
-        }
-        let path = path_part.trim_start_matches("./").replace('\\', "/");
-        matches.push(json!({
-            "path": path,
-            "line": line_no,
-            "kind": "definition",
-            "name": query,
-            "text": snippet(body.trim(), query),
-        }));
-    }
-    Ok(json!({"matches": matches, "truncated": truncated, "mode": "symbol"}).to_string())
+    collect_ripgrep(cmd, query, cancel, true)
 }
 
 pub fn search_symbols(root: &Path, query: &str, cancel: &AtomicBool) -> Result<String, String> {
@@ -465,10 +420,11 @@ pub fn search_symbols(root: &Path, query: &str, cancel: &AtomicBool) -> Result<S
     }
     if ctags_available() {
         match search_symbols_ctags(root, query, cancel) {
-            Ok(out) if serde_json::from_str::<Value>(&out)
-                .ok()
-                .and_then(|v| v["matches"].as_array().map(|a| !a.is_empty()))
-                .unwrap_or(false) =>
+            Ok(out)
+                if serde_json::from_str::<Value>(&out)
+                    .ok()
+                    .and_then(|v| v["matches"].as_array().map(|a| !a.is_empty()))
+                    .unwrap_or(false) =>
             {
                 return Ok(out);
             }
@@ -641,13 +597,58 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn cancellation_does_not_wait_for_search_output() {
+        let cancel = AtomicBool::new(false);
+        let mut cmd = Command::new("sleep");
+        cmd.arg("10");
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                thread::sleep(Duration::from_millis(50));
+                cancel.store(true, Ordering::Relaxed);
+            });
+            let start = std::time::Instant::now();
+            assert_eq!(
+                stream_lines(cmd, &cancel, |_| true).unwrap_err(),
+                "cancelled"
+            );
+            assert!(start.elapsed() < Duration::from_secs(5));
+        });
+    }
+
+    #[test]
+    fn symbol_dots_are_literal_and_paths_can_contain_colons() {
+        if !rg_available() {
+            return;
+        }
+        let root = tmp("dotted");
+        let file = if cfg!(unix) {
+            "file:name.rs"
+        } else {
+            "name.rs"
+        };
+        fs::write(root.join(file), "fn axb() {}\nfn a.b() {}\n").unwrap();
+        let out = search_symbols_rg(&root, "a.b", &AtomicBool::new(false)).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(v["matches"][0]["line"], 2);
+        assert_eq!(v["matches"][0]["path"], file);
+        assert_eq!(v["matches"][0]["name"], "a.b");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn symbol_mode_finds_rust_definition() {
         if !rg_available() {
             return;
         }
         let root = tmp("sym");
-        fs::write(root.join("lib.rs"), "pub fn needle_fn() {}\nstruct Other;\n").unwrap();
+        fs::write(
+            root.join("lib.rs"),
+            "pub fn needle_fn() {}\nstruct Other;\n",
+        )
+        .unwrap();
         let out = search(
             &root,
             &json!({"query": "needle_fn", "mode": "symbol"}),

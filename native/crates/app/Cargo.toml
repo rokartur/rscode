@@ -12,7 +12,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-rscode-agent = { path = "../agent" }
+rscode-agent = { path = "../agent", optional = true }
 ghostty_vt = { path = "../ghostty_vt" }
 libc = "0.2"
 anyhow.workspace = true
@@ -134,4 +134,5 @@ gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["font-kit", "test-support"] }
 
 [features]
+agents = ["dep:rscode-agent"]
 screenshot = ["gpui/test-support", "gpui_platform/test-support"]

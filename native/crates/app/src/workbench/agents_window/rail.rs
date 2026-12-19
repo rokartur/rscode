@@ -111,7 +111,6 @@ pub(super) struct ContextMenu {
     pub(super) title: String,
     pub(super) archived: bool,
     pub(super) pinned: bool,
-    pub(super) index: usize,
     pub(super) x: f32,
     pub(super) y: f32,
 }
@@ -514,7 +513,6 @@ fn list_row(
                     title,
                     archived,
                     pinned,
-                    index,
                     x: f32::from(event.position.x),
                     y: f32::from(event.position.y),
                 });
@@ -907,7 +905,7 @@ pub(super) fn render(
     )
     .on_click(move |_, _, cx| {
         let _ = toggle_owner.update(cx, |this, cx| {
-            this.toggle_rail(standalone, cx);
+            this.toggle_rail(cx);
             cx.notify();
         });
     });
@@ -1008,7 +1006,7 @@ pub(super) fn render(
                         },
                     ),
                 )
-                .when(!w.agents.workspace_mode, |header| {
+                .map(|header| {
                     let owner = disclosure.owner.clone();
                     header.child(cell("rail-dashboard", "Dashboard", "dashboard", w, style)
                         .on_click(move |_, window, cx| {

@@ -85,6 +85,15 @@ Every file of `native/crates` that has `unsafe` code, with what it calls and the
 | `exthost/src/request/windows.rs` | WinHTTP proxy settings | Strings that WinHTTP allocates are freed once. |
 | `exthost/src/exit_tests.rs` | libc `kill`: whether a test's process is alive, and ending its own `sleep` | Signal 0 only checks that a pid exists; the test signals only the processes it started. |
 
+### Text-only matches
+
+The inventory check also matches the word `unsafe` inside string literals. These two files contain no unsafe blocks or FFI calls.
+
+| File | Match | Check |
+|---|---|---|
+| `agent/src/code_tokens.rs` | Rust keyword in `RUST_KW` | The agent crate forbids unsafe code. |
+| `app/src/workbench/agents_window/composer_context.rs` | Declaration pattern in `declarations` and attachment error text | String literals only. |
+
 ## The checks
 
 Each check fails on a violation. "Shown red" names the planted violation that proved it.

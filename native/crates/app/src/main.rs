@@ -307,7 +307,7 @@ fn main() -> anyhow::Result<()> {
     };
     let cli_profile = CliProfile::from_args(&args, std::env::var("VSCODE_CLI").is_ok_and(|cli| cli == "1"));
     // app.ts: a start with a forced profile opens only its new empty window.
-    let agents = parsed.flag("agents");
+    let agents = cfg!(feature = "agents") && parsed.flag("agents");
     let restores = !(agents || development.is_some() || cli_profile.is_forced() || screenshot.is_some() || export_default_keybindings.is_some() || open_url.is_some());
     // Read once: a change of argv.json needs a restart, as upstream.
     let window_args = [args.as_slice(), &exthost::proposed_api::argv_json_arguments(&output::log_levels::argv_file(&home))].concat();
@@ -343,7 +343,7 @@ fn main() -> anyhow::Result<()> {
             launch_urls.clear();
         }
         let opens_documents = no_cli_paths && launch_urls.iter().flatten().any(|url| url.starts_with("file:"));
-        let exact_restore = windows_state::take_exact_restore(&app.user_data);
+        let exact_restore = if agents { None } else { windows_state::take_exact_restore(&app.user_data) };
         let mut restored = match restores {
             true => last_session_windows(&app.user_data, !no_cli_paths, opens_documents),
             false => Vec::new(),
@@ -362,22 +362,10 @@ fn main() -> anyhow::Result<()> {
         })
         .detach();
         cx.set_global(user_data_profile::UserDataProfilesService::load(&app.user_data, &app.user_extensions_folder));
-        let normal_start = restores && no_cli_paths && !opens_documents && !parsed.flag("new-window");
-        let layout = if normal_start { windows_state::layout(&app.user_data) } else { Vec::new() };
-        let restore_agents = layout.iter().any(|(agents, _)| *agents) && {
-            let settings = Settings::load(Registry::with_extensions(&[]), app.user_data.join("User"), None);
-            settings.get_value(Some("window.restoreWindows"), &Overrides::default()) != Some(json!("none"))
-        };
         cx.set_global(app);
-        if restores || agents { windows_state::watch(cx); }
-        if restore_agents {
-            restore_window_layout(layout, restored, cx);
-        } else {
-            for window in restored {
-                open_window_or_log(restored_request(window), cx);
-            }
+        for window in restored {
+            open_window_or_log(restored_request(window), cx);
         }
-        let opens_startup = opens_startup && (!restore_agents || cx.windows().is_empty());
         if opens_startup && let Err(error) = open_startup_window(startup, agents, cx) {
             eprintln!("{error:#}");
             std::process::exit(1);
@@ -393,7 +381,7 @@ fn main() -> anyhow::Result<()> {
             launch::handle_launches(launches, cx);
         }
         // windowsMainService.ts `open`: an exact restore of a hidden app hides it again.
-        if !agents && exact_restore.is_some_and(|exact| exact.hide_application) {
+        if exact_restore.is_some_and(|exact| exact.hide_application) {
             cx.hide();
         } else {
             cx.activate(true);
@@ -636,6 +624,9 @@ fn open_startup_window(request: WindowRequest, agents: bool, cx: &mut App) -> an
         Some(theme_id) => load_theme(&extensions, &theme_id)?,
         None => settings_theme(&extensions, &settings, cx)?,
     };
+    #[cfg(not(feature = "agents"))]
+    debug_assert!(!agents);
+    #[cfg(feature = "agents")]
     if agents {
         // A virtual-workspace settings reload above may have rebuilt unrestricted settings.
         if !workspace_trust.is_trusted() {
@@ -843,31 +834,7 @@ fn open_startup_window(request: WindowRequest, agents: bool, cx: &mut App) -> an
         window.update(cx, |_, window, _| window.minimize_window())?;
     }
     perf::mark("code/didCreateCodeWindow");
-    windows_state::track(cx, window.window_id(), false, location);
     Ok(Some(window))
-}
-
-fn restore_window_layout(layout: Vec<(bool, windows_state::WindowState)>, mut previous: Vec<windows_state::WindowState>, cx: &mut App) {
-    // Open editors first, so paired Agents share the same controller and running jobs.
-    let same = |a: &windows_state::WindowState, b: &windows_state::WindowState| a.workspace == b.workspace && a.folder == b.folder;
-    let mut editors = Vec::new();
-    for (_, state) in layout.iter().filter(|(agents, _)| !agents) {
-        let request = previous.iter().position(|old| same(old, state)).map(|i| previous.remove(i)).unwrap_or_else(|| state.clone());
-        match open_window(restored_request(request), cx) {
-            Ok(handle) => editors.push((state, handle)),
-            Err(error) => eprintln!("[restore editor] {error:#}"),
-        }
-    }
-    for (_, state) in layout.iter().filter(|(agents, _)| *agents) {
-        if let Some((_, handle)) = editors.iter().find(|(editor, _)| same(editor, state))
-            && let Ok(owner) = handle.entity(cx)
-            && workbench::agents_window::open_agents_window(owner.downgrade(), cx) {
-            continue;
-        }
-        if let Err(error) = open_startup_window(restored_request(state.clone()), true, cx) {
-            eprintln!("[restore Agents] {error:#}");
-        }
-    }
 }
 
 /// package.json `version`, with `-<quality>` on a build that is not stable (`insider`), as gulpfile.vscode.ts writes it.
@@ -953,6 +920,7 @@ fn settings_theme(extensions: &[ScannedExtension], settings: &Settings, cx: &App
     }
     let default = &settings.registry.property(key).expect("the color theme settings are registered").default;
     let id = default.as_str().expect("the default theme is a settings id");
+    #[cfg(feature = "agents")]
     if !theme::color_themes(extensions)?.iter().any(|entry| entry.settings_id == id) {
         return Ok(theme::registry_theme(extensions, id));
     }
@@ -967,13 +935,6 @@ fn settings_file_icons(extensions: &[ScannedExtension], settings: &Settings) -> 
         Some(serde_json::Value::String(id)) => id,
         _ => file_icons::DEFAULT_ICON_THEME.to_string(),
     };
-    // Restricted workspaces may exclude the built-in icon pack as well as the color theme.
-    let has_pack = |name: &str| extensions.iter().any(|ext| {
-        ext.description["contributes"]["iconThemes"].as_array().is_some_and(|themes| themes.iter().any(|theme| theme["id"] == name))
-    });
-    if !has_pack(&id) && !has_pack(file_icons::DEFAULT_ICON_THEME) {
-        return Ok(None);
-    }
     let theme = file_icons::FileIconTheme::load(extensions, &id).or_else(|_| file_icons::FileIconTheme::load(extensions, file_icons::DEFAULT_ICON_THEME))?;
     Ok(Some(theme))
 }

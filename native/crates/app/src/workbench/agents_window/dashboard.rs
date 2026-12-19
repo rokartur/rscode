@@ -28,7 +28,7 @@ pub(super) struct State {
 impl State {
     pub(super) fn sync(&mut self, w: &Workbench) {
         self.open = w.workspace_storage.lock().unwrap().get(STORAGE_KEY) == Some("true");
-        if !self.open || w.agents.workspace_mode {
+        if !self.open {
             self.mission = Default::default();
             return;
         }
@@ -235,7 +235,6 @@ impl AgentsWindow {
             || self.undo_busy
             || self.routes.busy
             || self.routes.edit.is_some()
-            || w.agents.workspace_mode
         {
             return;
         }

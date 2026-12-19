@@ -128,12 +128,7 @@ export async function copyAppFiles(app: string, extensionsDir: string, platform:
 		cpSync(extension, join(app, 'extensions', basename(extension)), { recursive: true, filter: source => shipsFetchedFile(source, `${platform}-${arch}`) });
 	}
 	for (const patch of new Bun.Glob('port/patches/extensions-*.patch').scanSync(root)) {
-		if (Bun.which('patch')) {
-			await Bun.$`patch -s -p1 -d ${app} -i ${join(root, patch)}`;
-		} else {
-			// Minimal Linux build hosts may only provide git. Apply in the staged app, never the checkout.
-			await Bun.$`git apply --no-index -p1 ${join(root, patch)}`.cwd(app);
-		}
+		await Bun.$`patch -s -p1 -d ${app} -i ${join(root, patch)}`;
 	}
 	// Share the JSON extension's LSP client. The original TS SDK stays available for tsserver plugins.
 	const tsExtension = join(app, 'extensions/typescript-language-features');

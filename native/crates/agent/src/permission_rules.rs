@@ -56,7 +56,7 @@ impl PermissionRules {
                     .strip_prefix("terminal:")
                     .or_else(|| entry.strip_prefix("Shell(")?.strip_suffix(')'));
                 let words: Vec<_> = prefix.unwrap_or(&entry).split_ascii_whitespace().collect();
-                if crate::shell_safety::terminal_read_only(&words) {
+                if crate::shell_safety::matches_command_rule(&words) {
                     self.commands
                         .insert(words.into_iter().map(str::to_owned).collect(), decision);
                 } else if prefix.is_none()
@@ -67,7 +67,7 @@ impl PermissionRules {
                 {
                     self.tools.insert(entry, decision);
                 } else {
-                    return Err("expected a tool name or a read-only command prefix");
+                    return Err("expected a tool name or a supported command prefix");
                 }
             }
         }
@@ -95,7 +95,7 @@ impl PermissionRules {
             .filter(|w| !w.is_empty())
             .collect();
         // Extra options cannot grant access or erase a matching restriction.
-        let safe = crate::shell_safety::terminal_read_only(&words);
+        let safe = crate::shell_safety::matches_command_rule(&words);
         for (prefix, &decision) in &self.commands {
             if words
                 .get(..prefix.len())
@@ -151,10 +151,11 @@ mod tests {
     #[test]
     fn permission_commands_check_tokens_and_the_whole_command() {
         let mut rules = PermissionRules::default();
-        rules.merge(br#"{"allow":["Shell(git status)","terminal:git diff","git log","pwd","ls","rg","cat src/lib.rs"]}"#).unwrap();
+        rules.merge(br#"{"allow":["Shell(git status)","Shell(cargo test)","terminal:git diff","git log","pwd","ls","rg","cat src/lib.rs"]}"#).unwrap();
         let check = |cmd: &str| rules.decision("terminal", &json!({"command":cmd}));
         for cmd in [
             "git  status -sb",
+            "cargo test -p app --lib",
             "git diff --stat",
             "git log --oneline -n 4",
             "pwd",
@@ -166,6 +167,8 @@ mod tests {
         }
         for cmd in [
             "git statusx",
+            "cargo test --config other",
+            "cargo check",
             "git log --output=file",
             "git diff --ext-diff",
             "git status && pwd",

@@ -50,13 +50,6 @@ pub(super) fn save(w: &Workbench, session: &str, root: &Option<PathBuf>, policy:
     }
 }
 
-pub(super) fn clear(w: &Workbench, session: &str) {
-    w.workspace_storage
-        .lock()
-        .unwrap()
-        .delete(&format!("{PREFIX}{session}"));
-}
-
 fn mode_name(mode: Mode) -> &'static str {
     match mode {
         Mode::Agent => "agent",

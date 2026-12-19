@@ -158,6 +158,7 @@ pub fn handle_launches(mut launches: UnboundedReceiver<Launch>, cx: &mut App) {
             let _ = cx.update(|cx| match launch {
                 Launch::Open { args, cwd, launched_from_cli } => {
                     // Intercept before the editor's last-active-window and folder reuse rules.
+                    #[cfg(feature = "agents")]
                     if let Ok((parsed, _)) = crate::argv::parse_and_validate(args.get(1..).unwrap_or_default())
                         && parsed.flag("agents")
                     {
@@ -167,9 +168,9 @@ pub fn handle_launches(mut launches: UnboundedReceiver<Launch>, cx: &mut App) {
                         if let Err(error) = crate::open_startup_window(request, true, cx) {
                             eprintln!("[agents] {error:#}");
                         }
-                    } else {
-                        crate::workbench::host::start_open_window(args, cwd, false, launched_from_cli, cx);
+                        return;
                     }
+                    crate::workbench::host::start_open_window(args, cwd, false, launched_from_cli, cx);
                 }
                 Launch::Status(reply) => drop(reply.send(main_diagnostics(cx))),
             });

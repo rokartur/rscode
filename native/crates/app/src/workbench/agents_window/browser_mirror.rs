@@ -1,12 +1,4 @@
-//! Mirror agent browser MCP navigations into the workbench Simple Browser panel.
-//!
-//! AgentRust is decoupling from RSCode's Workbench chrome and will drop this
-//! Simple Browser mirror. The MCP browser tools themselves stay; only the
-//! in-app panel forwarding below is gated by [`is_mirror_enabled`].
-//!
-//! Set `AGENTRUST_NO_BROWSER_MIRROR=1` for AgentRust development to turn
-//! navigate/extract mirroring into no-ops. Unset keeps the legacy mirror on
-//! for backward compatibility.
+//! Optional forwarding of browser MCP navigation to Simple Browser.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -42,7 +34,6 @@ pub(super) fn open_url(owner: &mut Workbench, window: &mut Window, cx: &mut Cont
         return;
     }
     let uri = trimmed.to_owned();
-    owner.agents.editor_open = true;
     // Prefer show so the Simple Browser panel reuses one webview when possible.
     let _ = owner.execute_command("simpleBrowser.show", vec![json!(uri)], window, cx);
     let _ = owner.execute_command(

@@ -84,21 +84,22 @@ fn edit_targets_plan(args: &serde_json::Value, plan: &Path) -> bool {
         return false;
     };
     let edit = Path::new(raw);
-    if edit == plan {
-        return true;
-    }
-    if edit.file_name().is_some_and(|n| plan.file_name() == Some(n)) && plan.ends_with(edit) {
-        return true;
-    }
-    match (plan.canonicalize(), edit.canonicalize()) {
-        (Ok(plan), Ok(edit)) => plan == edit,
-        _ => false,
-    }
+    !edit.is_absolute() && edit.strip_prefix(".").unwrap_or(edit) == plan
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Approval::{AutoEdits, Bypass}, Decision::*, Mode::*, Policy};
+
+    #[test]
+    fn plan_permission_requires_the_full_workspace_relative_path() {
+        let policy = Policy { mode: Plan, approval: Bypass };
+        let plan = std::path::Path::new(".rscode/agents/plan.md");
+        for (path, expected) in [(".rscode/agents/plan.md", Allow), ("./.rscode/agents/plan.md", Allow),
+            ("plan.md", Deny), ("agents/plan.md", Deny), ("other/plan.md", Deny)] {
+            assert_eq!(policy.decision_with_plan("edit_file", &serde_json::json!({"path":path}), Some(plan)), expected);
+        }
+    }
 
     #[test]
     fn defaults_ask_and_auto_only_accepts_edits() {
@@ -167,13 +168,9 @@ mod tests {
             ),
             Allow
         );
-        assert_eq!(
-            policy.decision_with_args(
-                "terminal",
-                &serde_json::json!({"command":"cargo check -p agent"})
-            ),
-            Allow
-        );
+        for command in ["cargo check -p agent", "cargo test", "cat notes", "rg -n query notes"] {
+            assert_eq!(policy.decision_with_args("terminal", &serde_json::json!({"command":command})), Ask);
+        }
         assert_eq!(
             policy.decision_with_args(
                 "terminal",

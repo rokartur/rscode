@@ -1,9 +1,14 @@
-//! Shared heuristics for read-only shell invocations used by permission rules
-//! and Auto approval classification.
+//! Auto approval is narrower than an explicit user command selector.
 
-/// Returns true when a tokenized shell command matches the built-in read-only
-/// prefix list (no shell metacharacters, bounded flags and relative operands).
 pub fn terminal_read_only(words: &[&str]) -> bool {
+    matches!(
+        words,
+        ["pwd"] | ["git", "status" | "diff" | "log", ..] | ["ls", ..]
+    ) && matches_command_rule(words)
+}
+
+/// Validate the whole invocation, even when the user rule names only a prefix.
+pub(crate) fn matches_command_rule(words: &[&str]) -> bool {
     let (args, flags): (&[&str], &[&str]) = match words {
         ["pwd"] => return true,
         ["git", "status", rest @ ..] => (
@@ -50,14 +55,7 @@ pub fn terminal_read_only(words: &[&str]) -> bool {
         ["cargo", "test", rest @ ..] => (
             rest,
             &[
-                "-p",
-                "--lib",
-                "--bins",
-                "--tests",
-                "--doc",
-                "--locked",
-                "--no-run",
-                "--",
+                "-p", "--lib", "--bins", "--tests", "--doc", "--locked", "--no-run", "--",
             ],
         ),
         _ => return false,
@@ -78,10 +76,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cargo_check_and_test_are_classified_read_only() {
-        assert!(terminal_read_only(&["cargo", "check", "-p", "app", "--locked"]));
-        assert!(terminal_read_only(&["cargo", "test", "-p", "agent", "--lib", "runner"]));
-        assert!(!terminal_read_only(&["cargo", "test", "-p", "agent", "--", "--ignored"]));
+    fn commands_that_run_project_code_or_follow_paths_require_explicit_permission() {
+        for command in [
+            "cargo check -p app --locked",
+            "cargo test -p agent --lib runner",
+            "rg -n word src",
+            "cat notes",
+        ] {
+            let words: Vec<_> = command.split_ascii_whitespace().collect();
+            assert!(!terminal_read_only(&words));
+            assert!(matches_command_rule(&words));
+        }
+        assert!(!terminal_read_only(&[
+            "cargo",
+            "test",
+            "-p",
+            "agent",
+            "--",
+            "--ignored"
+        ]));
         assert!(!terminal_read_only(&["cargo", "publish"]));
     }
 }

@@ -1,5 +1,7 @@
 # Agent harness performance
 
+The native Agents window is an opt-in proposal. Build it from `native/` with `cargo gc build --locked -p app --features agents` and run `target/debug/rscode --agents <folder>`. A normal editor launch uses the standard window restoration settings.
+
 A turn can include several model requests. The harness sends the result of each tool call back to the model and finishes when the assistant returns a message without tool calls. Measure that work separately from the [editor performance gates](performance.md#the-gates) for startup, rendering and memory.
 
 ## Read a trace
@@ -26,7 +28,7 @@ Traces include server and tool names. Check those names before sharing a trace. 
 
 ## Comparing runs
 
-The MCP schema cache lasts five minutes per server and workspace in one process. For a cold sample, restart the process. For a warm sample, repeat the request immediately. After approval, `native/crates/agent/src/harness/loop.rs::ensure_mcp_client` connects a cached server on first use and refreshes its schemas.
+The MCP schema cache lasts five minutes per server configuration and workspace in one process. For a cold sample, restart the process. For a warm sample, repeat the request immediately. After approval, `native/crates/agent/src/harness/loop.rs::ensure_mcp_client` connects a cached server on first use and refreshes its schemas.
 
 For search, run the same query with and without `rg` on `PATH`. `native/crates/agent/src/workspace_search.rs::search` falls back to the directory walk if ripgrep is unavailable or fails. Record which path ran and keep the workspace revision fixed.
 

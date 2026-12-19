@@ -1,6 +1,4 @@
-//! A native Agents window opened from the workbench: a compact session list from the shared
-//! session controller on the left, the selected conversation (or its empty state) on the right.
-//! The window holds a weak reference to its owning workbench and closes with it.
+//! Opt-in standalone Agents window, backed by its own workspace model.
 
 mod composer;
 mod composer_context;
@@ -8,9 +6,7 @@ mod history;
 mod markdown;
 mod profiles;
 mod interaction;
-mod sidebar;
 mod rail;
-mod workspace;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -23,7 +19,6 @@ use rscode_agent::session::Session;
 use serde_json::Value;
 
 use super::Workbench;
-use crate::commands::Outcome;
 
 mod standalone;
 mod dock;
@@ -48,18 +43,11 @@ const SIDEBAR_WIDTH: f32 = 228.;
 const MIN_RAIL_WIDTH: f32 = 160.;
 const MAX_RAIL_WIDTH: f32 = 480.;
 const HEADER_HEIGHT: f32 = 36.;
-const SESSION_ROW_HEIGHT: f32 = 26.;
 const AGENTS_DIR: &str = "agents";
 const SESSIONS_DIR: &str = "sessions";
 
 pub(crate) type SelectHandler = Rc<dyn Fn(&str, &mut Window, &mut App) + 'static>;
 pub(crate) type NewChatHandler = Rc<dyn Fn(&mut Window, &mut App) + 'static>;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionSummary {
-    pub id: String,
-    pub title: String,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionStep {
@@ -105,17 +93,13 @@ impl AgentSession {
     }
 }
 
-/// Workspace-scoped session state shared by the Agents window and future sidebar views.
+/// Workspace-scoped state for the standalone Agents window.
 #[derive(Default)]
 pub struct AgentsController {
-    pub(super) workspace_mode: bool,
-    editor_open: bool,
-    rail_hidden: bool,
     root: Option<PathBuf>,
     sessions: Vec<AgentSession>,
     active: Option<String>,
     next_id: u64,
-    embedded: Option<gpui::Entity<AgentsWindow>>,
     running: std::collections::HashMap<String, WeakEntity<AgentsWindow>>,
 }
 
@@ -209,17 +193,6 @@ impl AgentsController {
             let _ = self.ensure_body(&id);
         }
         self.drop_idle_bodies();
-    }
-
-    pub fn summaries(&self) -> Vec<SessionSummary> {
-        self.sessions
-            .iter()
-            .filter(|entry| !entry.archived)
-            .map(|entry| SessionSummary {
-                id: entry.id.clone(),
-                title: entry.listing_title(),
-            })
-            .collect()
     }
 
     pub fn active_id(&self) -> Option<&str> {
@@ -384,8 +357,6 @@ struct AgentsColors {
     hover: Rgba,
     active_selection_bg: Rgba,
     active_selection_fg: Rgba,
-    inactive_selection_bg: Rgba,
-    inactive_selection_fg: Rgba,
     new_session_bg: Rgba,
     new_session_border: Rgba,
     new_session_fg: Rgba,
@@ -418,8 +389,6 @@ impl AgentsColors {
         let hover = pick(&["list.hoverBackground"], sidebar_bg);
         let active_selection_bg = pick(&["activeSessionView.background", "list.activeSelectionBackground"], hover);
         let active_selection_fg = pick(&["activeSessionView.foreground", "list.activeSelectionForeground", "foreground"], foreground);
-        let inactive_selection_bg = pick(&["inactiveSessionView.background", "list.inactiveSelectionBackground"], active_selection_bg);
-        let inactive_selection_fg = pick(&["inactiveSessionView.foreground", "list.inactiveSelectionForeground", "foreground"], foreground);
         let new_session_bg = pick(&["agentsNewSessionButton.background", "button.secondaryBackground"], sidebar_bg);
         let new_session_border = pick(&["agentsNewSessionButton.border", "button.secondaryBorder", "panel.border"], border);
         let new_session_fg = pick(&["agentsNewSessionButton.foreground", "button.secondaryForeground", "foreground"], foreground);
@@ -437,8 +406,6 @@ impl AgentsColors {
             hover,
             active_selection_bg,
             active_selection_fg,
-            inactive_selection_bg,
-            inactive_selection_fg,
             new_session_bg,
             new_session_border,
             new_session_fg,
@@ -469,110 +436,6 @@ fn message_text(value: &Value) -> String {
             .join("\n"),
         _ => String::new(),
     }
-}
-
-/// The compact session list: a header with the title and New Chat action, then uniform session rows
-/// or a short empty message.
-pub(crate) fn render_session_list(
-    workbench: &Workbench,
-    scroll: &UniformListScrollHandle,
-    window_active: bool,
-    select: &SelectHandler,
-    new_chat: &NewChatHandler,
-) -> Div {
-    let colors = AgentsColors::from_workbench(workbench);
-    let summaries = Rc::new(workbench.agents.summaries());
-    let active = workbench.agents.active_id().map(str::to_owned);
-    let title = crate::nls::localize_key(None, "Agents").into_owned();
-    let button_label = new_chat_label();
-    let click_new_chat = Rc::clone(new_chat);
-    let button = div()
-        .id("agents-new-chat")
-        .role(Role::Button)
-        .aria_label(button_label.clone())
-        .cursor_pointer()
-        .h(px(24.))
-        .px(px(6.))
-        .rounded(px(4.))
-        .flex()
-        .items_center()
-        .gap(px(4.))
-        .bg(colors.new_session_bg)
-        .border_1()
-        .border_color(colors.new_session_border)
-        .text_color(colors.new_session_fg)
-        .hover(move |button| button.bg(colors.new_session_hover))
-        .on_click(move |_, window, cx| click_new_chat(window, cx))
-        .child(workbench.icon("add", 16., 12., colors.new_session_fg))
-        .child(div().line_height(px(16.)).child(button_label));
-    let header = div()
-        .h(px(HEADER_HEIGHT))
-        .flex_none()
-        .px(px(12.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .border_b_1()
-        .border_color(colors.border)
-        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).child(title))
-        .child(button);
-    let list: AnyElement = if summaries.is_empty() {
-        div()
-            .flex_1()
-            .min_h_0()
-            .px(px(12.))
-            .py(px(8.))
-            .text_size(px(12.))
-            .text_color(colors.description)
-            .child(crate::nls::localize_key(None, "No sessions yet").into_owned())
-            .into_any_element()
-    } else {
-        let rows = Rc::clone(&summaries);
-        let select = Rc::clone(select);
-        let list = uniform_list("agents-session-list", rows.len(), move |range: std::ops::Range<usize>, _window, _cx| {
-            range
-                .map(|index| {
-                    let summary = &rows[index];
-                    let selected = active.as_deref() == Some(summary.id.as_str());
-                    let select = Rc::clone(&select);
-                    let id = summary.id.clone();
-                    let (selection_bg, selection_fg) = if window_active {
-                        (colors.active_selection_bg, colors.active_selection_fg)
-                    } else {
-                        (colors.inactive_selection_bg, colors.inactive_selection_fg)
-                    };
-                    div().w_full().h(px(SESSION_ROW_HEIGHT)).px(px(4.)).flex().items_center().child(
-                        div()
-                            .id(("agents-session-row", index))
-                            .role(Role::ListItem)
-                            .aria_selected(selected)
-                            .aria_label(summary.title.clone())
-                            .cursor_pointer()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(22.))
-                            .px(px(8.))
-                            .rounded(px(4.))
-                            .flex()
-                            .items_center()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_size(px(12.))
-                            .when(selected, |row| row.bg(selection_bg).text_color(selection_fg))
-                            .when(!selected, |row| row.hover(move |row| row.bg(colors.hover)))
-                            .child(summary.title.clone())
-                            .on_click(move |_, window, cx| select(&id, window, cx)),
-                    )
-                })
-                .collect::<Vec<_>>()
-        })
-        .track_scroll(scroll)
-        .size_full()
-        .into_any_element();
-        div().relative().flex_1().min_h_0().child(list).into_any_element()
-    };
-    div().size_full().flex().flex_col().child(header).child(list)
 }
 
 /// The selected conversation: its title, then the transcript or the empty state. No fake messages.
@@ -719,7 +582,7 @@ fn render_transcript(colors: AgentsColors, session: &Session, scroll: &ScrollHan
                     .gap(px(5.))
                     .min_w_0().flex_none()
                     .when(role=="user",|d|d.self_end().min_w(px(150.)).max_w(gpui::relative(0.92)).bg(colors.input).border_1().border_color(colors.stroke()).rounded(px(SURFACE_RADIUS)).px(px(12.)).py(px(8.)))
-                    .when(role!="user",|d|d.child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(colors.description).child(if role=="assistant"{"RustCoder".to_owned()}else{label})))
+                    .when(role!="user",|d|d.child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(colors.description).child(label)))
                     .child(if role=="assistant" {markdown::render(text,colors,index)} else {div().text_size(px(TRANSCRIPT_SIZE)).line_height(px(TRANSCRIPT_LINE)).whitespace_normal().child(text)})
                     .when(disclosure.streaming && role=="assistant" && index+1==session.messages.len(),|row|{
                         use gpui::AnimationExt;
@@ -809,7 +672,7 @@ pub struct AgentsWindow {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     transcript_scroll: ScrollHandle,
-    // Only the detached window owns the model. Embedded views must not form a cycle.
+    // Keep the backing model alive until this window closes.
     workspace_owner: Option<gpui::Entity<Workbench>>,
     attachments: attachments::Attachments,
     automations: automations::State,
@@ -836,18 +699,13 @@ pub struct AgentsWindow {
 
 impl AgentsWindow {
     fn new(workbench: WeakEntity<Workbench>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::create(workbench,window,cx,false)
-    }
-    fn create(workbench: WeakEntity<Workbench>, window: &mut Window, cx: &mut Context<Self>, embedded:bool) -> Self {
         let focus = cx.focus_handle();
-        if !embedded {
-            window.focus(&focus, cx);
-            let view = cx.weak_entity();
-            window.on_window_should_close(cx, move |window,cx| {
-                view.update(cx, |this,cx|this.can_close(window,cx)).unwrap_or(true)
-            });
-        }
-        let workspace_owner = workbench.upgrade().filter(|_| !embedded);
+        window.focus(&focus, cx);
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |window,cx| {
+            view.update(cx, |this,cx|this.can_close(window,cx)).unwrap_or(true)
+        });
+        let workspace_owner = workbench.upgrade();
         let activation = cx.observe_window_activation(window, |_, _, cx| cx.notify());
         let observer = workbench.upgrade().map(|entity| cx.observe(&entity, |_, _, cx| cx.notify()));
         Self {
@@ -882,15 +740,8 @@ impl AgentsWindow {
         }
     }
 
-    fn toggle_rail(&mut self, standalone: bool, cx: &mut Context<Self>) {
-        if standalone {
-            self.frame.toggle_collapsed();
-        } else if let Some(owner) = self.workbench.upgrade() {
-            let _ = owner.update(cx, |w, cx| {
-                w.agents.rail_hidden = !w.agents.rail_hidden;
-                cx.notify();
-            });
-        }
+    fn toggle_rail(&mut self, cx: &mut Context<Self>) {
+        self.frame.toggle_collapsed();
         cx.notify();
     }
 
@@ -1108,7 +959,7 @@ impl AgentsWindow {
             cx.stop_propagation(); return;
         }
         if !self.focus.is_focused(_window) { return; }
-        if self.dashboard.open && self.workbench.upgrade().is_some_and(|w| !w.read(cx).agents.workspace_mode) {
+        if self.dashboard.open {
             self.dashboard_key(event, _window, cx);
             cx.stop_propagation();
             return;
@@ -1182,7 +1033,7 @@ impl Render for AgentsWindow {
             self.sync_profile();
         }
         self.dashboard.sync(workbench);
-        let first_draft = (self.dashboard.open && !workbench.agents.workspace_mode && self.drafts.current().is_none()
+        let first_draft = (self.dashboard.open && self.drafts.current().is_none()
             && workbench.agents.active_id().is_some() && !self.draft.value.is_empty())
             .then(|| std::mem::take(&mut self.draft));
         self.drafts.switch(workbench.agents.active_id(), &mut self.draft);
@@ -1194,61 +1045,19 @@ impl Render for AgentsWindow {
         let new_chat = self.new_chat_handler(cx);
         let streaming=workbench.agents.active_id().and_then(|id|self.jobs.get(id)).is_some_and(|job|job.streaming);
         let standalone=self.workspace_owner.is_some();
-        let show_dashboard = self.dashboard.open && !workbench.agents.workspace_mode
+        let show_dashboard = self.dashboard.open
             && self.history.is_none() && self.routes.edit.is_none();
         let composer = (!show_dashboard).then(|| self.composer(workbench, colors, cx));
         let disclosure=Disclosure { standalone, rail:&self.rail, streaming, expanded: &self.expanded, owner: cx.weak_entity(), can_back:!self.nav_back.is_empty(), can_forward:!self.nav_forward.is_empty() };
         let menu = rail::context_menu(&disclosure, colors, workbench);
         let drag_overlay = self.rail_sash_drag(cx);
-        let embedded=self.workspace_owner.is_none();
         let width=f32::from(window.viewport_size().width);
-        if embedded && workbench.agents.workspace_mode {
-            let focus=self.focus.clone();
-            let (rail_default,_)=rscode_agent::agent_layout::panes(width,!workbench.agents.rail_hidden,workbench.agents.editor_open);
-            let mut shell=div().id("agent-workspace").relative().size_full().flex().overflow_hidden().track_focus(&self.focus)
-                .bg(colors.window_bg).text_color(colors.foreground).text_size(px(14.))
-                .on_mouse_down(gpui::MouseButton::Left,move|_,window,cx|window.focus(&focus,cx))
-                .on_key_down(cx.listener(|agents,event:&KeyDownEvent,window,cx|agents.key_down(event,window,cx)));
-            if rail_default>0. {
-                let rail_width=self.rail_width.clamp(MIN_RAIL_WIDTH,MAX_RAIL_WIDTH);
-                shell=shell
-                    .child(div().w(px(rail_width)).h_full().flex_none().flex().flex_col().bg(colors.sidebar_bg).child(rail::render(workbench,colors,&select,&new_chat,&disclosure,cx)))
-                    .child(self.rail_sash(colors,(width-340.).min(MAX_RAIL_WIDTH),cx));
-            }
-            let shell = shell.child(div().flex_1().min_w_0().h_full().flex().flex_col()
-                .child(workspace::toolbar(workbench,colors,width,cx.weak_entity(),&new_chat))
-                .child(render_conversation(workbench,&self.transcript_scroll,&new_chat,&disclosure))
-                .children(composer));
-            return shell
-                .children(drag_overlay)
-                .when_some(menu, |shell, menu| shell.child(menu))
-                .when_some(self.provider_popup(workbench, colors, cx), |shell, popup| shell.child(popup)).into_any_element();
-        }
         let conversation = if show_dashboard {
             dashboard::render(workbench, colors, &self.jobs, &self.errors, self, cx)
         } else {
             render_conversation(workbench, &self.transcript_scroll, &new_chat, &disclosure).into_any_element()
         };
-        let panel = if embedded {
-            let create=new_chat.clone();
-            let focus=self.focus.clone();
-            return div().id("embedded-agents").relative().size_full().flex().flex_col().overflow_hidden().track_focus(&self.focus)
-                .children(drag_overlay)
-                .when_some(menu, |root, menu| root.child(menu))
-                .on_mouse_down(gpui::MouseButton::Left,move|_,window,cx|window.focus(&focus,cx))
-                .on_key_down(cx.listener(|agents,event:&KeyDownEvent,window,cx|agents.key_down(event,window,cx)))
-                .child(div().flex().flex_wrap().justify_between().items_center().gap(px(6.)).px(px(12.)).py(px(8.)).text_size(px(12.)).when(!show_dashboard, |row| row.child(div().id("inline-new").cursor_pointer().rounded(px(6.)).bg(colors.primary_bg).text_color(colors.primary_fg).px(px(10.)).py(px(5.)).hover(move|d|d.bg(colors.primary_hover)).child("+ New Chat").on_click(move|_,window,cx|create(window,cx))))
-                .when(!show_dashboard, |row| row.child(div().id("inline-dashboard").role(Role::Button)
-                    .cursor_pointer().text_color(colors.description).hover(move |d| d.text_color(colors.foreground))
-                    .child("Dashboard").on_click(cx.listener(|this, _, window, cx| this.toggle_dashboard(window, cx)))))
-                .child(div().id("agent-workspace-open").cursor_pointer().text_color(colors.description).hover(move|d|d.text_color(colors.foreground)).child("Workspace").on_click(cx.listener(|this,_,window,cx|{
-                    let owner=this.workbench.clone();
-                    window.defer(cx,move|window,cx|{let _=owner.update(cx,|w,cx|w.set_agent_workspace(true,window,cx));});
-                })))
-                .child(div().id("inline-window").cursor_pointer().text_color(colors.description).hover(move|d|d.text_color(colors.foreground)).child("Pop out ↗").on_click(cx.listener(|this,_,_,cx|{let owner=this.workbench.clone();cx.defer(move|cx|{open_agents_window(owner,cx);});}))))
-                .child(conversation).children(composer)
-                .when_some(self.provider_popup(workbench, colors, cx), |root, popup| root.child(popup)).into_any_element();
-        } else {
+        let panel = {
             let chat_width = self.dock.chat_width(width);
             let rail_visible = self.frame.visible(chat_width, self.rail_width);
             let sash = self.rail_sash(colors, (chat_width - 340.).min(MAX_RAIL_WIDTH), cx);
@@ -1291,36 +1100,6 @@ impl Render for AgentsWindow {
 }
 
 impl Workbench {
-    pub(super) fn register_agents_window_commands(&mut self) {
-        self.register_agents_sidebar();
-        for id in ["workbench.action.openAgentsWindow"] {
-            self.commands.register(id, |_, _, _, cx| {
-                let workbench = cx.entity().downgrade();
-                cx.defer(move |cx| { open_agents_window(workbench, cx); });
-                Outcome::done()
-            });
-        }
-        self.commands.register("workbench.action.chat.newChat", |_, _, _, cx| {
-            let workbench = cx.entity().downgrade();
-            cx.defer(move |cx| {
-                let changed = workbench
-                    .update(cx, |workbench, cx| {
-                        workbench.ensure_agents_loaded();
-                        let changed = workbench.agents.new_chat();
-                        if changed {
-                            cx.notify();
-                        }
-                        changed
-                    })
-                    .unwrap_or(false);
-                if changed {
-                    open_agents_window(workbench, cx);
-                }
-            });
-            Outcome::done()
-        });
-    }
-
     fn ensure_agents_loaded(&mut self) {
         let root = self.agents_storage_root();
         self.agents.set_root(root);
@@ -1368,13 +1147,8 @@ pub(crate) fn open_agents_window(workbench: WeakEntity<Workbench>, cx: &mut App)
         icon: crate::app_icon::window_icon(),
         ..Default::default()
     };
-    let Some(entity) = workbench.upgrade() else { return false };
-    let location = crate::windows_state::WindowState::of(entity.read(cx).workspace(), None, None);
     match cx.open_window_sync(options, |window, cx| cx.new(|cx| AgentsWindow::new(workbench, window, cx))) {
-        Ok(handle) => {
-            crate::windows_state::track(cx, handle.window_id(), true, location);
-            true
-        }
+        Ok(_) => true,
         Err(error) => {
             eprintln!("[agents] {error:#}");
             false

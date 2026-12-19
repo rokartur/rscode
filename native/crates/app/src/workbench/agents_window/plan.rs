@@ -120,7 +120,6 @@ fn open_plan_file(
     };
     let uri = format!("file://{}", plan.display());
     let _ = owner.update(cx, |w, cx| {
-        w.agents.editor_open = true;
         let _ = w.execute_command(
             "vscode.open",
             vec![
