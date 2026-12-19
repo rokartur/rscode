@@ -15,3 +15,9 @@ test('the packaged app asks for the microphone and the camera and is signed for 
 		expect(packageApp).toContain(`<key>${entitlement}</key><true/>`);
 	}
 });
+
+test('the bundle version is the display version, not the base version', () => {
+	for (const key of ['CFBundleShortVersionString', 'CFBundleVersion']) {
+		expect(packageApp).toContain(`\t${key}: displayVersion(product),`);
+	}
+});
