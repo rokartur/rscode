@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "fast-playwright": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@tontoko/fast-playwright-mcp@latest",
+        "--tool-profile=adaptive"
+      ]
+    }
+  }
+}

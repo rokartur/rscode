@@ -211,6 +211,22 @@ pub fn default_themes(extensions: &[ScannedExtension]) -> Vec<(String, Theme)> {
         .collect()
 }
 
+/// A workspace can contain the entire application, including its theme extensions.
+/// In Restricted Mode use registry colors without loading any files from that workspace.
+pub fn registry_theme(extensions: &[ScannedExtension], id: &str) -> Theme {
+    let kind = if id.contains("Light") { ThemeKind::Light } else { ThemeKind::Dark };
+    let mut theme = Theme {
+        kind, settings_id: id.into(), colors: HashMap::new(), custom_colors: HashMap::new(),
+        token_rules: Vec::new(), tokens: textmate::Theme::new(&[]), semantic_rules: Vec::new(),
+        file_semantic_highlighting: false, semantic_highlighting: false,
+        semantic: SemanticTheme::new(TokenClassificationRegistry::new(), kind, Vec::new(), Vec::new(), &[]),
+        extension_colors: Arc::new(extension_colors(extensions)),
+    };
+    theme.tokens = crate::syntax::token_theme(&theme, &[]);
+    theme.set_semantic_customizations(&Value::Null, &Value::Null);
+    theme
+}
+
 /// Finds the theme whose settings id (`id`, else `label`, as in `ColorThemeData.fromExtensionTheme`) is `settings_id`.
 pub fn load_theme(extensions: &[ScannedExtension], settings_id: &str) -> anyhow::Result<Theme> {
     let themes = color_themes(extensions)?;

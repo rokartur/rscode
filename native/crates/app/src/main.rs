@@ -277,9 +277,7 @@ fn main() -> anyhow::Result<()> {
     let positional = &parsed.positional;
     // windowsMainService.ts keeps the path as given (no realpath), so /var stays /var on macOS; a file path alone
     // opens an empty window with the file.
-    let command_line = workbench::command_line::CommandLine::from_args(&parsed, &working_dir);
-    let workspace = command_line.workspaces.into_iter().next().map(Workspace::open).or_else(|| command_line.folder_uris.into_iter().next().map(Workspace::folder_uri));
-    let files = command_line.files;
+    let (workspace, files) = startup_paths(&parsed, &working_dir);
     let development = ExtensionDevelopment::from_args(&args)?;
     // An unbundled build gets no `open-url` event: `--open-url <url>` hands the url in.
     let open_url = flag_value("--open-url");
@@ -308,7 +306,8 @@ fn main() -> anyhow::Result<()> {
     };
     let cli_profile = CliProfile::from_args(&args, std::env::var("VSCODE_CLI").is_ok_and(|cli| cli == "1"));
     // app.ts: a start with a forced profile opens only its new empty window.
-    let restores = !(development.is_some() || cli_profile.is_forced() || screenshot.is_some() || export_default_keybindings.is_some() || open_url.is_some());
+    let agents = parsed.flag("agents");
+    let restores = !(agents || development.is_some() || cli_profile.is_forced() || screenshot.is_some() || export_default_keybindings.is_some() || open_url.is_some());
     // Read once: a change of argv.json needs a restart, as upstream.
     let window_args = [args.as_slice(), &exthost::proposed_api::argv_json_arguments(&output::log_levels::argv_file(&home))].concat();
     let app = AppState { args: window_args, runtime, user_data, app_root, builtins, user_extensions_folder: extensions_folder, shared_storage };
@@ -337,7 +336,11 @@ fn main() -> anyhow::Result<()> {
         }
         // app.ts `macOpenFiles`: AppKit sends the launch's documents before `applicationDidFinishLaunching:`; they take the
         // startup window's place and open from the task, as effects deferred from this callback never run.
-        let launch_urls: Vec<Vec<String>> = std::iter::from_fn(|| urls.try_recv().ok()).collect();
+        let mut launch_urls: Vec<Vec<String>> = std::iter::from_fn(|| urls.try_recv().ok()).collect();
+        if agents {
+            // Finder's pending launch documents must not also open editor windows.
+            launch_urls.clear();
+        }
         let opens_documents = no_cli_paths && launch_urls.iter().flatten().any(|url| url.starts_with("file:"));
         let exact_restore = windows_state::take_exact_restore(&app.user_data);
         let mut restored = match restores {
@@ -358,11 +361,23 @@ fn main() -> anyhow::Result<()> {
         })
         .detach();
         cx.set_global(user_data_profile::UserDataProfilesService::load(&app.user_data, &app.user_extensions_folder));
+        let normal_start = restores && no_cli_paths && !opens_documents && !parsed.flag("new-window");
+        let layout = if normal_start { windows_state::layout(&app.user_data) } else { Vec::new() };
+        let restore_agents = layout.iter().any(|(agents, _)| *agents) && {
+            let settings = Settings::load(Registry::with_extensions(&[]), app.user_data.join("User"), None);
+            settings.get_value(Some("window.restoreWindows"), &Overrides::default()) != Some(json!("none"))
+        };
         cx.set_global(app);
-        for window in restored {
-            open_window_or_log(restored_request(window), cx);
+        if restores || agents { windows_state::watch(cx); }
+        if restore_agents {
+            restore_window_layout(layout, restored, cx);
+        } else {
+            for window in restored {
+                open_window_or_log(restored_request(window), cx);
+            }
         }
-        if opens_startup && let Err(error) = open_window(startup, cx) {
+        let opens_startup = opens_startup && (!restore_agents || cx.windows().is_empty());
+        if opens_startup && let Err(error) = open_startup_window(startup, agents, cx) {
             eprintln!("{error:#}");
             std::process::exit(1);
         }
@@ -377,7 +392,7 @@ fn main() -> anyhow::Result<()> {
             launch::handle_launches(launches, cx);
         }
         // windowsMainService.ts `open`: an exact restore of a hidden app hides it again.
-        if exact_restore.is_some_and(|exact| exact.hide_application) {
+        if !agents && exact_restore.is_some_and(|exact| exact.hide_application) {
             cx.hide();
         } else {
             cx.activate(true);
@@ -392,6 +407,12 @@ fn main() -> anyhow::Result<()> {
     }
     exthost::wait_for_exits();
     Ok(())
+}
+
+fn startup_paths(parsed: &argv::ParsedArgs, cwd: &Path) -> (Option<Workspace>, workbench::command_line::FilesToOpen) {
+    let command_line = workbench::command_line::CommandLine::from_args(parsed, cwd);
+    let workspace = command_line.workspaces.into_iter().next().map(Workspace::open).or_else(|| command_line.folder_uris.into_iter().next().map(Workspace::folder_uri));
+    (workspace, command_line.files)
 }
 
 /// What every window shares: the command line, the folders, the built-in extensions scanned at startup and the
@@ -496,6 +517,12 @@ pub(crate) fn open_window_or_log(request: WindowRequest, cx: &mut App) {
 /// windowsMainService.ts `openInBrowserWindow`: a window with its own settings, storage, trust, extension host and
 /// workbench, as each reference window has.
 pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Result<gpui::WindowHandle<Workbench>> {
+    open_startup_window(request, false, cx)?.context("expected an editor window")
+}
+
+/// Both launch paths resolve the same profile, settings and workspace trust. Only the editor
+/// needs a Workbench window handle; Agents owns its model directly via `workspace_owner`.
+fn open_startup_window(request: WindowRequest, agents: bool, cx: &mut App) -> anyhow::Result<Option<gpui::WindowHandle<Workbench>>> {
     let WindowRequest { workspace, files, development, host_debug, open_url, screenshot, screenshot_keys, screenshot_input, export_default_keybindings, backup_folder, ui, profile: cli_profile, no_recent_entry } = request;
     let app = cx.global::<AppState>();
     let (args, runtime, user_data, app_root, builtins, shared_storage) = (app.args.clone(), app.runtime, app.user_data.clone(), app.app_root.clone(), app.builtins.clone(), app.shared_storage.clone());
@@ -604,6 +631,30 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         Some(theme_id) => load_theme(&extensions, &theme_id)?,
         None => settings_theme(&extensions, &settings, cx)?,
     };
+    if agents {
+        // A virtual-workspace settings reload above may have rebuilt unrestricted settings.
+        if !workspace_trust.is_trusted() {
+            settings.update_workspace_trust(false);
+        }
+        // Agents derives its sessions directory from the database's parent. Keep the same
+        // directory but isolate Workbench's automatic editor-layout writes on quit/release.
+        let state_path = storage.workspace.lock().unwrap().path().map(|path| path.with_file_name("agents.vscdb"));
+        let owner = cx.new(|cx| {
+            let languages = Languages::new(&extensions);
+            let (_, host) = HostStart::new(theme.kind, &languages);
+            let mut workbench = Workbench::new(theme, app_root, workspace, languages, Arc::new(Mutex::new(settings)), host, cx);
+            workbench.workspace_trust = workspace_trust;
+            workbench.shared_storage = shared_storage;
+            if let Some(path) = state_path {
+                workbench.workspace_storage = Arc::new(Mutex::new(storage::Storage::open(&path)));
+            }
+            workbench.cli_profile = cli_profile;
+            workbench.set_user_data_profiles(profile, cx);
+            workbench
+        });
+        anyhow::ensure!(workbench::agents_window::open_agents_window(owner.downgrade(), cx), "could not open Agents window");
+        return Ok(None);
+    }
     let file_icons = settings_file_icons(&extensions, &settings)?;
     let color_themes = theme::color_themes(&extensions)?;
     let keybindings_file = profile.current.keybindings_resource.clone();
@@ -785,7 +836,31 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
         window.update(cx, |_, window, _| window.minimize_window())?;
     }
     perf::mark("code/didCreateCodeWindow");
-    Ok(window)
+    windows_state::track(cx, window.window_id(), false, location);
+    Ok(Some(window))
+}
+
+fn restore_window_layout(layout: Vec<(bool, windows_state::WindowState)>, mut previous: Vec<windows_state::WindowState>, cx: &mut App) {
+    // Open editors first, so paired Agents share the same controller and running jobs.
+    let same = |a: &windows_state::WindowState, b: &windows_state::WindowState| a.workspace == b.workspace && a.folder == b.folder;
+    let mut editors = Vec::new();
+    for (_, state) in layout.iter().filter(|(agents, _)| !agents) {
+        let request = previous.iter().position(|old| same(old, state)).map(|i| previous.remove(i)).unwrap_or_else(|| state.clone());
+        match open_window(restored_request(request), cx) {
+            Ok(handle) => editors.push((state, handle)),
+            Err(error) => eprintln!("[restore editor] {error:#}"),
+        }
+    }
+    for (_, state) in layout.iter().filter(|(agents, _)| *agents) {
+        if let Some((_, handle)) = editors.iter().find(|(editor, _)| same(editor, state))
+            && let Ok(owner) = handle.entity(cx)
+            && workbench::agents_window::open_agents_window(owner.downgrade(), cx) {
+            continue;
+        }
+        if let Err(error) = open_startup_window(restored_request(state.clone()), true, cx) {
+            eprintln!("[restore Agents] {error:#}");
+        }
+    }
 }
 
 /// package.json `version`, with `-<quality>` on a build that is not stable (`insider`), as gulpfile.vscode.ts writes it.
@@ -870,7 +945,11 @@ fn settings_theme(extensions: &[ScannedExtension], settings: &Settings, cx: &App
         return Ok(theme);
     }
     let default = &settings.registry.property(key).expect("the color theme settings are registered").default;
-    load_theme(extensions, default.as_str().expect("the default theme is a settings id"))
+    let id = default.as_str().expect("the default theme is a settings id");
+    if !theme::color_themes(extensions)?.iter().any(|entry| entry.settings_id == id) {
+        return Ok(theme::registry_theme(extensions, id));
+    }
+    load_theme(extensions, id)
 }
 
 /// workbenchThemeService.ts `initializeFileIconTheme`: `null` is the built-in "no icons" theme, an unknown id the default.
@@ -881,6 +960,13 @@ fn settings_file_icons(extensions: &[ScannedExtension], settings: &Settings) -> 
         Some(serde_json::Value::String(id)) => id,
         _ => file_icons::DEFAULT_ICON_THEME.to_string(),
     };
+    // Restricted workspaces may exclude the built-in icon pack as well as the color theme.
+    let has_pack = |name: &str| extensions.iter().any(|ext| {
+        ext.description["contributes"]["iconThemes"].as_array().is_some_and(|themes| themes.iter().any(|theme| theme["id"] == name))
+    });
+    if !has_pack(&id) && !has_pack(file_icons::DEFAULT_ICON_THEME) {
+        return Ok(None);
+    }
     let theme = file_icons::FileIconTheme::load(extensions, &id).or_else(|_| file_icons::FileIconTheme::load(extensions, file_icons::DEFAULT_ICON_THEME))?;
     Ok(Some(theme))
 }

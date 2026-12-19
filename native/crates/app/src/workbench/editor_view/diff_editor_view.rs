@@ -255,9 +255,12 @@ impl Workbench {
                 continue;
             }
             // testResultsOutput.ts `diffEditorOptions`: an embedded diff widget reads no `diffEditor.*` setting.
+            // Keep proposed edits inline without changing the user's other diff editors.
+            let proposal = input.modified.scheme == "agent-preview";
+            let side_by_side = side_by_side && !proposal;
             let (options, side_by_side, hide_unchanged) = match input.embedded {
                 true => (diff::DiffOptions { max_computation_time_ms: 5000, ..Default::default() }, true, None),
-                false => (options, side_by_side, self.hide_unchanged_regions()),
+                false => (options, side_by_side, if proposal { None } else { self.hide_unchanged_regions() }),
             };
             let placed = std::mem::take(&mut input.placed_zones);
             let placed_unchanged = std::mem::take(&mut input.placed_unchanged);

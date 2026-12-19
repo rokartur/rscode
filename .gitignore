@@ -1,4 +1,6 @@
 .DS_Store
+# Accidental nested clone (e.g. after moving the repo folder).
+/RustCoderAgent/
 .claude/
 # No trailing slash: a symlinked upstream must be ignored too, or port/tools/infra/studio syncs it as a broken link.
 /upstream

@@ -48,6 +48,10 @@ impl Provider {
         })
     }
 
+    pub fn with_model(&self, model: &str) -> Result<Self, String> {
+        Self::new(self.base.as_str(), model)
+    }
+
     pub fn chat_url(&self) -> Url {
         self.endpoint(&["chat", "completions"])
     }

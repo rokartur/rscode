@@ -568,6 +568,9 @@ impl Workbench {
             self.layout_view_panes(parts.iter().find(|(part, _)| *part == Part::SideBar).map_or(height, |(_, [_, _, _, h])| *h) - bottom_gap, cx);
         }
         self.sync_tree_views(cx);
+        if self.agents.workspace_mode {
+            return self.agent_workspace(width,height,window,cx);
+        }
         let mut section = div().relative().h(px(height)).flex_none();
         for &(part, rect) in &parts {
             let [left, top, right, bottom] = if compact { [0.; 4] } else { card_margins(part, rect, &parts, arrangement, width, height, false) };

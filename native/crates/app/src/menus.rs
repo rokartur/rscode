@@ -447,6 +447,8 @@ const WORKBENCH_MENUS: &[Row] = &[
     (MenuId::MenubarSelectionMenu, None, "editor.action.selectHighlights", "Select All &&Occurrences", "3_multi", 7., None, None),
     // quickAccess.contribution.ts
     (MenuId::MenubarViewMenu, None, "workbench.action.showCommands", "&&Command Palette...", "1_open", 1., None, None),
+    (MenuId::MenubarViewMenu, None, "rustcoder.toggleAgentWorkspace", "Toggle Agent &&Workspace", "1_open", 1.4, None, None),
+    (MenuId::MenubarViewMenu, None, "workbench.action.openAgentsWindow", "Open &&Agents Window", "1_open", 1.5, None, None),
     (MenuId::MenubarViewMenu, None, "workbench.action.openView", "&&Open View...", "1_open", 2., None, None),
     // layoutActions.ts, activitybarPart.ts and viewsService.ts `openCommandActionDescriptor` entries of the views the port has.
     (MenuId::MenubarViewMenu, Some(MenuId::MenubarAppearanceMenu), "", "&&Appearance", "2_appearance", 1., Some("!isSessionsWindow"), None),

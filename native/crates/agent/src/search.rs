@@ -261,7 +261,7 @@ fn strip_tags(input: &str) -> String {
     out
 }
 
-fn decode_entities(input: &str) -> String {
+pub(crate) fn decode_entities(input: &str) -> String {
     if !input.contains('&') {
         return input.to_string();
     }

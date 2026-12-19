@@ -85,6 +85,37 @@ pub fn fit(messages: &[Value], max_bytes: usize) -> Result<Vec<Value>, String> {
     Ok(output)
 }
 
+pub(crate) fn request_budget(messages: &[Value], text_budget: usize) -> Result<usize, String> {
+    let mut extra = 0usize;
+    for part in messages.iter().filter(|m| role(m) == Some("user"))
+        .filter_map(|m| m["content"].as_array()).flatten() {
+        if part["type"] == "image_url" && let Some(url) = part["image_url"]["url"].as_str()
+            && url.starts_with("data:image/") {
+            extra = extra.saturating_add(url.len());
+        }
+    }
+    if extra > 16 * 1024 * 1024 { return Err("Attached images exceed the 16 MiB encoded request limit".into()); }
+    Ok(text_budget.saturating_add(extra))
+}
+
+#[test]
+fn inline_images_have_a_separate_wire_budget() {
+    let url = format!("data:image/png;base64,{}", "A".repeat(500_000));
+    let messages = [serde_json::json!({"role":"user","content":[{"type":"image_url","image_url":{"url":url}}]})];
+    assert!(fit(&messages, request_budget(&messages, 400_000).unwrap()).is_ok());
+    assert!(fit(&messages, request_budget(&messages, 1).unwrap()).is_err());
+}
+
+/// Approximate context-window token budget corresponding to the runner's 400 KB fit budget.
+pub const CONTEXT_TOKEN_BUDGET: usize = 100_000;
+
+/// Rough token estimate for a transcript: about four serialized bytes per token plus a small
+/// per-message overhead. Used only for the UI context-usage indicator, never for fitting.
+pub fn estimate_tokens(messages: &[Value]) -> usize {
+    let bytes = serialized_len(messages).unwrap_or(0);
+    bytes / 4 + messages.len() * 4
+}
+
 fn assemble(prefix: &[Value], tail: &[Value]) -> Vec<Value> {
     let mut output = Vec::with_capacity(prefix.len() + tail.len());
     output.extend_from_slice(prefix);

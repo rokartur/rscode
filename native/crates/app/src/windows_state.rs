@@ -13,6 +13,51 @@ use crate::uri::Uri;
 
 const WINDOWS_STATE_KEY: &str = "windowsState";
 const EXACT_RESTORE_KEY: &str = "windowsExactRestore";
+const LAYOUT_KEY: &str = "rustcoder.windowLayout";
+
+// Track real top-level windows, not the headless Workbench owned by standalone Agents.
+// Keep the last non-empty snapshot: closing the last window must not erase it.
+#[derive(Default)]
+struct Layout(Vec<(gpui::WindowId, bool, WindowState)>);
+impl gpui::Global for Layout {}
+
+pub fn watch(cx: &mut App) {
+    cx.set_global(Layout::default());
+    cx.on_window_closed(|cx, id| {
+        let layout = cx.global_mut::<Layout>();
+        if let Some(index) = layout.0.iter().position(|entry| entry.0 == id) {
+            layout.0.remove(index);
+            save_layout(cx);
+        }
+    }).detach();
+}
+
+pub fn track(cx: &mut App, id: gpui::WindowId, agents: bool, state: WindowState) {
+    if !cx.has_global::<Layout>() { return; }
+    let layout = cx.global_mut::<Layout>();
+    layout.0.retain(|entry| entry.0 != id);
+    layout.0.push((id, agents, state));
+    save_layout(cx);
+}
+
+fn save_layout(cx: &App) {
+    let layout = &cx.global::<Layout>().0;
+    if layout.is_empty() { return; }
+    let mut storage = FileStorage::open(&storage_file(&cx.global::<crate::AppState>().user_data));
+    let rows = layout.iter().map(|(_, agents, state)| json!({"agents": agents, "location": serialize(state)})).collect();
+    storage.set_item(LAYOUT_KEY, Some(Value::Array(rows)));
+}
+
+pub fn layout(user_data: &Path) -> Vec<(bool, WindowState)> {
+    let storage = FileStorage::open(&storage_file(user_data));
+    let Some(rows) = storage.get_item(LAYOUT_KEY) else { return Vec::new() };
+    rows.as_array().into_iter().flatten().filter_map(|row| {
+        let agents = row.get("agents")?.as_bool()?;
+        let state = parse(row.get("location")?);
+        if state.workspace.as_ref().is_some_and(|p| !p.is_file()) || state.folder.as_ref().is_some_and(|uri| uri.scheme == "file" && !Path::new(&uri.fs_path()).is_dir()) { return None; }
+        Some((agents, state))
+    }).collect()
+}
 
 /// `WindowMode`.
 pub const MAXIMIZED: u64 = 0;

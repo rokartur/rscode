@@ -118,6 +118,7 @@ mod quick_pick_pin;
 pub(crate) mod perf_view;
 mod proxy_auth;
 mod user_activity;
+pub(crate) mod agents_window;
 mod process_explorer;
 mod views_welcome;
 pub(crate) mod welcome_page;
@@ -342,6 +343,7 @@ const ACTIVITY_ITEM_GROUP: &str = "activity-item";
 const TITLE_BAR_TOOLBARS: [&str; 3] = [COMMAND_CENTER, update_title_bar::TOOLBAR, TITLE_ACTIONS];
 
 pub struct Workbench {
+    pub(crate) agents: agents_window::AgentsController,
     pub theme: Theme,
     /// The contributed color themes the theme picker offers.
     pub color_themes: Vec<ColorThemeEntry>,
@@ -850,6 +852,7 @@ impl Workbench {
     pub fn new(theme: Theme, app_root: PathBuf, workspace: Option<Workspace>, languages: Languages, settings: Arc<Mutex<Settings>>, host: HostSync, cx: &mut Context<Self>) -> Self {
         let accessibility = accessibility::AccessibilityState::new(&app_root, cx);
         let mut workbench = Workbench {
+            agents: Default::default(),
             theme,
             color_themes: Vec::new(),
             extensions: Vec::new(),
@@ -1251,6 +1254,7 @@ impl Workbench {
         workbench.register_welcome_page_commands();
         workbench.register_playground_commands();
         workbench.register_process_explorer_commands();
+        workbench.register_agents_window_commands();
         workbench.register_auxiliary_window_commands();
         workbench.register_debug_commands();
         workbench.register_debug_console_commands();
@@ -1598,7 +1602,21 @@ impl Workbench {
                     items.push(title_item(command_center_bar, "back", back, cx));
                     items.push(title_item(command_center_bar, "forward", forward, cx));
                 }
-                items.push(title_item(command_center_bar, "center", command_center, cx));
+                let show_label = viewport_width >= 960.;
+                let reserved = if show_label { 84. } else { 34. };
+                let search = if auxiliary { command_center } else { command_center.w(px((viewport_width * 0.38 + 2. - reserved).max(80.))) };
+                items.push(title_item(command_center_bar, "center", search, cx));
+                if !auxiliary {
+                    let agents = div().id("open-agents-window").role(gpui::Role::Button).aria_label("Open Agents Window")
+                        .flex().flex_none().items_center().justify_center().gap(px(5.)).ml(px(6.)).h(px(24.)).w(px(reserved-6.))
+                        .cursor_pointer().rounded(px(6.)).text_size(px(12.)).text_color(foreground)
+                        .hover(|d| d.bg(self.color("commandCenter.activeBackground")))
+                        .child(self.icon("comment-discussion-sparkle", 16., 16., foreground))
+                        .when(show_label, |d| d.child("Agents"))
+                        .child(self.hover_target("open-agents-window", HoverContent::Text("Open Agents Window".into()), HoverOptions::instant()))
+                        .on_click(cx.listener(|w,_,window,cx| { w.execute_command("workbench.action.openAgentsWindow", Vec::new(), window, cx); }));
+                    items.push(title_item(command_center_bar, "agents", agents, cx));
+                }
                 title.child(title_bar_toolbar(command_center_bar, div().flex().items_center().children(items), cx)).child(div().w(px(6.)))
             }
             false if native_title => title,
