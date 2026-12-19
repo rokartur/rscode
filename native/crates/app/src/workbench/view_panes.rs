@@ -417,7 +417,7 @@ impl Workbench {
         }
         testing.extend(self.contributed_panes("test"));
         self.layout_container(PaneContainer::Contributed(TESTING_CONTAINER), height, testing, cx);
-        let side_bar = self.tree_views.containers.iter().filter(|container| container.location == super::layout::Part::SideBar);
+        let side_bar = self.tree_views.containers.iter().filter(|container| self.container_location(container.id) == super::layout::Part::SideBar);
         let containers: Vec<_> = side_bar.map(|container| (container.id, self.contributed_panes(&container.key))).collect();
         for (container, own) in containers {
             self.layout_container(PaneContainer::Contributed(container), height, own, cx);

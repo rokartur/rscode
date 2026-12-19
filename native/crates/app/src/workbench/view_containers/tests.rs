@@ -790,3 +790,26 @@ fn view_container_validation_messages_follow_the_display_language_pack() {
     assert_eq!(super::validate_view_containers(&json!([{"id": "t", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `title` ist erforderlich und muss vom Typ `string` sein");
     assert_eq!(super::validate_view_containers(&json!([{"id": "t", "title": " ", "icon": "i"}])).unwrap_err().1, "Die Eigenschaft `title` ist erforderlich und muss vom Typ `string` mit einem nicht leeren Wert sein");
 }
+
+#[gpui::test]
+fn a_moved_contributed_container_in_side_bar_is_laid_out(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/extensions/contributed-panes");
+    let extension = scan_extension(&fixture, false).unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.set_tree_views(std::slice::from_ref(&extension), cx);
+        workbench
+    });
+    let moved_id = "workbench.view.extension.portPanel";
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.move_view_container(moved_id, Part::SideBar, window, cx);
+        workbench.layout_view_panes(700., cx);
+        let container = PaneContainer::Contributed(moved_id);
+        assert!(workbench.panes_laid_out(container));
+        assert!(workbench.panes(container).view.is_some());
+        assert!(!workbench.pane_hovered(container, "x", window));
+    });
+}
