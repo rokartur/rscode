@@ -15,6 +15,7 @@ use gpui::{
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::explorer_actions::DraggedItems;
 use crate::editor::minimap::MinimapLayoutInfo;
 use super::search_editor_view::SEARCH_EDITOR_SCHEME;
 use super::webview_panels::WEBVIEW_PANEL_SCHEME;
@@ -1141,6 +1142,9 @@ impl Workbench {
             .on_drag_move::<DraggedTab>(cx.listener(move |workbench, event: &DragMoveEvent<DraggedTab>, _, cx| {
                 workbench.drag_over_group(group, event.bounds, event.event.position, title_height, prefer_vertical, cx);
             }))
+            .on_drag_move::<DraggedItems>(cx.listener(move |workbench, event: &DragMoveEvent<DraggedItems>, _, cx| {
+                workbench.drag_over_group(group, event.bounds, event.event.position, title_height, prefer_vertical, cx);
+            }))
             // editorDropTarget.ts: files from outside the window take the same drop overlay as a tab.
             .on_drag_move::<ExternalPaths>(cx.listener(move |workbench, event: &DragMoveEvent<ExternalPaths>, _, cx| {
                 workbench.drag_over_group(group, event.bounds, event.event.position, title_height, prefer_vertical, cx);
@@ -1154,6 +1158,9 @@ impl Workbench {
             .on_drop(cx.listener(move |workbench, dragged: &DraggedTab, window, cx| {
                 let Some(target) = workbench.drop_target_group(group) else { return };
                 workbench.move_dragged_tab(dragged, target, None, window, cx);
+            }))
+            .on_drop(cx.listener(move |workbench, items: &DraggedItems, window, cx| {
+                workbench.drop_explorer_items(items.paths.clone(), group, window, cx);
             }))
             .on_drop(cx.listener(move |workbench, dragged: &DraggedTerminal, window, cx| workbench.drop_terminal(*dragged, group, window, cx)))
             .on_drop(cx.listener(move |workbench, paths: &ExternalPaths, window, cx| {
@@ -1275,6 +1282,24 @@ impl Workbench {
         }
         let target = self.drop_target_group(group).unwrap_or(group);
         self.open_dropped_files(paths, target, None, window, cx);
+    }
+
+    /// editorDropTarget.ts `handleDrop` for an Explorer row (`DraggedItems`): the files open pinned in the group the
+    /// overlay showed or its split. They come from inside the window, so they do not join the recently opened list
+    /// (dnd.ts `ResourcesDropHandler` adds only dropped external files). Folders are skipped.
+    pub(super) fn drop_explorer_items(&mut self, paths: Vec<PathBuf>, group: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let files: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_file()).collect();
+        if files.is_empty() {
+            self.editor_groups.drop_target = None;
+            return;
+        }
+        let target = self.drop_target_group(group).unwrap_or(group);
+        self.activate_group(target);
+        for path in files {
+            self.open_file_in_active_group("file", path, true, window, cx);
+        }
+        window.focus(&self.editor_focus.clone(), cx);
+        cx.notify();
     }
 
     /// multiEditorTabsControl.ts `onDrop` for files from outside the window: its `ResourcesDropHandler` has

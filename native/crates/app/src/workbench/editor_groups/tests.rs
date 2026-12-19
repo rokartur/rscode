@@ -362,6 +362,26 @@ fn files_dropped_from_outside_open_in_the_group_the_overlay_shows(cx: &mut TestA
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// editorDropTarget.ts `handleDrop` for an Explorer drag: files dragged from the Explorer and dropped on a group open
+/// pinned in the group the overlay showed, or in a new group when it showed an edge.
+#[gpui::test]
+fn files_dragged_from_the_explorer_open_in_the_group_the_overlay_shows(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("explorer-drag-drop", &["a.txt"], cx);
+    let first = dir.join("b.txt");
+    let second = dir.join("c.txt");
+    std::fs::write(&first, "b").unwrap();
+    std::fs::write(&second, "c").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let group = workbench.editor_group_id();
+        workbench.editor_groups.drop_target = Some((group, Some(crate::editor_grid::Direction::Right)));
+        workbench.drop_explorer_items(vec![first.clone(), second.clone(), dir.clone()], group, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(groups(&workbench, cx), (vec![vec!["a.txt".to_owned()], vec!["b.txt".to_owned(), "c.txt".to_owned()]], 1));
+    assert!(workbench.read_with(cx, |workbench, _| !workbench.editors.active().unwrap().preview));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// multiEditorTabsControl.ts `onDrop`: files from outside dropped on a tab open pinned at its index, a workspace file
 /// as a file (`allowWorkspaceOpen: false`), not as a workspace in a new window; on the bar's empty space after the last tab.
 /// The drops go through the window, so the tab bar's handlers must take them before the group's drop area.
