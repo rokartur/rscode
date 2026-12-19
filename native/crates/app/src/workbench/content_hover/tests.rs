@@ -121,6 +121,70 @@ fn show_markdown(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestC
     }
 }
 
+/// contentHoverController.ts `_onEditorMouseMove` / `_shouldKeepCurrentHover`: a marker hover reached by the mouse
+/// stays while the pointer crosses the popup's border and moves to View Problem; leaving hides it after
+/// `editor.hover.hidingDelay`, and the action still runs.
+#[gpui::test]
+fn a_mouse_marker_hover_stays_while_the_pointer_reaches_view_problem(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _messages) = open_text(cx, "marker-hover-reach", "first line\nsecond line\nthird line\n");
+    let uri = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri());
+    let marker = json!({ "severity": crate::markers::ERROR, "message": "bad", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 });
+    workbench.update(cx, |workbench, cx| workbench.change_many_markers("test", &json!([[uri, [marker], false]]), cx));
+    cx.run_until_parked();
+    let id = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id);
+    let text = cx.debug_bounds(format!("text-area-{id}").leak()).expect("the text area draws");
+    let (content_left, char_width, line_height) = workbench.update_in(cx, |workbench, window, _| {
+        let metrics = workbench.editor_metrics(workbench.editors.active().unwrap(), window);
+        (metrics.content_left(), metrics.char_width, metrics.line_height)
+    });
+    let on_marker = text.origin + point(px(content_left + 2.5 * char_width), px(line_height / 2.));
+    let show = |cx: &mut gpui::VisualTestContext| {
+        cx.simulate_mouse_move(on_marker, None, gpui::Modifiers::none());
+        cx.executor().advance_clock(Duration::from_millis(1000));
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+        assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the mouse marker hover shows");
+    };
+    show(cx);
+    let widget = cx.debug_bounds("content-hover").expect("the hover widget draws");
+    let inner = workbench.read_with(cx, |workbench, _| workbench.content_hover.widget_bounds.get().expect("the hover is measured"));
+    assert!(!workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.as_ref().unwrap().keyboard), "the hover came from the mouse");
+    assert!(f32::from(widget.size.width) > f32::from(inner.size.width) && f32::from(widget.size.height) > f32::from(inner.size.height), "the measured padding box is inside the widget's border box: {widget:?} vs {inner:?}");
+    let above = widget.origin.y + widget.size.height <= on_marker.y;
+    let closer = text.origin + point(px(content_left + 2.5 * char_width), if above { px(2.) } else { px(line_height - 2.) });
+    cx.simulate_mouse_move(closer, None, gpui::Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(300));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the sticky hover stays while the mouse gets closer");
+    let entry = widget.origin + point(px(30.), if above { widget.size.height - px(0.5) } else { px(0.5) });
+    cx.simulate_mouse_move(entry, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "crossing the popup's border keeps the marker hover: widget={widget:?} inner={inner:?} entry={entry:?}");
+    let action = cx.debug_bounds("content-hover-view-problem").expect("View Problem draws").center();
+    cx.simulate_mouse_move(action, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "moving to View Problem keeps the hover");
+    let away = text.origin + point(px(content_left + 100.), px(2.5 * line_height));
+    cx.simulate_mouse_move(away, None, gpui::Modifiers::none());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the hover waits for the hiding delay");
+    cx.executor().advance_clock(Duration::from_millis(200));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the hover stays until editor.hover.hidingDelay");
+    cx.simulate_mouse_move(away + point(px(8.), px(0.)), None, gpui::Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_none()), "leaving hides the hover after editor.hover.hidingDelay even while the pointer keeps moving");
+    show(cx);
+    let action = cx.debug_bounds("content-hover-view-problem").expect("View Problem draws again").center();
+    cx.simulate_mouse_move(action, None, gpui::Modifiers::none());
+    cx.simulate_click(action, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_none()), "View Problem hides the hover");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.markers_navigation_visible()), "View Problem opens the marker navigation widget");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// resizableContentWidget.ts: below the line the east and south sashes resize the hover, within its contents'
 /// width (`minSize`); the size holds until a new result lays the hover out again, and stays `_lastDimensions`.
 #[gpui::test]
