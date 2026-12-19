@@ -980,3 +980,56 @@ fn a_click_on_a_tab_of_an_earlier_frame_acts_on_the_editor_it_drew(cx: &mut Test
     workbench.read_with(cx, |workbench, _| assert_eq!((name(workbench), workbench.editors.editors.len()), ("b.txt".to_string(), 1)));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// editorsObserver.ts `ensureOpenedEditorsLimit` on `EDITOR_OPEN` (rscode#1158): past `workbench.editor.limit.value`
+/// the least recently active editor closes, never a sticky one or the editor that just opened.
+#[gpui::test]
+fn the_editor_limit_closes_the_least_recently_active_editors(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("editor-limit", &["a.txt"], cx);
+    workbench.update(cx, |workbench, _| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        workbench.update_setting("workbench.editor.limit.enabled", json!(true));
+        workbench.update_setting("workbench.editor.limit.value", json!(2));
+    });
+    run(&workbench, "workbench.action.pinEditor", cx);
+    let open = |name: &str, cx: &mut VisualTestContext| {
+        let path = dir.join(name);
+        std::fs::write(&path, "hello").unwrap();
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(path, true, window, cx));
+        cx.run_until_parked();
+    };
+    open("b.txt", cx);
+    assert_eq!(groups(&workbench, cx).0, vec![vec!["a.txt".to_string(), "b.txt".to_string()]], "at the limit nothing closes");
+    open("c.txt", cx);
+    assert_eq!(groups(&workbench, cx).0, vec![vec!["a.txt".to_string(), "c.txt".to_string()]], "the sticky a.txt stays, b.txt closes");
+    open("d.txt", cx);
+    assert_eq!(groups(&workbench, cx).0, vec![vec!["a.txt".to_string(), "d.txt".to_string()]]);
+}
+
+/// editorsObserver.ts `onDidChangeEditorPartOptions`: turning the limit on closes the editors past it, the active
+/// editor excluded; with `perEditorGroup` each group counts its own editors.
+#[gpui::test]
+fn turning_the_editor_limit_on_closes_the_editors_past_it(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("editor-limit-on", &["a.txt", "b.txt", "c.txt"], cx);
+    run(&workbench, "workbench.action.splitEditorRight", cx);
+    let change = |key: &str, value: serde_json::Value, cx: &mut VisualTestContext| {
+        workbench.update(cx, |workbench, cx| {
+            let before = workbench.model_creation_options();
+            let change = workbench.settings.lock().unwrap().update_value(key, Some(&value), config::service::Target::User, None, &[]).unwrap();
+            workbench.configuration_changed(&change, before, cx);
+        });
+        cx.run_until_parked();
+    };
+    workbench.update(cx, |workbench, _| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+    });
+    change("workbench.editor.limit.perEditorGroup", json!(true), cx);
+    change("workbench.editor.limit.value", json!(2), cx);
+    assert_eq!(groups(&workbench, cx).0.iter().map(Vec::len).collect::<Vec<_>>(), [3, 1], "off, the limit closes nothing");
+    change("workbench.editor.limit.enabled", json!(true), cx);
+    assert_eq!(groups(&workbench, cx).0, vec![vec!["b.txt".to_string(), "c.txt".to_string()], vec!["c.txt".to_string()]]);
+    change("workbench.editor.limit.perEditorGroup", json!(false), cx);
+    assert_eq!(groups(&workbench, cx).0, vec![vec!["c.txt".to_string()], vec!["c.txt".to_string()]], "across the groups the first group's b.txt is the least recent");
+}

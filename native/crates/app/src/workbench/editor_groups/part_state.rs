@@ -204,8 +204,10 @@ impl Workbench {
         for index in mru.into_iter().rev() {
             self.editors.activate(index);
         }
-        // A restored group locks as stored, not by `workbench.editor.autoLockGroups`.
+        // A restored group locks as stored, not by `workbench.editor.autoLockGroups`, and opens no editor
+        // editorsObserver.ts counts against `workbench.editor.limit`.
         self.editors.opened_first_editor = None;
+        self.editors.opened.clear();
         if group["locked"] == true {
             self.editors.locked.insert(self.editors.id);
         }
