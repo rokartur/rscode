@@ -1639,6 +1639,18 @@ pub trait PlatformTextSystem: Send + Sync {
     ) -> Result<(Size<DevicePixels>, Vec<u8>)>;
     /// Layout a line of text with the given font runs.
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout;
+    /// Opt in to exposing native caret positions from the same layout that is drawn.
+    /// Return `None` to keep using the window's normal line cache and glyph-based geometry.
+    /// Each override is a UTF-8 boundary and the x on its following and preceding sides,
+    /// ordered by byte index. A single logical boundary can have two visual positions.
+    fn layout_line_with_carets(
+        &self,
+        _text: &str,
+        _font_size: Pixels,
+        _runs: &[FontRun],
+    ) -> Option<(LineLayout, Vec<(usize, Pixels, Pixels)>)> {
+        None
+    }
     /// Returns the recommended text rendering mode for the given font and size.
     fn recommended_rendering_mode(&self, _font_id: FontId, _font_size: Pixels)
     -> TextRenderingMode;

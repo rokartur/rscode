@@ -48,6 +48,8 @@ fn tab_stops_count_the_injected_chars() {
     // viewLineRenderer.ts `_renderLine` over "a" + "xy" + "\tb": the tab reaches visible column 4 from 3, one column.
     let layout = LineLayout::new("a\tb", 4, [(1, 2.5, "xy")]);
     assert_eq!((layout.char_x(1), layout.char_x(2), layout.visible(2)), (3.5, 4.5, 4));
+    assert_eq!(layout.model_visible(4.5), 4.);
+    assert_eq!(crate::editor::column_at_visible("a\tb", layout.model_visible(4.5), 4), 2);
     // A width-only injection (inlay hint padding) has no chars.
     assert_eq!(LineLayout::new("a\tb", 4, [(1, 0.5, "")]).char_x(2), 4.5);
 }
@@ -79,7 +81,7 @@ fn a_zero_width_character_takes_no_room() {
 #[test]
 fn a_line_past_the_end_lays_out_empty() {
     let editor = crate::editor::edit::tests::editor("one line", "\n");
-    assert_eq!(editor.line_layout(5886), LineLayout::new("", 4, []));
+    assert_eq!(editor.line_layout(5886).width(), 0.);
 }
 
 #[test]

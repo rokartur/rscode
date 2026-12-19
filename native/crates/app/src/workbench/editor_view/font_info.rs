@@ -5,12 +5,15 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
-use gpui::{FontFallbacks, FontWeight, Window, font};
+use config::configuration::Overrides;
+use gpui::{Font, FontFallbacks, FontWeight, TextRun, Window, font, px};
 
 use super::EDITOR_FONT;
 use crate::editor::OpenEditor;
 use crate::workbench::Workbench;
-use crate::workbench::editor_options::{FONT_FAMILY, FONT_SIZE, FONT_WEIGHT, LINE_HEIGHT};
+use crate::workbench::editor_options::{
+    DEFAULT_FONT_FAMILY, DISABLE_MONOSPACE_OPTIMIZATIONS, FONT_FAMILY, FONT_LIGATURES, FONT_SIZE, FONT_VARIATIONS, FONT_WEIGHT, FULLWIDTH_TWO_CELLS, LETTER_SPACING, LIGATURES_OFF, LINE_HEIGHT,
+};
 
 /// fontInfo.ts `GOLDEN_LINE_HEIGHT_RATIO`.
 const GOLDEN_LINE_HEIGHT_RATIO: f32 = if cfg!(target_os = "macos") { 1.5 } else { 1.35 };
@@ -26,17 +29,61 @@ pub(in crate::workbench) struct EditorFont {
     pub(in crate::workbench) line_height: f32,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::workbench) struct EditorTextStyle {
+    pub(in crate::workbench) font: Font,
+    pub(in crate::workbench) family: &'static str,
+    pub(in crate::workbench) size: f32,
+    pub(in crate::workbench) line_height: f32,
+    pub(in crate::workbench) letter_spacing: f32,
+    pub(in crate::workbench) char_width: f32,
+    pub(in crate::workbench) two_cells: bool,
+    pub(in crate::workbench) fast_ascii: bool,
+}
+
 impl Workbench {
+    pub(in crate::workbench) fn editor_text_style(&self, editor: &OpenEditor, window: &Window) -> EditorTextStyle {
+        let document = editor.document();
+        // The notebook lays out its cells at the global editor line height.
+        let overrides = if document.scheme == crate::notebook::CELL_SCHEME {
+            Overrides::default()
+        } else {
+            Overrides { resource: Some(&document.path), override_identifier: Some(&document.language_id) }
+        };
+        let settings = self.settings.lock().unwrap();
+        let list = FONT_FAMILY.read(&settings, &overrides);
+        let weight = FONT_VARIATIONS.read(&settings, &overrides).unwrap_or_else(|| FONT_WEIGHT.read(&settings, &overrides));
+        let features = FONT_LIGATURES.read(&settings, &overrides);
+        let font_size = FONT_SIZE.read(&settings, &overrides);
+        let height = LINE_HEIGHT.read(&settings, &overrides);
+        let letter_spacing = LETTER_SPACING.read(&settings, &overrides);
+        let two_cells = FULLWIDTH_TWO_CELLS.read(&settings, &overrides);
+        let fast_ascii = !DISABLE_MONOSPACE_OPTIMIZATIONS.read(&settings, &overrides) && letter_spacing == 0. && features == *LIGATURES_OFF;
+        drop(settings);
+        let (family, fallbacks) = resolve_family(&list, window);
+        let EditorFont { size, line_height, .. } = bare_font_info(family, weight, font_size, height, self.editor_zoom.multiplier());
+        let font = Font { weight, features, fallbacks, ..font(family) };
+        let system = window.text_system();
+        let advance = f32::from(system.layout_width(system.resolve_font(&font), px(size), 'n'));
+        let char_width = advance + letter_spacing;
+        // fontMeasurements.ts readFontInfo recovers an unusably small advance before dividing by it.
+        let monospace = char_width > 2. && (fast_ascii || two_cells) && is_monospace(window, &font, size, advance);
+        let char_width = if char_width > 2. { char_width } else { 5. };
+        EditorTextStyle { font, family, size, line_height, letter_spacing, char_width, two_cells: two_cells && monospace, fast_ascii: fast_ascii && monospace }
+    }
+
     /// fontInfoFromSettings.ts `createBareFontInfoFromValidatedSettings` of `editor`'s options, with the editor zoom.
     pub(in crate::workbench) fn editor_font(&self, editor: &OpenEditor, window: &Window) -> EditorFont {
-        let family = resolve_family(&self.editor_option(editor, &FONT_FAMILY), window);
-        bare_font_info(family, self.editor_option(editor, &FONT_WEIGHT), self.editor_option(editor, &FONT_SIZE), self.editor_option(editor, &LINE_HEIGHT), self.editor_zoom.multiplier())
+        let (family, _) = resolve_family(&self.editor_option(editor, &FONT_FAMILY), window);
+        let weight = self.editor_option(editor, &FONT_VARIATIONS).unwrap_or_else(|| self.editor_option(editor, &FONT_WEIGHT));
+        bare_font_info(family, weight, self.editor_option(editor, &FONT_SIZE), self.editor_option(editor, &LINE_HEIGHT), self.editor_zoom.multiplier())
     }
 
     /// `editor_font` outside a code editor: no language override.
     pub(in crate::workbench) fn global_editor_font(&self, window: &Window) -> EditorFont {
-        let family = resolve_family(&self.global_editor_option(&FONT_FAMILY), window);
-        bare_font_info(family, self.global_editor_option(&FONT_WEIGHT), self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier())
+        let (family, _) = resolve_family(&self.global_editor_option(&FONT_FAMILY), window);
+        let weight = self.global_editor_option(&FONT_VARIATIONS).unwrap_or_else(|| self.global_editor_option(&FONT_WEIGHT));
+        bare_font_info(family, weight, self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier())
     }
 
     /// `editor_font_info`'s size without its family lookup (a lock and the option's `String`): the em of the
@@ -52,12 +99,13 @@ impl Workbench {
 
     /// `editor_font`'s family where the editor's text resolved it, for the parts drawn inside it.
     pub(in crate::workbench) fn editor_font_family(&self, editor: &OpenEditor) -> &'static str {
-        RESOLVED.lock().unwrap().get(&self.editor_option(editor, &FONT_FAMILY)).copied().unwrap_or(EDITOR_FONT)
+        RESOLVED.lock().unwrap().get(&self.editor_option(editor, &FONT_FAMILY)).map_or(EDITOR_FONT, |entry| entry.family.0)
     }
 
     /// `editor_font` as the editor's text resolved it: the font info of the widgets drawn over a code editor.
     pub(in crate::workbench) fn editor_font_info(&self, editor: &OpenEditor) -> EditorFont {
-        bare_font_info(self.editor_font_family(editor), self.editor_option(editor, &FONT_WEIGHT), self.editor_option(editor, &FONT_SIZE), self.editor_option(editor, &LINE_HEIGHT), self.editor_zoom.multiplier())
+        let weight = self.editor_option(editor, &FONT_VARIATIONS).unwrap_or_else(|| self.editor_option(editor, &FONT_WEIGHT));
+        bare_font_info(self.editor_font_family(editor), weight, self.editor_option(editor, &FONT_SIZE), self.editor_option(editor, &LINE_HEIGHT), self.editor_zoom.multiplier())
     }
 
     /// `editor_font_info` of the active code editor, else `global_editor_font_info`.
@@ -71,8 +119,9 @@ impl Workbench {
     /// `global_editor_font` as an editor resolved it, else in the port's editor font: the font info of the views
     /// that read the `editor` configuration (`createBareFontInfoFromRawSettings`).
     pub(in crate::workbench) fn global_editor_font_info(&self) -> EditorFont {
-        let family = RESOLVED.lock().unwrap().get(&self.global_editor_option(&FONT_FAMILY)).copied().unwrap_or(EDITOR_FONT);
-        bare_font_info(family, self.global_editor_option(&FONT_WEIGHT), self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier())
+        let family = RESOLVED.lock().unwrap().get(&self.global_editor_option(&FONT_FAMILY)).map_or(EDITOR_FONT, |entry| entry.family.0);
+        let weight = self.global_editor_option(&FONT_VARIATIONS).unwrap_or_else(|| self.global_editor_option(&FONT_WEIGHT));
+        bare_font_info(family, weight, self.global_editor_option(&FONT_SIZE), self.global_editor_option(&LINE_HEIGHT), self.editor_zoom.multiplier())
     }
 }
 
@@ -103,6 +152,31 @@ pub(in crate::workbench) fn bare_font_info(family: &'static str, weight: FontWei
     };
     let line_height = line_height.round().max(MINIMUM_LINE_HEIGHT);
     EditorFont { family, weight, size: font_size * zoom, line_height: (line_height * zoom).trunc() }
+}
+
+fn is_monospace(window: &Window, font: &Font, size: f32, advance: f32) -> bool {
+    // Batch fontMeasurements.ts _actualReadFontInfo's probes in GPUI's window-local layout cache. A matching
+    // total width can hide unequal advances or substitutions inside a run, so check each boundary as well.
+    const SAMPLE: &str = "n 0123456789→·|/-_ilm%|/-_ilm%|/-_ilm%";
+    const STYLED: usize = "|/-_ilm%".len();
+    let run = |len: usize, font: Font| TextRun { len, font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    let runs = [run(SAMPLE.len() - 2 * STYLED, font.clone()), run(STYLED, font.clone().bold()), run(STYLED, font.clone().italic())];
+    let system = window.text_system();
+    let layout = system.layout_line(SAMPLE, px(size), &runs, None);
+    let mut glyphs = layout.runs.iter().flat_map(|run| &run.glyphs);
+    let matches = |x: gpui::Pixels, count: usize| (f32::from(x) - advance * count as f32).abs() <= 0.005;
+    for (index, (byte, _)) in SAMPLE.char_indices().enumerate() {
+        if !glyphs.next().is_some_and(|glyph| glyph.index == byte && matches(glyph.position.x, index)) {
+            return false;
+        }
+    }
+    if glyphs.next().is_some() || !matches(layout.width, SAMPLE.chars().count()) {
+        return false;
+    }
+    font.features == *LIGATURES_OFF || ["fi", "<=", "=>", "==="].into_iter().all(|text| {
+        let layout = system.layout_line(text, px(size), &[run(text.len(), font.clone())], None);
+        matches(layout.width, text.len())
+    })
 }
 
 /// A generic `monospace`, first installed wins: the Linux and Windows text systems match only installed family
@@ -185,7 +259,7 @@ fn monospace_families() -> &'static [&'static str] {
 }
 
 /// terminalConfigurationService.ts getFont appends monospace. A generic name contributes only its
-/// first installed face, once, at its first position. Editors stop after the first hit.
+/// first installed face, once, at its first position.
 fn installed_families<'a>(list: &'a str, monospace: &'a [&'a str], installed: impl Fn(&str) -> Option<String> + 'a) -> impl Iterator<Item = String> + 'a {
     let mut tried_monospace = false;
     list.split(',').chain(["monospace"]).filter_map(move |name| {
@@ -204,9 +278,15 @@ fn installed_families<'a>(list: &'a str, monospace: &'a [&'a str], installed: im
     })
 }
 
-static RESOLVED: LazyLock<Mutex<HashMap<String, &'static str>>> = LazyLock::new(Default::default);
-type TerminalFamily = (&'static str, Option<FontFallbacks>);
-static RESOLVED_WITH_FALLBACKS: LazyLock<Mutex<HashMap<String, TerminalFamily>>> = LazyLock::new(Default::default);
+type ResolvedFamily = (&'static str, Option<FontFallbacks>);
+struct CachedFamily {
+    system: std::sync::Weak<gpui::TextSystem>,
+    generation: usize,
+    family: ResolvedFamily,
+}
+
+static RESOLVED: LazyLock<Mutex<HashMap<String, CachedFamily>>> = LazyLock::new(Default::default);
+static RESOLVED_WITH_FALLBACKS: LazyLock<Mutex<HashMap<String, ResolvedFamily>>> = LazyLock::new(Default::default);
 
 fn linux_font_names() -> &'static [String] {
     #[cfg(target_os = "linux")]
@@ -252,16 +332,28 @@ fn first_installed(families: &mut impl Iterator<Item = String>) -> &'static str 
     families.next().as_deref().map_or(EDITOR_FONT, intern)
 }
 
-pub(in crate::workbench) fn resolve_family(list: &str, window: &Window) -> &'static str {
-    if let Some(family) = RESOLVED.lock().unwrap().get(list) {
-        return family;
+pub(in crate::workbench) fn resolve_family(list: &str, window: &Window) -> ResolvedFamily {
+    let system: &std::sync::Arc<gpui::TextSystem> = window.text_system();
+    let generation = window.text_system().font_generation();
+    if let Some(resolved) = RESOLVED.lock().unwrap().get(list)
+        && resolved.generation == generation && std::ptr::eq(resolved.system.as_ptr(), std::sync::Arc::as_ptr(system))
+    {
+        return resolved.family.clone();
     }
-    let family = first_installed(&mut installed_families(list, monospace_families(), |name| installed_family(window, name)));
-    RESOLVED.lock().unwrap().insert(list.to_string(), family);
-    family
+    // BareFontInfo.getMassagedFontFamily appends the platform defaults, even after an installed primary.
+    let extended;
+    let families = if list == DEFAULT_FONT_FAMILY {
+        list
+    } else {
+        extended = format!("{list}, {DEFAULT_FONT_FAMILY}");
+        &extended
+    };
+    let resolved = resolve_families(families, monospace_families(), |name| installed_family(window, name), linux_font_names());
+    RESOLVED.lock().unwrap().insert(list.to_owned(), CachedFamily { system: std::sync::Arc::downgrade(system), generation, family: resolved.clone() });
+    resolved
 }
 
-pub(in crate::workbench) fn resolve_family_with_fallbacks(list: &str, window: &Window) -> TerminalFamily {
+pub(in crate::workbench) fn resolve_family_with_fallbacks(list: &str, window: &Window) -> ResolvedFamily {
     if let Some(resolved) = RESOLVED_WITH_FALLBACKS.lock().unwrap().get(list) {
         return resolved.clone();
     }
@@ -270,7 +362,7 @@ pub(in crate::workbench) fn resolve_family_with_fallbacks(list: &str, window: &W
     resolved
 }
 
-fn resolve_families(list: &str, monospace: &[&str], installed: impl Fn(&str) -> Option<String>, names: &[String]) -> TerminalFamily {
+fn resolve_families(list: &str, monospace: &[&str], installed: impl Fn(&str) -> Option<String>, names: &[String]) -> ResolvedFamily {
     let mut families = installed_families(list, monospace, &installed);
     let primary = first_installed(&mut families);
     // CosmicTextSystem::font_id requires the primary face to contain 'm'. Its load_family

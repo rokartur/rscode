@@ -828,7 +828,7 @@ impl WindowTextSystem {
     }
 
     /// Changes whenever fonts are added, which can change how any text is shaped.
-    pub(crate) fn font_generation(&self) -> usize {
+    pub fn font_generation(&self) -> usize {
         self.text_system.font_generation.load(Ordering::Acquire)
     }
 
@@ -862,6 +862,41 @@ impl WindowTextSystem {
             "text argument should not contain newlines"
         );
 
+        let layout = self.layout_line(&text, font_size, runs, force_width);
+        Self::decorate_line(layout, text, runs)
+    }
+
+    /// Shape an interactive line and retain the native positions that cannot be
+    /// recovered from glyph origins. Each tuple is (UTF-8 boundary, following x,
+    /// preceding x). Keep both results together for as long as the line is visible.
+    pub fn shape_line_with_carets(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+    ) -> (ShapedLine, Vec<(usize, Pixels, Pixels)>) {
+        debug_assert!(
+            !text.contains('\n'),
+            "text argument should not contain newlines"
+        );
+        let font_runs = self.font_runs(runs, false);
+        let (layout, carets) = match self
+            .text_system
+            .platform_text_system
+            .layout_line_with_carets(&text, font_size, &font_runs)
+        {
+            Some((layout, carets)) => (Arc::new(layout), carets),
+            None => (
+                self.line_layout_cache
+                    .layout_line(&text, font_size, &font_runs, None),
+                Vec::new(),
+            ),
+        };
+        self.font_runs_buffer.set(font_runs);
+        (Self::decorate_line(layout, text, runs), carets)
+    }
+
+    fn decorate_line(layout: Arc<LineLayout>, text: SharedString, runs: &[TextRun]) -> ShapedLine {
         let mut decoration_runs = SmallVec::<[DecorationRun; 32]>::new();
         for run in runs {
             if let Some(last_run) = decoration_runs.last_mut()
@@ -881,8 +916,6 @@ impl WindowTextSystem {
                 strikethrough: run.strikethrough,
             });
         }
-
-        let layout = self.layout_line(&text, font_size, runs, force_width);
 
         ShapedLine {
             layout,
@@ -1041,7 +1074,7 @@ impl WindowTextSystem {
         Text: AsRef<str>,
         SharedString: From<Text>,
     {
-        let font_runs = self.font_runs(runs);
+        let font_runs = self.font_runs(runs, true);
         let layout = self
             .line_layout_cache
             .layout_line(text, font_size, &font_runs, force_width);
@@ -1049,7 +1082,7 @@ impl WindowTextSystem {
         layout
     }
 
-    fn font_runs(&self, runs: &[TextRun]) -> Vec<FontRun> {
+    fn font_runs(&self, runs: &[TextRun], split_decorations: bool) -> Vec<FontRun> {
         let mut last_run = None::<&TextRun>;
         let mut font_runs = self.font_runs_buffer.take();
         font_runs.clear();
@@ -1071,7 +1104,7 @@ impl WindowTextSystem {
             let font_id = self.resolve_font(&run.font);
             if let Some(font_run) = font_runs.last_mut()
                 && font_id == font_run.font_id
-                && !decoration_changed
+                && (!split_decorations || !decoration_changed)
             {
                 font_run.len += run.len;
             } else {

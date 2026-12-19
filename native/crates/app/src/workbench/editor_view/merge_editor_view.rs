@@ -1031,7 +1031,7 @@ impl Workbench {
             None
         };
         let Some(change) = change else { return Vec::new() };
-        self.merge_change_decorations(change, ZoneSide::Modified, &editor.document().lines[index], editor.document().indentation.tab_size, line_number, char_width, scroll_left)
+        self.merge_change_decorations(change, ZoneSide::Modified, &editor.document().lines[index], &editor.line_layout(index), line_number, char_width, scroll_left)
     }
 
     /// baseCodeEditorView.ts `decorations`: while an input was focused last (`baseShowDiffAgainst`), base's lines and
@@ -1044,14 +1044,14 @@ impl Workbench {
         let line_number = index + 1;
         let shown = model.ranges.iter().enumerate().filter(|(index, range)| range.is_conflicting() || !model.is_handled(*index) || show_non_conflicting);
         let Some(change) = shown.flat_map(|(_, range)| range.diffs(input)).find(|diff| diff.original.contains(line_number)) else { return Vec::new() };
-        self.merge_change_decorations(change, ZoneSide::Original, &editor.document().lines[index], editor.document().indentation.tab_size, line_number, char_width, 0.)
+        self.merge_change_decorations(change, ZoneSide::Original, &editor.document().lines[index], &editor.line_layout(index), line_number, char_width, 0.)
     }
 
     /// The whole-line background of `change` on one line, then its changed characters on `side`.
-    fn merge_change_decorations(&self, change: &diff::LineRangeMapping, side: ZoneSide, text: &str, tab_size: usize, line_number: usize, char_width: f32, scroll_left: f32) -> Vec<Div> {
+    fn merge_change_decorations(&self, change: &diff::LineRangeMapping, side: ZoneSide, text: &str, layout: &crate::editor::injected_text::LineLayout, line_number: usize, char_width: f32, scroll_left: f32) -> Vec<Div> {
         let mut decorations = vec![div().absolute().inset_0().left(px(scroll_left)).bg(self.color("mergeEditor.change.background"))];
         let word = self.color("mergeEditor.change.word.background");
-        for (left, width) in char_ranges(change, side, line_number, text, tab_size, char_width, false) {
+        for (left, width) in char_ranges(change, side, line_number, text, layout, char_width, false) {
             decorations.push(div().absolute().top_0().h_full().left(px(left)).w(px(width)).bg(word));
         }
         decorations

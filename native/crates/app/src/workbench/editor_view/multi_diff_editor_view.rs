@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, Rgba, StyledText, Window, canvas, div, point, prelude::*, px};
+use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, Rgba, Window, canvas, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::diff_editor_view::{char_ranges, diagonal_fill};
@@ -19,7 +19,7 @@ use super::{EditorMetrics, Workbench};
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
 use crate::diff_editor::{Side, ZoneSide, diff_options, sash_left};
-use crate::editor::{EditReason, OpenEditor, Position, Scroll, TextDocument, VerticalReveal, Viewport, expand_tabs, split_query, uri_value};
+use crate::editor::{EditReason, OpenEditor, Position, Scroll, TextDocument, VerticalReveal, Viewport, split_query, uri_value};
 use crate::workbench::comment_thread_floating::FloatingHost;
 use crate::workbench::comment_thread_floating_layout::Span;
 use crate::menus::{Entry, MenuId};
@@ -866,11 +866,11 @@ impl Workbench {
     }
 
     /// A file side editor's metrics: its file's, with the side's comment lane (`diff_side_decorations_width`).
-    pub(in crate::workbench) fn multi_diff_editor_metrics(&self, editor: &OpenEditor, window: &Window) -> EditorMetrics {
+    pub(in crate::workbench) fn multi_diff_editor_metrics(&self, editor: &OpenEditor, style: &super::font_info::EditorTextStyle, window: &Window) -> EditorMetrics {
         let input = self.editors.active_multi_diff().expect("a multi diff side is drawn in the active multi diff");
         let (file, _) = input.side_of(editor.model_id).expect("checked by the caller");
         let metrics = self.multi_diff_metrics(&input.files[file], window);
-        EditorMetrics { decorations_width: self.diff_side_decorations_width(editor, LINE_DECORATIONS_WIDTH), ..metrics }
+        EditorMetrics { font_family: style.family, font_weight: style.font.weight, font_size: style.size, char_width: style.char_width, decorations_width: self.diff_side_decorations_width(editor, LINE_DECORATIONS_WIDTH), ..metrics }
     }
 
     /// A file's header and, expanded, its diff's content height or the binary file placeholder's and the padding below.
@@ -1374,7 +1374,7 @@ impl Workbench {
                 for row in file_rows {
                     let row_height = row.height(line_height, variant.placeholder_height);
                     if visible(top, top + row_height) {
-                        let element = self.multi_diff_row(id, index, file, row, side_by_side, split, metrics, cx).absolute().top(px(top - scroll_top)).left(px(inset)).right(px(inset)).h(px(row_height));
+                        let element = self.multi_diff_row(id, index, file, row, side_by_side, split, metrics, window, cx).absolute().top(px(top - scroll_top)).left(px(inset)).right(px(inset)).h(px(row_height));
                         if matches!(row, Row::Hidden { .. }) { placeholders.push(element) } else { rows.push(element) }
                     }
                     top += row_height;
@@ -1674,7 +1674,7 @@ impl Workbench {
     /// side by side the fill of the side without a line, the gutter's room (`split`, from `multi_diff_split`) and
     /// the modified cell's border; inline the original line numbers with `diffEditor.hideOriginalLineNumbers: false`
     /// and the deleted lines; a hidden region's placeholder; or the fill below a row's view zones.
-    fn multi_diff_row(&self, id: u32, index: usize, file: &FileDiff, row: Row, side_by_side: bool, split: (f32, f32), metrics: EditorMetrics, cx: &mut Context<Self>) -> Div {
+    fn multi_diff_row(&self, id: u32, index: usize, file: &FileDiff, row: Row, side_by_side: bool, split: (f32, f32), metrics: EditorMetrics, window: &Window, cx: &mut Context<Self>) -> Div {
         let (original, modified) = (file.editor(ZoneSide::Original), file.editor(ZoneSide::Modified));
         let original_numbers = self.multi_diff_original_numbers();
         let metrics_of = |editor: Option<&OpenEditor>| EditorMetrics { decorations_width: editor.map_or(metrics.decorations_width, |editor| self.diff_side_decorations_width(editor, LINE_DECORATIONS_WIDTH)), ..metrics };
@@ -1714,7 +1714,7 @@ impl Workbench {
             Row::Line { original: original_line, modified: Some(_) } => inline(self.multi_diff_original_number(original_line.filter(|_| original_numbers), metrics)),
             Row::Line { original: original_line, modified: None } => {
                 let line = original_line.expect("a row shows at least one line");
-                inline(self.multi_diff_line(file, original, line, original_numbers, modified_metrics))
+                inline(self.multi_diff_line(file, original, line, original_numbers, modified_metrics, window))
             }
         }
     }
@@ -1736,7 +1736,7 @@ impl Workbench {
     /// One inline deleted line of the original (0-based `index`), in a view zone of the modified editor: its number
     /// left of the editor with `original_number`, the margin background and sign, the line and character backgrounds
     /// of its change, indent guides and the highlighted text (inlineDiffDeletedCodeMargin.ts and renderLines.ts).
-    fn multi_diff_line(&self, file: &FileDiff, model: Option<&OpenEditor>, index: usize, original_number: bool, metrics: EditorMetrics) -> Div {
+    fn multi_diff_line(&self, file: &FileDiff, model: Option<&OpenEditor>, index: usize, original_number: bool, metrics: EditorMetrics, window: &Window) -> Div {
         let side = ZoneSide::Original;
         let line_number = index + 1;
         let changes = file.diff.as_ref().map_or(&[][..], |diff| &diff.diff.changes[..]);
@@ -1747,21 +1747,21 @@ impl Workbench {
         let mut content = div().absolute().top_0().bottom_0().right_0().left(px(content_left));
         let document = model.map(|model| model.document());
         let text = document.as_ref().and_then(|document| document.lines.get(index));
-        if let Some(change) = change {
+        if change.is_some() {
             content = content.children(self.line_background(side));
-            if let (Some(model), Some(text), false) = (model, text, change.modified.is_empty()) {
-                let ranges = char_ranges(change, side, line_number, text, model.document().indentation.tab_size, metrics.char_width, true);
-                content = content.children(ranges.into_iter().map(|(left, width)| self.char_background(side, left, width)));
-            }
         }
         if let (Some(model), Some(text)) = (model, text) {
-            let tab_size = model.document().indentation.tab_size;
+            let style = self.editor_text_style(model, window);
+            let (layout, element) = self.deleted_line_text(model, index, text, &style, metrics.line_height, window);
+            if let Some(change) = change.filter(|change| !change.modified.is_empty()) {
+                let ranges = char_ranges(change, side, line_number, text, &layout, style.char_width, true);
+                content = content.children(ranges.into_iter().map(|(left, width)| self.char_background(side, left, width)));
+            }
             for level in 0..model.text_model().guides.get(index).copied().unwrap_or(0) {
                 let x = (level * model.document().indentation.indent_size()) as f32 * metrics.char_width;
                 content = content.child(div().absolute().top_0().left(px(x)).w(px(1.)).h_full().bg(self.color("editorIndentGuide.background1")));
             }
-            let highlights = model.document().tokens.highlights(&self.theme, &self.languages, &model.document().lines, index, tab_size);
-            content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
+            content = content.child(element);
         }
         div()
             .relative()

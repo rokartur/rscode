@@ -257,21 +257,55 @@ impl OpenEditor {
         }
     }
 
+    /// viewLines.ts keeps a horizontal reveal until the target row can be measured.
+    /// An intervening user scroll or edit supersedes that request.
+    pub fn finish_horizontal_reveal(&mut self, viewport: Viewport) {
+        if let Some((version, ranges, selections, left)) = self.layouts.get_mut().pending_reveal.take()
+            && self.text_model().version_id == version && left == self.scroll.left
+            && ranges.iter().any(|(start, _)| self.layouts.borrow().rows.contains_key(&start.line))
+        {
+            self.apply_horizontal_reveal(&ranges, selections, viewport);
+        }
+    }
+
     /// `_computeScrollLeftToReveal` over one-line ranges: 30px of room before the box and 15px after it.
     fn reveal_columns(&mut self, ranges: &[(Position, Position)], selections: bool, viewport: Viewport) {
-        let tab_size = self.document().indentation.tab_size;
+        self.apply_horizontal_reveal(ranges, selections, viewport);
+        let version = self.text_model().version_id;
+        let rows = self.layouts.get_mut();
+        rows.pending_reveal = ranges.iter().any(|(start, _)| rows.version != version || !rows.rows.contains_key(&start.line))
+            .then(|| (version, ranges.to_vec(), selections, self.scroll.left));
+    }
+
+    fn apply_horizontal_reveal(&mut self, ranges: &[(Position, Position)], selections: bool, viewport: Viewport) {
         let x = |position: Position| {
             let text = &self.document().lines[position.line];
             let x = match super::line_overflow(text, viewport.stop_rendering_line_after) {
                 // Past the cut the position is the end of the "Show more" span.
-                _ if self.wraps() => self.segment_visible_column(self.segment(self.position_view_line(position, false)), position.column) * viewport.char_width,
-                Some((limit, _, label)) if position.column > limit => super::column_x(text, limit, tab_size) * viewport.char_width + super::show_more_width(&label, viewport.char_width),
-                _ => self.line_layout(position.line).x(position.column) * viewport.char_width,
+                Some((limit, _, label)) if position.column > limit => self.line_layout(position.line).segment_edge(limit) * viewport.char_width + super::show_more_width(&label, viewport.char_width),
+                _ => {
+                    let head = (self.selection().head == position).then_some(0);
+                    let row_end = head.is_some_and(|i| self.head_at_row_end(i));
+                    let past = head.map_or(0, |i| self.drawn_past_injections(i));
+                    let layout = self.line_layout(position.line);
+                    let trailing = row_end || self.layouts.borrow().affinity == Some((position, true));
+                    let mut x = layout.caret(position.column, past, trailing);
+                    if self.wraps() {
+                        let segment = self.segment(self.position_view_line(position, row_end));
+                        x += segment.indent as f32 - segment.start_x(&layout);
+                    }
+                    x * viewport.char_width
+                }
             };
             x.round()
         };
-        let box_start = ranges.iter().map(|range| x(range.0)).fold(f32::MAX, f32::min);
-        let box_end = ranges.iter().map(|range| x(range.1)).fold(0., f32::max);
+        let (mut box_start, mut box_end) = (f32::MAX, 0_f32);
+        for &(from, to) in ranges {
+            let first = x(from);
+            let last = if from == to { first } else { x(to) };
+            box_start = box_start.min(first.min(last));
+            box_end = box_end.max(first.max(last));
+        }
         let box_start = (box_start - HORIZONTAL_EXTRA_PX).max(0.);
         let box_end = box_end + REVEAL_HORIZONTAL_RIGHT_PADDING;
         if selections && box_end - box_start > viewport.width {

@@ -6,17 +6,38 @@
 use std::borrow::Cow;
 use std::ops::{Range, RangeInclusive};
 
-use gpui::{AnyElement, Div, FontStyle, FontWeight, HighlightStyle, Rgba, StrikethroughStyle, UnderlineStyle, div, prelude::*, px};
+use gpui::{AnyElement, Div, Font, FontStyle, FontWeight, HighlightStyle, Rgba, StrikethroughStyle, UnderlineStyle, Window, div, prelude::*, px};
 use serde_json::json;
 
 use super::Workbench;
 use super::css_color::css_color;
-use crate::editor::decoration_types::{ContentStyle, CssLength, CssValue, DecorationStyle, Stroke, TextDecoration, css_tokens, split_top_level};
+use super::font_info::{EditorTextStyle, resolve_family};
+use crate::editor::decoration_types::{ContentBox, ContentStyle, CssLength, CssValue, DecorationStyle, Stroke, TextDecoration, css_tokens, split_top_level};
 use crate::editor::injected_text::{InjectedText, InjectionOwner, LineLayout, WrapWidth};
 use crate::editor::{OpenEditor, Position, expand_tabs};
 use crate::workbench::content_hover::{Anchor, Part, PartContent, Participant};
 use crate::theme::{color_mix, over};
 use crate::workbench::inlay_hints::EDITOR_CHAR_EM;
+
+pub(in crate::workbench) fn label_advance(text: &str, font: &Font, size: f32, window: &Window) -> (f32, f32) {
+    // The rightmost grapheme determines which side of an injection a click takes. It can be the first
+    // character in storage, or just one of several legal positions in the final glyph.
+    let mut widest = (0., 0.);
+    for line in text.split('\n').filter(|line| !line.is_empty()) {
+        let run = gpui::TextRun { len: line.len(), font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let layout = window.text_system().layout_line(line, px(size), &[run], None);
+        let width = f32::from(layout.width);
+        if width <= widest.0 {
+            continue;
+        }
+        let left = match layout.runs.last().and_then(|run| run.glyphs.last()) {
+            Some(last) if line.is_ascii() && last.index == line.len() - 1 => f32::from(last.position.x),
+            _ => gpui::LineGeometry::new(&layout, line).stops().flat_map(|(_, a, b)| [a, b]).map(f32::from).filter(|x| *x < width).fold(0., f32::max),
+        };
+        widest = (width, (width - left).clamp(0., width));
+    }
+    widest
+}
 
 impl Workbench {
     /// The style of one decoration's type for the theme's kind: a registered type's is read when it registers.
@@ -145,36 +166,38 @@ impl Workbench {
             if style.is_whole_line && line == decoration.end.line && to == 0 && decoration.end.line > decoration.start.line {
                 continue;
             }
-            let (left, right) = match style.is_whole_line {
-                true => (scroll_left, None),
-                false => {
-                    let (start, end) = layout.range(from, to);
-                    (start * char_width, Some((end - start) * char_width))
+            let mut draw = |left: f32, right: Option<f32>| {
+                let place = |area: Div, grow: f32| {
+                    let area = area.absolute().top(px(-grow)).bottom(px(-grow)).left(px(left - grow));
+                    match right {
+                        Some(width) => area.w(px(width + 2. * grow)),
+                        None => area.right(px(-grow)),
+                    }
+                };
+                // The border sits inside the box (`box-sizing: border-box`).
+                let mut area = place(div(), 0.);
+                if let Some(background) = self.text_decoration_color(&style.background_color) {
+                    area = area.bg(background);
+                }
+                if let Some(radius) = style.border_radius {
+                    area = area.rounded(px(radius.px(font_size, char_width, right.unwrap_or_default())));
+                }
+                if let Some((widths, color)) = self.stroke_color(&style.border, &style.color) {
+                    area = bordered(area, widths, color, style.border.is_dashed());
+                }
+                boxes.push(area);
+                // The outline is drawn outside the box and takes no room.
+                if let Some(([width, ..], color)) = self.stroke_color(&style.outline, &style.color) {
+                    let outline = bordered(place(div(), width), [width; 4], color, style.outline.is_dashed());
+                    boxes.push(outline.debug_selector(move || format!("text-decoration-outline-{line}")));
                 }
             };
-            let place = |area: Div, grow: f32| {
-                let area = area.absolute().top(px(-grow)).bottom(px(-grow)).left(px(left - grow));
-                match right {
-                    Some(width) => area.w(px(width + 2. * grow)),
-                    None => area.right(px(-grow)),
+            if style.is_whole_line {
+                draw(scroll_left, None);
+            } else {
+                for (left, width) in layout.pixel_spans(from, to, char_width) {
+                    draw(left, Some(width));
                 }
-            };
-            // The border sits inside the box (`box-sizing: border-box`).
-            let mut area = place(div(), 0.);
-            if let Some(background) = self.text_decoration_color(&style.background_color) {
-                area = area.bg(background);
-            }
-            if let Some(radius) = style.border_radius {
-                area = area.rounded(px(radius.px(font_size, font_size * EDITOR_CHAR_EM, right.unwrap_or_default())));
-            }
-            if let Some((widths, color)) = self.stroke_color(&style.border, &style.color) {
-                area = bordered(area, widths, color, style.border.is_dashed());
-            }
-            boxes.push(area);
-            // The outline is drawn outside the box and takes no room.
-            if let Some(([width, ..], color)) = self.stroke_color(&style.outline, &style.color) {
-                let outline = bordered(place(div(), width), [width; 4], color, style.outline.is_dashed());
-                boxes.push(outline.debug_selector(move || format!("text-decoration-outline-{line}")));
             }
         }
         boxes
@@ -183,7 +206,7 @@ impl Workbench {
     /// The `before` and `after` content of `editor`'s decorations as injected text, `id` being twice the
     /// decoration's index, plus one for `after`: upstream draws them as inline pseudo elements that move the text
     /// behind them by their margin box.
-    // shortcut: the widths are taken when the decorations are set; a theme kind switch or a font size change that changes them applies at the next set.
+    // Preserve the trimmed label across edits. Visible lines replace this initial width using the window's fonts.
     pub(in crate::workbench) fn decoration_content_text(&self, editor: &OpenEditor) -> Vec<InjectedText> {
         let font_size = self.editor_font_size(editor);
         let char_width = font_size * EDITOR_CHAR_EM;
@@ -209,20 +232,75 @@ impl Workbench {
         injections
     }
 
-    /// One `before` or `after` box: its margins around it, its border, padding, background and inset shadow, and its
-    /// text in the editor font unless it gives its own size or family. The text is the injection's, whose width took
-    /// its room when the decorations were set.
-    pub(super) fn decoration_content_element(&self, editor: &OpenEditor, injection: &InjectedText, left: f32, line_height: f32) -> Option<AnyElement> {
+    pub(super) fn measured_injection(&self, editor: &OpenEditor, injection: &InjectedText, style: &EditorTextStyle, window: &Window) -> Option<(f32, f32)> {
+        let (advance, last) = match injection.owner {
+            InjectionOwner::InlayHint => self.measured_inlay_hint(editor, injection, style, window)?,
+            InjectionOwner::GhostText => {
+                let font = self.ghost_text_font(editor, Some(injection.id), style, window)?;
+                let (width, last) = label_advance(&injection.content, &font, style.size, window);
+                let border = if self.theme.color("editorGhostText.border").is_some() { 1. } else { 0. };
+                (width + 2. * border, last)
+            }
+            InjectionOwner::DecorationContent => {
+                let (_, _, layout, last) = self.decoration_box(editor, injection, style, window, None)?;
+                (layout.advance().max(0.), last)
+            }
+            _ => return None,
+        };
+        Some((advance / style.char_width, last.min(advance) / style.char_width))
+    }
+
+    fn decoration_box(
+        &self, editor: &OpenEditor, injection: &InjectedText, style: &EditorTextStyle, window: &Window, advance: Option<f32>,
+    ) -> Option<(ContentStyle, Font, ContentBox, f32)> {
         let id = injection.id;
-        let mut content = self.decoration_content_style(editor.text_decorations.get(id / 2)?, id % 2)?;
-        content.content_text = Some(injection.content.clone());
-        let font_size = self.editor_font_size(editor);
-        let char_width = font_size * EDITOR_CHAR_EM;
-        let layout = content.layout(font_size, char_width);
+        let content = self.decoration_content_style(editor.text_decorations.get(id / 2)?, id % 2)?;
+        let mut font = style.font.clone();
+        if let Some(list) = content.font_family.as_deref() {
+            let (family, fallbacks) = resolve_family(list, window);
+            font.family = family.into();
+            font.fallbacks = fallbacks;
+        }
+        if let Some(weight) = content.font_weight.as_deref().and_then(font_weight) {
+            font.weight = weight;
+        }
+        if let Some(style) = content.font_style.as_deref().and_then(font_style) {
+            font.style = style;
+        }
+        let system = window.text_system();
+        // A CSS ch in font-size refers to the parent. Inside the box it follows the element's own zero.
+        let parent_ch = f32::from(system.layout_width(system.resolve_font(&style.font), px(style.size), '0'));
+        let mut last = 0.;
+        let mut layout = content.layout_with_metrics(style.size, parent_ch, |size| {
+            if size == 0. {
+                return (0., 0.);
+            }
+            let ch = f32::from(system.layout_width(system.resolve_font(&font), px(size), '0'));
+            if advance.is_some_and(|width| width > 0.) {
+                return (ch, 0.);
+            }
+            let (width, trailing) = label_advance(&injection.content, &font, size, window);
+            last = trailing;
+            (ch, width)
+        });
+        // Preserve overhang when negative margins reduce an otherwise visible box's advance to zero.
+        if let Some(width) = advance.filter(|width| *width > 0.) {
+            layout.width = (width - layout.margin_left - layout.margin_right).max(0.);
+        }
+        Some((content, font, layout, last))
+    }
+
+    pub(super) fn decoration_content_element(
+        &self, editor: &OpenEditor, injection: &InjectedText, left: f32, line_height: f32, advance_px: f32, style: &EditorTextStyle, window: &Window,
+    ) -> Option<AnyElement> {
+        let id = injection.id;
+        let (content, font, layout, _) = self.decoration_box(editor, injection, style, window, Some(advance_px))?;
         let [top, right, bottom, left_padding] = layout.padding;
         let mut element = div()
             .absolute()
             .top_0()
+            .font(font)
+            .text_size(px(layout.font_size))
             .left(px(left + layout.margin_left))
             .w(px(layout.width))
             .h(px(layout.height.unwrap_or(line_height)))
@@ -234,12 +312,6 @@ impl Workbench {
             .pr(px(right))
             .pb(px(bottom))
             .pl(px(left_padding));
-        if content.font_size.is_some() {
-            element = element.text_size(px(layout.font_size));
-        }
-        if let Some(family) = content.font_family.as_deref().and_then(|family| family.split(',').next()) {
-            element = element.font_family(family.trim().trim_matches(['"', '\'']).to_string());
-        }
         if let Some(color) = self.text_decoration_color(&content.color) {
             element = element.text_color(color);
         }
@@ -251,12 +323,6 @@ impl Workbench {
         }
         if let Some((widths, color)) = self.stroke_color(&content.border, &content.color) {
             element = bordered(element, widths, color, content.border.is_dashed());
-        }
-        if let Some(style) = content.font_style.as_deref().and_then(font_style) {
-            element.text_style().font_style = Some(style);
-        }
-        if let Some(weight) = content.font_weight.as_deref().and_then(font_weight) {
-            element = element.font_weight(weight);
         }
         if let Some(opacity) = content.opacity {
             element = element.opacity(opacity);
@@ -282,8 +348,7 @@ impl Workbench {
                 element = element.child(if y > 0. { bar.top_0() } else { bar.bottom_0() });
             }
         }
-        let text = content.text().into_owned();
-        Some(element.child(text).debug_selector(move || format!("decoration-content-{id}")).into_any_element())
+        Some(element.child(injection.content.clone()).debug_selector(move || format!("decoration-content-{id}")).into_any_element())
     }
 
     /// The underline and line-through of a CSS `text-decoration` (`underline wavy red`, `line-through 2px`); `dotted`
@@ -478,6 +543,29 @@ mod tests {
     use gpui::{FontWeight, HighlightStyle, Hsla, Rgba};
 
     use super::{font_weight, overlay_text_decoration_styles};
+
+    #[gpui::test]
+    fn a_decorations_last_grapheme_and_advance_follow_the_shaped_label(cx: &mut gpui::TestAppContext) {
+        use crate::editor::Position;
+        use crate::editor::decoration_types::{DecorationType, TextDecoration};
+        let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "wide-decoration", "abc");
+        workbench.update_in(cx, |workbench, window, _| {
+            let options = serde_json::json!({ "before": { "contentText": "x🚀", "padding": "0 2px", "margin": "0 1px" } });
+            workbench.editors.decoration_types.insert("wide".into(), DecorationType::new(&options, 0));
+            let at = Position::new(0, 1);
+            workbench.editors.active_mut().unwrap().text_decorations.push(TextDecoration::new("wide", at, at));
+            let editor = workbench.editors.active().unwrap();
+            let style = workbench.editor_text_style(editor, window);
+            let injection = workbench.decoration_content_text(editor).remove(0);
+            let (width, last) = workbench.measured_injection(editor, &injection, &style, window).unwrap();
+            let system = window.text_system();
+            let id = system.resolve_font(&style.font);
+            let advance = |c| f32::from(system.layout_width(id, gpui::px(style.size), c));
+            assert!((last * style.char_width - advance('🚀')).abs() < 0.005);
+            assert!((width * style.char_width - (advance('x') + advance('🚀') + 6.)).abs() < 0.005);
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_decorations_color_replaces_the_tokens_and_keeps_its_other_properties() {

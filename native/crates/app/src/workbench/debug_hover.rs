@@ -406,10 +406,9 @@ impl Workbench {
     }
 
     /// The `hoverHighlight` decoration of the shown expression's range on model line `index`.
-    pub(super) fn debug_hover_highlight(&self, editor: &OpenEditor, index: usize, char_width: f32) -> Option<Div> {
-        let range = self.debug_hover.shown.as_ref().map(|shown| shown.range).filter(|range| range.model_id == editor.model_id && range.line == index)?;
-        let (left, right) = editor.line_layout(index).range(range.start, range.end);
-        Some(div().absolute().top_0().h_full().left(px(left * char_width)).w(px((right - left) * char_width)).bg(self.color("editor.hoverHighlightBackground")))
+    pub(super) fn debug_hover_highlight(&self, editor: &OpenEditor, index: usize, char_width: f32) -> Vec<Div> {
+        let Some(range) = self.debug_hover.shown.as_ref().map(|shown| shown.range).filter(|range| range.model_id == editor.model_id && range.line == index) else { return Vec::new() };
+        self.hover_highlight_boxes(editor, index, range.start, range.end, char_width)
     }
 
     /// `DebugHoverWidget` as a content widget at the range's start, above the line when it fits, else below.

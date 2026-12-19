@@ -62,3 +62,71 @@ fn utf16_offsets_cross_lines() {
     assert_eq!(position_at_utf16(&lines, 2, 4), Position::new(0, 2), "inside the EOL");
     assert_eq!(position_at_utf16(&lines, 2, 99), Position::new(1, 2));
 }
+
+/// A fallback or a combining sequence can have an advance unrelated to either sample in fontMeasurements.ts.
+#[cfg(target_os = "macos")]
+#[test]
+fn editor_geometry_follows_native_shaping() {
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, gpui_platform::current_text_system());
+    let text = "e\u{301}中ｍ文👩‍💻x";
+    let (workbench, cx, _, _) = open(&mut app, "input-shaped", text);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("editor.fontFamily", serde_json::json!("'JetBrains Maple Mono', Menlo"));
+        workbench.update_setting("editor.fontSize", serde_json::json!(13));
+        window.refresh();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let editor = workbench.editors.active().unwrap();
+        let metrics = workbench.editor_metrics(editor, window);
+        let run = gpui::TextStyle { font_family: metrics.font_family.into(), font_weight: metrics.font_weight, ..Default::default() }.to_run(text.len());
+        let shaped = window.text_system().shape_line(text.into(), px(metrics.font_size), &[run], None);
+        let layout = editor.line_layout(0);
+        for column in [2, 3, 4, 5, 8, 9] {
+            let byte = text.char_indices().nth(column).map_or(text.len(), |(byte, _)| byte);
+            let expected = f32::from(shaped.x_for_index(byte));
+            let x = layout.x(column) * metrics.char_width;
+            assert!((expected - x).abs() < 0.01, "column {column}, native {expected}, editor {x}");
+            assert_eq!(layout.column_at(x / metrics.char_width), column);
+        }
+        assert_eq!(layout.range(0, 1), layout.range(0, 2), "a highlight of the base covers the combined letter");
+        assert_eq!(layout.column_at(layout.width() - 0.01), 9);
+        assert_eq!(layout.hover_column(layout.width() + 1.), None);
+        let bounds = workbench.bounds_for_range(0..text.encode_utf16().count(), Bounds::default(), window, cx).unwrap();
+        assert!((f32::from(bounds.size.width - shaped.width())).abs() < 0.01);
+    });
+}
+
+/// An ASCII font can be proportional, and a logical selection can be disjoint in the same editor.
+#[cfg(target_os = "macos")]
+#[test]
+fn mixed_direction_and_proportional_rows_share_their_painted_geometry() {
+    let mut app = TestAppContext::build_with_text_system(gpui::TestDispatcher::new(0), None, gpui_platform::current_text_system());
+    let (workbench, cx, _, _) = open(&mut app, "input-proportional", "Wi\naאבb\n中文");
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.update_setting("editor.fontFamily", serde_json::json!("Helvetica"));
+        window.refresh();
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let previous = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        let first = editor.line_layout(0);
+        assert!(first.x(1) > first.width() * 0.7);
+        let bidi = editor.line_layout(1);
+        let spans = bidi.ranges(0, 2);
+        assert_eq!(spans.len(), 2);
+        assert!(spans[0].1 < spans[1].0);
+        assert_eq!(bidi.hover_column((spans[1].0 + spans[1].1) / 2.), Some(1));
+        assert!(bidi.caret(1, 0, false) > bidi.caret(1, 0, true));
+        editor.line_layout(2)
+    });
+    cx.simulate_input("i");
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        assert_eq!(editor.document().lines[0], "iWi");
+        assert!(std::rc::Rc::ptr_eq(&previous, &editor.line_layout(2)), "editing a neighbor keeps the shaped row");
+    });
+}

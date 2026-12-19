@@ -47,7 +47,9 @@ Undo is one service for the window (`app/src/undo_redo.rs`). A model pushes its 
 `app/src/workbench/editor_view.rs` draws the editor part: tabs, breadcrumbs and the code editor's view parts in upstream's order (margin, current line, selections, indent guides, text, cursors, overview ruler). `app/src/editor/view.rs` computes the viewport: which lines are in view, the scroll size, reveal. The minimap is `app/src/editor/minimap.rs`.
 
 - The view shapes and draws only the lines in view (`app/src/workbench/editor_view.rs::editor_lines`).
-- Injected text (inlay hints, ghost text, color boxes) moves every later x of its line. Every column-to-x conversion goes through the line layout of `app/src/editor/injected_text.rs`.
+- `app/src/workbench/editor_view/injected_text_view.rs::prepare_line` keeps the shaped text and the byte map for visible rows in `app/src/editor/shaped.rs::ViewLayouts`, separately for each editor. A plain ASCII line with a measured fixed advance and ligatures off can use the grid. For other lines, the glyphs that paint the text supply its geometry. The terminal retains its own grid.
+- Use `app/src/editor/injected_text.rs::LineLayout::pixel_spans` for a range. A selection can have several rectangles on one bidirectional line. Use `LineLayout::position_at` for a press, `LineLayout::hover_column` for the character under the pointer and `LineLayout::caret` for an insertion point. A wrap or a direction change can put two distinct carets at one source position. Injected text (inlay hints, ghost text, color boxes) has its own cursor stops.
+- Keep logical columns for keyboard commands. The simple word wrap strategy uses font samples. The advanced strategy refines visible line breaks with shaped advances in `app/src/editor/word_wrap.rs::OpenEditor::configure_wrapping`. A new measurement updates the scroll and minimap projections without walking every subsequent line.
 - Text input from the OS (IME, dead keys) arrives through GPUI's input handler in `app/src/workbench/text_input.rs`, after keybindings.
 - A scroll of the editor notifies only the editor part view ([workbench.md](workbench.md), "Layout").
 

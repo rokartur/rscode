@@ -19,7 +19,7 @@ use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::commands::Outcome;
 use crate::host_sync::SearchTab;
-use crate::editor::{uri_string, ContentChanged, EditReason, OpenEditor, OpenError, Position, Selection, TextDocument, VerticalReveal, char_column, utf16_column, column_x};
+use crate::editor::{uri_string, ContentChanged, EditReason, OpenEditor, OpenError, Position, Selection, TextDocument, VerticalReveal, char_column, utf16_column};
 use crate::search_editor::{
     SearchConfiguration, TextRange, adjacent_match, parse_serialized_search_editor, result_block_lines, search_editor_name, serialize_search_configuration,
     serialize_search_result_for_editor, suggest_file_name,
@@ -484,23 +484,25 @@ impl Workbench {
     pub(super) fn search_editor_line_decorations(&self, editor: &OpenEditor, index: usize, char_width: f32) -> Vec<Div> {
         let Some(search_editor) = self.search_editors.get(&editor.document().path).filter(|_| editor.document().scheme == SEARCH_EDITOR_SCHEME) else { return Vec::new() };
         let text = &editor.document().lines[index];
-        let tab_size = editor.document().indentation.tab_size;
-        let x = |utf16: usize| column_x(text, char_column(text, utf16 - 1), tab_size) * char_width;
+        let layout = editor.line_layout(index);
         let background = self.theme.color("searchEditor.findMatchBackground");
         let border = self.theme.color("searchEditor.findMatchBorder");
         let mut boxes = Vec::new();
         for range in search_editor.match_ranges.iter().filter(|range| range.start_line <= index + 1 && index + 1 <= range.end_line) {
-            let start = if range.start_line == index + 1 { x(range.start_column) } else { 0. };
-            let end = if range.end_line == index + 1 { x(range.end_column) } else { x(utf16_len(text) + 1) };
-            let mut decoration = div().absolute().top_0().h_full().left(px(start)).w(px(end - start));
-            if let Some(background) = background {
-                decoration = decoration.bg(background);
+            let start = if range.start_line == index + 1 { char_column(text, range.start_column - 1) } else { 0 };
+            let end = if range.end_line == index + 1 { char_column(text, range.end_column - 1) } else { text.chars().count() };
+            for (left, right) in layout.ranges(start, end) {
+                let (start, end) = (left * char_width, right * char_width);
+                let mut decoration = div().absolute().top_0().h_full().left(px(start)).w(px(end - start));
+                if let Some(background) = background {
+                    decoration = decoration.bg(background);
+                }
+                // The high contrast border is dashed: GPUI has no dotted border.
+                if let Some(border) = border {
+                    decoration = decoration.border_1().border_color(border).when(self.theme.kind.is_high_contrast(), |decoration| decoration.border_dashed());
+                }
+                boxes.push(decoration);
             }
-            // The high contrast border is dashed: GPUI has no dotted border.
-            if let Some(border) = border {
-                decoration = decoration.border_1().border_color(border).when(self.theme.kind.is_high_contrast(), |decoration| decoration.border_dashed());
-            }
-            boxes.push(decoration);
         }
         boxes
     }

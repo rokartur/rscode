@@ -20,7 +20,7 @@ use crate::commands::Outcome;
 use crate::editor::find::controller::{AutoFindInSelection, FindController, FindOptions, FocusAction, QueryOptions, SeedFromSelection};
 use crate::editor::find::multicursor::{self, MultiCursorContext, SelectionHighlightOptions, SelectionHighlightQuery};
 use crate::editor::find::state::{MATCHES_LIMIT, NewFindState};
-use crate::editor::{ContentChanged, OpenEditor, Position, Selection, Viewport, expand_tabs, column_x, word_operations};
+use crate::editor::{ContentChanged, OpenEditor, Position, Selection, Viewport, expand_tabs, word_operations};
 use crate::history::HistoryNavigator;
 use crate::input_box::InputBox;
 use crate::main_thread_quick_open::Owner;
@@ -723,8 +723,7 @@ impl Workbench {
         if start_top >= FIND_INPUT_AREA_HEIGHT {
             return false;
         }
-        let tab_size = editor.document().indentation.tab_size;
-        let left = |position: Position| column_x(&editor.document().lines[position.line], position.column, tab_size) * self.editors.viewport.char_width - editor.scroll.left;
+        let left = |position: Position| editor.segment_pixel_left(editor.segment(editor.position_view_line(position, false)), position.column, self.editors.viewport.char_width) - editor.scroll.left;
         let widget_left = self.find.widget_left.get();
         end.line > start.line || left(start) > widget_left || left(end) > widget_left
     }
@@ -778,24 +777,26 @@ impl Workbench {
         let layout = editor.line_layout(index);
         let byte = |column: usize| expand_tabs(&text.chars().take(column).collect::<String>(), tab_size).len();
         let first = matches.partition_point(|range| range.end.line < index);
-        let mut current = None;
+        let mut current = Vec::new();
         for (match_index, range) in matches.iter().enumerate().skip(first).take_while(|(_, range)| range.start.line <= index) {
             let Some((start, end, line_break)) = selected_columns(Selection { anchor: range.start, head: range.end }, index, text) else { continue };
             let is_current = highlighted == Some(match_index);
-            // `linesVisibleRangesForRange` includes the line break for `findMatch` only.
-            let (left, right) = layout.range(start, end);
-            let (left, right) = (left * char_width, right * char_width + if line_break && !is_current { char_width } else { 0. });
-            let decoration = div().absolute().top_0().h_full().left(px(left)).w(px(right - left));
-            let (decoration, foreground) = match is_current {
-                true => (bordered(decoration, self.theme.color("editor.findMatchBackground"), self.theme.color("editor.findMatchBorder"), 2.), "editor.findMatchForeground"),
-                false => (bordered(decoration, self.theme.color("editor.findMatchHighlightBackground"), self.theme.color("editor.findMatchHighlightBorder"), 1.), "editor.findMatchHighlightForeground"),
+            let (background, border, foreground, width) = if is_current {
+                ("editor.findMatchBackground", "editor.findMatchBorder", "editor.findMatchForeground", 2.)
+            } else {
+                ("editor.findMatchHighlightBackground", "editor.findMatchHighlightBorder", "editor.findMatchHighlightForeground", 1.)
             };
             if let Some(color) = self.theme.color(foreground) {
                 text_colors.push((byte(start)..byte(end), HighlightStyle::from(color)));
             }
-            match is_current {
-                true => current = Some(decoration),
-                false => boxes.push(decoration),
+            let mut spans = layout.ranges(start, end);
+            if line_break && !is_current && let Some(last) = spans.last_mut() {
+                last.1 += 1.;
+            }
+            for (left, right) in spans {
+                let decoration = div().absolute().top_0().h_full().left(px(left * char_width)).w(px((right - left) * char_width));
+                let target = if is_current { &mut current } else { &mut boxes };
+                target.push(bordered(decoration, self.theme.color(background), self.theme.color(border), width));
             }
         }
         boxes.extend(current);

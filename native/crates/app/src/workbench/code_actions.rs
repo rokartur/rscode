@@ -18,7 +18,7 @@ use super::action_widget::Anchor;
 use super::editor_message::MessagePart;
 use crate::action_list::{Item, ItemKind};
 use crate::commands::Outcome;
-use crate::editor::{OpenEditor, Position, Selection, char_column, expand_tabs, utf16_column, column_x};
+use crate::editor::{OpenEditor, Position, Selection, char_column, expand_tabs, utf16_column};
 use crate::language_features::Candidate;
 use crate::markers::{Marker, ReadOptions};
 
@@ -730,9 +730,9 @@ impl Workbench {
         self.action_widget.content_left.set(content_left);
         let lightbulb = self.code_actions.lightbulb.as_ref().filter(|lightbulb| lightbulb.model_id == editor.model_id)?;
         let column = lightbulb.column?;
-        let text = &editor.document().lines[lightbulb.line];
-        let left = column_x(text, column, editor.document().indentation.tab_size) * char_width - editor.scroll.left + content_left;
-        let top = editor.line_top(editor.view_line(lightbulb.line), self.editors.viewport) - editor.scroll.top;
+        let view = editor.position_view_line(Position::new(lightbulb.line, column), false);
+        let left = editor.segment_pixel_left(editor.segment(view), column, char_width) - editor.scroll.left + content_left;
+        let top = editor.line_top(view, self.editors.viewport) - editor.scroll.top;
         let line_height = self.editors.viewport.line_height;
         let icon = self.icon(lightbulb.icon, 16., 16., self.color(lightbulb.color));
         let widget = div()
@@ -970,14 +970,15 @@ impl Workbench {
         }
         let border = self.theme.color("editor.findMatchHighlightBorder");
         let mut highlights = Vec::new();
+        let layout = editor.line_layout(index);
         for (from, to) in columns {
-            let (left, right) = editor.line_layout(index).range(from, to);
-            let (left, right) = (left * char_width, right * char_width);
-            let mut highlight = div().absolute().top_0().h_full().left(px(left)).w(px(right - left)).bg(self.color("editor.findMatchHighlightBackground"));
-            if let Some(border) = border {
-                highlight = highlight.border_1().border_color(border);
+            for (left, width) in layout.pixel_spans(from, to, char_width) {
+                let mut highlight = div().absolute().top_0().h_full().left(px(left)).w(px(width)).bg(self.color("editor.findMatchHighlightBackground"));
+                if let Some(border) = border {
+                    highlight = highlight.border_1().border_color(border);
+                }
+                highlights.push(highlight);
             }
-            highlights.push(highlight);
         }
         highlights
     }

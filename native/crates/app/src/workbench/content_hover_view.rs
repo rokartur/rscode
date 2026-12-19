@@ -35,18 +35,21 @@ const BOTTOM_HEIGHT: f32 = 24.;
 impl Workbench {
     /// contentHoverRendered.ts `_createEditorDecorations`: `.hoverHighlight` over the union of the parts' ranges on
     /// model line `index`.
-    pub(super) fn content_hover_highlight(&self, editor: &OpenEditor, index: usize, char_width: f32) -> Option<Div> {
-        let shown = self.content_hover.shown.as_ref().filter(|shown| shown.anchor.model_id == editor.model_id)?;
-        let (start, end) = highlight_range(&shown.parts)?;
+    pub(super) fn content_hover_highlight(&self, editor: &OpenEditor, index: usize, char_width: f32) -> Vec<Div> {
+        let Some(shown) = self.content_hover.shown.as_ref().filter(|shown| shown.anchor.model_id == editor.model_id) else { return Vec::new() };
+        let Some((start, end)) = highlight_range(&shown.parts) else { return Vec::new() };
         if index < start.line || index > end.line {
-            return None;
+            return Vec::new();
         }
         let text = &editor.document().lines[index];
         let from = if index == start.line { start.column } else { 0 };
         let to = if index == end.line { end.column } else { text.chars().count() };
-        let (left, right) = editor.line_layout(index).range(from, to);
-        let (left, right) = (left * char_width, right * char_width);
-        Some(div().absolute().top_0().h_full().left(px(left)).w(px(right - left)).bg(self.color("editor.hoverHighlightBackground")))
+        self.hover_highlight_boxes(editor, index, from, to, char_width)
+    }
+
+    pub(super) fn hover_highlight_boxes(&self, editor: &OpenEditor, index: usize, from: usize, to: usize, char_width: f32) -> Vec<Div> {
+        let background = self.color("editor.hoverHighlightBackground");
+        editor.line_layout(index).pixel_spans(from, to, char_width).map(|(left, width)| div().absolute().top_0().h_full().left(px(left)).w(px(width)).bg(background)).collect()
     }
 
     /// The widget over the text area: at the anchor's start, pulled toward the parts' start (`showAtSecondaryPosition`),

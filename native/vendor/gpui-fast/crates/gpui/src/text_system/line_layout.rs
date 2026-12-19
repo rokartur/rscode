@@ -16,8 +16,11 @@ use std::{
 
 use super::LineWrapper;
 
+mod geometry;
+pub use geometry::LineGeometry;
+
 /// A laid out and styled line of text
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub struct LineLayout {
     /// The font size for this line
     pub font_size: Pixels,
@@ -282,15 +285,13 @@ impl LineLayout {
             }
         }
 
-        if self.len == 1 {
-            if x > self.width / 2. {
-                return 1;
-            } else {
-                return 0;
-            }
+        // The trailing edge has no glyph of its own. Compare it to the last
+        // origin just as we compare the two edges of every interior glyph.
+        if x - prev_x <= self.width - x {
+            prev_index
+        } else {
+            self.len
         }
-
-        self.len
     }
 
     /// The x position of the character at the given index
@@ -1109,6 +1110,15 @@ mod tests {
             index,
             is_emoji: false,
         }
+    }
+
+    #[test]
+    fn closest_boundary_in_the_last_multibyte_character() {
+        let mut layout = make_layout(vec![glyph_at(0., 0)]);
+        layout.len = "中".len();
+        layout.width = px(16.);
+        assert_eq!(layout.closest_index_for_x(px(4.)), 0);
+        assert_eq!(layout.closest_index_for_x(px(12.)), "中".len());
     }
 
     #[test]

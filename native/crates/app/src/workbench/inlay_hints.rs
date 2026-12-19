@@ -10,6 +10,8 @@ use gpui::{AnyElement, Context, Modifiers, MouseButton, MouseDownEvent, Task, Wi
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::editor_view::font_info::{EditorTextStyle, resolve_family};
+use super::editor_view::text_decorations::label_advance;
 use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::commands::Outcome;
@@ -72,6 +74,28 @@ struct HintItem {
 struct RenderedPart {
     text: String,
     index: usize,
+}
+
+impl RenderedPart {
+    // A wrapped label paints each piece in a separate span. Shape those same slices, since a cut can
+    // change a ligature or the contextual width of punctuation.
+    fn pieces(&self, offset: &mut usize, splits: &[usize]) -> impl Iterator<Item = &str> {
+        let mut ends = Vec::new();
+        if !splits.is_empty() {
+            for (byte, _) in self.text.char_indices() {
+                if byte > 0 && splits.binary_search(offset).is_ok() {
+                    ends.push(byte);
+                }
+                *offset += 1;
+            }
+        }
+        let mut start = 0;
+        ends.into_iter().chain([self.text.len()]).map(move |end| {
+            let piece = &self.text[start..end];
+            start = end;
+            piece
+        })
+    }
 }
 
 impl Workbench {
@@ -338,7 +362,7 @@ impl Workbench {
     fn render_inlay_hints(&mut self, items: Vec<HintItem>) {
         let Some(model_id) = self.inlay_hints.model_id else { return };
         let Some(editor) = hint_editor(&self.editors, model_id) else { return };
-        let layout = self.inlay_hint_layout(editor);
+        let layout = self.inlay_hint_layout(editor, self.editor_font_size(editor));
         let fixed = self.fixed_inlay_hint_lengths(&items);
         let mut injections = Vec::new();
         let mut rendered = HashMap::new();
@@ -430,25 +454,65 @@ impl Workbench {
         fixed
     }
 
-    fn inlay_hint_layout(&self, editor: &OpenEditor) -> HintLayout {
-        let editor_font_size = self.editor_font_size(editor);
+    fn inlay_hint_layout(&self, editor: &OpenEditor, editor_font_size: f32) -> HintLayout {
+        let document = editor.document();
+        let overrides = config::configuration::Overrides { resource: Some(&document.path), override_identifier: Some(&document.language_id) };
+        let settings = self.settings.lock().unwrap();
+        let option = |key: &str| settings.get_value(Some(key), &overrides).unwrap_or(Value::Null);
         // `_getLayoutInfo`: the editor's font size when the setting is under 5 or over the editor's.
-        let size = self.suggest_setting(editor, "editor.inlayHints.fontSize").as_f64().unwrap_or(0.) as f32;
+        let size = option("editor.inlayHints.fontSize").as_f64().unwrap_or(0.) as f32;
         let font_size = if size < 5. || size > editor_font_size { editor_font_size } else { size };
-        let family = self.suggest_setting(editor, "editor.inlayHints.fontFamily");
-        let family = family.as_str().filter(|family| !family.is_empty()).unwrap_or(self.editor_font_family(editor)).to_owned();
-        let padding = self.suggest_setting(editor, "editor.inlayHints.padding") == json!(true);
-        let maximum_length = self.suggest_setting(editor, "editor.inlayHints.maximumLength").as_u64().unwrap_or(43) as usize;
+        let family = match option("editor.inlayHints.fontFamily") {
+            Value::String(name) if !name.is_empty() => Some(name),
+            _ => None,
+        };
+        let padding = option("editor.inlayHints.padding") == true;
+        let maximum_length = option("editor.inlayHints.maximumLength").as_u64().unwrap_or(43) as usize;
         HintLayout { font_size, editor_font_size, family, padding, maximum_length }
+    }
+
+    pub(super) fn measured_inlay_hint(&self, editor: &OpenEditor, injection: &InjectedText, style: &EditorTextStyle, window: &Window) -> Option<(f32, f32)> {
+        let item = self.inlay_hints.items.get(injection.id)?;
+        let parts = self.inlay_hints.rendered.get(&injection.id)?;
+        let layout = self.inlay_hint_layout(editor, style.size);
+        let font = layout.font(style, window);
+        let line = injection.position.line;
+        let mut splits = Vec::new();
+        if !editor.hint_splits(line).is_empty() {
+            let index = editor.injected_text_on(line).iter().position(|other| other.owner == InjectionOwner::InlayHint && other.id == injection.id)?;
+            splits.extend(editor.hint_splits(line).iter().filter(|(split, _)| *split == index).map(|(_, column)| *column));
+        }
+        let mut width = self.inlay_hint_padding_px(&item.hint, &layout);
+        let padding = if layout.padding { (layout.font_size / 4.).floor().max(1.) } else { 0. };
+        let (mut last, mut offset) = (0., 0);
+        for (index, part) in parts.iter().enumerate() {
+            for (piece, text) in part.pieces(&mut offset, &splits).enumerate() {
+                let (advance, trailing) = label_advance(text, &font, layout.font_size, window);
+                width += advance;
+                last = trailing;
+                // Each additional piece receives its part's padding, including both sides for a one-part hint.
+                if piece > 0 {
+                    if index == 0 { width += padding; }
+                    if index + 1 == parts.len() { width += padding; }
+                }
+            }
+        }
+        if item.hint["paddingRight"] == true {
+            last = (layout.font_size / 3.).floor();
+        } else {
+            last += padding;
+        }
+        Some((width, last))
     }
 
     /// The hint `id` drawn in the gap its injected text leaves: each label part a span in the hint font with the
     /// kind's colors, the active part underlined, a link under the trigger modifier. `splits` are the label chars
     /// the word wrap breaks before.
-    pub(super) fn inlay_hint_element(&self, editor: &OpenEditor, id: usize, splits: &[usize], left: f32, line_height: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn inlay_hint_element(&self, editor: &OpenEditor, id: usize, splits: &[usize], left: f32, line_height: f32, style: &EditorTextStyle, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let item = self.inlay_hints.items.get(id)?;
         let parts = self.inlay_hints.rendered.get(&id)?;
-        let layout = self.inlay_hint_layout(editor);
+        let layout = self.inlay_hint_layout(editor, style.size);
+        let font = layout.font(style, window);
         let hint = &item.hint;
         let (foreground, background) = match hint["kind"].as_u64() {
             Some(1) => ("editorInlayHint.typeForeground", "editorInlayHint.typeBackground"),
@@ -464,7 +528,7 @@ impl Workbench {
         let link_modifier = self.link_modifier(self.inlay_hints.modifiers);
         let content_height = layout.font_size * 1.164;
         let height = content_height + if layout.padding { 2. } else { 0. };
-        let mut row = div().absolute().left(px(left)).top(px(((line_height - height) / 2.).round())).h(px(height)).flex().items_center().whitespace_nowrap();
+        let mut row = div().absolute().left(px(left)).top(px(((line_height - height) / 2.).round())).h(px(height)).flex().items_center().whitespace_nowrap().font(font).text_size(px(layout.font_size));
         if hint["paddingLeft"] == json!(true) {
             row = row.child(div().w(px(whitespace)).flex_none());
         }
@@ -474,26 +538,18 @@ impl Workbench {
             let label_part = label_part(hint, part.index);
             let is_link = !label_part["command"].is_null() || !label_part["location"].is_null();
             let active = is_link && self.inlay_hints.active_part == Some((id, part.index));
-            // A wrap inside the part cuts its span in two, each with the part's padding (`hint_split_padding`).
-            let chars: Vec<char> = part.text.chars().collect();
-            let mut cuts: Vec<usize> = splits.iter().filter(|&&split| split > part_start && split < part_start + chars.len()).map(|split| split - part_start).collect();
-            cuts.insert(0, 0);
-            cuts.push(chars.len());
-            part_start += chars.len();
-            for (piece, range) in cuts.windows(2).enumerate() {
+            for (piece, text) in part.pieces(&mut part_start, splits).enumerate() {
                 let mut span = div()
                     .id(("inlay-hint", (id * 1000 + part.index) * 100 + piece))
                     .h_full()
                     .flex()
                     .items_center()
-                    .font_family(layout.family.clone())
-                    .text_size(px(layout.font_size))
                     .text_color(if active && link_modifier { active_link } else { foreground })
                     .when_some(background, |span, background| span.bg(background))
                     .when(active, |span| span.underline())
                     .when(has_edits, |span| span.cursor_default())
                     .when(active && link_modifier, |span| span.cursor_pointer())
-                    .child(chars[range[0]..range[1]].iter().collect::<String>());
+                    .child(text.to_owned());
                 if layout.padding {
                     let (first, last) = (position == 0, position + 1 == count);
                     span = span.when(first, |span| span.pl(px(side_padding)).rounded_l(px(radius))).when(last, |span| span.pr(px(side_padding)).rounded_r(px(radius)));
@@ -658,9 +714,21 @@ impl Workbench {
 struct HintLayout {
     font_size: f32,
     editor_font_size: f32,
-    family: String,
+    family: Option<String>,
     padding: bool,
     maximum_length: usize,
+}
+
+impl HintLayout {
+    fn font(&self, style: &EditorTextStyle, window: &Window) -> gpui::Font {
+        let mut font = style.font.clone();
+        if let Some(list) = &self.family {
+            let (family, fallbacks) = resolve_family(list, window);
+            font.family = family.into();
+            font.fallbacks = fallbacks;
+        }
+        font
+    }
 }
 
 fn hint_editor(editors: &crate::editor::EditorGroup, model_id: u32) -> Option<&OpenEditor> {

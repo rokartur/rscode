@@ -693,14 +693,22 @@ impl ContentStyle {
         }
     }
 
-    /// The box of its text in an editor font of `font_size` with chars `char_width` wide.
+    // The host sets decorations even on hidden editors. Keep a provisional width for logical wrapping until
+    // a visible line can use the window's fonts and the actual advances after fallback.
     pub fn layout(&self, font_size: f32, char_width: f32) -> ContentBox {
+        self.layout_with_metrics(font_size, char_width, |size| {
+            let ch = char_width * size / font_size.max(1.);
+            (ch, self.text().chars().count() as f32 * ch)
+        })
+    }
+
+    pub fn layout_with_metrics(&self, font_size: f32, char_width: f32, measure: impl FnOnce(f32) -> (f32, f32)) -> ContentBox {
         let own_font_size = match self.font_size.map(|size| size.px(font_size, char_width, font_size)) {
             // CSS drops a negative size; the cap keeps an extension's glyph raster within the atlas.
             Some(size) if size >= 0. => size.min(font_size * 8.),
             _ => font_size,
         };
-        let own_char_width = char_width * own_font_size / font_size.max(1.);
+        let (own_char_width, text_width) = measure(own_font_size);
         let px = |length: CssLength| length.px(own_font_size, own_char_width, 0.).max(0.);
         let border = self.border.drawn_widths().unwrap_or_default();
         let padding = self.padding.map(px);
@@ -711,7 +719,7 @@ impl ContentStyle {
         let width = match sized(self.width) {
             Some(width) if self.border_box => width.max(frame),
             Some(width) => width + frame,
-            None => self.text().chars().count() as f32 * own_char_width + frame,
+            None => text_width + frame,
         };
         ContentBox { margin_left: margin[3], margin_right: margin[1], width, height: sized(self.height), font_size: own_font_size, char_width: own_char_width, padding }
     }
@@ -969,6 +977,27 @@ mod tests {
         assert!(style.border_box);
         let content = style.layout(10., 6.);
         assert_eq!((content.margin_left, content.width), (30., 8. * 6. + 4. + 2.));
+    }
+
+    #[test]
+    fn content_measures_the_actual_label_but_respects_an_explicit_css_width() {
+        let mut content = ContentStyle {
+            content_text: Some("👩‍💻".into()),
+            font_size: Some(CssLength::Percent(80.)),
+            padding: [CssLength::Px(0.), CssLength::Ch(1.), CssLength::Px(0.), CssLength::Ch(1.)],
+            margin: [CssLength::Px(1.); 4],
+            ..ContentStyle::default()
+        };
+        let measure = |size: f32| {
+            assert_eq!(size, 8.);
+            (5., 17.)
+        };
+        assert_eq!(content.layout_with_metrics(10., 6., measure).advance(), 17. + 10. + 2.);
+        content.inline_block = true;
+        content.width = Some(CssLength::Ch(3.));
+        assert_eq!(content.layout_with_metrics(10., 6., measure).advance(), 15. + 10. + 2.);
+        content.border_box = true;
+        assert_eq!(content.layout_with_metrics(10., 6., measure).advance(), 15. + 2.);
     }
 
     /// The pseudo element exists when `getCSSTextForModelDecorationContentClassName` writes a `content`, so for an

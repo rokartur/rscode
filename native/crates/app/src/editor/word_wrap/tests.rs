@@ -1,4 +1,4 @@
-//! monospaceLineBreaksComputer.test.ts without the injected text cases (the port has no injected text). The
+//! monospaceLineBreaksComputer.test.ts and the projected positions of the resulting view lines. The
 //! incremental cases compare `createLineBreaksFromPreviousLineBreaks` with a fresh computation; the port always
 //! computes fresh, so they check both fresh results.
 
@@ -465,4 +465,141 @@ fn a_wrapped_segment_past_the_last_token_keeps_a_minimap_run() {
     let (shown, runs) = editor.view_line_minimap_data(2, vec![(8, red)]);
     assert_eq!(shown, "x".repeat(10));
     assert_eq!(runs, vec![(10, red)]);
+}
+
+#[test]
+fn measuring_visible_heights_preserves_minimap_snapshots_and_hidden_lines() {
+    let mut starts = ViewStarts { base: Rc::new(vec![0, 1, 1, 1, 3, 4, 5]), changes: None };
+    let original = starts.clone();
+    starts.adjust(0, 2);
+    let first_pass = starts.clone();
+    starts.adjust(3, -1);
+    starts.adjust(5, 1);
+    assert_eq!(original.at(6), 5);
+    assert_eq!(first_pass.at(6), 7);
+    assert_eq!((0..=6).map(|i| starts.at(i)).collect::<Vec<_>>(), [0, 3, 3, 3, 4, 5, 7]);
+    assert_eq!((0..=7).map(|i| starts.model_line(i)).collect::<Vec<_>>(), [0, 0, 0, 3, 4, 5, 5, 5]);
+}
+
+#[gpui::test]
+fn measured_rows_rewrap_only_when_their_inputs_change(cx: &mut gpui::TestAppContext) {
+    use crate::editor::shaped::{Piece, ShapedText};
+    use gpui::{LineGeometry, TextRun, WindowTextSystem, font, px};
+
+    let system = WindowTextSystem::new(cx.text_system().clone());
+    let measured = |text: &'static str, extra: f32, generation: usize, wraps: Vec<usize>| {
+        let base = TextRun { len: text.len(), font: font("Lilex"), ..Default::default() };
+        let mut line = system.shape_line(text.into(), px(16.), std::slice::from_ref(&base), None);
+        let mut geometry = LineGeometry::new(&line, text);
+        let char_width = f32::from(line.width()) / text.chars().count() as f32;
+        geometry.adjust_spacing(&mut line, &[(0, px(0.), px(char_width * extra))]);
+        let pieces = vec![Piece { columns: 0..text.chars().count(), left: 0., line, geometry }];
+        let bytes = text.char_indices().map(|(byte, _)| byte).chain([text.len()]).collect();
+        let mut layout = LineLayout::new(text, 4, []);
+        layout.shaped = Some(Box::new(ShapedText { bytes, pieces, char_width, highlights: Vec::new(), base, size: 16., generation, letter_spacing: 0., two_cells: false, wraps }));
+        Rc::new(layout)
+    };
+
+    // A wide first glyph must affect point hits and wrapping, never the keyboard's target column.
+    let mut group = editor("WW\niiiii", 80);
+    let active = group.active_mut().unwrap();
+    let version = active.text_model().version_id;
+    let tab_size = active.document().indentation.tab_size;
+    let layouts = active.layouts.get_mut();
+    layouts.version = version;
+    layouts.tab_size = tab_size;
+    layouts.rows.insert(0, measured("WW", 1., 0, vec![]));
+    assert_eq!(active.segment_column(0, 0.75).0, Position::new(0, 0));
+    for _ in 0..2 {
+        active.set_selections(vec![Selection::caret(Position::new(0, 1))]);
+        active.move_vertically(true, false);
+        assert_eq!(active.selection().head, Position::new(1, 1));
+        active.move_vertically(false, false);
+        assert_eq!(active.selection().head, Position::new(0, 1));
+        active.layouts.get_mut().rows.clear();
+    }
+
+    let mut group = editor("Wii\nx", 3);
+    let active = group.active_mut().unwrap();
+    let options = active.word_wrap.options.clone();
+    let version = active.text_model().version_id;
+    let tab_size = active.document().indentation.tab_size;
+    let layouts = active.layouts.get_mut();
+    layouts.version = version;
+    layouts.tab_size = tab_size;
+    layouts.rows.insert(0, measured("Wii", 1., 0, vec![]));
+    assert_eq!(active.view_line_count(), 2);
+    assert!(active.configure_wrapping(options.clone(), true));
+    assert_eq!(active.word_wrap.line_offsets(0), [2, 3]);
+    assert_eq!(active.view_line(1), 2);
+    assert!(!active.configure_wrapping(options.clone(), true));
+    // The same style shaped in separate pieces must not cause a reflow loop.
+    active.layouts.get_mut().rows.insert(0, measured("Wii", 0., 0, vec![2, 3]));
+    assert!(!active.configure_wrapping(options.clone(), true));
+    assert_eq!(active.view_line_count(), 3);
+    active.layouts.get_mut().rows.insert(0, measured("Wii", 0., 1, vec![2, 3]));
+    assert!(active.configure_wrapping(options.clone(), true));
+    assert_eq!(active.view_line_count(), 2);
+
+    let mut group = editor("e\u{301}x", 1);
+    let active = group.active_mut().unwrap();
+    let options = active.word_wrap.options.clone();
+    let version = active.text_model().version_id;
+    let tab_size = active.document().indentation.tab_size;
+    active.layouts.get_mut().version = version;
+    active.layouts.get_mut().tab_size = tab_size;
+    active.layouts.get_mut().rows.insert(0, measured("e\u{301}x", 0., 0, vec![]));
+    assert!(active.configure_wrapping(options.clone(), true));
+    assert_eq!(active.word_wrap.line_offsets(0), [2, 3], "an oversized grapheme stays intact");
+    assert!(active.configure_wrapping(options, false));
+    assert_eq!(active.word_wrap.line_offsets(0), [1, 2, 3], "simple wrapping keeps its own column rules");
+}
+
+#[test]
+fn simple_breaks_keep_their_place_inside_measured_injections() {
+    use crate::editor::injected_text::InjectionOwner;
+    let mut group = editor("abcdefghijklmnop", 4);
+    let active = group.active_mut().unwrap();
+    let item = |id, text: &str| InjectedText {
+        position: Position::default(), columns: text.len() as f32, content: text.into(),
+        wrap: WrapWidth::Chars, owner: InjectionOwner::DecorationContent, id, at_range_start: true,
+    };
+    active.set_injected_text(InjectionOwner::DecorationContent, vec![item(0, "iiii"), item(1, "iiiiiiii")]);
+    let stale = active.segment(3);
+    let mut layout = active.unshaped_layout(0, None);
+    layout.set_injection_width(0, 2., 0.5);
+    layout.set_injection_width(1, 2., 0.25);
+    assert!(stale.end_x(&layout) >= stale.start_x(&layout));
+    let version = active.text_model().version_id;
+    let tab_size = active.document().indentation.tab_size;
+    let layouts = active.layouts.get_mut();
+    layouts.version = version;
+    layouts.tab_size = tab_size;
+    layouts.rows.insert(0, Rc::new(layout));
+    let layout = active.line_layout(0);
+    let edges = (0..4).map(|i| {
+        let segment = active.segment(i);
+        (segment.start_x(&layout), segment.end_x(&layout))
+    }).collect::<Vec<_>>();
+    assert_eq!(edges, [(0., 2.), (2., 3.), (3., 4.), (4., 8.)]);
+    assert_eq!(active.segment_column(3, 1.).0, Position::new(0, 1));
+    assert_eq!(active.wrapped_line_width(3), Some(4.));
+}
+
+#[test]
+fn moving_vertically_counts_the_visible_part_of_a_wrapped_hint() {
+    use crate::editor::injected_text::InjectionOwner;
+    let mut group = editor("ab xy\n1234567890", 10);
+    let active = group.active_mut().unwrap();
+    let hint = InjectedText {
+        position: Position::new(0, 3), columns: 4.5, content: "cccc dddd".into(),
+        wrap: WrapWidth::Chars, owner: InjectionOwner::InlayHint, id: 0, at_range_start: true,
+    };
+    active.set_injected_text(InjectionOwner::InlayHint, vec![hint]);
+    // Second view line is "ddddxy". The hint's remaining four characters draw two cells.
+    active.set_selections(vec![Selection::caret(Position::new(0, 4))]);
+    active.move_vertically(true, false);
+    assert_eq!(active.selection().head, Position::new(1, 5));
+    active.move_vertically(false, false);
+    assert_eq!(active.selection().head, Position::new(0, 4));
 }

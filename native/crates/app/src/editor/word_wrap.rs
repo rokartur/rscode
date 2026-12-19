@@ -105,6 +105,16 @@ pub struct LineBreaks {
     pub visible_columns: Vec<f64>,
     pub wrapped_indent: usize,
     pub hint_splits: Vec<(usize, usize)>,
+    // A break inside a virtual label keeps its logical position when the selected font changes.
+    cuts: Vec<InjectionCut>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct InjectionCut {
+    segment: usize,
+    chars: usize,
+    past: usize,
+    fraction: f32,
 }
 
 impl LineBreaks {
@@ -113,6 +123,11 @@ impl LineBreaks {
     pub fn segment_of(&self, column: usize) -> usize {
         let breaks = self.offsets.iter().zip(&self.injected);
         breaks.take_while(|&(&offset, &injected)| offset < column || (offset == column && injected == 0.)).count().min(self.offsets.len() - 1)
+    }
+
+    fn injection_cut(&self, segment: usize) -> Option<&InjectionCut> {
+        let i = self.cuts.partition_point(|cut| cut.segment < segment);
+        self.cuts.get(i).filter(|cut| cut.segment == segment)
     }
 
     /// Where view line `segment` starts: its char column and the drawn width of the injected text there before it.
@@ -131,8 +146,7 @@ struct Unit<'a> {
     wrap_width: Option<f64>,
     /// The drawn width of an injected unit: its own, or its share of the injection's text width.
     drawn: Option<f64>,
-    /// The drawn width of the injected units at `column` before this one.
-    injected_before: f64,
+    injection: usize,
     /// A hint's label char after its first: the injection's index on the line, the char's index, and the padding a
     /// wrap before it adds to the piece before and the piece after (`WrapWidth::hint_split_padding`).
     hint_char: Option<(usize, usize, f64, f64)>,
@@ -140,17 +154,15 @@ struct Unit<'a> {
 
 /// `text` with `injections` (by column) applied, as units. An injection's chars share its text width evenly, as a
 /// monospace font draws them at any size.
-fn line_units<'a>(text: &str, injections: &'a [InjectedText]) -> Vec<Unit<'a>> {
+fn line_units<'a>(text: &str, injections: &'a [InjectedText], width: impl Fn(usize, &InjectedText) -> f64) -> Vec<Unit<'a>> {
     let mut units = Vec::new();
     let mut pending = injections.iter().enumerate().peekable();
     for (column, c) in text.chars().map(Some).chain([None]).enumerate() {
-        let mut injected_before = 0.;
-        let mut push = |units: &mut Vec<Unit<'a>>, c, fixed, wrap_width, drawn: f64| {
-            units.push(Unit { column, c, fixed, wrap_width, drawn: Some(drawn), injected_before, hint_char: None });
-            injected_before += drawn;
-        };
         while let Some((injection_index, injection)) = pending.next_if(|(_, injection)| injection.position.column == column) {
-            let (columns, chars) = (injection.columns as f64, injection.content.chars().count());
+            let push = |units: &mut Vec<Unit<'a>>, c, fixed, wrap_width, drawn: f64| {
+                units.push(Unit { column, c, fixed, wrap_width, drawn: Some(drawn), injection: injection_index, hint_char: None });
+            };
+            let (columns, chars) = (width(injection_index, injection), injection.content.chars().count());
             match injection.wrap {
                 WrapWidth::Fixed => push(&mut units, None, injection.content.as_str(), Some(columns), columns),
                 WrapWidth::Chars if chars == 0 => push(&mut units, None, "", Some(0.), columns),
@@ -178,7 +190,7 @@ fn line_units<'a>(text: &str, injections: &'a [InjectedText]) -> Vec<Unit<'a>> {
             }
         }
         if c.is_some() {
-            units.push(Unit { column, c, fixed: "", wrap_width: None, drawn: None, injected_before, hint_char: None });
+            units.push(Unit { column, c, fixed: "", wrap_width: None, drawn: None, injection: usize::MAX, hint_char: None });
         }
     }
     units
@@ -190,7 +202,7 @@ fn line_units<'a>(text: &str, injections: &'a [InjectedText]) -> Vec<Unit<'a>> {
 /// upstream counts UTF-16 units: a char past U+FFFF is one char here and two units there, and both never split it.
 /// `injections` are the line's injected text, by column.
 pub fn line_breaks(classifier: &Classifier, text: &str, options: &WrapOptions, injections: &[InjectedText]) -> Option<LineBreaks> {
-    let units = line_units(text, injections);
+    let units = line_units(text, injections, |_, injection| injection.columns as f64);
     if units.len() <= 1 {
         return None;
     }
@@ -263,27 +275,142 @@ pub fn line_breaks(classifier: &Classifier, text: &str, options: &WrapOptions, i
         }
         prev_class = class;
     }
+    projected_breaks(&units, model_chars.len(), breaks, visible_columns, visible, wrapped_indent)
+}
+
+/// domLineBreaksComputer.ts uses the rendered line. Walk the same insertion
+/// points used for painting in source order: a direction change can jump
+/// across the line, so subtract the two edges of each grapheme individually.
+fn measured_breaks(text: &str, options: &WrapOptions, injections: &[InjectedText], layout: &LineLayout, previous: &[(usize, usize)]) -> Option<LineBreaks> {
+    use icu_segmenter::{GraphemeClusterSegmenter, LineSegmenter, options::{LineBreakOptions, LineBreakWordOption}};
+
+    let shaped = layout.shaped.as_ref()?;
+    let cell = shaped.char_width as f64;
+    let first_width = (options.column as f64 * cell).round() / cell;
+    if layout.width() as f64 <= first_width {
+        return None;
+    }
+    let mut widths = vec![0.; shaped.bytes.len() - 1];
+    for piece in &shaped.pieces {
+        let mut column = piece.columns.start;
+        let origin = shaped.bytes[column];
+        let mut stops = piece.geometry.stops().peekable();
+        while let Some((byte, x, _)) = stops.next() {
+            let Some(&(_, _, right)) = stops.peek() else { break };
+            while column + 1 < piece.columns.end && shaped.bytes[column + 1] <= origin + byte {
+                column += 1;
+            }
+            // A tab's expanded spaces share a single model column.
+            widths[column] += f64::from((right - x).abs()) / cell;
+        }
+    }
+
+    let units = line_units(text, injections, |index, injection| {
+        // Reapplying a split must not add the previous frame's padding again.
+        let padding: f32 = previous.iter().filter(|(i, _)| *i == index).map(|(_, at)| {
+            let (right, left) = injection.wrap.hint_split_padding(*at);
+            right + left
+        }).sum();
+        (layout.injection_width(index) - padding).max(0.) as f64
+    });
+    let combined: Cow<'_, str> = if injections.is_empty() {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(units.iter().map(|unit| unit.c.unwrap_or('\u{fffc}')).collect())
+    };
+    let mut line_options = LineBreakOptions::default();
+    if options.keep_all {
+        line_options.word_option = Some(LineBreakWordOption::KeepAll);
+    }
+    let mut preferred = LineSegmenter::new_dictionary(line_options).segment_str(&combined).peekable();
+    let mut offsets = combined.char_indices().enumerate().peekable();
+    let model_chars: Vec<_> = text.chars().collect();
+    let full_width = if options.two_cell_full_width { 2. } else { options.columns_for_full_width_char };
+    let indent = wrapped_indent_length(&model_chars, options.tab_size, options.column, full_width, options.indent);
+    let mut limit = first_width;
+    let mut visible = 0.;
+    let mut candidate = None;
+    let mut breaks = Vec::new();
+    let mut visible_columns = Vec::new();
+
+    for boundary in GraphemeClusterSegmenter::new().segment_str(&combined).skip(1) {
+        let Some(&(index, (start, _))) = offsets.peek() else { break };
+        while preferred.next_if(|&at| at < start).is_some() {}
+        if preferred.next_if_eq(&start).is_some() {
+            candidate = Some((index, visible));
+        }
+        let before = visible;
+        while let Some((i, _)) = offsets.next_if(|&(_, (at, _))| at < boundary) {
+            let unit = &units[i];
+            visible += unit.drawn.unwrap_or_else(|| widths[unit.column]);
+        }
+        let last_break = breaks.last().copied().unwrap_or(0);
+        if visible > limit && index > last_break {
+            // overflow-wrap: break-word / anywhere. A single oversized
+            // grapheme stays intact even when it cannot fit by itself.
+            let (offset, position) = candidate.take().filter(|&(i, width)| {
+                i > last_break && visible - width <= first_width - indent as f64
+            }).unwrap_or((index, before));
+            breaks.push(offset);
+            visible_columns.push(position);
+            limit = position + first_width - indent as f64;
+        }
+    }
+    projected_breaks(&units, model_chars.len(), breaks, visible_columns, visible, indent)
+}
+
+fn projected_breaks(units: &[Unit<'_>], model_len: usize, breaks: Vec<usize>, mut visible_columns: Vec<f64>, visible: f64, wrapped_indent: usize) -> Option<LineBreaks> {
     if breaks.is_empty() {
         return None;
     }
-    let splits: Vec<usize> = breaks.iter().copied().filter(|&i| units[i].hint_char.is_some()).collect();
-    // The padding the splits at `column` before unit `end` add.
-    let split_padding = |end: usize, column: usize| -> f64 {
-        splits.iter().filter(|&&i| i < end && units[i].column == column).map(|&i| units[i].hint_char.map_or(0., |(_, _, right, left)| right + left)).sum()
-    };
-    let mut offsets = Vec::new();
-    let mut injected = Vec::new();
-    for &i in &breaks {
-        let own_right_side = units[i].hint_char.map_or(0., |(_, _, right, _)| right);
-        offsets.push(units[i].column);
-        injected.push((units[i].injected_before + split_padding(i, units[i].column) + own_right_side) as f32);
+    let mut offsets: Vec<_> = breaks.iter().map(|&i| units[i].column).collect();
+    offsets.push(model_len);
+    let mut injected = vec![0.; offsets.len()];
+    let mut cuts = Vec::new();
+    let mut hint_splits = Vec::new();
+    if units.len() != model_len {
+        // A single pass avoids summing the entire prefix for each split of a long inlay.
+        let mut next = breaks.iter().copied().chain([units.len()]).enumerate().peekable();
+        let mut i = 0;
+        while i < units.len() {
+            if units[i].drawn.is_none() {
+                i += 1;
+                continue;
+            }
+            let column = units[i].column;
+            let (mut chars, mut past, mut width) = (0, 0, 0.);
+            while i < units.len() && units[i].column == column && units[i].drawn.is_some() {
+                let injection = units[i].injection;
+                let start_cut = cuts.len();
+                let mut advance = 0.;
+                while i < units.len() && units[i].injection == injection {
+                    let unit = &units[i];
+                    chars += if unit.c.is_some() { 1 } else { unit.fixed.chars().count() };
+                    advance += unit.drawn.unwrap_or_default();
+                    i += 1;
+                    while next.next_if(|&(_, at)| at < i).is_some() {}
+                    if let Some((segment, _)) = next.next_if(|&(_, at)| at == i) {
+                        let mut left = 0.;
+                        if let Some((owner, at, right, after)) = units.get(i).and_then(|unit| unit.hint_char) {
+                            hint_splits.push((owner, at));
+                            advance += right;
+                            left = after;
+                        }
+                        injected[segment] = (width + advance) as f32;
+                        cuts.push(InjectionCut { segment, chars, past, fraction: advance as f32 });
+                        advance += left;
+                    }
+                }
+                for cut in &mut cuts[start_cut..] {
+                    cut.fraction = if advance > 0. { (cut.fraction / advance as f32).clamp(0., 1.) } else { 1. };
+                }
+                width += advance;
+                past += 1;
+            }
+        }
     }
-    let trailing: f64 = units.iter().filter(|unit| unit.column == model_chars.len()).filter_map(|unit| unit.drawn).sum();
-    offsets.push(model_chars.len());
-    injected.push((trailing + split_padding(units.len(), model_chars.len())) as f32);
     visible_columns.push(visible);
-    let hint_splits = splits.iter().map(|&i| units[i].hint_char.map(|(injection, char, ..)| (injection, char)).expect("a split")).collect();
-    Some(LineBreaks { offsets, injected, visible_columns, wrapped_indent, hint_splits })
+    Some(LineBreaks { offsets, injected, visible_columns, wrapped_indent, hint_splits, cuts })
 }
 
 /// The injected texts on `line`, from all of them by position.
@@ -346,6 +473,81 @@ fn is_dominated_by_long_lines(lines: &[String]) -> bool {
     long > short
 }
 
+/// The minimap keeps a snapshot of the old starts across edits. Refining a
+/// newly visible line's height must not copy or visit every subsequent line.
+/// The simple strategy only pays for the existing flat array.
+#[derive(Clone, Debug)]
+pub(crate) struct ViewStarts {
+    base: Rc<Vec<usize>>,
+    changes: Option<Rc<HeightChanges>>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct HeightChanges {
+    delta: isize,
+    children: [Option<Rc<HeightChanges>>; 2],
+}
+
+impl ViewStarts {
+    fn adjust(&mut self, line: usize, delta: isize) {
+        let (mut start, mut end) = (0, self.base.len() - 1);
+        let mut changes = &mut self.changes;
+        loop {
+            let node = Rc::make_mut(changes.get_or_insert_with(Rc::default));
+            node.delta += delta;
+            if end - start <= 1 { break; }
+            let middle = (start + end) / 2;
+            let right = line >= middle;
+            if right { start = middle; } else { end = middle; }
+            changes = &mut node.children[usize::from(right)];
+        }
+    }
+
+    pub(crate) fn at(&self, line: usize) -> usize {
+        let (mut start, mut end) = (0, self.base.len() - 1);
+        let mut result = self.base[line];
+        let mut changes = self.changes.as_deref();
+        while let Some(node) = changes {
+            if line <= start { break; }
+            if line >= end {
+                result = result.saturating_add_signed(node.delta);
+                break;
+            }
+            let middle = (start + end) / 2;
+            if line >= middle {
+                result = result.saturating_add_signed(node.children[0].as_ref().map_or(0, |l| l.delta));
+                changes = node.children[1].as_deref();
+                start = middle;
+            } else {
+                changes = node.children[0].as_deref();
+                end = middle;
+            }
+        }
+        result
+    }
+
+    fn model_line(&self, view_line: usize) -> usize {
+        let (mut start, mut end) = (0, self.base.len() - 1);
+        let view_line = view_line.min(self.at(end).saturating_sub(1));
+        let mut changes = self.changes.as_deref();
+        let mut preceding = 0;
+        while let Some(node) = changes {
+            if end - start <= 1 { return start; }
+            let middle = (start + end) / 2;
+            let delta = preceding + node.children[0].as_ref().map_or(0, |l| l.delta);
+            if self.base[middle].saturating_add_signed(delta) <= view_line {
+                start = middle;
+                preceding = delta;
+                changes = node.children[1].as_deref();
+            } else {
+                end = middle;
+                changes = node.children[0].as_deref();
+            }
+        }
+        start + self.base[start..end].partition_point(|&at| at.saturating_add_signed(preceding) <= view_line) - 1
+    }
+}
+
 /// One editor's wrapping: the options of its last layout, the line breaks of every model line, and the first view
 /// line of each model line for the folds it was computed with.
 #[derive(Debug, Default)]
@@ -353,7 +555,8 @@ pub struct WordWrap {
     options: Option<WrapOptions>,
     classifier: Option<Classifier>,
     breaks: Vec<Option<LineBreaks>>,
-    starts: RefCell<Option<(Vec<Range<usize>>, Rc<Vec<usize>>)>>,
+    starts: RefCell<Option<(Vec<Range<usize>>, ViewStarts)>>,
+    measured: HashMap<usize, Rc<LineLayout>>,
     /// Toggle Word Wrap's state for the model (toggleWordWrap.ts `transientWordWrapState`, `wordWrapOverride2`).
     pub toggled: Option<bool>,
     /// The selections a move left with these cursor heads at the end of the view line before their wrap point
@@ -380,18 +583,24 @@ pub struct Segment {
 impl Segment {
     /// The x in `layout`, the model line's, where the view line starts.
     pub fn start_x(&self, layout: &LineLayout) -> f32 {
-        layout.x(self.start) + self.start_injected
+        layout.segment_edge(self.start) + self.start_injected
     }
 
     /// The x in `layout` where the view line ends.
     pub fn end_x(&self, layout: &LineLayout) -> f32 {
-        layout.x(self.end) + self.end_injected
+        let end = layout.segment_edge(self.end) + self.end_injected;
+        // Hit testing can still see a segment from the frame before a width or content change.
+        if self.start_injected > 0. { end.max(self.start_x(layout)) } else { end }
     }
 }
 
 impl WordWrap {
     pub fn new(lines: &[String], too_large_for_tokenization: bool) -> Self {
         WordWrap { dominated_by_long_lines: !too_large_for_tokenization && is_dominated_by_long_lines(lines), ..Default::default() }
+    }
+
+    pub(crate) fn line_offsets(&self, line: usize) -> &[usize] {
+        self.breaks.get(line).and_then(Option::as_ref).map_or(&[], |b| &b.offsets)
     }
 
     pub fn options(&self) -> Option<&WrapOptions> {
@@ -404,6 +613,7 @@ impl WordWrap {
             return false;
         }
         self.breaks.clear();
+        self.measured.clear();
         if let Some(options) = &options {
             let classifier = match self.classifier.take() {
                 Some(classifier) if self.options.as_ref().is_some_and(|old| (&old.break_before, &old.break_after) == (&options.break_before, &options.break_after)) => classifier,
@@ -423,6 +633,7 @@ impl WordWrap {
     pub fn lines_replaced(&mut self, lines: &[String], start: usize, end: usize, inserted: usize, injected: &[InjectedText]) {
         let (Some(options), Some(classifier)) = (&self.options, &self.classifier) else { return };
         let new: Vec<_> = (start..start + inserted).map(|index| line_breaks(classifier, &lines[index], options, &line_injections(injected, index))).collect();
+        self.measured.clear();
         self.breaks.splice(start..=end, new);
         self.starts.take();
     }
@@ -436,6 +647,7 @@ impl WordWrap {
     /// `onModelDecorationsChanged` with injected text: line `line` breaks again.
     pub fn line_injections_changed(&mut self, lines: &[String], line: usize, injected: &[InjectedText]) {
         let (Some(options), Some(classifier)) = (&self.options, &self.classifier) else { return };
+        self.measured.remove(&line);
         self.breaks[line] = line_breaks(classifier, &lines[line], options, &line_injections(injected, line));
         self.starts.take();
     }
@@ -446,13 +658,77 @@ impl WordWrap {
 }
 
 impl OpenEditor {
+    /// Apply settings first so offscreen lines still have a usable projection.
+    /// Refine only visible rows whose shaping inputs changed. The layout pass
+    /// schedules another paint when the projection changes.
+    pub(crate) fn configure_wrapping(&mut self, options: Option<WrapOptions>, advanced: bool) -> bool {
+        let model = self.model.borrow();
+        let lines = &model.document.lines;
+        let layouts = self.layouts.get_mut();
+        let advanced = advanced && options.is_some();
+        let switching = layouts.advanced != advanced;
+        if switching && !advanced {
+            // The same column and font can have different measured breaks.
+            self.word_wrap.breaks.clear();
+        }
+        layouts.advanced = advanced;
+        let wrap = &mut self.word_wrap;
+        let mut changed = wrap.configure(options, lines, &self.injected_text) || switching;
+        if !advanced || layouts.version != model.version_id || layouts.tab_size != model.document.indentation.tab_size {
+            return changed;
+        }
+        let Some(options) = &wrap.options else { return changed };
+        wrap.measured.retain(|index, _| layouts.rows.contains_key(index) && !self.folding.is_hidden(*index));
+        for (&index, layout) in &layouts.rows {
+            let Some(text) = lines.get(index) else { continue };
+            if self.folding.is_hidden(index) { continue; }
+            let Some(shaped) = &layout.shaped else { continue };
+            if wrap.measured.get(&index).is_some_and(|previous| Rc::ptr_eq(previous, layout)) {
+                continue;
+            }
+            let injections = line_injections(&self.injected_text, index);
+            if let Some(previous) = wrap.measured.insert(index, layout.clone())
+                && let Some(old) = &previous.shaped
+                && old.base == shaped.base && old.generation == shaped.generation && old.size == shaped.size
+                && old.char_width == shaped.char_width && old.letter_spacing == shaped.letter_spacing && old.two_cells == shaped.two_cells
+                && old.highlights == shaped.highlights
+                && (old.wraps != shaped.wraps || (0..injections.len()).all(|i| previous.injection_width(i) == layout.injection_width(i)))
+            {
+                // Cutting the line can change contextual glyphs or hint padding.
+                // Never feed that change back into its own break decision.
+                continue;
+            }
+            // A truncated preview does not describe the remainder of a long line.
+            if text.chars().take(shaped.bytes.len()).count() + 1 != shaped.bytes.len() {
+                continue;
+            }
+            let previous = &wrap.breaks[index];
+            let splits = previous.as_ref().map_or(&[][..], |b| b.hint_splits.as_slice());
+            let next = measured_breaks(text, options, injections, layout, splits);
+            if *previous == next {
+                continue;
+            }
+            let old_count = previous.as_ref().map_or(1, |b| b.offsets.len());
+            let new_count = next.as_ref().map_or(1, |b| b.offsets.len());
+            if old_count != new_count && let Some((hidden, starts)) = wrap.starts.get_mut()
+                && folding::hidden_range(hidden, index).is_none()
+            {
+                starts.adjust(index, new_count as isize - old_count as isize);
+            }
+            wrap.breaks[index] = next;
+            wrap.row_ends = None;
+            changed = true;
+        }
+        changed
+    }
+
     /// Whether the view wraps lines (`wrappingInfo.wrappingColumn` is not -1).
     pub fn wraps(&self) -> bool {
         self.word_wrap.options.is_some()
     }
 
     /// The first view line of every model line and the view line count last; a hidden line has none.
-    pub fn view_starts(&self) -> Rc<Vec<usize>> {
+    pub(crate) fn view_starts(&self) -> ViewStarts {
         let hidden = self.folding.hidden();
         if let Some((cached_hidden, starts)) = &*self.word_wrap.starts.borrow()
             && cached_hidden == hidden
@@ -468,26 +744,23 @@ impl OpenEditor {
             }
         }
         starts.push(total);
-        let starts = Rc::new(starts);
+        let starts = ViewStarts { base: Rc::new(starts), changes: None };
         *self.word_wrap.starts.borrow_mut() = Some((hidden.to_vec(), starts.clone()));
         starts
     }
 
     pub(super) fn wrapped_view_line_count(&self) -> usize {
-        *self.view_starts().last().expect("the starts end with the count")
+        self.view_starts().at(self.document().lines.len())
     }
 
     /// The first view line of model line `line`; a hidden line shows on its fold's line.
     pub(super) fn wrapped_view_line(&self, line: usize) -> usize {
         let shown = self.folding.model_line(self.folding.view_line(line));
-        self.view_starts()[shown]
+        self.view_starts().at(shown)
     }
 
     pub(super) fn wrapped_model_line(&self, view_line: usize) -> usize {
-        let starts = self.view_starts();
-        let line_count = self.document().lines.len();
-        let view_line = view_line.min(starts[line_count].saturating_sub(1));
-        starts[..line_count].partition_point(|&start| start <= view_line) - 1
+        self.view_starts().model_line(view_line)
     }
 
     /// The last view line of model line `line`, the first when it does not wrap or is hidden. A line past the end
@@ -520,8 +793,22 @@ impl OpenEditor {
         };
         let index = view_line - self.view_line(line);
         let first = index == 0;
-        let (start, start_injected) = breaks.segment_start(index);
-        let (end, end_injected) = (breaks.offsets[index], breaks.injected[index]);
+        let edge = |i: usize| {
+            let column = breaks.offsets[i];
+            let width = breaks.injected[i];
+            let Some(cut) = breaks.injection_cut(i) else { return (column, width) };
+            // Simple wrapping chooses logical breaks before shaping. Project the split inside
+            // its own label so a wider neighbour at the same column cannot shift it.
+            let layouts = self.layouts.borrow();
+            let Some(layout) = layouts.rows.get(&line).filter(|_| layouts.version == self.text_model().version_id && layouts.tab_size == self.document().indentation.tab_size) else {
+                return (column, width);
+            };
+            let before = layout.cursor_x(column, cut.past);
+            let after = layout.cursor_x(column, cut.past + 1);
+            (column, (before - layout.x(column) + (after - before) * cut.fraction).max(0.))
+        };
+        let (start, start_injected) = if first { (0, 0.) } else { edge(index - 1) };
+        let (end, end_injected) = edge(index);
         let indent = if first { 0 } else { breaks.wrapped_indent };
         Segment { line, start, end, start_injected, end_injected, indent, first, last: index + 1 == breaks.offsets.len() }
     }
@@ -595,7 +882,8 @@ impl OpenEditor {
     /// the injected text at the segment's start is on it.
     pub fn segment_visible_column(&self, segment: Segment, column: usize) -> f32 {
         let layout = self.line_layout(segment.line);
-        segment.indent as f32 + layout.x(column) - segment.start_x(&layout)
+        let trailing = (!segment.last && column == segment.end) || self.layouts.borrow().affinity == Some((Position::new(segment.line, column), true));
+        segment.indent as f32 + layout.caret(column, 0, trailing) - segment.start_x(&layout)
     }
 
     /// viewLine.ts `_readPixelOffset`: a content widget's anchor sits at `Math.round(spaceWidth * visible column)` on a
@@ -618,22 +906,42 @@ impl OpenEditor {
         (Position::new(segment.line, column), !segment.last && column == segment.end)
     }
 
-    /// `MoveOperations.vertical` over view lines: keeps the visible column of the view line, plus the leftover,
-    /// and goes to the document's edge when there is no view line to go to.
-    fn vertical_in_view(&self, position: Position, row_end: bool, leftover: isize, down: bool) -> (Position, isize, bool) {
-        let view_line = self.position_view_line(position, row_end);
-        let segment = self.segment(view_line);
-        let visible = self.segment_visible_column(segment, position.column).round() as isize + leftover;
-        let last = self.last_shown_position();
-        let was_at_edge = if down { position == last } else { position == Position::default() };
-        let (moved, moved_end) = match (down, view_line) {
-            (true, line) if line + 1 >= self.view_line_count() => (last, false),
-            (false, 0) => (Position::default(), false),
-            _ => self.segment_column(if down { view_line + 1 } else { view_line - 1 }, visible.max(0) as f32),
+    // cursorMoveOperations.ts counts the graphemes of the view model, including its
+    // wrapped indent and injected text. Font advances and the viewport cache never enter it.
+    fn vertical_in_view(&self, position: Position, row_end: bool, past: usize, leftover: isize, down: bool) -> (Position, isize, bool) {
+        let document = self.document();
+        let tab_size = document.indentation.tab_size;
+        let row = |view_line| {
+            let segment = self.segment(view_line);
+            let view = cursor::ViewLine::new(&document.lines, &self.injected_text, segment.line);
+            let index = view_line - self.view_line(segment.line);
+            let clipped = |i| self.word_wrap.breaks[segment.line].as_ref().and_then(|b| b.injection_cut(i)).map_or(0, |cut| cut.chars);
+            let start = view.view_column(segment.start, 0) + index.checked_sub(1).map_or(0, clipped);
+            let end = if segment.last { view.view_column(segment.end, usize::MAX) } else { view.view_column(segment.end, 0) + clipped(index) };
+            (segment, view, start..end)
         };
-        let moved_view_line = self.position_view_line(moved, moved_end);
-        let moved_visible = self.segment_visible_column(self.segment(moved_view_line), moved.column).round() as isize;
-        (moved, if was_at_edge { 0 } else { visible - moved_visible }, moved_end)
+        let view_line = self.position_view_line(position, row_end);
+        let (segment, view, bounds) = row(view_line);
+        let origin = view.view_column(position.column, past).clamp(bounds.start, bounds.end);
+        let current = view.part(bounds.clone(), segment.indent);
+        let visible = cursor::visible_column_from_column(&current, segment.indent + origin - bounds.start, tab_size) as isize + leftover;
+        let last = self.last_shown_position();
+        if down && view_line + 1 >= self.view_line_count() {
+            let end = cursor::visible_column_from_column(&current, current.chars().count(), tab_size) as isize;
+            return (last, if position == last { 0 } else { visible - end }, false);
+        }
+        if !down && view_line == 0 {
+            return (Position::default(), if position == Position::default() { 0 } else { visible }, false);
+        }
+        let (next, target, bounds) = row(if down { view_line + 1 } else { view_line - 1 });
+        let content = target.part(bounds.clone(), next.indent);
+        let view_column = cursor::column_from_visible(&content, visible.max(0) as usize, tab_size).max(next.indent);
+        let moved_visible = cursor::visible_column_from_column(&content, view_column, tab_size) as isize;
+        let projected = bounds.start + view_column - next.indent;
+        let (column, normalized) = target.model_column(projected, down);
+        let moved_end = !next.last && projected == bounds.end;
+        let leftover = visible - moved_visible + projected as isize - normalized as isize;
+        (Position::new(next.line, column), leftover, moved_end)
     }
 
     /// `cursorUp`/`cursorDown` with wrapped lines.
@@ -648,7 +956,8 @@ impl OpenEditor {
                 (false, false) => (selection.start(), false),
                 (false, true) => (selection.end(), false),
             };
-            let (head, leftover, row_end) = self.vertical_in_view(from, from_end, head_leftover, down);
+            let past = if from == selection.head { self.head_past_injections(index) } else { 0 };
+            let (head, leftover, row_end) = self.vertical_in_view(from, from_end, past, head_leftover, down);
             if row_end {
                 row_ends.push(head);
             }
@@ -755,6 +1064,9 @@ impl OpenEditor {
         }
         let segment = self.segment(view_line);
         let layout = self.line_layout(segment.line);
+        if segment.first && segment.last {
+            return Some(layout.width());
+        }
         Some(segment.end_x(&layout) - segment.start_x(&layout) + segment.indent as f32)
     }
 }

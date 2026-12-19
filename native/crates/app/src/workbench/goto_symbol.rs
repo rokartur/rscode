@@ -360,24 +360,26 @@ impl Workbench {
     }
 
     /// editor.css `.symbolHighlight` on a line: the go to highlight's part of it.
-    pub(super) fn symbol_highlight(&self, editor: &OpenEditor, index: usize, char_width: f32) -> Option<Div> {
-        let (model_id, start, end, _) = self.goto_symbol.highlight?;
+    pub(super) fn symbol_highlight(&self, editor: &OpenEditor, index: usize, char_width: f32) -> Vec<Div> {
+        let Some((model_id, start, end, _)) = self.goto_symbol.highlight else { return Vec::new() };
         if model_id != editor.model_id || index < start.line || index > end.line {
-            return None;
+            return Vec::new();
         }
         let text = &editor.document().lines[index];
         let from = if start.line == index { start.column } else { 0 };
         let to = if end.line == index { end.column } else { text.chars().count() };
-        let (left, right) = editor.line_layout(index).range(from, to);
-        let (left, width) = (left * char_width, (right - left) * char_width);
-        let mut highlight = div().absolute().top_0().h_full().left(px(left)).w(px(width));
-        if let Some(background) = self.theme.color("editor.symbolHighlightBackground") {
-            highlight = highlight.bg(background);
-        }
-        if let Some(border) = self.theme.color("editor.symbolHighlightBorder") {
-            highlight = highlight.border_1().border_color(border);
-        }
-        Some(highlight)
+        let background = self.theme.color("editor.symbolHighlightBackground");
+        let border = self.theme.color("editor.symbolHighlightBorder");
+        editor.line_layout(index).pixel_spans(from, to, char_width).map(|(left, width)| {
+            let mut highlight = div().absolute().top_0().h_full().left(px(left)).w(px(width));
+            if let Some(background) = background {
+                highlight = highlight.bg(background);
+            }
+            if let Some(border) = border {
+                highlight = highlight.border_1().border_color(border);
+            }
+            highlight
+        }).collect()
     }
 
     /// `editor.action.goToLocations`: the resource opens with the cursor at the position, then the locations go

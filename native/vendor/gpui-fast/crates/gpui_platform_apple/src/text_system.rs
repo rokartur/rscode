@@ -302,7 +302,18 @@ impl PlatformTextSystem for AppleTextSystem {
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
-        self.0.write().layout_line(text, font_size, font_runs)
+        self.0.write().layout_line(text, font_size, font_runs).0
+    }
+
+    fn layout_line_with_carets(
+        &self,
+        text: &str,
+        font_size: Pixels,
+        font_runs: &[FontRun],
+    ) -> Option<(LineLayout, Vec<(usize, Pixels, Pixels)>)> {
+        let (layout, line) = self.0.write().layout_line(text, font_size, font_runs);
+        let carets = native_carets(text, &line, &layout);
+        Some((layout, carets))
     }
 
     fn recommended_rendering_mode(
@@ -652,7 +663,12 @@ impl AppleTextSystemState {
         font
     }
 
-    fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
+    fn layout_line(
+        &mut self,
+        text: &str,
+        font_size: Pixels,
+        font_runs: &[FontRun],
+    ) -> (LineLayout, CTLine) {
         // Construct the attributed string, converting UTF8 ranges to UTF16 ranges.
         let mut string = CFMutableAttributedString::new();
         let mut italic_ranges = Vec::new(); // crate::fast::synthetic_italic fallback runs
@@ -822,10 +838,6 @@ impl AppleTextSystemState {
                     continue;
                 }
                 let glyph_utf16_ix = usize::try_from(glyph_utf16_ix).unwrap();
-                if ix_converter.utf16_ix > glyph_utf16_ix {
-                    // We cannot reuse current index converter, as it can only seek forward. Restart the search.
-                    ix_converter = StringIndexConverter::new(text);
-                }
                 ix_converter.advance_to_utf16_ix(glyph_utf16_ix);
                 if is_last_resort || glyph_id == 0 {
                     missing_text_indices.push(ix_converter.utf8_ix);
@@ -851,15 +863,76 @@ impl AppleTextSystemState {
             }
         }
         let typographic_bounds = line.get_typographic_bounds();
-        LineLayout {
+        let layout = LineLayout {
             runs,
             font_size,
             width: typographic_bounds.width.into(),
             ascent: max_ascent.into(),
             descent: max_descent.into(),
             len: text.len(),
-        }
+        };
+        (layout, line)
     }
+}
+
+// Glyph origins already describe a simple run. Only ask Core Text for an interior
+// offset when a character has no corresponding glyph, as in a ligature.
+fn native_carets(text: &str, line: &CTLine, layout: &LineLayout) -> Vec<(usize, Pixels, Pixels)> {
+    use unicode_bidi::BidiClass::{AL, R, RLE, RLI, RLO};
+    use unicode_segmentation::UnicodeSegmentation;
+
+    let mut carets = Vec::new();
+    let mut glyphs = layout.runs.iter().flat_map(|run| &run.glyphs).peekable();
+    let mut utf16 = 0;
+    for (byte, cluster) in text.grapheme_indices(true) {
+        let Some(c) = cluster.chars().next() else { continue };
+        if c >= '\u{0590}' && matches!(unicode_bidi::bidi_class(c), R | AL | RLE | RLI | RLO) {
+            // The safe single-index API only exposes the primary offset. At a
+            // direction change take both edges from the very same CTLine's runs.
+            let bidi = unicode_bidi::ParagraphBidiInfo::new(text, None);
+            let mut left = 0.;
+            let mut edges = Vec::new();
+            for run in line.glyph_runs().into_iter() {
+                let right = left + run.get_typographic_bounds().width;
+                if let Some(&start) = run.string_indices().iter().min()
+                    && let Ok(start) = usize::try_from(start)
+                {
+                    edges.push((start, px(left as f32), px(right as f32)));
+                }
+                left = right;
+            }
+            edges.sort_unstable_by_key(|edge| edge.0);
+            let mut converter = StringIndexConverter::new(text);
+            let mut previous = None;
+            carets.clear();
+            for (start, left, right) in edges {
+                converter.advance_to_utf16_ix(start);
+                let Some(level) = bidi.levels.get(converter.utf8_ix) else {
+                    continue;
+                };
+                let (leading, trailing) = if level.is_rtl() {
+                    (right, left)
+                } else {
+                    (left, right)
+                };
+                carets.push((converter.utf8_ix, leading, previous.unwrap_or(leading)));
+                previous = Some(trailing);
+            }
+            if let Some(end) = previous {
+                carets.push((text.len(), end, end));
+            }
+            return carets;
+        }
+        while glyphs.peek().is_some_and(|glyph| glyph.index < byte) {
+            glyphs.next();
+        }
+        if byte > 0 && glyphs.peek().is_none_or(|glyph| glyph.index != byte) {
+            let x = px(line.get_string_offset_for_string_index(utf16) as f32);
+            carets.push((byte, x, x));
+        }
+        utf16 += cluster.encode_utf16().count() as CFIndex;
+    }
+    carets
 }
 
 /// The font Core Text falls back to once no other font covers a character. It draws a placeholder
@@ -901,6 +974,17 @@ impl<'a> StringIndexConverter<'a> {
     }
 
     fn advance_to_utf16_ix(&mut self, utf16_target: usize) {
+        // An RTL run walks backwards. Restarting the conversion at byte zero
+        // for each glyph makes shaping a long RTL line quadratic.
+        if self.utf16_ix > utf16_target {
+            for c in self.text[..self.utf8_ix].chars().rev() {
+                self.utf16_ix -= c.len_utf16();
+                self.utf8_ix -= c.len_utf8();
+                if self.utf16_ix <= utf16_target {
+                    return;
+                }
+            }
+        }
         for (ix, c) in self.text[self.utf8_ix..].char_indices() {
             if self.utf16_ix >= utf16_target {
                 self.utf8_ix += ix;
@@ -1040,6 +1124,25 @@ mod tests {
     use crate::AppleTextSystem;
     use core_foundation::base::TCFType;
     use gpui::{FontRun, PlatformTextSystem, font, px};
+
+    #[test]
+    fn caret_sides_come_from_the_drawn_directional_runs() {
+        let fonts = AppleTextSystem::new();
+        let font_id = fonts.font_id(&font("Helvetica")).unwrap();
+        let text = "aאבb";
+        let runs = [FontRun {
+            font_id,
+            len: text.len(),
+        }];
+        let (layout, carets) = fonts.layout_line_with_carets(text, px(16.), &runs).unwrap();
+        let edges = |byte| carets.iter().find(|edge| edge.0 == byte).copied().unwrap();
+        let (_, following, preceding) = edges(1);
+        assert!(following > preceding);
+        let (_, left, right) = edges("aאב".len());
+        assert_eq!((left, right), (following, preceding));
+        assert_eq!(layout.width, fonts.layout_line(text, px(16.), &runs).width);
+        assert!(carets.iter().all(|e| text.is_char_boundary(e.0)));
+    }
 
     #[test]
     fn test_layout_line_sets_a_lone_run_at_its_exact_size() {

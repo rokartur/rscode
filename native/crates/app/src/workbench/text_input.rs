@@ -210,7 +210,7 @@ impl EntityInputHandler for Workbench {
 
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.focused_input(window) {
-            return self.input_replace(id, range, text, false, window, cx);
+            return self.input_replace(id, range, text, false, None, window, cx);
         }
         if self.edit_blocked(true, cx) {
             self.marked_text = None;
@@ -238,7 +238,7 @@ impl EntityInputHandler for Workbench {
     /// moves each cursor back from the marked text's end (`positionDelta` of `compositionType`).
     fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, new_text: &str, new_selected_range: Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.focused_input(window) {
-            return self.input_replace(id, range, new_text, true, window, cx);
+            return self.input_replace(id, range, new_text, true, new_selected_range, window, cx);
         }
         if self.edit_blocked(true, cx) {
             return;
@@ -261,8 +261,8 @@ impl EntityInputHandler for Workbench {
 
     /// `_updateCharacterBounds`: where the chars of `range` draw, so the IME's candidate window opens below them.
     fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, window: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
-        if self.focused_input(window).is_some() {
-            return None;
+        if let Some(id) = self.focused_input(window) {
+            return self.input_bounds_for_range(id, range, window);
         }
         let editor = self.editors.active()?;
         let metrics = self.editor_metrics(editor, window);
@@ -275,18 +275,44 @@ impl EntityInputHandler for Workbench {
         };
         let (start, end) = (position(range.start), position(range.end));
         drop(document);
-        let view_line = editor.position_view_line(start, false);
+        let view_line = editor.position_view_line(start, editor.selection().head == start && editor.head_at_row_end(0));
         let segment = editor.segment(view_line);
-        let x = |column: usize| metrics.content_left() + editor.segment_visible_column(segment, column) * metrics.char_width - editor.scroll.left;
-        let left = x(start.column);
-        let width = if end.line == start.line && editor.position_view_line(end, true) == view_line && end.column > start.column { x(end.column) - left } else { metrics.char_width };
+        self.ensure_input_layout(editor, start.line, window);
+        let layout = editor.line_layout(start.line);
+        let column = if editor.selection().head == start {
+            layout.caret(start.column, editor.drawn_past_injections(0), editor.head_at_row_end(0) || editor.layouts.borrow().affinity == Some((start, true)))
+        } else { layout.x(start.column) };
+        let (column, width) = if end.line == start.line && end.column > start.column {
+            let spans = layout.ranges(start.column, end.column.min(segment.end));
+            spans.iter().find(|&&(left, right)| left <= column && column <= right).or_else(|| spans.first()).map_or((column, 1.), |&(left, right)| (left, right - left))
+        } else { (column, 1.) };
+        let left = metrics.content_left() + (segment.indent as f32 + column - segment.start_x(&layout)) * metrics.char_width - editor.scroll.left;
+        let width = width * metrics.char_width;
         let top = editor.line_top(view_line, self.editors.viewport) - editor.scroll.top;
         let origin = self.text_area_bounds.get().origin;
         Some(Bounds::new(gpui::point(px(origin.x + left), px(origin.y + top)), gpui::size(px(width), px(metrics.line_height))))
     }
 
-    fn character_index_for_point(&mut self, _: gpui::Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
-        None
+    fn character_index_for_point(&mut self, point: gpui::Point<Pixels>, window: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        if let Some(id) = self.focused_input(window) {
+            return self.input_character_index_for_point(id, point, window);
+        }
+        let editor = self.editors.active()?;
+        let bounds = self.text_area_bounds.get();
+        let point = point.map(f32::from);
+        if !bounds.contains(&point) { return None; }
+        let metrics = self.editor_metrics(editor, window);
+        let view_line = editor.view_line_at(point.y - bounds.origin.y + editor.scroll.top, self.editors.viewport);
+        if view_line >= editor.view_line_count() { return None; }
+        let segment = editor.segment(view_line);
+        let selected = editor.selection();
+        let first = selected.start().line;
+        if !(first..=selected.end().line).contains(&segment.line) { return None; }
+        self.ensure_input_layout(editor, segment.line, window);
+        let visible = (point.x - bounds.origin.x - metrics.content_left() + editor.scroll.left) / metrics.char_width;
+        let (position, _) = editor.segment_column(view_line, visible);
+        let document = editor.document();
+        Some(utf16_offset(&document.lines[first..=selected.end().line], document.eol.len(), Position::new(position.line - first, position.column)))
     }
 }
 

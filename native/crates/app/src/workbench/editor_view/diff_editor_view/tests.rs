@@ -29,13 +29,13 @@ fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::E
 /// deleted lines (viewLineRenderer.ts inline decorations) cover only the text, and nothing on an empty line.
 #[test]
 fn char_ranges_fill_the_line_break_only_for_model_decorations() {
-    use super::char_ranges;
+    use super::{LineLayout, char_ranges};
     use crate::diff_editor::ZoneSide;
     use diff::{LineRange, LineRangeMapping, Range, RangeMapping};
     let change = LineRangeMapping { original: LineRange::new(1, 3), modified: LineRange::new(1, 2), inner_changes: Some(vec![RangeMapping { original: Range::new(1, 1, 3, 1), modified: Range::new(1, 1, 2, 1) }]) };
-    assert_eq!(char_ranges(&change, ZoneSide::Original, 1, "abc", 4, 7., true), [(0., f32::INFINITY)]);
-    assert_eq!(char_ranges(&change, ZoneSide::Original, 1, "abc", 4, 7., false), [(0., 21.)]);
-    assert_eq!(char_ranges(&change, ZoneSide::Original, 2, "", 4, 7., false), []);
+    assert_eq!(char_ranges(&change, ZoneSide::Original, 1, "abc", &LineLayout::new("abc", 4, []), 7., true), [(0., f32::INFINITY)]);
+    assert_eq!(char_ranges(&change, ZoneSide::Original, 1, "abc", &LineLayout::new("abc", 4, []), 7., false), [(0., 21.)]);
+    assert_eq!(char_ranges(&change, ZoneSide::Original, 2, "", &LineLayout::new("", 4, []), 7., false), []);
 }
 
 fn file_uri(path: &Path) -> Value {

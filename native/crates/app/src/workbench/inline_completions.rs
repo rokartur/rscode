@@ -20,7 +20,8 @@ use super::hover::{HoverContent, HoverOptions};
 use super::model_events::Cursor;
 use crate::editor::Reveal;
 use crate::menus::{ALWAYS_SHOW_INLINE_TOOLBAR, MenuAction, MenuId, menu_actions, menu_group_actions};
-use super::editor_view::EDITOR_FONT;
+use super::editor_options::DEFAULT_FONT_FAMILY;
+use super::editor_view::font_info::{EditorTextStyle, resolve_family};
 use crate::commands::Outcome;
 use crate::editor::injected_text::{InjectedText, InjectionOwner, WrapWidth};
 use crate::editor::{ContentChanged, EditReason, OpenEditor, Position, char_column, utf16_column};
@@ -65,6 +66,8 @@ pub(super) struct InlineCompletions {
     zones: Vec<(u32, Vec<String>)>,
     /// `state`: the ghost text at each cursor, the primary one first; the injection ids number their parts in order.
     ghosts: Vec<GhostText>,
+    // Measurement and painting get a flat injection id. Avoid rescanning every earlier cursor's parts twice.
+    preview_parts: Vec<bool>,
     /// `state.edits`: the edit behind each ghost text, applied together on accept.
     edits: Vec<Replacement>,
     /// `state.inlineSuggestion`: the item the ghost text shows; none for a suggest item's preview alone.
@@ -494,18 +497,20 @@ impl Workbench {
             (Some(first), Some(session)) if session.line == first.line => Some(Position::new(first.line, first.column.min(session.column))),
             (first, _) => first,
         };
-        self.inline_completions.ghosts = ghosts.clone();
+        self.inline_completions.ghosts = ghosts;
+        self.inline_completions.preview_parts.clear();
         let line_height = self.editors.viewport.line_height;
         let Some(editor) = self.editors.active_mut() else { return };
         for (zone, _) in std::mem::take(&mut self.inline_completions.zones) {
             editor.remove_view_zone(zone);
         }
         let mut injections = Vec::new();
-        for ghost in &ghosts {
+        for ghost in &self.inline_completions.ghosts {
             let mut extra_lines: Vec<String> = Vec::new();
             for part in &ghost.parts {
                 let mut part_lines = part.text.split('\n');
                 let first = part_lines.next().unwrap_or_default();
+                self.inline_completions.preview_parts.push(part.preview);
                 injections.push(InjectedText { position: Position::new(ghost.line, part.column), columns: first.chars().count() as f32, content: first.into(), wrap: WrapWidth::Chars, owner: InjectionOwner::GhostText, id: injections.len(), at_range_start: false });
                 extra_lines.extend(part_lines.map(String::from));
             }
@@ -827,16 +832,33 @@ impl Workbench {
         self.model_content_changed(change, Cursor { moved: true, source: "inlineSuggestion.accept", reveal: Reveal::All }, cx);
     }
 
-    /// ghostTextView.ts: a ghost text part drawn in the gap of its injected text in `editorGhostText.foreground`, italic
-    /// but for a preview part (`ghost-text-decoration-preview`).
-    pub(super) fn ghost_text_element(&self, id: usize, left: f32, line_height: f32) -> Option<AnyElement> {
-        let part = self.inline_completions.ghosts.iter().flat_map(|ghost| &ghost.parts).nth(id)?;
-        let text: String = part.text.split('\n').next().unwrap_or_default().to_owned();
-        Some(self.ghost_text_row(text, !part.preview).absolute().left(px(left)).top_0().h(px(line_height)).into_any_element())
+    pub(super) fn ghost_text_font(&self, editor: &OpenEditor, id: Option<usize>, style: &EditorTextStyle, window: &Window) -> Option<gpui::Font> {
+        // ghostTextView.css gives additional lines and non-preview parts the italic face.
+        let preview = match id {
+            Some(id) => *self.inline_completions.preview_parts.get(id)?,
+            None => false,
+        };
+        let mut font = style.font.clone();
+        if let Value::String(family) = self.suggest_setting(editor, "editor.inlineSuggest.fontFamily")
+            && family != "default"
+        {
+            // inlineSuggestionsView.ts applies fontInfo.ts sanitizeFontFamily before resolving the list.
+            static ALLOWED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"^[\p{L}\p{M}\p{N} _+'",.\-]+$"#).unwrap());
+            let list = if ALLOWED.is_match(&family) { family.as_str() } else { DEFAULT_FONT_FAMILY };
+            let (family, fallbacks) = resolve_family(list, window);
+            font.family = family.into();
+            font.fallbacks = fallbacks;
+        }
+        Some(if preview { font } else { font.italic() })
     }
 
-    fn ghost_text_row(&self, text: String, italic: bool) -> gpui::Div {
-        let mut row = div().flex().items_center().whitespace_nowrap().when(italic, |row| row.italic()).font_family(self.editors.active().map_or(EDITOR_FONT, |editor| self.editor_font_family(editor))).text_color(self.foreground_or("editorGhostText.foreground"));
+    pub(super) fn ghost_text_element(&self, editor: &OpenEditor, injection: &InjectedText, left: f32, line_height: f32, style: &EditorTextStyle, window: &Window) -> Option<AnyElement> {
+        let font = self.ghost_text_font(editor, Some(injection.id), style, window)?;
+        Some(self.ghost_text_row(injection.content.clone(), font, style.size).absolute().left(px(left)).top_0().h(px(line_height)).into_any_element())
+    }
+
+    fn ghost_text_row(&self, text: String, font: gpui::Font, size: f32) -> gpui::Div {
+        let mut row = div().flex().items_center().whitespace_nowrap().font(font).text_size(px(size)).text_color(self.foreground_or("editorGhostText.foreground"));
         if let Some(background) = self.theme.color("editorGhostText.background") {
             row = row.bg(background);
         }
@@ -847,14 +869,19 @@ impl Workbench {
     }
 
     /// `AdditionalLinesWidget`: each ghost text's other lines in the view zone below its line.
-    pub(super) fn ghost_text_lines(&self, editor: &OpenEditor, content_left: f32, font_weight: gpui::FontWeight) -> Vec<AnyElement> {
+    pub(super) fn ghost_text_lines(&self, editor: &OpenEditor, content_left: f32, window: &Window) -> Vec<AnyElement> {
+        if self.inline_completions.zones.is_empty() {
+            return Vec::new();
+        }
+        let style = self.editor_text_style(editor, window);
+        let Some(font) = self.ghost_text_font(editor, None, &style, window) else { return Vec::new() };
         let line_height = self.editors.viewport.line_height;
         let mut elements = Vec::new();
         for (zone, lines) in &self.inline_completions.zones {
             let Some(top) = editor.view_zone_top(*zone, self.editors.viewport) else { continue };
-            let mut column = div().absolute().left(px(content_left - editor.scroll.left)).top(px(top - editor.scroll.top)).font_weight(font_weight).flex().flex_col();
+            let mut column = div().absolute().left(px(content_left - editor.scroll.left)).top(px(top - editor.scroll.top)).flex().flex_col();
             for line in lines {
-                column = column.child(self.ghost_text_row(crate::editor::expand_tabs(line, editor.document().indentation.tab_size), true).h(px(line_height)));
+                column = column.child(self.ghost_text_row(crate::editor::expand_tabs(line, editor.document().indentation.tab_size), font.clone(), style.size).h(px(line_height)));
             }
             elements.push(column.into_any_element());
         }

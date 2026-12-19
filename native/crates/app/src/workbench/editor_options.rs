@@ -1,7 +1,11 @@
 //! The editor options the workbench reads (editorOptions.ts `EditorOptions`): each option's key, default and
 //! `validate`, read for a code editor with its language's `[lang]` block or, outside one, from the configuration.
 
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
 use config::configuration::Overrides;
+use gpui::{FontFeatureTag, FontFeatures, FontWeight};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -13,14 +17,21 @@ pub(super) struct EditorOption<T> {
     validate: fn(&Value) -> T,
 }
 
+impl<T> EditorOption<T> {
+    /// Read related options under one settings lock so a host update cannot mix two configurations in a layout.
+    pub(super) fn read(&self, settings: &config::service::Settings, overrides: &Overrides<'_>) -> T {
+        let value = settings.get_value(Some(self.key), overrides);
+        (self.validate)(value.as_ref().unwrap_or(&Value::Null))
+    }
+}
+
 impl Workbench {
     /// textEditor.ts `updateEditorConfiguration`: a code editor's option, read for its resource and language
     /// (textResourceConfigurationService.ts), so a `[lang]` block overrides it.
     pub(super) fn editor_option<T>(&self, editor: &OpenEditor, option: &EditorOption<T>) -> T {
         let document = editor.document();
         let overrides = Overrides { resource: Some(&document.path), override_identifier: Some(&document.language_id) };
-        let value = self.settings.lock().unwrap().get_value(Some(option.key), &overrides);
-        (option.validate)(value.as_ref().unwrap_or(&Value::Null))
+        option.read(&self.settings.lock().unwrap(), &overrides)
     }
 
     /// `editor_option` of the active code editor, the one `with_group` and `with_code_editor` put under the mouse,
@@ -43,7 +54,7 @@ const MAX_SAFE_SMALL_INTEGER: usize = (1 << 30) - 1;
 /// fontInfo.ts `EDITOR_FONT_DEFAULTS.fontSize`.
 const DEFAULT_FONT_SIZE: f32 = if cfg!(target_os = "macos") { 12. } else { 14. };
 /// fontInfo.ts `EDITOR_FONT_DEFAULTS.fontFamily`.
-const DEFAULT_FONT_FAMILY: &str = if cfg!(target_os = "macos") {
+pub(super) const DEFAULT_FONT_FAMILY: &str = if cfg!(target_os = "macos") {
     "Menlo, Monaco, 'Courier New', monospace"
 } else if cfg!(windows) {
     "Consolas, 'Courier New', monospace"
@@ -62,6 +73,7 @@ pub(super) const CONTEXTMENU: EditorOption<bool> = EditorOption { key: "editor.c
 pub(super) const CURSOR_BLINKING: EditorOption<&str> = EditorOption { key: "editor.cursorBlinking", validate: |value| string_set(value, "blink", &["blink", "smooth", "phase", "expand", "solid"]) };
 pub(super) const CURSOR_STYLE: EditorOption<&str> = EditorOption { key: "editor.cursorStyle", validate: |value| string_set(value, "line", CURSOR_STYLES) };
 pub(super) const DEFINITION_LINK_OPENS_IN_PEEK: EditorOption<bool> = EditorOption { key: "editor.definitionLinkOpensInPeek", validate: |value| boolean(value, false) };
+pub(super) const DISABLE_MONOSPACE_OPTIMIZATIONS: EditorOption<bool> = EditorOption { key: "editor.disableMonospaceOptimizations", validate: |value| boolean(value, false) };
 pub(super) const DOUBLE_CLICK_SELECTS_BLOCK: EditorOption<bool> = EditorOption { key: "editor.doubleClickSelectsBlock", validate: |value| boolean(value, true) };
 pub(super) const DRAG_AND_DROP: EditorOption<bool> = EditorOption { key: "editor.dragAndDrop", validate: |value| boolean(value, true) };
 pub(super) const FIND_ADD_EXTRA_SPACE_ON_TOP: EditorOption<bool> = EditorOption { key: "editor.find.addExtraSpaceOnTop", validate: |value| boolean(value, true) };
@@ -74,8 +86,32 @@ pub(super) const FIND_LOOP: EditorOption<bool> = EditorOption { key: "editor.fin
 pub(super) const FIND_SEED_SEARCH_STRING_FROM_SELECTION: EditorOption<&str> = EditorOption { key: "editor.find.seedSearchStringFromSelection", validate: |value| find_string_set(value, "always", &["never", "always", "selection"]) };
 pub(super) const FOLDING: EditorOption<bool> = EditorOption { key: "editor.folding", validate: |value| boolean(value, true) };
 pub(super) const FONT_FAMILY: EditorOption<String> = EditorOption { key: "editor.fontFamily", validate: |value| string(value, DEFAULT_FONT_FAMILY) };
+pub(super) const FONT_LIGATURES: EditorOption<FontFeatures> = EditorOption {
+    key: "editor.fontLigatures",
+    validate: |value| match value.as_str() {
+        Some(text) if !matches!(text, "" | "true" | "false") => font_features(text).unwrap_or_default(),
+        _ if boolean(value, false) => LIGATURES_ON.clone(),
+        _ => LIGATURES_OFF.clone(),
+    },
+};
 /// `EditorFontSize.validate`: 0 is the default, else clamped to 6 to 100.
 pub(super) const FONT_SIZE: EditorOption<f32> = EditorOption { key: "editor.fontSize", validate: |value| match float(value, DEFAULT_FONT_SIZE as f64) { 0. => DEFAULT_FONT_SIZE, size => size.clamp(6., 100.) as f32 } };
+pub(super) const FONT_VARIATIONS: EditorOption<Option<FontWeight>> = EditorOption {
+    key: "editor.fontVariations",
+    validate: |value| {
+        // fontInfo.ts translates a numeric weight to 'wght' when enabled. GPUI already takes that weight directly.
+        // An explicit axis wins over it. Validate the whole declaration before applying the axis GPUI supports.
+        let mut weight = None;
+        for item in value.as_str()?.split(',') {
+            let (tag, value) = font_tag_value(item)?;
+            let number = value.parse::<f32>().ok().filter(|value| value.is_finite())?;
+            if tag.as_ref() == "wght" {
+                weight = Some(FontWeight(number.clamp(1., 1000.)));
+            }
+        }
+        weight
+    },
+};
 /// `EditorFontWeight.validate`: "normal" (400), "bold" (700), else a number clamped to 1 to 1000; anything else is "normal".
 pub(super) const FONT_WEIGHT: EditorOption<gpui::FontWeight> = EditorOption {
     key: "editor.fontWeight",
@@ -85,6 +121,7 @@ pub(super) const FONT_WEIGHT: EditorOption<gpui::FontWeight> = EditorOption {
         _ => gpui::FontWeight(clamped_int(value, 400, 1, 1000) as f32),
     },
 };
+pub(super) const FULLWIDTH_TWO_CELLS: EditorOption<bool> = EditorOption { key: "editor.fullwidthCharacterWidth", validate: |value| value == "twoCells" };
 pub(super) const GLYPH_MARGIN: EditorOption<bool> = EditorOption { key: "editor.glyphMargin", validate: |value| boolean(value, true) };
 /// `GuideOptions.validate`: `true`, `false` or `active`.
 pub(super) const GUIDES_BRACKET_PAIRS: EditorOption<Value> = EditorOption { key: "editor.guides.bracketPairs", validate: |value| primitive_set(value, json!(false), &[json!(true), json!(false), json!("active")]) };
@@ -94,6 +131,7 @@ pub(super) const GUIDES_HIGHLIGHT_ACTIVE_INDENTATION: EditorOption<Value> = Edit
 pub(super) const GUIDES_INDENTATION: EditorOption<bool> = EditorOption { key: "editor.guides.indentation", validate: |value| boolean(value, true) };
 /// editorConfigurationSchema.ts, a model option: the schema's default.
 pub(super) const INSERT_SPACES: EditorOption<bool> = EditorOption { key: "editor.insertSpaces", validate: |value| boolean(value, true) };
+pub(super) const LETTER_SPACING: EditorOption<f32> = EditorOption { key: "editor.letterSpacing", validate: |value| float(value, 0.).clamp(-5., 20.) as f32 };
 /// `EditorLineHeight.validate`: clamped to 0 to 150; 0 is computed from the font size.
 pub(super) const LINE_HEIGHT: EditorOption<f32> = EditorOption { key: "editor.lineHeight", validate: |value| float(value, 0.).clamp(0., 150.) as f32 };
 pub(super) const MINIMAP_AUTOHIDE: EditorOption<&str> = EditorOption { key: "editor.minimap.autohide", validate: |value| string_set(value, "none", &["none", "mouseover", "scroll"]) };
@@ -157,6 +195,35 @@ pub(super) const UNICODE_HIGHLIGHT_ALLOWED_CHARACTERS: EditorOption<Value> = Edi
 };
 pub(super) const WORD_SEPARATORS: EditorOption<String> = EditorOption { key: "editor.wordSeparators", validate: |value| string(value, crate::editor::word_operations::DEFAULT_WORD_SEPARATORS) };
 pub(super) const WORD_WRAP_INDICATOR: EditorOption<bool> = EditorOption { key: "editor.wordWrapIndicator", validate: |value| boolean(value, false) };
+
+// EditorFontLigatures.OFF disables both features. GPUI's disable_ligatures only disables 'calt'.
+const LIGA: FontFeatureTag = FontFeatureTag::expect_valid(*b"liga");
+pub(super) static LIGATURES_OFF: LazyLock<FontFeatures> = LazyLock::new(|| FontFeatures::new([(FontFeatureTag::CALT, 0), (LIGA, 0)]));
+static LIGATURES_ON: LazyLock<FontFeatures> = LazyLock::new(|| FontFeatures::new([(FontFeatureTag::CALT, 1), (LIGA, 1)]));
+
+fn font_tag_value(item: &str) -> Option<(FontFeatureTag, &str)> {
+    let item = item.trim();
+    let quote = item.chars().next().filter(|&ch| matches!(ch, '\'' | '"'))?;
+    let (tag, value) = item[1..].split_once(quote)?;
+    Some((tag.parse().ok()?, value.trim()))
+}
+
+fn font_features(text: &str) -> Option<FontFeatures> {
+    // CSS applies the last setting for a repeated tag. Keep font cache keys independent of declaration order.
+    let mut features = BTreeMap::new();
+    for item in text.split(',') {
+        let (tag, value) = font_tag_value(item)?;
+        let number = if value.is_empty() || value.eq_ignore_ascii_case("on") {
+            1
+        } else if value.eq_ignore_ascii_case("off") {
+            0
+        } else {
+            value.parse::<u32>().ok()?.min(i32::MAX as u32)
+        };
+        features.insert(tag, number);
+    }
+    Some(FontFeatures::new(features))
+}
 
 /// editorOptions.ts `boolean`: the string `"false"` is false, any other value is JavaScript's `Boolean(value)`.
 /// shortcut: an unset option and an explicit `null` are both the default, upstream makes `null` false.

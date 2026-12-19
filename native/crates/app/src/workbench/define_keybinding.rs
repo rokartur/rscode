@@ -12,6 +12,7 @@ use serde_json::Value;
 use super::Workbench;
 use super::content_hover::{Anchor, Part, PartContent, Participant};
 use crate::commands::Outcome;
+use crate::editor::injected_text::LineLayout;
 use crate::editor::{OpenEditor, Position, VerticalReveal};
 use crate::keybindings;
 use crate::keyboard_mapper;
@@ -180,24 +181,15 @@ impl Workbench {
     }
 
     /// keybindings.css `.keybindingInfo` and `.keybindingError` on line `index`: a 1px #B9B9B9 inset outline over
-    /// a blue or red tint; `x` maps a char column to its left edge.
-    pub(super) fn keybinding_mark_boxes(&self, editor: &OpenEditor, index: usize, x: impl Fn(usize) -> f32) -> Vec<Div> {
+    /// a blue or red tint.
+    pub(super) fn keybinding_mark_boxes(&self, editor: &OpenEditor, index: usize, layout: &LineLayout, char_width: f32) -> Vec<Div> {
         let marks = self.marks_of(editor).iter().filter(|mark| mark.line == index);
-        marks
-            .map(|mark| {
-                let background = if mark.error { rgba(0xFA646433) } else { rgba(0x6464FA33) };
-                let (left, right) = (x(mark.columns.start), x(mark.columns.end));
-                div()
-                    .absolute()
-                    .top_0()
-                    .h_full()
-                    .left(px(left))
-                    .w(px(right - left))
-                    .bg(background)
-                    .border_1()
-                    .border_color(rgb(0xB9B9B9))
+        marks.flat_map(|mark| {
+            let background = if mark.error { rgba(0xFA646433) } else { rgba(0x6464FA33) };
+            layout.pixel_spans(mark.columns.start, mark.columns.end, char_width).map(move |(left, width)| {
+                div().absolute().top_0().h_full().left(px(left)).w(px(width)).bg(background).border_1().border_color(rgb(0xB9B9B9))
             })
-            .collect()
+        }).collect()
     }
 
     /// markdownHoverParticipant.ts `computeSync`: the `hoverMessage` of each mark around `anchor`.

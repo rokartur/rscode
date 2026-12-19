@@ -16,7 +16,7 @@ use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::commands::Outcome;
 use crate::diff_editor::unchanged_regions::UnchangedRegion;
 use crate::diff_editor::{ComputedDiff, CustomDiff, DIFF_EDITOR_SCHEME, DiffInput, DiffZone, Side, ZoneContent, ZoneSide, additional_heights, diff_options, range_alignment, view_zones};
-use crate::editor::{OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs, column_x};
+use crate::editor::{OpenEditor, Position, TextDocument, VerticalReveal, expand_tabs, injected_text::LineLayout};
 use crate::notifications::{Action, Notification, Run, Severity};
 use crate::workbench::host_requests::{selection_range, uri_parts};
 
@@ -648,7 +648,7 @@ impl Workbench {
         let mut rows = Vec::new();
         let mut top = self.editors.viewport.top_whitespace;
         for zone in zones.iter().filter(|zone| zone.after_line == 0) {
-            rows.push(self.diff_zone_view(zone, line_height, content_left).absolute().top(px(top - scroll_top)).left_0().right_0());
+            rows.push(self.diff_zone_view(zone, line_height, content_left, window).absolute().top(px(top - scroll_top)).left_0().right_0());
             top += zone.height;
         }
         // hideUnchangedRegionsFeature.ts: the original editor's hidden areas, each with its placeholder above.
@@ -671,7 +671,7 @@ impl Workbench {
                 rows.push(self.original_line_number(input.diff.as_ref().map(|computed| &computed.diff), original, index, metrics).absolute().top(px(top - scroll_top)).left_0().right_0());
                 let mut zone_top = top + line_height;
                 for zone in zones.iter().filter(|zone| zone.after_line == index + 1) {
-                    rows.push(self.diff_zone_view(zone, line_height, content_left).absolute().top(px(zone_top - scroll_top)).left_0().right_0());
+                    rows.push(self.diff_zone_view(zone, line_height, content_left, window).absolute().top(px(zone_top - scroll_top)).left_0().right_0());
                     zone_top += zone.height;
                 }
             }
@@ -704,7 +704,7 @@ impl Workbench {
     }
 
     /// A zone's view: the diagonal fill, or the inline view's deleted lines.
-    fn diff_zone_view(&self, zone: &DiffZone, line_height: f32, content_left: f32) -> Div {
+    fn diff_zone_view(&self, zone: &DiffZone, line_height: f32, content_left: f32, window: &Window) -> Div {
         let height = zone.height;
         match &zone.content {
             ZoneContent::Fill => {
@@ -714,15 +714,15 @@ impl Workbench {
             ZoneContent::Deleted { original: lines, change } => {
                 let Some(input) = self.editors.active_diff() else { return div() };
                 let (Some(original), Some(computed)) = (self.editors.model(&input.original.scheme, &input.original.path), input.diff.as_ref()) else { return div() };
-                self.deleted_lines(original, *lines, &computed.diff.changes[*change], self.diff_render_indicators(), line_height, content_left)
+                self.deleted_lines(original, *lines, &computed.diff.changes[*change], self.diff_render_indicators(), line_height, content_left, window)
             }
         }
     }
 
     /// A view zone of a diff side's code editor: a diff zone's view, an unchanged region's placeholder, a test
     /// result's Expected or Actual title, else empty whitespace.
-    pub(super) fn view_zone_body(&self, editor: &OpenEditor, id: u32, height: f32, content_left: f32, cx: &mut Context<Self>) -> Div {
-        if let Some(deleted) = self.quick_diff_deleted_zone(editor, id, content_left) {
+    pub(super) fn view_zone_body(&self, editor: &OpenEditor, id: u32, height: f32, content_left: f32, window: &Window, cx: &mut Context<Self>) -> Div {
+        if let Some(deleted) = self.quick_diff_deleted_zone(editor, id, content_left, window) {
             return deleted.flex_none();
         }
         let Some((input, side)) = self.diff_side_of(editor) else {
@@ -736,7 +736,7 @@ impl Workbench {
             return self.unchanged_placeholder(input, *region, side, content_left, false, cx);
         }
         match placed_zones.iter().find(|placed| placed.0 == id) {
-            Some((_, zone)) => self.diff_zone_view(zone, self.editors.viewport.line_height, content_left).flex_none(),
+            Some((_, zone)) => self.diff_zone_view(zone, self.editors.viewport.line_height, content_left, window).flex_none(),
             None => self.testing_diff_lens(editor, id, height, content_left).unwrap_or_else(|| div().h(px(height))).flex_none(),
         }
     }
@@ -759,20 +759,35 @@ impl Workbench {
         placed_zones.iter().any(|(placed, zone)| *placed == id && zone.content == ZoneContent::Fill)
     }
 
-    /// inlineDiffDeletedCodeMargin.ts and renderLines.ts: the original's deleted lines with their margin and signs.
-    pub(super) fn deleted_lines(&self, original: &OpenEditor, lines: LineRange, change: &diff::LineRangeMapping, indicators: bool, line_height: f32, content_left: f32) -> Div {
+    // A deleted row has no active code editor. Keep its layout local so scrolling through
+    // a large deletion cannot populate the original editor's cache with off-screen rows.
+    pub(super) fn deleted_line_text(&self, original: &OpenEditor, index: usize, text: &str, style: &super::font_info::EditorTextStyle, height: f32, window: &Window) -> (std::rc::Rc<LineLayout>, gpui::AnyElement) {
         let tab_size = original.document().indentation.tab_size;
-        let char_width = self.editors.viewport.char_width;
+        let highlights = original.document().tokens.highlights(&self.theme, &self.languages, &original.document().lines, index, tab_size);
+        if text.is_ascii() && style.fast_ascii {
+            let element = div().absolute().top_0().left_0().whitespace_nowrap().font(style.font.clone()).child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights));
+            return (original.line_layout(index), element.into_any_element());
+        }
+        let layout = self.prepare_line(original, index, text, highlights, style, self.color("editor.foreground"), window);
+        let segment = crate::editor::word_wrap::Segment { line: index, start: 0, end: text.chars().count(), start_injected: 0., end_injected: 0., indent: 0, first: true, last: true };
+        let element = super::injected_text_view::painted_line(layout.clone(), height, segment);
+        (layout, element.into_any_element())
+    }
+
+    /// inlineDiffDeletedCodeMargin.ts and renderLines.ts: the original's deleted lines with their margin and signs.
+    pub(super) fn deleted_lines(&self, original: &OpenEditor, lines: LineRange, change: &diff::LineRangeMapping, indicators: bool, line_height: f32, content_left: f32, window: &Window) -> Div {
+        let style = self.editor_text_style(original, window);
+        let char_width = style.char_width;
         let mut block = div().h(px(lines.len() as f32 * line_height)).relative();
         for (row, line_number) in (lines.start..lines.end).enumerate() {
             let document = original.document();
             let Some(text) = document.lines.get(line_number - 1) else { break };
             let mut content = div().absolute().top_0().bottom_0().right_0().left(px(content_left)).children(self.line_background(ZoneSide::Original));
+            let (layout, element) = self.deleted_line_text(original, line_number - 1, text, &style, line_height, window);
             if !change.modified.is_empty() {
-                content = content.children(char_ranges(change, ZoneSide::Original, line_number, text, tab_size, char_width, false).into_iter().map(|(left, width)| self.char_background(ZoneSide::Original, left, width)));
+                content = content.children(char_ranges(change, ZoneSide::Original, line_number, text, &layout, char_width, false).into_iter().map(|(left, width)| self.char_background(ZoneSide::Original, left, width)));
             }
-            let highlights = original.document().tokens.highlights(&self.theme, &self.languages, &original.document().lines, line_number - 1, tab_size);
-            content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
+            content = content.child(element);
             let metrics = EditorMetrics { font_family: super::EDITOR_FONT, font_weight: gpui::FontWeight::NORMAL, font_size: 0., line_height, char_width, line_numbers: LineNumbers::Off, line_numbers_width: 0., decorations_width: 0., glyph_margin: true };
             let sign_left = content_left - diff_decorations_width(char_width);
             block = block.child(
@@ -801,7 +816,7 @@ impl Workbench {
         let mut decorations: Vec<Div> = self.line_background(side).into_iter().map(|line| line.left(px(scroll_left))).collect();
         let other_side = if side == ZoneSide::Modified { &change.original } else { &change.modified };
         if !other_side.is_empty() {
-            for (left, width) in char_ranges(change, side, index + 1, text, editor.document().indentation.tab_size, char_width, true) {
+            for (left, width) in char_ranges(change, side, index + 1, text, &editor.line_layout(index), char_width, true) {
                 decorations.push(self.char_background(side, left, width));
             }
         }
@@ -1060,12 +1075,11 @@ fn twice_as_opaque(color: Rgba) -> Rgba {
 /// decoration's `shouldFillLineOnLineBreak` (diffAddDecoration, diffDeleteDecoration), the line filled to its end
 /// where the change goes on; without it (an inline decoration of the inline view's deleted lines) the change
 /// covers only the line's text, and nothing on an empty line (viewLineRenderer.ts).
-pub(super) fn char_ranges(change: &diff::LineRangeMapping, side: ZoneSide, line_number: usize, text: &str, tab_size: usize, char_width: f32, fill_line_break: bool) -> Vec<(f32, f32)> {
+pub(super) fn char_ranges(change: &diff::LineRangeMapping, side: ZoneSide, line_number: usize, text: &str, layout: &LineLayout, char_width: f32, fill_line_break: bool) -> Vec<(f32, f32)> {
     let line_length = text.chars().count();
     if !fill_line_break && line_length == 0 {
         return Vec::new();
     }
-    let x = |column: usize| column_x(text, column.min(line_length), tab_size) * char_width;
     let mut ranges = Vec::new();
     for inner in change.inner_changes.iter().flatten() {
         let range = if side == ZoneSide::Modified { inner.modified } else { inner.original };
@@ -1075,12 +1089,12 @@ pub(super) fn char_ranges(change: &diff::LineRangeMapping, side: ZoneSide, line_
         let start = if range.start.line == line_number { range.start.column - 1 } else { 0 };
         let continues = range.end.line != line_number;
         let end = if continues { line_length } else { range.end.column - 1 };
-        let left = x(start);
-        let width = if continues && fill_line_break { f32::INFINITY } else { x(end) - left };
-        if range.is_empty() {
-            ranges.push((left, 3.));
-        } else if width > 0. {
-            ranges.push((left, width));
+        if continues && fill_line_break {
+            ranges.push((layout.x(start) * char_width, f32::INFINITY));
+        } else if range.is_empty() {
+            ranges.push((layout.x(start) * char_width, 3.));
+        } else {
+            ranges.extend(layout.pixel_spans(start, end, char_width).filter(|&(_, width)| width > 0.));
         }
     }
     ranges

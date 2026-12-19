@@ -440,6 +440,13 @@ fn an_inline_completion_that_continues_the_suggest_item_shows_with_it(cx: &mut T
     assert_eq!(view(&workbench, cx), "h[ello][ world]");
     let preview: Vec<bool> = workbench.read_with(cx, |workbench, _| workbench.inline_completions.ghosts[0].parts.iter().map(|part| part.preview).collect());
     assert_eq!(preview, [false, true]);
+    workbench.update_in(cx, |workbench, window, _| {
+        let editor = workbench.editors.active().unwrap();
+        let style = workbench.editor_text_style(editor, window);
+        let font = |id| workbench.ghost_text_font(editor, Some(id), &style, window).unwrap();
+        assert_eq!(font(0).style, gpui::FontStyle::Italic);
+        assert_eq!(font(1).style, gpui::FontStyle::Normal);
+    });
     // `handleSuggestAccepted`: accepting the suggest item reports the part of the inline completion it took.
     run(&workbench, cx, "acceptSelectedSuggestion");
     let accepted: Vec<Value> = receiver.try_iter().filter(|message| message.method == "$handleInlineCompletionPartialAccept").map(|message| json!([message.args[0], message.args[3], message.args[4]])).collect();
@@ -640,6 +647,30 @@ fn ghost_text_shows_after_a_trigger(cx: &mut TestAppContext) {
     run(&workbench, cx, "editor.action.inlineSuggest.trigger");
     assert_eq!(asked(&provide(&receiver, items.clone(), cx)), [(1, 4, 1)]);
     assert_eq!(view(&workbench, cx), "foo[bar]");
+}
+
+#[gpui::test]
+fn wide_ghost_text_reserves_the_shaped_advance_until_dismissed(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open_with_provider(cx, "inline-wide", "foo)");
+    set_carets(&workbench, cx, &[(0, 3)]);
+    run(&workbench, cx, "editor.action.inlineSuggest.trigger");
+    provide(&receiver, json!([{ "insertText": "foo🚀)", "idx": 0 }]), cx);
+    assert_eq!(view(&workbench, cx), "foo[🚀])");
+    workbench.update_in(cx, |workbench, window, _| {
+        let editor = workbench.editors.active().unwrap();
+        let style = workbench.editor_text_style(editor, window);
+        let system = window.text_system();
+        let expected = system.layout_width(system.resolve_font(&style.font.italic()), px(style.size), '🚀');
+        let border = if workbench.theme.color("editorGhostText.border").is_some() { 2. } else { 0. };
+        let layout = editor.line_layout(0);
+        let gap = (layout.char_x(3) - layout.x(3)) * style.char_width;
+        assert!((gap - f32::from(expected) - border).abs() < 0.005, "ghost text left a {gap}px gap for {expected:?}");
+    });
+    run(&workbench, cx, "editor.action.inlineSuggest.hide");
+    workbench.read_with(cx, |workbench, _| {
+        let layout = workbench.editors.active().unwrap().line_layout(0);
+        assert_eq!(layout.char_x(3), layout.x(3));
+    });
 }
 
 /// `getDefaultRange` (provideInlineCompletions.ts): an item without a range replaces from the word start to the line end.

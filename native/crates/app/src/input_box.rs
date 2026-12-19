@@ -2,6 +2,8 @@
 //! as the browser keeps it, and the element's own undo. The quick input and the Explorer's inline editor
 //! each own one; workbench/input_box_view.rs draws it and maps keys to these edits.
 
+use crate::editor::graphemes;
+
 /// Caret moves of a text input (macOS: Option+arrow by word, Cmd+Left and Right to the line's ends, Cmd+Up and
 /// Down to the value's).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -101,7 +103,13 @@ impl InputBox {
     pub fn delete(&mut self, motion: Motion) {
         let range = self.selected_range();
         if range.is_empty() {
-            let target = self.motion_target(motion);
+            // Backspace removes the last component even when moving left would cross the entire cluster.
+            let target = if motion == Motion::Left {
+                let chars: Vec<_> = self.value.chars().collect();
+                graphemes::left_delete_offset(range.start.min(chars.len()), &chars)
+            } else {
+                self.motion_target(motion)
+            };
             self.insert(Some(target.min(range.start)..target.max(range.start)), "");
         } else {
             self.insert(Some(range), "");
@@ -129,8 +137,9 @@ impl InputBox {
         let caret = self.selection.1.min(chars.len());
         let is_word = |c: char| c.is_alphanumeric() || c == '_';
         match motion {
-            Motion::Left => caret.saturating_sub(1),
-            Motion::Right => (caret + 1).min(chars.len()),
+            Motion::Left if caret > 0 => caret - graphemes::prev_char_length(&chars, caret),
+            Motion::Right if caret < chars.len() => caret + graphemes::next_char_length(&chars, caret),
+            Motion::Left | Motion::Right => caret,
             Motion::Home => chars[..caret].iter().rposition(|&c| c == '\n').map_or(0, |newline| newline + 1),
             Motion::End => chars[caret..].iter().position(|&c| c == '\n').map_or(chars.len(), |newline| caret + newline),
             Motion::ValueStart => 0,
@@ -157,4 +166,19 @@ impl InputBox {
             }
         }
     }
+}
+
+#[test]
+fn input_arrows_stop_at_graphemes_and_backspace_removes_components() {
+    let mut input = InputBox::new("e\u{301}👩‍💻".into());
+    input.move_caret(Motion::Right, false);
+    assert_eq!(input.selection, (2, 2));
+    input.move_caret(Motion::Right, false);
+    assert_eq!(input.selection, (5, 5));
+    input.move_caret(Motion::Left, false);
+    assert_eq!(input.selection, (2, 2));
+    input.delete(Motion::Right);
+    assert_eq!(input.value, "e\u{301}");
+    input.delete(Motion::Left);
+    assert_eq!(input.value, "e");
 }

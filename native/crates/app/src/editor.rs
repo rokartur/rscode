@@ -40,6 +40,7 @@ pub mod edit_stack;
 pub mod find;
 pub mod folding;
 pub mod injected_text;
+pub(crate) mod shaped;
 pub(crate) mod in_place_replace;
 mod folding_controller;
 pub(crate) mod graphemes;
@@ -631,8 +632,7 @@ pub fn visible_column(line: &str, column: usize, tab_size: usize) -> usize {
     line.chars().take(column).fold(0, |visible, c| visible + char_columns(c, visible, tab_size))
 }
 
-/// The x of char `column` in typical half-width columns: `visible_column` with full-width chars at the font's
-/// full-width advance.
+/// Model columns for commands without a view. Pixel coordinates come from the individual editor's layout.
 pub fn column_x(line: &str, column: usize, tab_size: usize) -> f32 {
     let (mut visible, mut x) = (0, 0.);
     for c in line.chars().take(column) {
@@ -669,28 +669,9 @@ pub fn char_columns(c: char, visible: usize, tab_size: usize) -> usize {
     }
 }
 
-/// The drawn width of char `c` in typical half-width columns: a full-width char is as wide as the font draws
-/// it (`typicalFullwidthCharacterWidth`), a zero-width one takes no room, the rest their `char_columns`.
+/// Logical pointer coordinates omit format characters even when they count towards a tab stop.
 pub fn char_advance(c: char, visible: usize, tab_size: usize) -> f32 {
-    if is_zero_width_character(c) {
-        return 0.;
-    }
-    if minimap::is_full_width_character(c as u32) { full_width_columns() } else { char_columns(c, visible, tab_size) as f32 }
-}
-
-thread_local! {
-    /// `typicalFullwidthCharacterWidth / typicalHalfwidthCharacterWidth` of the editor font, as the UI thread measured
-    /// it; two cells before. One value serves every editor: the font of the editor measured last (`EditorMetrics::measure`),
-    /// which differs only where a `[lang]` block sets another `editor.fontFamily`.
-    static FULL_WIDTH_COLUMNS: Cell<f32> = const { Cell::new(2.) };
-}
-
-pub fn full_width_columns() -> f32 {
-    FULL_WIDTH_COLUMNS.get()
-}
-
-pub fn set_full_width_columns(columns: f32) {
-    FULL_WIDTH_COLUMNS.set(columns);
+    if is_zero_width_character(c) { 0. } else { char_columns(c, visible, tab_size) as f32 }
 }
 
 /// The char index nearest to x `target` in columns, for a click on the text. The left one on a tie, as
@@ -863,6 +844,7 @@ pub struct OpenEditor {
     /// cursor.ts `_autoClosedActions`.
     auto_closed: Vec<auto_closing::AutoClosedAction>,
     pub word_wrap: word_wrap::WordWrap,
+    pub(crate) layouts: RefCell<shaped::ViewLayouts>,
     /// The text this editor injects between the model's chars (inlay hints, color boxes), by position.
     pub injected_text: Vec<injected_text::InjectedText>,
     /// The `cursorStyle` and `lineNumbers` an extension set with `TextEditor.options` (`codeEditor.updateOptions`),
@@ -909,7 +891,7 @@ impl OpenEditor {
             let model = model.borrow();
             (model.version_id, word_wrap::WordWrap::new(&model.document.lines, model.document.too_large_for_tokenization))
         };
-        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, auto_closed: Vec::new(), word_wrap, text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
+        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, auto_closed: Vec::new(), word_wrap, layouts: Default::default(), text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
         editor.refresh_highlights();
         editor.refresh_folding_ranges();
         editor
@@ -2222,8 +2204,7 @@ mod tests {
     fn full_width_chars_take_two_columns_and_their_advance() {
         assert_eq!(expand_tabs("猫\ta", 4), "猫  a");
         assert_eq!(visible_column("猫\ta", 2, 4), 4);
-        let full_width = 1.5;
-        set_full_width_columns(full_width);
+        let full_width = 2.;
         assert_eq!(column_x("猫\ta", 2, 4), full_width + 2.);
         assert_eq!(column_at_visible("猫a", full_width + 0.1, 4), 1);
         assert_eq!(injected_text::LineLayout::new("猫a", 4, []).x(1), full_width);

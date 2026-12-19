@@ -15,7 +15,7 @@ use super::comment_thread_floating::{Floating, FloatingHost};
 use super::comments::{INPUT_SCHEME, Thread};
 use super::hover::{HoverContent, HoverOptions};
 use super::peek_view::UI_FONT;
-use crate::editor::{OpenEditor, Position, Selection, column_x};
+use crate::editor::{OpenEditor, Position, Selection};
 use crate::menus::{MenuAction, MenuId, menu_actions};
 
 #[cfg(test)]
@@ -127,7 +127,11 @@ impl Workbench {
                     let drawn_body = |id| self.comments.body_heights.get(&(controller.handle, thread.handle, editor.model_id, id)).copied();
                     let additional = self.comments.additional_heights.get(&(controller.handle, thread.handle, editor.model_id)).copied().unwrap_or_default();
                     let height = widget_height(thread, &forms, drawn_body, controller.reaction_handler, additional, line_height);
-                    wanted.push((controller.handle, thread.handle, editor.model_id, arrow_position(range), height));
+                    let mut anchor = arrow_position(range);
+                    if let Some(text) = editor.document().lines.get(anchor.line) {
+                        anchor.column = crate::editor::char_column(text, anchor.column);
+                    }
+                    wanted.push((controller.handle, thread.handle, editor.model_id, anchor, height));
                 }
             }
         }
@@ -199,21 +203,39 @@ impl Workbench {
             for thread in controller.threads.iter().filter(|thread| thread.zone_shown() && same_resource(&uri, &thread.resource)) {
                 let Some(range) = thread.range.as_ref() else { continue };
                 let number = |key: &str| (range[key].as_u64().unwrap_or(1) as usize).max(1) - 1;
-                let (start, end) = (Position::new(number("startLineNumber"), number("startColumn")), Position::new(number("endLineNumber"), number("endColumn")));
+                // Comment ranges arrive as UTF-16. Only endpoints on this line are used as layout columns.
+                let position = |line: &str, column: &str| {
+                    let (line, column) = (number(line), number(column));
+                    Position::new(line, if line == index { crate::editor::char_column(text, column) } else { column })
+                };
+                let (start, end) = (position("startLineNumber", "startColumn"), position("endLineNumber", "endColumn"));
                 let columns = match (start == end, floating) {
                     (false, _) => super::editor_view::selected_columns(Selection { anchor: start, head: end }, index, text),
                     (true, true) if index == start.line => Some((0, text.chars().count(), false)),
                     (true, _) => None,
                 };
                 let Some((first, last, line_break)) = columns else { continue };
-                let (left, right) = layout.range(first, last);
-                // decorations.ts gives a decoration past the rendered line 1000000px (`outsideRenderedLine`).
-                let right = if line_break && !floating { 1_000_000. } else { right * char_width };
-                let box_for = |color: Rgba| div().absolute().top_0().h_full().left(px(left * char_width)).w(px(right - left * char_width)).bg(color);
-                highlights.push(box_for(background));
-                // `updateCurrent` leaves empty ranges out.
-                if start != end && current == Some((controller.handle, thread.handle)) {
-                    highlights.push(box_for(active));
+                let mut draw = |left: f32, width: f32| {
+                    let box_for = |color: Rgba| div().absolute().top_0().h_full().left(px(left)).w(px(width)).bg(color);
+                    highlights.push(box_for(background));
+                    // `updateCurrent` leaves empty ranges out.
+                    if start != end && current == Some((controller.handle, thread.handle)) {
+                        highlights.push(box_for(active));
+                    }
+                };
+                // A logical suffix may end inside an RTL run. Extend outside the line without painting through
+                // intervening unselected text (decorations.ts outsideRenderedLine).
+                let mut tail = (line_break && !floating).then(|| layout.width() * char_width);
+                for (left, width) in layout.pixel_spans(first, last, char_width) {
+                    if tail.is_some_and(|edge| left + width >= edge) {
+                        draw(left, (1_000_000. - left).max(width));
+                        tail = None;
+                    } else {
+                        draw(left, width);
+                    }
+                }
+                if let Some(edge) = tail {
+                    draw(edge, (1_000_000. - edge).max(0.));
                 }
             }
         }
@@ -518,7 +540,7 @@ impl Workbench {
         let line = &editor.document().lines[anchor.line];
         // zoneWidget.ts `show`: the arrow is not pretty at column 1 and moves to column 2.
         let arrow_column = anchor.column.max(1).min(line.chars().count().max(1));
-        let arrow_x = content_left + column_x(line, arrow_column, editor.document().indentation.tab_size) * char_width - editor.scroll.left;
+        let arrow_x = content_left + editor.line_layout(anchor.line).x(arrow_column) * char_width - editor.scroll.left;
         let arrow = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {

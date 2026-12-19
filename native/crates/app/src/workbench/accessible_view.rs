@@ -117,7 +117,7 @@ struct Shown {
     /// The visible column `cursorUp`/`cursorDown` keep.
     leftover: isize,
     top_line: usize,
-    left_column: usize,
+    scroll_left: f32,
     unassigned: Vec<String>,
     assigned: Vec<String>,
     /// The toolbar action the keyboard is on, while the toolbar has focus.
@@ -294,7 +294,7 @@ impl Workbench {
             _ => self.accessibility.view.last_positions.get(provider.id()).copied(),
         };
         let position = position.filter(|position| position.line < lines.len()).map(|position| Position::new(position.line, position.column.min(cursor::line_len(&lines, position.line)))).unwrap_or_default();
-        self.accessibility.view.shown = Some(Shown { provider, help, view_help, lines, selection: Selection::caret(position), leftover: 0, top_line: 0, left_column: 0, unassigned, assigned, toolbar_index: 0 });
+        self.accessibility.view.shown = Some(Shown { provider, help, view_help, lines, selection: Selection::caret(position), leftover: 0, top_line: 0, scroll_left: 0., unassigned, assigned, toolbar_index: 0 });
         if let Provider::ExtensionHelp(view) | Provider::CustomEditorHelp(view) = provider {
             self.application_storage.lock().unwrap().set(&format!("{SHOWN_STORAGE_PREFIX}{view}"), "true".into());
         }
@@ -513,7 +513,9 @@ impl Workbench {
     /// `setPosition(new Position(line, 1), true)`: the cursor at the line's start, revealed; the last line for none.
     fn set_terminal_accessible_view_line(&mut self, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(shown) = self.accessibility.view.shown.as_mut().filter(|shown| matches!(shown.provider, Provider::Terminal(_)) && !shown.help) else { return };
-        let line = line.unwrap_or(shown.lines.len().saturating_sub(1));
+        // Command navigation reads the live terminal, which can outgrow the displayed snapshot.
+        let last = shown.lines.len().saturating_sub(1);
+        let line = line.unwrap_or(last).min(last);
         shown.selection = Selection::caret(Position::new(line, 0));
         shown.leftover = 0;
         self.reveal_accessible_view_cursor(window);
@@ -752,7 +754,7 @@ impl Workbench {
     }
 
     fn reveal_accessible_view_cursor(&mut self, window: &Window) {
-        let (visible_lines, visible_columns) = self.accessible_view_visible_size(window);
+        let (visible_lines, width) = self.accessible_view_visible_size(window);
         let Some(shown) = &mut self.accessibility.view.shown else { return };
         let head = shown.selection.head;
         if head.line < shown.top_line {
@@ -760,11 +762,11 @@ impl Workbench {
         } else if head.line >= shown.top_line + visible_lines {
             shown.top_line = head.line + 1 - visible_lines;
         }
-        if head.column < shown.left_column {
-            shown.left_column = head.column;
-        } else if head.column >= shown.left_column + visible_columns {
-            shown.left_column = head.column + 1 - visible_columns;
-        }
+        let Some(value) = shown.lines.get(head.line) else { return };
+        let (_, geometry) = accessible_line(value, gpui::black(), window);
+        let byte = value.char_indices().nth(head.column).map_or(value.len(), |(offset, _)| offset);
+        let x = f32::from(geometry.caret(byte, false));
+        shown.scroll_left = shown.scroll_left.min(x).max(x - width + 1.).max(0.);
     }
 
     /// `_layout`: three quarters of the window up to 900px wide, its content's height up to 60% of the window.
@@ -776,10 +778,9 @@ impl Workbench {
         (width, height)
     }
 
-    fn accessible_view_visible_size(&self, window: &Window) -> (usize, usize) {
+    fn accessible_view_visible_size(&self, window: &Window) -> (usize, f32) {
         let (width, height) = self.accessible_view_size(window);
-        let char_width = self.editors.viewport.char_width.max(1.);
-        (((height - 2. * PADDING) / LINE_HEIGHT).floor().max(1.) as usize, ((width - LINE_DECORATIONS_WIDTH) / char_width).floor().max(1.) as usize)
+        (((height - 2. * PADDING) / LINE_HEIGHT).floor().max(1.) as usize, (width - LINE_DECORATIONS_WIDTH).max(1.))
     }
 
     /// The view's and its toolbar's own keys, before the keybindings as the editor's `onKeyDown` runs before the
@@ -1003,28 +1004,26 @@ impl Workbench {
         let mut text = div().relative().size_full().overflow_hidden().pt(px(PADDING)).pl(px(LINE_DECORATIONS_WIDTH)).font_family("Menlo").text_size(px(12.)).line_height(px(LINE_HEIGHT)).text_color(self.color("editor.foreground"));
         let (start, end) = (shown.selection.start(), shown.selection.end());
         for line in shown.top_line..(shown.top_line + visible_lines).min(shown.lines.len()) {
-            let chars: Vec<char> = shown.lines[line].chars().collect();
-            let selected = (start.line <= line && line <= end.line).then(|| (if line == start.line { start.column } else { 0 }, if line == end.line { end.column } else { chars.len() + 1 }));
-            let mut row = div().h(px(LINE_HEIGHT)).flex().whitespace_nowrap().ml(px(-(shown.left_column as f32) * char_width));
-            let mut column = 0;
-            let mut boundaries = vec![chars.len()];
-            if let Some((from, to)) = selected {
-                boundaries.extend([from.min(chars.len()), to.min(chars.len())]);
-            }
-            boundaries.sort_unstable();
-            for boundary in boundaries {
-                if boundary > column {
-                    let in_selection = selected.is_some_and(|(from, to)| from <= column && column < to);
-                    row = row.child(div().when(in_selection, |run| run.bg(selection_color)).child(chars[column..boundary].iter().collect::<String>()));
-                    column = boundary;
+            let value = &shown.lines[line];
+            let (shaped, geometry) = accessible_line(value, self.color("editor.foreground").into(), window);
+            let byte = |column| value.char_indices().nth(column).map_or(value.len(), |(offset, _)| offset);
+            let mut row = div().relative().h(px(LINE_HEIGHT)).ml(px(-shown.scroll_left));
+            if start.line <= line && line <= end.line {
+                let from = if line == start.line { byte(start.column) } else { 0 };
+                let to = if line == end.line { byte(end.column) } else { value.len() };
+                for span in geometry.ranges(from..to) {
+                    row = row.child(div().absolute().left(span.start).w(span.end - span.start).h_full().bg(selection_color));
+                }
+                if line != end.line {
+                    row = row.child(div().absolute().left(shaped.width()).w(px(char_width)).h_full().bg(selection_color));
                 }
             }
-            if selected.is_some_and(|(_, to)| to > chars.len()) && line != end.line {
-                row = row.child(div().w(px(char_width)).h_full().bg(selection_color));
-            }
+            row = row.child(gpui::canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+                let _ = shaped.paint(bounds.origin, px(LINE_HEIGHT), gpui::TextAlign::Left, None, window, cx);
+            }).absolute().inset_0());
             if view_focused && line == shown.selection.head.line {
-                let x = LINE_DECORATIONS_WIDTH + (shown.selection.head.column as f32 - shown.left_column as f32) * char_width;
-                text = text.child(div().absolute().left(px(x)).top(px(PADDING + (line - shown.top_line) as f32 * LINE_HEIGHT)).w(px(1.)).h(px(LINE_HEIGHT)).bg(cursor_color));
+                let x = geometry.caret(byte(shown.selection.head.column), false);
+                row = row.child(div().absolute().left(x).top_0().w(px(1.)).h_full().bg(cursor_color));
             }
             text = text.child(row);
         }
@@ -1069,6 +1068,19 @@ impl Workbench {
                 .into_any_element(),
         )
     }
+}
+
+// Keep selection boundaries out of the shaped text so selecting a ligature or an RTL
+// fragment never changes the advance of the characters next to it.
+fn accessible_line(value: &str, color: gpui::Hsla, window: &Window) -> (gpui::ShapedLine, gpui::LineGeometry) {
+    let run = gpui::TextRun { font: gpui::font("Menlo"), color, len: value.len(), ..Default::default() };
+    let (line, carets) = if value.is_ascii() {
+        (window.text_system().shape_line(value.to_owned().into(), px(12.), &[run], None), Vec::new())
+    } else {
+        window.text_system().shape_line_with_carets(value.to_owned().into(), px(12.), &[run])
+    };
+    let geometry = gpui::LineGeometry::with_carets(&line, value, &carets);
+    (line, geometry)
 }
 
 fn comments_accessibility_help() -> String {
@@ -1492,6 +1504,8 @@ mod tests {
         let shown = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.accessibility.view.shown.as_ref().map(|shown| (shown.provider, shown.help, shown.lines.clone(), shown.selection.head.line)));
         let (provider, help, lines, line) = shown(cx).unwrap();
         assert_eq!((provider.id(), help, lines.as_slice(), line), ("terminal", false, ["$ a", "out", "$ b", "out", "$"].map(str::to_owned).as_slice(), 4));
+        workbench.update_in(cx, |workbench, window, cx| workbench.set_terminal_accessible_view_line(Some(lines.len() + 1), window, cx));
+        assert_eq!(shown(cx).unwrap().3, lines.len() - 1);
         let run = |cx: &mut gpui::VisualTestContext, command: &str| workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx)));
         run(cx, "workbench.action.terminal.accessibleBufferGoToPreviousCommand");
         assert_eq!(shown(cx).unwrap().3, 2);

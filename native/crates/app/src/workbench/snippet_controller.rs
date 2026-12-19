@@ -193,24 +193,27 @@ impl Workbench {
     pub(super) fn snippet_placeholder_highlights(&self, editor: &OpenEditor, index: usize, char_width: f32) -> Vec<Div> {
         let Some(session) = editor.snippet_session.as_ref() else { return Vec::new() };
         let text = &editor.document().lines[index];
+        let layout = std::cell::LazyCell::new(|| editor.line_layout(index));
         let mut highlights = Vec::new();
         for (placeholder, _) in session.placeholders().filter(|(placeholder, _)| placeholder.start.line <= index && placeholder.end.line >= index) {
             let from = if placeholder.start.line == index { placeholder.start.column } else { 0 };
             let to = if placeholder.end.line == index { placeholder.end.column } else { text.chars().count() };
-            let (left, right) = editor.line_layout(index).range(from, to);
-            let (left, width) = (left * char_width, ((right - left) * char_width).max(if placeholder.is_final { 0. } else { 2. }));
             let (background, border) = match placeholder.is_final {
                 true => ("editor.snippetFinalTabstopHighlightBackground", "editor.snippetFinalTabstopHighlightBorder"),
                 false => ("editor.snippetTabstopHighlightBackground", "editor.snippetTabstopHighlightBorder"),
             };
-            let mut highlight = div().absolute().top_0().h_full().left(px(left)).w(px(width));
-            if let Some(background) = self.theme.color(background) {
-                highlight = highlight.bg(background);
+            let (background, border) = (self.theme.color(background), self.theme.color(border));
+            for (left, width) in layout.pixel_spans(from, to, char_width) {
+                let width = width.max(if placeholder.is_final { 0. } else { 2. });
+                let mut highlight = div().absolute().top_0().h_full().left(px(left)).w(px(width));
+                if let Some(background) = background {
+                    highlight = highlight.bg(background);
+                }
+                if let Some(border) = border {
+                    highlight = highlight.border_1().border_color(border);
+                }
+                highlights.push(highlight);
             }
-            if let Some(border) = self.theme.color(border) {
-                highlight = highlight.border_1().border_color(border);
-            }
-            highlights.push(highlight);
         }
         highlights
     }

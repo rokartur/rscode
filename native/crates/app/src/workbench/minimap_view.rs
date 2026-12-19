@@ -180,7 +180,7 @@ fn minimap_sampling(editor: &OpenEditor, viewport: Viewport, pixel_ratio: f64, o
 struct ViewLineCounts {
     line_count: usize,
     hidden: Vec<Range<usize>>,
-    wrapped_starts: Option<Rc<Vec<usize>>>,
+    wrapped_starts: Option<crate::editor::word_wrap::ViewStarts>,
 }
 
 impl ViewLineCounts {
@@ -190,7 +190,7 @@ impl ViewLineCounts {
 
     fn count(&self, line: usize) -> usize {
         match &self.wrapped_starts {
-            Some(starts) => starts[line + 1] - starts[line],
+            Some(starts) => starts.at(line + 1) - starts.at(line),
             None => usize::from(hidden_range(&self.hidden, line).is_none()),
         }
     }

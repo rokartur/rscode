@@ -317,6 +317,9 @@ impl CodeGeometry<'_> {
         let (start_column, end_column) = (number("startColumn"), number("endColumn"));
         let empty = start == end && start_column == end_column;
         let end_line = if end > start && end_column == 0 { end - 1 } else { end };
+        let document = self.editor.document();
+        let start_column = crate::editor::char_column(&document.lines[start], start_column);
+        let end_column = if end_line == end { crate::editor::char_column(&document.lines[end], end_column) } else { usize::MAX };
         Some(CodeLines { start, end: end_line, start_column, end_column, empty })
     }
 
@@ -351,14 +354,6 @@ impl CodeGeometry<'_> {
         }
     }
 
-    /// `getOffsetForColumn`: past the injected text before the column (inlay hints, color boxes); `usize::MAX` is the
-    /// line's end with the injections after its last char.
-    fn offset(&self, line: usize, column: usize) -> f32 {
-        let layout = self.editor.line_layout(line);
-        let x = if column == usize::MAX { layout.width() } else { layout.x(column) };
-        x * self.host.viewport.char_width
-    }
-
     /// `getLineRects`: the commented lines in view, in editor coordinates, top to bottom without gaps; code running out
     /// of view reaches past the editor's edge. With none in view, the code's estimated area as one line.
     fn line_rects(&self) -> Option<Vec<Rect>> {
@@ -384,8 +379,13 @@ impl CodeGeometry<'_> {
             // An empty range comments on its whole line.
             let start_column = if !code.empty && line == code.start { code.start_column } else { 0 };
             let end_column = if !code.empty && line == code.end { code.end_column } else { usize::MAX };
-            let start = self.offset(line, start_column);
-            let mut end = self.offset(line, end_column);
+            let layout = self.editor.line_layout(line);
+            let (start, mut end) = if code.empty {
+                (0., layout.width() * min_width)
+            } else {
+                let (left, right) = layout.range(start_column, end_column);
+                (left * min_width, right * min_width)
+            };
             if bottom - top > viewport.line_height {
                 // The line wraps, so its text reaches the viewport's right.
                 end = end.max(viewport.width - viewport.vertical_scrollbar_width);
@@ -394,7 +394,7 @@ impl CodeGeometry<'_> {
         }
         if lines.is_empty() {
             let vertical = self.vertical_bounds();
-            let width = self.offset(code.start, usize::MAX).max(min_width);
+            let width = (self.editor.line_layout(code.start).width() * min_width).max(min_width);
             return Some(vec![Rect { top: vertical.top - scroll.top, left: -scroll.left, width, height: vertical.bottom - vertical.top }]);
         }
         // Close the gaps that view zones leave between lines.
@@ -461,6 +461,9 @@ impl CodeGeometry<'_> {
     /// `visibleColumnFromColumn` of the view line's content, which holds injected text as chars: a color box's
     /// injection is one no-break space (colorDetector.ts); the others are taken as wide as they draw.
     fn estimated_columns(&self, line: usize) -> f32 {
+        if let Some(layout) = self.editor.layouts.borrow().rows.get(&line) {
+            return layout.width();
+        }
         let document = self.editor.document();
         let text = &document.lines[line];
         let injected: f32 = self.editor.injected_text_on(line).iter().map(|injection| if injection.owner == InjectionOwner::Color { 1. } else { injection.columns }).sum();

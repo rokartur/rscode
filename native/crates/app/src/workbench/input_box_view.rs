@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, ElementInputHandler, FocusHandle, Font, KeyDownEvent, MouseButton, MouseDownEvent, Modifiers, MouseMoveEvent, ShapedLine, Task, TextRun, UTF16Selection, UnderlineStyle,
+    Context, ElementInputHandler, FocusHandle, Font, KeyDownEvent, MouseButton, MouseDownEvent, Modifiers, MouseMoveEvent, LineGeometry, Pixels, ShapedLine, Task, TextRun, UTF16Selection, UnderlineStyle,
     Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
@@ -102,6 +102,7 @@ pub struct InputView {
     /// The IME's marked text, a UTF-16 range of the value.
     pub marked: Option<Range<usize>>,
     selecting: bool,
+    trailing: Option<usize>,
     /// On the executor's clock, which the blink timer runs on: a test's clock in tests.
     caret_moved: Instant,
     blink: Option<Task<()>>,
@@ -111,37 +112,151 @@ pub struct InputView {
 
 #[derive(Default)]
 struct InputText {
-    /// Each line of the value (the find widget's textarea holds several) with its char offset into the value.
-    lines: Vec<(usize, ShapedLine)>,
-    left: f32,
-    /// The window y of the first line's top, and the distance between lines.
+    lines: Vec<InputLine>,
+    bounds: gpui::Bounds<Pixels>,
+    style: Option<InputStyle>,
     top: f32,
     line_height: f32,
     scroll: f32,
     scroll_y: f32,
 }
 
+struct InputLine {
+    char_start: usize,
+    byte_start: usize,
+    marked: Option<Range<usize>>,
+    shaped: ShapedLine,
+    geometry: LineGeometry,
+}
+
+#[derive(Clone, PartialEq)]
+struct InputStyle {
+    font: Font,
+    font_size: Pixels,
+    font_generation: usize,
+    color: gpui::Hsla,
+    password: bool,
+    top_aligned: bool,
+    multiline_height: Pixels,
+}
+
+struct InputDisplay {
+    value: String,
+    selection: Range<usize>,
+    marked: Option<Range<usize>>,
+    caret: usize,
+    trailing: bool,
+}
+
+impl InputDisplay {
+    fn new(input: &InputBox, view: &InputView, password: bool) -> Self {
+        // Mask before mapping char offsets to UTF-8. The paint callback and
+        // its retained shapes should never capture the cleartext or undo stack.
+        let value = if password { "\u{2022}".repeat(input.len()) } else { input.value.clone() };
+        let ascii = value.is_ascii();
+        let byte_at = |index: usize| {
+            if ascii { index.min(value.len()) } else { value.char_indices().nth(index).map_or(value.len(), |(byte, _)| byte) }
+        };
+        let selection = byte_at(input.selected_range().start)..byte_at(input.selected_range().end);
+        let caret = byte_at(input.selection.1);
+        let trailing = view.trailing == Some(input.selection.1);
+        let marked = view.marked.as_ref().map(|range| byte_at(utf16_to_chars(&input.value, range.start))..byte_at(utf16_to_chars(&input.value, range.end)));
+        Self { value, selection, marked, caret, trailing }
+    }
+}
+
 impl InputText {
+    // The IME can ask synchronously after an edit, before the next paint.
+    // Reuse each unchanged row across these requests, scrolling and caret blinks.
+    fn arrange(&mut self, display: &InputDisplay, style: InputStyle, bounds: gpui::Bounds<Pixels>, window: &Window) -> (usize, f32) {
+        let restyle = self.style.as_ref() != Some(&style);
+        let (mut byte_start, mut char_start, mut count) = (0, 0, 0);
+        let mut content_width = 0_f32;
+        for (row, value) in display.value.split('\n').enumerate() {
+            let byte_end = byte_start + value.len();
+            let marked = display.marked.as_ref().map(|range| range.start.clamp(byte_start, byte_end) - byte_start..range.end.clamp(byte_start, byte_end) - byte_start).filter(|r| !r.is_empty());
+            if !restyle && let Some(line) = self.lines.get_mut(row) && line.shaped.text.as_ref() == value && line.marked == marked {
+                line.byte_start = byte_start;
+                line.char_start = char_start;
+            } else {
+                let plain = |len| TextRun { len, font: style.font.clone(), color: style.color, background_color: None, underline: None, strikethrough: None };
+                let mut runs = Vec::new();
+                if let Some(range) = &marked {
+                    if range.start > 0 {
+                        runs.push(plain(range.start));
+                    }
+                    let underline = UnderlineStyle { thickness: px(1.), color: Some(style.color), wavy: false };
+                    runs.push(TextRun { underline: Some(underline), ..plain(range.len()) });
+                    if range.end < value.len() {
+                        runs.push(plain(value.len() - range.end));
+                    }
+                } else if !value.is_empty() {
+                    runs.push(plain(value.len()));
+                }
+                let (shaped, native) = if value.is_ascii() {
+                    (window.text_system().shape_line(value.to_owned().into(), style.font_size, &runs, None), Vec::new())
+                } else {
+                    window.text_system().shape_line_with_carets(value.to_owned().into(), style.font_size, &runs)
+                };
+                let geometry = LineGeometry::with_carets(&shaped, value, &native);
+                let line = InputLine { byte_start, char_start, marked, shaped, geometry };
+                if row == self.lines.len() {
+                    self.lines.push(line);
+                } else {
+                    self.lines[row] = line;
+                }
+            }
+            content_width = content_width.max(f32::from(self.lines[row].shaped.width()));
+            byte_start = byte_end + 1;
+            char_start += value.chars().count() + 1;
+            count += 1;
+        }
+        self.lines.truncate(count);
+
+        let row = self.lines.partition_point(|line| line.byte_start <= display.caret) - 1;
+        let line = &self.lines[row];
+        let x = f32::from(line.geometry.caret(display.caret - line.byte_start, display.trailing));
+        let width = f32::from(bounds.size.width);
+        self.scroll = self.scroll.max(x - width + 1.).min(x).min((content_width - width + 1.).max(0.)).max(0.);
+        let height = f32::from(bounds.size.height);
+        if style.top_aligned || self.lines.len() > 1 {
+            let pitch = f32::from(style.multiline_height);
+            // Chromium reveals the caret's glyph box, centered in its line, without the padding.
+            let glyph_height = f32::from(line.shaped.ascent + line.shaped.descent);
+            let caret_top = 2. + row as f32 * pitch + (pitch - glyph_height) / 2.;
+            self.scroll_y = self.scroll_y.max(caret_top + glyph_height - height).min(caret_top).min(self.lines.len() as f32 * pitch + 4. - height).max(0.);
+            self.top = f32::from(bounds.origin.y) + 2. - self.scroll_y;
+            self.line_height = pitch;
+        } else {
+            self.scroll_y = 0.;
+            self.line_height = 18.;
+            self.top = f32::from(bounds.origin.y) + (height - self.line_height) / 2.;
+        }
+        self.bounds = bounds;
+        self.style = Some(style);
+        (row, x)
+    }
+
     /// The line holding the char at `index`, and the index's byte offset in it.
-    fn line_of(&self, index: usize) -> Option<(usize, &ShapedLine, usize)> {
-        let row = self.lines.iter().rposition(|(start, _)| *start <= index)?;
-        let (start, line) = &self.lines[row];
-        let byte = line.text.char_indices().nth(index - start).map_or(line.text.len(), |(byte, _)| byte);
+    fn line_of(&self, index: usize) -> Option<(usize, &InputLine, usize)> {
+        let row = self.lines.partition_point(|line| line.char_start <= index).checked_sub(1)?;
+        let line = &self.lines[row];
+        let byte = line.shaped.text.char_indices().nth(index - line.char_start).map_or(line.shaped.len(), |(byte, _)| byte);
         Some((row, line, byte))
     }
 
-    /// The char offset closest to a window point.
-    fn index_at(&self, x: f32, y: f32) -> usize {
+    /// The char offset and side closest to a window point.
+    fn hit_test(&self, x: f32, y: f32) -> (usize, bool) {
         let row = ((y - self.top) / self.line_height).floor().max(0.) as usize;
-        let Some((start, line)) = self.lines.get(row.min(self.lines.len().saturating_sub(1))) else { return 0 };
-        let byte = line.closest_index_for_x(px(x - self.left + self.scroll));
-        start + line.text[..byte.min(line.text.len())].chars().count()
+        let Some(line) = self.lines.get(row.min(self.lines.len().saturating_sub(1))) else { return (0, false) };
+        let (byte, trailing) = line.geometry.hit_test(px(x + self.scroll) - self.bounds.origin.x);
+        (line.char_start + line.shaped.text[..byte].chars().count(), trailing)
     }
 }
 
 impl Default for InputView {
     fn default() -> Self {
-        InputView { marked: None, selecting: false, caret_moved: Instant::now(), blink: None, text: Rc::default() }
+        InputView { marked: None, selecting: false, trailing: None, caret_moved: Instant::now(), blink: None, text: Rc::default() }
     }
 }
 
@@ -150,6 +265,7 @@ impl InputView {
     pub fn reset(&mut self) {
         self.marked = None;
         self.selecting = false;
+        self.trailing = None;
         self.blink = None;
         self.text = Rc::default();
     }
@@ -168,7 +284,7 @@ impl InputView {
 
 fn x_of_char(text: &InputText, value: &str, index: usize) -> f32 {
     let Some((_, line, byte)) = text.line_of(index.min(value.chars().count())) else { return 0. };
-    f32::from(line.x_for_index(byte)) - text.scroll
+    f32::from(line.geometry.caret(byte, false)) - text.scroll
 }
 
 /// What the input element draws besides its value.
@@ -381,7 +497,9 @@ impl Workbench {
 
     /// Runs `edit` on the element's value and restarts the caret blink.
     pub(super) fn edit_input_box(&mut self, id: InputId, window: &mut Window, cx: &mut Context<Self>, edit: impl FnOnce(&mut InputBox)) -> Outcome {
-        self.input_view_mut(id).caret_moved = cx.background_executor().now();
+        let view = self.input_view_mut(id);
+        view.caret_moved = cx.background_executor().now();
+        view.trailing = None;
         match id {
             InputId::QuickInput => {
                 let before = self.quick_inputs.current().map(|input| input.input_box.value.clone());
@@ -669,6 +787,7 @@ impl Workbench {
             return;
         }
         let extend = modifiers.shift;
+        let mut trailing = None;
         let edit: Box<dyn FnOnce(&mut InputBox)> = match keystroke.key.as_str() {
             "left" => Box::new(move |input| input.move_caret(motion(true), extend)),
             "right" => Box::new(move |input| input.move_caret(motion(false), extend)),
@@ -677,7 +796,8 @@ impl Workbench {
             "up" if line => Box::new(move |input| input.move_caret(Motion::ValueStart, extend)),
             "down" if line => Box::new(move |input| input.move_caret(Motion::ValueEnd, extend)),
             "up" | "down" if self.input_box(id).is_some_and(|input| input.value.contains('\n')) => {
-                let Some(target) = self.input_vertical_target(id, keystroke.key == "down") else { return };
+                let Some((target, after)) = self.input_vertical_target(id, keystroke.key == "down") else { return };
+                trailing = after.then_some(target);
                 Box::new(move |input| input.selection = if extend { (input.selection.0, target) } else { (target, target) })
             }
             "backspace" => Box::new(move |input| input.delete(motion(true))),
@@ -688,6 +808,9 @@ impl Workbench {
         };
         cx.stop_propagation();
         self.edit_input_box(id, window, cx, edit);
+        if trailing.is_some() {
+            self.input_view_mut(id).trailing = trailing;
+        }
     }
 
     /// A press in the input text puts the caret there; a double press selects the word, a triple one all.
@@ -697,7 +820,7 @@ impl Workbench {
         if let (InputId::QuickInput, Some(input)) = (id, self.quick_inputs.current_mut()) {
             input.list_focused = false;
         }
-        let index = self.input_view(id).text.borrow().index_at(f32::from(event.position.x), f32::from(event.position.y));
+        let (index, trailing) = self.input_view(id).text.borrow().hit_test(f32::from(event.position.x), f32::from(event.position.y));
         self.input_view_mut(id).selecting = true;
         let extend = event.modifiers.shift;
         let clicks = event.click_count;
@@ -707,30 +830,32 @@ impl Workbench {
             2 => input.select_word_at(index),
             _ => input.select_all(),
         });
+        self.input_view_mut(id).trailing = (clicks == 1 && trailing).then_some(index);
     }
 
     fn input_mouse_move(&mut self, id: InputId, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.input_view(id).selecting || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
-        let index = self.input_view(id).text.borrow().index_at(f32::from(event.position.x), f32::from(event.position.y));
+        let (index, trailing) = self.input_view(id).text.borrow().hit_test(f32::from(event.position.x), f32::from(event.position.y));
         self.edit_input_box(id, window, cx, |input| input.selection.1 = index);
+        self.input_view_mut(id).trailing = trailing.then_some(index);
     }
 
     /// Up and Down in a textarea: the caret goes to the closest x on the line above or below, past the first or
     /// last line to the value's start or end.
-    fn input_vertical_target(&self, id: InputId, down: bool) -> Option<usize> {
+    fn input_vertical_target(&self, id: InputId, down: bool) -> Option<(usize, bool)> {
         let input = self.input_box(id)?;
         let text = self.input_view(id).text.borrow();
         let (row, line, byte) = text.line_of(input.selection.1)?;
-        let x = f32::from(line.x_for_index(byte)) + text.left - text.scroll;
+        let x = f32::from(line.geometry.caret(byte, self.input_view(id).trailing == Some(input.selection.1)) + text.bounds.origin.x) - text.scroll;
         let target = match (down, row) {
-            (false, 0) => return Some(0),
-            (true, row) if row + 1 == text.lines.len() => return Some(input.len()),
+            (false, 0) => return Some((0, false)),
+            (true, row) if row + 1 == text.lines.len() => return Some((input.len(), true)),
             (true, row) => row + 1,
             (false, row) => row - 1,
         };
-        Some(text.index_at(x, text.top + (target as f32 + 0.5) * text.line_height))
+        Some(text.hit_test(x, text.top + (target as f32 + 0.5) * text.line_height))
     }
 
     /// The input handler's view of the value: UTF-16 offsets.
@@ -747,26 +872,68 @@ impl Workbench {
         Some(UTF16Selection { range: anchor.min(head)..anchor.max(head), reversed: head < anchor })
     }
 
+    /// Text queries can arrive before the IME's new marked string has painted.
+    fn measured_input(&self, id: InputId, window: &Window) -> Option<(std::cell::Ref<'_, InputText>, &InputBox)> {
+        let input = self.input_box(id)?;
+        let view = self.input_view(id);
+        let mut layout = view.text.borrow_mut();
+        let mut style = layout.style.clone()?;
+        style.font_generation = window.text_system().font_generation();
+        if id == InputId::QuickInput {
+            style.password = self.quick_inputs.current()?.password;
+        }
+        let display = InputDisplay::new(input, view, style.password);
+        let bounds = layout.bounds;
+        layout.arrange(&display, style, bounds, window);
+        drop(layout);
+        Some((view.text.borrow(), input))
+    }
+
+    pub(super) fn input_bounds_for_range(&self, id: InputId, range: Range<usize>, window: &Window) -> Option<gpui::Bounds<Pixels>> {
+        let (layout, input) = self.measured_input(id, window)?;
+        let start = utf16_to_chars(&input.value, range.start);
+        let (row, line, byte) = layout.line_of(start)?;
+        let end = utf16_to_chars(&input.value, range.end);
+        let (last, _, end_byte) = layout.line_of(end)?;
+        let end_byte = if last == row { end_byte } else { line.shaped.len() };
+        let x = line.geometry.caret(byte, start == end && self.input_view(id).trailing == Some(start));
+        // The platform asks for one rectangle. Keep the first logical edge
+        // in its own fragment when a selection crosses a direction change.
+        let span = line.geometry.ranges(byte..end_byte).into_iter().find(|span| span.start <= x && x <= span.end).unwrap_or(x..x + px(1.));
+        let origin = point(layout.bounds.origin.x - px(layout.scroll) + span.start, px(layout.top + row as f32 * layout.line_height));
+        Some(gpui::Bounds::new(origin, size(span.end - span.start, px(layout.line_height))))
+    }
+
+    pub(super) fn input_character_index_for_point(&self, id: InputId, position: gpui::Point<Pixels>, window: &Window) -> Option<usize> {
+        let (layout, input) = self.measured_input(id, window)?;
+        if !layout.bounds.contains(&position) {
+            return None;
+        }
+        let (index, _) = layout.hit_test(position.x.into(), position.y.into());
+        Some(chars_to_utf16(&input.value, index))
+    }
+
     /// Typed text and IME composition; marked text replaces the previous marked text and stays marked.
-    pub(super) fn input_replace(&mut self, id: InputId, range: Option<Range<usize>>, text: &str, mark: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn input_replace(&mut self, id: InputId, range: Option<Range<usize>>, text: &str, mark: bool, new_selected_range: Option<Range<usize>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(input) = self.input_box(id) else { return };
         let range = range.or(self.input_view(id).marked.clone()).map(|range| utf16_to_chars(&input.value, range.start)..utf16_to_chars(&input.value, range.end));
         let start = range.as_ref().map_or(input.selected_range().start, |range| range.start);
         let start_utf16 = chars_to_utf16(&input.value, start);
         self.input_view_mut(id).marked = (mark && !text.is_empty()).then(|| start_utf16..start_utf16 + text.encode_utf16().count());
-        self.edit_input_box(id, window, cx, |input| input.insert(range, text));
+        self.edit_input_box(id, window, cx, |input| {
+            input.insert(range, text);
+            if mark && let Some(selected) = new_selected_range {
+                input.select(start + utf16_to_chars(text, selected.start), start + utf16_to_chars(text, selected.end));
+            }
+        });
     }
 
     /// The input element: the value (or placeholder) with its selection, marked text and caret.
     pub(super) fn input_text(&self, id: InputId, look: InputLook, cx: &mut Context<Self>) -> impl IntoElement {
-        let input = self.input_box(id).cloned().unwrap_or_default();
         let view = self.input_view(id);
-        let display: String = if look.password { input.value.chars().map(|_| '\u{2022}').collect() } else { input.value.clone() };
-        let byte_at = |chars: usize| display.char_indices().nth(chars).map_or(display.len(), |(byte, _)| byte);
-        let selection = byte_at(input.selected_range().start)..byte_at(input.selected_range().end);
-        let caret = byte_at(input.selection.1);
-        let marked = view.marked.clone().map(|range| byte_at(utf16_to_chars(&input.value, range.start))..byte_at(utf16_to_chars(&input.value, range.end)));
-        let placeholder = look.placeholder.filter(|_| input.value.is_empty());
+        let password = look.password;
+        let display = InputDisplay::new(self.input_box(id).unwrap_or(&InputBox::default()), view, password);
+        let placeholder = look.placeholder.filter(|_| display.value.is_empty());
         let text_color = if id == InputId::AppearanceName {
             self.appearance_editor_name_text_color().unwrap_or_else(|| self.foreground_or("input.foreground"))
         } else {
@@ -860,72 +1027,29 @@ impl Workbench {
                             let (top, height) = if top_aligned { (bounds.origin.y + px(2.), multiline_height) } else { (origin_y, line_height) };
                             let _ = line.paint(point(bounds.origin.x, top), height, gpui::TextAlign::Left, None, window, cx);
                         }
-                        let plain = |len: usize| TextRun { len, font: font.clone(), color: text_color.into(), background_color: None, underline: None, strikethrough: None };
-                        // A multi-line value: lines `multiline_height` apart below the 2px padding, scrolled to the caret.
-                        let multiline = top_aligned || display.contains('\n');
-                        let (line_height, content_top) = if multiline { (multiline_height, bounds.origin.y + px(2.)) } else { (line_height, origin_y) };
-                        let mut lines = Vec::new();
-                        let (mut byte_start, mut char_start) = (0, 0);
-                        for line_text in display.split('\n') {
-                            let byte_end = byte_start + line_text.len();
-                            let mut runs = Vec::new();
-                            match marked.as_ref().map(|marked| marked.start.clamp(byte_start, byte_end)..marked.end.clamp(byte_start, byte_end)) {
-                                Some(marked) if !marked.is_empty() => {
-                                    runs.push(plain(marked.start - byte_start));
-                                    let underline = UnderlineStyle { thickness: px(1.), color: Some(text_color.into()), wavy: false };
-                                    runs.push(TextRun { underline: Some(underline), ..plain(marked.len()) });
-                                    runs.push(plain(byte_end - marked.end));
-                                }
-                                _ => runs.push(plain(line_text.len())),
-                            }
-                            runs.retain(|run| run.len > 0);
-                            let line = window.text_system().shape_line(line_text.to_string().into(), font_size, &runs, None);
-                            lines.push((byte_start, char_start, line));
-                            byte_start = byte_end + 1;
-                            char_start += line_text.chars().count() + 1;
-                        }
-                        let caret_row = lines.iter().rposition(|(start, _, _)| *start <= caret).unwrap_or(0);
-                        let caret_x = f32::from(lines[caret_row].2.x_for_index(caret - lines[caret_row].0));
-                        let width = f32::from(bounds.size.width);
-                        let content_width = lines.iter().map(|(_, _, line)| f32::from(line.width())).fold(0., f32::max);
+                        let style = InputStyle { font, font_size, font_generation: window.text_system().font_generation(), color: text_color.into(), password, top_aligned, multiline_height };
                         let mut text = layout.borrow_mut();
-                        let mut scroll = text.scroll;
-                        if caret_x - scroll > width - 1. {
-                            scroll = caret_x - width + 1.;
-                        }
-                        if caret_x < scroll {
-                            scroll = caret_x;
-                        }
-                        scroll = scroll.min((content_width - width + 1.).max(0.)).max(0.);
-                        let left = f32::from(bounds.origin.x) - scroll;
-                        let mut scroll_y = 0.;
-                        if multiline {
-                            let (height, pitch) = (f32::from(bounds.size.height), f32::from(line_height));
-                            // Chromium reveals the caret's glyph box, centered in its line, not the line with the padding.
-                            let caret_line = &lines[caret_row].2;
-                            let glyph_height = f32::from(caret_line.ascent + caret_line.descent);
-                            let caret_top = 2. + caret_row as f32 * pitch + (pitch - glyph_height) / 2.;
-                            scroll_y = text.scroll_y.max(caret_top + glyph_height - height).min(caret_top);
-                            scroll_y = scroll_y.min(lines.len() as f32 * pitch + 4. - height).max(0.);
-                        }
-                        let top = f32::from(content_top) - scroll_y;
-                        for (row, (start, _, line)) in lines.iter().enumerate() {
-                            let row_top = px(top + row as f32 * f32::from(line_height));
-                            let end = start + line.text.len();
-                            if !selection.is_empty() && selection.start <= end && selection.end > *start {
-                                let from = f32::from(line.x_for_index(selection.start.max(*start) - start));
-                                let to = f32::from(line.x_for_index(selection.end.min(end) - start));
-                                window.paint_quad(fill(gpui::Bounds::new(point(px(left + from), row_top), size(px(to - from), line_height)), selection_color));
+                        let (caret_row, caret_x) = text.arrange(&display, style, bounds, window);
+                        let left = bounds.origin.x - px(text.scroll);
+                        let line_height = px(text.line_height);
+                        let selection = &display.selection;
+                        for (row, line) in text.lines.iter().enumerate() {
+                            let row_top = px(text.top + row as f32 * text.line_height);
+                            let start = line.byte_start;
+                            let end = start + line.shaped.len();
+                            if !selection.is_empty() && selection.start < end && selection.end > start {
+                                let range = selection.start.max(start) - start..selection.end.min(end) - start;
+                                for span in line.geometry.ranges(range) {
+                                    window.paint_quad(fill(gpui::Bounds::new(point(left + span.start, row_top), size(span.end - span.start, line_height)), selection_color));
+                                }
                             }
-                            let _ = line.paint(point(px(left), row_top), line_height, gpui::TextAlign::Left, None, window, cx);
+                            let _ = line.shaped.paint(point(left, row_top), line_height, gpui::TextAlign::Left, None, window, cx);
                         }
                         if caret_on && selection.is_empty() {
-                            let caret_top = px(top + caret_row as f32 * f32::from(line_height));
-                            let (caret_y, caret_height) = if full_height_caret && !multiline { (bounds.origin.y, bounds.size.height) } else { (caret_top, line_height) };
-                            window.paint_quad(fill(gpui::Bounds::new(point(px(left + caret_x), caret_y), size(px(1.), caret_height)), text_color));
+                            let caret_top = px(text.top + caret_row as f32 * text.line_height);
+                            let (caret_y, caret_height) = if full_height_caret && !top_aligned && text.lines.len() == 1 { (bounds.origin.y, bounds.size.height) } else { (caret_top, line_height) };
+                            window.paint_quad(fill(gpui::Bounds::new(point(left + px(caret_x), caret_y), size(px(1.), caret_height)), text_color));
                         }
-                        let lines = lines.into_iter().map(|(_, char_start, line)| (char_start, line)).collect();
-                        *text = InputText { lines, left: f32::from(bounds.origin.x), top, line_height: f32::from(line_height), scroll, scroll_y };
                         drop(text);
                         window.handle_input(&focus, ElementInputHandler::new(bounds, workbench), cx);
                     },
@@ -940,7 +1064,7 @@ impl Workbench {
     /// The window y of an input's first line and its glyphs' font size, as last drawn.
     pub(super) fn input_first_line(&self, id: InputId) -> (f32, f32) {
         let text = self.input_view(id).text.borrow();
-        (text.top, text.lines.first().map_or(0., |(_, line)| f32::from(line.font_size)))
+        (text.top, text.lines.first().map_or(0., |line| f32::from(line.shaped.font_size)))
     }
 }
 
@@ -958,4 +1082,42 @@ pub fn utf16_to_chars(text: &str, offset: usize) -> usize {
 
 pub fn chars_to_utf16(text: &str, chars: usize) -> usize {
     text.chars().take(chars).map(char::len_utf16).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workbench::goto_symbol::tests::{open, run};
+
+    #[test]
+    fn masked_positions_use_display_bytes_but_ime_offsets_use_the_value() {
+        let mut input = InputBox::new("a😀中".into());
+        input.select(2, 3);
+        let view = InputView { marked: Some(1..3), ..InputView::default() };
+        let display = InputDisplay::new(&input, &view, true);
+        assert_eq!(display.value, "•••");
+        assert_eq!(display.selection, "••".len().."•••".len());
+        assert_eq!(display.marked, Some("•".len().."••".len()));
+    }
+
+    #[gpui::test]
+    fn ime_bounds_and_hit_testing_follow_the_current_input_before_repaint(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, _, _) = open(cx, "input-box-geometry", "a");
+        run(&workbench, cx, "actions.find");
+        workbench.update_in(cx, |workbench, window, cx| {
+            let id = InputId::Find;
+            workbench.input_replace(id, Some(0..usize::MAX), "A😀", false, None, window, cx);
+            workbench.input_replace(id, None, "中文", true, Some(1..1), window, cx);
+            assert_eq!(workbench.input_selected_range(id).unwrap().range, 4..4);
+            assert_eq!(workbench.input_view(id).marked, Some(3..5));
+            let last = workbench.input_bounds_for_range(id, 4..5, window).unwrap();
+            let caret = workbench.input_bounds_for_range(id, 4..4, window).unwrap();
+            assert_eq!(last.origin.x, caret.origin.x);
+            assert!(last.size.width > px(0.));
+            for (fraction, index) in [(0.25_f32, 4), (0.75, 5)] {
+                let position = last.origin + point(last.size.width * fraction, last.size.height * 0.5);
+                assert_eq!(workbench.input_character_index_for_point(id, position, window), Some(index));
+            }
+        });
+    }
 }

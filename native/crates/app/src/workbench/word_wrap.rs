@@ -46,7 +46,7 @@ impl Workbench {
     /// A wrapped view line shows its segment of the model line's content: the content moves left by the
     /// segment's x and is clipped from the wrapped indent to the segment's end, 1px wider on each side for a
     /// cursor at either end (viewCursor.ts draws it 1px left of its column); 2px on the right shows the next glyph.
-    pub(super) fn wrapped_segment_clip(&self, content: Div, segment: Segment, shift: f32, scroll_left: f32, char_width: f32) -> Div {
+    pub(super) fn wrapped_segment_clip(&self, content: Div, layout: &crate::editor::injected_text::LineLayout, segment: Segment, shift: f32, scroll_left: f32, char_width: f32) -> Div {
         if segment.first && segment.last {
             return content;
         }
@@ -55,9 +55,7 @@ impl Workbench {
         if segment.last {
             return clip.right_0();
         }
-        let editor = self.editors.active().expect("a wrapped view line has an editor");
-        let layout = editor.line_layout(segment.line);
-        let width = (segment.end_x(&layout) - segment.start_x(&layout)) * char_width;
+        let width = (segment.end_x(layout) - segment.start_x(layout)).max(0.) * char_width;
         clip.w(px(width + 1.))
     }
 
@@ -92,17 +90,16 @@ impl Workbench {
         let viewport = self.editors.viewport;
         let in_diff = self.editors.active_diff().is_some();
         let Some(editor) = self.editors.active() else { return false };
-        let options = if in_diff { None } else { self.wrap_options(editor, viewport) };
-        let editor = self.editors.active_mut().expect("checked above");
-        let model = editor.model.clone();
-        let changed = editor.word_wrap.configure(options, &model.borrow().document.lines, &editor.injected_text);
-        changed
+        let (options, strategy) = if in_diff { None } else { self.wrap_options(editor, viewport) }.unzip();
+        // editorOptions.ts WrappingStrategy.compute follows screen reader mode.
+        let advanced = strategy.is_some_and(|enabled| enabled || self.is_screen_reader_optimized());
+        self.editors.active_mut().expect("checked above").configure_wrapping(options, advanced)
     }
 
     /// `EditorLayoutInfoComputer.computeLayout`'s wrapping column: `on` wraps at the viewport less the vertical
     /// scrollbar and 2px for the cursor, `wordWrapColumn` at that column, `bounded` at the smaller; a model too
     /// large for tokenization never wraps (viewModelImpl.ts `ViewModelLinesFromModelAsIs`).
-    fn wrap_options(&self, editor: &OpenEditor, viewport: Viewport) -> Option<WrapOptions> {
+    fn wrap_options(&self, editor: &OpenEditor, viewport: Viewport) -> Option<(WrapOptions, bool)> {
         if editor.document().too_large_for_tokenization || viewport.char_width <= 0. {
             return None;
         }
@@ -133,18 +130,18 @@ impl Workbench {
             _ => return None,
         };
         let string = |key: &str| value(key).as_str().unwrap_or_default().to_string();
-        Some(WrapOptions {
+        Some((WrapOptions {
             column,
             viewport_wrapping,
             tab_size: editor.document().indentation.tab_size,
             indent: WrappingIndent::from_setting(&string("editor.wrappingIndent")),
             keep_all: string("editor.wordBreak") == "keepAll",
             wrap_on_escaped_line_feeds: value("editor.wrapOnEscapedLineFeeds") == json!(true),
-            columns_for_full_width_char: crate::editor::full_width_columns() as f64,
-            two_cell_full_width: string("editor.fullwidthCharacterWidth") == "twoCells",
+            columns_for_full_width_char: if editor.layouts.borrow().full_width > 0. { editor.layouts.borrow().full_width as f64 } else { 2. },
+            two_cell_full_width: editor.layouts.borrow().two_cells,
             break_before: BREAK_BEFORE.into(),
             break_after: BREAK_AFTER.into(),
-        })
+        }, string("editor.wrappingStrategy") == "advanced"))
     }
 }
 

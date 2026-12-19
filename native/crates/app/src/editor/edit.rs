@@ -200,6 +200,7 @@ impl OpenEditor {
     /// last added one (`_setSecondaryStates`).
     pub(super) fn set_cursor_states(&mut self, selections: Vec<Selection>, mut leftovers: Vec<(isize, isize)>) {
         self.push_undo_stop();
+        self.layouts.get_mut().affinity = None;
         let previous = self.selections.clone();
         self.last_added = match selections.len() > self.selections.len() {
             true => selections.len() - 1,

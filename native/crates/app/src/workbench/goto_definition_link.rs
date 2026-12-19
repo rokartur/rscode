@@ -361,11 +361,11 @@ impl Workbench {
     }
 
     /// goToDefinitionAtPosition.css `cursor: pointer` over the link.
-    pub(super) fn definition_link_cursor(&self, editor: &OpenEditor, line: usize, char_width: f32) -> Option<Div> {
-        let decoration = self.definition_link.decoration.as_ref().filter(|decoration| decoration.model_id == editor.model_id && decoration.line == line)?;
-        let (left, right) = editor.line_layout(line).range(decoration.columns.start, decoration.columns.end);
-        let (left, right) = (left * char_width, right * char_width);
-        Some(div().absolute().top_0().h_full().left(px(left)).w(px(right - left)).cursor_pointer())
+    pub(super) fn definition_link_cursor(&self, editor: &OpenEditor, line: usize, char_width: f32) -> Vec<Div> {
+        let Some(decoration) = self.definition_link.decoration.as_ref().filter(|decoration| decoration.model_id == editor.model_id && decoration.line == line) else { return Vec::new() };
+        editor.line_layout(line).pixel_spans(decoration.columns.start, decoration.columns.end, char_width)
+            .map(|(left, width)| div().absolute().top_0().h_full().left(px(left)).w(px(width)).cursor_pointer())
+            .collect()
     }
 
     /// markdownHoverParticipant.ts `computeSync`: the link decoration's hover message, at ordinal 1000.

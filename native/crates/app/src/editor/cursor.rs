@@ -2,6 +2,7 @@
 //! cursorWordOperations.ts and cursorDeleteOperations.ts compute it. Positions are 0-based lines and
 //! char columns; upstream counts 1-based UTF-16 columns.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use super::injected_text::InjectedText;
@@ -163,50 +164,63 @@ pub fn vertical_over_injections(lines: &[String], injected: &[InjectedText], hid
 }
 
 /// A model line as the view model has it: the injected chars before the char at their column.
-struct ViewLine {
-    text: String,
-    /// The view columns the injections at each model column start and end at, `len + 1` entries.
+pub(super) struct ViewLine<'a> {
+    text: Cow<'a, str>,
+    /// The view columns the injections at each model column start and end at. Empty on plain lines.
     bounds: Vec<(usize, usize)>,
     /// The char count of each injection on the line, by column.
     injections: Vec<(usize, usize)>,
 }
 
-impl ViewLine {
-    fn new(lines: &[String], injected: &[InjectedText], line: usize) -> Self {
+impl<'a> ViewLine<'a> {
+    pub(super) fn new(lines: &'a [String], injected: &[InjectedText], line: usize) -> Self {
         let first = injected.partition_point(|injection| injection.position.line < line);
-        let injections: Vec<_> = injected[first..].iter().take_while(|injection| injection.position.line == line).map(|injection| (injection.position.column, &injection.content)).collect();
-        let mut text = String::new();
+        let mut pending = injected[first..].iter().take_while(|injection| injection.position.line == line).peekable();
+        if pending.peek().is_none() {
+            return Self { text: Cow::Borrowed(&lines[line]), bounds: Vec::new(), injections: Vec::new() };
+        }
+        let mut text = String::with_capacity(lines[line].len());
         let mut bounds = Vec::new();
+        let mut injections = Vec::new();
         let mut view = 0;
-        let model: Vec<char> = lines[line].chars().collect();
-        for column in 0..=model.len() {
+        for (column, c) in lines[line].chars().map(Some).chain([None]).enumerate() {
             let start = view;
-            for (_, content) in injections.iter().filter(|(at, _)| *at == column) {
-                text.push_str(content);
-                view += content.chars().count();
+            while let Some(injection) = pending.next_if(|injection| injection.position.column == column) {
+                text.push_str(&injection.content);
+                let count = injection.content.chars().count();
+                view += count;
+                injections.push((column, count));
             }
             bounds.push((start, view));
-            if let Some(&c) = model.get(column) {
+            if let Some(c) = c {
                 text.push(c);
                 view += 1;
             }
         }
-        ViewLine { text, bounds, injections: injections.into_iter().map(|(column, content)| (column, content.chars().count())).collect() }
+        Self { text: Cow::Owned(text), bounds, injections }
+    }
+
+    pub(super) fn part(&self, columns: Range<usize>, indent: usize) -> Cow<'_, str> {
+        let byte = |column| self.text.char_indices().nth(column).map_or(self.text.len(), |(byte, _)| byte);
+        let text = &self.text[byte(columns.start)..byte(columns.end)];
+        if indent == 0 { Cow::Borrowed(text) } else { Cow::Owned(" ".repeat(indent) + text) }
     }
 
     fn visible(&self, view_column: usize, tab_size: usize) -> isize {
-        super::logical_visible_column(&self.text, view_column, tab_size) as isize
+        visible_column_from_column(&self.text, view_column, tab_size) as isize
     }
 
     /// The view column of model `column` after `past` of the injections there.
-    fn view_column(&self, column: usize, past: usize) -> usize {
+    pub(super) fn view_column(&self, column: usize, past: usize) -> usize {
+        if self.bounds.is_empty() { return column; }
         let passed: usize = self.injections.iter().filter(|(at, _)| *at == column).take(past).map(|(_, chars)| chars).sum();
         self.bounds[column].0 + passed
     }
 
     /// The model column of `view_column` and the view column it normalizes to: after the injections it touches
     /// going down, before them going up (`getInjectedTextAtOffset` counts both ends).
-    fn model_column(&self, view_column: usize, down: bool) -> (usize, usize) {
+    pub(super) fn model_column(&self, view_column: usize, down: bool) -> (usize, usize) {
+        if self.bounds.is_empty() { return (view_column, view_column); }
         let column = self.bounds.iter().position(|&(start, end)| start <= view_column && view_column <= end).expect("a view column is in a model column's bounds");
         let (start, end) = self.bounds[column];
         (column, if down { end } else { start })
@@ -228,8 +242,8 @@ pub fn translate(lines: &[String], hidden: &[Range<usize>], position: Position, 
 /// `CursorColumns.visibleColumnFromColumn`: over graphemes, a tab to the next tab stop, a full-width char or emoji
 /// two columns.
 pub fn visible_column_from_column(line: &str, column: usize, tab_size: usize) -> usize {
-    let text: String = line.chars().take(column).collect();
-    grapheme_columns(&text).into_iter().fold(0, |visible, (_, c)| next_visible_column(c, visible, tab_size))
+    let end = line.char_indices().nth(column).map_or(line.len(), |(byte, _)| byte);
+    grapheme_columns(&line[..end]).fold(0, |visible, (_, c)| next_visible_column(c, visible, tab_size))
 }
 
 /// `CursorColumns.columnFromVisibleColumn`: the grapheme edge nearest `visible`, the earlier one on a tie.
@@ -245,13 +259,19 @@ pub fn column_from_visible(line: &str, visible: usize, tab_size: usize) -> usize
         }
         (before_visible, before_column) = (after_visible, after_column);
     }
-    line.chars().count()
+    before_column
 }
 
-/// The graphemes of `line` as (char column after it, its first code point).
-fn grapheme_columns(line: &str) -> Vec<(usize, char)> {
-    let breaks: Vec<usize> = icu_segmenter::GraphemeClusterSegmenter::new().segment_str(line).collect();
-    breaks.windows(2).map(|pair| (line[..pair[1]].chars().count(), line[pair[0]..].chars().next().expect("a grapheme has a char"))).collect()
+/// Count only the current cluster. Rescanning each prefix made a move on a long line quadratic.
+fn grapheme_columns(line: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    let (mut start, mut column) = (0, 0);
+    icu_segmenter::GraphemeClusterSegmenter::new().segment_str(line).skip(1).map(move |end| {
+        let mut grapheme = line[start..end].chars();
+        let first = grapheme.next().expect("a grapheme has a char");
+        column += 1 + grapheme.count();
+        start = end;
+        (column, first)
+    })
 }
 
 /// `CursorColumns._nextVisibleColumn`.
@@ -470,6 +490,8 @@ mod tests {
 
     #[test]
     fn vertical_moves_keep_the_visible_column_through_short_lines_and_tabs() {
+        let wide = lines("猫a\nxy");
+        assert_eq!(vertical(&wide, &[], at(0, 1), 0, true, 4), (at(1, 2), 0));
         let text = lines("abcdef\nab\n\tx\nabcdef");
         let (position, leftover) = vertical(&text, &[], at(0, 5), 0, true, 4);
         assert_eq!((position, leftover), (at(1, 2), 3));

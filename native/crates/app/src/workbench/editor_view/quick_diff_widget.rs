@@ -9,7 +9,7 @@ use super::{EditorMetrics, LineNumbers, Workbench};
 use crate::editor::Reveal;
 use crate::workbench::model_events::Cursor;
 use crate::commands::Outcome;
-use crate::editor::{OpenEditor, PeekOwner, Position, Selection, VerticalReveal, Viewport, column_x};
+use crate::editor::{OpenEditor, PeekOwner, Position, Selection, VerticalReveal, Viewport};
 use crate::menus::{MenuAction, MenuId};
 use crate::workbench::hover::HoverOptions;
 
@@ -321,13 +321,13 @@ impl Workbench {
     }
 
     /// The embedded editor's view zone `id`: a change's deleted lines.
-    pub(super) fn quick_diff_deleted_zone(&self, editor: &OpenEditor, id: u32, content_left: f32) -> Option<Div> {
+    pub(super) fn quick_diff_deleted_zone(&self, editor: &OpenEditor, id: u32, content_left: f32, window: &Window) -> Option<Div> {
         let widget = self.quick_diffs.widget.as_ref()?;
         self.editors.peek_editor(PeekOwner::QuickDiff).filter(|peek| peek.model_id == editor.model_id)?;
         let &(_, change) = widget.deleted_zones.iter().find(|(zone, _)| *zone == id)?;
         let original = self.quick_diff_original(widget)?;
         let mapping = &widget.diff.changes[change];
-        Some(self.deleted_lines(original, mapping.original, mapping, false, self.editors.viewport.line_height, content_left))
+        Some(self.deleted_lines(original, mapping.original, mapping, false, self.editors.viewport.line_height, content_left, window))
     }
 
     /// The original model of the shown quick diff.
@@ -440,7 +440,7 @@ impl Workbench {
         let anchor = zone.anchor?;
         let line = &editor.document().lines[anchor.line];
         let arrow_column = anchor.column.max(1).min(line.chars().count().max(1));
-        let arrow_x = metrics.content_left() + column_x(line, arrow_column, editor.document().indentation.tab_size) * metrics.char_width - editor.scroll.left;
+        let arrow_x = metrics.content_left() + editor.line_layout(anchor.line).x(arrow_column) * metrics.char_width - editor.scroll.left;
         let arrow = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {

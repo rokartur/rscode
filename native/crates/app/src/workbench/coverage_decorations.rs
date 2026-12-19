@@ -179,22 +179,23 @@ impl Workbench {
             if from == to {
                 continue;
             }
-            let (start, end) = layout.range(from, to);
             let (background, border) = if range.hit { ("testing.coveredBackground", "testing.coveredBorder") } else { ("testing.uncoveredBackground", "testing.uncoveredBorder") };
             let (mut background, mut border) = (self.theme.color(background), self.theme.color(border));
             if self.testing.coverage.hovered_range == Some((editor.model_id, index)) {
                 background = background.map(|color| transparent(color, 1.3));
                 border = border.map(|color| transparent(color, 2.));
             }
-            let mut area = div().absolute().top_0().bottom_0().left(px(start * char_width)).w(px((end - start) * char_width));
-            if let Some(background) = background {
-                area = area.bg(background);
+            for (left, width) in layout.pixel_spans(from, to, char_width) {
+                let mut area = div().absolute().top_0().bottom_0().left(px(left)).w(px(width));
+                if let Some(background) = background {
+                    area = area.bg(background);
+                }
+                if let Some(border) = border {
+                    // testing.css: the high contrast outline of a hit is dashed.
+                    area = area.border_1().border_color(border).when(high_contrast && range.hit, |area| area.border_dashed());
+                }
+                boxes.push(area.debug_selector(move || format!("coverage-inline-{line}-{index}")));
             }
-            if let Some(border) = border {
-                // testing.css: the high contrast outline of a hit is dashed.
-                area = area.border_1().border_color(border).when(high_contrast && range.hit, |area| area.border_dashed());
-            }
-            boxes.push(area.debug_selector(move || format!("coverage-inline-{line}-{index}")));
         }
         boxes
     }

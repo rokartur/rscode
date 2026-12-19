@@ -39,7 +39,7 @@ pub(super) mod unchanged_regions_view;
 use files::encoding::SUPPORTED_ENCODINGS;
 use serde_json::{Value, json};
 
-use font_info::EditorFont;
+use font_info::{EditorFont, EditorTextStyle};
 
 use super::Workbench;
 use super::minimap_view::minimap_info;
@@ -1315,14 +1315,19 @@ impl Workbench {
     }
 
     pub(super) fn editor_metrics(&self, editor: &OpenEditor, window: &mut Window) -> EditorMetrics {
+        let style = self.editor_text_style(editor, window);
+        self.editor_dimensions(editor, &style, window)
+    }
+
+    fn editor_dimensions(&self, editor: &OpenEditor, style: &EditorTextStyle, window: &Window) -> EditorMetrics {
         if self.editors.multi_diff_side(editor.model_id).is_some() {
-            return self.multi_diff_editor_metrics(editor, window);
+            return self.multi_diff_editor_metrics(editor, style, window);
         }
         let test_data = editor.document().scheme == crate::testing::TEST_DATA_SCHEME;
         // testResultsOutput.ts and callStackWidget.ts build their editors outside a text editor part: the default lineNumbersMinChars 5.
         let min_chars = if test_data || self.call_stack_frame(editor).is_some() { 5 } else { LINE_NUMBERS_MIN_CHARS };
         // A notebook cell draws with the line height its notebook lays it out with (`notebook_line_height`).
-        let editor_font = if editor.document().scheme == crate::notebook::CELL_SCHEME { self.global_editor_font(window) } else { self.editor_font(editor, window) };
+        let editor_font = EditorFont { family: style.family, weight: style.font.weight, size: style.size, line_height: style.line_height };
         let mut metrics = EditorMetrics::measure_with_min_chars(window, editor_font, editor.document().lines.len(), self.line_numbers(editor), min_chars);
         // diffEditorEditors.ts `_adjustOptionsForSubEditor`: no folding and no minimap in either side.
         if self.quick_diff_editor_diff(editor).is_some() {
@@ -1358,6 +1363,7 @@ impl Workbench {
             let digits = editor.document().lines.len().to_string().len();
             metrics.line_numbers_width = (metrics.line_numbers_width / LINE_NUMBERS_MIN_CHARS.max(digits) as f32 * digits as f32).round();
         }
+        metrics.char_width = style.char_width;
         metrics
     }
 
@@ -1425,13 +1431,15 @@ impl Workbench {
         if let Some(area) = self.code_editor_area(editor, window, cx) {
             return div().flex_1().flex().child(area);
         }
-        let metrics = self.editor_metrics(editor, window);
-        let rows = self.editor_lines(editor, 0..editor.view_line_count(), metrics, window, cx);
-        div().flex_1().flex().flex_col().font_family(metrics.font_family).font_weight(metrics.font_weight).text_size(px(metrics.font_size)).line_height(px(metrics.line_height)).children(rows)
+        let style = self.editor_text_style(editor, window);
+        let metrics = self.editor_dimensions(editor, &style, window);
+        let rows = self.editor_lines(editor, 0..editor.view_line_count(), metrics, &style, window, cx);
+        div().flex_1().flex().flex_col().font(style.font).text_size(px(metrics.font_size)).line_height(px(metrics.line_height)).children(rows)
     }
 
     pub(super) fn text_area(&self, editor: &OpenEditor, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let metrics = self.editor_metrics(editor, window);
+        let style = self.editor_text_style(editor, window);
+        let metrics = self.editor_dimensions(editor, &style, window);
         let area_left = self.text_area_left.clone();
         let area_bounds = self.text_area_bounds.clone();
         let focus = self.editor_focus.clone();
@@ -1453,10 +1461,10 @@ impl Workbench {
         let lines_top = editor.line_top(lines.start, viewport) - zones_above - editor.scroll.top;
         let first_line = lines.start;
         let mut rows = Vec::new();
-        for (index, row) in self.editor_lines(editor, lines, metrics, window, cx).into_iter().enumerate() {
+        for (index, row) in self.editor_lines(editor, lines, metrics, &style, window, cx).into_iter().enumerate() {
             // mouseHandler.ts: a press on a view zone (CONTENT_VIEW_ZONE) leaves the cursor and, not prevented, blurs the textarea.
             rows.extend(zones.iter().filter(|zone| zone.0 == first_line + index).map(|zone| {
-                let body = self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), cx);
+                let body = self.view_zone_body(editor, zone.2, zone.1, metrics.content_left(), window, cx);
                 if self.suppresses_mouse_down(editor, zone.2) {
                     // mouseTarget.ts `_getZoneAtCoord`: the upper half presses the end of the line above, the lower half the start of the line below.
                     let line_below = zone.0;
@@ -1671,7 +1679,7 @@ impl Workbench {
                         }),
                     ))
                     // editorScrollbar.ts clips the lines at contentWidth: the column right of the minimap stays empty.
-                    .child(div().absolute().left_0().right(px(minimap_width - margin_shift)).top_0().bottom_0().overflow_hidden().child(div().absolute().left_0().right_0().top(px(lines_top)).font_weight(metrics.font_weight).children(rows)))
+                    .child(div().absolute().left_0().right(px(minimap_width - margin_shift)).top_0().bottom_0().overflow_hidden().child(div().absolute().left_0().right_0().top(px(lines_top)).font(style.font.clone()).children(rows)))
                     .children(self.marker_navigation_widget(editor, metrics.content_left(), metrics.char_width, cx))
                     .children(self.quick_diff_widget(editor, metrics, window, cx))
                     .children(self.references_peek_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
@@ -1697,7 +1705,7 @@ impl Workbench {
             // minimap.css: the sticky scroll and the minimap share z-index 4, so the minimap, later in the DOM, paints over it.
             // testing.css: the coverage toolbar's z-index 1 is under the sticky scroll and the minimap.
             .children(self.coverage_toolbar(editor, window, cx))
-            .child(shifted().font_weight(metrics.font_weight).children(self.sticky_scroll_widget(editor, metrics, window, cx)))
+            .child(shifted().font_weight(metrics.font_weight).children(self.sticky_scroll_widget(editor, metrics, &style, window, cx)))
             .children(self.minimap(editor, cx))
             .child(
                 shifted()
@@ -1710,7 +1718,7 @@ impl Workbench {
                         shifted
                             .children(self.editor_message_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                             .children(self.standalone_color_picker_widget(editor, metrics.content_left(), metrics.char_width, cx))
-                            .children(self.ghost_text_lines(editor, metrics.content_left(), metrics.font_weight))
+                            .children(self.ghost_text_lines(editor, metrics.content_left(), window))
                             .children(self.inline_completions_hints_widget(editor, metrics.content_left(), metrics.char_width, window, cx))
                             .children(self.inspect_tokens_widget(editor, metrics.content_left(), metrics.char_width, window))
                     }),
@@ -1859,16 +1867,18 @@ impl Workbench {
         for view_line in visible_lines {
             let document = editor.document();
             let text = &document.lines[editor.model_line(view_line)];
-            let tab_size = editor.document().indentation.tab_size;
             let width = match line_overflow(text, self.stop_rendering_line_after) {
                 _ if editor.wraps() => editor.wrapped_line_width(view_line).unwrap_or_default() * viewport.char_width,
                 None => editor.line_layout(editor.model_line(view_line)).width() * viewport.char_width,
-                Some((limit, _, label)) => column_x(text, limit, tab_size) * viewport.char_width + show_more_width(&label, viewport.char_width),
+                Some((limit, _, label)) => editor.line_layout(editor.model_line(view_line)).segment_edge(limit) * viewport.char_width + show_more_width(&label, viewport.char_width),
             };
             drop(document);
             editor.saw_line_width(width);
         }
-        let moved = editor.set_scroll(editor.scroll.top, editor.scroll.left, viewport);
+        let before = editor.scroll;
+        editor.finish_horizontal_reveal(viewport);
+        editor.set_scroll(editor.scroll.top, editor.scroll.left, viewport);
+        let moved = before != editor.scroll;
         let widened = editor.scroll_width(viewport) != scroll_width;
         if (resized || moved) && self.editors.drawn.is_none() {
             self.host.send_visible_ranges(&self.editors);
@@ -2169,7 +2179,48 @@ impl Workbench {
         )
     }
 
-    pub(super) fn editor_lines(&self, editor: &OpenEditor, range: Range<usize>, metrics: EditorMetrics, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
+    fn line_highlights(&self, editor: &OpenEditor, index: usize, text: &str, bracket_matches: &[([BracketRange; 2], bool)], decorations: &[&crate::editor::decoration_types::TextDecoration], find_colors: Vec<(Range<usize>, gpui::HighlightStyle)>) -> Vec<(Range<usize>, gpui::HighlightStyle)> {
+        let tab_size = editor.document().indentation.tab_size;
+        let mut highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, index, tab_size);
+        // bracketMatching.ts theming participant: `editorBracketMatch.foreground` over the bracket pair colors.
+        if let Some(color) = self.theme.color("editorBracketMatch.foreground") {
+            let expanded = |byte: usize| expand_tabs(&text[..byte], tab_size).len();
+            let matched = bracket_matches.iter().flat_map(|(pair, _)| pair).filter(|(line, _)| *line == index);
+            let colored: Vec<_> = matched.map(|(_, bytes)| (expanded(bytes.start)..expanded(bytes.end), gpui::Hsla::from(color))).collect();
+            highlights = crate::syntax::overlay_colors(highlights, &colored);
+        }
+        let highlights = super::semantic_tokens::overlay_semantic_styles(highlights, &self.semantic_token_styles(editor, index, tab_size));
+        let highlights = gpui::combine_highlights(highlights, self.link_styles(editor, index, tab_size));
+        let highlights = gpui::combine_highlights(highlights, self.linked_editing_styles(editor, index, tab_size));
+        let highlights = text_decorations::overlay_text_decoration_styles(highlights.collect(), &self.text_decoration_styles(editor, decorations, index, tab_size));
+        let runs = gpui::combine_highlights(highlights, find_colors);
+        let runs = gpui::combine_highlights(runs, self.search_editor_text_styles(editor, index, tab_size));
+        let runs = gpui::combine_highlights(runs, self.code_action_text_styles(editor, index, tab_size));
+        let runs = gpui::combine_highlights(runs, self.marker_text_styles(editor, index, tab_size));
+        let runs = gpui::combine_highlights(runs, self.definition_link_styles(editor, index, tab_size));
+        runs.collect::<Vec<_>>()
+    }
+
+    // An IME may synchronously ask for the new insertion point before the next frame.
+    pub(super) fn ensure_input_layout(&self, editor: &OpenEditor, index: usize, window: &Window) {
+        let style = self.editor_text_style(editor, window);
+        let document = editor.document();
+        let text = &document.lines[index];
+        let mut layouts = editor.layouts.borrow_mut();
+        layouts.synchronize(&editor.text_model());
+        if style.fast_ascii && text.is_ascii() && editor.injected_text_on(index).is_empty() && !layouts.advanced {
+            layouts.rows.remove(&index);
+            return;
+        }
+        drop(layouts);
+        let decorations = Self::decorations_on(editor, index..=index);
+        let highlights = self.line_highlights(editor, index, text, &self.bracket_matches(editor), &decorations, Vec::new());
+        let shown = line_overflow(text, self.stop_rendering_line_after).map_or(text.as_str(), |(_, byte, _)| &text[..byte]);
+        let line = self.prepare_line(editor, index, shown, highlights, &style, self.color("editor.foreground"), window);
+        editor.layouts.borrow_mut().rows.insert(index, line);
+    }
+
+    fn editor_lines(&self, editor: &OpenEditor, range: Range<usize>, metrics: EditorMetrics, style: &EditorTextStyle, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
         // Of a notebook's cells, the playground's snippets, a (multi) diff's sides or a merge editor's inputs and result
         // only the focused one has the code editor's focus.
         let in_cell = editor.document().scheme == crate::notebook::CELL_SCHEME;
@@ -2281,6 +2332,38 @@ impl Workbench {
             }
         }
         let decorations = visible_model_lines.map_or_else(Vec::new, |(start, end)| Self::decorations_on(editor, start..=end));
+        if let Some((start, end)) = visible_model_lines {
+            let mut layouts = editor.layouts.borrow_mut();
+            layouts.synchronize(&editor.text_model());
+            layouts.rows.retain(|line, _| (start..=end).contains(line));
+            let fast = style.fast_ascii && !layouts.advanced;
+            let had_shapes = !layouts.rows.is_empty();
+            // The simple wrapping strategy uses a typical width. It must never leak from a
+            // different editor in the same window, or be used as the position of a glyph.
+            let system = window.text_system();
+            let id = system.resolve_font(&style.font);
+            layouts.full_width = (f32::from(system.layout_width(id, px(style.size), 'ｍ')) + style.letter_spacing) / char_width;
+            layouts.two_cells = style.two_cells;
+            drop(layouts);
+            let document = editor.document();
+            let mut previous = None;
+            for view_line in range.clone() {
+                let index = editor.model_line(view_line);
+                if previous.replace(index) == Some(index) { continue; }
+                let text = &document.lines[index];
+                if fast && text.is_ascii() && editor.injected_text_on(index).is_empty() {
+                    if had_shapes { editor.layouts.borrow_mut().rows.remove(&index); }
+                    continue;
+                }
+                let colors_in_matches = if self.find.controller.model.is_some() || in_cell {
+                    self.find_line_decorations(editor, index, char_width, scroll_left).2
+                } else { Vec::new() };
+                let highlights = self.line_highlights(editor, index, text, &bracket_matches, &decorations, colors_in_matches);
+                let shown = line_overflow(text, self.stop_rendering_line_after).map_or(text.as_str(), |(_, byte, _)| &text[..byte]);
+                let line = self.prepare_line(editor, index, shown, highlights, style, colors.text, window);
+                editor.layouts.borrow_mut().rows.insert(index, line);
+            }
+        }
         // wordHighlighter.ts stops on blur: a notebook cell or playground snippet without the focus has none.
         let word_highlights: Vec<_> = visible_model_lines.filter(|_| !stacked || focused).map_or_else(Vec::new, |(start, end)| {
             editor.highlights.iter().filter(|(line, _)| (start..=end).contains(line)).collect()
@@ -2320,6 +2403,18 @@ impl Workbench {
                 let mut pieces = Vec::new();
                 for (index, selection) in selections.iter().enumerate() {
                     let in_line_x = |(left, right): (f32, f32)| (left + shift, right + shift);
+                    if layout.shaped.as_ref().is_some_and(|s| s.pieces.iter().any(|p| p.geometry.is_bidi())) {
+                        if let Some((start, end, line_break)) = selected_columns(*selection, segment.line, text) {
+                            if start > segment.end || end < segment.start { continue; }
+                            for (left, right) in layout.ranges(start.max(segment.start), end.min(segment.end)) {
+                                pieces.push(div().absolute().top_0().bottom_0().left(px(left * char_width)).w(px((right - left) * char_width)).bg(colors.selection));
+                            }
+                            if line_break && segment.last {
+                                pieces.push(div().absolute().top_0().bottom_0().left(px(layout.width() * char_width)).w(px(char_width)).bg(colors.selection));
+                            }
+                        }
+                        continue;
+                    }
                     let Some((left, right)) = selection_range(index, *selection, view_line).map(in_line_x) else { continue };
                     let above = view_line.checked_sub(1).and_then(|above| selection_range(index, *selection, above)).map(in_line_x);
                     let below = if view_line + 1 < view_line_count { selection_range(index, *selection, view_line + 1).map(in_line_x) } else { None };
@@ -2434,8 +2529,7 @@ impl Workbench {
                 let selection_highlights = self.find.selection_highlights.as_ref().filter(|_| focused).map_or(&[][..], |(_, ranges)| ranges);
                 let first = selection_highlights.partition_point(|range| range.end.line < index);
                 let on_line = selection_highlights[first..].iter().take_while(|range| range.start.line <= index);
-                for (start, end, _) in on_line.filter_map(|range| selected_columns(Selection { anchor: range.start, head: range.end }, index, text)) {
-                    let (start, end) = layout.range(start, end);
+                for (start, end) in on_line.filter_map(|range| selected_columns(Selection { anchor: range.start, head: range.end }, index, text)).flat_map(|(start, end, _)| layout.ranges(start, end)) {
                     let (start, end) = (start * char_width, end * char_width);
                     let mut highlight = div().absolute().top_0().h_full().left(px(start)).w(px(end - start));
                     if let Some(background) = colors.selection_highlight {
@@ -2447,8 +2541,7 @@ impl Workbench {
                     }
                     content = content.child(highlight);
                 }
-                for (_, columns) in word_highlights.iter().copied().filter(|(line, _)| *line == index) {
-                    let (start, end) = layout.range(columns.start, columns.end);
+                for (columns, (start, end)) in word_highlights.iter().copied().filter(|(line, _)| *line == index).flat_map(|(_, columns)| layout.ranges(columns.start, columns.end).into_iter().map(move |span| (columns, span))) {
                     let (start, end) = (start * char_width, end * char_width);
                     let mut highlight = div().absolute().top_0().h_full().left(px(start)).w(px(end - start));
                     let (word_background, word_border) = self.word_highlight_colors(index, columns);
@@ -2481,8 +2574,8 @@ impl Workbench {
                     content = content.child(bracket);
                 }
                 content = content.children(self.unicode_highlight_boxes(editor, index, unicode.as_ref(), char_width));
-                content = content.children(self.keybinding_mark_boxes(editor, index, |column| layout.x(column) * char_width));
-                content = content.children(self.marker_line_decorations(editor, index, char_width, |column| layout.x(column) * char_width));
+                content = content.children(self.keybinding_mark_boxes(editor, index, &layout, char_width));
+                content = content.children(self.marker_line_decorations(editor, index, &layout, char_width));
                 content = content.children(find_matches);
                 content = content.children(self.linked_editing_empty_boxes(editor, index, |column| layout.x(column) * char_width));
                 content = content.children(self.comment_range_highlights(editor, index, char_width, window));
@@ -2502,59 +2595,44 @@ impl Workbench {
                     .filter(|(start, end, _)| start < end)
                     .map(|(start, end, _)| start..end)
                     .collect();
-                let rendered_len = line_overflow(text, self.stop_rendering_line_after).map_or(text.chars().count(), |(limit, _, _)| limit);
+                let overflow = line_overflow(text, self.stop_rendering_line_after);
+                let rendered_len = overflow.as_ref().map_or(text.chars().count(), |(limit, _, _)| *limit);
                 let marks = whitespace_marks(text, render_whitespace, &selected, rendered_len);
                 if !marks.is_empty() {
                     let marks: Vec<_> = marks.into_iter().map(|mark| (layout.char_x(mark) * char_width, text.chars().nth(mark) == Some('\t'))).collect();
                     content = content.child(whitespace_canvas(marks, char_width, line_height, whitespace_color));
                 }
-                let mut highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, index, tab_size);
-                // bracketMatching.ts theming participant: `editorBracketMatch.foreground` over the bracket pair colors.
-                if let Some(color) = self.theme.color("editorBracketMatch.foreground") {
-                    let expanded = |byte: usize| expand_tabs(&text[..byte], tab_size).len();
-                    let matched = bracket_matches.iter().flat_map(|(pair, _)| pair).filter(|(line, _)| *line == index);
-                    let colored: Vec<_> = matched.map(|(_, bytes)| (expanded(bytes.start)..expanded(bytes.end), gpui::Hsla::from(color))).collect();
-                    highlights = crate::syntax::overlay_colors(highlights, &colored);
-                }
-                let highlights = super::semantic_tokens::overlay_semantic_styles(highlights, &self.semantic_token_styles(editor, index, tab_size));
-                let highlights = gpui::combine_highlights(highlights, self.link_styles(editor, index, tab_size));
-                let highlights = gpui::combine_highlights(highlights, self.linked_editing_styles(editor, index, tab_size));
-                let highlights = text_decorations::overlay_text_decoration_styles(highlights.collect(), &self.text_decoration_styles(editor, &decorations, index, tab_size));
-                let runs = gpui::combine_highlights(highlights, find_colors);
-                let runs = gpui::combine_highlights(runs, self.search_editor_text_styles(editor, index, tab_size));
-                let runs = gpui::combine_highlights(runs, self.code_action_text_styles(editor, index, tab_size));
-                let runs = gpui::combine_highlights(runs, self.marker_text_styles(editor, index, tab_size));
-                let runs = gpui::combine_highlights(runs, self.definition_link_styles(editor, index, tab_size));
                 let mut show_more = None;
-                match line_overflow(text, self.stop_rendering_line_after) {
-                    None => content = content.children(injected_text_view::line_text_pieces(runs.collect(), text, &layout, tab_size, char_width)),
-                    Some((limit, byte, label)) => {
-                        // viewLineRenderer.ts: the first `stopRenderingLineAfter` chars, then the .mtkoverflow "Show more" span.
-                        let rendered = expand_tabs(&text[..byte], tab_size);
-                        let len = rendered.len();
-                        let runs: Vec<_> = runs.filter(|(range, _)| range.start < len).map(|(range, style)| (range.start..range.end.min(len), style)).collect();
-                        content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(rendered).with_highlights(runs)));
-                        let foreground = self.theme.color("button.foreground").unwrap_or(colors.text);
-                        let span = div()
-                            .absolute()
-                            .left(px(layout.x(limit) * char_width - scroll_left))
-                            .w(px(show_more_width(&label, char_width)))
-                            .h_full()
-                            .rounded(px(2.))
-                            .border_1()
-                            // An unset `--vscode-contrastBorder` leaves the border `currentColor`.
-                            .border_color(self.theme.color("contrastBorder").unwrap_or(foreground))
-                            .bg(self.theme.color("button.background").unwrap_or(editor_background))
-                            .text_color(foreground)
-                            .when_some(self.theme.color("button.hoverBackground"), |span, hover| span.hover(move |span| span.bg(hover)))
-                            .cursor_pointer()
-                            .child(div().absolute().top(px(2.)).left(px(4.)).line_height(px(metrics.line_height)).whitespace_nowrap().child(label));
-                        // The inline span's box reaches 3px above the line and 2px below it (reference pixels), past the
-                        // line's own clip, so it gets a clip of its own over the text area.
-                        show_more = Some(div().absolute().left(px(metrics.content_left())).right_0().top(px(-3.)).h(px(24.)).overflow_hidden().child(span));
-                    }
+                if layout.shaped.is_some() {
+                    content = content.child(injected_text_view::painted_line(layout.clone(), line_height, segment));
+                } else {
+                    let shown = overflow.as_ref().map_or(text.as_str(), |(_, byte, _)| &text[..*byte]);
+                    let rendered = if shown.as_bytes().iter().any(u8::is_ascii_control) { expand_tabs(shown, tab_size) } else { shown.to_owned() };
+                    let len = rendered.len();
+                    let runs = self.line_highlights(editor, index, text, &bracket_matches, &decorations, find_colors).into_iter().filter(|(r, _)| r.start < len).map(|(r, style)| (r.start..r.end.min(len), style));
+                    content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(rendered).with_highlights(runs)));
                 }
-                content = content.children(self.injected_text_elements(editor, index, &layout, &metrics, cx));
+                if let Some((limit, _, label)) = overflow {
+                    let foreground = self.theme.color("button.foreground").unwrap_or(colors.text);
+                    let span = div()
+                        .absolute()
+                        .left(px(layout.segment_edge(limit) * char_width - scroll_left))
+                        .w(px(show_more_width(&label, char_width)))
+                        .h_full()
+                        .rounded(px(2.))
+                        .border_1()
+                        // An unset `--vscode-contrastBorder` leaves the border `currentColor`.
+                        .border_color(self.theme.color("contrastBorder").unwrap_or(foreground))
+                        .bg(self.theme.color("button.background").unwrap_or(editor_background))
+                        .text_color(foreground)
+                        .when_some(self.theme.color("button.hoverBackground"), |span, hover| span.hover(move |span| span.bg(hover)))
+                        .cursor_pointer()
+                        .child(div().absolute().top(px(2.)).left(px(4.)).line_height(px(metrics.line_height)).whitespace_nowrap().child(label));
+                    // The inline span's box reaches 3px above the line and 2px below it (reference pixels), past the
+                    // line's own clip, so it gets a clip of its own over the text area.
+                    show_more = Some(div().absolute().left(px(metrics.content_left())).right_0().top(px(-3.)).h(px(24.)).overflow_hidden().child(span));
+                }
+                content = content.children(self.injected_text_elements(editor, index, &layout, &metrics, style, window, cx));
                 if render_control_characters {
                     content = content.children(self.control_character_boxes(text, &layout, tab_size, char_width, rendered_len));
                 }
@@ -2576,13 +2654,37 @@ impl Workbench {
                     if self.stop_rendering_line_after.is_some_and(|limit| selection.head.column > limit) {
                         continue;
                     }
-                    let x = layout.cursor_x(selection.head.column, editor.drawn_past_injections(cursor_index)) * char_width;
+                    let trailing = editor.head_at_row_end(cursor_index) || editor.layouts.borrow().affinity == Some((selection.head, true));
+                    let x = layout.caret(selection.head.column, editor.drawn_past_injections(cursor_index), trailing) * char_width;
                     if block_cursor {
                         // viewCursor.ts block: one char wide (a tab too), the char under it in `editorCursor.background`,
                         // else the caret color's opposite (viewCursors.ts).
-                        let under = text.chars().nth(selection.head.column).filter(|ch| *ch != '\t').map(String::from).unwrap_or_default();
                         let text_color = cursor_background.unwrap_or(gpui::Rgba { r: 1. - color.r, g: 1. - color.g, b: 1. - color.b, a: color.a });
-                        content = content.child(div().absolute().top(px(top)).left(px(x)).w(px(char_width)).h(px(height)).opacity(look.opacity).bg(color).text_color(text_color).child(under));
+                        let column = selection.head.column;
+                        let under = text.chars().nth(column).filter(|ch| *ch != '\t');
+                        let block = div().absolute().top(px(top)).h(px(height)).opacity(look.opacity).bg(color);
+                        if under.is_some() && let Some(shaped) = &layout.shaped
+                            && let Some(piece) = shaped.pieces.iter().find(|p| p.columns.contains(&column))
+                        {
+                            let byte = shaped.bytes[column] - shaped.bytes[piece.columns.start];
+                            let next = piece.geometry.stops().find(|(at, _, _)| *at > byte).map_or(piece.line.len(), |s| s.0);
+                            let first = f32::from(piece.geometry.caret(byte, false));
+                            let last = f32::from(piece.geometry.caret(next, true));
+                            let offset = first.min(last);
+                            let left = layout.piece_left(piece.columns.start, piece.left) * char_width + offset;
+                            let line = piece.line.with_foreground(text_color.into());
+                            // A glyph can include a combining mark or span several editable letters.
+                            // Clip the original run to the block so a partial ligature keeps its shape.
+                            content = content.child(block.left(px(left)).w(px((last - first).abs())).overflow_hidden().child(canvas(
+                                |_, _, _| {},
+                                move |bounds, _, window, cx| {
+                                    let origin = bounds.origin - point(px(offset), px(top));
+                                    let _ = line.paint(origin, px(line_height), gpui::TextAlign::Left, None, window, cx);
+                                },
+                            ).absolute().inset_0()));
+                        } else {
+                            content = content.child(block.left(px(x)).w(px(char_width)).text_color(text_color).child(under.map(String::from).unwrap_or_default()));
+                        }
                         continue;
                     }
                     // viewCursor.ts: a 2px cursor sits 1px left, between the chars.
@@ -2594,7 +2696,7 @@ impl Workbench {
                 }
                 let segment_columns = (segment.start_x(&layout), if segment.last { f32::MAX } else { segment.end_x(&layout) });
                 // The click handlers take the model text's visible column; the injected text's x is left out here.
-                let layout_x_at = move |workbench: &Workbench, x: gpui::Pixels| ((f32::from(x) - workbench.text_area_left.get() - metrics.content_left() + scroll_left + shift) / char_width).clamp(segment_columns.0, segment_columns.1);
+                let layout_x_at = move |workbench: &Workbench, x: gpui::Pixels| ((f32::from(x) - workbench.text_area_left.get() - metrics.content_left() + scroll_left + shift) / char_width).clamp(segment_columns.0, segment_columns.1.max(segment_columns.0));
                 let visible_at = move |workbench: &Workbench, x: gpui::Pixels| {
                     let x = layout_x_at(workbench, x);
                     workbench.editors.active().map_or(x, |editor| editor.line_layout(index).model_visible(x))
@@ -2607,7 +2709,7 @@ impl Workbench {
                     .text_color(colors.text)
                     .children(self.stack_frame_line(editor, index))
                     .child(current_line)
-                    .child(self.wrapped_segment_clip(content, segment, shift, scroll_left, char_width))
+                    .child(self.wrapped_segment_clip(content, &layout, segment, shift, scroll_left, char_width))
                     .children(self.word_wrap_indicator(editor, segment, scroll_left, char_width))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         // The empty area under the lines (CONTENT_EMPTY) has its own press.
@@ -2624,22 +2726,18 @@ impl Workbench {
                         }
                         workbench.selecting_text = Some(MouseDown { count: event.click_count, on_gutter: false });
                         workbench.fold_mouse_down = workbench.at_line_end(index, visible).then_some((index, false));
-                        workbench.click_text(index, visible, modifiers, modifiers.shift, event.click_count, cx);
                         let layout_x = layout_x_at(workbench, event.position.x);
-                        if let Some(editor) = workbench.editors.active_mut().filter(|_| event.click_count == 1) {
-                            editor.click_past_injections(index, layout_x);
-                        }
-                        workbench.keep_click_at_row_end(view_line, visible);
-                        workbench.show_long_line(index, visible, char_width, cx);
+                        let position = workbench.row_hit_position(index, layout_x);
+                        workbench.dispatch_mouse(position, visible, modifiers, modifiers.shift, event.click_count, true, Some((view_line, layout_x)), cx);
+                        workbench.show_long_line(index, layout_x_at(workbench, event.position.x), char_width, cx);
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
                         if !workbench.row_line_active(model_id, index) {
                             return;
                         }
-                        let visible = visible_at(workbench, event.position.x);
                         workbench.show_text_context_menu(index, layout_x_at(workbench, event.position.x), event.position, window, cx);
-                        workbench.show_long_line(index, visible, char_width, cx);
+                        workbench.show_long_line(index, layout_x_at(workbench, event.position.x), char_width, cx);
                     }))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
                         if !workbench.row_line_active(model_id, index) {
@@ -2650,7 +2748,7 @@ impl Workbench {
                         let visible = visible_at(workbench, event.position.x);
                         workbench.fold_mouse_down = workbench.at_line_end(index, visible).then_some((index, false));
                         workbench.column_select_text(index, visible, event.modifiers.shift, cx);
-                        workbench.show_long_line(index, visible, char_width, cx);
+                        workbench.show_long_line(index, layout_x_at(workbench, event.position.x), char_width, cx);
                     }))
                     .on_mouse_up(MouseButton::Left, cx.listener(move |workbench, event: &MouseUpEvent, window, cx| {
                         if !workbench.row_line_active(model_id, index) {
@@ -2706,8 +2804,13 @@ impl Workbench {
                             Some(MouseButton::Left) if workbench.text_drag.is_some() => workbench.drag_text(index, visible_at(workbench, event.position.x), event.modifiers.alt, cx),
                             Some(MouseButton::Left) if workbench.selecting_text.is_some() && workbench.drag_scrolling.is_none() => {
                                 let visible = visible_at(workbench, event.position.x);
-                                workbench.drag_select(index, visible, event.modifiers, cx);
-                                workbench.keep_click_at_row_end(view_line, visible);
+                                let down = workbench.selecting_text.expect("checked above");
+                                if down.on_gutter {
+                                    workbench.gutter_line_select(index, event.modifiers, true, true, cx);
+                                } else {
+                                    let position = workbench.row_hit_position(index, hover_x);
+                                    workbench.dispatch_mouse(position, visible, event.modifiers, true, down.count, true, Some((view_line, hover_x)), cx);
+                                }
                             }
                             Some(MouseButton::Middle) if workbench.selecting_text.is_some() => workbench.column_select_text(index, visible_at(workbench, event.position.x), true, cx),
                             _ => {}
@@ -2896,10 +2999,11 @@ impl Workbench {
         let document = editor.document();
         let Some(text) = document.lines.get(line) else { return };
         let Some((limit, _, label)) = line_overflow(text, self.stop_rendering_line_after) else { return };
-        let tab_size = document.indentation.tab_size;
-        // The "Show more" span is text too; a press right of it is empty content.
-        let span_end = column_x(text, limit, tab_size) + show_more_width(&label, char_width) / char_width;
-        if column_at_visible(text, visible, tab_size) + 1 >= limit && visible < span_end {
+        let layout = editor.line_layout(line);
+        // Test the raw pointer before hit testing snaps it to the preview's last column.
+        let cut = layout.segment_edge(limit);
+        let span_end = cut + show_more_width(&label, char_width) / char_width;
+        if visible < span_end && (visible >= cut || layout.column_at(visible) + 1 >= limit) {
             self.stop_rendering_line_after = None;
             cx.notify();
         }
@@ -2908,7 +3012,7 @@ impl Workbench {
     /// The model line and visible column under `position` in the active editor laid out with its text area at
     /// `origin`, as that line's row takes it (view zones and wrapped segments counted), kept inside the text; and
     /// whether `position` is on the text, not the margin or below the last line.
-    pub(super) fn active_editor_text_at(&self, origin: gpui::Point<Pixels>, position: gpui::Point<Pixels>, window: &mut Window) -> (usize, f32, bool) {
+    pub(super) fn active_editor_text_at(&self, origin: gpui::Point<Pixels>, position: gpui::Point<Pixels>, window: &mut Window) -> (usize, f32, usize, bool) {
         let editor = self.editors.active().expect("a laid out code editor is active");
         let metrics = self.editor_metrics(editor, window);
         let x = f32::from(position.x - origin.x) - metrics.content_left();
@@ -2917,8 +3021,8 @@ impl Workbench {
         let segment = editor.segment(view_line.min(last_line));
         let layout = editor.line_layout(segment.line);
         let (start, end) = (segment.start_x(&layout), if segment.last { f32::MAX } else { segment.end_x(&layout) });
-        let column = ((x + editor.scroll.left) / metrics.char_width + start - segment.indent as f32).clamp(start, end);
-        (segment.line, layout.model_visible(column), x >= 0. && view_line <= last_line)
+        let column = ((x + editor.scroll.left) / metrics.char_width + start - segment.indent as f32).clamp(start, end.max(start));
+        (segment.line, column, view_line.min(last_line), x >= 0. && view_line <= last_line)
     }
 
     /// A press for the active editor drawn by `embedded_code_editor` with its text box at `origin`: the line and
@@ -2928,8 +3032,10 @@ impl Workbench {
         if self.editors.active().is_none() {
             return;
         }
-        let (line, visible, _) = self.active_editor_text_at(origin, event.position, window);
-        self.click_text(line, visible, event.modifiers, event.modifiers.shift, event.click_count, cx);
+        let (line, layout_x, view_line, _) = self.active_editor_text_at(origin, event.position, window);
+        let visible = self.editors.active().expect("checked above").line_layout(line).model_visible(layout_x);
+        let position = self.row_hit_position(line, layout_x);
+        self.dispatch_mouse(position, visible, event.modifiers, event.modifiers.shift, event.click_count, true, Some((view_line, layout_x)), cx);
         cx.notify();
     }
 
@@ -2959,13 +3065,13 @@ impl Workbench {
         let Some(down) = self.selecting_text else { return };
         match down.on_gutter {
             true => self.gutter_line_select(position.line, modifiers, true, reveal, cx),
-            false => self.dispatch_mouse(position, visible, modifiers, true, down.count, reveal, cx),
+            false => self.dispatch_mouse(position, visible, modifiers, true, down.count, reveal, None, cx),
         }
     }
 
     pub(super) fn click_text(&mut self, line: usize, visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, cx: &mut Context<Self>) {
         let position = self.text_position(line, visible);
-        self.dispatch_mouse(position, visible, modifiers, select, click_count, true, cx);
+        self.dispatch_mouse(position, visible, modifiers, select, click_count, true, None, cx);
     }
 
     /// Half of a `suppressMouseDown` view zone: a press there focuses the editor and starts a mouse-down operation at
@@ -2980,6 +3086,19 @@ impl Workbench {
                 workbench.click_text(line, visible, event.modifiers, event.modifiers.shift, event.click_count, cx);
             }),
         )
+    }
+
+    /// Hit once in the displayed row. A round trip through logical columns loses affinity
+    /// at an injected tab stop, a zero-width grapheme or a direction change.
+    fn row_hit_position(&self, line: usize, x: f32) -> Position {
+        let editor = self.editors.active().expect("text is clickable only with an editor open");
+        let layout = editor.line_layout(line);
+        let column = layout.column_at(x);
+        let column = match self.stop_rendering_line_after {
+            Some(limit) if (column >= limit || x >= layout.segment_edge(limit)) && line_overflow(&editor.document().lines[line], Some(limit)).is_some() => limit.saturating_sub(1),
+            _ => column,
+        };
+        Position::new(line, column)
     }
 
     /// The position a press at visible column `visible` of `line` takes.
@@ -3002,7 +3121,7 @@ impl Workbench {
     /// line, four clicks everything; their drags go on by words or lines. With Alt (`multiCursorModifier`) a click
     /// adds or removes a cursor, and a drag or a double or triple click works on the cursor added last; with Shift
     /// too it selects a column. `visible` is the pointer's visible column (`mouseColumn`).
-    fn dispatch_mouse(&mut self, position: Position, visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, reveal: bool, cx: &mut Context<Self>) {
+    fn dispatch_mouse(&mut self, position: Position, visible: f32, modifiers: gpui::Modifiers, select: bool, click_count: usize, reveal: bool, hit: Option<(usize, f32)>, cx: &mut Context<Self>) {
         let column_selection = self.active_editor_option(&COLUMN_SELECTION);
         let selects_block = self.active_editor_option(&DOUBLE_CLICK_SELECTS_BLOCK);
         let classifier = self.word_classifier(false).expect("text is clickable only with an editor open");
@@ -3038,6 +3157,9 @@ impl Workbench {
                     Reveal::Nothing
                 }
             };
+            if click_count == 1 && let Some((_, x)) = hit {
+                editor.click_past_injections(line, x);
+            }
             let moved = editor.selections != before;
             self.editor_cursor_changed(Cursor { moved, source: "mouse", reveal: if reveal { shown } else { Reveal::Nothing } }, cx);
             return;
@@ -3060,6 +3182,10 @@ impl Workbench {
             _ => editor.move_to(position, false),
         }
         let moved = editor.selections != before;
+        if click_count == 1 && let Some((view_line, x)) = hit {
+            editor.click_past_injections(line, x);
+            self.keep_click_at_row_end(view_line, visible);
+        }
         // `NavigationCommandRevealType.None` leaves the scroll.
         let reveal = if reveal { Reveal::All } else { Reveal::Nothing };
         self.editor_cursor_changed(Cursor { moved, source: "mouse", reveal }, cx);
@@ -3579,13 +3705,8 @@ impl EditorMetrics {
         let text_system = window.text_system();
         let text_font = gpui::Font { weight, ..font(family) };
         let font_id = text_system.resolve_font(&text_font);
-        let advance = |c: char| text_system.advance(font_id, px(font_size), c).expect("a monospace font has ASCII glyphs").width.into();
+        let advance = |c: char| f32::from(text_system.advance(font_id, px(font_size), c).map_or_else(|_| text_system.layout_width(font_id, px(font_size), c), |size| size.width));
         let max_digit_width = ('0'..='9').map(advance).fold(0., f32::max);
-        // fontMeasurements.ts measures U+FF4D, which the editor font lacks: shaping picks the fallback font.
-        let full_width = "\u{ff4d}";
-        let run = gpui::TextRun { len: full_width.len(), font: text_font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-        let full_width_advance = f32::from(text_system.shape_line(full_width.into(), px(font_size), &[run], None).width);
-        crate::editor::set_full_width_columns(full_width_advance / advance('x'));
         let digits = if line_numbers == LineNumbers::Off { 0 } else { line_count.to_string().len().max(min_chars) };
         EditorMetrics { font_family: family, font_weight: weight, font_size, line_height, char_width: advance('x'), line_numbers, line_numbers_width: (digits as f32 * max_digit_width).round(), decorations_width: DECORATIONS_WIDTH, glyph_margin: true }
     }

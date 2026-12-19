@@ -98,6 +98,7 @@ impl Workbench {
         let document = &editor.document();
         let text = &document.lines[line];
         let first = highlights.ranges.partition_point(|(start, _)| start.line < line);
+        let layout = std::cell::LazyCell::new(|| editor.line_layout(line));
         let mut boxes = Vec::new();
         for (start, end) in highlights.ranges[first..].iter().take_while(|(start, _)| start.line == line) {
             let offset = text.char_indices().nth(start.column).map_or(text.len(), |(offset, _)| offset);
@@ -109,13 +110,13 @@ impl Workbench {
             if hidden {
                 continue;
             }
-            let (left, right) = editor.line_layout(line).range(start.column, end.column);
-            let (left, right) = (left * char_width, right * char_width);
-            let mut mark = div().absolute().top_0().h_full().left(px(left)).w(px(right - left)).border_1().border_color(self.color("editorUnicodeHighlight.border"));
-            if let Some(background) = self.theme.color("editorUnicodeHighlight.background") {
-                mark = mark.bg(background);
+            for (left, width) in layout.pixel_spans(start.column, end.column, char_width) {
+                let mut mark = div().absolute().top_0().h_full().left(px(left)).w(px(width)).border_1().border_color(self.color("editorUnicodeHighlight.border"));
+                if let Some(background) = self.theme.color("editorUnicodeHighlight.background") {
+                    mark = mark.bg(background);
+                }
+                boxes.push(mark);
             }
-            boxes.push(mark);
         }
         boxes
     }

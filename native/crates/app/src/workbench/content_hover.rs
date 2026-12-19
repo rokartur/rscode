@@ -327,8 +327,8 @@ impl Workbench {
         };
         self.with_code_editor(model_id, |workbench| {
             let target = match workbench.active_editor_text_at(origin, event.position, window) {
-                (line, visible, true) => MouseTarget::Text { line, visible },
-                (_, _, false) => MouseTarget::Other,
+                (line, x, _, true) => MouseTarget::Text { line, visible: workbench.editors.active().expect("hit in the active editor").line_layout(line).model_x(x) },
+                (_, _, _, false) => MouseTarget::Other,
             };
             workbench.content_hover_mouse_moved(target, event.position, event.modifiers, false, window, cx);
         });
@@ -1118,10 +1118,11 @@ pub(super) fn anchor_at(editor: &OpenEditor, line: usize, visible: f32) -> Optio
     if visible >= width {
         return (visible - width < 0.5).then(|| empty(count));
     }
-    let mut column_left = 0;
+    let (mut column_left, mut tab_column) = (0., 0);
     for (index, c) in text.chars().enumerate() {
-        column_left += if c == '\t' { tab_size - column_left % tab_size } else { 1 };
-        if visible < column_left as f32 {
+        column_left += crate::editor::char_advance(c, tab_column, tab_size);
+        tab_column += crate::editor::char_columns(c, tab_column, tab_size);
+        if visible < column_left {
             return Some(Anchor { model_id: editor.model_id, line, start: index, end: index + 1 });
         }
     }

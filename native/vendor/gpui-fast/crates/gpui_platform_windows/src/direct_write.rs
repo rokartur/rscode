@@ -174,6 +174,25 @@ impl DirectWriteTextSystem {
             }),
         })
     }
+
+    fn shape_line(
+        &self,
+        text: &str,
+        font_size: Pixels,
+        runs: &[FontRun],
+        carets: Option<&mut Vec<(usize, Pixels, Pixels)>>,
+    ) -> LineLayout {
+        let mut state = self.state.write();
+        let layout = state
+            .layout_line(&self.components, text, font_size, runs, carets)
+            .log_err()
+            .unwrap_or(LineLayout {
+                font_size,
+                ..Default::default()
+            });
+        state.report_missing_glyphs(text, runs, &layout);
+        layout
+    }
 }
 
 impl PlatformTextSystem for DirectWriteTextSystem {
@@ -234,16 +253,18 @@ impl PlatformTextSystem for DirectWriteTextSystem {
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
-        let mut state = self.state.write();
-        let layout = state
-            .layout_line(&self.components, text, font_size, runs)
-            .log_err()
-            .unwrap_or(LineLayout {
-                font_size,
-                ..Default::default()
-            });
-        state.report_missing_glyphs(text, runs, &layout);
-        layout
+        self.shape_line(text, font_size, runs, None)
+    }
+
+    fn layout_line_with_carets(
+        &self,
+        text: &str,
+        font_size: Pixels,
+        runs: &[FontRun],
+    ) -> Option<(LineLayout, Vec<(usize, Pixels, Pixels)>)> {
+        let mut carets = Vec::new();
+        let layout = self.shape_line(text, font_size, runs, Some(&mut carets));
+        Some((layout, carets))
     }
 
     fn recommended_rendering_mode(
@@ -543,6 +564,7 @@ impl DirectWriteState {
         text: &str,
         font_size: Pixels,
         font_runs: &[FontRun],
+        mut carets: Option<&mut Vec<(usize, Pixels, Pixels)>>,
     ) -> Result<LineLayout> {
         let tab_interval = if let Some(first_run) = font_runs.first() {
             let key = (first_run.font_id, font_size);
@@ -570,6 +592,7 @@ impl DirectWriteState {
                 font_size,
                 font_runs,
                 tab_interval,
+                carets,
             );
         }
 
@@ -606,13 +629,22 @@ impl DirectWriteState {
                 }
             }
 
+            let caret_start = carets.as_ref().map_or(0, |edges| edges.len());
             let segment_layout = self.layout_line_without_separators(
                 components,
                 segment,
                 font_size,
                 &segment_runs,
                 tab_interval,
+                carets.as_deref_mut(),
             )?;
+            if let Some(edges) = carets.as_deref_mut() {
+                for (byte, following, preceding) in &mut edges[caret_start..] {
+                    *byte += text_offset;
+                    *following += layout.width;
+                    *preceding += layout.width;
+                }
+            }
             for mut run in segment_layout.runs {
                 run.glyphs.translate(text_offset, layout.width);
                 if let Some(last) = layout.runs.last_mut()
@@ -638,6 +670,7 @@ impl DirectWriteState {
         font_size: Pixels,
         font_runs: &[FontRun],
         tab_interval: Option<Pixels>,
+        carets: Option<&mut Vec<(usize, Pixels, Pixels)>>,
     ) -> Result<LineLayout> {
         if font_runs.is_empty() {
             return Ok(LineLayout {
@@ -648,6 +681,8 @@ impl DirectWriteState {
         // A paragraph's base direction is that of its first strong character (UAX #9, rules P2
         // and P3). Callers pass one paragraph at a time.
         let right_to_left = unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl;
+        // SAFETY: DirectWrite copies our UTF-16 input. Draw calls the renderer
+        // synchronously, so the context and its borrowed buffers outlive the call.
         unsafe {
             self.layout_line_scratch.clear();
             self.layout_line_scratch.extend(text.encode_utf16());
@@ -760,7 +795,9 @@ impl DirectWriteState {
 
             self.index_converter.reset(text);
             self.run_order_scratch.clear();
+            let mut pens = ClusterPens::default();
             let mut renderer_context = RendererContext {
+                pens: carets.is_some().then_some(&mut pens),
                 text_system: self,
                 components,
                 runs: Vec::new(),
@@ -776,6 +813,10 @@ impl DirectWriteState {
             )?;
             let width = px(renderer_context.width);
             let runs = renderer_context.finish_runs();
+
+            if let Some(carets) = carets {
+                pens.append_carets(&self.index_converter, carets);
+            }
 
             Ok(LineLayout {
                 font_size,
@@ -1387,7 +1428,96 @@ impl TextRenderer {
     }
 }
 
+// DirectWrite applies the advance offset to the ink alone. The insertion
+// point follows the pen, including when a mark is the first glyph drawn.
+struct PenSpan {
+    utf16: usize,
+    leading: Pixels,
+    trailing: Pixels,
+    adjusted: bool,
+}
+
+#[derive(Default)]
+struct ClusterPens(SmallVec<[PenSpan; 4]>);
+
+impl ClusterPens {
+    fn record_run(
+        &mut self,
+        start: usize,
+        origin: f32,
+        width: f32,
+        rtl: bool,
+        cluster_starts: &[usize],
+        advances: &[f32],
+        offsets: &[DWRITE_GLYPH_OFFSET],
+    ) {
+        // An ordinary LTR run is already exact. Keep just its two outer
+        // edges in case an adjacent callback has the opposite direction.
+        if !rtl && offsets.iter().all(|offset| offset.advanceOffset == 0.) {
+            self.0.push(PenSpan {
+                utf16: start,
+                leading: px(origin),
+                trailing: px(origin + width),
+                adjusted: false,
+            });
+            return;
+        }
+
+        let pen = |advance| {
+            px(if rtl {
+                origin - advance
+            } else {
+                origin + advance
+            })
+        };
+        let mut advance = 0.;
+        let mut first = 0;
+        for group in cluster_starts.chunk_by(|a, b| a == b) {
+            let end = first + group.len();
+            let leading = pen(advance);
+            for &width in &advances[first..end] {
+                advance += width;
+            }
+            self.0.push(PenSpan {
+                utf16: start + group[0],
+                leading,
+                trailing: pen(advance),
+                adjusted: rtl || offsets[first..end].iter().any(|o| o.advanceOffset != 0.),
+            });
+            first = end;
+        }
+    }
+
+    fn append_carets(
+        &mut self,
+        converter: &StringIndexConverter,
+        out: &mut Vec<(usize, Pixels, Pixels)>,
+    ) {
+        // A style boundary can split a directional run into callbacks
+        // delivered out of order. Merge the two sides in source order.
+        self.0.sort_unstable_by_key(|span| span.utf16);
+        let mut previous: Option<&PenSpan> = None;
+        for span in &self.0 {
+            if span.adjusted || previous.is_some_and(|p| p.adjusted) {
+                let byte = converter.utf8_ix_for_utf16_ix(span.utf16);
+                out.push((
+                    byte,
+                    span.leading,
+                    previous.map_or(span.leading, |p| p.trailing),
+                ));
+            }
+            previous = Some(span);
+        }
+        if let Some(last) = previous
+            && last.adjusted
+        {
+            out.push((converter.len, last.trailing, last.trailing));
+        }
+    }
+}
+
 struct RendererContext<'t, 'a, 'b> {
+    pens: Option<&'b mut ClusterPens>,
     text_system: &'t mut DirectWriteState,
     components: &'a DirectWriteComponents,
     runs: Vec<ShapedRun>,
@@ -1563,6 +1693,17 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                     )?;
                     font_face.GetGlyphIndices(&u32::from(b' '), 1, &mut space)?;
                 }
+                if let Some(pens) = context.pens.as_deref_mut() {
+                    let left = px(metrics.left);
+                    let right = px(metrics.left + metrics.width);
+                    let rtl = metrics.bidiLevel % 2 == 1;
+                    pens.0.push(PenSpan {
+                        utf16: position as usize,
+                        leading: if rtl { right } else { left },
+                        trailing: if rtl { left } else { right },
+                        adjusted: rtl,
+                    });
+                }
                 glyphs.push(ShapedGlyph {
                     id: GlyphId(u32::from(space)),
                     position: point(px(metrics.left), px(0.0)),
@@ -1594,7 +1735,33 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                     "DirectWrite returned a null glyph advances array",
                 )?
             };
+            let is_rtl = glyphrun.bidiLevel % 2 == 1;
+            let mut design_advances = SmallVec::<[i32; 32]>::new();
+            let mut scale = 0.;
+            // SAFETY: DrawGlyphRun lends the glyph arrays and face for this
+            // callback. The checked input and output slices both have glyphCount
+            // entries. IDWriteFontFace1::GetDesignGlyphAdvances writes i32s.
             let glyph_offsets = unsafe {
+                if is_rtl {
+                    let mut metrics = DWRITE_FONT_METRICS1::default();
+                    font_face.GetMetrics(&mut metrics);
+                    let em = metrics.Base.designUnitsPerEm;
+                    if em != 0 {
+                        scale = glyphrun.fontEmSize / f32::from(em);
+                        design_advances.resize(glyph_count, 0);
+                        if font_face
+                            .GetDesignGlyphAdvances(
+                                glyphrun.glyphCount,
+                                glyph_ids.as_ptr(),
+                                design_advances.as_mut_ptr(),
+                                glyphrun.isSideways.as_bool(),
+                            )
+                            .is_err()
+                        {
+                            design_advances.clear();
+                        }
+                    }
+                }
                 slice_from_nullable(
                     glyphrun.glyphOffsets,
                     glyph_count,
@@ -1614,8 +1781,6 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 glyph_count,
                 &mut context.text_system.glyph_utf16_starts_scratch,
             );
-            // At odd bidi levels the glyphs extend leftwards from the baseline origin.
-            let is_rtl = glyphrun.bidiLevel % 2 == 1;
             let mut advance = 0.0;
             let glyphs = glyph_ids.iter().enumerate().map(|(glyph_idx, glyph_id)| {
                 let id = GlyphId(*glyph_id as u32);
@@ -1623,7 +1788,13 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 let glyph_advance = glyph_advances[glyph_idx];
                 let offset = glyph_offsets[glyph_idx];
                 let x = if is_rtl {
-                    baselineoriginx - advance - glyph_advance - offset.advanceOffset
+                    // As in Wine dlls/dwrite/main.c::compute_glyph_origins, the
+                    // RTL origin subtracts the unshaped design advance. Only the
+                    // pen moves by the shaped advance (zero for a combining mark).
+                    let nominal = design_advances
+                        .get(glyph_idx)
+                        .map_or(glyph_advance, |&units| units as f32 * scale);
+                    baselineoriginx - advance - nominal - offset.advanceOffset
                 } else {
                     baselineoriginx + advance + offset.advanceOffset
                 };
@@ -1651,6 +1822,17 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             } else {
                 glyphs.collect()
             };
+            if let Some(pens) = context.pens.as_deref_mut() {
+                pens.record_run(
+                    desc.textPosition as usize,
+                    baselineoriginx,
+                    advance,
+                    is_rtl,
+                    glyph_utf16_starts,
+                    glyph_advances,
+                    glyph_offsets,
+                );
+            }
             let (left, right) = if is_rtl {
                 (baselineoriginx - advance, baselineoriginx)
             } else {
@@ -2106,11 +2288,11 @@ mod tests {
         DirectWriteTextSystem, get_font_names_from_collection,
         get_typographic_names_from_collection,
     };
-    use crate::direct_write::{StringIndexConverter, glyph_utf16_start_indices};
+    use crate::direct_write::{ClusterPens, StringIndexConverter, glyph_utf16_start_indices};
     use anyhow::Result;
     use gpui::{Font, FontRun, FontWeight, GlyphId, PlatformTextSystem, RenderGlyphParams, px};
     use windows::Win32::Graphics::DirectWrite::{
-        DWRITE_FONT_STRETCH_NORMAL, DWRITE_TEXT_METRICS, DWRITE_UNICODE_RANGE,
+        DWRITE_FONT_STRETCH_NORMAL, DWRITE_GLYPH_OFFSET, DWRITE_TEXT_METRICS, DWRITE_UNICODE_RANGE,
     };
 
     #[test]
@@ -2223,6 +2405,32 @@ mod tests {
     }
 
     #[test]
+    fn offset_ltr_cluster_overrides_only_its_actual_pen_edges() {
+        let mut converter = StringIndexConverter::default();
+        converter.reset("ab\u{0301}c");
+        let mut pens = ClusterPens::default();
+        let ordinary = DWRITE_GLYPH_OFFSET::default();
+        let mark = DWRITE_GLYPH_OFFSET {
+            advanceOffset: 4.,
+            ..ordinary
+        };
+        let mut scratch = Vec::new();
+        let starts = glyph_utf16_start_indices(&[0, 1, 1, 3], 4, &mut scratch);
+        pens.record_run(
+            0,
+            0.,
+            24.,
+            false,
+            starts,
+            &[8., 0., 9., 7.],
+            &[ordinary, mark, ordinary, ordinary],
+        );
+        let mut edges = Vec::new();
+        pens.append_carets(&converter, &mut edges);
+        assert_eq!(edges, [(1, px(8.), px(8.)), (4, px(17.), px(17.))]);
+    }
+
+    #[test]
     fn splitting_an_rtl_run_preserves_visual_order() -> Result<()> {
         let system = DirectWriteTextSystem::new()?;
         let font_id = system.font_id(&Font {
@@ -2235,7 +2443,18 @@ mod tests {
                 .iter()
                 .map(|&len| FontRun { len, font_id })
                 .collect();
-            let layout = system.layout_line(text, px(16.), &runs);
+            let (layout, carets) = system
+                .layout_line_with_carets(text, px(16.), &runs)
+                .unwrap();
+            let edges = |byte| carets.iter().find(|edge| edge.0 == byte).copied().unwrap();
+            let (_, following, preceding) = edges(1);
+            assert!(following > preceding);
+            let (_, middle, same) = edges("aא".len());
+            assert!((middle - same).abs() < px(0.001));
+            assert!(preceding < middle && middle < following);
+            let (_, left, right) = edges("aאב".len());
+            assert!((left - following).abs() < px(0.001));
+            assert!((right - preceding).abs() < px(0.001));
             let glyphs: Vec<_> = layout.runs.iter().flat_map(|run| &run.glyphs).collect();
             assert_eq!(
                 glyphs.iter().map(|glyph| glyph.index).collect::<Vec<_>>(),
@@ -2273,7 +2492,22 @@ mod tests {
             .next()
             .ok_or_else(|| anyhow::anyhow!("missing hamza glyph"))?
             .id;
-        let cluster = shape("\u{0621}\u{0654}");
+        let text = "\u{0621}\u{0654}";
+        let (cluster, carets) = system
+            .layout_line_with_carets(
+                text,
+                px(16.),
+                &[FontRun {
+                    font_id,
+                    len: text.len(),
+                }],
+            )
+            .unwrap();
+        let &(first_byte, leading, _) = carets.first().unwrap();
+        let &(end_byte, _, trailing) = carets.last().unwrap();
+        assert_eq!((first_byte, end_byte), (0, text.len()));
+        assert!((leading - cluster.width).abs() < px(0.001));
+        assert!(trailing.abs() < px(0.001));
         let mut glyphs = cluster.runs.iter().flat_map(|run| &run.glyphs);
         let (Some(first), Some(second), None) = (glyphs.next(), glyphs.next(), glyphs.next())
         else {
@@ -2287,10 +2521,9 @@ mod tests {
         assert_eq!(base.id, base_id);
         assert_ne!(mark.id, base_id);
         let offset = mark.position.x - base.position.x;
-        // This records the current, incorrect placement. Once fixed, expect
-        // 1.0625 DIPs, the offset DirectWrite's ComputeGlyphOrigins reports.
+        // DirectWrite's ComputeGlyphOrigins for the complete cluster.
         assert!(
-            (offset - px(4.375)).abs() < px(0.1),
+            (offset - px(1.0625)).abs() < px(0.1),
             "mark offset: {offset:?}"
         );
         Ok(())
