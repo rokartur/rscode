@@ -496,9 +496,17 @@ impl Workbench {
         let mut lists = Vec::new();
         let empty_range = range["startLineNumber"] == range["endLineNumber"] && range["startColumn"] == range["endColumn"];
         if !empty_range {
-            // `getSurroundableSnippets` at the selection's position.
-            let position = crate::editor::Position::new(range["endLineNumber"].as_u64().unwrap_or(1) as usize - 1, range["endColumn"].as_u64().unwrap_or(1) as usize - 1);
-            let language = snippet_language(editor, position.line, position.column.min(editor.document().lines[position.line].chars().count()), &self.languages);
+            // `getSurroundableSnippets` at a selection's position or a range's start, which `getLanguageIdAtPosition`
+            // validates: a stale marker's range may lie past the document's end.
+            let (line, column) = match range["positionLineNumber"].is_u64() {
+                true => (&range["positionLineNumber"], &range["positionColumn"]),
+                false => (&range["startLineNumber"], &range["startColumn"]),
+            };
+            let index = |number: &Value| (number.as_u64().unwrap_or(1) as usize).saturating_sub(1);
+            let lines = &editor.document().lines;
+            let last = lines.len() - 1;
+            let (line, column) = if index(line) > last { (last, usize::MAX) } else { (index(line), index(column)) };
+            let language = snippet_language(editor, line, column.min(lines[line].chars().count()), &self.languages);
             let options = SnippetGetOptions { include_no_prefix_snippets: true, ..SnippetGetOptions::default() };
             let snippets: Vec<Snippet> = self.read_snippets(Some(&language), path.as_deref(), options).into_iter().filter(Snippet::uses_selection).collect();
             if !snippets.is_empty() {
@@ -731,6 +739,20 @@ mod tests {
         assert_eq!(text(&workbench, cx), "<b>word</b>");
         run(&workbench, cx, "editor.action.insertSnippet", vec![json!({ "snippet": " and ${1:more}" })]);
         assert_eq!(text(&workbench, cx), "<b>word</b> and more");
+    }
+
+    /// `getLanguageIdAtPosition` validates its position: a stale marker's range may lie past the document's end.
+    #[gpui::test]
+    fn code_actions_of_a_range_past_the_document_use_its_last_position(cx: &mut TestAppContext) {
+        let (workbench, cx) = open(cx);
+        let actions = workbench.update(cx, |workbench, _| {
+            workbench.refresh_snippet_files();
+            let editor = workbench.editors.active().unwrap();
+            let range = json!({ "startLineNumber": 7, "startColumn": 1, "endLineNumber": 9, "endColumn": 5 });
+            workbench.snippet_code_actions(editor, &range)
+        });
+        assert_eq!(actions.len(), 1);
+        assert_eq!((actions[0].0, actions[0].1["actions"][0]["title"].as_str()), (SURROUND_WITH_SNIPPET_PROVIDER, Some("Bold")));
     }
 
     /// tabCompletion.ts: a selection equal to a prefix offers that snippet, and Tab inserts it over the selection.

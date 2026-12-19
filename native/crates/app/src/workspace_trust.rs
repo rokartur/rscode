@@ -346,7 +346,10 @@ pub fn disabled_when_untrusted(extension: &ScannedExtension, workspace: Option<&
         return false;
     }
     // `isInsideWorkspace(extension.location)` compares URIs: a local extension is inside `file` folders only.
-    if workspace.is_some_and(|workspace| workspace.folders.iter().any(|folder| folder.holds_file(&extension.location))) {
+    // Upstream counts the app's own extensions too. The port does not: run from the checkout they are in
+    // `upstream/extensions`, and opening the checkout untrusted left no default color theme to start with.
+    let system = extension.description["isBuiltin"] == true && extension.description["isUserBuiltin"] != true;
+    if !system && workspace.is_some_and(|workspace| workspace.folders.iter().any(|folder| folder.holds_file(&extension.location))) {
         return true;
     }
     let manifest = &extension.description;
