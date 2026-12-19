@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use block2::RcBlock;
 use gpui::{App, Bounds, FocusHandle, Focusable, NativeView, Pixels, Window};
 pub use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, Bool, Imp, NSObject, NSObjectProtocol, ProtocolObject, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{NSView, NSWindow};
 use objc2_foundation::{NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObjectNSKeyValueCoding, NSOperationQueue, NSPoint, NSRect, NSSize, NSString, NSURLResponse, NSURLSession, NSURLSessionConfiguration};
@@ -166,6 +166,22 @@ impl Native {
     }
 }
 
+// A `WKWebView` that keeps an unhandled Escape from leaving full screen. WebKit sends the key to the page first;
+// when the page leaves Escape unhandled, AppKit forwards `cancelOperation:` up the responder chain, where NSWindow
+// treats it as leaving full screen (rscode#921). Consuming the command here leaves the page's Escape handlers and the
+// workbench's own Escape bindings alone while the window stays full screen.
+define_class!(
+    #[unsafe(super(WKWebView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CodeGpuiWebView"]
+    struct WebView;
+
+    impl WebView {
+        #[unsafe(method(cancelOperation:))]
+        fn cancel_operation(&self, _sender: Option<&AnyObject>) {}
+    }
+);
+
 /// A WKWebView loading `url`, with the scheme and message handlers that answer it.
 fn web_view(resources: Rc<Resources>, url: String) -> View {
     let mtm = MainThreadMarker::new().expect("webviews live on the main thread");
@@ -195,7 +211,12 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
         content.addUserScript(&script);
     }
     // SAFETY: main thread; the view copies `configuration`.
-    let view = unsafe { WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), NSRect::ZERO, &configuration) };
+    let view: View = {
+        let view = WebView::alloc(mtm).set_ivars(());
+        // SAFETY: `initWithFrame:configuration:` is WKWebView's designated initializer; `mtm` proves the main thread.
+        let view: Retained<WebView> = unsafe { msg_send![super(view), initWithFrame: NSRect::ZERO, configuration: &*configuration] };
+        view.into_super()
+    };
     let no = objc2_foundation::NSNumber::new_bool(false);
     let no: &objc2::runtime::AnyObject = &no;
     // SAFETY: `drawsBackground` is a key WKWebView answers (private, macOS 10.12+) with an NSNumber; main thread.
