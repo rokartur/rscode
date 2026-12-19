@@ -411,7 +411,7 @@ fn defining_a_border_color_moves_nothing(cx: &mut TestAppContext) {
 
 /// A Settings edit, the glass menu and the theme picker all call `customize_theme` inside the workbench's own
 /// update; re-leasing its window there panicked ("cannot update rscode::workbench::Workbench while it is already
-/// being updated"), so the appearance sync is deferred to the end of the effect cycle.
+/// being updated"). The appearance follows in `render`, so customizing from inside an update touches no window.
 #[gpui::test]
 fn customizing_the_theme_inside_a_workbench_update_does_not_lease_it_twice(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -430,7 +430,7 @@ fn customizing_the_theme_inside_a_workbench_update_does_not_lease_it_twice(cx: &
     let (sender, _messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(sender), cx));
     cx.run_until_parked();
-    workbench.update(cx, |workbench, cx| workbench.customize_theme(cx));
+    workbench.update(cx, |workbench, _| workbench.customize_theme());
     cx.run_until_parked();
     let _ = std::fs::remove_dir_all(dir);
 }

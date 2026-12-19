@@ -343,6 +343,9 @@ const TITLE_BAR_TOOLBARS: [&str; 3] = [COMMAND_CENTER, update_title_bar::TOOLBAR
 
 pub struct Workbench {
     pub theme: Theme,
+    /// Whether the window was given the `Blurred` background on the last draw (`Theme::glass`): `render` compares it
+    /// with the theme at hand, since a customization or the theme picker can turn the glass on or off after opening.
+    window_glass: bool,
     /// The contributed color themes the theme picker offers.
     pub color_themes: Vec<ColorThemeEntry>,
     /// The extensions the host runs, whose contributions the workbench reads.
@@ -688,6 +691,13 @@ pub struct Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The window follows the theme's glass: a customization or the theme picker can turn it on or off after the
+        // window opened, and only render has the window at hand.
+        let glass = self.theme.glass();
+        if glass != self.window_glass {
+            self.window_glass = glass;
+            window.set_background_appearance(self.theme.window_background());
+        }
         // Cursors move and editors switch on many paths; every one of them renders.
         self.root_ping.read(cx);
         // Before anything reads a cursor: an edit through another editor of the model leaves it past the line end (rscode#909).
@@ -849,8 +859,11 @@ impl Render for Workbench {
 impl Workbench {
     pub fn new(theme: Theme, app_root: PathBuf, workspace: Option<Workspace>, languages: Languages, settings: Arc<Mutex<Settings>>, host: HostSync, cx: &mut Context<Self>) -> Self {
         let accessibility = accessibility::AccessibilityState::new(&app_root, cx);
+        // `main.rs` opens the window with this theme's background appearance.
+        let window_glass = theme.glass();
         let mut workbench = Workbench {
             theme,
+            window_glass,
             color_themes: Vec::new(),
             extensions: Vec::new(),
             app_root,
@@ -1307,7 +1320,7 @@ impl Workbench {
         workbench.window_controls_hidden = workbench.setting("window.controlsStyle") == "hidden";
         workbench.stores = workbench.configured_stores();
         workbench.register_store_searches(&exthost::stores::Stores::default());
-        workbench.customize_theme(cx);
+        workbench.customize_theme();
         workbench.editors.set_previews_disabled(workbench.setting("workbench.editor.enablePreview") == false);
         workbench
     }
@@ -1527,12 +1540,7 @@ impl Workbench {
             true => self.color("titleBar.activeForeground"),
             false => self.theme.color("titleBar.inactiveForeground").unwrap_or_else(|| self.color("foreground")),
         };
-        let background = if self.theme.glass() {
-            // A glass theme keeps its alpha: the window is Blurred (main.rs) and the desktop shows through.
-            self.theme.color(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.color("titleBar.activeBackground"))
-        } else {
-            self.theme.opaque_on_workbench(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.opaque_on_workbench("titleBar.activeBackground"))
-        };
+        let background = self.theme.on_workbench(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.on_workbench("titleBar.activeBackground"));
         let opacity = if active { 1. } else { 0.6 };
         let command_center_visible = !compact && self.setting("window.commandCenter") != Value::Bool(false);
         // Linux (title_bar_style.rs): a window without the desktop's title bar draws the window controls and moves
@@ -1820,11 +1828,7 @@ impl Workbench {
     /// The modern UI shell around the floating parts (floatingPanels.css), opaque as titlebarPart.ts sets it.
     fn shell_background(&self, active: bool) -> Rgba {
         let shell = if active { "modernUI.shellBackground" } else { "modernUI.inactiveShellBackground" };
-        // A glass theme keeps its alpha: the window is Blurred (main.rs) and the desktop shows through.
-        if self.theme.glass() {
-            return self.theme.color(shell).or_else(|| self.theme.color("modernUI.shellBackground")).unwrap_or_else(|| self.color("titleBar.activeBackground"));
-        }
-        self.theme.opaque_on_workbench(shell).or_else(|| self.theme.opaque_on_workbench("modernUI.shellBackground")).unwrap_or_else(|| self.color("titleBar.activeBackground"))
+        self.theme.on_workbench(shell).or_else(|| self.theme.on_workbench("modernUI.shellBackground")).unwrap_or_else(|| self.color("titleBar.activeBackground"))
     }
 
     /// The notebook input owns the title while its embedded cell editor has focus.

@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use gpui::{Bounds, Context, Pixels, Task, Window, WindowBackgroundAppearance};
+use gpui::{Bounds, Context, Pixels, Task, Window};
 use config::service::Settings;
 use serde_json::json;
 
@@ -142,7 +142,7 @@ impl Workbench {
         let value = (current + delta).clamp(5, 100);
         if value != current {
             self.update_setting("window.glass.opacity", json!(value));
-            self.customize_theme(cx);
+            self.customize_theme();
             cx.notify();
         }
     }
@@ -155,7 +155,7 @@ impl Workbench {
         let value = (current + delta).clamp(1, 20);
         if value != set {
             self.update_setting("window.glass.blur", json!(value));
-            self.customize_theme(cx);
+            self.customize_theme();
             cx.notify();
         }
     }
@@ -399,7 +399,9 @@ impl Workbench {
     }
 
     /// `ThemeConfiguration`'s `workbench.colorCustomizations` and `editor.tokenColorCustomizations` on the current theme.
-    pub(crate) fn customize_theme(&mut self, cx: &mut Context<Self>) {
+    /// The window's background appearance follows in `render`: a theme or a customization can turn the glass on or off,
+    /// and a handle update from here cannot reach the window that is running this.
+    pub(crate) fn customize_theme(&mut self) {
         let settings = self.settings.lock().unwrap();
         let value = |key| settings.get_value(Some(key), &Default::default()).unwrap_or_default();
         let (colors, token_colors) = (value("workbench.colorCustomizations"), value("editor.tokenColorCustomizations"));
@@ -415,15 +417,6 @@ impl Workbench {
             editor.model.borrow_mut().document.tokens.theme_changed();
         }
         self.restyle_webviews();
-        // A theme or a customization can turn the glass on or off; main.rs sets it when the window opens. Deferred:
-        // this runs inside the workbench's own update (a Settings edit, the glass menu, the theme picker), and
-        // updating its window here would lease the entity a second time ("cannot update ... already being updated").
-        let background = if self.theme.glass() { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque };
-        cx.defer(move |cx| {
-            for handle in cx.windows().into_iter().filter_map(|handle| handle.downcast::<Workbench>()) {
-                let _ = handle.update(cx, |_, window, _| window.set_background_appearance(background));
-            }
-        });
         if self.theme.glass() && let Some(strength) = glass_blur {
             set_kwin_blur_strength(strength);
         }
@@ -484,7 +477,7 @@ impl Workbench {
                 }
             };
             self.theme = theme;
-            self.customize_theme(cx);
+            self.customize_theme();
             self.semantic_tokens_settings_changed(true, cx);
             self.host.send_color_theme(self.theme.kind);
             self.host.send_syntax_highlighting_theme_changed();

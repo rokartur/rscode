@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use exthost::scan::ScannedExtension;
-use gpui::Rgba;
+use gpui::{Rgba, WindowBackgroundAppearance};
 use serde_json::Value;
 
 use crate::semantic_tokens::{SemanticTheme, SemanticTokenRule, TokenClassificationRegistry, read_semantic_token_customizations, read_theme_file_semantics, semantic_highlighting};
@@ -353,10 +353,18 @@ impl Theme {
         Some(Rgba { a: ((color.a * opacity * 100.).round() / 100. * 255.).round() / 255., ..color })
     }
 
-    /// A translucent `modernUI.shellBackground` is the theme asking for a glass window: `main.rs` creates the window
-    /// `Blurred` and `shell_background` and `title_bar` keep the alpha instead of compositing it onto an opaque color.
+    /// A translucent `modernUI.shellBackground` that the theme or a customization writes out is the theme asking for
+    /// a glass window: `render` gives the window a `Blurred` background and `shell_background` and `title_bar` keep
+    /// the alpha instead of compositing it onto an opaque color. A shell color left to its default inheritance
+    /// (`titleBar.activeBackground`) does not count: only a shell color that is defined asks for the glass.
     pub fn glass(&self) -> bool {
-        self.resolve("modernUI.shellBackground").is_some_and(|color| color.a < 1.)
+        self.defines("modernUI.shellBackground") && self.resolve("modernUI.shellBackground").is_some_and(|color| color.a < 1.)
+    }
+
+    /// The background appearance a theme asks for: a glass theme blurs the desktop behind the window, any other
+    /// window stays opaque.
+    pub fn window_background(&self) -> WindowBackgroundAppearance {
+        if self.glass() { WindowBackgroundAppearance::Blurred } else { WindowBackgroundAppearance::Opaque }
     }
 
     /// `window.glass.opacity`: scales the alpha of every color a glass theme paints, 1 keeps the theme's own alphas.
@@ -655,15 +663,16 @@ impl Theme {
             || (starts && id.ends_with(&theme_id[1..]))
     }
 
-    /// titlebarPart.ts `updateStyles` `makeOpaque`: `key` over `WORKBENCH_BACKGROUND` of the theme's kind.
-    pub fn opaque_on_workbench(&self, key: &str) -> Option<Rgba> {
+    /// The color `key` paints on the workbench background: `titlebarPart.ts updateStyles` runs it through `makeOpaque`
+    /// over `WORKBENCH_BACKGROUND` of the theme's kind, unless the theme is glass and keeps the alpha (`flattened`).
+    pub fn on_workbench(&self, key: &str) -> Option<Rgba> {
         let workbench = match self.kind {
             ThemeKind::Light => "#F3F3F3",
             ThemeKind::HighContrastLight => "#FFFFFF",
             ThemeKind::HighContrastDark => "#000000",
             ThemeKind::Dark => "#252526",
         };
-        Some(make_opaque(self.resolve(key)?, parse_hex(workbench).expect("a hex color")))
+        Some(self.flattened(self.color(key)?, parse_hex(workbench).expect("a hex color")))
     }
 
     fn evaluate(&self, value: &ColorValue) -> Option<Rgba> {
@@ -1960,7 +1969,7 @@ mod tests {
 
     /// A translucent `modernUI.shellBackground` asks for a glass window: `Theme::glass` turns the window's background
     /// appearance to `Blurred` (main.rs) and `Theme::flattened` keeps the theme's alpha where opaque themes composite it
-    /// (`opaque_on_workbench`, the title bar's `makeOpaque` upstream).
+    /// (`on_workbench`, the title bar's `makeOpaque` upstream).
     #[test]
     fn a_translucent_shell_background_asks_for_a_glass_window() {
         let mut theme = builtin_theme("Dark 2026");
@@ -1974,6 +1983,16 @@ mod tests {
         assert_eq!(hex(theme.flattened(tabs, editor)), "#12161e59", "glass keeps the tab strip's alpha");
         theme.set_customizations(&json!({}), &json!({}));
         assert!(!theme.glass(), "without the customization the theme is opaque again");
+    }
+
+    /// Only a `modernUI.shellBackground` written out asks for glass: a translucent `titleBar.activeBackground` that the
+    /// shell color inherits from is composited on the workbench as upstream `makeOpaque` does.
+    #[test]
+    fn a_translucent_title_bar_alone_does_not_ask_for_a_glass_window() {
+        let mut theme = builtin_theme("Dark 2026");
+        theme.set_customizations(&json!({ "titleBar.activeBackground": "#FF000080" }), &json!({}));
+        assert!(!theme.glass(), "the inherited shell color does not make the window glass");
+        assert_eq!(hex(theme.on_workbench("titleBar.activeBackground").unwrap()), hex(make_opaque(parse_hex("#FF000080").unwrap(), parse_hex("#252526").unwrap())));
     }
 
     /// `window.glass.opacity` scales the alpha of the colors a glass theme paints; opaque colors and opaque themes keep
