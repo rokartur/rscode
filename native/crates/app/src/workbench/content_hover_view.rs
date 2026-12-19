@@ -550,6 +550,7 @@ impl Workbench {
             let label = self.hover_action_label(&crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/markerHoverParticipant#view problem"), "View Problem"), "editor.action.marker.next", window);
             let action = div()
                 .id("content-hover-view-problem")
+                .debug_selector(|| "content-hover-view-problem".into())
                 .relative()
                 .mr(px(16.))
                 .cursor_pointer()
@@ -574,6 +575,7 @@ impl Workbench {
                     let measure = gpui::canvas(move |element_bounds, _, _| bounds.set(element_bounds.map(f32::from)), |_, _, _, _| ()).absolute().inset_0();
                     let action = div()
                         .id("content-hover-quick-fix")
+                        .debug_selector(|| "content-hover-quick-fix".into())
                         .relative()
                         .mr(px(16.))
                         .cursor_pointer()

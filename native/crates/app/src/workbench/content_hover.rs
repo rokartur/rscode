@@ -342,7 +342,8 @@ impl Workbench {
         self.content_hover.reschedule = None;
         self.content_hover.last_move = None;
         let mouse = mouse.map(f32::from);
-        let on_widget = self.content_hover.widget_bounds.get().is_some_and(|bounds| self.content_hover.shown.is_some() && bounds.contains(&mouse));
+        // `containsNode` on the widget includes its 1px border; `widget_bounds` is the padding box inside it.
+        let on_widget = self.content_hover.widget_bounds.get().is_some_and(|bounds| self.content_hover.shown.is_some() && widget_border_box(bounds).contains(&mouse));
         if on_widget || self.content_hover.resize.is_some() || self.content_hover_focused(window) {
             return;
         }
@@ -781,7 +782,7 @@ impl Workbench {
     /// contentHoverWidget.ts `isMouseGettingCloser`: the first move sets where the mouse started, later ones may
     /// stray 4px from the closest the mouse got to the widget.
     fn mouse_getting_closer(&mut self, mouse: Point<f32>) -> bool {
-        let bounds = self.content_hover.widget_bounds.get();
+        let bounds = self.content_hover.widget_bounds.get().map(widget_border_box);
         let Some(shown) = self.content_hover.shown.as_mut() else { return false };
         let Some(initial) = shown.initial_mouse else {
             shown.initial_mouse = Some(mouse);
@@ -1126,6 +1127,12 @@ pub(super) fn anchor_at(editor: &OpenEditor, line: usize, visible: f32) -> Optio
         }
     }
     Some(empty(count))
+}
+
+/// The widget's border box from its measured padding box; the 1px border is part of its mouse target
+/// (`_isMouseOnContentHoverWidget`).
+fn widget_border_box(bounds: Bounds<f32>) -> Bounds<f32> {
+    Bounds { origin: Point::new(bounds.origin.x - 1., bounds.origin.y - 1.), size: gpui::Size { width: bounds.size.width + 2., height: bounds.size.height + 2. } }
 }
 
 /// `computeDistanceFromPointToRectangle`.
