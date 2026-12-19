@@ -721,6 +721,9 @@ impl Workbench {
         self.extensions = running;
         // workbenchThemeService.ts: a theme registry change restores the themes the settings name, which an install may have brought.
         self.restore_color_theme(cx);
+        if self.theme.set_extension_colors(&self.extensions) {
+            self.restyle_webviews();
+        }
         self.restore_file_icon_theme();
         self.restore_product_icon_theme();
         self.refresh_extensions_views(cx);

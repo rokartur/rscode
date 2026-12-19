@@ -340,6 +340,16 @@ const ANSI_SETTINGS: [&str; 16] = [
 ];
 
 impl Theme {
+    /// Updates the contributed extension colors in place, returning whether any changed.
+    pub fn set_extension_colors(&mut self, extensions: &[ScannedExtension]) -> bool {
+        let next = extension_colors(extensions);
+        if *self.extension_colors == next {
+            return false;
+        }
+        self.extension_colors = Arc::new(next);
+        true
+    }
+
     /// The theme's color, else the registry default; `None` where upstream resolves to no color.
     /// The alpha has two decimals, as `Color.toString` writes it into the workbench's `--vscode-*` variables, and
     /// then 8 bits, as Blink paints it.
