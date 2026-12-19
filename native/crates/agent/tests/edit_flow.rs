@@ -1,3 +1,5 @@
+mod support;
+
 use rscode_agent::{
     provider::Provider,
     runner::{Run, Update},
@@ -172,6 +174,9 @@ fn run_case(approve: bool) {
 
 #[test]
 fn delegate_approve_deny_edit_and_finish() {
+    if !support::isolated() {
+        return;
+    }
     run_case(true);
     run_case(false);
 }

@@ -13,6 +13,9 @@ pub enum Approval {
     Ask,
     AutoEdits,
     Bypass,
+    /// Auto-review: local reads and read-only shell prefixes skip approval.
+    /// Edits, network, delegation and other shell commands still prompt.
+    Auto,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -30,21 +33,27 @@ pub(crate) enum Decision {
 
 impl Policy {
     pub(crate) fn decision(self, name: &str) -> Decision {
+        self.decision_with_args(name, &serde_json::Value::Null)
+    }
+
+    /// Tool arguments matter for Auto terminal classification.
+    pub(crate) fn decision_with_args(self, name: &str, args: &serde_json::Value) -> Decision {
         use Decision::*;
         let permitted = match name {
             "list_files" | "read_file" | "search_workspace" | "git_status" | "git_diff" => true,
             "edit_file" => self.mode != Mode::Plan,
-            "delegate_review" | "web_search" | "bing_web_search" | "stack_overflow_search" => self.mode != Mode::Edit,
+            "delegate_review" | "delegate_explore" | "web_search" | "bing_web_search" | "stack_overflow_search" => self.mode != Mode::Edit,
             "delegate_edit" | "git_stage_file" | "terminal" => self.mode == Mode::Agent,
             _ => false,
         };
         if !permitted {
             return Deny;
         }
-        match (self.approval, name) {
+        let base = match (self.approval, name) {
             (Approval::Bypass, _) | (Approval::AutoEdits, "edit_file") => Allow,
             _ => Ask,
-        }
+        };
+        crate::auto_review::apply_auto(self, name, args, base)
     }
 }
 
@@ -60,6 +69,53 @@ mod tests {
             let auto = Policy { mode: Agent, approval: AutoEdits };
             assert_eq!(auto.decision(name), if name == "edit_file" { Allow } else { Ask });
         }
+    }
+
+    #[test]
+    fn permission_auto_only_skips_local_reads_within_each_mode() {
+        for mode in [Agent, Edit, Plan] {
+            let policy = Policy { mode, approval: super::Approval::Auto };
+            for name in ["list_files", "read_file", "search_workspace", "git_status", "git_diff"] {
+                assert_eq!(policy.decision(name), Allow);
+            }
+            assert_eq!(policy.decision("edit_file"), if mode == Plan { Deny } else { Ask });
+            for name in ["terminal", "git_stage_file", "delegate_edit"] {
+                assert_eq!(policy.decision(name), if mode == Agent { Ask } else { Deny });
+            }
+            for name in ["delegate_review", "delegate_explore", "web_search", "bing_web_search", "stack_overflow_search"] {
+                assert_eq!(policy.decision(name), if mode == Edit { Deny } else { Ask });
+            }
+            assert_eq!(policy.decision("unknown"), Deny);
+        }
+    }
+
+    #[test]
+    fn auto_allows_read_only_terminal_commands() {
+        let policy = Policy {
+            mode: Agent,
+            approval: super::Approval::Auto,
+        };
+        assert_eq!(
+            policy.decision_with_args(
+                "terminal",
+                &serde_json::json!({"command":"git status -sb"})
+            ),
+            Allow
+        );
+        assert_eq!(
+            policy.decision_with_args(
+                "terminal",
+                &serde_json::json!({"command":"cargo check -p agent"})
+            ),
+            Allow
+        );
+        assert_eq!(
+            policy.decision_with_args(
+                "terminal",
+                &serde_json::json!({"command":"curl example.com"})
+            ),
+            Ask
+        );
     }
 
     #[test]
@@ -81,7 +137,7 @@ mod tests {
             for name in ["terminal", "delegate_edit", "git_stage_file"] {
                 assert_eq!(policy.decision(name), if mode == Agent { Allow } else { Deny }, "{mode:?}: {name}");
             }
-            for name in ["delegate_review", "web_search", "bing_web_search", "stack_overflow_search"] {
+            for name in ["delegate_review", "delegate_explore", "web_search", "bing_web_search", "stack_overflow_search"] {
                 assert_eq!(policy.decision(name), if mode == Edit { Deny } else { Allow }, "{mode:?}: {name}");
             }
         }

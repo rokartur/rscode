@@ -18,7 +18,7 @@ pub fn label(
 fn tool_status(last_tool: Option<&str>) -> &'static str {
     let tool=last_tool.map(|name|name.strip_prefix("implementation: ").or_else(||name.strip_prefix("review: ")).unwrap_or(name));
     match tool {
-        Some("delegate_review")=>"Reviewing",
+        Some("delegate_review") | Some("delegate_explore") => "Reviewing",
         Some("delegate_edit")=>"Implementing",
         Some("bing_web_search"|"stack_overflow_search")=>"Searching web",
         Some("edit_file") | Some("child_implementation") => "Implementing",

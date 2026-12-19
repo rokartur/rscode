@@ -1,197 +1,18 @@
+use super::Update;
+use super::approval::{Gate, ask};
+use crate::hooks::Hooks;
+use crate::permission_rules::PermissionRules;
+use crate::policy::{Approval, Decision, Policy};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::thread;
 
-const CHANNEL_CAP: usize = 64;
 const CONTEXT_LIMIT: usize = 400_000;
 
-#[derive(Debug)]
-pub enum Update {
-    Text(String),
-    Terminal { stderr: bool, chunk: String },
-    Approval(String, Value),
-    Checkpoint(crate::checkpoint::Checkpoint),
-    Finished(Result<Vec<Value>, String>),
-}
-
-pub struct Run {
-    rx: Mutex<Receiver<Update>>,
-    cancel: Arc<AtomicBool>,
-    gate: Arc<Gate>,
-    journal: Arc<Mutex<Vec<Value>>>,
-}
-
-impl Run {
-    pub fn start(
-        provider: crate::provider::Provider,
-        messages: Vec<Value>,
-        bearer: Option<String>,
-        root: Option<PathBuf>,
-    ) -> Self {
-        Self::start_routed(provider, messages, bearer, root, None)
-    }
-
-    pub fn start_routed(
-        provider: crate::provider::Provider,
-        messages: Vec<Value>,
-        bearer: Option<String>,
-        root: Option<PathBuf>,
-        reviewer: Option<crate::settings::Route>,
-    ) -> Self {
-        Self::start_with_policy(
-            provider,
-            messages,
-            bearer,
-            root,
-            reviewer,
-            Default::default(),
-        )
-    }
-
-    /// `root` must be None unless the workspace is trusted.
-    pub fn start_with_policy(
-        provider: crate::provider::Provider,
-        messages: Vec<Value>,
-        bearer: Option<String>,
-        root: Option<PathBuf>,
-        reviewer: Option<crate::settings::Route>,
-        policy: crate::policy::Policy,
-    ) -> Self {
-        Self::start_with_mcp(provider, messages, bearer, root, reviewer, policy, None)
-    }
-
-    pub fn start_with_mcp(
-        provider: crate::provider::Provider,
-        messages: Vec<Value>,
-        bearer: Option<String>,
-        root: Option<PathBuf>,
-        reviewer: Option<crate::settings::Route>,
-        policy: crate::policy::Policy,
-        server: Option<String>,
-    ) -> Self {
-        Self::start_with_routes(provider, messages, bearer, root, reviewer, None, policy, server)
-    }
-
-    /// Like `start_with_mcp`, but also carries a separate route a delegated subagent may use
-    /// when its tool call explicitly requests `untrusted: true`.
-    pub fn start_with_routes(
-        provider: crate::provider::Provider,
-        messages: Vec<Value>,
-        bearer: Option<String>,
-        root: Option<PathBuf>,
-        reviewer: Option<crate::settings::Route>,
-        untrusted_reviewer: Option<crate::settings::Route>,
-        policy: crate::policy::Policy,
-        server: Option<String>,
-    ) -> Self {
-        let (tx, rx) = sync_channel(CHANNEL_CAP);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let gate = Arc::new(Gate::new());
-
-        let c = Arc::clone(&cancel);
-        let g = Arc::clone(&gate);
-        let journal = Arc::new(Mutex::new(Vec::new()));
-        let progress = Arc::clone(&journal);
-
-        thread::spawn(move || {
-            let result = run_inner(
-                reviewer,
-                untrusted_reviewer,
-                provider,
-                messages,
-                bearer,
-                root,
-                c.as_ref(),
-                g.as_ref(),
-                &tx,
-                &progress,
-                policy,
-                server,
-            );
-            send_final(&tx, c.as_ref(), Update::Finished(result));
-        });
-
-        Self {
-            rx: Mutex::new(rx),
-            cancel,
-            gate,
-            journal,
-        }
-    }
-
-    pub fn interrupted_messages(&self) -> Vec<Value> {
-        crate::turn_recovery::recover(&self.journal.lock().unwrap())
-    }
-
-    pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::SeqCst);
-        self.gate.wake();
-    }
-
-    pub fn poll(&self) -> Option<Update> {
-        self.rx.lock().unwrap().try_recv().ok()
-    }
-
-    pub fn approve(&self, allow: bool) {
-        self.gate.decide(allow);
-    }
-}
-
-impl Drop for Run {
-    fn drop(&mut self) {
-        self.cancel.store(true, Ordering::SeqCst);
-        self.gate.wake();
-    }
-}
-
-struct Gate {
-    decision: Mutex<Option<bool>>,
-    cv: Condvar,
-}
-
-impl Gate {
-    fn new() -> Self {
-        Self {
-            decision: Mutex::new(None),
-            cv: Condvar::new(),
-        }
-    }
-
-    fn prepare(&self) {
-        *self.decision.lock().unwrap() = None;
-    }
-
-    fn decide(&self, allow: bool) {
-        *self.decision.lock().unwrap() = Some(allow);
-        self.cv.notify_all();
-    }
-
-    fn wait(&self, cancel: &AtomicBool) -> Option<bool> {
-        let mut decision = self.decision.lock().unwrap();
-        loop {
-            if cancel.load(Ordering::SeqCst) {
-                return None;
-            }
-            if let Some(allow) = *decision {
-                *decision = None;
-                return Some(allow);
-            }
-            decision = self.cv.wait(decision).unwrap();
-        }
-    }
-
-    fn wake(&self) {
-        // Synchronize with wait's predicate check so cancellation cannot be lost
-        // between reading the flag and entering the condition-variable wait.
-        let _guard = self.decision.lock().unwrap();
-        self.cv.notify_all();
-    }
-}
-
-fn run_inner(
+pub(super) fn run_inner(
     reviewer: Option<crate::settings::Route>,
     untrusted_reviewer: Option<crate::settings::Route>,
     provider: crate::provider::Provider,
@@ -205,8 +26,26 @@ fn run_inner(
     policy: crate::policy::Policy,
     server: Option<String>,
 ) -> Result<Vec<Value>, String> {
+    let mut access = ToolAccess {
+        policy,
+        gate,
+        tx,
+        cancel,
+        rules: PermissionRules::default(),
+        hooks: Hooks::default(),
+    };
     let mut tools = match &root {
-        Some(_) => {
+        Some(root) => {
+            access.rules = PermissionRules::load(root)?;
+            access.hooks = Hooks::load(root)?;
+            let context = access.hooks.session_start(cancel);
+            if !context.is_empty() {
+                let end = messages
+                    .iter()
+                    .take_while(|m| matches!(m["role"].as_str(), Some("system" | "developer")))
+                    .count();
+                messages.insert(end, json!({"role":"system", "content":context}));
+            }
             let mut schemas = crate::tools::schemas();
             schemas.push(json!({"type":"function","function":{
                 "name":"bing_web_search", "description":"Search the public web using Bing RSS when general web results are needed. Never include private data or code. Do not retry a denied search with another provider.",
@@ -223,6 +62,10 @@ fn run_inner(
             }}));
             schemas.push(json!({"type":"function","function":{
                 "name":"delegate_edit", "description":"Delegate a focused implementation task to an isolated coding agent. Reads and edits follow the session approval policy. No shell or recursive delegation. Set untrusted to true only when the user explicitly asks for an untrusted subagent.",
+                "parameters":{"type":"object","properties":{"task":{"type":"string","minLength":1,"maxLength":16000},"untrusted":{"type":"boolean","description":"Route this subagent through the untrusted provider when the user explicitly asks for it."}},"required":["task"],"additionalProperties":false}
+            }}));
+            schemas.push(json!({"type":"function","function":{
+                "name":"delegate_explore", "description":"Ask a read-only exploration subagent to map files, trace code, or answer a focused workspace question. Send only the assignment, not conversation history. No edits, shell, web, or recursive delegation. Set untrusted to true only when the user explicitly asks for an untrusted subagent.",
                 "parameters":{"type":"object","properties":{"task":{"type":"string","minLength":1,"maxLength":16000},"untrusted":{"type":"boolean","description":"Route this subagent through the untrusted provider when the user explicitly asks for it."}},"required":["task"],"additionalProperties":false}
             }}));
             filter_schemas(&mut schemas, policy);
@@ -300,25 +143,23 @@ fn run_inner(
 
             let (id, name, args) = parse_call(call, round, idx);
 
-            if root.is_none() {
-                return Err("tools disabled".into());
-            }
-            let result = if let Some((server, client, names)) = &mut external
-                && let Some(tool) = names.get(&name)
-            {
-                let request = json!({"server":server,"tool":tool,"arguments":args});
-                if !args.is_object() {
-                    Err("Invalid MCP arguments".into())
-                } else if (policy.approval == crate::policy::Approval::Bypass
-                    || ask(gate, tx, cancel, "Call MCP tool".into(), &request)?)
-                    && !cancel.load(Ordering::SeqCst)
-                {
-                    client.call(tool, &args)
-                } else {
-                    Err("denied".into())
-                }
-            } else if !authorize(policy, &tools, gate, tx, cancel, None, &name, &args)? {
-                Err("denied".to_string())
+            let root = root.as_deref().ok_or("tools disabled")?;
+            let mcp = external.as_mut().and_then(|(server, client, names)| {
+                names.get(&name).map(|tool| (server, client, tool))
+            });
+            let origin = match &mcp {
+                Some((server, _, tool)) => Origin::Mcp { server, tool },
+                None => Origin::Builtin,
+            };
+            let approved = access.authorize(&tools, origin, &name, &args)?;
+            let result = if !approved {
+                Err("denied".into())
+            } else if let Some((_, client, tool)) = mcp {
+                client.call(tool, &args).inspect(|value| {
+                    if let Some(url) = crate::browser::mirror_url(tool, &args, value) {
+                        let _ = send_update(tx, cancel, Update::Browse(url));
+                    }
+                })
             } else if name == "bing_web_search" {
                 crate::web::bing(args["query"].as_str().unwrap_or_default())
             } else if name == "stack_overflow_search" {
@@ -328,60 +169,65 @@ fn run_inner(
                     Some(query) => crate::web::search(query),
                     None => Err("web_search missing query".to_string()),
                 }
-            } else if let Some(root) = root.as_deref() {
-                if matches!(name.as_str(), "delegate_review" | "delegate_edit") {
-                    if reviews_left == 0 {
-                        Err("review limit reached".into())
-                    } else {
-                        reviews_left -= 1;
-                        let requested_untrusted = args
-                            .get("untrusted")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        let selected = if requested_untrusted {
-                            Some(untrusted_reviewer.as_ref().ok_or("Requested second provider group is unavailable")?)
-                        } else {
-                            reviewer.as_ref()
-                        };
-                        let (target, key) = match selected {
-                            Some((p, key, _)) => (p, key.as_deref()),
-                            None => (&provider, bearer.as_deref()),
-                        };
-                        delegate(
-                            policy,
-                            name == "delegate_edit",
-                            target,
-                            key,
-                            root,
-                            args["task"].as_str().unwrap_or_default(),
-                            cancel,
-                            gate,
-                            tx,
-                        )
-                    }
-                } else if name == "edit_file" {
-                    crate::tools::edit_with_checkpoint(root, &args).map(|(output, checkpoint)| {
-                        if let Some(checkpoint) = checkpoint {
-                            send_update(tx, cancel, Update::Checkpoint(checkpoint));
-                        }
-                        output
-                    })
-                } else if name == "terminal" {
-                    crate::tools::tool_terminal(root, &args, cancel, |stderr, chunk| {
-                        let _ = tx.try_send(Update::Terminal { stderr, chunk });
-                    })
+            } else if matches!(
+                name.as_str(),
+                "delegate_review" | "delegate_edit" | "delegate_explore"
+            ) {
+                if reviews_left == 0 {
+                    Err("review limit reached".into())
                 } else {
-                    crate::tools::execute(root, &name, &args, cancel)
+                    reviews_left -= 1;
+                    let requested_untrusted = args
+                        .get("untrusted")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let selected = if requested_untrusted {
+                        Some(
+                            untrusted_reviewer
+                                .as_ref()
+                                .ok_or("Requested second provider group is unavailable")?,
+                        )
+                    } else {
+                        reviewer.as_ref()
+                    };
+                    let (target, key) = match selected {
+                        Some((p, key, _)) => (p, key.as_deref()),
+                        None => (&provider, bearer.as_deref()),
+                    };
+                    let kind = match name.as_str() {
+                        "delegate_edit" => DelegateKind::Edit,
+                        "delegate_explore" => DelegateKind::Explore,
+                        _ => DelegateKind::Review,
+                    };
+                    delegate(
+                        &access,
+                        kind,
+                        target,
+                        key,
+                        root,
+                        args["task"].as_str().unwrap_or_default(),
+                    )
                 }
+            } else if name == "edit_file" {
+                crate::tools::edit_with_checkpoint(root, &args).map(|(output, checkpoint)| {
+                    if let Some(checkpoint) = checkpoint {
+                        send_update(tx, cancel, Update::Checkpoint(checkpoint));
+                    }
+                    output
+                })
+            } else if name == "terminal" {
+                crate::tools::tool_terminal(root, &args, cancel, |stderr, chunk| {
+                    let _ = tx.try_send(Update::Terminal { stderr, chunk });
+                })
             } else {
-                Err("tools disabled".to_string())
+                crate::tools::execute(root, &name, &args, cancel)
             };
 
             if cancel.load(Ordering::SeqCst) {
                 return Err("cancelled".into());
             }
 
-            let content = result.unwrap_or_else(|err| err);
+            let content = access.finish(approved, &name, &args, result);
             let tool_message = json!({
                 "role": "tool",
                 "tool_call_id": id,
@@ -471,77 +317,131 @@ fn filter_schemas(schemas: &mut Vec<Value>, policy: crate::policy::Policy) {
     });
 }
 
-// Require both the mode and the caller's actual capability set, including for
-// forged calls and auto-approved edits. Labels are presentation only.
-fn authorize(
-    policy: crate::policy::Policy,
-    schemas: &[Value],
-    gate: &Gate,
-    tx: &SyncSender<Update>,
-    cancel: &AtomicBool,
-    label: Option<&str>,
-    name: &str,
-    args: &Value,
-) -> Result<bool, String> {
-    use crate::policy::Decision;
-    if cancel.load(Ordering::SeqCst) {
-        return Err("cancelled".into());
-    }
-    if !schemas
-        .iter()
-        .any(|s| s["function"]["name"].as_str() == Some(name))
-    {
-        return Ok(false);
-    }
-    match policy.decision(name) {
-        Decision::Deny => return Ok(false),
-        Decision::Allow => return Ok(true),
-        Decision::Ask => {}
-    }
-    let name = label.map_or_else(|| name.to_owned(), |label| format!("{label}: {name}"));
-    ask(gate, tx, cancel, name, args)
+enum Origin<'a> {
+    Builtin,
+    Delegate(&'a str),
+    Mcp { server: &'a str, tool: &'a str },
 }
 
-fn ask(
-    gate: &Gate,
-    tx: &SyncSender<Update>,
-    cancel: &AtomicBool,
-    name: String,
-    args: &Value,
-) -> Result<bool, String> {
-    gate.prepare();
-    if !send_update(tx, cancel, Update::Approval(name, args.clone())) {
-        return Err("cancelled".into());
+struct ToolAccess<'a> {
+    policy: Policy,
+    rules: PermissionRules,
+    hooks: Hooks,
+    gate: &'a Gate,
+    tx: &'a SyncSender<Update>,
+    cancel: &'a AtomicBool,
+}
+
+impl ToolAccess<'_> {
+    // Only an advertised tool in the current mode can reach rules or hooks.
+    // External rules use the advertised alias so server names cannot shadow builtins.
+    fn authorize(
+        &self,
+        schemas: &[Value],
+        origin: Origin<'_>,
+        name: &str,
+        args: &Value,
+    ) -> Result<bool, String> {
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        if !schemas
+            .iter()
+            .any(|s| s["function"]["name"].as_str() == Some(name))
+        {
+            return Ok(false);
+        }
+        let default = match origin {
+            Origin::Mcp { .. }
+                if !args.is_object() || self.policy.mode != crate::policy::Mode::Agent =>
+            {
+                Decision::Deny
+            }
+            Origin::Mcp { .. } if self.policy.approval == Approval::Bypass => Decision::Allow,
+            Origin::Mcp { .. } => Decision::Ask,
+            _ => self.policy.decision_with_args(name, args),
+        };
+        if default == Decision::Deny {
+            return Ok(false);
+        }
+        let decision = self.rules.decision(name, args).unwrap_or(default);
+        if decision == Decision::Deny || !self.hooks.pre_tool_use(name, args, self.cancel) {
+            return Ok(false);
+        }
+        if decision == Decision::Ask {
+            let request;
+            let (label, prompt) = match origin {
+                Origin::Builtin => (name.to_owned(), args),
+                Origin::Delegate(label) => (format!("{label}: {name}"), args),
+                Origin::Mcp { server, tool } => {
+                    request = json!({"server":server,"tool":tool,"arguments":args});
+                    ("Call MCP tool".into(), &request)
+                }
+            };
+            if !ask(self.gate, self.tx, self.cancel, label, prompt)? {
+                return Ok(false);
+            }
+        }
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        Ok(true)
     }
-    gate.wait(cancel).ok_or_else(|| "cancelled".into())
+
+    fn finish(
+        &self,
+        approved: bool,
+        name: &str,
+        args: &Value,
+        result: Result<String, String>,
+    ) -> String {
+        let mut content = result.unwrap_or_else(|err| err);
+        if approved {
+            let output = self.hooks.post_tool_use(name, args, self.cancel);
+            if !output.is_empty() {
+                content.push('\n');
+                content.push_str(&output);
+            }
+        }
+        content
+    }
 }
 
 // Reviews share cancellation and the approval gate, but never the parent transcript.
+#[derive(Clone, Copy)]
+enum DelegateKind {
+    Review,
+    Edit,
+    Explore,
+}
+
 fn delegate(
-    policy: crate::policy::Policy,
-    editing: bool,
+    access: &ToolAccess<'_>,
+    kind: DelegateKind,
     provider: &crate::provider::Provider,
     bearer: Option<&str>,
     root: &std::path::Path,
     task: &str,
-    cancel: &AtomicBool,
-    gate: &Gate,
-    tx: &SyncSender<Update>,
 ) -> Result<String, String> {
-    let (mut messages, mut schemas, label) = if editing {
-        (
+    let (cancel, tx) = (access.cancel, access.tx);
+    let (mut messages, mut schemas, label) = match kind {
+        DelegateKind::Edit => (
             crate::implementation::messages(task)?,
             crate::implementation::schemas(),
             "implementation",
-        )
-    } else {
-        (
+        ),
+        DelegateKind::Explore => (
+            crate::delegate::explore::messages(task)?,
+            crate::delegate::explore::schemas(),
+            "explore",
+        ),
+        DelegateKind::Review => (
             crate::delegation::messages(task)?,
             crate::delegation::schemas(),
             "review",
-        )
+        ),
     };
-    filter_schemas(&mut schemas, policy);
+    filter_schemas(&mut schemas, access.policy);
     let mut remaining = 8;
     for round in 0..=8 {
         let fitted = crate::context::fit(&messages, CONTEXT_LIMIT)?;
@@ -558,10 +458,10 @@ fn delegate(
         messages.push(assistant);
         for (idx, call) in calls.iter().enumerate() {
             let (id, name, args) = parse_call(call, round, idx);
-            let allowed = if editing {
-                crate::implementation::allowed(&name)
-            } else {
-                crate::delegation::allowed(&name)
+            let allowed = match kind {
+                DelegateKind::Edit => crate::implementation::allowed(&name),
+                DelegateKind::Explore => crate::delegate::explore::allowed(&name),
+                DelegateKind::Review => crate::delegation::allowed(&name),
             };
             if !allowed {
                 return Err("reviewer requested a forbidden tool".into());
@@ -570,33 +470,23 @@ fn delegate(
                 return Err("review tool limit reached".into());
             }
             remaining -= 1;
-            let approved = authorize(
-                policy,
-                &schemas,
-                gate,
-                tx,
-                cancel,
-                Some(label),
-                &name,
-                &args,
-            )?;
-            let content = if approved && editing && name == "edit_file" {
+            let approved = access.authorize(&schemas, Origin::Delegate(label), &name, &args)?;
+            let result = if approved && matches!(kind, DelegateKind::Edit) && name == "edit_file" {
                 if cancel.load(Ordering::SeqCst) {
                     return Err("cancelled".into());
                 }
-                crate::tools::edit_with_checkpoint(root, &args)
-                    .map(|(output, checkpoint)| {
-                        if let Some(checkpoint) = checkpoint {
-                            send_update(tx, cancel, Update::Checkpoint(checkpoint));
-                        }
-                        output
-                    })
-                    .unwrap_or_else(|e| e)
+                crate::tools::edit_with_checkpoint(root, &args).map(|(output, checkpoint)| {
+                    if let Some(checkpoint) = checkpoint {
+                        send_update(tx, cancel, Update::Checkpoint(checkpoint));
+                    }
+                    output
+                })
             } else if approved {
-                crate::tools::execute(root, &name, &args, cancel).unwrap_or_else(|e| e)
+                crate::tools::execute(root, &name, &args, cancel)
             } else {
-                "denied".into()
+                Err("denied".into())
             };
+            let content = access.finish(approved, &name, &args, result);
             messages.push(json!({"role":"tool","tool_call_id":id,"content":content}));
         }
     }
@@ -660,7 +550,11 @@ fn parse_call(call: &Value, round: usize, idx: usize) -> (String, String, Value)
     (id, name, args)
 }
 
-fn send_update(tx: &SyncSender<Update>, cancel: &AtomicBool, mut update: Update) -> bool {
+pub(super) fn send_update(
+    tx: &SyncSender<Update>,
+    cancel: &AtomicBool,
+    mut update: Update,
+) -> bool {
     loop {
         if cancel.load(Ordering::SeqCst) {
             return false;
@@ -677,7 +571,7 @@ fn send_update(tx: &SyncSender<Update>, cancel: &AtomicBool, mut update: Update)
     }
 }
 
-fn send_final(tx: &SyncSender<Update>, cancel: &AtomicBool, mut update: Update) -> bool {
+pub(super) fn send_final(tx: &SyncSender<Update>, cancel: &AtomicBool, mut update: Update) -> bool {
     loop {
         match tx.try_send(update) {
             Ok(()) => return true,
@@ -696,6 +590,7 @@ fn send_final(tx: &SyncSender<Update>, cancel: &AtomicBool, mut update: Update) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
     use std::sync::mpsc::sync_channel;
     use std::time::Duration;
@@ -717,16 +612,15 @@ mod tests {
             approval: Approval::Bypass,
         };
         let check = |policy, schemas: &[Value], name| {
-            authorize(
+            ToolAccess {
                 policy,
-                schemas,
-                &gate,
-                &tx,
-                &cancel,
-                Some("worker"),
-                name,
-                &Value::Null,
-            )
+                gate: &gate,
+                tx: &tx,
+                cancel: &cancel,
+                rules: PermissionRules::default(),
+                hooks: Hooks::default(),
+            }
+            .authorize(schemas, Origin::Delegate("worker"), name, &Value::Null)
         };
         assert_eq!(check(auto, &edit, "edit_file"), Ok(true));
         assert_eq!(check(auto, &review, "edit_file"), Ok(false));

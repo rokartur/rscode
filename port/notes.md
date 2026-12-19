@@ -44,6 +44,20 @@ Decision (Artur), later: also removed are the remaining AI parts (embeddings, co
 
 Decision (Artur), later: the Electron process, IPC and DOM layers (`base/browser`, `base/parts`, `platform/domWidget`, `platform/ipc`, `platform/protocol`, `platform/sandbox`, `platform/sharedProcess`, `platform/utilityProcess` and the workbench clients of the shared and utility processes) are `n/a`: the port runs one Rust process drawn by GPUI plus the extension host, so there is nothing of these to port.
 
+## Native Agents window (RustCoderAgent)
+
+Native permissions: [Codex execpolicy](https://github.com/openai/codex/tree/main/codex-rs/execpolicy) matches ordered tokens and uses the strictest decision; [Gemini CLI](https://github.com/google-gemini/gemini-cli/blob/main/docs/reference/policy-engine.md) gives tool and shell-prefix rules explicit priorities. `native/crates/agent/src/permission_rules.rs` replaces identical selectors at workspace scope, then applies deny, ask, allow in that order inside the mode and schema limits. A bare `terminal` selector controls the entire shell; use `Shell(git status)` or `terminal:git status` for a limited grant. Auto v1 skips prompts for local read-only builtins. Trusted runs snapshot command hooks once, in user then workspace order; a pre-tool exit of 2 vetoes even an approved tool.
+
+Command hooks follow [Codex](https://github.com/openai/codex/blob/main/codex-rs/hooks/src/engine/command_runner.rs) for filtered environments and Unix process groups and [Gemini CLI](https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/hooks/hookRunner.ts) for sequential commands and exit codes. `native/crates/agent/src/hooks.rs::hook_args` preserves JSON through 4,096 bytes; larger arguments become `{"truncated":true,"prefix":"…"}` with the longest serialized prefix that fits after JSON escaping. Nonblocking stdout capture keeps inherited handles from delaying completion.
+
+Fork addition: `native/crates/agent` (OpenAI-compatible tool loop, MCP, policy, delegates) and `app/src/workbench/agents_window` (GPUI transcript, checkpoints, Trusted/Untrusted BYOK, automations). Not upstream VS Code agent-host; `core-settings.json` and reference commands that name agent-host are Copilot-era residue, not a runnable ACP client in this tree.
+
+Decision (Artur), 2026-12-19: **hybrid backend**, not a full switch to Grok `agent-host`. Keep the Rust runner the default so the editor works without Grok installed and preserves native trust routing, checkpoints and change review. Add an **optional** Grok engine by spawning a user-installed `agent-host` (or `grok agent --no-leader stdio`) and speaking **ACP** over stdio off the GPUI thread; map ACP permission prompts to the existing Ask/Bypass UI and stream updates through `agents_window` `pump` instead of replacing the window.
+
+Gates before ACP may edit the workspace: verify every file-changing tool path is revocable (checkpoints or equivalent), that BYOK credentials and untrusted routes are not silently shared with a Grok session, and that cancel/trust-revoke kills the child process. Integrated browser stays MCP plus Simple Browser mirror (`docs/integrated-browser-plan.md`); ACP does not block that track.
+
+Phased work: (1) backend trait wrapping today's `runner`, (2) ACP POC read-only, (3) gated edits/terminal/MCP, (4) per-session engine toggle and explicit unavailable-host errors. Parity reference: Grok user guide under `~/.grok/docs`; comparison notes in-repo at `docs/integrated-browser-plan.md`.
+
 ## Milestone 2: empty workbench
 
 Scope: the window the reference opens with no folder (title bar with command center and layout actions, activity bar, editor part with the letterpress watermark, no-folder status bar) in the modern floating layout, drawn by GPUI from the built-in theme JSON, in Dark Modern, Light Modern and Default High Contrast.

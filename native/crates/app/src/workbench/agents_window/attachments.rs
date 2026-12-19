@@ -392,6 +392,19 @@ impl AgentsWindow {
         .detach();
     }
 
+    pub(super) fn drop_paths(&mut self, paths: &[std::path::PathBuf], cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let key = self.routes.active.clone();
+        let results = paths
+            .iter()
+            .take(MAX_ATTACHMENTS + 1)
+            .map(|path| load_path(path))
+            .collect();
+        self.accept_attachments(key, results, cx);
+    }
+
     pub(super) fn paste_attachments(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let _ = window;
         let mut files = crate::clipboard::read_resources(cx);

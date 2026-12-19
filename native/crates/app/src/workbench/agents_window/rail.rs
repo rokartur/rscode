@@ -26,24 +26,48 @@ fn set_pinned(this: &mut AgentsWindow, id: &str, pinned: bool, cx: &mut Context<
     cx.notify();
 }
 
-fn archive_all_below(this: &mut AgentsWindow, after: usize, cx: &mut Context<AgentsWindow>) {
+fn rail_display_order(w: &Workbench) -> Vec<String> {
+    let storage = w.workspace_storage.lock().unwrap();
+    let mut running = Vec::new();
+    let mut pinned = Vec::new();
+    let mut recent = Vec::new();
+    for entry in &w.agents.sessions {
+        if entry.archived {
+            continue;
+        }
+        let pin = storage.get(&format!("{PIN_PREFIX}{}", entry.id)) == Some("true");
+        let is_running = w.agents.running.get(&entry.id).and_then(|weak| weak.upgrade()).is_some();
+        if is_running {
+            running.push(entry.id.clone());
+        } else if pin {
+            pinned.push(entry.id.clone());
+        } else {
+            recent.push(entry.id.clone());
+        }
+    }
+    drop(storage);
+    running.into_iter().chain(pinned).chain(recent).collect()
+}
+
+fn archive_all_below(this: &mut AgentsWindow, anchor: &str, cx: &mut Context<AgentsWindow>) {
+    let anchor = anchor.to_owned();
     let result = this.workbench.update(cx, |w, cx| -> Result<(), String> {
+        let order = rail_display_order(w);
         let agents = &mut w.agents;
-        let targets: Vec<String> = agents
-            .sessions
-            .iter()
-            .enumerate()
-            .filter(|&(index, entry)| {
-                index > after
-                    && !entry.archived
-                    && agents
-                        .running
-                        .get(&entry.id)
-                        .and_then(|weak| weak.upgrade())
-                        .is_none()
+        let Some(position) = order.iter().position(|id| id == &anchor) else {
+            return Ok(());
+        };
+        let storage = w.workspace_storage.lock().unwrap();
+        let targets: Vec<String> = order
+            .into_iter()
+            .skip(position + 1)
+            .filter(|id| {
+                let pin = storage.get(&format!("{PIN_PREFIX}{id}")) == Some("true");
+                let is_running = agents.running.get(id).and_then(|weak| weak.upgrade()).is_some();
+                !pin && !is_running
             })
-            .map(|(_, entry)| entry.id.clone())
             .collect();
+        drop(storage);
         let mut first_error = None;
         for id in targets {
             if let Some(root) = &agents.root {
@@ -417,6 +441,7 @@ fn virtual_section(
                     index,
                     running,
                     pinned,
+                    cx,
                 ))
             })
             .collect()
@@ -434,6 +459,7 @@ fn list_row(
     index: usize,
     running: bool,
     pinned: bool,
+    cx: &gpui::App,
 ) -> AnyElement {
     let c = style.colors;
     let entry = &w.agents.sessions[index];
@@ -495,7 +521,36 @@ fn list_row(
                 cx.notify();
             });
         });
-    if running {
+    let session_id = entry.id.clone();
+    let (needs_approval, has_error) = owner
+        .upgrade()
+        .map(|entity| {
+            let view = entity.read(cx);
+            (
+                view.jobs
+                    .get(&session_id)
+                    .is_some_and(|job| job.approval.is_some()),
+                view.errors.contains_key(&session_id),
+            )
+        })
+        .unwrap_or((false, false));
+    if needs_approval {
+        item = item.child(
+            div()
+                .flex_none()
+                .size(px(8.))
+                .rounded(px(4.))
+                .bg(w.color("statusBarItem.warningBackground")),
+        );
+    } else if has_error {
+        item = item.child(
+            div()
+                .flex_none()
+                .size(px(8.))
+                .rounded(px(4.))
+                .bg(w.color("errorForeground")),
+        );
+    } else if running {
         let pulse = div()
             .size(px(7.))
             .rounded(px(4.))
@@ -636,7 +691,6 @@ pub(super) fn context_menu(
     let title = menu.title.clone();
     let archived = menu.archived;
     let pinned = menu.pinned;
-    let index = menu.index;
     let x = menu.x;
     let y = menu.y;
     let owner = disclosure.owner.clone();
@@ -734,6 +788,7 @@ pub(super) fn context_menu(
         .into_any_element(),
     );
     let below_owner = owner.clone();
+    let below_anchor = id.clone();
     archive_group.push(
         menu_row(
             "Archive All Below",
@@ -742,7 +797,7 @@ pub(super) fn context_menu(
             c,
             below_owner,
             move |this, _window, cx| {
-                archive_all_below(this, index, cx);
+                archive_all_below(this, &below_anchor, cx);
             },
         )
         .into_any_element(),
@@ -816,6 +871,7 @@ pub(super) fn render(
     select: &SelectHandler,
     new_chat: &NewChatHandler,
     disclosure: &Disclosure<'_>,
+    cx: &gpui::App,
 ) -> AnyElement {
     let style = RailStyle::new(w, c, disclosure.standalone);
     let c = style.colors;
@@ -1059,6 +1115,7 @@ pub(super) fn render(
                     index,
                     true,
                     pin,
+                    cx,
                 ));
             }
             list = list.child(rows);

@@ -5,6 +5,7 @@ use std::{collections::BTreeSet, fs, io::Read, path::Path};
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Skills,
+    Plugins,
     Npm,
     Mcp,
 }
@@ -21,8 +22,7 @@ pub(super) struct State {
 }
 
 struct Skill {
-    base: PathBuf,
-    relative: PathBuf,
+    skill_md: PathBuf,
     name: String,
     source: String,
 }
@@ -54,7 +54,11 @@ fn local_file(base: &Path, relative: &Path) -> Option<PathBuf> {
 }
 
 fn read_text(base: &Path, relative: &Path, limit: u64) -> Option<String> {
-    let file = fs::File::open(local_file(base, relative)?).ok()?;
+    read_file_limit(local_file(base, relative)?, limit)
+}
+
+fn read_file_limit(path: &Path, limit: u64) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
     let mut text = String::new();
     file.take(limit + 1).read_to_string(&mut text).ok()?;
     (text.len() as u64 <= limit).then_some(text)
@@ -83,45 +87,7 @@ fn names(data: &Value, key: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn discover(state: &mut State, base: &Path, scope: &str) {
-    for dir in [
-        ".agents/skills",
-        ".cursor/skills",
-        ".cursor/skills-cursor",
-        ".grok/skills",
-        ".claude/skills",
-        ".github/skills",
-        ".codex/skills",
-    ] {
-        let folder = base.join(dir);
-        if !folder
-            .parent()
-            .is_some_and(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()))
-            || !fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir())
-        {
-            continue;
-        }
-        let Ok(entries) = fs::read_dir(folder) else {
-            continue;
-        };
-        for entry in entries.take(256).flatten() {
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-            if !identifier(&name) {
-                continue;
-            }
-            let relative = Path::new(dir).join(&name).join("SKILL.md");
-            if local_file(base, &relative).is_some() {
-                state.skills.push(Skill {
-                    base: base.to_owned(),
-                    relative,
-                    name,
-                    source: format!("{scope} · {dir}"),
-                });
-            }
-        }
-    }
+fn discover_mcp(state: &mut State, base: &Path) {
     for path in [
         ".cursor/mcp.json",
         ".grok/mcp.json",
@@ -148,11 +114,17 @@ pub(super) fn open(w: &Workbench) -> State {
         local: rscode_agent::mcp::servers_for(root.as_deref()),
         error: None,
     };
-    if let Some(home) = std::env::home_dir() {
-        discover(&mut state, &home, "User");
-    }
+    let home = std::env::home_dir();
+    state.skills = rscode_agent::skills::discover(home.as_deref(), state.root.as_deref())
+        .into_iter()
+        .map(|skill| Skill {
+            skill_md: skill.skill_md,
+            name: skill.name,
+            source: skill.source,
+        })
+        .collect();
     if let Some(root) = state.root.clone() {
-        discover(&mut state, &root, "Project");
+        discover_mcp(&mut state, &root);
         if let Some(manifest) = json(&root, "package.json") {
             state.scripts = names(&manifest, "scripts").into_iter().collect();
             state.packages = [
@@ -169,9 +141,6 @@ pub(super) fn open(w: &Workbench) -> State {
         }
     }
     state
-        .skills
-        .sort_by(|a, b| (&a.name, &a.source).cmp(&(&b.name, &b.source)));
-    state
 }
 
 #[derive(Clone, Copy)]
@@ -186,7 +155,7 @@ impl Action {
         match self {
             Self::Skill => {
                 let skill = state.skills.get(index)?;
-                let text = read_text(&skill.base, &skill.relative, 32 * 1024)?;
+                let text = read_file_limit(&skill.skill_md, 32 * 1024)?;
                 if text.trim().is_empty() || text.contains('\0') {
                     return None;
                 }
@@ -304,6 +273,7 @@ pub(super) fn render(
         .rounded(px(8.));
     for (tab, label) in [
         (Tab::Skills, "Skills"),
+        (Tab::Plugins, "Plugins"),
         (Tab::Npm, "npm"),
         (Tab::Mcp, "MCP"),
     ] {
@@ -353,15 +323,39 @@ pub(super) fn render(
         if state.root.is_none() {
             list = list.child(note("Open a trusted local folder to see project items."));
         }
+        let plugin_skill = |skill: &Skill| skill.source.starts_with("Plugins");
         match state.tab {
             Tab::Skills => {
                 list = list.child(note(
                     "Insert SKILL.md into your draft. Review its contents before sending.",
                 ));
-                if state.skills.is_empty() {
+                let skills: Vec<_> = state
+                    .skills
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, skill)| !plugin_skill(skill))
+                    .collect();
+                if skills.is_empty() {
                     list = list.child(note("No skills found."));
                 }
-                for (i, skill) in state.skills.iter().enumerate() {
+                for (i, skill) in skills {
+                    list = list.child(row(Action::Skill, i, &skill.name, &skill.source, c, cx));
+                }
+            }
+            Tab::Plugins => {
+                list = list.child(note(
+                    "Managed plugin skills from Grok (~/.grok/managed-skills) and Cursor plugin cache. File-based only — no marketplace install from RSCode.",
+                ));
+                let plugins: Vec<_> = state
+                    .skills
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, skill)| plugin_skill(skill))
+                    .collect();
+                if plugins.is_empty() {
+                    list = list.child(note("No plugin skills found on disk."));
+                }
+                for (i, skill) in plugins {
                     list = list.child(row(Action::Skill, i, &skill.name, &skill.source, c, cx));
                 }
             }
@@ -386,14 +380,82 @@ pub(super) fn render(
             }
             Tab::Mcp => {
                 list = list.child(note(
-                    "Select one user stdio, Streamable HTTP or legacy SSE server for your next trusted Agent turn. Startup and each call require approval. Project configurations are display-only.",
+                    "Browser automation uses fast-playwright MCP. Pick a default server for trusted Agent turns; navigations mirror to Simple Browser after successful calls. Approvals bypass connects and calls automatically.",
                 ));
                 let id = w.agents.active_id().unwrap_or_default();
+                if !untrusted {
+                    list = list.child(
+                        div()
+                            .id("mcp-enable-browser")
+                            .role(Role::Button)
+                            .cursor_pointer()
+                            .p(px(10.))
+                            .rounded(px(6.))
+                            .hover(|d| d.bg(c.hover))
+                            .child("Enable browser automation (write ~/.grok/mcp.json)")
+                            .on_click(cx.listener({
+                                let session_id = id.to_owned();
+                                move |this, _, window, cx| {
+                                match browser_prefs::enable_browser_automation() {
+                                    Ok(path) => {
+                                        let session = this
+                                            .workbench
+                                            .upgrade()
+                                            .and_then(|owner| {
+                                                owner.read(cx).agents.active_id().map(str::to_owned)
+                                            })
+                                            .unwrap_or_else(|| session_id.clone());
+                                        let root = this
+                                            .workbench
+                                            .upgrade()
+                                            .and_then(|owner| trusted_root(owner.read(cx)));
+                                        if let (Some(root), Some(server)) = (
+                                            root.clone(),
+                                            root.as_deref().and_then(|r| {
+                                                browser_prefs::pick_browser_server(
+                                                    &rscode_agent::mcp::servers_for(Some(r)),
+                                                )
+                                            }),
+                                        ) {
+                                            this.next_mcp =
+                                                Some((session.clone(), root, server.clone()));
+                                            if let Some(owner) = this.workbench.upgrade() {
+                                                owner.update(cx, |w, _| {
+                                                    browser_prefs::set_default(w, Some(&server));
+                                                });
+                                            }
+                                        }
+                                        this.errors.insert(
+                                            session,
+                                            format!(
+                                                "Wrote {}. Re-open Customize to refresh the server list.",
+                                                path.display()
+                                            ),
+                                        );
+                                    }
+                                    Err(error) => {
+                                        this.errors.insert(session_id.clone(), error);
+                                    }
+                                }
+                                this.customize = None;
+                                window.focus(&this.focus, cx);
+                                cx.notify();
+                            }
+                            })),
+                    );
+                }
                 if let Some(root) = &state.root
                     && !untrusted
                 {
+                    let default_name =
+                        browser_prefs::read_default(w).unwrap_or_default();
                     for (index, server) in state.local.iter().enumerate() {
                         let selection = (id.to_owned(), root.clone(), server.clone());
+                        let label = if default_name == *server {
+                            format!("Default · {server}")
+                        } else {
+                            format!("Set default · {server}")
+                        };
                         list = list.child(
                             div()
                                 .id(("mcp-select", index))
@@ -402,9 +464,14 @@ pub(super) fn render(
                                 .p(px(10.))
                                 .rounded(px(6.))
                                 .hover(move |d| d.bg(c.hover))
-                                .child(format!("Use {server}  ·  ~/.cursor/mcp.json"))
+                                .child(label)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.next_mcp = Some(selection.clone());
+                                    if let Some(owner) = this.workbench.upgrade() {
+                                        owner.update(cx, |w, _| {
+                                            browser_prefs::set_default(w, Some(&selection.2));
+                                        });
+                                    }
                                     this.customize = None;
                                     window.focus(&this.focus, cx);
                                     cx.notify();

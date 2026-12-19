@@ -428,8 +428,12 @@ impl Client {
             content
                 .iter()
                 .map(|block| match block["type"].as_str() {
-                    Some("text") => block["text"].as_str().ok_or(INVALID),
-                    _ => Ok("[non-text MCP content omitted]"),
+                    Some("text") => block["text"].as_str().map(str::to_owned).ok_or(INVALID),
+                    Some("image") => Ok(match block["text"].as_str() {
+                        Some(data) => format!("[MCP image omitted, {} bytes]", data.len()),
+                        None => "[non-text MCP content omitted]".into(),
+                    }),
+                    _ => Ok("[non-text MCP content omitted]".into()),
                 })
                 .collect::<Result<Vec<_>, _>>()?
                 .join("\n")

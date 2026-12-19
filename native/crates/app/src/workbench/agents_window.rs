@@ -33,8 +33,12 @@ mod shell;
 mod changes;
 mod attachments;
 mod automations;
+mod browser_mirror;
+mod browser_prefs;
+mod policy_store;
 mod customize;
 mod modes;
+mod tool_cards;
 const DEFAULT_WIDTH: f32 = 1280.;
 const DEFAULT_HEIGHT: f32 = 840.;
 const SIDEBAR_WIDTH: f32 = 228.;
@@ -664,7 +668,7 @@ fn render_transcript(colors: AgentsColors, session: &Session, scroll: &ScrollHan
                 let function = message["tool_call_id"].as_str().and_then(|id| calls.remove(id));
                 let name = function.and_then(|f| f["name"].as_str()).unwrap_or("tool");
                 let args = function.and_then(|f| f["arguments"].as_str()).and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(Value::Null);
-                let summary = rscode_agent::tool_history::summarize(name, &args, &text);
+                let summary = tool_cards::transcript_summary(name, &args, &text);
                 let key = (session_id.to_owned(), index);
                 let expanded = disclosure.expanded.contains(&key);
                 let owner = disclosure.owner.clone();
@@ -741,6 +745,7 @@ fn render_agents_panel(
     composer: AnyElement,
     disclosure: &Disclosure<'_>,
     menu: Option<AnyElement>,
+    cx: &gpui::App,
 ) -> AnyElement {
     let colors = AgentsColors::from_workbench(workbench);
     let sidebar = div()
@@ -756,7 +761,7 @@ fn render_agents_panel(
                     .flex_col()
                     .bg(colors.sidebar_bg)
                     .text_color(colors.foreground)
-                    .child(rail::render(workbench, colors, select, new_chat, disclosure)),
+                    .child(rail::render(workbench, colors, select, new_chat, disclosure, cx)),
             )
             .child(sash)
         });
@@ -783,6 +788,8 @@ pub struct AgentsWindow {
     shell: shell::State,
     context: composer_context::State,
     next_mcp: Option<(String, PathBuf, String)>,
+    browser_pending: std::collections::HashMap<String, String>,
+    browser_last_mirrored: std::collections::HashMap<String, String>,
     rail: rail::State,
     rail_width: f32,
     rail_drag: Option<(f32, f32, f32)>,
@@ -836,6 +843,7 @@ impl AgentsWindow {
             frame: Default::default(),
             dock: Default::default(), files: Default::default(), changes: Default::default(),
             shell: Default::default(), context: Default::default(), next_mcp: None,
+            browser_pending: Default::default(), browser_last_mirrored: Default::default(),
             rail: Default::default(),
             rail_width: SIDEBAR_WIDTH,
             rail_drag: None,
@@ -1073,6 +1081,21 @@ impl Render for AgentsWindow {
                 let _ = workbench.agents.ensure_body(&id);
             }
         });
+        if let Some(active) = workbench_entity.read(cx).agents.active_id().map(str::to_owned) {
+            if let Some(url) = self.browser_pending.remove(&active) {
+                let repeat = self
+                    .browser_last_mirrored
+                    .get(&active)
+                    .is_some_and(|last| last == &url);
+                if !repeat {
+                    let open = url.clone();
+                    let _ = workbench_entity.update(cx, |workbench, cx| {
+                        browser_mirror::open_url(workbench, window, cx, &open);
+                    });
+                    self.browser_last_mirrored.insert(active, url);
+                }
+            }
+        }
         let workbench = workbench_entity.read(cx);
         let active=workbench.agents.active_id().unwrap_or("");
         if self.routes.active!=active {
@@ -1131,7 +1154,9 @@ impl Render for AgentsWindow {
             }
         });
         let streaming=workbench.agents.active_id().and_then(|id|self.jobs.get(id)).is_some_and(|job|job.streaming);
-        let disclosure=Disclosure { standalone:self.workspace_owner.is_some(), rail:&self.rail, streaming, expanded: &self.expanded, owner: cx.weak_entity(), can_back:!self.nav_back.is_empty(), can_forward:!self.nav_forward.is_empty() };
+        let standalone=self.workspace_owner.is_some();
+        let standalone_composer=if standalone {Some(self.composer(workbench,colors,cx))} else {None};
+        let disclosure=Disclosure { standalone, rail:&self.rail, streaming, expanded: &self.expanded, owner: cx.weak_entity(), can_back:!self.nav_back.is_empty(), can_forward:!self.nav_forward.is_empty() };
         let menu = rail::context_menu(&disclosure, colors, workbench);
         let drag_overlay = self.rail_sash_drag(cx);
         let embedded=self.workspace_owner.is_none();
@@ -1146,7 +1171,7 @@ impl Render for AgentsWindow {
             if rail_default>0. {
                 let rail_width=self.rail_width.clamp(MIN_RAIL_WIDTH,MAX_RAIL_WIDTH);
                 shell=shell
-                    .child(div().w(px(rail_width)).h_full().flex_none().flex().flex_col().bg(colors.sidebar_bg).child(rail::render(workbench,colors,&select,&new_chat,&disclosure)))
+                    .child(div().w(px(rail_width)).h_full().flex_none().flex().flex_col().bg(colors.sidebar_bg).child(rail::render(workbench,colors,&select,&new_chat,&disclosure,cx)))
                     .child(self.rail_sash(colors,(width-340.).min(MAX_RAIL_WIDTH),cx));
             }
             let shell = shell.child(div().flex_1().min_w_0().h_full().flex().flex_col()
@@ -1178,7 +1203,8 @@ impl Render for AgentsWindow {
             let chat_width = self.dock.chat_width(width);
             let rail_visible = self.frame.visible(chat_width, self.rail_width);
             let sash = self.rail_sash(colors, (chat_width - 340.).min(MAX_RAIL_WIDTH), cx);
-            let body = render_agents_panel(workbench, &self.scroll, &self.transcript_scroll, rail_visible, self.rail_width, sash, &select, &new_chat, self.composer(workbench, colors, cx), &disclosure, None);
+            let composer = standalone_composer.expect("standalone composer prepared above");
+            let body = render_agents_panel(workbench, &self.scroll, &self.transcript_scroll, rail_visible, self.rail_width, sash, &select, &new_chat, composer, &disclosure, None, cx);
             div().relative().size_full().flex().flex_col().bg(colors.sidebar_bg)
                 .child(self.frame.title(workbench, window, cx, &new_chat, chat_width, self.rail_width, self.dock.active))
                 .child(div().flex_1().min_h_0().child(self.workspace_split(body,width,workbench,colors,cx)))

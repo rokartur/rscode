@@ -129,6 +129,18 @@ struct Settings {
     untrusted_api_key_env: Option<String>,
     untrusted_base_url: Option<String>,
     untrusted_model: Option<String>,
+    memory_enabled: bool,
+}
+
+/// Whether `memory_enabled` is true in the user-level settings file. Missing,
+/// malformed or unreadable settings leave memory disabled.
+pub fn memory_enabled() -> bool {
+    let Some(path) = settings_path(&env_var) else {
+        return false;
+    };
+    load_settings(&path, &read_file)
+        .map(|settings| settings.memory_enabled)
+        .unwrap_or(false)
 }
 
 struct Plan {
@@ -215,6 +227,35 @@ fn settings_path(get: Getter<'_>) -> Option<PathBuf> {
         .then(|| home.join(".config").join(APP_DIR).join(SETTINGS_FILE))
 }
 
+pub(crate) fn user_config_path(file: &str) -> Option<PathBuf> {
+    settings_path(&env_var).map(|path| path.with_file_name(file))
+}
+
+/// Both permissions and hooks grant authority. Only missing files mean "no rules";
+/// reject special files and links through the config directory.
+pub(crate) fn read_agent_config(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    const LIMIT: u64 = 256 * 1024;
+    let read = || -> std::io::Result<Vec<u8>> {
+        if !std::fs::symlink_metadata(path.parent().unwrap())?.is_dir()
+            || !std::fs::symlink_metadata(path)?.is_file()
+        {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let mut data = Vec::new();
+        std::fs::File::open(path)?.take(LIMIT + 1).read_to_end(&mut data)?;
+        if data.len() as u64 > LIMIT {
+            return Err(ErrorKind::FileTooLarge.into());
+        }
+        Ok(data)
+    };
+    match read() {
+        Ok(data) => Ok(Some(data)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Cannot read {}: {}", path.display(), e.kind())),
+    }
+}
+
 fn load_settings(path: &Path, read: Reader<'_>) -> Result<Settings, String> {
     let text = match read(path) {
         Ok(text) => text,
@@ -269,6 +310,16 @@ fn load_settings(path: &Path, read: Reader<'_>) -> Result<Settings, String> {
         untrusted_api_key_env: match field("untrusted_api_key_env")? {
             Some(name) if !is_env_name(&name) => return Err("Invalid untrusted_api_key_env".into()),
             other => other,
+        },
+        memory_enabled: match object.get("memory_enabled") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(enabled)) => *enabled,
+            Some(_) => {
+                return Err(format!(
+                    "{APP_DIR} settings entry `memory_enabled` at {} must be a boolean",
+                    path.display()
+                ));
+            }
         },
     })
 }
@@ -584,6 +635,35 @@ mod tests {
         let rendered = format!("{resolved:?}");
         assert!(!rendered.contains("sk-synthetic"));
         assert!(rendered.contains("redacted"));
+    }
+
+    #[test]
+    fn memory_enabled_defaults_false_and_reads_boolean() {
+        let defaults = load_settings(Path::new("settings.json"), &|_| {
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+        })
+        .unwrap();
+        assert!(!defaults.memory_enabled);
+
+        let enabled = load_settings(Path::new("settings.json"), &|_| {
+            Ok(r#"{"memory_enabled": true}"#.into())
+        })
+        .unwrap();
+        assert!(enabled.memory_enabled);
+
+        let disabled = load_settings(Path::new("settings.json"), &|_| {
+            Ok(r#"{"memory_enabled": false}"#.into())
+        })
+        .unwrap();
+        assert!(!disabled.memory_enabled);
+
+        let err = match load_settings(Path::new("settings.json"), &|_| {
+            Ok(r#"{"memory_enabled": "yes"}"#.into())
+        }) {
+            Err(error) => error,
+            Ok(_) => panic!("non-boolean memory_enabled must fail"),
+        };
+        assert!(err.contains("`memory_enabled`"));
     }
 
     #[test]

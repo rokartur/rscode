@@ -1,4 +1,4 @@
-//! Per-view, in-memory preferences; never persist elevated permissions to disk.
+//! Per-session mode and approval; mirrored to workspace storage for every Agents view.
 use super::*;
 use rscode_agent::policy::{Approval, Mode, Policy};
 use std::collections::HashMap;
@@ -26,17 +26,40 @@ impl State {
     }
 }
 
+impl AgentsWindow {
+    pub(super) fn session_policy(&mut self, w: &Workbench, id: &str, root: &Option<PathBuf>) -> Policy {
+        if let Some(p) = self.modes.choices.get(id).filter(|(saved, _)| saved == root) {
+            return p.1;
+        }
+        if !id.is_empty() && let Some(p) = policy_store::load(w, id, root) {
+            self.modes.choices.insert(id.to_owned(), (root.clone(), p));
+            return p;
+        }
+        Policy::default()
+    }
+
+    pub(super) fn persist_policy(&mut self, w: &Workbench, id: &str, root: &Option<PathBuf>, policy: Policy) {
+        self.modes.choices.insert(id.to_owned(), (root.clone(), policy));
+        if !id.is_empty() { policy_store::save(w, id, root, policy); }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Action { Toggle(Menu), Select(Mode), Attach, Set(Approval), Cancel }
 
 const MODES: [(Mode, &str); 3] = [(Mode::Agent, "Agent"), (Mode::Edit, "Edit"), (Mode::Plan, "Plan")];
-const APPROVALS: [(Approval, &str); 3] = [(Approval::Ask, "Ask first"), (Approval::AutoEdits, "Auto accept edits"), (Approval::Bypass, "Bypass approvals")];
+const APPROVALS: [(Approval, &str); 4] = [
+    (Approval::Ask, "Ask first"),
+    (Approval::AutoEdits, "Auto accept edits"),
+    (Approval::Bypass, "Bypass approvals"),
+    (Approval::Auto, "Auto"),
+];
 
 impl AgentsWindow {
-    pub(super) fn mode_controls(&self, w: &Workbench, c: AgentsColors, running: bool, cx: &Context<Self>) -> (Option<Div>, Div) {
+    pub(super) fn mode_controls(&mut self, w: &Workbench, c: AgentsColors, running: bool, cx: &Context<Self>) -> (Option<Div>, Div) {
         let id = w.agents.active_id().unwrap_or_default();
         let root = interaction::trusted_root(w);
-        let policy = self.modes.policy(id, &root);
+        let policy = self.session_policy(w, id, &root);
         let menu = self.modes.open.as_ref().filter(|(key, path, _)| !running && key == id && path == &root).map(|(_, _, menu)| *menu);
         let button = |key: &'static str, text: String, action: Action, selected: bool| {
             let id = id.to_owned();
@@ -51,7 +74,7 @@ impl AgentsWindow {
                     if running || this.jobs.contains_key(&id) || w.agents.active_id().unwrap_or_default() != id || interaction::trusted_root(w) != root { return; }
                     let current = this.modes.open.take().filter(|(k, r, _)| k == &id && r == &root).map(|(_, _, m)| m);
                     this.model_picker = None;
-                    let mut next = this.modes.policy(&id, &root);
+                    let mut next = this.session_policy(w, &id, &root);
                     match action {
                         Action::Toggle(m) if current != Some(m) => this.modes.open = Some((id.clone(), root.clone(), m)),
                         Action::Select(mode) if current == Some(Menu::Mode) => next.mode = mode,
@@ -64,7 +87,7 @@ impl AgentsWindow {
                         Action::Set(a) if root.is_some() && current == Some(Menu::Approval) && a != Approval::Bypass => next.approval = a,
                         _ => {}
                     }
-                    this.modes.choices.insert(id.clone(), (root.clone(), next));
+                    this.persist_policy(w, &id, &root, next);
                     cx.notify();
                 }))
         };
@@ -114,6 +137,21 @@ impl AgentsWindow {
 #[cfg(test)]
 mod tests {
     use super::{Approval, Mode, PathBuf, Policy, State};
+
+    #[test]
+    fn auto_is_available_in_each_mode_for_the_bound_workspace() {
+        assert!(super::APPROVALS.contains(&(Approval::Auto, "Auto")));
+        let root = Some(PathBuf::from("workspace"));
+        let mut state = State::default();
+        for (mode, _) in super::MODES {
+            let policy = Policy { mode, approval: Approval::Auto };
+            state.bind("", root.clone(), policy);
+            state.bind("chat", root.clone(), state.policy("", &root));
+            assert_eq!(state.policy("chat", &root), policy);
+            assert_eq!(state.policy("", &root), Policy::default());
+            assert_eq!(state.policy("chat", &None), Policy::default());
+        }
+    }
 
     #[test]
     fn bypass_follows_the_first_turn_only_into_its_trusted_session() {

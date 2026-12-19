@@ -1,3 +1,5 @@
+mod support;
+
 use rscode_agent::{
     provider::Provider,
     runner::{Run, Update},
@@ -203,6 +205,9 @@ fn text_events() -> Vec<String> {
 }
 #[test]
 fn completed_tool_survives_followup_error() {
+    if !support::isolated() {
+        return;
+    }
     let fx = Fx::new();
     let run = Run::start(
         Provider::new(&fx.base, "simulate-provider-failure").unwrap(),
@@ -230,8 +235,39 @@ fn completed_tool_survives_followup_error() {
     assert_eq!(rows[1]["tool_call_id"], CALL);
     assert!(rows[1]["content"].as_str().unwrap().contains(SECRET));
 }
+
+#[test]
+fn permission_auto_reads_without_prompt_in_every_mode() {
+    if !support::isolated() {
+        return;
+    }
+    use rscode_agent::policy::{Approval, Mode, Policy};
+    for mode in [Mode::Agent, Mode::Edit, Mode::Plan] {
+        let fx = Fx::new();
+        let run = Run::start_with_policy(
+            Provider::new(&fx.base, "test-model").unwrap(),
+            vec![json!({"role":"user","content":USER})],
+            None,
+            Some(fx.root.clone()),
+            None,
+            Policy {
+                mode,
+                approval: Approval::Auto,
+            },
+        );
+        let (rows, _, approvals) = drive(run, false);
+        assert!(approvals.is_empty(), "{mode:?}");
+        assert!(
+            rows[1]["content"].as_str().unwrap().contains(SECRET),
+            "{mode:?}"
+        );
+    }
+}
 #[test]
 fn stop_at_approval_records_unknown_outcome_without_reading_file() {
+    if !support::isolated() {
+        return;
+    }
     let fx = Fx::new();
     let run = Run::start(
         Provider::new(&fx.base, "test-model").unwrap(),
@@ -269,6 +305,7 @@ fn drive(run: Run, approve: bool) -> (Vec<Value>, Vec<String>, Vec<(String, Valu
             Some(Update::Text(t)) => texts.push(t),
             Some(Update::Checkpoint(_)) => panic!("unexpected edit"),
             Some(Update::Terminal { .. }) => panic!("unexpected terminal output in read-only flow"),
+            Some(Update::Browse(_)) => {}
             Some(Update::Approval(n, a)) => {
                 approvals.push((n, a));
                 run.approve(approve);
@@ -282,6 +319,206 @@ fn drive(run: Run, approve: bool) -> (Vec<Value>, Vec<String>, Vec<(String, Valu
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn permission_hooks_load_user_config_only_with_trusted_root() {
+    if !support::isolated() {
+        return;
+    }
+    let home = std::env::home_dir().unwrap();
+    let hooks = home.join(".rustcoderagent");
+    let xdg = home.join("xdg");
+    fs::create_dir(&hooks).unwrap();
+    fs::create_dir_all(xdg.join("rustcoder-agent")).unwrap();
+    fs::write(
+        hooks.join("hooks.json"),
+        r#"{"SessionStart":[{"type":"command","command":"printf start >> \"$HOME/starts\""}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        xdg.join("rustcoder-agent/permissions.json"),
+        r#"{"deny":["read_file"]}"#,
+    )
+    .unwrap();
+    for trusted in [false, true] {
+        let fx = Fx::new();
+        let start = || {
+            Run::start(
+                Provider::new(&fx.base, "test-model").unwrap(),
+                vec![json!({"role":"user","content":USER})],
+                None,
+                trusted.then(|| fx.root.clone()),
+            )
+        };
+        if !trusted {
+            let run = start();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                assert!(Instant::now() < deadline);
+                match run.poll() {
+                    Some(Update::Finished(result)) => {
+                        assert_eq!(result.unwrap_err(), "tools disabled");
+                        break;
+                    }
+                    Some(Update::Approval(..)) => panic!("tools must be disabled"),
+                    _ => thread::sleep(Duration::from_millis(5)),
+                }
+            }
+            assert!(!home.join("starts").exists());
+        } else {
+            let (rows, _, approvals) = drive(start(), true);
+            assert!(approvals.is_empty());
+            assert_eq!(rows[1]["content"], "denied");
+        }
+    }
+    let fx = Fx::new();
+    let config = fx.root.join(".rustcoderagent");
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("permissions.json"),
+        r#"{"allow":["read_file"]}"#,
+    )
+    .unwrap();
+    let (rows, _, approvals) = drive(
+        Run::start(
+            Provider::new(&fx.base, "test-model").unwrap(),
+            vec![json!({"role":"user","content":USER})],
+            None,
+            Some(fx.root.clone()),
+        ),
+        false,
+    );
+    assert!(approvals.is_empty());
+    assert!(rows[1]["content"].as_str().unwrap().contains(SECRET));
+    assert_eq!(
+        fs::read_to_string(home.join("starts")).unwrap(),
+        "startstart"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn permission_hooks_wrap_tool_once_and_keep_session_context_out_of_history() {
+    if !support::isolated() {
+        return;
+    }
+    let fx = Fx::new();
+    let dir = fx.root.join(".rustcoderagent");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("permissions.json"), r#"{"allow":["read_file"]}"#).unwrap();
+    fs::write(dir.join("hooks.json"), json!({
+        "SessionStart":[{"type":"command","command":"printf session-context; printf x >> starts"}],
+        "PostToolUse":[{"type":"command","command":"printf x >> posts; printf post-$RUSTCODER_TOOL_NAME"}]
+    }).to_string()).unwrap();
+    let run = Run::start(
+        Provider::new(&fx.base, "test-model").unwrap(),
+        vec![
+            json!({"role":"system","content":"base"}),
+            json!({"role":"user","content":USER}),
+        ],
+        None,
+        Some(fx.root.clone()),
+    );
+    let (rows, _, approvals) = drive(run, false);
+    assert!(approvals.is_empty());
+    assert_eq!(fs::read_to_string(fx.root.join("starts")).unwrap(), "x");
+    assert_eq!(fs::read_to_string(fx.root.join("posts")).unwrap(), "x");
+    let requests = fx.requests();
+    for request in &requests {
+        let messages = &request["messages"];
+        assert_eq!(messages[0]["content"], "base");
+        assert_eq!(
+            messages[1],
+            json!({"role":"system","content":"session-context"})
+        );
+        assert_eq!(messages[2]["role"], "user");
+    }
+    assert!(!json!(rows).to_string().contains("session-context"));
+    let content = rows[1]["content"].as_str().unwrap();
+    assert!(content.contains(SECRET));
+    assert!(content.ends_with("\npost-read_file"));
+    assert_eq!(content.matches("post-read_file").count(), 1);
+    let followup = requests[1]["messages"].as_array().unwrap();
+    assert_eq!(followup.last(), Some(&rows[1]));
+}
+
+#[cfg(unix)]
+#[test]
+fn hooks_pre_veto_precedes_approval_and_skips_post() {
+    if !support::isolated() {
+        return;
+    }
+    let fx = Fx::new();
+    let dir = fx.root.join(".rustcoderagent");
+    fs::create_dir(&dir).unwrap();
+    fs::write(
+        dir.join("hooks.json"),
+        json!({
+            "PreToolUse":[{"type":"command","command":"exit 2"}],
+            "PostToolUse":[{"type":"command","command":"touch unexpected"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let run = Run::start(
+        Provider::new(&fx.base, "test-model").unwrap(),
+        vec![json!({"role":"user","content":USER})],
+        None,
+        Some(fx.root.clone()),
+    );
+    let (rows, _, approvals) = drive(run, true);
+    assert!(approvals.is_empty());
+    assert_eq!(rows[1]["content"], "denied");
+    assert!(!fx.root.join("unexpected").exists());
+    assert!(!json!(fx.requests()).to_string().contains(SECRET));
+}
+
+#[test]
+fn permission_explicit_ask_and_deny_override_auto_for_delegate_reads() {
+    if !support::isolated() {
+        return;
+    }
+    use rscode_agent::policy::{Approval, Mode, Policy};
+    for decision in ["ask", "deny"] {
+        let fx = Fx::new();
+        let dir = fx.root.join(".rustcoderagent");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("permissions.json"),
+            json!({
+                "allow":["delegate_review"], (decision):["read_file"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let run = Run::start_with_policy(
+            Provider::new(&fx.base, "review-test-read_file").unwrap(),
+            vec![json!({"role":"user","content":USER})],
+            None,
+            Some(fx.root.clone()),
+            None,
+            Policy {
+                mode: Mode::Plan,
+                approval: Approval::Auto,
+            },
+        );
+        let (_, _, approvals) = drive(run, true);
+        if decision == "ask" {
+            assert_eq!(approvals.len(), 1);
+            assert_eq!(approvals[0].0, "review: read_file");
+        } else {
+            assert!(approvals.is_empty());
+        }
+        let requests: Vec<_> = fx.rx.try_iter().collect();
+        assert_eq!(requests.len(), 4);
+        assert_eq!(
+            String::from_utf8_lossy(&requests[2]).contains(SECRET),
+            decision == "ask"
+        );
+    }
+}
+
 fn review_flow(action: &str) -> (Vec<Value>, Vec<(String, Value)>, Vec<Value>) {
     let fx = Fx::new();
     let run = Run::start(
@@ -300,6 +537,9 @@ fn review_flow(action: &str) -> (Vec<Value>, Vec<(String, Value)>, Vec<Value>) {
 }
 #[test]
 fn review_uses_separate_server_model_and_bearer() {
+    if !support::isolated() {
+        return;
+    }
     let parent = Fx::new();
     let child = Fx::new();
     let run = Run::start_routed(
@@ -326,6 +566,9 @@ fn review_uses_separate_server_model_and_bearer() {
 
 #[test]
 fn review_uses_isolated_context_and_returns_report() {
+    if !support::isolated() {
+        return;
+    }
     let (rows, approvals, requests) = review_flow("read_file");
     assert_eq!(requests.len(), 4);
     assert_eq!(approvals.len(), 2);
@@ -344,6 +587,9 @@ fn review_uses_isolated_context_and_returns_report() {
 }
 #[test]
 fn review_rejects_forbidden_calls_before_approval() {
+    if !support::isolated() {
+        return;
+    }
     for action in ["edit_file", "terminal", "delegate_review", "web_search"] {
         let (rows, approvals, requests) = review_flow(action);
         assert_eq!(requests.len(), 3);
@@ -354,6 +600,9 @@ fn review_rejects_forbidden_calls_before_approval() {
 #[test]
 #[ignore = "requires local Surplus inference"]
 fn live_surplus_review() {
+    if !support::isolated() {
+        return;
+    }
     let fx = Fx::new();
     fs::write(fx.root.join("sample.txt"), "REVIEW_FIXTURE_739").unwrap();
     let provider = Provider::new("http://127.0.0.1:4141/v1", "deepseek-v4.1-flash-1214").unwrap();
@@ -466,9 +715,15 @@ fn exercise(approve: bool) {
 }
 #[test]
 fn approve_read_file_flow_preserves_id_and_user() {
+    if !support::isolated() {
+        return;
+    }
     exercise(true);
 }
 #[test]
 fn deny_read_file_flow_omits_file_contents() {
+    if !support::isolated() {
+        return;
+    }
     exercise(false);
 }

@@ -401,6 +401,22 @@ pub(crate) fn edit_with_checkpoint(
     let new = arg_str(args, "new_text")?;
     let target = resolve(root, raw)?;
 
+    // An auto-approved edit must not install commands or grant future runs
+    // additional permissions. Resolve directory aliases even for new files.
+    if let Some(file) = target.file_name().and_then(|s| s.to_str())
+        && (file.eq_ignore_ascii_case("hooks.json") || file.eq_ignore_ascii_case("permissions.json"))
+        && let Some(parent) = target.parent()
+    {
+        let dir = parent.canonicalize().map_err(|_| "Cannot resolve config directory")?;
+        let workspace_config = dir.file_name().is_some_and(|s| s.eq_ignore_ascii_case(".rustcoderagent"));
+        let user_config = file.eq_ignore_ascii_case("permissions.json")
+            && crate::settings::user_config_path("permissions.json")
+                .and_then(|p| p.parent()?.canonicalize().ok())
+                .is_some_and(|config| config == dir);
+        if workspace_config || user_config {
+            return Err("Edit agent hooks and permissions manually".into());
+        }
+    }
     if target.is_dir() {
         return Err(format!("{raw} is a directory"));
     }
@@ -673,6 +689,17 @@ mod tests {
 
     fn cancel() -> AtomicBool {
         AtomicBool::new(false)
+    }
+
+    #[test]
+    fn permission_files_cannot_be_installed_by_edit_file() {
+        let dir = TempDir::new();
+        fs::create_dir(dir.path().join(".rustcoderagent")).unwrap();
+        for path in [".rustcoderagent/hooks.json", ".rustcoderagent/permissions.json"] {
+            let args = json!({"path":path,"old_text":"","new_text":"{}"});
+            assert!(execute(dir.path(), "edit_file", &args, &cancel()).is_err());
+            assert!(!dir.path().join(path).exists());
+        }
     }
 
     #[test]
