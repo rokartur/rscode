@@ -613,6 +613,7 @@ fn kwin_blur_strength() -> Option<i64> {
 }
 
 /// A KConfig or KWin tool: KDE keeps them in /usr/sbin, which a desktop session's PATH often leaves out.
+#[cfg(target_os = "linux")]
 fn kwin_tool(name: &str) -> std::path::PathBuf {
     ["/usr/sbin", "/usr/bin"].iter().map(|directory| std::path::Path::new(directory).join(name)).find(|path| path.is_file()).unwrap_or_else(|| std::path::PathBuf::from(name))
 }
