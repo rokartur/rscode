@@ -920,8 +920,8 @@ impl Workbench {
     /// index.html prevents these keys but Select All's in the page (`handleInnerKeydown` with `onElectron`) and forwards
     /// them as `did-keydown`, so a key reaches the page only through here.
     /// shortcut: a custom menu's item (`action-menu-item`) with the focus does not count as the active webview editor's.
-    /// `clipboard` is the text a paste inserts (`Webview::edit_command`).
-    pub(super) fn run_in_webview(&mut self, command: &str, args: &[Value], clipboard: Option<String>) -> bool {
+    /// `clipboard` gives the text a paste inserts (`Webview::edit_command`), read only when a webview on Windows runs it.
+    pub(super) fn run_in_webview(&mut self, command: &str, args: &[Value], clipboard: impl FnOnce() -> Option<String>) -> bool {
         let webview = if args.first().is_some_and(|arg| arg.get("webview").is_some()) {
             let Some(handle) = self.webview_panels.context_menu_panel.clone() else { return false };
             self.webview_panel_mut(&handle).and_then(|panel| panel.webview.as_mut())
@@ -931,7 +931,7 @@ impl Workbench {
             panels.chain(insets).chain(self.notebook_views.webviews_mut()).find(|webview| webview.has_keyboard())
         };
         let Some(webview) = webview else { return false };
-        webview.edit_command(command, clipboard);
+        webview.edit_command(command, if cfg!(target_os = "windows") && command == "paste" { clipboard() } else { None });
         true
     }
 

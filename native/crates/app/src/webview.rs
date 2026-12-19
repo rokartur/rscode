@@ -745,21 +745,31 @@ const BRIDGE_SCRIPT: &str = concat!(
     include_str!("webview/edit_context.js")
 );
 
-/// `Webview::save_selection` in the host page: the content frame (index.html's `active-frame`, same origin) keeps a
-/// copy of its selection while a `contenteditable` has the focus.
-/// `Webview::edit_command`'s paste on Windows: inserts the text at the content frame's selection, as a typed
-/// paste would, firing `input` on the focused element.
+/// `Webview::edit_command`'s paste on Windows. The focused element (the find widget's input in the host page, else
+/// the content frame's) gets a `paste` event carrying the text, as a typed paste does; unless the page cancels it,
+/// `insertText` inserts the text at the selection and fires `input`.
 #[cfg(target_os = "windows")]
 const INSERT_TEXT_SCRIPT: &str = r#"(text) => {
   const frame = document.getElementById('active-frame');
-  const doc = frame?.contentDocument;
+  const hostFocused = document.activeElement && document.activeElement !== frame && document.activeElement !== document.body;
+  const doc = hostFocused ? document : frame?.contentDocument;
   if (!doc) {
     return;
   }
-  frame.contentWindow?.focus();
-  doc.execCommand('insertText', false, text);
+  if (!hostFocused) {
+    frame.contentWindow.focus();
+  }
+  const target = doc.activeElement ?? doc.body;
+  const data = new DataTransfer();
+  data.setData('text/plain', text);
+  const event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true, composed: true });
+  if (target.dispatchEvent(event)) {
+    doc.execCommand('insertText', false, text);
+  }
 }"#;
 
+/// `Webview::save_selection` in the host page: the content frame (index.html's `active-frame`, same origin) keeps a
+/// copy of its selection while a `contenteditable` has the focus.
 const SAVE_SELECTION_SCRIPT: &str = r#"(() => {
   const doc = document.getElementById('active-frame')?.contentDocument;
   const selection = doc?.getSelection();
