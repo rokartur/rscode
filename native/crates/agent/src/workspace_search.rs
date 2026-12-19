@@ -275,6 +275,7 @@ fn search_ripgrep(root: &Path, query: &str, cancel: &AtomicBool) -> Result<Strin
             }
             Ok(Err(_)) => {
                 failed = true;
+                let _ = child.kill();
                 break;
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -286,10 +287,200 @@ fn search_ripgrep(root: &Path, query: &str, cancel: &AtomicBool) -> Result<Strin
     if failed {
         return Err("rg failed".to_string());
     }
-    if !status.success() && !(status.code() == Some(1) && matches.is_empty()) && !truncated {
+    if !truncated && !matches!(status.code(), Some(0 | 1)) {
         return Err("rg failed".to_string());
     }
     Ok(json!({"matches": matches, "truncated": truncated}).to_string())
+}
+
+fn ctags_available() -> bool {
+    Command::new("ctags")
+        .args(["--output-format=json", "--version"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+fn valid_symbol_query(query: &str) -> bool {
+    !query.is_empty()
+        && query.len() <= 128
+        && query
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':'))
+}
+
+fn search_symbols_ctags(root: &Path, query: &str, cancel: &AtomicBool) -> Result<String, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_string());
+    }
+    let mut child = Command::new("ctags")
+        .current_dir(root)
+        .args([
+            "--recurse",
+            "--fields=+nK",
+            "--output-format=json",
+            "-f",
+            "-",
+            "--exclude=node_modules",
+            "--exclude=target",
+            "--exclude=dist",
+            "--exclude=.git",
+            ".",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("ctags spawn: {e}"))?;
+    let stdout = child.stdout.take().ok_or_else(|| "ctags stdout".to_string())?;
+    let reader = BufReader::new(stdout);
+    let query_lower = query.to_ascii_lowercase();
+    let mut matches = Vec::new();
+    let mut truncated = false;
+    for line in reader.lines() {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            return Err("cancelled".to_string());
+        }
+        let line = line.map_err(|e| e.to_string())?;
+        let Ok(value) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if value["_type"].as_str() == Some("ptag") {
+            continue;
+        }
+        let Some(name) = value["name"].as_str() else {
+            continue;
+        };
+        if !name.eq_ignore_ascii_case(query)
+            && !name.to_ascii_lowercase().contains(&query_lower)
+        {
+            continue;
+        }
+        if matches.len() >= MAX_MATCHES {
+            truncated = true;
+            break;
+        }
+        let path = value["path"]
+            .as_str()
+            .unwrap_or_default()
+            .trim_start_matches("./")
+            .replace('\\', "/");
+        let line_no = value["line"].as_u64().or_else(|| value["lineNumber"].as_u64());
+        let kind = value["kind"].as_str().unwrap_or("symbol");
+        let text = value["signature"]
+            .as_str()
+            .or_else(|| value["pattern"].as_str())
+            .unwrap_or(name)
+            .to_string();
+        matches.push(json!({
+            "path": path,
+            "line": line_no,
+            "kind": kind,
+            "name": name,
+            "text": snippet(&text, name),
+        }));
+    }
+    let _ = child.wait();
+    Ok(json!({"matches": matches, "truncated": truncated, "mode": "symbol"}).to_string())
+}
+
+fn rg_symbol_patterns(query: &str) -> Vec<String> {
+    vec![
+        format!(r"^\s*(pub\s+)?(async\s+)?fn\s+{query}\b"),
+        format!(r"^\s*(pub\s+)?(struct|enum|trait|impl|mod|type|const|static|macro)\s+{query}\b"),
+        format!(r"^\s*(export\s+)?(async\s+)?function\s+{query}\b"),
+        format!(r"^\s*(export\s+)?(class|interface|type|enum)\s+{query}\b"),
+        format!(r"^\s*(def|class)\s+{query}\b"),
+    ]
+}
+
+fn search_symbols_rg(root: &Path, query: &str, cancel: &AtomicBool) -> Result<String, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_string());
+    }
+    let mut cmd = Command::new("rg");
+    cmd.current_dir(root)
+        .arg("--line-number")
+        .arg("--no-heading")
+        .arg("--color=never")
+        .arg("--max-count")
+        .arg(MAX_MATCHES.to_string())
+        .args([
+            "--glob", "!.git/**",
+            "--glob", "!**/node_modules/**",
+            "--glob", "!**/target/**",
+            "--glob", "!**/.*/**",
+        ]);
+    for pattern in rg_symbol_patterns(query) {
+        cmd.arg("-e").arg(pattern);
+    }
+    cmd.arg(".");
+    let output = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("rg spawn: {e}"))?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".to_string());
+    }
+    if !matches!(output.status.code(), Some(0 | 1)) {
+        return Err("rg symbol search failed".to_string());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut matches = Vec::new();
+    let mut truncated = false;
+    for line in text.lines() {
+        let Some((path_part, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let Some((line_no, body)) = rest.split_once(':') else {
+            continue;
+        };
+        let Ok(line_no) = line_no.parse::<u64>() else {
+            continue;
+        };
+        if matches.len() >= MAX_MATCHES {
+            truncated = true;
+            break;
+        }
+        let path = path_part.trim_start_matches("./").replace('\\', "/");
+        matches.push(json!({
+            "path": path,
+            "line": line_no,
+            "kind": "definition",
+            "name": query,
+            "text": snippet(body.trim(), query),
+        }));
+    }
+    Ok(json!({"matches": matches, "truncated": truncated, "mode": "symbol"}).to_string())
+}
+
+pub fn search_symbols(root: &Path, query: &str, cancel: &AtomicBool) -> Result<String, String> {
+    if !valid_symbol_query(query) {
+        return Err(
+            "symbol query must be an identifier (letters, digits, _, ., :); max 128 chars".into(),
+        );
+    }
+    if ctags_available() {
+        match search_symbols_ctags(root, query, cancel) {
+            Ok(out) if serde_json::from_str::<Value>(&out)
+                .ok()
+                .and_then(|v| v["matches"].as_array().map(|a| !a.is_empty()))
+                .unwrap_or(false) =>
+            {
+                return Ok(out);
+            }
+            Err(e) if e == "cancelled" => return Err(e),
+            _ => {}
+        }
+    }
+    if rg_available() {
+        search_symbols_rg(root, query, cancel)
+    } else {
+        Err("symbol search needs ctags or rg on PATH".into())
+    }
 }
 
 fn search_walk(root: &Path, query: &str, cancel: &AtomicBool) -> Result<String, String> {
@@ -306,6 +497,17 @@ fn search_walk(root: &Path, query: &str, cancel: &AtomicBool) -> Result<String, 
     Ok(json!({"matches": state.matches, "truncated": state.truncated}).to_string())
 }
 
+fn search_text(root: &Path, query: &str, cancel: &AtomicBool) -> Result<String, String> {
+    if rg_available() {
+        match search_ripgrep(root, query, cancel) {
+            Ok(out) => return Ok(out),
+            Err(e) if e == "cancelled" => return Err(e),
+            _ => {}
+        }
+    }
+    search_walk(root, query, cancel)
+}
+
 pub fn search(root: &Path, args: &Value, cancel: &AtomicBool) -> Result<String, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("cancelled".to_string());
@@ -314,12 +516,16 @@ pub fn search(root: &Path, args: &Value, cancel: &AtomicBool) -> Result<String, 
     if !root.is_dir() {
         return Err("root is not a directory".to_string());
     }
-    let query = match args {
-        Value::String(s) => s.as_str(),
-        Value::Object(o) => o
-            .get("query")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "missing query".to_string())?,
+    let (query, mode) = match args {
+        Value::String(s) => (s.as_str(), "text"),
+        Value::Object(o) => {
+            let query = o
+                .get("query")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "missing query".to_string())?;
+            let mode = o.get("mode").and_then(Value::as_str).unwrap_or("text");
+            (query, mode)
+        }
         _ => return Err("missing query".to_string()),
     };
     if query.is_empty() {
@@ -328,14 +534,11 @@ pub fn search(root: &Path, args: &Value, cancel: &AtomicBool) -> Result<String, 
     if query.len() > 256 {
         return Err("query too long".to_string());
     }
-    if rg_available() {
-        match search_ripgrep(&root, query, cancel) {
-            Ok(out) => return Ok(out),
-            Err(e) if e == "cancelled" => return Err(e),
-            _ => {}
-        }
+    match mode {
+        "symbol" | "symbols" => search_symbols(root.as_path(), query, cancel),
+        "text" => search_text(root.as_path(), query, cancel),
+        other => Err(format!("unknown search mode: {other}")),
     }
-    search_walk(root.as_path(), query, cancel)
 }
 
 #[cfg(test)]
@@ -388,6 +591,39 @@ mod tests {
     }
 
     #[test]
+    fn ripgrep_json_path_parses_literal_matches() {
+        if !rg_available() {
+            return;
+        }
+        let root = tmp("rg");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::create_dir_all(root.join("target")).unwrap();
+        fs::write(
+            root.join("a.txt"),
+            "alpha\na.b [literal] here\nplain line\n",
+        )
+        .unwrap();
+        fs::write(root.join("sub/c.txt"), "nested a.b [literal]\n").unwrap();
+        fs::write(root.join("target/x.txt"), "a.b [literal]\n").unwrap();
+        fs::write(root.join(".hidden.txt"), "a.b [literal]\n").unwrap();
+        let out = search(
+            &root,
+            &json!({"query": "a.b [literal]"}),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let arr = v["matches"].as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["path"].as_str(), Some("a.txt"));
+        assert_eq!(arr[0]["line"].as_u64(), Some(2));
+        assert_eq!(arr[0]["text"].as_str(), Some("a.b [literal] here"));
+        assert_eq!(arr[1]["path"].as_str(), Some("sub/c.txt"));
+        assert_eq!(v["truncated"].as_bool(), Some(false));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn snippet_and_cancel() {
         let root = tmp("b");
         let line = format!("{}needle{}", "a".repeat(200), "b".repeat(200));
@@ -402,6 +638,28 @@ mod tests {
             search(&root, &json!({"query": "needle"}), &cancelled).unwrap_err(),
             "cancelled"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn symbol_mode_finds_rust_definition() {
+        if !rg_available() {
+            return;
+        }
+        let root = tmp("sym");
+        fs::write(root.join("lib.rs"), "pub fn needle_fn() {}\nstruct Other;\n").unwrap();
+        let out = search(
+            &root,
+            &json!({"query": "needle_fn", "mode": "symbol"}),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["mode"].as_str(), Some("symbol"));
+        let arr = v["matches"].as_array().unwrap();
+        assert!(!arr.is_empty());
+        assert_eq!(arr[0]["path"].as_str(), Some("lib.rs"));
+        assert!(arr[0]["text"].as_str().unwrap().contains("needle_fn"));
         let _ = fs::remove_dir_all(&root);
     }
 }

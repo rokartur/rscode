@@ -17,6 +17,7 @@ pub(super) struct State {
     pub(super) open: bool,
     pub(super) selected: Option<String>,
     pub(super) draft: crate::input_box::InputBox,
+    pub(super) mission: dashboard_mission::Cache,
     group_by: GroupBy,
     directories: HashMap<String, PathBuf>,
     list: std::cell::OnceCell<gpui::ListState>,
@@ -28,6 +29,7 @@ impl State {
     pub(super) fn sync(&mut self, w: &Workbench) {
         self.open = w.workspace_storage.lock().unwrap().get(STORAGE_KEY) == Some("true");
         if !self.open || w.agents.workspace_mode {
+            self.mission = Default::default();
             return;
         }
         let active = w
@@ -561,8 +563,11 @@ pub(super) fn render(
         .bg(c.window_bg)
         .text_color(c.foreground)
         .text_size(px(13.))
-        .child(header)
-        .child(sessions);
+        .child(header);
+    if let Some(strip) = state.mission.render(w, c, cx) {
+        panel = panel.child(strip);
+    }
+    let mut panel = panel.child(sessions);
     let selected = state.selected.as_deref();
     if let Some(id) = selected {
         if jobs.get(id).is_some_and(|job| job.approval.is_some()) {

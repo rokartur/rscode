@@ -21,7 +21,7 @@ fn tool_status(last_tool: Option<&str>) -> &'static str {
         Some("delegate_review") | Some("delegate_explore") => "Reviewing",
         Some("delegate_swarm") => "Coordinating team",
         Some("delegate_edit") => "Implementing",
-        Some("team_begin") | Some("team_append") => "Updating team board",
+        Some("team_begin") | Some("team_append") | Some("team_claim") => "Updating team board",
         Some("team_read") => "Reading team board",
         Some(
             "goal_set" | "goal_status" | "goal_record_iteration" | "goal_advance_phase"

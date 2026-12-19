@@ -133,10 +133,13 @@ pub fn schemas() -> Vec<Value> {
             "type":"function",
             "function": {
                 "name": "search_workspace",
-                "description": "Find case-sensitive literal text in workspace files. Returns matching paths, line numbers and excerpts. Skips hidden files and build outputs.",
+                "description": "Search the workspace. mode \"text\" (default) finds case-sensitive literal lines via ripgrep when available. mode \"symbol\" finds definitions (functions, types, classes) via ctags when available, else definition-shaped ripgrep patterns — faster than full LSP or zoekt for the standalone agent.",
                 "parameters": {
                     "type": "object",
-                    "properties": {"query": {"type":"string", "minLength":1, "maxLength":256}},
+                    "properties": {
+                        "query": {"type":"string", "minLength":1, "maxLength":256},
+                        "mode": {"type":"string", "enum":["text", "symbol"], "description":"text or symbol (definitions)."}
+                    },
                     "required": ["query"],
                     "additionalProperties": false
                 }

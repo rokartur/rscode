@@ -42,6 +42,8 @@ The harness exposes arranger tools for multi-subagent work and circular completi
 
 Call `team_begin` with a `mission_id`, then `team_append` for goals, ownership, interfaces, and findings. Workers never mutate the board: `delegate_swarm` (up to four workers per call) or `delegate_review` / `delegate_explore` / `delegate_edit` pin a board revision and receive new arranger events between subagent tool rounds without canceling in-flight work. Set `untrusted: true` on a delegate or swarm worker when the session has a second provider group configured and the user asked for that route.
 
+The arranger can record file ownership with `team_claim` (`globs` string). Explore and review workers run in parallel, as do edit workers with `worktree: true` and a unique `worker_id` in an active mission. Other edits run sequentially in the main workspace. Run `agentrust cli swarm run <workspace> --mission ID --workers @workers.json --untrusted` to default workers to the secondary provider group; an explicit `untrusted: false` overrides that default.
+
 Goal mode uses `goal_set` (objective, criteria, `verify_loop` or `implement_then_stabilize`, iteration budget), then loops with implementation or tests, `goal_record_iteration`, and `goal_status` until criteria are evidenced. Use `goal_advance_phase` when switching from implement to stabilize in the two-phase mode, then `goal_complete` when verification passes.
 
 ## Phase 0 success

@@ -63,8 +63,8 @@ impl Policy {
             | "bing_web_search"
             | "stack_overflow_search" => self.mode != Mode::Edit,
             "delegate_edit" | "git_stage_file" | "terminal" => self.mode == Mode::Agent,
-            "team_begin" | "team_append" | "goal_set" | "goal_record_iteration" | "goal_advance_phase"
-            | "goal_complete" => self.mode == Mode::Agent,
+            "team_begin" | "team_append" | "team_claim" | "goal_set" | "goal_record_iteration" | "goal_advance_phase"
+            | "goal_complete" | "goal_autopilot" => self.mode == Mode::Agent,
             "team_read" | "goal_status" => self.mode != Mode::Edit,
             _ => false,
         };
@@ -142,6 +142,7 @@ mod tests {
             for name in [
                 "team_begin",
                 "team_append",
+                "team_claim",
                 "goal_set",
                 "goal_record_iteration",
                 "goal_advance_phase",
@@ -216,6 +217,7 @@ mod tests {
             for name in [
                 "team_begin",
                 "team_append",
+                "team_claim",
                 "goal_set",
                 "goal_record_iteration",
                 "goal_advance_phase",

@@ -53,6 +53,9 @@ impl Render for AgentRustShell {
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).is_some_and(|arg| arg == "cli") {
+        return rscode_agent::cli::run(&args[2..]).map_err(anyhow::Error::msg);
+    }
     if args.iter().any(|arg| matches!(arg.as_str(), "--version" | "-v" | "-V")) {
         println!("agentrust {}", env!("CARGO_PKG_VERSION"));
         return Ok(());

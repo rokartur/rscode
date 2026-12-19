@@ -38,10 +38,10 @@ pub fn teams_root(workspace: &Path) -> PathBuf {
 }
 
 pub fn mission_dir(workspace: &Path, mission_id: &str) -> PathBuf {
-    teams_root(workspace).join(sanitize_mission_id(mission_id))
+    teams_root(workspace).join(mission_slug(mission_id))
 }
 
-fn sanitize_mission_id(raw: &str) -> String {
+pub fn mission_slug(raw: &str) -> String {
     let trimmed = raw.trim();
     let mut out = String::new();
     for ch in trimmed.chars().take(MAX_MISSION_ID_BYTES) {
@@ -73,7 +73,7 @@ fn board_path(dir: &Path) -> PathBuf {
     dir.join("board.jsonl")
 }
 
-fn read_meta(dir: &Path) -> Result<Meta, String> {
+pub(crate) fn read_meta(dir: &Path) -> Result<Meta, String> {
     let bytes = fs::read(meta_path(dir)).map_err(|e| e.to_string())?;
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
@@ -88,7 +88,7 @@ fn write_meta(dir: &Path, meta: &Meta) -> Result<(), String> {
 
 /// Create a mission directory and empty board at generation 0.
 pub fn begin(workspace: &Path, mission_id: &str, title: &str) -> Result<PathBuf, String> {
-    let id = sanitize_mission_id(mission_id);
+    let id = mission_slug(mission_id);
     let dir = teams_root(workspace).join(&id);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let title = title.trim();
@@ -113,6 +113,15 @@ pub fn begin(workspace: &Path, mission_id: &str, title: &str) -> Result<PathBuf,
 /// Current generation (0 when no events have been appended).
 pub fn generation(dir: &Path) -> Result<u64, String> {
     read_meta(dir).map(|m| m.generation)
+}
+
+pub fn mission_id(dir: &Path) -> Result<String, String> {
+    read_meta(dir).map(|m| m.mission_id)
+}
+
+/// Load mission metadata for UI summaries.
+pub fn load_meta(dir: &Path) -> Result<Meta, String> {
+    read_meta(dir)
 }
 
 /// Arranger-only write: append one event and bump generation.
@@ -163,6 +172,15 @@ fn load_lines(dir: &Path) -> Result<Vec<BoardLine>, String> {
         }
     }
     Ok(lines)
+}
+
+/// Read recent events in board order without the prompt's aggregate byte cap.
+pub fn recent_events(dir: &Path, count: usize) -> Result<Vec<String>, String> {
+    let lines = load_lines(dir)?;
+    Ok(lines[lines.len().saturating_sub(count)..]
+        .iter()
+        .map(|line| format!("{} · {}: {}", line.author, line.kind, line.body))
+        .collect())
 }
 
 /// Format board events with `gen > since_gen`, capped for prompts.

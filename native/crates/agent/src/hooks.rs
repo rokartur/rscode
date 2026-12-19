@@ -13,13 +13,13 @@ const ARGS: usize = 4096;
 const OUTPUT: usize = 2048;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum Hook {
     Command { command: String },
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(default, rename_all = "PascalCase", deny_unknown_fields)]
 pub(crate) struct Hooks {
     #[serde(skip)]

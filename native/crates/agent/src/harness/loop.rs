@@ -41,6 +41,7 @@ pub(super) fn run_inner(
         rules: PermissionRules::default(),
         hooks: Hooks::default(),
         plan_path,
+        approval_serial: None,
     };
     let mut tools = match &root {
         Some(root) => {
@@ -77,8 +78,8 @@ pub(super) fn run_inner(
                 "parameters":{"type":"object","properties":{"task":{"type":"string","minLength":1,"maxLength":16000},"untrusted":{"type":"boolean","description":"Route this subagent through the untrusted provider when the user explicitly asks for it."},"pin_generation":{"type":"integer","minimum":0,"description":"Pinned team board generation for this worker."}},"required":["task"],"additionalProperties":false}
             }}));
             schemas.push(json!({"type":"function","function":{
-                "name":"delegate_swarm", "description":"Run several subagents against the same pinned team board (arranger maintains the board with team_append). Workers run one after another; each may set untrusted for the secondary provider group. Up to four workers per call.",
-                "parameters":{"type":"object","properties":{"workers":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","properties":{"kind":{"type":"string","enum":["explore","review","edit"]},"task":{"type":"string","minLength":1,"maxLength":16000},"untrusted":{"type":"boolean"}},"required":["kind","task"],"additionalProperties":false}},"pin_generation":{"type":"integer","minimum":0}},"required":["workers"],"additionalProperties":false}
+                "name":"delegate_swarm", "description":"Run several subagents against the same pinned team board (arranger maintains the board with team_append). Explore and review run in parallel. For parallel edits, start a mission and set worktree to true with a unique worker_id per edit. Main workspace edits run sequentially. Each worker may set untrusted for the secondary provider group. Up to four workers per call.",
+                "parameters":{"type":"object","properties":{"workers":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"object","properties":{"kind":{"type":"string","enum":["explore","review","edit"]},"task":{"type":"string","minLength":1,"maxLength":16000},"untrusted":{"type":"boolean"},"worktree":{"type":"boolean"},"worker_id":{"type":"string","minLength":1,"maxLength":48,"pattern":"^[A-Za-z0-9_-]+$"}},"required":["kind","task"],"additionalProperties":false}},"pin_generation":{"type":"integer","minimum":0}},"required":["workers"],"additionalProperties":false}
             }}));
             schemas.push(json!({"type":"function","function":{
                 "name":"team_begin", "description":"Start a team mission board (arranger). Creates .rustcoderagent/teams/<mission_id>/ with append-only board.jsonl.",
@@ -87,6 +88,10 @@ pub(super) fn run_inner(
             schemas.push(json!({"type":"function","function":{
                 "name":"team_append", "description":"Append one event to the active team board (arranger only). Returns the new board generation.",
                 "parameters":{"type":"object","properties":{"kind":{"type":"string","minLength":1,"maxLength":40},"body":{"type":"string","minLength":1,"maxLength":8000}},"required":["kind","body"],"additionalProperties":false}
+            }}));
+            schemas.push(json!({"type":"function","function":{
+                "name":"team_claim", "description":"Record file ownership globs on the active team board (arranger only).",
+                "parameters":{"type":"object","properties":{"globs":{"type":"string","minLength":1,"maxLength":8000}},"required":["globs"],"additionalProperties":false}
             }}));
             schemas.push(json!({"type":"function","function":{
                 "name":"team_read", "description":"Read team board events newer than since_generation from the active mission (or pass mission_id to read without activating).",
@@ -111,6 +116,10 @@ pub(super) fn run_inner(
             schemas.push(json!({"type":"function","function":{
                 "name":"goal_complete", "description":"Mark the active goal complete after verification.",
                 "parameters":{"type":"object","properties":{},"additionalProperties":false}
+            }}));
+            schemas.push(json!({"type":"function","function":{
+                "name":"goal_autopilot", "description":"Run bounded edits or verification on an active goal without parent model calls.",
+                "parameters":{"type":"object","properties":{"untrusted":{"type":"boolean"},"verify_command":{"type":"string","minLength":1,"maxLength":500},"max_steps":{"type":"integer","minimum":1,"maximum":16,"default":8}},"additionalProperties":false}
             }}));
             filter_schemas(&mut schemas, policy, plan_for_filter.as_deref());
             schemas
@@ -289,45 +298,54 @@ pub(super) fn run_inner(
             return Ok(appended.lock().unwrap().clone());
         }
 
-        if calls.len() >= 2 && calls_parallel_readonly(&calls) {
+        let parsed: Vec<(String, String, Value)> = calls
+            .iter()
+            .enumerate()
+            .map(|(idx, call)| parse_call(call, round, idx))
+            .collect();
+        let readonly: Vec<usize> = parsed
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, name, _))| is_readonly_tool(name))
+            .map(|(idx, _)| idx)
+            .collect();
+
+        if !readonly.is_empty() {
             let root = root.as_deref().ok_or("tools disabled")?;
-            let parsed: Vec<(String, String, Value)> = calls
-                .iter()
-                .enumerate()
-                .map(|(idx, call)| parse_call(call, round, idx))
-                .collect();
-            access.log.event(format_args!(
-                "parallel readonly tools x{}",
-                parsed.len()
-            ));
-            let outcomes: Vec<Result<String, String>> = thread::scope(|s| {
-                parsed
-                    .iter()
-                    .map(|(_, name, args)| {
-                        let name = name.clone();
-                        let args = args.clone();
-                        let log = &access.log;
-                        s.spawn(move || {
-                            let _tool = log.span(Event::Tool(&name));
-                            crate::tools::execute(root, &name, &args, cancel)
-                        })
-                    })
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .map(|h| h.join().expect("readonly worker"))
-                    .collect()
-            });
-            for ((id, name, args), result) in parsed.into_iter().zip(outcomes) {
+            let mut approvals = Vec::with_capacity(readonly.len());
+            for &idx in &readonly {
                 if cancel.load(Ordering::SeqCst) {
                     return Err("cancelled".into());
                 }
-                let approved = access.authorize(&tools, Origin::Builtin, &name, &args)?;
-                let result = if !approved {
-                    Err("denied".into())
-                } else {
-                    result
-                };
-                let content = access.finish(approved, &name, &args, result);
+                let (_, name, args) = &parsed[idx];
+                approvals.push(access.authorize(&tools, Origin::Builtin, name, args)?);
+            }
+            access.log.event(format_args!(
+                "parallel readonly tools x{}",
+                readonly.len()
+            ));
+            let jobs: Vec<(&str, &Value, bool)> = readonly
+                .iter()
+                .zip(&approvals)
+                .map(|(&idx, &approved)| {
+                    let (_, name, args) = &parsed[idx];
+                    (name.as_str(), args, approved)
+                })
+                .collect();
+            let log = &access.log;
+            let outcomes = parallel_readonly_batch(&jobs, |(name, args, approved)| {
+                if !*approved {
+                    return Err("denied".into());
+                }
+                let _tool = log.span(Event::Tool(name));
+                crate::tools::execute(root, name, args, cancel)
+            });
+            for ((&idx, result), approved) in readonly.iter().zip(outcomes).zip(approvals) {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err("cancelled".into());
+                }
+                let (id, name, args) = &parsed[idx];
+                let content = access.finish(approved, name, args, result);
                 let tool_message = json!({
                     "role": "tool",
                     "tool_call_id": id,
@@ -336,11 +354,12 @@ pub(super) fn run_inner(
                 appended.lock().unwrap().push(tool_message.clone());
                 messages.push(tool_message);
             }
-            round += 1;
-            continue;
         }
 
         for (idx, call) in calls.iter().enumerate() {
+            if readonly.contains(&idx) {
+                continue;
+            }
             if cancel.load(Ordering::SeqCst) {
                 return Err("cancelled".into());
             }
@@ -424,12 +443,18 @@ pub(super) fn run_inner(
                 active_team = Some(dir.clone());
                 active_goal = None;
                 Ok(json!({"mission_dir":dir.display().to_string(),"generation":0}).to_string())
-            } else if name == "team_append" {
+            } else if name == "team_append" || name == "team_claim" {
                 let team = active_team
                     .as_deref()
                     .ok_or("no active team mission; call team_begin first")?;
-                let kind = args["kind"].as_str().ok_or("team_append missing kind")?;
-                let body = args["body"].as_str().ok_or("team_append missing body")?;
+                let (kind, body) = if name == "team_claim" {
+                    ("ownership", args["globs"].as_str().ok_or("team_claim missing globs")?)
+                } else {
+                    (
+                        args["kind"].as_str().ok_or("team_append missing kind")?,
+                        args["body"].as_str().ok_or("team_append missing body")?,
+                    )
+                };
                 let generation = crate::team::append(team, "arranger", kind, body)?;
                 Ok(json!({"generation":generation}).to_string())
             } else if name == "team_read" {
@@ -489,6 +514,17 @@ pub(super) fn run_inner(
                     .as_deref()
                     .ok_or("no active goal; call goal_set first")?;
                 crate::goal::status(dir).map(|v| v.to_string())
+            } else if name == "goal_autopilot" {
+                let dir = active_goal.as_deref().ok_or("no active goal; call goal_set first")?;
+                goal_autopilot(&access, &tools, root, dir, &args, |task| {
+                    if reviews_left == 0 { return Ok(None); }
+                    let (target, key) = select_delegate_route(
+                        &args, reviewer.as_ref(), untrusted_reviewer.as_ref(), &provider, bearer.as_deref(),
+                    )?;
+                    let pin = team_pin_for_delegate(&active_team, &args)?;
+                    reviews_left -= 1;
+                    delegate(&access, DelegateKind::Edit, target, key, root, task, pin).map(Some)
+                })
             } else if name == "goal_record_iteration" {
                 let dir = active_goal
                     .as_deref()
@@ -675,6 +711,24 @@ struct ToolAccess<'a> {
     tx: &'a SyncSender<Update>,
     cancel: &'a AtomicBool,
     plan_path: Option<PathBuf>,
+    approval_serial: Option<&'a Mutex<()>>,
+}
+
+impl<'a> ToolAccess<'a> {
+    fn with_approval_serial(&self, serial: &'a Mutex<()>) -> ToolAccess<'a> {
+        ToolAccess {
+            log: RunLog::new(),
+            chat: self.chat,
+            policy: self.policy,
+            rules: self.rules.clone(),
+            hooks: self.hooks.clone(),
+            gate: self.gate,
+            tx: self.tx,
+            cancel: self.cancel,
+            plan_path: self.plan_path.clone(),
+            approval_serial: Some(serial),
+        }
+    }
 }
 
 impl ToolAccess<'_> {
@@ -735,6 +789,7 @@ impl ToolAccess<'_> {
                     ("Call MCP tool".into(), &request)
                 }
             };
+            let _approval_guard = self.approval_serial.map(|lock| lock.lock().unwrap());
             if !ask(self.gate, self.tx, self.cancel, label, prompt)? {
                 return Ok(false);
             }
@@ -811,6 +866,122 @@ fn team_pin_for_delegate(
     Ok(Some((dir, pin)))
 }
 
+fn goal_autopilot(
+    access: &ToolAccess<'_>,
+    tools: &[Value],
+    root: &Path,
+    dir: &Path,
+    args: &Value,
+    mut edit: impl FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<String, String> {
+    let steps = match args.get("max_steps") {
+        None => 8,
+        Some(n) => n.as_u64().filter(|n| (1..=16).contains(n)).ok_or("max_steps must be 1 to 16")?,
+    };
+    let command = args.get("verify_command").map(|v| {
+        v.as_str().filter(|s| !s.trim().is_empty()).ok_or("invalid verify_command")
+    }).transpose()?;
+    if args.get("untrusted").is_some_and(|v| !v.is_boolean()) {
+        return Err("untrusted must be boolean".into());
+    }
+    let mut status = crate::goal::status(dir)?;
+    for _ in 0..steps {
+        if access.cancel.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        if status["complete"] == true || status["iterations_left"] == 0 {
+            break;
+        }
+        let staged = status["mode"] == "implement_then_stabilize";
+        let implementing = staged && status["phase"] == "implement";
+        let verify = command.filter(|_| !implementing);
+        let (name, input) = if let Some(command) = verify {
+            ("terminal", json!({"command":command}))
+        } else {
+            let task = format!("{}\nRemaining criteria: {}\nPhase: {}. Report satisfied criteria verbatim with evidence, omitting unmet criteria.",
+                status["objective"].as_str().unwrap_or_default(), status["remaining_criteria"], status["phase"]);
+            ("delegate_edit", json!({"task":task,"untrusted":args["untrusted"].as_bool().unwrap_or(false)}))
+        };
+        if !access.authorize(tools, Origin::Builtin, name, &input)? {
+            return Err(format!("{name} denied"));
+        }
+        let report = if verify.is_some() {
+            crate::tools::tool_terminal(root, &input, access.cancel, |stderr, chunk| {
+                let _ = access.tx.try_send(Update::Terminal { stderr, chunk });
+            })?
+        } else {
+            let Some(report) = edit(input["task"].as_str().unwrap_or_default())? else { break };
+            report
+        };
+        let value: Value = serde_json::from_str(&report).map_err(|e| e.to_string())?;
+        access.finish(true, name, &input, Ok(report));
+        let exit_ok = verify.map(|_| value["exit_code"] == 0);
+        let note = match exit_ok {
+            Some(true) => format!("{}\n{}", value["stdout"].as_str().unwrap_or_default(), value["stderr"].as_str().unwrap_or_default()),
+            Some(false) => format!("Verification failed (exit {})", value["exit_code"]),
+            None => value["implementation"].as_str().ok_or("missing implementation report")?.to_owned(),
+        };
+        if access.cancel.load(Ordering::SeqCst) {
+            return Err("cancelled".into());
+        }
+        crate::goal::record_iteration(dir, &note, verify, exit_ok)?;
+        status = crate::goal::status(dir)?;
+        if staged && status["remaining_criteria"] == json!([]) && exit_ok != Some(false) {
+            crate::goal::advance_phase(dir)?;
+            status = crate::goal::status(dir)?;
+        }
+    }
+    Ok(status.to_string())
+}
+
+/// Run a headless swarm against a caller-selected, trusted workspace.
+pub fn run_swarm_from_file(
+    root: &Path,
+    mission: &str,
+    file: &Path,
+    untrusted: bool,
+) -> Result<String, String> {
+    let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut args: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if args.is_array() {
+        args = json!({"workers":args});
+    }
+    let workers = args.get_mut("workers").and_then(Value::as_array_mut)
+        .filter(|w| (1..=4).contains(&w.len())).ok_or("expected 1 to 4 workers")?;
+    let mut needs_second = false;
+    for worker in workers {
+        if !worker.is_object() || worker.get("untrusted").is_some_and(|v| !v.is_boolean()) {
+            return Err("invalid worker".into());
+        }
+        if untrusted && worker.get("untrusted").is_none() {
+            worker["untrusted"] = json!(true);
+        }
+        needs_second |= worker["untrusted"] == true;
+    }
+    let (provider, bearer, _) = crate::settings::resolve()?;
+    let second = needs_second.then(|| crate::settings::Profiles::load()?.route(true)).transpose()?;
+    let dir = crate::team::mission_dir(root, mission);
+    if !dir.exists() {
+        crate::team::begin(root, mission, "")?;
+    }
+    // Four delegates with eight calls each can emit at most 32 checkpoints.
+    let (tx, _rx) = std::sync::mpsc::sync_channel(32);
+    let access = ToolAccess {
+        log: RunLog::new(),
+        chat: |p, messages, tools, key, cancel, emit| crate::transport::chat(p, messages, tools, key, cancel, emit),
+        policy: Policy { mode: crate::policy::Mode::Agent, approval: Approval::Bypass },
+        gate: &Gate::new(),
+        tx: &tx,
+        cancel: &AtomicBool::new(false),
+        rules: PermissionRules::default(),
+        hooks: Hooks::default(),
+        plan_path: None,
+        approval_serial: None,
+    };
+    let mut budget = 4;
+    delegate_swarm(&access, &args, &mut budget, &Some(dir), None, second.as_ref(), &provider, bearer.as_deref(), root)
+}
+
 fn delegate_swarm(
     access: &ToolAccess<'_>,
     args: &Value,
@@ -829,13 +1000,12 @@ fn delegate_swarm(
     if workers.is_empty() || workers.len() > 4 {
         return Err("delegate_swarm requires 1 to 4 workers".into());
     }
-    let default_pin = if let Some((dir, pin)) = team_pin_for_delegate(active_team, args)? {
-        Some((dir, pin))
-    } else if let Some(dir) = active_team.clone() {
-        Some((dir.clone(), crate::team::generation(&dir)?))
-    } else {
-        None
-    };
+    let default_pin = team_pin_for_delegate(active_team, args)?;
+    let serial = Mutex::new(());
+    let access = &access.with_approval_serial(&serial);
+    let mut parallel = Vec::new();
+    let mut main_edits = Vec::new();
+    let mut ids = std::collections::HashSet::new();
     let mut reports = Vec::new();
     for (idx, worker) in workers.iter().enumerate() {
         if *reviews_left == 0 {
@@ -864,11 +1034,51 @@ fn delegate_swarm(
         } else {
             default_pin.clone()
         };
-        match delegate(access, kind, target, key, root, task, team_pin) {
-            Ok(report) => reports.push(json!({"index":idx,"kind":kind_str,"report":serde_json::from_str::<Value>(&report).unwrap_or(json!(report))})),
-            Err(error) => reports.push(json!({"index":idx,"kind":kind_str,"error":error})),
+        let edit = matches!(kind, DelegateKind::Edit);
+        if worker.get("worktree").is_some_and(|v| !v.is_boolean()) {
+            return Err("worktree must be a boolean".into());
+        }
+        let isolation = if edit && worker["worktree"] == true {
+            let dir = active_team.as_deref().ok_or("worktree edits require an active team")?;
+            let id = worker["worker_id"].as_str().filter(|id| {
+                (1..=48).contains(&id.len())
+                    && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            }).ok_or("worktree edits require a valid worker_id")?;
+            if !ids.insert(id.to_ascii_lowercase()) {
+                return Err("duplicate worktree worker_id".into());
+            }
+            Some((crate::team::mission_id(dir)?, id))
+        } else {
+            None
+        };
+        let sequential = edit && isolation.is_none();
+        let run = move || {
+            let result = (|| {
+                if access.cancel.load(Ordering::SeqCst) {
+                    return Err("cancelled".into());
+                }
+                let tree = isolation.map(|(mission, id)| crate::worktree::ensure(root, &mission, id)).transpose()?;
+                delegate(access, kind, target, key, tree.as_deref().unwrap_or(root), task, team_pin)
+            })();
+            match result {
+                Ok(report) => json!({"index":idx,"kind":kind_str,"report":serde_json::from_str::<Value>(&report).unwrap_or(json!(report))}),
+                Err(error) => json!({"index":idx,"kind":kind_str,"error":error}),
+            }
+        };
+        if sequential {
+            main_edits.push(run);
+        } else {
+            parallel.push(run);
         }
     }
+    thread::scope(|scope| {
+        let handles: Vec<_> = parallel.into_iter().map(|run| scope.spawn(run)).collect();
+        for handle in handles {
+            reports.push(handle.join().expect("swarm worker"));
+        }
+    });
+    reports.extend(main_edits.into_iter().map(|run| run()));
+    reports.sort_by_key(|report| report["index"].as_u64());
     Ok(json!({"workers":reports}).to_string())
 }
 
@@ -1005,13 +1215,43 @@ fn assistant_message(mut value: Value) -> Value {
     value
 }
 
-fn calls_parallel_readonly(calls: &[Value]) -> bool {
-    calls.iter().enumerate().all(|(idx, call)| {
-        let (_, name, _) = parse_call(call, 0, idx);
-        matches!(
-            name.as_str(),
-            "read_file" | "list_files" | "search_workspace" | "git_status" | "git_diff"
-        )
+const MAX_PARALLEL_READONLY: usize = 4;
+
+fn is_readonly_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "list_files" | "read_file" | "search_workspace" | "git_status" | "git_diff"
+    )
+}
+
+fn parallel_readonly_batch<T, R, F>(jobs: &[T], run: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T) -> R + Sync,
+{
+    if jobs.is_empty() {
+        return Vec::new();
+    }
+    let workers = jobs.len().min(MAX_PARALLEL_READONLY);
+    let run = &run;
+    thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|worker| {
+                scope.spawn(move || {
+                    (worker..jobs.len())
+                        .step_by(workers)
+                        .map(|idx| (idx, run(&jobs[idx])))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let mut indexed = Vec::with_capacity(jobs.len());
+        for handle in handles {
+            indexed.extend(handle.join().unwrap_or_else(|_| panic!("readonly worker")));
+        }
+        indexed.sort_by_key(|(idx, _)| *idx);
+        indexed.into_iter().map(|(_, result)| result).collect()
     })
 }
 
@@ -1104,6 +1344,52 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn swarm_overlaps_readers_and_preserves_input_order() {
+        static STARTED: Mutex<usize> = Mutex::new(0);
+        static READY: std::sync::Condvar = std::sync::Condvar::new();
+        let (tx, _rx) = sync_channel(4);
+        let access = ToolAccess {
+            log: RunLog::default(),
+            chat: |_, _, _, _, _, _| {
+                let mut count = STARTED.lock().unwrap();
+                *count += 1;
+                READY.notify_all();
+                let (count, _) = READY
+                    .wait_timeout_while(count, Duration::from_secs(3), |n| *n < 2)
+                    .unwrap();
+                if *count < 2 {
+                    return Err("workers did not overlap".into());
+                }
+                Ok(json!({"content":"done"}))
+            },
+            policy: Policy { mode: crate::policy::Mode::Agent, approval: Approval::Bypass },
+            gate: &Gate::new(),
+            tx: &tx,
+            cancel: &AtomicBool::new(false),
+            rules: PermissionRules::default(),
+            hooks: Hooks::default(),
+            plan_path: None,
+            approval_serial: None,
+        };
+        let args = json!({"workers":[
+            {"kind":"edit","task":"change"},
+            {"kind":"review","task":"check"},
+            {"kind":"explore","task":"map"}
+        ]});
+        let provider = crate::provider::Provider::new("https://example.org", "fake").unwrap();
+        let mut budget = 3;
+        let output = delegate_swarm(
+            &access, &args, &mut budget, &None, None, None, &provider, None, Path::new("."),
+        ).unwrap();
+        let output: Value = serde_json::from_str(&output).unwrap();
+        for (idx, worker) in output["workers"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(worker["index"], idx);
+            assert!(worker["report"].is_object(), "{worker}");
+        }
+        assert_eq!(budget, 0);
+    }
+
+    #[test]
     fn worker_policy_intersects_schema_and_honors_cancellation() {
         use crate::policy::{Approval, Mode, Policy};
         let (tx, rx) = sync_channel(4);
@@ -1130,6 +1416,7 @@ mod tests {
                 rules: PermissionRules::default(),
                 hooks: Hooks::default(),
                 plan_path: None,
+                approval_serial: None,
             }
             .authorize(schemas, Origin::Delegate("worker"), name, &Value::Null)
         };
@@ -1173,6 +1460,7 @@ mod tests {
                 rules: PermissionRules::default(),
                 hooks: Hooks::default(),
                 plan_path: None,
+                approval_serial: None,
             }
             .authorize(&schemas, Origin::Mcp { server: "pw", tool }, name, &json!({}))
         };
@@ -1269,5 +1557,32 @@ mod tests {
         thread::sleep(Duration::from_millis(10));
         cancel.store(true, Ordering::SeqCst);
         assert!(!handle.join().unwrap());
+    }
+
+    #[test]
+    fn readonly_classification_and_parallel_batch_preserve_order() {
+        for name in ["list_files", "read_file", "search_workspace", "git_status", "git_diff"] {
+            assert!(is_readonly_tool(name), "{name}");
+        }
+        for name in ["edit_file", "terminal", "git_stage_file", "web_search", "mcp_0_x"] {
+            assert!(!is_readonly_tool(name), "{name}");
+        }
+
+        use std::sync::atomic::AtomicUsize;
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let jobs: Vec<usize> = (0..10).collect();
+        let results = parallel_readonly_batch(&jobs, |&idx| {
+            let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(now, Ordering::SeqCst);
+            if idx % 3 == 0 {
+                thread::sleep(Duration::from_millis(5));
+            }
+            active.fetch_sub(1, Ordering::SeqCst);
+            format!("result-{idx}")
+        });
+        let expected: Vec<String> = (0..10).map(|idx| format!("result-{idx}")).collect();
+        assert_eq!(results, expected);
+        assert!(peak.load(Ordering::SeqCst) <= MAX_PARALLEL_READONLY);
     }
 }

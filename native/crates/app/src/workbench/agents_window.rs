@@ -35,6 +35,7 @@ mod attachments;
 mod automations;
 mod browser_mirror;
 mod dashboard;
+mod dashboard_mission;
 mod plan;
 mod browser_prefs;
 mod policy_store;

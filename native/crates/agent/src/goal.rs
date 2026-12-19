@@ -160,7 +160,7 @@ fn finish(dir: &Path, mut state: State) -> Result<State, String> {
     Ok(state)
 }
 
-fn remaining_criteria(state: &State) -> Vec<&str> {
+pub fn remaining_criteria(state: &State) -> Vec<&str> {
     let notes: Vec<_> = state
         .evidence
         .iter()

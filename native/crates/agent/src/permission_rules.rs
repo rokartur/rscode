@@ -17,7 +17,7 @@ struct FileRules {
     deny: Vec<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct PermissionRules {
     tools: HashMap<String, Decision>,
     commands: HashMap<Vec<String>, Decision>,

@@ -22,6 +22,7 @@ Traces include server and tool names. Check those names before sharing a trace. 
 | P1 | Parallel reads | Compare a batch of independent reads with serial execution. Bound concurrency, authorize before dispatch and preserve result order. |
 | P1 | Subagent queue | Cap active workers. Measure queue wait separately from execution and check cancellation of queued work. |
 | P2 | Benchmarks | Use fixed inputs and a release build. Report median and p95 time to first model request and full turn, with cold and warm runs separated. |
+| P2 | Symbol search | `search_workspace` with `mode: "symbol"`: ctags JSON when installed, else rg definition patterns. Editor `#` symbols still use LSP via exthost; zoekt is not wired in the agent crate. |
 
 ## Comparing runs
 
