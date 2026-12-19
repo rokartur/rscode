@@ -52,6 +52,17 @@ impl MenubarFocus {
         bounds[index].clone()
     }
 
+    /// The right edge of the rightmost title drawn, in window coordinates: 0 until the first paint. The command center
+    /// reads it to keep its box out of the menu bar's way on a narrow window.
+    pub fn right_edge(&self) -> Pixels {
+        let mut right: f32 = 0.;
+        for bounds in self.title_bounds.borrow().iter() {
+            let bounds = bounds.get();
+            right = right.max(f32::from(bounds.origin.x + bounds.size.width));
+        }
+        px(right)
+    }
+
     pub fn handle(&self) -> Option<&FocusHandle> {
         self.handle.as_ref()
     }

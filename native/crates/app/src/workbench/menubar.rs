@@ -13,7 +13,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Action, AnyWindowHandle, App, Bounds, Context, Div, InteractiveElement, IntoElement, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, MouseButton, OsAction, ParentElement, Pixels, Rgba, SharedString, Styled, SystemMenuType, Window, WindowControlArea, actions, div, px,
+    Action, AnyWindowHandle, App, Bounds, Context, Div, InteractiveElement, IntoElement, KeyBinding, KeyBindingContextPredicate, Menu, MenuItem, MouseButton, OsAction, ParentElement, Pixels, Rgba, SharedString, Stateful, Styled, SystemMenuType, Window, WindowControlArea, actions, div, px,
 };
 use gpui::prelude::{FluentBuilder, StatefulInteractiveElement};
 #[cfg(target_os = "macos")]
@@ -277,6 +277,32 @@ impl Workbench {
             .flex()
             .when(!window.is_fullscreen() && !native_title_bar, |left| left.child(icon))
             .children((!auxiliary && !self.has_native_menu()).then(|| self.custom_menubar(foreground, context, window, cx)).flatten())
+            // Port addition: the glass menu (port/notes.md "Glass window") after the menu bar.
+            .when(!auxiliary && !native_title_bar && !self.has_native_menu(), |left| left.child(self.glass_button(foreground, cx)))
+    }
+
+    /// The title bar's Liquid Glass button: the `settings` sliders icon after the menu bar, opening the transparency and
+    /// blur menu (`show_glass_menu`) at its bounds.
+    fn glass_button(&self, foreground: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
+        let bounds = Rc::new(Cell::new(Bounds::default()));
+        div()
+            .id("glass-settings")
+            .debug_selector(|| "glass-settings".into())
+            .ml(px(4.))
+            .px(px(5.))
+            .h(px(22.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.))
+            .occlude()
+            .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
+            .child(output_view::bounds_tracker(bounds.clone()))
+            .child(self.icon("settings", 16., 16., foreground))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
+                cx.stop_propagation();
+                workbench.show_glass_menu(bounds.get(), window, cx);
+            }))
     }
 
     /// The menu bar Electron puts under the desktop's title bar on Linux (window.ts `hasNativeMenu`, GTK's menu bar):

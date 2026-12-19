@@ -551,7 +551,7 @@ impl Workbench {
 
     fn pill_tab_strip_background(&self) -> Rgba {
         let editor = self.color("editor.background");
-        self.theme.color("editorGroupHeader.tabsBackground").map_or(editor, |tabs| crate::theme::make_opaque(tabs, editor))
+        self.theme.color("editorGroupHeader.tabsBackground").map_or(editor, |tabs| self.theme.flattened(tabs, editor))
     }
 
     /// `--modern-ui-connected-tab-border`: a customized tab border, else `modernPanel.border` (1.148), the header's tabs

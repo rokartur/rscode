@@ -343,6 +343,9 @@ const TITLE_BAR_TOOLBARS: [&str; 3] = [COMMAND_CENTER, update_title_bar::TOOLBAR
 
 pub struct Workbench {
     pub theme: Theme,
+    /// Whether the window was given the `Blurred` background on the last draw (`Theme::glass`): `render` compares it
+    /// with the theme at hand, since a customization or the theme picker can turn the glass on or off after opening.
+    window_glass: bool,
     /// The contributed color themes the theme picker offers.
     pub color_themes: Vec<ColorThemeEntry>,
     /// The extensions the host runs, whose contributions the workbench reads.
@@ -688,6 +691,13 @@ pub struct Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The window follows the theme's glass: a customization or the theme picker can turn it on or off after the
+        // window opened, and only render has the window at hand.
+        let glass = self.theme.glass();
+        if glass != self.window_glass {
+            self.window_glass = glass;
+            window.set_background_appearance(self.theme.window_background());
+        }
         // Cursors move and editors switch on many paths; every one of them renders.
         self.root_ping.read(cx);
         // Before anything reads a cursor: an edit through another editor of the model leaves it past the line end (rscode#909).
@@ -851,8 +861,11 @@ impl Render for Workbench {
 impl Workbench {
     pub fn new(theme: Theme, app_root: PathBuf, workspace: Option<Workspace>, languages: Languages, settings: Arc<Mutex<Settings>>, host: HostSync, cx: &mut Context<Self>) -> Self {
         let accessibility = accessibility::AccessibilityState::new(&app_root, cx);
+        // `main.rs` opens the window with this theme's background appearance.
+        let window_glass = theme.glass();
         let mut workbench = Workbench {
             theme,
+            window_glass,
             color_themes: Vec::new(),
             extensions: Vec::new(),
             app_root,
@@ -1529,7 +1542,7 @@ impl Workbench {
             true => self.color("titleBar.activeForeground"),
             false => self.theme.color("titleBar.inactiveForeground").unwrap_or_else(|| self.color("foreground")),
         };
-        let background = self.theme.opaque_on_workbench(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.opaque_on_workbench("titleBar.activeBackground"));
+        let background = self.theme.on_workbench(if active { "titleBar.activeBackground" } else { "titleBar.inactiveBackground" }).or_else(|| self.theme.on_workbench("titleBar.activeBackground"));
         let opacity = if active { 1. } else { 0.6 };
         let command_center_visible = !compact && self.setting("window.commandCenter") != Value::Bool(false);
         // Linux (title_bar_style.rs): a window without the desktop's title bar draws the window controls and moves
@@ -1545,12 +1558,25 @@ impl Workbench {
             && (self.native_title_bar || !self.window_controls_hidden);
         let layout_control_enabled = self.setting("workbench.layoutControl.enabled") != Value::Bool(false);
         let disabled = self.color("disabledForeground");
+        // The menu bar draws over the centered command center (titlebarpart.css `has-center` lays the left, center and
+        // right areas side by side); on a narrow window its titles would run under the box, so the box gives way.
+        let title_controls = OS != Os::Macintosh && !auxiliary && !self.native_title_bar && !self.has_native_menu();
+        let menubar_visible = title_controls && matches!(menubar::menubar_visibility(&self.setting("window.menuBarVisibility")), "classic" | "visible");
+        // The glass button (`glass_button`) follows the menu bar: its 4px margin, 16px icon and 10px padding; with the
+        // bar hidden it follows the 35px app icon.
+        let glass_button = if title_controls { if menubar_visible { 30. } else { 65. } } else { 0. };
+        let menu_right: f32 = if menubar_visible { f32::from(self.menubar_focus.right_edge()) } else { 0. } + glass_button;
+        let navigation: f32 = if contextkey::truthy(Some(&self.setting("workbench.navigationControl.enabled"))) { 58. } else { 0. };
+        // 4px between the bar and the box, and the navigation buttons ahead of the box.
+        let center_room = (viewport_width - 2. * (menu_right + 4.) - navigation).max(0.);
+        let center_width = (viewport_width * 0.38 + 2.).min(center_room);
         let command_center = div()
             .id("command-center-center")
             .flex()
             .items_center()
+            .overflow_hidden()
             // .command-center-center is 38vw wide plus its border (titlebarpart.css).
-            .w(px(viewport_width * 0.38 + 2.))
+            .w(px(center_width))
             .relative()
             .cursor_pointer()
             .h(px(24.))
@@ -1566,13 +1592,13 @@ impl Workbench {
             // share the width (`flex: 1`) around commandCenterControl.ts's `circleSmallFilled` spacer.
             .map(|center| match self.command_center_debug_actions(window, cx) {
                 Some(actions) => center
-                    .w(px(viewport_width * 0.38 + 2. + 24.))
+                    .w(px(center_width + 24.))
                     .pl(px(12.))
                     .pr(px(12.))
                     .child(actions.flex_1().min_w_0().overflow_hidden())
                     .child(div().debug_selector(|| "command-center-spacer".into()).px(px(8.)).opacity(0.5).child(self.icon("circle-small-filled", 16., 16., self.color("commandCenter.foreground"))))
                     .child(div().debug_selector(|| "command-center-label".into()).flex_1().min_w_0().child(div().pl(px(8.)).child(self.command_center_label()))),
-                None => center.child(div().debug_selector(|| "command-center-label".into()).child(self.command_center_label())),
+                None => center.child(div().debug_selector(|| "command-center-label".into()).min_w_0().truncate().child(self.command_center_label())),
             })
             .child(self.hover_target("command-center", HoverContent::Text(self.command_center_tooltip()), HoverOptions::instant()))
             .on_mouse_down(MouseButton::Right, cx.listener(show_command_center_context_menu))
@@ -1804,7 +1830,7 @@ impl Workbench {
     /// The modern UI shell around the floating parts (floatingPanels.css), opaque as titlebarPart.ts sets it.
     fn shell_background(&self, active: bool) -> Rgba {
         let shell = if active { "modernUI.shellBackground" } else { "modernUI.inactiveShellBackground" };
-        self.theme.opaque_on_workbench(shell).or_else(|| self.theme.opaque_on_workbench("modernUI.shellBackground")).unwrap_or_else(|| self.color("titleBar.activeBackground"))
+        self.theme.on_workbench(shell).or_else(|| self.theme.on_workbench("modernUI.shellBackground")).unwrap_or_else(|| self.color("titleBar.activeBackground"))
     }
 
     /// The notebook input owns the title while its embedded cell editor has focus.

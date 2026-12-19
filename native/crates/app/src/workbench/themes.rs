@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use gpui::{Context, Task, Window};
+use gpui::{Bounds, Context, Pixels, Task, Window};
 use config::service::Settings;
 use serde_json::json;
 
@@ -13,6 +13,7 @@ use super::quick_access::show_failure;
 use crate::command_palette::locale_compare;
 use crate::commands::Outcome;
 use crate::main_thread_quick_open::Owner;
+use crate::menus::MenuAction;
 use crate::nls::{localize_args, localize_key};
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput};
 use crate::theme::{ColorThemeEntry, ThemeKind};
@@ -20,6 +21,14 @@ use crate::theme::{ColorThemeEntry, ThemeKind};
 const COLOR_THEME_SETTING: &str = "workbench.colorTheme";
 const ICON_THEME_SETTING: &str = "workbench.iconTheme";
 const PRODUCT_ICON_THEME_SETTING: &str = "workbench.productIconTheme";
+/// The title bar's Liquid Glass menu (`show_glass_menu`): the steps of the port's `window.glass.opacity` and
+/// `window.glass.blur` (port/notes.md "Glass window").
+const GLASS_MORE_TRANSPARENT: &str = "glass.moreTransparent";
+const GLASS_LESS_TRANSPARENT: &str = "glass.lessTransparent";
+const GLASS_MORE_BLUR: &str = "glass.moreBlur";
+const GLASS_LESS_BLUR: &str = "glass.lessBlur";
+/// `window.glass.opacity`'s step, in percent.
+const GLASS_OPACITY_STEP: i64 = 5;
 /// `ThemeSettingDefaults.COLOR_THEME_DARK` and `COLOR_THEME_LIGHT`: pinned first in their group.
 const DEFAULT_DARK: &str = "Dark 2026";
 const DEFAULT_LIGHT: &str = "Light 2026";
@@ -113,6 +122,63 @@ impl Workbench {
             workbench.show_product_icon_theme_picker(window, cx);
             Outcome::done()
         });
+        for (command, delta) in [(GLASS_MORE_TRANSPARENT, -GLASS_OPACITY_STEP), (GLASS_LESS_TRANSPARENT, GLASS_OPACITY_STEP)] {
+            self.commands.register(command, move |workbench, _, _, cx| {
+                workbench.step_glass_opacity(delta, cx);
+                Outcome::done()
+            });
+        }
+        for (command, delta) in [(GLASS_MORE_BLUR, 1), (GLASS_LESS_BLUR, -1)] {
+            self.commands.register(command, move |workbench, _, _, cx| {
+                workbench.step_glass_blur(delta, cx);
+                Outcome::done()
+            });
+        }
+    }
+
+    /// Steps `window.glass.opacity` by `delta` percent (5..100) and re-applies the glass.
+    fn step_glass_opacity(&mut self, delta: i64, cx: &mut Context<Self>) {
+        let current = self.setting("window.glass.opacity").as_i64().unwrap_or(100);
+        let value = (current + delta).clamp(5, 100);
+        if value != current {
+            self.update_setting("window.glass.opacity", json!(value));
+            self.customize_theme();
+            cx.notify();
+        }
+    }
+
+    /// Steps `window.glass.blur` by `delta` (1..20), from the KWin strength in force while the setting is unset, and
+    /// re-applies the glass.
+    fn step_glass_blur(&mut self, delta: i64, cx: &mut Context<Self>) {
+        let set = self.setting("window.glass.blur").as_i64().unwrap_or(0);
+        let current = if set > 0 { set } else { kwin_blur_strength().unwrap_or(0) };
+        let value = (current + delta).clamp(1, 20);
+        if value != set {
+            self.update_setting("window.glass.blur", json!(value));
+            self.customize_theme();
+            cx.notify();
+        }
+    }
+
+    /// The title bar's glass button menu: the transparency and the blur in force, their steps, and the Settings page.
+    pub(super) fn show_glass_menu(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let opacity = self.setting("window.glass.opacity").as_i64().unwrap_or(100).clamp(5, 100);
+        let set = self.setting("window.glass.blur").as_i64().unwrap_or(0);
+        let blur = if set > 0 { set } else { kwin_blur_strength().unwrap_or(0) };
+        let row = |id: &str, title: String, enabled: bool| MenuAction::Command { id: id.to_string(), title, enabled, checked: false, alt: None };
+        let actions = vec![
+            row("glass.opacity", format!("Transparency: {opacity}%"), false),
+            row(GLASS_LESS_TRANSPARENT, format!("Less Transparent  +{GLASS_OPACITY_STEP}%"), opacity < 100),
+            row(GLASS_MORE_TRANSPARENT, format!("More Transparent  −{GLASS_OPACITY_STEP}%"), opacity > 5),
+            MenuAction::Separator,
+            row("glass.blur", format!("Blur: {blur}"), false),
+            row(GLASS_LESS_BLUR, "Less Blur".to_string(), blur > 1),
+            row(GLASS_MORE_BLUR, "More Blur".to_string(), blur < 20),
+            MenuAction::Separator,
+            row("workbench.action.openSettings", "Glass Settings...".to_string(), true),
+        ];
+        let context = self.key_context(window);
+        self.show_context_menu_actions(actions, &context, anchor, vec![json!("glass")], window, cx);
     }
 
     /// The `selectProductIconTheme` action: Default first, then the installed product icon themes.
@@ -333,18 +399,27 @@ impl Workbench {
     }
 
     /// `ThemeConfiguration`'s `workbench.colorCustomizations` and `editor.tokenColorCustomizations` on the current theme.
+    /// The window's background appearance follows in `render`: a theme or a customization can turn the glass on or off,
+    /// and a handle update from here cannot reach the window that is running this.
     pub(crate) fn customize_theme(&mut self) {
         let settings = self.settings.lock().unwrap();
         let value = |key| settings.get_value(Some(key), &Default::default()).unwrap_or_default();
         let (colors, token_colors) = (value("workbench.colorCustomizations"), value("editor.tokenColorCustomizations"));
         let semantic_colors = value("editor.semanticTokenColorCustomizations");
+        // `window.glass.opacity`: the percent of a glass theme's own alpha kept, 100 leaves the theme's colors as they are.
+        let glass_opacity = value("window.glass.opacity").as_f64().map_or(1., |percent| (percent / 100.).clamp(0.05, 1.) as f32);
+        let glass_blur = value("window.glass.blur").as_i64().filter(|&strength| strength > 0);
         drop(settings);
+        self.theme.set_glass_opacity(glass_opacity);
         self.theme.set_customizations(&colors, &token_colors);
         self.theme.set_semantic_customizations(&token_colors, &semantic_colors);
         for editor in self.editors.all_editors() {
             editor.model.borrow_mut().document.tokens.theme_changed();
         }
         self.restyle_webviews();
+        if self.theme.glass() && let Some(strength) = glass_blur {
+            set_kwin_blur_strength(strength);
+        }
     }
 
     /// `restoreColorTheme`: applies the theme the settings name for the host scheme, without writing it back.
@@ -508,6 +583,39 @@ fn theme_description(theme: &ColorThemeEntry) -> Option<String> {
         DEFAULT_DARK => Some(localize_key(Some("vs/workbench/contrib/themes/browser/themes.contribution#defaultDark"), "Default Dark").into_owned()),
         _ => theme.description.clone().or_else(|| (theme.label != theme.settings_id).then(|| theme.settings_id.clone())),
     }
+}
+
+/// KWin blurs every window at one strength, `Effect-blur/BlurStrength` (System Settings → Desktop Effects → Blur):
+/// `window.glass.blur` writes it and asks the running effect to reconfigure. Desktops without KWin, and the other
+/// platforms, have no such switch.
+fn set_kwin_blur_strength(strength: i64) {
+    #[cfg(target_os = "linux")]
+    {
+        let wrote = std::process::Command::new(kwin_tool("kwriteconfig6")).args(["--file", "kwinrc", "--group", "Effect-blur", "--key", "BlurStrength", &strength.to_string()]).status().is_ok_and(|status| status.success());
+        if wrote {
+            let _ = std::process::Command::new(kwin_tool("qdbus6")).args(["org.kde.KWin", "/Effects", "org.kde.kwin.Effects.reconfigureEffect", "blur"]).status();
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = strength;
+}
+
+/// KWin's `Effect-blur/BlurStrength` in force, `None` on a desktop that has none: the glass menu shows it while
+/// `window.glass.blur` is unset.
+fn kwin_blur_strength() -> Option<i64> {
+    #[cfg(target_os = "linux")]
+    {
+        let output = std::process::Command::new(kwin_tool("kreadconfig6")).args(["--file", "kwinrc", "--group", "Effect-blur", "--key", "BlurStrength"]).output().ok()?;
+        return String::from_utf8_lossy(&output.stdout).trim().parse().ok();
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// A KConfig or KWin tool: KDE keeps them in /usr/sbin, which a desktop session's PATH often leaves out.
+#[cfg(target_os = "linux")]
+fn kwin_tool(name: &str) -> std::path::PathBuf {
+    ["/usr/sbin", "/usr/bin"].iter().map(|directory| std::path::Path::new(directory).join(name)).find(|path| path.is_file()).unwrap_or_else(|| std::path::PathBuf::from(name))
 }
 
 #[cfg(test)]
