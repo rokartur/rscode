@@ -93,6 +93,7 @@ impl<R: ShortcutRegistry> GlobalShortcuts<R> {
     }
 
     /// Single-owner shorthand for `update_window(0, candidates)`.
+    #[cfg(test)]
     pub fn update(&mut self, candidates: Vec<Candidate>) -> Vec<String> {
         self.update_window(0, candidates)
     }
