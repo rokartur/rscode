@@ -154,6 +154,8 @@ impl Workbench {
         self.folding_providers = Default::default();
         self.scm_extension_host_stopping();
         self.scm.model = Default::default();
+        self.sync_scm_repository_menus();
+        self.refresh_scm_status_entries();
         self.webview_views = Default::default();
         self.urls.handlers.clear();
         self.urls.openers.clear();
