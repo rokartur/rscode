@@ -378,6 +378,17 @@ fn view_lines_map_wrapped_and_folded_lines() {
     assert_eq!(editor.view_line(2), 6);
 }
 
+/// viewModelLines.ts `convertModelPositionToViewPosition` validates the position: an overview ruler mark past the last
+/// line (rscode#1022) covers the rows of the last line instead of indexing past the line breaks.
+#[test]
+fn a_line_past_the_end_takes_the_last_view_lines() {
+    let mut group = editor("x\naaaa bbbb cccc", 6);
+    let editor = group.active_mut().unwrap();
+    // "x", "aaaa |bbbb |cccc".
+    assert_eq!((editor.view_line(2), editor.last_view_line(2)), (1, 3));
+    assert_eq!(editor.view_lines_of(1, 7), (1, 3));
+}
+
 #[test]
 fn cursor_moves_go_by_view_lines() {
     let mut group = editor("aaaa bbbb cccc\nxy", 6);
@@ -493,4 +504,17 @@ fn rewrapping_a_line_above_the_viewport_keeps_the_scroll_anchor_stationary() {
     assert_eq!(editor.view_line(1), 1);
     let new_offset = editor.line_top(editor.view_line(1), viewport) - editor.scroll.top;
     assert!((new_offset - old_offset).abs() < 1e-4);
+}
+
+/// A tokenizer that stops early on a very long line leaves runs ending before a later wrapped segment: the segment
+/// still needs a color run, or the minimap's `render_line` indexes an empty slice (rscode#1018).
+#[test]
+fn a_wrapped_segment_past_the_last_token_keeps_a_minimap_run() {
+    let text = "x".repeat(30);
+    let mut group = editor(&text, 10);
+    let editor = group.active_mut().unwrap();
+    let red = [200, 0, 0];
+    let (shown, runs) = editor.view_line_minimap_data(2, vec![(8, red)]);
+    assert_eq!(shown, "x".repeat(10));
+    assert_eq!(runs, vec![(10, red)]);
 }

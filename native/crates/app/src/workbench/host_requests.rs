@@ -79,7 +79,7 @@ impl Workbench {
     }
 
     pub(crate) fn set_host_decorations(&mut self, key: &str, mut decorations: Vec<TextDecoration>, cx: &mut Context<Self>) -> HostResult {
-        let stickiness = self.editors.decoration_types.get(key).map(|decoration_type| decoration_type.stickiness).unwrap_or_default();
+        let (stickiness, is_whole_line) = self.editors.decoration_types.get(key).map(|decoration_type| (decoration_type.stickiness, decoration_type.style(false).is_whole_line)).unwrap_or_default();
         let editor = self.editors.active_mut().expect("with_host_editor made it active");
         // textModel.ts `_validateRangeRelaxedNoAllocations`: an extension's range is kept inside the model and ordered,
         // its UTF-16 columns as chars.
@@ -95,6 +95,7 @@ impl Workbench {
             let (start, end) = (clamp(decoration.start), clamp(decoration.end));
             (decoration.start, decoration.end) = (start.min(end), start.max(end));
             decoration.stickiness = stickiness;
+            decoration.is_whole_line = is_whole_line;
         }
         drop(document);
         editor.text_decorations.retain(|decoration| decoration.key != key);
@@ -534,7 +535,7 @@ impl Workbench {
         if let Some(link) = resource.as_str() {
             // extHostApiCommands.ts lets only http and https strings through; the opener service shows them in the browser.
             if !matches!(link.split(':').next(), Some("http" | "https")) {
-                return Err(serialized_error(&format!("Unable to open '{link}'")));
+                return Err(serialized_error(&crate::nls::localize_args("vs/workbench/browser/parts/editor/editorPanes#editorOpenErrorDialog", "Unable to open '{0}'", &[link])));
             }
             drop(self.open_link(super::opener::Target::Text(link.to_owned()), super::opener::OpenOptions::default(), window, cx));
             return Ok(Value::Null);
@@ -747,7 +748,7 @@ fn snippet_variable(name: &str, editor: &OpenEditor, languages: &Languages, star
     }
 }
 
-fn saved_already(saved: bool) -> futures::channel::oneshot::Receiver<bool> {
+pub(super) fn saved_already(saved: bool) -> futures::channel::oneshot::Receiver<bool> {
     let (sender, receiver) = futures::channel::oneshot::channel();
     _ = sender.send(saved);
     receiver

@@ -1224,7 +1224,7 @@ impl OpenEditor {
             (decoration.start, decoration.end) = (clamp(decoration.start), clamp(decoration.end));
         }
         self.injected_text.sort_by_key(|injection| injection.position);
-        super::decoration_types::place_decoration_content(&self.text_decorations, &mut self.injected_text);
+        super::decoration_types::place_decoration_content(&self.text_decorations, lines, &mut self.injected_text);
         self.word_wrap.lines_changed_elsewhere(lines, &self.injected_text);
         self.shaped_lines.borrow_mut().clear();
         drop(model);
@@ -1291,7 +1291,6 @@ impl OpenEditor {
         self.track_markers(start, end, text);
         self.track_view_zones(start, end, text);
         self.track_injected_text(start, end, text);
-        self.track_text_decorations(start, end, end_of(start, text));
         for action in &mut self.auto_closed {
             action.track(start, end, end_of(start, text));
         }
@@ -1305,9 +1304,12 @@ impl OpenEditor {
         let start_byte = prefix.len();
         let joined = prefix + text + &suffix;
         lines.splice(start.line..=end.line, joined.split('\n').map(String::from));
+        drop(model);
+        self.track_text_decorations(start, end, end_of(start, text));
+        let mut model = self.model.borrow_mut();
         let inserted = text.split('\n').count();
         self.shaped_lines.borrow_mut().lines_replaced(start.line, end.line, inserted);
-        self.word_wrap.lines_replaced(lines, start.line, end.line, inserted, &self.injected_text);
+        self.word_wrap.lines_replaced(&model.document.lines, start.line, end.line, inserted, &self.injected_text);
         let document = &mut model.document;
         document.tokens.accept_edit(&document.lines, start.line, start_byte, &removed, text);
         model.semantic_tokens.accept_edit(&change);
