@@ -125,6 +125,7 @@ pub mod walkthrough_part;
 mod hover;
 pub(crate) mod host_requests;
 mod input_box_view;
+mod input_snippet;
 mod keybindings_editor_view;
 mod keyboard;
 mod markdown_document;
@@ -444,6 +445,7 @@ pub struct Workbench {
     code_editors: code_editors::CodeEditors,
     cursor_blink: std::cell::RefCell<editor_view::cursor_blink::CursorBlink>,
     unicode_highlight: unicode_highlight::UnicodeHighlight,
+    find_soon: model_events::FindSoon,
     unusual_line_terminators: unusual_line_terminators::UnusualLineTerminators,
     auto_save: auto_save::AutoSave,
     text_files: text_files::TextFiles,
@@ -920,6 +922,7 @@ impl Workbench {
             code_editors: Default::default(),
             cursor_blink: Default::default(),
             unicode_highlight: Default::default(),
+            find_soon: Default::default(),
             unusual_line_terminators: Default::default(),
             auto_save: Default::default(),
             text_files: Default::default(),
@@ -2000,6 +2003,13 @@ impl Workbench {
     /// The Explorer: title, then the folder's view with its tree, Outline and Timeline as panes.
     fn side_bar_view(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let foreground = self.foreground_or("sideBar.foreground");
+        // A container the side bar shows but `layout_view_panes` has not laid out (it is in another part now, or its
+        // extension is gone) draws an empty side bar for this frame rather than abort the app (rscode crash report).
+        if let SideBarView::Contributed(id) | SideBarView::Generated(id) = self.side_bar_view
+            && !self.panes_laid_out(view_locations::pane_container(id))
+        {
+            return self.side_bar_frame();
+        }
         if let SideBarView::Contributed(id) = self.side_bar_view {
             return self.contributed_side_bar(id, window, cx);
         }
