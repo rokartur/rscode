@@ -1183,7 +1183,10 @@ impl Platform for LinuxPlatform {
         self.connection.borrow().read_from_clipboard()
     }
 
-    fn add_recent_document(&self, _path: &Path) {}
+    #[cfg(any(feature = "wayland", feature = "x11"))]
+    fn add_recent_document(&self, path: &Path) {
+        super::recent_documents::add(path);
+    }
 }
 
 /// Opens `target` with the first of the desktop's launchers that succeeds. Returns whether one

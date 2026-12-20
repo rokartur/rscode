@@ -575,6 +575,11 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     // `noRecentEntry` keep them out.
     if !no_recent_entry && !args.iter().any(|arg| arg == "--skip-add-to-recently-opened") {
         add_recently_opened(&mut shared_storage.lock().unwrap(), workspace.as_ref(), files.open.iter().map(|file| file.path.as_path()));
+        // workspacesHistoryMainService.ts `updateMacOSRecentDocuments`: `app.addRecentDocument` with the workspace or
+        // folder, which the dock lists. On Linux GPUI writes the desktop's recent documents (recently-used.xbel).
+        if let Some(path) = recent_document(workspace.as_ref()) {
+            cx.add_recent_document(path);
+        }
     }
     let workspace_trust = workspace_trust::WorkspaceTrust::new(shared_storage.clone(), workspace_trust::Startup {
         // workspaceTrust.ts isWorkspaceTrustEnabled: only an explicit false turns the setting off.
@@ -1000,6 +1005,17 @@ fn a_finder_launch_restores_the_last_session_only_with_preserve() {
     assert_eq!(restored_with("preserve"), [folder]);
     assert_eq!(restored_with("all"), []);
     std::fs::remove_dir_all(&user_data).unwrap();
+}
+
+/// The workspace file or the local folder a window opened, which the platform's recent documents remember; none for an
+/// untitled workspace or a folder of another scheme.
+fn recent_document(workspace: Option<&Workspace>) -> Option<&Path> {
+    let workspace = workspace?;
+    match &workspace.file {
+        Some(file) if config::workspace::is_untitled_workspace(file) => None,
+        Some(file) => Some(file.as_path()),
+        None => workspace.folders.first()?.local_path(),
+    }
 }
 
 /// windowsMainService.ts `open` with `addRecentlyOpened`: the window's folder or workspace and its file.
