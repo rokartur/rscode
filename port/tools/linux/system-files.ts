@@ -17,9 +17,7 @@ export function fill(product: Record<string, string>, text: string, executable?:
 		.replaceAll('@@URLPROTOCOL@@', product.urlProtocol);
 }
 
-// Not upstream (port/notes.md "Open With for folders"): the main entry also takes folders (`inode/directory`), as
-// VSCodium's code.desktop does, so file managers offer RSCode in a folder's Open With menu. Only the first MimeType line,
-// the [Desktop Entry] group's: the URL handler entry is left as upstream's.
+// Not upstream (port/notes.md "Open With for folders"): folders in the main entry's MimeType, as VSCodium's code.desktop.
 export function openFolders(desktop: string) {
 	return desktop.replace(/^MimeType=/m, 'MimeType=inode/directory;');
 }
