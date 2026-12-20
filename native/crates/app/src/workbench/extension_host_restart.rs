@@ -6,7 +6,6 @@
 use std::time::{Duration, Instant};
 
 use crate::nls::localize_key;
-use config::configuration::Overrides;
 use exthost::WakingSender;
 use exthost::extension_development::ExtensionDevelopment;
 use exthost::extension_management::add_user_extensions;
@@ -197,14 +196,10 @@ impl Workbench {
                 &developed,
                 self.extensions_viewlet.bisect.as_ref(),
                 virtual_workspace.as_ref(),
+                self.untrusted().as_ref(),
             )
         };
         installed.retain(|extension| !disabled.contains(&extension.id));
-        if !self.workspace_trust.is_trusted() {
-            let configured = self.settings.lock().unwrap().get_value(Some("extensions.supportUntrustedWorkspaces"), &Overrides::default()).unwrap_or_default();
-            let workspace = self.workspace().cloned();
-            installed.retain(|extension| !crate::workspace_trust::disabled_when_untrusted(extension, workspace.as_ref(), &configured));
-        }
         installed
     }
 

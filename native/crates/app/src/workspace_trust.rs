@@ -338,6 +338,13 @@ fn remove_trailing_separator(path: &str) -> &str {
     }
 }
 
+/// What `disabled_when_untrusted` reads of an untrusted window.
+pub struct Untrusted<'a> {
+    pub workspace: Option<&'a Workspace>,
+    /// The `extensions.supportUntrustedWorkspaces` value.
+    pub configured: Value,
+}
+
 /// extensionEnablementService.ts `_isDisabledByWorkspaceTrust` in an untrusted window: an extension inside the
 /// workspace, or one whose `getExtensionUntrustedWorkspaceSupportType` is `false`. `configured` is the
 /// `extensions.supportUntrustedWorkspaces` setting; the product overrides none. `filterEnabledExtensions` never

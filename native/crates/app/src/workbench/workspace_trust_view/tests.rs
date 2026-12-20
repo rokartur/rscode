@@ -256,3 +256,89 @@ fn trusting_a_folder_from_an_empty_window_keeps_its_stored_answer(cx: &mut TestA
     let (trusted, stored) = workbench.read_with(cx, |workbench, _| (workbench.workspace_trust.is_trusted(), workbench.workspace_storage.lock().unwrap().get("memento/workspaceTrust").map(str::to_owned)));
     assert_eq!((trusted, stored.as_deref()), (false, Some(memento)));
 }
+
+/// A Restricted Mode window with no folder, its installed `extensions` (the ones it may run are running) and what the
+/// host is sent.
+fn restricted_window<'a>(name: &str, extensions: &[(&str, Value)], cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), std::env::temp_dir().join(format!("rscode-restricted-{name}-{}", std::process::id())), None)));
+    let installed = extensions.iter().map(|(id, description)| ScannedExtension { id: (*id).into(), location: PathBuf::from("/extensions").join(id), description: description.clone().into() }).collect();
+    let (sender, messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(sender), cx);
+        workbench.extensions_viewlet.builtins = installed;
+        workbench.workspace_trust = trust_on(&workbench, Arc::new(Mutex::new(storage::Storage::in_memory())), None);
+        workbench.extensions = workbench.extensions_to_run();
+        workbench.rescan_installed_extensions();
+        workbench
+    });
+    while messages.try_recv().is_ok() {}
+    (workbench, cx, messages)
+}
+
+/// The extensions the window starts and stops in the host.
+fn deltas(messages: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) -> Vec<(Vec<String>, Vec<String>)> {
+    let delta = |message: crate::host_sync::HostMessage| match message.extensions {
+        Some((Job::Delta(to_add, to_remove), _)) => Some((to_add.iter().map(|extension| extension.id.clone()).collect(), to_remove)),
+        _ => None,
+    };
+    messages.try_iter().filter_map(delta).collect()
+}
+
+fn supports_restricted_mode() -> Value {
+    json!({ "main": "./extension.js", "capabilities": { "untrustedWorkspaces": { "supported": true } } })
+}
+
+/// rscode#1304: restarting the host cannot start what Restricted Mode disables, nor what depends on it.
+#[gpui::test]
+fn extensions_restricted_mode_disables_offer_no_restart(cx: &mut TestAppContext) {
+    let mut dependent = supports_restricted_mode();
+    dependent["extensionDependencies"] = json!(["pub.code"]);
+    let extensions = [("pub.code", json!({ "main": "./extension.js" })), ("pub.dependent", dependent), ("pub.safe", supports_restricted_mode())];
+    let (workbench, cx, _) = restricted_window("restart", &extensions, cx);
+    let rows = |workbench: &Workbench| -> Vec<(String, bool, bool, bool)> {
+        let restart = |extension: &crate::extensions_model::Extension| workbench.extension_buttons(extension, false).iter().any(|button| button.command == "workbench.action.restartExtensionHost");
+        workbench.local_extensions().iter().map(|extension| (extension.identifier().id, extension.enablement.is_enabled(), extension.running, restart(extension))).collect()
+    };
+    assert_eq!(workbench.read_with(cx, |workbench, _| rows(workbench)), [("pub.code".into(), false, false, false), ("pub.dependent".into(), false, false, false), ("pub.safe".into(), true, true, false)]);
+
+    // In a trusted window the same extensions are enabled, so the two that do not run need the restart.
+    workbench.update(cx, |workbench, _| workbench.workspace_trust.set_workspace_trust(true, &mut workbench.workspace_storage.lock().unwrap(), false).unwrap());
+    assert_eq!(workbench.read_with(cx, |workbench, _| rows(workbench)), [("pub.code".into(), true, false, true), ("pub.dependent".into(), true, false, true), ("pub.safe".into(), true, true, false)]);
+}
+
+#[gpui::test]
+fn enabling_an_extension_in_restricted_mode_starts_only_that_one(cx: &mut TestAppContext) {
+    let extensions = [("pub.code", json!({ "main": "./extension.js" })), ("pub.safe", supports_restricted_mode())];
+    let (workbench, cx, messages) = restricted_window("enable", &extensions, cx);
+    for command in ["extensions.disableGlobally", "extensions.enableGlobally"] {
+        drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, vec![json!("pub.safe")], window, cx)));
+        cx.run_until_parked();
+        workbench.update(cx, |workbench, _| workbench.extensions = if command == "extensions.disableGlobally" { Vec::new() } else { workbench.extensions_to_run() });
+    }
+    assert_eq!(deltas(&messages), [(vec![], vec!["pub.safe".to_owned()]), (vec!["pub.safe".to_owned()], vec![])]);
+}
+
+/// extensionEnablementService.ts `setEnablement`: enabling what Restricted Mode disables asks for workspace trust and
+/// stores nothing; Disable All leaves it alone.
+#[gpui::test]
+fn enabling_an_extension_restricted_mode_disables_asks_for_trust(cx: &mut TestAppContext) {
+    let extensions = [("pub.code", json!({ "main": "./extension.js" })), ("pub.safe", supports_restricted_mode())];
+    let (workbench, cx, messages) = restricted_window("ask", &extensions, cx);
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("workbench.extensions.action.disableAll", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    let disabled = |workbench: &Workbench, id: &str| workbench.is_disabled_globally(&crate::extension_enablement::Identifier { id: id.into(), uuid: None });
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!((disabled(workbench, "pub.code"), disabled(workbench, "pub.safe")), (false, true));
+        assert!(workbench.workspace_trust.requests.is_empty());
+    });
+    while messages.try_recv().is_ok() {}
+
+    drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("extensions.enableGlobally", vec![json!("pub.code")], window, cx)));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.workspace_trust.requests.len()), 1);
+    assert_eq!(deltas(&messages), [], "nothing starts before the answer");
+    workbench.update_in(cx, |workbench, window, cx| workbench.set_workspace_trust(true, window, cx));
+    cx.run_until_parked();
+    assert_eq!(deltas(&messages), [(vec!["pub.code".to_owned()], vec![])]);
+}

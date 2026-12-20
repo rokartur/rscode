@@ -117,8 +117,8 @@ fn missing_dependencies_offer_reload_enable_or_install(cx: &mut TestAppContext) 
         )
     );
 
-    workbench.update(cx, |workbench, cx| {
-        drop(workbench.set_extension_enablement(&["pub.dep".into()], EnablementState::DisabledGlobally, cx));
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.set_extension_enablement(&["pub.dep".into()], EnablementState::DisabledGlobally, window, cx));
         // The enablement change rescans the installed list from disk, where the test extension is not.
         workbench.extensions_viewlet.installed.push(dependency());
     });

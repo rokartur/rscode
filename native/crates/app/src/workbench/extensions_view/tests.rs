@@ -219,7 +219,7 @@ fn the_command_line_flags_disable_extensions_at_startup() {
         exthost::scan::scan_extension(&folder, is_builtin).unwrap()
     };
     let extensions = [scan("one", false), scan("two", false), scan("builtin", true)];
-    let disabled = |disabled_in_env: &[String], disable_all: bool| disabled_at_startup(&extensions, &mut storage::Storage::in_memory(), None, disabled_in_env, disable_all, &[], None, None);
+    let disabled = |disabled_in_env: &[String], disable_all: bool| disabled_at_startup(&extensions, &mut storage::Storage::in_memory(), None, disabled_in_env, disable_all, &[], None, None, None);
     assert!(disabled(&[], false).is_empty(), "no flag leaves every extension enabled");
     assert_eq!(disabled(&[], true), ["test.one", "test.two"], "--disable-extensions keeps the built-in extensions");
     assert_eq!(disabled(&["test.TWO".to_owned()], false), ["test.two"], "--disable-extension matches the id ignoring case");

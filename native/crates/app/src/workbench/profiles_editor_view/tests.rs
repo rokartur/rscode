@@ -75,3 +75,25 @@ fn import_actions_translate_without_changing_the_profile_url() {
     assert_eq!(from_url.description.as_deref(), Some("Importuj z adresu URL"));
     assert_eq!(file.label, "Wybierz plik...");
 }
+
+/// extensionsResource.ts `getLocalExtensions`: a profile keeps what the user disabled, not what Restricted Mode does.
+#[gpui::test]
+fn a_profile_leaves_out_what_restricted_mode_disables(cx: &mut TestAppContext) {
+    let data = profiles_service("restricted", cx);
+    let window = cx.update(|cx| open_window(WindowRequest::default(), cx));
+    let exported = window
+        .update(cx, |workbench, window, cx| {
+            let builtin = |id: &str| exthost::scan::ScannedExtension { id: id.into(), location: data.join(id), description: json!({ "main": "./extension.js", "isBuiltin": true }).into() };
+            workbench.extensions_viewlet.builtins = vec![builtin("pub.restricted"), builtin("pub.disabled")];
+            workbench.extensions_viewlet.user = Some(exthost::extension_management::UserExtensions::new(data.join("extensions"), "1.148.0"));
+            workbench.rescan_installed_extensions();
+            drop(workbench.execute_command("extensions.disableGlobally", vec![json!("pub.disabled")], window, cx));
+            let startup = crate::workspace_trust::Startup { enabled: true, workspace: None, empty_window_trusted: false, workspace_storage: &mut storage::Storage::in_memory(), user_data: &data };
+            workbench.workspace_trust = crate::workspace_trust::WorkspaceTrust::new(std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory())), startup);
+            let current = workbench.user_data_profiles.state.as_ref().unwrap().current.clone();
+            workbench.profile_extensions(&current)
+        })
+        .unwrap();
+    let ids: Vec<_> = exported.iter().map(|extension| extension["identifier"]["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["pub.disabled"]);
+}

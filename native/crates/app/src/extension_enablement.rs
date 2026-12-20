@@ -17,6 +17,7 @@ pub enum EnablementState {
     DisabledByInvalidExtension,
     DisabledByExtensionDependency,
     DisabledByVirtualWorkspace,
+    DisabledByTrustRequirement,
     DisabledGlobally,
     DisabledWorkspace,
     EnabledGlobally,
@@ -58,6 +59,8 @@ pub struct EnablementInput<'a> {
     pub is_valid: bool,
     /// `getExtensionVirtualWorkspaceSupportType`.
     pub virtual_workspace_support: VirtualWorkspaceSupport,
+    /// `_isDisabledByWorkspaceTrust`.
+    pub disabled_by_trust: bool,
 }
 
 /// `ExtensionVirtualWorkspaceSupportType`.
@@ -111,7 +114,7 @@ impl Enablement<'_> {
         identifiers(self.profile, DISABLED_EXTENSIONS_STORAGE_PATH).iter().any(|e| e.same(identifier))
     }
 
-    /// `_computeEnablementState` for `extensions[index]`, without malicious, allowlist, trust,
+    /// `_computeEnablementState` for `extensions[index]`, without malicious, allowlist,
     /// extension kind and sessions window states the port has no source for.
     pub fn state(&self, extensions: &[EnablementInput], index: usize) -> EnablementState {
         self.compute(extensions, index, &mut Vec::new())
@@ -129,6 +132,9 @@ impl Enablement<'_> {
         }
         if self.virtual_workspace && extension.virtual_workspace_support == VirtualWorkspaceSupport::Unsupported {
             return EnablementState::DisabledByVirtualWorkspace;
+        }
+        if enabled && extension.disabled_by_trust {
+            return EnablementState::DisabledByTrustRequirement;
         }
         if enabled && self.disabled_by_dependency(extensions, index, visiting) {
             return EnablementState::DisabledByExtensionDependency;
@@ -179,13 +185,11 @@ impl Enablement<'_> {
     }
 
     /// `setEnablement` for one extension and the disabled dependencies and pack members an enable takes along
-    /// (`getExtensionsToEnableRecursively`). Answers the indexes whose user state changed.
+    /// (`getExtensionsToEnableRecursively`). Answers the indexes whose user state changed; an extension that waits for
+    /// workspace trust keeps its user state (`needs_trust`).
     pub fn set_enablement(&mut self, extensions: &[EnablementInput], index: usize, new_state: EnablementState) -> Result<Vec<usize>, String> {
         let workspace = matches!(new_state, EnablementState::DisabledWorkspace | EnablementState::EnabledWorkspace);
-        let mut targets = vec![index];
-        if new_state.is_enabled() {
-            self.add_to_enable_recursively(extensions, &mut targets);
-        }
+        let mut targets = self.targets(extensions, index, new_state);
         for &target in &targets {
             if workspace && self.workspace.is_none() {
                 return Err(localize_key(Some("vs/workbench/services/extensionManagement/browser/extensionEnablementService#noWorkspace"), "No workspace.").into_owned());
@@ -194,7 +198,21 @@ impl Enablement<'_> {
                 return Err(error);
             }
         }
+        targets.retain(|&target| self.state(extensions, target) != EnablementState::DisabledByTrustRequirement);
         Ok(targets.into_iter().filter(|&target| self.set_user_state(&extensions[target].identifier, new_state)).collect())
+    }
+
+    /// Whether `set_enablement` with the same arguments has to ask for workspace trust (`requestWorkspaceTrust`).
+    pub fn needs_trust(&self, extensions: &[EnablementInput], index: usize, new_state: EnablementState) -> bool {
+        self.targets(extensions, index, new_state).into_iter().any(|target| self.state(extensions, target) == EnablementState::DisabledByTrustRequirement)
+    }
+
+    fn targets(&self, extensions: &[EnablementInput], index: usize, new_state: EnablementState) -> Vec<usize> {
+        let mut targets = vec![index];
+        if new_state.is_enabled() {
+            self.add_to_enable_recursively(extensions, &mut targets);
+        }
+        targets
     }
 
     fn add_to_enable_recursively(&self, extensions: &[EnablementInput], targets: &mut Vec<usize>) {

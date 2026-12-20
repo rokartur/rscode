@@ -6,7 +6,7 @@ use storage::Storage;
 use super::*;
 
 fn input<'a>(id: &str, manifest: &'a Value) -> EnablementInput<'a> {
-    EnablementInput { identifier: Identifier { id: id.into(), uuid: None }, manifest, disabled_in_env: false, enabled_in_env: false, is_valid: true, virtual_workspace_support: VirtualWorkspaceSupport::Supported }
+    EnablementInput { identifier: Identifier { id: id.into(), uuid: None }, manifest, disabled_in_env: false, enabled_in_env: false, is_valid: true, virtual_workspace_support: VirtualWorkspaceSupport::Supported, disabled_by_trust: false }
 }
 
 struct Fixture {
@@ -174,4 +174,28 @@ fn identifiers_match_by_uuid_first() {
     assert!(a.same(&Identifier { id: "PUB.A".into(), uuid: None }));
     assert!(!a.same(&Identifier { id: "pub.a".into(), uuid: Some("2".into()) }));
     assert!(a.same(&Identifier { id: "pub.renamed".into(), uuid: Some("1".into()) }));
+}
+
+#[test]
+fn an_untrusted_window_disables_what_needs_trust_and_what_depends_on_it() {
+    let (manifest, dependent, pack) = (json!({}), json!({ "extensionDependencies": ["pub.code"] }), json!({ "extensionPack": ["pub.code"] }));
+    let mut extensions = [input("pub.code", &manifest), input("pub.dependent", &dependent), input("pub.pack", &pack)];
+    extensions[0].disabled_by_trust = true;
+    let mut fixture = Fixture::new();
+    let mut enablement = fixture.enablement();
+    assert_eq!(enablement.state(&extensions, 0), EnablementState::DisabledByTrustRequirement);
+    assert_eq!(enablement.state(&extensions, 1), EnablementState::DisabledByExtensionDependency);
+    assert_eq!(enablement.cannot_change(&extensions, 0), None, "trust is asked for instead");
+    assert!(enablement.cannot_change(&extensions, 1).is_some());
+
+    // An enable takes the pack member along, which waits for trust with its user state as it was.
+    assert!(enablement.needs_trust(&extensions, 2, EnablementState::EnabledWorkspace));
+    assert!(!enablement.needs_trust(&extensions, 2, EnablementState::DisabledWorkspace));
+    assert_eq!(enablement.set_enablement(&extensions, 2, EnablementState::EnabledWorkspace), Ok(vec![2]));
+    assert_eq!(enablement.user_state(&id("pub.code")), EnablementState::EnabledGlobally);
+
+    // What the user disabled stays the user's: the trust check is for enabled extensions (`_computeEnablementState`).
+    enablement.set_user_state(&id("pub.code"), EnablementState::DisabledGlobally);
+    assert_eq!(enablement.state(&extensions, 0), EnablementState::DisabledGlobally);
+    assert!(!enablement.needs_trust(&extensions, 0, EnablementState::EnabledGlobally));
 }

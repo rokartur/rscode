@@ -503,7 +503,7 @@ impl Workbench {
             }
             extensions.push(entry);
         }
-        let disabled = self.local_extensions().into_iter().filter(|extension| extension.is_builtin() && !extension.enablement.is_enabled());
+        let disabled = self.local_extensions().into_iter().filter(|extension| extension.is_builtin() && self.is_disabled_globally(&extension.identifier()));
         for extension in disabled {
             extensions.push(json!({ "identifier": { "id": extension.identifier().id.to_lowercase() }, "displayName": extension.display_name(), "disabled": true }));
         }
