@@ -373,12 +373,20 @@ impl OpenEditor {
         let text = &document.lines[start.line];
         let word_pattern = document.word_pattern.as_deref().unwrap_or(&super::in_place_replace::DEFAULT_WORD_REGEXP);
         let word = super::smart_select::pattern_word_at(word_pattern, text, start.column).filter(|word| start.line == end.line && word.start <= start.column && end.column <= word.end);
-        let highlights = match word {
-            Some(range) => super::word_occurrences(&document.lines, &text.chars().skip(range.start).take(range.len()).collect::<String>()),
-            None => Vec::new(),
-        };
+        let word = word.map(|range| text.chars().skip(range.start).take(range.len()).collect::<String>());
         drop(document);
-        self.highlights = highlights;
+        let Some(word) = word else {
+            self.highlights = Vec::new();
+            return;
+        };
+        let version = self.text_model().version_id;
+        if let Some((_, _, found)) = self.word_query.as_ref().filter(|(queried, queried_word, _)| *queried == version && *queried_word == word) {
+            self.highlights = found.clone();
+            return;
+        }
+        let found = super::word_occurrences(&self.document().lines, &word);
+        self.highlights = found.clone();
+        self.word_query = Some((version, word, found));
     }
 
     /// `getPlainTextToCopy`: each selection in document order; with `emptySelectionClipboard` an empty one
@@ -1188,7 +1196,7 @@ impl OpenEditor {
             (decoration.start, decoration.end) = (clamp(decoration.start), clamp(decoration.end));
         }
         self.injected_text.sort_by_key(|injection| injection.position);
-        super::decoration_types::place_decoration_content(&self.text_decorations, &mut self.injected_text);
+        super::decoration_types::place_decoration_content(&self.text_decorations, lines, &mut self.injected_text);
         self.word_wrap.lines_changed_elsewhere(lines, &self.injected_text);
         drop(model);
         self.seen_version = version;
@@ -1254,7 +1262,6 @@ impl OpenEditor {
         self.track_markers(start, end, text);
         self.track_view_zones(start, end, text);
         self.track_injected_text(start, end, text);
-        self.track_text_decorations(start, end, end_of(start, text));
         for action in &mut self.auto_closed {
             action.track(start, end, end_of(start, text));
         }
@@ -1268,7 +1275,10 @@ impl OpenEditor {
         let start_byte = prefix.len();
         let joined = prefix + text + &suffix;
         lines.splice(start.line..=end.line, joined.split('\n').map(String::from));
-        self.word_wrap.lines_replaced(lines, start.line, end.line, text.split('\n').count(), &self.injected_text);
+        drop(model);
+        self.track_text_decorations(start, end, end_of(start, text));
+        let mut model = self.model.borrow_mut();
+        self.word_wrap.lines_replaced(&model.document.lines, start.line, end.line, text.split('\n').count(), &self.injected_text);
         let document = &mut model.document;
         document.tokens.accept_edit(&document.lines, start.line, start_byte, &removed, text);
         model.semantic_tokens.accept_edit(&change);
@@ -1574,6 +1584,7 @@ pub(super) mod tests {
             block_comment: None,
             tokens: Default::default(),
             too_large_for_tokenization: false,
+            too_large_for_syncing: false,
             open_error: None,
         };
         let mut group = EditorGroup::default();

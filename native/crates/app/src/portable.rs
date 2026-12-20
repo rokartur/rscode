@@ -24,10 +24,13 @@ pub fn extensions_folder(user_data: &Path) -> PathBuf {
 /// Decides portable mode once, after `product::load` (`packaged`: a packaged app, not a checkout run):
 /// `VSCODE_PORTABLE` is set to the data folder for the extension host and the processes it starts (and removed
 /// otherwise), and `data/tmp` becomes the temp folder when it exists.
-pub fn configure(packaged: bool) -> Option<&'static Path> {
+///
+/// # Safety
+/// Call only during single-threaded startup, before other threads can read the environment.
+pub(super) unsafe fn configure(packaged: bool) -> Option<&'static Path> {
     let data = DATA.get_or_init(|| {
         let default = packaged.then(|| std::env::current_exe().ok().and_then(|exe| default_data(&exe, product::get("portable").as_str(), product::get("applicationName").as_str()))).flatten();
-        portable_data(std::env::var_os("VSCODE_PORTABLE").map(PathBuf::from), default, !product::get("target").is_null())
+        portable_data(std::env::var_os("VSCODE_PORTABLE").filter(|path| !path.is_empty()).map(PathBuf::from), default, !product::get("target").is_null())
     });
     let temp = data.as_ref().map(|data| data.join("tmp")).filter(|temp| temp.exists());
     // SAFETY: called from main before launch::listen starts the launch thread: no other thread exists yet.

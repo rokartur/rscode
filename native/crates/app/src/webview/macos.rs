@@ -20,7 +20,7 @@ use objc2_foundation::{NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObjec
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKScriptMessage, WKScriptMessageHandler, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::{BRIDGE_SCRIPT, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, Resources, Response, Webview};
+use super::{BRIDGE_SCRIPT, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, Resources, Response, Webview, is_host_page};
 
 /// The native view of a webview, which `place` shows.
 pub type View = Retained<WKWebView>;
@@ -186,7 +186,8 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     unsafe { configuration.preferences().setElementFullscreenEnabled(true) };
     // SAFETY: a getter on the configuration made above, on the main thread.
     let content = unsafe { configuration.userContentController() };
-    let bridge = MessageHandler::new(mtm, resources);
+    let origin = url::Url::parse(&url).expect("host page URL").origin();
+    let bridge = MessageHandler::new(mtm, resources, origin);
     // SAFETY: main thread; the controller retains `bridge` and the script, and MESSAGE_HANDLER is added once per configuration.
     unsafe {
         content.addScriptMessageHandler_name(ProtocolObject::from_ref(&*bridge), &NSString::from_str(MESSAGE_HANDLER));
@@ -201,8 +202,8 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     unsafe {
         // The page background shows until the host page paints, as the transparent iframe does upstream.
         view.setValue_forKey(Some(no), &NSString::from_str("drawsBackground"));
-        view.setInspectable(true);
     }
+    set_inspectable(&view);
 
     let url = objc2_foundation::NSURL::URLWithString(&NSString::from_str(&url)).expect("host page URL");
     let request = objc2_foundation::NSURLRequest::requestWithURL(&url);
@@ -222,6 +223,18 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     unsafe { store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(Some(&NSString::from_str("http-loopback-only")), Some(&NSString::from_str(HTTP_LOOPBACK_ONLY_RULES)), Some(&loaded)) };
     // The scheme and message handlers are retained by the configuration the view copied.
     view
+}
+
+/// Lets Safari's Web Inspector attach to `view`. WKWebView has `setInspectable:` from macOS 13.3 (WKWebView.h), and the
+/// app runs from 13.0, where the message raises an unrecognized selector exception that ends the app (rscode#351,
+/// rscode#353); there the view stays inspectable through `open_inspector` only.
+fn set_inspectable(view: &NSObject) {
+    if !view.respondsToSelector(sel!(setInspectable:)) {
+        return;
+    }
+    // SAFETY: the object answers `setInspectable:`, WKWebView's `- (void)setInspectable:(BOOL)`; a view is on the main
+    // thread (`web_view` holds a MainThreadMarker).
+    unsafe { msg_send![view, setInspectable: true] }
 }
 
 impl Drop for Native {
@@ -397,7 +410,7 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "CodeGpuiWebviewMessageHandler"]
-    #[ivars = Rc<Resources>]
+    #[ivars = MessageState]
     struct MessageHandler;
 
     // SAFETY: the superclass is NSObject, which implements NSObjectProtocol.
@@ -407,17 +420,30 @@ define_class!(
     unsafe impl WKScriptMessageHandler for MessageHandler {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
+            // SAFETY: WebKit passes a valid message; `frameInfo` and its `request` are retained objects it keeps alive.
+            let (main_frame, url) = unsafe {
+                let frame = message.frameInfo();
+                (frame.isMainFrame(), frame.request().URL())
+            };
+            if !main_frame || !url.and_then(|url| url.absoluteString()).is_some_and(|url| is_host_page(&self.ivars().origin, &url.to_string())) {
+                return;
+            }
             // SAFETY: WebKit passes a valid message; `body` returns a retained object.
             let body = unsafe { message.body() };
             let Ok(text) = body.downcast::<NSString>() else { return };
-            self.ivars().receive(&text.to_string());
+            self.ivars().resources.receive(&text.to_string());
         }
     }
 );
 
+struct MessageState {
+    resources: Rc<Resources>,
+    origin: url::Origin,
+}
+
 impl MessageHandler {
-    fn new(mtm: MainThreadMarker, resources: Rc<Resources>) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(resources);
+    fn new(mtm: MainThreadMarker, resources: Rc<Resources>, origin: url::Origin) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(MessageState { resources, origin });
         // SAFETY: `init` of NSObject on the object allocated above, whose ivars are set.
         unsafe { msg_send![super(this), init] }
     }
@@ -553,4 +579,28 @@ extern "C-unwind" fn handles_url_scheme(class: &AnyClass, selector: Sel, scheme:
     // SAFETY: the original implementation of the same method.
     let original: extern "C-unwind" fn(&AnyClass, Sel, &NSString) -> Bool = unsafe { std::mem::transmute(original) };
     original(class, selector, scheme)
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2::runtime::NSObject;
+    use objc2::{ClassType, sel};
+    use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
+    use objc2_web_kit::WKWebView;
+
+    use super::set_inspectable;
+
+    /// WKWebView on macOS 13.0 to 13.2 has no `setInspectable:`, as a plain NSObject has none: the message would raise
+    /// and abort the test (rscode#351, rscode#353).
+    #[test]
+    fn set_inspectable_skips_a_view_without_the_selector() {
+        set_inspectable(&NSObject::new());
+    }
+
+    /// The check keeps remote inspection on from macOS 13.3, where WKWebView has the selector.
+    #[test]
+    fn web_view_has_set_inspectable_from_macos_13_3() {
+        let from_13_3 = NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion { majorVersion: 13, minorVersion: 3, patchVersion: 0 });
+        assert_eq!(WKWebView::class().instance_method(sel!(setInspectable:)).is_some(), from_13_3);
+    }
 }
