@@ -44,7 +44,7 @@ jobs:
           ARCH: ${{ matrix.arch }}
           PRERELEASE: ${{ ((github.ref_type == 'tag' && endsWith(github.ref, '-insider')) || (github.ref_type != 'tag' && inputs.prerelease)) && '1' || '' }}
           STAGE_MACOS: '1'
-        run: port/tools/package-app
+        run: port/tools/macos/package-app
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned-darwin-${{ matrix.arch }}
@@ -77,7 +77,7 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-        run: port/tools/macos-sign
+        run: port/tools/macos/macos-sign
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: darwin-arm64
@@ -92,5 +92,30 @@ jobs:
           path: |
             release/x64/*.zip
             release/x64/*.json
+          compression-level: 0
+          if-no-files-found: error
+
+  disk-image:
+    needs: sign
+    runs-on: macos-26
+    strategy:
+      matrix:
+        arch: [arm64, x64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: darwin-${{ matrix.arch }}
+          path: release
+      - name: Build and verify disk image from signed update ZIP
+        run: |
+          command -v uvx >/dev/null || brew install uv
+          port/tools/macos/release-dmg release/RSCode-*-darwin-${{ matrix.arch }}.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: darwin-${{ matrix.arch }}-dmg
+          path: release/*.dmg
           compression-level: 0
           if-no-files-found: error

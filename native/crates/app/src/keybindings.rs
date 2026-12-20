@@ -890,13 +890,13 @@ pub fn user_settings_fuzzy_equals(a: &str, b: &str) -> bool {
 /// preferences.contribution.ts gives `editor.action.defineKeybinding` the condition
 /// `resource == <the profile's keybindings.json>`; the reference's exports froze the exporting profile's temp file in
 /// it, so the port puts its own user keybindings.json URI in its place.
-pub fn with_keybindings_resource(when: Option<Expr>, resource: &str) -> Option<Expr> {
-    const FILE: &str = "/User/keybindings.json'";
-    let serialized = when?.serialize();
-    let Some(start) = serialized.find("'vscode-userdata:") else { return Expr::deserialize(&serialized) };
-    let Some(length) = serialized[start..].find(FILE) else { return Expr::deserialize(&serialized) };
-    let end = start + length + FILE.len();
-    Expr::deserialize(&format!("{}'{resource}'{}", &serialized[..start], &serialized[end..]))
+pub fn with_keybindings_resource(when: &mut Option<Expr>, resource: &str) -> bool {
+    let Some(Expr::Equals(key, Value::String(uri))) = when else { return false };
+    if key != "resource" || !uri.starts_with("vscode-userdata:") || !uri.ends_with("/User/keybindings.json") || uri == resource {
+        return false;
+    }
+    resource.clone_into(uri);
+    true
 }
 
 /// One `{ key, command, when, args }` rule of keybindings.json or the default table.
@@ -918,7 +918,7 @@ fn rule_item(rule: &Value, key: &str, is_default: bool) -> Option<Item> {
 }
 
 /// The workbench's default keybindings on `os`: the reference's own `--export-default-keybindings` output without the
-/// built-in extensions' rows, which come from `contributes.keybindings` here (port/tools/default-keybindings). Rows
+/// built-in extensions' rows, which come from `contributes.keybindings` here (port/tools/generate/default-keybindings). Rows
 /// without a weight sort below every extension rule (weights under 300); the rest carry their `KeybindingWeight`.
 fn default_table(os: Os) -> &'static str {
     match os {
@@ -951,6 +951,10 @@ fn parse_default_table(os: Os) -> (Vec<Item>, Vec<Weighted>) {
     let mut items = Vec::new();
     let mut weighted = Vec::new();
     for row in &rows {
+        // windowActions.ts binds these to window-wide scaling, which GPUI cannot apply.
+        if matches!(row["command"].as_str(), Some("workbench.action.zoomIn" | "workbench.action.zoomOut" | "workbench.action.zoomReset")) {
+            continue;
+        }
         let item = rule_item(row, row["key"].as_str().expect("every default row has a key"), true).expect("every default row has a command");
         match row.get("weight").and_then(Value::as_u64) {
             None => items.push(item),

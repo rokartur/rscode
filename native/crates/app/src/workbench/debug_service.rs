@@ -395,7 +395,7 @@ impl Workbench {
         if send_to_sessions && !change.session_only {
             let ids: Vec<String> = self.debug.sessions.iter().map(|session| session.id.clone()).collect();
             for id in ids {
-                self.send_all_breakpoints(&id, cx);
+                self.send_all_breakpoints(&id, &change.removed_uris, cx);
             }
         }
         self.update_breakpoints_hint(cx);
@@ -457,9 +457,11 @@ impl Workbench {
     /// The launch.json of a workspace folder (`Launch.getConfig`: the folder's value of the `launch` setting).
     pub(crate) fn folder_launch(&self, folder: &std::path::Path) -> Launch {
         let settings = self.settings.lock().unwrap();
-        let overrides = config::configuration::Overrides { resource: Some(folder), override_identifier: None };
-        let inspected = settings.configuration.inspect("launch", &overrides);
-        Launch::from_section(inspected.workspace_folder.value.or(inspected.workspace.value).as_ref())
+        Launch::from_section(settings.configuration.folder_or_workspace_value("launch", folder))
+    }
+
+    pub(super) fn has_launch_configuration(&self) -> bool {
+        self.workspace().is_some_and(|workspace| Launch::has_configuration(workspace, &self.settings.lock().unwrap().configuration))
     }
 
     pub(crate) fn workspace_folders(&self) -> Vec<PathBuf> {
@@ -603,7 +605,7 @@ impl Workbench {
 
     /// debugSession.ts `onDidInitialize`: breakpoints, then `configurationDone`, then the threads.
     fn session_initialized(&mut self, session_id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let sent = self.send_all_breakpoints(&session_id, cx);
+        let sent = self.send_all_breakpoints(&session_id, &[], cx);
         cx.spawn_in(window, async move |this, cx| {
             for reply in sent {
                 let _ = reply.await;
@@ -624,14 +626,15 @@ impl Workbench {
     }
 
     /// debugService.ts `sendAllBreakpoints` for one session: sources per file, then functions, data and exceptions.
-    pub(crate) fn send_all_breakpoints(&mut self, session_id: &str, cx: &mut Context<Self>) -> Vec<Reply> {
+    /// `cleared` files are sent too, with no breakpoints once their last one is gone.
+    pub(crate) fn send_all_breakpoints(&mut self, session_id: &str, cleared: &[String], cx: &mut Context<Self>) -> Vec<Reply> {
         let Some(session) = self.debug.session(session_id) else { return Vec::new() };
         if session.no_debug() || !session.initialized {
             return Vec::new();
         }
         let capabilities = session.capabilities.clone();
         let activated = self.debug.model.breakpoints_activated;
-        let mut uris: Vec<String> = Vec::new();
+        let mut uris = cleared.to_vec();
         for breakpoint in &self.debug.model.breakpoints {
             if !uris.contains(&breakpoint.uri_string()) {
                 uris.push(breakpoint.uri_string());

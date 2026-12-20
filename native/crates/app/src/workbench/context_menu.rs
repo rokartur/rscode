@@ -49,6 +49,9 @@ pub(super) struct MenuLevel {
     pub(super) parent: Option<usize>,
 }
 
+/// An `Action`'s `run`: what a menu item does in place of running its command.
+pub(super) type ItemRun = std::rc::Rc<dyn Fn(&mut Workbench, &mut Window, &mut Context<Workbench>)>;
+
 pub struct ContextMenu {
     /// The root menu and its open submenus; keys go to the last.
     pub(super) levels: Vec<MenuLevel>,
@@ -64,6 +67,8 @@ pub struct ContextMenu {
     mouse_up_enabled: bool,
     /// `menuActionOptions.arg` and `getActionsContext`, passed to the command that runs.
     pub(super) args: Vec<Value>,
+    /// The items that run an action of their own instead of their command (an `Action` with a `run`), by item id.
+    pub(super) item_runs: HashMap<String, ItemRun>,
     /// A split button's dropdown: the workspace storage key that remembers the command run from it
     /// (`DropdownWithDefaultActionViewItem`'s `onWillRun`).
     pub(super) primary_action_storage_key: Option<String>,
@@ -89,6 +94,12 @@ pub struct ContextMenu {
     _enable_mouse_up: Task<()>,
     _blur: Subscription,
     _window_deactivated: Subscription,
+}
+
+impl ContextMenu {
+    fn action(&self, level: usize, index: usize) -> Option<&MenuAction> {
+        self.levels.get(level)?.actions.get(index)
+    }
 }
 
 impl Workbench {
@@ -159,6 +170,7 @@ impl Workbench {
             alt: window.modifiers().alt,
             mouse_up_enabled: false,
             args,
+            item_runs: HashMap::new(),
             primary_action_storage_key: None,
             remember_primary_action: false,
             add_tab_button: None,
@@ -276,6 +288,10 @@ impl Workbench {
     /// pointer went back to its item.
     fn context_menu_hover(&mut self, level: usize, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.context_menu.as_mut() else { return };
+        // A row of the last frame whose submenu closed or changed since.
+        if index.is_some_and(|index| menu.action(level, index).is_none()) {
+            return;
+        }
         menu.keyboard_navigation = false;
         for (at, open) in menu.levels.iter_mut().enumerate() {
             if at >= level {
@@ -421,16 +437,19 @@ impl Workbench {
     /// `ActionRunner.run`: a disabled item does nothing; else the menu hides and the command runs with its args.
     pub(super) fn run_context_menu_item(&mut self, level: usize, index: usize, alt: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.context_menu.as_ref() else { return };
-        if opens_beside(&menu.levels[level].actions[index]) {
+        // None for a row of the last frame whose submenu closed or changed since.
+        let Some(action) = menu.action(level, index) else { return };
+        if opens_beside(action) {
             // `SubmenuMenuActionViewItem.onClick`: a click opens the submenu.
             return self.open_context_submenu(level, index, true, window, cx);
         }
-        let MenuAction::Command { id, enabled: true, alt: alt_command, .. } = &menu.levels[level].actions[index] else { return };
+        let MenuAction::Command { id, enabled: true, alt: alt_command, .. } = action else { return };
         let id = match alt_command {
             Some((alt_id, _)) if alt => alt_id.clone(),
             _ => id.clone(),
         };
         let args = menu.args.clone();
+        let item_run = menu.item_runs.get(&id).cloned();
         if let Some(key) = menu.primary_action_storage_key.as_ref().filter(|_| menu.remember_primary_action) {
             self.workspace_storage.lock().unwrap().set(key, id.clone());
         }
@@ -443,10 +462,18 @@ impl Workbench {
         self.hide_context_menu(window, cx);
         self.extensions_viewlet.menu_store = menu_store;
         self.appearance_editor.menu_terminal = menu_terminal;
-        let outcome = self.execute_command(&id, args, window, cx);
+        let outcome = match item_run {
+            Some(run) => {
+                run(self, window, cx);
+                None
+            }
+            None => Some(self.execute_command(&id, args, window, cx)),
+        };
         self.extensions_viewlet.menu_store = None;
         self.appearance_editor.menu_terminal = None;
-        super::keyboard::report_failure(outcome, cx);
+        if let Some(outcome) = outcome {
+            super::keyboard::report_failure(outcome, cx);
+        }
     }
 
     /// The menu over a block that takes every mouse down outside it and hides the menu (`blockMouse`).
@@ -618,7 +645,7 @@ impl Workbench {
             .children(menu.first_description.filter(|_| level == 0 && index == 0).map(|description| div().flex_none().opacity(0.7).child(description)))
             .child(trailing)
             .on_mouse_move(cx.listener(move |workbench, _, window, cx| {
-                if workbench.context_menu.as_ref().is_some_and(|menu| menu.levels[level].focused != Some(index) || menu.keyboard_navigation) {
+                if workbench.context_menu.as_ref().is_some_and(|menu| menu.levels.get(level).is_some_and(|open| open.focused != Some(index)) || menu.keyboard_navigation) {
                     workbench.context_menu_hover(level, Some(index), window, cx);
                 }
             }))

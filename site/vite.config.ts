@@ -1,16 +1,27 @@
+import { copyFileSync, writeFileSync } from "node:fs";
+
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
 
 import { brandingFiles } from "./branding-files.ts";
+import { origin, publicPaths, sitemap } from "./src/seo.ts";
 
+const publicDir = brandingFiles();
+copyFileSync("install.py", `${publicDir}/install`);
+copyFileSync("install.py", `${publicDir}/install.py`);
+writeFileSync(
+  `${publicDir}/robots.txt`,
+  `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`,
+);
+writeFileSync(`${publicDir}/sitemap.xml`, sitemap());
 export default defineConfig({
-  publicDir: brandingFiles(),
+  publicDir,
   plugins: [
     tailwindcss(),
     tanstackStart({
-      pages: [{ path: "/" }, { path: "/branding" }, { path: "/404" }],
+      pages: [...publicPaths, "/404/"].map((path) => ({ path })),
       prerender: { enabled: true, crawlLinks: false, failOnError: true },
     }),
     viteReact(),
