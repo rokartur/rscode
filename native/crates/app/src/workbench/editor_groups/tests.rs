@@ -236,6 +236,27 @@ fn open_editor_at_index_commands_select_the_numbered_tab(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn recent_editor_navigation_keeps_group_and_window_stacks_separate(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("recent-scope", &["a.txt", "b.txt", "c.txt"], cx);
+    run(&workbench, "workbench.action.moveEditorToNextGroup", cx);
+    for (command, expected) in [
+        ("openPreviousRecentlyUsedEditor", Some("b.txt")),
+        ("openNextRecentlyUsedEditorInGroup", Some("b.txt")),
+        ("openNextRecentlyUsedEditor", Some("c.txt")),
+        ("openPreviousRecentlyUsedEditor", Some("b.txt")),
+        ("openPreviousRecentlyUsedEditorInGroup", Some("a.txt")),
+        ("openNextRecentlyUsedEditor", Some("a.txt")),
+        ("openNextRecentlyUsedEditorInGroup", Some("b.txt")),
+        ("focusThirdEditorGroup", None),
+        ("openPreviousRecentlyUsedEditorInGroup", None),
+    ] {
+        run(&workbench, &format!("workbench.action.{command}"), cx);
+        let active = workbench.read_with(cx, |workbench, _| workbench.editors.active_tab().map(|editor| editor.document().name()));
+        assert_eq!(active.as_deref(), expected, "{command}");
+    }
+}
+
+#[gpui::test]
 fn reopen_closed_editor_brings_back_the_last_closed_file(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("reopen", &["a.txt", "b.txt"], cx);
     run(&workbench, "workbench.action.closeActiveEditor", cx);
@@ -329,6 +350,23 @@ fn close_editors_in_other_groups_leaves_the_active_group(cx: &mut TestAppContext
     // CloseAllEditorsAction empties every group; the emptied ones close.
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-\\"));
     run(&workbench, "workbench.action.closeAllEditors", cx);
+    assert_eq!(groups(&workbench, cx), (vec![Vec::<String>::new()], 0));
+}
+
+/// editorActions.ts `CloseAllEditorGroupsAction` (Ctrl+K Ctrl+Shift+W): every group closes all its editors, a
+/// sticky one too (Close All Editors keeps it), and the emptied groups go but one.
+#[gpui::test]
+fn close_all_editor_groups_closes_the_sticky_editors_too(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("close-all-groups", &["a.txt", "b.txt"], cx);
+    run(&workbench, "workbench.action.pinEditor", cx);
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-\\"));
+    cx.run_until_parked();
+    assert_eq!(groups(&workbench, cx).0.len(), 2);
+    run(&workbench, "workbench.action.closeAllEditors", cx);
+    assert_eq!(groups(&workbench, cx).0, vec![vec!["b.txt".to_string()]], "Close All Editors keeps the sticky editor");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-\\"));
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-shift-w"));
+    cx.run_until_parked();
     assert_eq!(groups(&workbench, cx), (vec![Vec::<String>::new()], 0));
 }
 
@@ -1045,5 +1083,42 @@ fn a_click_on_a_tab_of_an_earlier_frame_acts_on_the_editor_it_drew(cx: &mut Test
     press(last, MouseButton::Left, 2, cx);
     press(last, MouseButton::Middle, 1, cx);
     workbench.read_with(cx, |workbench, _| assert_eq!((name(workbench), workbench.editors.editors.len()), ("b.txt".to_string(), 1)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// editorGroupView.ts: an empty group has no editor for the wheel to scroll. A restored group left empty (a custom
+/// editor that did not come back) crashed on a wheel notch over it while another group was active (rscode#1186).
+#[gpui::test]
+fn the_wheel_over_an_empty_inactive_group_does_nothing(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-groups-wheel-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.editor.closeEmptyGroups": false }"#).unwrap();
+    std::fs::write(dir.join("a.txt"), "hello world").unwrap();
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.open_file(dir.join("a.txt"), true, window, cx);
+        workbench
+    });
+    cx.run_until_parked();
+    run(&workbench, "workbench.action.splitEditor", cx);
+    run(&workbench, "workbench.action.closeActiveEditor", cx);
+    run(&workbench, "workbench.action.focusPreviousGroup", cx);
+    let (left, right) = workbench.read_with(cx, |workbench, _| (workbench.groups_in_grid_order()[0], workbench.groups_in_grid_order()[1]));
+    let left_id = workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.editors.id, left, "the left group is active");
+        assert!(workbench.editors.group_tabs(right).0.is_empty(), "the right group is empty");
+        workbench.editors.active().unwrap().model_id
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let bounds = cx.debug_bounds(format!("text-area-{left_id}").leak()).unwrap();
+    let over_right = gpui::point(bounds.right() + bounds.size.width / 2., bounds.center().y);
+    cx.simulate_event(gpui::ScrollEvent { position: over_right, delta: gpui::ScrollDelta::Lines(gpui::point(0., -3.)), ..Default::default() });
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.id, left, "the wheel leaves the active group"));
     std::fs::remove_dir_all(dir).unwrap();
 }

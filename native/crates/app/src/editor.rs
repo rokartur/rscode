@@ -34,6 +34,7 @@ mod comment;
 pub(crate) mod cursor;
 pub mod drag_and_drop;
 mod edit;
+mod utf16_offsets;
 #[cfg(test)]
 pub(crate) use edit::tests::editor as test_editor;
 pub mod edit_stack;
@@ -626,6 +627,11 @@ fn overflowing_char_count(count: usize) -> String {
     }
 }
 
+/// Whether `line` holds only tabs and printable ASCII bytes, whose drawn width matches `column_x` 1:1.
+pub fn is_basic_ascii_line(line: &str) -> bool {
+    line.is_ascii() && line.bytes().all(|byte| byte == b'\t' || (0x20..=0x7E).contains(&byte))
+}
+
 /// The visible column of char `column` (`visibleColumn` of `_renderLine`): tabs expanded to the next tab stop.
 pub fn visible_column(line: &str, column: usize, tab_size: usize) -> usize {
     line.chars().take(column).fold(0, |visible, c| visible + char_columns(c, visible, tab_size))
@@ -650,6 +656,16 @@ pub fn logical_visible_column(line: &str, column: usize, tab_size: usize) -> usi
 /// viewLineRenderer.ts `isControlCharacter` past C0 and DEL: the bidi format characters, drawn as `[U+XXXX]`.
 pub fn is_bidi_format_character(c: char) -> bool {
     matches!(c as u32, 0x202A..=0x202E | 0x2066..=0x2069 | 0x200E..=0x200F | 0x061C)
+}
+
+/// Arabic/Hebrew RTL ranges whose shaped visual glyph X runs opposite to logical char offsets.
+pub fn is_rtl_char(c: char) -> bool {
+    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
+}
+
+/// Whether `line` uses shaped cluster layout: non-ASCII LTR scripts only (RTL lines stay on logical columns until BiDi layout is supported).
+pub fn needs_shaping_text(line: &str) -> bool {
+    !is_basic_ascii_line(line) && !line.chars().any(is_rtl_char)
 }
 
 /// The format characters a font draws without an advance: the zero width space, non-joiner and joiner, and the word
@@ -763,6 +779,8 @@ pub fn push_drawn_char(out: &mut String, c: char, visible: usize, tab_size: usiz
 /// its indent guides, its marker decorations. Every editor of the resource shares it.
 pub struct TextModel {
     pub document: TextDocument,
+    /// Updated with `document.lines` by `OpenEditor::replace`.
+    utf16_offsets: utf16_offsets::Utf16Offsets,
     /// `getVersionId`: 1 when opened, one more per content change.
     pub version_id: u32,
     pub(crate) history: History,
@@ -863,6 +881,8 @@ pub struct OpenEditor {
     /// cursor.ts `_autoClosedActions`.
     auto_closed: Vec<auto_closing::AutoClosedAction>,
     pub word_wrap: word_wrap::WordWrap,
+    /// Cached shaped model boundary coordinates (in columns) for visible non-ASCII lines.
+    pub(super) shaped_lines: RefCell<injected_text::ShapedLineCache>,
     /// The text this editor injects between the model's chars (inlay hints, color boxes), by position.
     pub injected_text: Vec<injected_text::InjectedText>,
     /// The `cursorStyle` and `lineNumbers` an extension set with `TextEditor.options` (`codeEditor.updateOptions`),
@@ -888,10 +908,25 @@ const HOST_REFERENCE_MAX_LENGTH: usize = 80 * 1024 * 1024;
 const HOST_REFERENCE_MAX_COUNT: usize = 50;
 
 impl TextModel {
+    fn offset_at(&self, position: Position) -> usize {
+        self.utf16_offsets.line_start(position.line, self.document.eol.len()) + utf16_column(&self.document.lines[position.line], position.column)
+    }
+
+    fn position_at(&self, offset: usize) -> Position {
+        let (line, column) = self.utf16_offsets.line_and_column(offset, self.document.eol.len());
+        Position::new(line, char_column(&self.document.lines[line], column))
+    }
+
     /// `BoundModelReferenceCollection.add` with `getValueLength`.
     pub fn add_host_reference(&mut self, opened: Instant) {
         self.host_reference = Some(opened);
         self.host_reference_length = self.document.lines.iter().map(String::len).sum::<usize>() + self.document.lines.len().saturating_sub(1) * self.document.eol.len();
+    }
+
+    /// The replaces made since `version`, as (start, end, new end), or `None` when the log no longer reaches back.
+    pub(crate) fn edits_since(&self, version: u32) -> Option<impl Iterator<Item = (Position, Position, Position)> + '_> {
+        let logged = version == self.version_id || self.edits.first().is_some_and(|(first, ..)| *first <= version);
+        logged.then(|| self.edits.iter().filter(move |(edit_version, ..)| *edit_version >= version).map(|&(_, start, end, new_end, _)| (start, end, new_end)))
     }
 }
 
@@ -899,7 +934,8 @@ impl OpenEditor {
     fn new(document: TextDocument, preview: bool, model_id: u32, undo_redo: edit_stack::UndoService) -> Self {
         let indentation = document.indentation;
         let guides = indent_guides(&document.lines, indentation.tab_size, indentation.indent_size(), document.off_side);
-        let model = TextModel { document, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, host_reference_length: 0, associated_file: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default() };
+        let utf16_offsets = utf16_offsets::Utf16Offsets::new(&document.lines);
+        let model = TextModel { document, utf16_offsets, version_id: 1, history: History::default(), undo_redo, initial_undo_redo_snapshot: None, guides, host_reference: None, host_reference_length: 0, associated_file: false, preferred_name: None, markers: Vec::new(), markers_truncated: false, edits: Vec::new(), custom_document_dirty: false, semantic_tokens: Default::default() };
         Self::of_model(Rc::new(RefCell::new(model)), preview, model_id)
     }
 
@@ -909,7 +945,7 @@ impl OpenEditor {
             let model = model.borrow();
             (model.version_id, word_wrap::WordWrap::new(&model.document.lines, model.document.too_large_for_tokenization))
         };
-        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, auto_closed: Vec::new(), word_wrap, text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
+        let mut editor = OpenEditor { seen_version, model, preview, sticky: false, model_id, selections: vec![Selection::default()], cursor_changed: false, last_added: 0, leftovers: Vec::new(), past_injections: None, column_select: None, selection_start: None, smart_select: None, cursor_states: Default::default(), highlights: Vec::new(), word_query: None, value_set_replacement: None, selection_anchor: None, folding: FoldingModel::default(), syntax_folding: false, folded_imports: false, folding_stale: false, sticky_model: Default::default(), folding_limit: folding::MAX_FOLDING_REGIONS_FOR_INDENT, folding_limited: None, sticky_outline: None, scroll: Scroll::default(), max_line_width: 0., view_zones: Vec::new(), snippet_session: None, auto_closed: Vec::new(), word_wrap, shaped_lines: RefCell::default(), text_decorations: Vec::new(), injected_text: Vec::new(), cursor_style_override: None, line_numbers_override: None, peek_preview: None };
         editor.refresh_highlights();
         editor.refresh_folding_ranges();
         editor
@@ -1904,8 +1940,16 @@ impl EditorGroup {
         }
         let uri = editor.document().uri_string();
         if let Some(state) = self.view_states.load(&uri) {
-            editor.restore_view_state(&state, self.viewport);
+            // The group's viewport may still hold the previous editor's `scrollBeyondLastLine`; clamp with this one's.
+            let viewport = Viewport { scroll_beyond_last_line: self.scroll_beyond_last_line(editor), ..self.viewport };
+            editor.restore_view_state(&state, viewport);
         }
+    }
+
+    /// `editor.scrollBeyondLastLine` for `editor` (with its language block); file restore has no forced-off kinds.
+    fn scroll_beyond_last_line(&self, editor: &OpenEditor) -> bool {
+        let Some(settings) = &self.disposed.settings else { return true };
+        crate::workbench::editor_options::SCROLL_BEYOND_LAST_LINE.read(&settings.lock().unwrap(), editor)
     }
 
     pub fn pin(&mut self, index: usize) {

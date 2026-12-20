@@ -104,7 +104,9 @@ impl Workbench {
                 let state = workbench.window_state(window, cx);
                 cx.set_global(LastClosedWindow(Some(state)));
 
-                // On Windows and Linux, closing the last window quits the app. Save state now.
+                // On Windows and Linux the app quits once the last window closed, so the state is written here, as
+                // windowsStateHandler.ts `saveWindowsState` writes it on the main lifecycle's `onWillShutdown`
+                // (rscode#378, rscode#453). The next start reopens it with `window.restoreWindows`.
                 if !cfg!(target_os = "macos") {
                     save_windows_state(cx);
                 }
@@ -276,9 +278,9 @@ async fn before_shutdown(workbench: &WeakEntity<Workbench>, reason: ShutdownReas
     if super::workspace_editing::save_untitled_before_shutdown(workbench, reason, cx).await {
         return true;
     }
-    let _ = workbench.update(cx, |workbench, _| workbench.suspend_backups(true));
+    let _ = workbench.update(cx, |workbench, cx| workbench.suspend_backups(true, cx));
     let veto = backup_tracker_before_shutdown(workbench, reason, cx).await;
-    let _ = workbench.update(cx, |workbench, _| workbench.suspend_backups(false));
+    let _ = workbench.update(cx, |workbench, cx| workbench.suspend_backups(false, cx));
     veto
 }
 
@@ -351,8 +353,11 @@ async fn backup_tracker_before_shutdown(workbench: &WeakEntity<Workbench>, reaso
     // An error saving is left to the steps below, as `doSaveAllBeforeShutdown` errors are only logged.
     futures::future::join_all(auto_saves).await;
     // `joinBackups`: a backup still being written lands before this one or the discard below.
-    let Ok(operations) = workbench.update(cx, |workbench, _| workbench.lifecycle.backups.take_operations()) else { return false };
-    futures::future::join_all(operations).await;
+    let Ok((text, documents)) = workbench.update(cx, |workbench, _| {
+        let backups = &mut workbench.lifecycle.backups;
+        (backups.text_operations(), backups.take_operations())
+    }) else { return false };
+    futures::future::join(futures::future::join_all(text), futures::future::join_all(documents)).await;
     let backed_up = workbench.update(cx, |workbench, cx| {
         if workbench.modified_working_copy_names().is_empty() {
             workbench.discard_all_backups();

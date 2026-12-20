@@ -409,6 +409,12 @@ impl Workbench {
                 self.expect_another_chord(chord, window, cx);
                 self.log_keybinding(if in_chord_mode { "+ Continuing multi-chord mode..." } else { "+ Entering multi-chord mode..." });
             }
+            // coreCommands.ts: the command acts on the code editor with the focus. In an input the port draws itself the key
+            // is the input's own, where the command would act on the active editor.
+            Resolution::KbFound { command, .. } if !in_chord_mode && is_text_command(&command) && self.focused_input(window).is_some() => {
+                self.log_keybinding(&format!("+ Leaving {command} to the focused input."));
+                return false;
+            }
             Resolution::KbFound { command, args, bubble } if !command.is_empty() => {
                 if in_chord_mode {
                     self.leave_chord_mode(cx);
@@ -671,11 +677,18 @@ impl Workbench {
         // simpleCommentEditor.ts `ctxCommentEditorFocused`.
         let comment_editor = self.editors.active().is_some_and(|editor| editor.document().scheme == super::comments::INPUT_SCHEME);
         context.insert("commentEditorFocused".into(), json!(editor_focused && comment_editor));
+        // codeEditorWidget.ts `editorSimpleInput`: the comment reply editor is the port's one `isSimpleWidget` code
+        // editor (simpleCommentEditor.ts).
+        context.insert("editorSimpleInput".into(), json!(editor_focused && comment_editor));
         // commentThreadWidget.ts `CommentContextKeys.commentFocused`: the focus is in a thread's comments.
         context.insert("commentFocused".into(), json!(self.comments.thread_focus.is_focused(window)));
         // walkThroughPart.ts WALK_THROUGH_FOCUS: the page's content element, not one of its editors, has the focus.
         if self.playground_focused(window) {
             context.insert("interactivePlaygroundFocus".into(), json!(true));
+        }
+        // gettingStarted.ts `inWelcomeContext`, set in the page's scoped context: the Welcome page has the focus.
+        if self.welcome_page_focused(window) {
+            context.insert("inWelcome".into(), json!(true));
         }
         if editor_focused {
             // contextkeys.ts `InputFocusedContext`: the editor's textarea is an editable element.
@@ -692,7 +705,13 @@ impl Workbench {
             context.insert("quickInputAlignment".into(), json!(alignment));
         }
         // views.ts `FocusedViewContext` is '' while no view has focus, so `focusedView != ''` is false then.
-        context.insert("focusedView".into(), json!(self.focused_movable_view(window).unwrap_or_default()));
+        let focused_view = self.focused_movable_view(window);
+        context.insert("focusedView".into(), json!(focused_view.unwrap_or_default()));
+        // contextkeys.ts `PanelFocusContext`: the focus is in the panel part. A terminal editor shares the terminal
+        // view's focus but sits in the editor part.
+        let terminal_editor_focused = self.terminal_view.active_editor.is_some() && self.terminal_view.focus.is_focused(window);
+        let panel_focused = self.focused_part_but_editor(focused_view, window) == Some(Some(super::part_navigation::FocusPart::Panel));
+        context.insert("panelFocus".into(), json!(panel_focused && !terminal_editor_focused));
         context.insert("statusBarFocused".into(), json!(self.status_bar_focus.is_focused(window)));
         self.editor_groups_context(&mut context);
         self.auxiliary_window_context(window, &mut context);
@@ -734,7 +753,8 @@ impl Workbench {
             context.insert("breadcrumbsPossible".into(), json!(breadcrumbs_possible));
             context.insert("breadcrumbsVisible".into(), json!(self.breadcrumbs_visible(editor)));
             context.insert("breadcrumbsActive".into(), json!(self.breadcrumbs_active(window)));
-            context.insert("breadcrumbsHasSymbols".into(), json!(breadcrumbs_possible && !self.breadcrumb_symbols(editor).is_empty()));
+            // The merge result's path is navigable without adding outline work to key dispatch.
+            context.insert("breadcrumbsHasSymbols".into(), json!(breadcrumbs_possible && self.editors.active_merge().is_none() && !self.breadcrumb_symbols(editor).is_empty()));
             let pane = match editor.document().scheme.as_str() {
                 _ if self.playground_active() => "workbench.editor.walkThroughPart",
                 super::welcome_page::WALKTHROUGH_SCHEME => "gettingStartedPage",
@@ -778,6 +798,10 @@ impl Workbench {
             self.debug_hover_context(window, &mut context);
             context.insert("editorHoverVisible".into(), json!(self.content_hover_visible()));
             context.insert("editorHoverFocused".into(), json!(self.content_hover_focused(window)));
+            // wordHighlighter.ts `ctxHasWordHighlights`: the editor shows word highlights.
+            context.insert("hasWordHighlights".into(), json!(!editor.highlights.is_empty()));
+            // debugEditorContribution.ts `CONTEXT_EXCEPTION_WIDGET_VISIBLE`: the exception widget shows in this editor.
+            context.insert("exceptionWidgetVisible".into(), json!(self.debug_view.exception.as_ref().is_some_and(|widget| widget.model_uri == editor.document().uri_string())));
             self.suggest_context(&mut context);
             self.snippet_context(&mut context);
             self.tab_completion_context(&mut context);
@@ -860,6 +884,7 @@ impl Workbench {
         }
         self.scm_key_context(window, &mut context);
         self.debug_context(window, &mut context);
+        self.input_snippet_context(window, &mut context);
         self.testing_service_context(&mut context);
         self.testing_results_list_context(window, &mut context);
         self.testing_continuous_context(&mut context);
@@ -946,6 +971,15 @@ impl Workbench {
         });
         self.commands.register("_extensionTests.getLogLevel", |workbench, _, _, _| Outcome::Ready(Ok(Value::from(crate::output::log_level_name(workbench.output.log_level)))));
     }
+}
+
+/// The commands bound under `textInputFocus` that move the cursor, edit or scroll in the focused code editor (coreCommands.ts,
+/// cursorUndo.ts, wordOperations.ts, wordPartOperations.ts, linesOperations.ts, multicursor.ts).
+fn is_text_command(command: &str) -> bool {
+    command.starts_with("cursor")
+        || ["deleteAll", "deleteWord", "scrollLine", "scrollPage"].iter().any(|prefix| command.starts_with(prefix))
+        || matches!(command, "deleteLeft" | "deleteRight" | "lineBreakInsert" | "expandLineSelection" | "cancelSelection" | "removeSecondaryCursors")
+        || matches!(command, "editor.action.deleteLines" | "editor.action.transposeLetters" | "editor.action.organizeImports" | "editor.action.autoFix" | "editor.action.quickFix" | "editor.action.refactor")
 }
 
 /// GPUI reports a modifier key once, as a keystroke with no modifiers when it goes up with no other key pressed while
