@@ -27,21 +27,22 @@
 ## Coverage
 
 <!-- coverage:start -->
-![652 of 678 items done. 416 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
+![655 of 682 items done. 416 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
 
-The [ledger](port/ledger.md) tracks 442 parts and 236 milestone tasks. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 156 parts left out by design.
+The [ledger](port/ledger.md) tracks 442 parts and 240 milestone tasks. 1 work item is still open: 1 for Windows. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 156 parts left out by design.
 
 <details><summary>26 parts with open gaps · Area and milestone details</summary>
 
 Each part counts once, even when several issues describe its gaps.
 
-- `workbench/contrib/webview` · 9 gaps · [#595](https://github.com/rokartur/rscode/issues/595), [#444](https://github.com/rokartur/rscode/issues/444), [#414](https://github.com/rokartur/rscode/issues/414), [#402](https://github.com/rokartur/rscode/issues/402), [#864](https://github.com/rokartur/rscode/issues/864), [#366](https://github.com/rokartur/rscode/issues/366), [#14](https://github.com/rokartur/rscode/issues/14)
+- `workbench/contrib/webview` · 8 gaps · [#595](https://github.com/rokartur/rscode/issues/595), [#444](https://github.com/rokartur/rscode/issues/444), [#414](https://github.com/rokartur/rscode/issues/414), [#402](https://github.com/rokartur/rscode/issues/402), [#864](https://github.com/rokartur/rscode/issues/864), [#366](https://github.com/rokartur/rscode/issues/366)
 - `editor/browser` · 5 gaps · [#526](https://github.com/rokartur/rscode/issues/526), [#477](https://github.com/rokartur/rscode/issues/477), [#455](https://github.com/rokartur/rscode/issues/455), [#421](https://github.com/rokartur/rscode/issues/421), [#420](https://github.com/rokartur/rscode/issues/420)
 - `platform/globalKeybindings` · 2 gaps
 - `workbench/contrib/codeEditor` · 2 gaps · [#370](https://github.com/rokartur/rscode/issues/370), [#326](https://github.com/rokartur/rscode/issues/326)
 - `workbench/contrib/scm` · 2 gaps
 - `workbench/parts/editor` · 2 gaps · [#601](https://github.com/rokartur/rscode/issues/601), [#341](https://github.com/rokartur/rscode/issues/341)
 - `workbench/parts/titlebar` · 2 gaps · [#282](https://github.com/rokartur/rscode/issues/282), [#564](https://github.com/rokartur/rscode/issues/564)
+- `workbench/services/views` · 2 gaps · [#464](https://github.com/rokartur/rscode/issues/464), [#634](https://github.com/rokartur/rscode/issues/634)
 - `extension/typescript-language-features` · 1 gap · [#422](https://github.com/rokartur/rscode/issues/422)
 - `mainthread/MainThreadTextEditors` · 1 gap · [#601](https://github.com/rokartur/rscode/issues/601)
 - `mainthread/MainThreadTreeViews` · 1 gap · [#241](https://github.com/rokartur/rscode/issues/241)
@@ -60,7 +61,6 @@ Each part counts once, even when several issues describe its gaps.
 - `workbench/services/history` · 1 gap · [#173](https://github.com/rokartur/rscode/issues/173)
 - `workbench/services/storage` · 1 gap · [#240](https://github.com/rokartur/rscode/issues/240)
 - `workbench/services/textfile` · 1 gap · [#719](https://github.com/rokartur/rscode/issues/719)
-- `workbench/services/views` · 1 gap · [#464](https://github.com/rokartur/rscode/issues/464)
 
 **Parts by area**
 
@@ -79,8 +79,8 @@ Each part counts once, even when several issues describe its gaps.
 
 **Milestone tasks**
 
-- M23 Linux · 35 of 35 done
-- M24 Windows · 36 of 36 done
+- M24 Windows · 36 of 37 done
+- M23 Linux · 38 of 38 done
 - M21 uplift · 54 of 54 done
 - M29 uplift · 72 of 72 done
 - M33 uplift · 39 of 39 done
@@ -123,9 +123,9 @@ The [offline inventory](port/tools/translation/readme-translation.ts) compares t
 
 ## Cost
 
-Available logs for Claude Code, Codex and Antigravity cover 149,399 model calls across 2,027 sessions from November 23 to December 16, 2026. The [estimated cost by tool and model](port/results/project/cost.md) totals **$10,726** at OpenRouter list prices.
+Available logs for Claude Code, Codex and Antigravity cover 159,058 model calls across 2,349 sessions from November 23 to December 20, 2026. The [estimated cost by tool and model](port/results/project/cost.md) totals **$11,251** at OpenRouter list prices.
 
-![Reading 18.1 billion cached tokens cost $3,653. At the full input price the same tokens would cost $74,018.](port/assets/cost.svg)
+![Reading 19.0 billion cached tokens cost $3,973. At the full input price the same tokens would cost $80,427.](port/assets/cost.svg)
 
 ## Download
 
@@ -143,6 +143,8 @@ The [interactive installer](site/install.py) detects your operating system and C
 ```sh
 curl -fsSL https://rscode.app/install | python3 -I -
 ```
+
+On Linux, the installer supports APT on Debian 13+ and Ubuntu 24.04+, DNF on Fedora, and AppImage without Nix.
 
 **Windows PowerShell**
 
@@ -250,3 +252,10 @@ native/target/release/rscode
 [Apache-2.0](LICENSE.txt): the port by Artur Rok, derived from VS Code by Microsoft, whose MIT notice [NOTICE.txt](NOTICE.txt) keeps. Third-party notices: VS Code's `ThirdPartyNotices.txt` in `upstream/`, which the packaged app ships with the licenses of the packages it adds.
 
 <sub>Not affiliated with Microsoft. Visual Studio Code is a trademark of Microsoft.</sub>
+
+<a href="https://www.star-history.com/?repos=rokartur%2Frscode&amp;type=date&amp;legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=rokartur/rscode&amp;type=date&amp;legend=top-left&amp;theme=dark">
+    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=rokartur/rscode&amp;type=date&amp;legend=top-left">
+  </picture>
+</a>
