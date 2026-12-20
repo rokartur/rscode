@@ -48,7 +48,7 @@ impl Workbench {
         }
         // `openEditorAtIndex(accessor, editorIndex)`: a number argument, the active editor's group.
         self.commands.register(OPEN_EDITOR_AT_INDEX, |workbench, args, window, cx| {
-            let index = args.first().and_then(Value::as_u64).map(|index| index as usize);
+            let index = args.first().and_then(Value::as_f64).filter(|index| *index >= 0. && index.fract() == 0.).map(|index| index as usize);
             workbench.open_editor_at_index(index, window, cx);
             Outcome::done()
         });
