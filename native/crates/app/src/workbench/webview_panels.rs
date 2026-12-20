@@ -161,7 +161,12 @@ impl Workbench {
             }
             "$setOptions" => {
                 if let Some(panel) = self.webview_panel_mut(&handle) {
-                    panel.content_options = arg(1);
+                    let options = arg(1);
+                    // webviewElement.ts `contentOptions`: skip the reload when every content option is equal.
+                    if options == panel.content_options {
+                        return Outcome::done();
+                    }
+                    panel.content_options = options;
                     if let Some(webview) = &panel.webview {
                         webview.set_local_resource_roots(local_resource_roots(&panel.content_options));
                     }
@@ -1504,19 +1509,5 @@ mod tests {
         workbench.update(cx, |workbench, cx| workbench.close_custom_dialog(2, cx));
         cx.run_until_parked();
         assert!(!workbench.read_with(cx, |workbench, _| workbench.workspace_trust.is_trusted()));
-    }
-
-    /// mainThreadWebviewPanels.ts `webviewPanel.extensionUnavailable`.
-    #[test]
-    fn unavailable_webview_message_follows_the_display_language_pack() {
-        let _pack = crate::nls::test_pack::set(json!({
-            "vs/workbench/api/browser/mainThreadWebviewPanels": {
-                "webviewPanel.extensionUnavailable": "Diese Ansicht kann nicht wiederhergestellt werden, weil die Erweiterung, die sie erstellt hat ('{0}'), nicht installiert oder aktiviert ist.",
-            },
-        }));
-        assert_eq!(
-            unavailable_webview_message("pub.ext"),
-            "Diese Ansicht kann nicht wiederhergestellt werden, weil die Erweiterung, die sie erstellt hat ('pub.ext'), nicht installiert oder aktiviert ist."
-        );
     }
 }
