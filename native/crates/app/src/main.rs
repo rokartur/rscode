@@ -655,6 +655,12 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
                 workbench.register_window_log(window_logs.join("renderer.log"));
                 let home = home_dir().unwrap_or_default();
                 workbench.start_logs(output::log_levels::argv_file(&home), window_logs.parent().expect("a session folder").to_path_buf(), cx);
+                static LOG_ADAPTER: std::sync::Once = std::sync::Once::new();
+                LOG_ADAPTER.call_once(|| {
+                    if let Some((log, level, entry)) = gpu_log_entry(&workbench.output, || window.gpu_specs()) {
+                        cx.background_executor().spawn(async move { log.append(level, &entry) }).detach();
+                    }
+                });
                 workbench.skip_dialogs = development.as_ref().is_some_and(|development| development.tests_path.is_some());
                 workbench.refresh_keyboard_mapper();
                 workbench.extensions_viewlet.disabled_in_env = disabled_in_env.clone();
@@ -797,6 +803,47 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
 
 /// package.json `version`, with `-<quality>` on a build that is not stable (`insider`), as gulpfile.vscode.ts writes it.
 static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| version_for_quality(product::quality()));
+
+fn gpu_log_entry(output: &output::Output, probe: impl FnOnce() -> Option<gpui::GpuSpecs>) -> Option<(output::logger::LogFile, u8, String)> {
+    // Both levels use the same Window file. If neither is enabled, don't query the renderer.
+    let info = output.window_log_file(3);
+    let allow_info = info.is_some();
+    let file = info.or_else(|| output.window_log_file(4))?;
+    let specs = probe();
+    let (level, emulation) = match specs.as_ref().map(|specs| specs.is_software_emulated) {
+        Some(true) => (4, "yes (CPU)"),
+        _ if !allow_info => return None,
+        Some(false) => (3, "no"),
+        None => (3, "unknown"),
+    };
+    let name = specs.as_ref().map(|specs| specs.device_name.trim()).filter(|name| !name.is_empty()).unwrap_or("unknown");
+    Some((file, level, format!("Graphics adapter: {name:?}; software emulation: {emulation}")))
+}
+
+#[test]
+fn gpu_log_respects_window_level_before_probing() {
+    let mut output = output::Output::default();
+    output.register_window_log("renderer.log".into());
+    let specs = |name: &str, is_software_emulated| gpui::GpuSpecs { device_name: name.into(), is_software_emulated, ..Default::default() };
+    for (level, window_level, adapter, should_probe, expected) in [
+        (3, None, Some(specs("virgl", false)), true, Some((3, r#""virgl"; software emulation: no"#))),
+        (5, Some(4), Some(specs("llvmpipe", true)), true, Some((4, r#""llvmpipe"; software emulation: yes (CPU)"#))),
+        (4, None, Some(specs(" ", true)), true, Some((4, r#""unknown"; software emulation: yes (CPU)"#))),
+        (3, None, None, true, Some((3, r#""unknown"; software emulation: unknown"#))),
+        (4, None, Some(specs("virgl", false)), true, None),
+        (4, None, None, true, None),
+        (0, None, None, false, None),
+        (5, None, None, false, None),
+        (3, Some(0), None, false, None),
+    ] {
+        output.log_level = level;
+        output.loggers[0].log_level = window_level;
+        let mut probed = false;
+        let entry = gpu_log_entry(&output, || { probed = true; adapter });
+        assert_eq!(probed, should_probe, "global {level}, Window {window_level:?}");
+        assert_eq!(entry.map(|(_, level, message)| (level, message)), expected.map(|(level, detail)| (level, format!("Graphics adapter: {detail}"))));
+    }
+}
 
 /// A panic in an AppKit or Win32 callback cannot unwind and aborts the app, and the crash report has no message
 /// (rscode#539): the message and its backtrace go to the session's main.log too, as Electron's main process logs there.

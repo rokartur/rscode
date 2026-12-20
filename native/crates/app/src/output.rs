@@ -301,10 +301,14 @@ impl Output {
     /// The Window log (`NativeLogService`'s file logger, a rotating spdlog file of the main process): one line when
     /// the logger's level lets `level` through.
     pub fn log_window(&self, level: u8, message: &str) {
-        let Some(logger) = self.loggers.iter().find(|logger| logger.id == WINDOW_LOG_ID) else { return };
-        if self.lets_through(logger, level) {
-            logger::LogFile { path: logger.file.clone(), rotating: true, formatted: true }.append(level, message);
+        if let Some(file) = self.window_log_file(level) {
+            file.append(level, message);
         }
+    }
+
+    pub fn window_log_file(&self, level: u8) -> Option<logger::LogFile> {
+        let logger = self.loggers.iter().find(|logger| logger.id == WINDOW_LOG_ID)?;
+        self.lets_through(logger, level).then(|| logger::LogFile { path: logger.file.clone(), rotating: true, formatted: true })
     }
 
     /// `AbstractLogger.checkLogLevel`: the logger's own level, else the global one; `Off` (0) lets nothing through.
