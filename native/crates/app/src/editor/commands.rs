@@ -20,6 +20,10 @@ pub const IDS: &[&str] = &[
     "cursorColumnSelectDown",
     "cursorColumnSelectPageUp",
     "cursorColumnSelectPageDown",
+    "cursorPageUp",
+    "cursorPageUpSelect",
+    "cursorPageDown",
+    "cursorPageDownSelect",
     "editor.unfold",
     "editor.unfoldRecursively",
     "editor.fold",
@@ -68,6 +72,15 @@ pub fn run(editor: &mut OpenEditor, command: &str, viewport: Viewport) -> Option
         "cursorColumnSelectDown" => editor.column_select_vertically(true, 1),
         "cursorColumnSelectPageUp" => editor.column_select_vertically(false, page_size),
         "cursorColumnSelectPageDown" => editor.column_select_vertically(true, page_size),
+        // coreCommands.ts `CursorPageUp`/`CursorPageDown`: the cursor goes `pageSize` view lines, Select extends the selection.
+        // @author Julio | juliocbarros339@gmail.com
+        "cursorPageUp" | "cursorPageUpSelect" | "cursorPageDown" | "cursorPageDownSelect" => {
+            let (down, select) = (command.starts_with("cursorPageDown"), command.ends_with("Select"));
+            for _ in 0..page_size {
+                editor.move_vertically(down, select);
+            }
+            Reveal::All
+        }
         _ => return editor.run_folding_command(command),
     })
 }
@@ -75,6 +88,7 @@ pub fn run(editor: &mut OpenEditor, command: &str, viewport: Viewport) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::editor::cursor::{Position, Selection};
     use crate::editor::{EditorGroup, TextDocument};
 
     #[test]
@@ -91,5 +105,28 @@ mod tests {
                 assert!(run(editor, id, viewport).is_some(), "{id}");
             }
         }
+    }
+
+    #[test]
+    fn cursor_page_commands_move_a_page_and_select_extends() {
+        let languages = crate::languages::Languages::new(&[]);
+        let text = (0..40).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n");
+        let document = TextDocument::from_bytes("file", std::path::Path::new("/a.txt"), text.as_bytes(), None, &languages, &crate::default_settings().lock().unwrap());
+        let mut group = EditorGroup::default();
+        group.open(document, false);
+        let mut viewport = group.viewport;
+        viewport.height = viewport.line_height * 12.;
+        let page = viewport.page_size();
+        assert_eq!(page, 10);
+        let editor = group.active_mut().unwrap();
+        editor.set_selections(vec![Selection::caret(Position::new(5, 0))]);
+        assert!(run(editor, "cursorPageDown", viewport).is_some());
+        assert_eq!(editor.selection(), Selection::caret(Position::new(5 + page, 0)));
+        assert!(run(editor, "cursorPageUp", viewport).is_some());
+        assert_eq!(editor.selection(), Selection::caret(Position::new(5, 0)));
+        assert!(run(editor, "cursorPageDownSelect", viewport).is_some());
+        assert_eq!(editor.selection(), Selection { anchor: Position::new(5, 0), head: Position::new(5 + page, 0) });
+        assert!(run(editor, "cursorPageUpSelect", viewport).is_some());
+        assert_eq!(editor.selection(), Selection::caret(Position::new(5, 0)));
     }
 }
