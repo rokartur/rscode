@@ -3,6 +3,8 @@ name: Windows exe
 # Builds only rscode.exe for Windows x64 (release) and uploads it, to drop into an installed RSCode of the same version.
 on:
   workflow_dispatch:
+  push:
+    branches: [fix/windows-webview-paste]
 
 permissions:
   contents: read
