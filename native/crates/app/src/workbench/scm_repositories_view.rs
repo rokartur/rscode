@@ -61,6 +61,8 @@ impl RepositoriesView {
     }
 
     pub(super) fn clear_session_state(&mut self) {
+        self.toggled.clear();
+        self.explorer_toggled.clear();
         self.artifact_groups.clear();
         self.artifacts.clear();
         self.requests.clear();
