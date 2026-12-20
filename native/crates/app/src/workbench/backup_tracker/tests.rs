@@ -88,6 +88,47 @@ fn a_dirty_file_is_backed_up_after_a_second_and_saving_discards_it(cx: &mut Test
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+#[gpui::test]
+fn saving_a_file_during_a_backup_discards_the_in_flight_write(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, cx) = open(cx, &dir, "{}");
+    type_x(&workbench, cx);
+    let key = ("file".to_owned(), dir.join("folder/a.txt"));
+    // Pause after the snapshot is taken so saving can finish before the writer publishes it.
+    let (snapshot, operation) = workbench.update(cx, |workbench, _| workbench.start_text_backup(&key).unwrap());
+    backups::write(&snapshot.home, &snapshot.resource, "", None, b"previous").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.files.save", vec![], window, cx));
+    cx.run_until_parked();
+    assert!(backups_of(&workbench, cx).is_empty(), "saving removes the previous backup immediately");
+    let written = snapshot.write(&key.1);
+    assert!(backups_of(&workbench, cx).is_empty(), "a cancelled snapshot must never become restorable");
+    assert!(!written);
+    workbench.update(cx, |workbench, cx| workbench.finish_text_backup(key, snapshot.version, written, cx));
+    drop(operation);
+    assert!(backups_of(&workbench, cx).is_empty());
+    assert_eq!(std::fs::read(dir.join("folder/a.txt")).unwrap(), b"xa");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[gpui::test]
+fn saving_after_backup_publication_discards_it_before_completion(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, cx) = open(cx, &dir, "{}");
+    type_x(&workbench, cx);
+    let key = ("file".to_owned(), dir.join("folder/a.txt"));
+    let (snapshot, operation) = workbench.update(cx, |workbench, _| workbench.start_text_backup(&key).unwrap());
+    assert!(snapshot.write(&key.1));
+    let backup = backups::resolve(&backups_of(&workbench, cx)[0]).unwrap();
+    assert_eq!(backup.meta.unwrap()["size"], 1);
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.files.save", vec![], window, cx));
+    cx.run_until_parked();
+    assert!(backups_of(&workbench, cx).is_empty());
+    workbench.update(cx, |workbench, cx| workbench.finish_text_backup(key, snapshot.version, true, cx));
+    drop(operation);
+    assert!(backups_of(&workbench, cx).is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// workingCopyBackupTracker.test.ts 'onWillShutdown - no veto and backups saved' then 'Restore backups': a quit
 /// with hot exit backs up without asking, and the next window on the folder opens the editor dirty again.
 #[gpui::test]
@@ -111,6 +152,32 @@ fn quit_backs_up_and_the_next_window_restores(cx: &mut TestAppContext) {
     });
     assert!(dirty);
     assert_eq!(text, "xa");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// textFileEditorModel.ts `resolveFromBackup`: the restored model keeps the stat of the file its backup was taken from,
+/// so saving over a file changed on disk since then (a `git pull` between quit and restart) fails instead of overwriting it.
+#[gpui::test]
+fn a_restored_backup_does_not_save_over_a_file_changed_since(cx: &mut TestAppContext) {
+    let dir = scratch();
+    let (workbench, vcx) = open(cx, &dir, "{}");
+    type_x(&workbench, vcx);
+    workbench.update_in(vcx, |workbench, window, cx| workbench.shutdown(ShutdownReason::Quit, window, cx, |_, _, _| {}));
+    vcx.run_until_parked();
+    let path = dir.join("folder/a.txt");
+    std::fs::write(&path, "pulled").unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(10);
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+
+    let (restored, vcx) = open(cx, &dir, "{}");
+    restored.update_in(vcx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.files.save", vec![], window, cx));
+    vcx.run_until_parked();
+    restored.read_with(vcx, |workbench, _| {
+        let model = workbench.editors.model("file", &path).unwrap();
+        assert!(model.is_dirty());
+        assert_eq!(model.document().lines.join("\n"), "xa");
+    });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "pulled", "the change on disk is kept");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -140,7 +207,10 @@ fn a_backup_of_a_deleted_file_restores_as_an_orphaned_model(cx: &mut TestAppCont
     let home = workbench.read_with(vcx, |workbench, _| workbench.lifecycle.backups.home.clone().unwrap());
     let gone = dir.join("folder/gone.txt");
     let resource = crate::uri::Uri::file(&gone.to_string_lossy());
-    backups::write(&home, &resource, "", Some(&json!({ "mtime": 1, "ctime": 1, "size": 1, "etag": "x", "orphaned": true })), b"kept").unwrap();
+    let stat = (UNIX_EPOCH + Duration::from_secs(1), 4);
+    let meta = file_meta(&gone, true, Some(stat)).unwrap();
+    assert_eq!(meta_stat(&meta), Some(stat));
+    backups::write(&home, &resource, "", Some(&meta), b"kept").unwrap();
 
     let (restored, vcx) = open(cx, &dir, "{}");
     let state = restored.read_with(vcx, |workbench, _| {

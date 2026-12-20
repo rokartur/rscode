@@ -357,7 +357,15 @@ impl Workbench {
         let stopped = self.stop_extension_hosts(&crate::nls::localize_key(Some("vs/workbench/services/workspaces/electron-browser/workspaceEditingService#restartExtensionHost.reason"), "Opening a multi-root workspace"), window, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             if stopped.await {
-                let _ = workbench.update_in(cx, |workbench, window, cx| workbench.do_enter_workspace(file, window, cx));
+                let Ok(operations) = workbench.update(cx, |workbench, cx| {
+                    workbench.suspend_backups(true, cx);
+                    workbench.lifecycle.backups.text_operations()
+                }) else { return };
+                futures::future::join_all(operations).await;
+                let _ = workbench.update_in(cx, |workbench, window, cx| {
+                    workbench.do_enter_workspace(file, window, cx);
+                    workbench.suspend_backups(false, cx);
+                });
             }
         })
         .detach();
@@ -409,6 +417,7 @@ impl Workbench {
         // workspacesHistoryMainService.ts: entering a workspace adds it to the recently opened.
         crate::add_recently_opened(&mut self.shared_storage.lock().unwrap(), Some(&workspace), std::iter::empty());
         self.start_extension_hosts(window, cx);
+        self.show_trust_modal_on_start(window, cx);
     }
 
     /// DuplicateWorkspaceInNewWindowAction: an untitled workspace with this window's folders and its workspace
