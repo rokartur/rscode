@@ -18,6 +18,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2, ICoreWebView2_22, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
     ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2Settings3, ICoreWebView2WebResourceRequestedEventArgs,
 };
+use webview2_com::{CoreWebView2CustomSchemeRegistration, CoreWebView2EnvironmentOptions};
 use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr};
 use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, RGN_OR, SetWindowRgn};
@@ -30,7 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use super::{BRIDGE_SCRIPT, HOST_SITE, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, https_url_parts, is_subdomain, reason};
+use super::{BRIDGE_SCRIPT, HOST_SCHEME, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, https_url_parts, is_host_page, is_subdomain, reason};
 
 /// The native view of a webview, which `place` shows.
 pub type View = Rc<Host>;
@@ -214,10 +215,25 @@ fn create(host: Rc<Host>, resources: Rc<Resources>, url: String) {
         // SAFETY: the host window is alive: `closed` is not set.
         unsafe { environment.CreateCoreWebView2Controller(hwnd, &made) }.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
     }));
+    let options: ICoreWebView2EnvironmentOptions = environment_options().into();
     // SAFETY: the completion handler runs on this thread from GPUI's message loop.
-    if let Err(error) = unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, None::<&ICoreWebView2EnvironmentOptions>, &created) } {
+    if let Err(error) = unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, &options, &created) } {
         eprintln!("[webview] WebView2: {error}");
     }
+}
+
+/// All environments sharing a profile must register identical schemes. The authority separates
+/// webview origins, and the secure context gives index.html crypto.subtle for its parent-origin check.
+fn environment_options() -> CoreWebView2EnvironmentOptions {
+    let options = CoreWebView2EnvironmentOptions::default();
+    let scheme = CoreWebView2CustomSchemeRegistration::new(HOST_SCHEME.to_owned());
+    // SAFETY: both objects are private to this thread and have no other references during mutation.
+    unsafe {
+        scheme.set_has_authority_component(true);
+        scheme.set_treat_as_secure(true);
+        options.set_scheme_registrations(vec![Some(scheme.into())]);
+    }
+    options
 }
 
 /// WebView2's profile, beside the app's other per-machine data: `%LOCALAPPDATA%\<nameShort>\WebView2`. Without
@@ -244,7 +260,7 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
         settings.cast::<ICoreWebView2Settings3>()?.SetAreBrowserAcceleratorKeysEnabled(false)?;
 
         // A filter's `*` matches any text, `/` included: the handler checks the host itself.
-        for filter in [format!("https://*.{HOST_SITE}/*"), format!("https://*.{RESOURCE_AUTHORITY}/*")] {
+        for filter in [format!("{HOST_SCHEME}://*/*"), format!("https://*.{RESOURCE_AUTHORITY}/*")] {
             // The resources load in the host page's content iframe, which only source kinds (ICoreWebView2_22) reach.
             match webview.cast::<ICoreWebView2_22>() {
                 Ok(webview) => webview.AddWebResourceRequestedFilterWithRequestSourceKinds(&HSTRING::from(filter), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)?,
@@ -267,7 +283,7 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
                 let mut source = PWSTR::null();
                 args.Source(&mut source)?;
                 // Only the host page talks to the workbench, not a site the top frame navigated to.
-                if !https_url_parts(&take_pwstr(source)).is_some_and(|(host, ..)| is_subdomain(&host, HOST_SITE)) {
+                if !is_host_page(&resources.host_url, &take_pwstr(source)) {
                     return Ok(());
                 }
                 let mut text = PWSTR::null();
@@ -348,9 +364,15 @@ unsafe fn answer(environment: &ICoreWebView2Environment, resources: &Resources, 
         let request = args.Request()?;
         let mut uri = PWSTR::null();
         request.Uri(&mut uri)?;
-        let Some((host, path, query)) = https_url_parts(&take_pwstr(uri)) else { return Ok(()) };
+        let uri = take_pwstr(uri);
+        if uri.split_once(':').is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case(HOST_SCHEME)) {
+            let mut method = PWSTR::null();
+            request.Method(&mut method)?;
+            return respond(environment, &args, resources.serve_host(&take_pwstr(method), &uri));
+        }
+        let Some((host, path, query)) = https_url_parts(&uri) else { return Ok(()) };
         // Another host the filter's `*` matched gets no response and goes to the network.
-        if !is_subdomain(&host, HOST_SITE) && !is_subdomain(&host, RESOURCE_AUTHORITY) {
+        if !is_subdomain(&host, RESOURCE_AUTHORITY) {
             return Ok(());
         }
         let mut range = PWSTR::null();
@@ -494,4 +516,23 @@ fn gpui_hwnd(window: &Window) -> HWND {
     let handle = HasWindowHandle::window_handle(window).expect("an open window has a handle");
     let RawWindowHandle::Win32(handle) = handle.as_raw() else { unreachable!("GPUI on Windows has Win32 handles") };
     HWND(handle.hwnd.get() as *mut std::ffi::c_void)
+}
+
+#[test]
+fn webview_scheme_has_secure_per_authority_origins() {
+    let options = environment_options();
+    let mut name = PWSTR::null();
+    let mut secure = windows::core::BOOL::default();
+    let mut authority = windows::core::BOOL::default();
+    // SAFETY: the options and registration are local to this thread. The out pointers live through
+    // each call and take_pwstr frees the string allocated by SchemeName.
+    unsafe {
+        let registrations = options.scheme_registrations();
+        let [Some(scheme)] = registrations.as_slice() else { panic!("expected one webview scheme") };
+        scheme.SchemeName(&mut name).unwrap();
+        assert_eq!(take_pwstr(name), "vscode-webview");
+        scheme.TreatAsSecure(&mut secure).unwrap();
+        scheme.HasAuthorityComponent(&mut authority).unwrap();
+    }
+    assert!(secure.as_bool() && authority.as_bool());
 }

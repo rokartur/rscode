@@ -1,7 +1,7 @@
 //! platform/webview on macOS: a WKWebView added as a child of GPUI's NSView, loading upstream's host page
 //! (src/vs/workbench/contrib/webview/browser/pre/index.html) the way webviewElement.ts loads it in an iframe.
-//! Two seams differ from Electron: a WKURLSchemeHandler on `https` answers what the service worker answers there
-//! (the host page files and `https://*.vscode-resource.vscode-cdn.net` resources, other https through NSURLSession),
+//! Two seams differ from Electron: a WKURLSchemeHandler serves the `vscode-webview` host page and handles
+//! `https://*.vscode-resource.vscode-cdn.net` resources (other https through NSURLSession),
 //! and a WKScriptMessageHandler stands in for the window `message` event that hands the host the MessagePort.
 
 use std::cell::RefCell;
@@ -20,7 +20,7 @@ use objc2_foundation::{NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObjec
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKScriptMessage, WKScriptMessageHandler, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::{BRIDGE_SCRIPT, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, Resources, Response, Webview, is_host_page};
+use super::{BRIDGE_SCRIPT, HOST_SCHEME, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, Resources, Response, Webview, is_host_page};
 
 /// The native view of a webview, which `place` shows.
 pub type View = Retained<WKWebView>;
@@ -173,11 +173,18 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     // SAFETY: `mtm` proves the main thread, where WebKit objects are made.
     let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
     let handler = SchemeHandler::new(mtm, SchemeState { resources: resources.clone(), tasks: RefCell::default(), session: OnceLock::new() });
-    // SAFETY: allow_https_scheme_handler ran, so WebKit takes a handler for https instead of raising; the configuration retains `handler`.
-    unsafe { configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str("https")) };
-    // SAFETY: WKProcessPoolPrivate.h, macOS 10.13+. HTTP_LOOPBACK_ONLY_RULES keep http to loopback.
+    let host_scheme = NSString::from_str(HOST_SCHEME);
+    // SAFETY: WebKit has no built-in handler for HOST_SCHEME and allow_https_scheme_handler ran for https.
+    // Each scheme is added once to this new configuration, which retains the handler.
+    unsafe {
+        configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &host_scheme);
+        configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str("https"));
+    }
+    // index.html needs a secure context for crypto.subtle to verify the parent origin hash.
+    // SAFETY: WKProcessPoolPrivate.h, macOS 12+. HTTP_LOOPBACK_ONLY_RULES keep http to loopback.
     unsafe {
         let pool: *mut objc2::runtime::AnyObject = msg_send![&*configuration, processPool];
+        let _: () = msg_send![pool, _registerURLSchemeAsSecure: &*host_scheme];
         let _: () = msg_send![pool, _registerURLSchemeAsSecure: &*NSString::from_str("http")];
     }
     // A frame goes fullscreen only with its `allow=fullscreen` (`WebviewOptions.allowFullscreen`, index.html), as in
@@ -186,8 +193,7 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     unsafe { configuration.preferences().setElementFullscreenEnabled(true) };
     // SAFETY: a getter on the configuration made above, on the main thread.
     let content = unsafe { configuration.userContentController() };
-    let origin = url::Url::parse(&url).expect("host page URL").origin();
-    let bridge = MessageHandler::new(mtm, resources, origin);
+    let bridge = MessageHandler::new(mtm, resources);
     // SAFETY: main thread; the controller retains `bridge` and the script, and MESSAGE_HANDLER is added once per configuration.
     unsafe {
         content.addScriptMessageHandler_name(ProtocolObject::from_ref(&*bridge), &NSString::from_str(MESSAGE_HANDLER));
@@ -425,7 +431,7 @@ define_class!(
                 let frame = message.frameInfo();
                 (frame.isMainFrame(), frame.request().URL())
             };
-            if !main_frame || !url.and_then(|url| url.absoluteString()).is_some_and(|url| is_host_page(&self.ivars().origin, &url.to_string())) {
+            if !main_frame || !url.and_then(|url| url.absoluteString()).is_some_and(|url| is_host_page(&self.ivars().resources.host_url, &url.to_string())) {
                 return;
             }
             // SAFETY: WebKit passes a valid message; `body` returns a retained object.
@@ -438,12 +444,11 @@ define_class!(
 
 struct MessageState {
     resources: Rc<Resources>,
-    origin: url::Origin,
 }
 
 impl MessageHandler {
-    fn new(mtm: MainThreadMarker, resources: Rc<Resources>, origin: url::Origin) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(MessageState { resources, origin });
+    fn new(mtm: MainThreadMarker, resources: Rc<Resources>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(MessageState { resources });
         // SAFETY: `init` of NSObject on the object allocated above, whose ivars are set.
         unsafe { msg_send![super(this), init] }
     }
@@ -491,6 +496,12 @@ impl SchemeHandler {
         // SAFETY: WebKit passes a valid task, on the main thread.
         let request = unsafe { task.request() };
         let Some(url) = request.URL() else { return respond(task, (404, Vec::new(), Vec::new())) };
+        // Only https can fall through to NSURLSession. Validate the entire host URL before decoding any components.
+        if !url.scheme().is_some_and(|scheme| scheme.to_string().eq_ignore_ascii_case("https")) {
+            let Some(uri) = url.absoluteString() else { return respond(task, (404, Vec::new(), Vec::new())) };
+            let method = request.HTTPMethod().map(|method| method.to_string()).unwrap_or_default();
+            return respond(task, self.ivars().resources.serve_host(&method, &uri.to_string()));
+        }
         let host = url.host().map(|host| host.to_string().to_ascii_lowercase()).unwrap_or_default();
         let path = url.path().map(|path| path.to_string()).unwrap_or_default();
         let query = url.query().map(|query| crate::uri::percent_decode(&query.to_string())).unwrap_or_default();
