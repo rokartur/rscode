@@ -403,7 +403,7 @@ impl LineLayout {
                     inner_left = self.x(at);
                     inner_past = 0;
                 }
-                if x < inner_left + width {
+                if inner_left <= x && x < inner_left + width {
                     return (at, if x > inner_left + width - last_char / 2. { inner_past + 1 } else { inner_past });
                 }
                 inner_left += width;

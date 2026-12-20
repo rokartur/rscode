@@ -518,3 +518,59 @@ fn a_wrapped_segment_past_the_last_token_keeps_a_minimap_run() {
     assert_eq!(shown, "x".repeat(10));
     assert_eq!(runs, vec![(10, red)]);
 }
+
+#[test]
+fn shaped_breaks_reuse_equal_counts_and_preserve_minimap_snapshots() {
+    let mut group = editor(&"éééééé\n".repeat(400), 4);
+    let editor = group.active_mut().unwrap();
+    editor.set_shaped_context(1, None);
+    let before = editor.view_starts();
+    assert_eq!(before.count(128), 2);
+    // The first break moves from column four to three, still two rows.
+    editor.store_shaped_line(128, Rc::from([0., 1., 2., 4., 5., 6., 7.]));
+    assert!(editor.sync_shaped_line_wrap(128));
+    assert!(Rc::ptr_eq(&before, &editor.view_starts()));
+    assert_eq!(editor.segment(256).end, 3);
+
+    for line in [128, 0, 399, 127, 256] {
+        editor.store_shaped_line(line, Rc::from([0., 0.5, 1., 1.5, 2., 2.5, 3.]));
+        assert!(editor.sync_shaped_line_wrap(line));
+        assert!(editor.word_wrap.starts.borrow().is_some());
+        assert_eq!(before.count(line), 2);
+        assert_eq!(editor.view_starts().count(line), 1);
+    }
+    assert_eq!(editor.view_line_count(), 796);
+    for line in 0..401 {
+        let start = editor.view_line(line);
+        assert_eq!(editor.model_line(start), line);
+        assert_eq!(editor.model_line(editor.last_view_line(line)), line);
+    }
+    editor.store_shaped_line(128, Rc::from([0., 2., 4., 6., 8., 10., 12.]));
+    assert!(editor.sync_shaped_line_wrap(128));
+    assert_eq!(editor.view_starts().count(128), 3);
+    assert_eq!(editor.view_line_count(), 798);
+}
+
+#[test]
+fn wrapped_mapping_skips_an_entire_hidden_chunk_after_shaping() {
+    use folding::{FoldRange, FoldingRegions};
+
+    let mut group = editor(&"éééééé\n".repeat(300), 4);
+    let editor = group.active_mut().unwrap();
+    // One-based fold header 128 leaves zero-based lines 128..256 hidden.
+    editor.folding.update_post(FoldingRegions::new(vec![FoldRange { collapsed: true, ..FoldRange::new(128, 256) }]));
+    editor.set_shaped_context(1, None);
+    for after_fold in [256, 255] {
+        assert_eq!(editor.view_line(127), 254);
+        assert_eq!(editor.view_line(128), 254);
+        assert_eq!(editor.view_line(255), 254);
+        assert_eq!(editor.view_line(256), after_fold);
+        assert_eq!(editor.model_line(after_fold - 1), 127);
+        assert_eq!(editor.model_line(after_fold), 256);
+        assert_eq!(editor.view_starts().count(128), 0);
+        if after_fold == 256 {
+            editor.store_shaped_line(127, Rc::from([0., 0.5, 1., 1.5, 2., 2.5, 3.]));
+            assert!(editor.sync_shaped_line_wrap(127));
+        }
+    }
+}

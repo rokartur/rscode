@@ -287,3 +287,25 @@ fn open_editor_shaped_line_cache_aligns_columns_and_vertical_cursor_moves() {
     editor.type_text("x");
     assert!(editor.needs_shaping(0));
 }
+
+#[test]
+fn injection_inside_a_combining_cluster_only_takes_clicks_within_its_bounds() {
+    let layout = LineLayout::with_text_x("a\u{301}", 4, Some(Rc::from([0., 1., 1.])), [(1, 2., "in")]);
+    assert_eq!(layout.position_at(0.), (0, 0));
+    assert_eq!(layout.position_at(1.), (1, 0));
+    assert_eq!(layout.position_at(2.9), (1, 1));
+    assert_eq!(layout.position_at(3.), (2, 0));
+}
+
+#[test]
+fn moving_down_twice_at_a_shaped_document_end_resets_the_preferred_column() {
+    let mut editor = crate::editor::edit::tests::editor("abcdef\na\u{301}", "\n");
+    editor.set_shaped_context(7, None);
+    editor.store_shaped_line(1, Rc::from([0., 1., 1.]));
+    editor.set_selections(vec![crate::editor::Selection::caret(Position::new(0, 5))]);
+    editor.move_vertically(true, false);
+    assert_eq!(editor.selection().head, Position::new(1, 2));
+    editor.move_vertically(true, false);
+    editor.move_vertically(false, false);
+    assert_eq!(editor.selection().head, Position::new(0, 1));
+}
