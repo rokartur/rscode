@@ -246,6 +246,21 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("editor.action.insertFinalNewLine", |workbench, _, _, cx| workbench.run_on_active_editor(OpenEditor::insert_final_new_line, cx));
+        // windowActions.ts `ZoomInAction`, `ZoomOutAction` and `ZoomResetAction`.
+        for (id, action) in [("workbench.action.zoomIn", WindowZoom::In), ("workbench.action.zoomOut", WindowZoom::Out), ("workbench.action.zoomReset", WindowZoom::Reset)] {
+            self.commands.register(id, move |workbench, _, window, cx| {
+                let current = workbench.window_zoom.unwrap_or(0.);
+                let per_window = workbench.setting("window.zoomPerWindow") != json!(false);
+                if let Some(level) = zoom_target(action, current, per_window, &workbench.setting("window.zoomLevel")) {
+                    // Without `window.zoomPerWindow` the level is the setting, for every window.
+                    if !per_window {
+                        workbench.update_setting("window.zoomLevel", json!(level));
+                    }
+                    workbench.apply_window_zoom(level, window, cx);
+                }
+                Outcome::done()
+            });
+        }
         let zooms: [(&str, fn(f32) -> f32); 3] = [
             ("editor.action.fontZoomIn", |level| level + 1.),
             ("editor.action.fontZoomOut", |level| level - 1.),
@@ -747,3 +762,39 @@ fn folding_arguments(args: &Value) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// window.ts `MAX_ZOOM_LEVEL` and `MIN_ZOOM_LEVEL`.
+const MAX_ZOOM_LEVEL: f64 = 8.;
+const MIN_ZOOM_LEVEL: f64 = -8.;
+
+#[derive(Clone, Copy)]
+enum WindowZoom {
+    In,
+    Out,
+    Reset,
+}
+
+/// windowActions.ts `BaseZoomAction.setZoomLevel`: the level the action ends at, `None` when it is out of range (it does
+/// nothing then, vscode#48357). A level is whole; a reset goes to the `window.zoomLevel` default when each window has its
+/// own level, else to 0.
+fn zoom_target(action: WindowZoom, current: f64, per_window: bool, default_level: &Value) -> Option<f64> {
+    let level = match action {
+        WindowZoom::In => (current + 1.).round(),
+        WindowZoom::Out => (current - 1.).round(),
+        WindowZoom::Reset if per_window => default_level.as_f64().unwrap_or(0.),
+        WindowZoom::Reset => 0.,
+    };
+    (MIN_ZOOM_LEVEL..=MAX_ZOOM_LEVEL).contains(&level).then_some(level)
+}
+
+impl Workbench {
+    /// window.ts `applyZoom`: the level is capped to -8..8 and zooms the window by `zoomLevelToZoomFactor`, 1.2 ^ level.
+    pub(super) fn apply_window_zoom(&mut self, level: f64, window: &mut Window, cx: &mut Context<Self>) {
+        let level = level.clamp(MIN_ZOOM_LEVEL, MAX_ZOOM_LEVEL);
+        if self.window_zoom != Some(level) {
+            self.window_zoom = Some(level);
+            window.set_ui_zoom(1.2f64.powf(level) as f32, cx);
+            cx.notify();
+        }
+    }
+}

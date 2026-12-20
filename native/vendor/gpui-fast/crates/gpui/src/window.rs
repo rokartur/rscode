@@ -3778,6 +3778,12 @@ impl Window {
         }
     }
 
+    /// Zooms the whole UI by `zoom` (1.0 = none), like a browser zoom, where the platform supports it.
+    pub fn set_ui_zoom(&mut self, zoom: f32, cx: &mut App) {
+        self.platform_window.set_ui_zoom(zoom);
+        self.bounds_changed(cx);
+    }
+
     /// Toggle zoom on the window.
     pub fn zoom_window(&self) {
         self.platform_window.zoom();

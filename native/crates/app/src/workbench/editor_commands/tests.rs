@@ -86,3 +86,38 @@ fn focus_side_bar_shows_the_hidden_side_bar(cx: &mut TestAppContext) {
     assert!(workbench.read_with(cx, |workbench, _| workbench.is_part_visible(crate::workbench::layout::Part::SideBar)));
     assert!(workbench.update_in(cx, |workbench, window, _| workbench.search.input(crate::workbench::search_view::SearchField::Query).focus.is_focused(window)));
 }
+
+// windowActions.ts `BaseZoomAction.setZoomLevel`.
+#[test]
+fn a_window_zoom_goes_a_whole_level_and_stops_at_the_ends() {
+    use super::{WindowZoom, zoom_target};
+    assert_eq!(zoom_target(WindowZoom::In, 0., true, &json!(0)), Some(1.));
+    assert_eq!(zoom_target(WindowZoom::Out, 0.4, true, &json!(0)), Some(-1.), "no fractional level");
+    assert_eq!(zoom_target(WindowZoom::In, 8., true, &json!(0)), None, "the cap is 8");
+    assert_eq!(zoom_target(WindowZoom::Out, -8., true, &json!(0)), None, "the cap is -8");
+    assert_eq!(zoom_target(WindowZoom::Reset, 3., true, &json!(2)), Some(2.), "a window resets to window.zoomLevel");
+    assert_eq!(zoom_target(WindowZoom::Reset, 3., false, &json!(2)), Some(0.), "all windows reset to 0");
+    assert_eq!(zoom_target(WindowZoom::Reset, 3., true, &json!("x")), Some(0.));
+}
+
+// windowActions.ts: with `window.zoomPerWindow` (the default) a zoom action changes the window's level and not the setting.
+#[gpui::test]
+fn the_zoom_commands_change_the_window_level_and_the_setting_only_without_zoom_per_window(cx: &mut TestAppContext) {
+    let (workbench, cx, _, _) = open(cx, "window-zoom", "");
+    let run = |id: &str, cx: &mut gpui::VisualTestContext| {
+        drop(workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(id, Vec::new(), window, cx)));
+        cx.run_until_parked();
+    };
+    let state = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.window_zoom, workbench.setting("window.zoomLevel")));
+    run("workbench.action.zoomIn", cx);
+    run("workbench.action.zoomIn", cx);
+    run("workbench.action.zoomOut", cx);
+    assert_eq!(state(cx), (Some(1.), json!(0)));
+    run("workbench.action.zoomReset", cx);
+    assert_eq!(state(cx), (Some(0.), json!(0)));
+    workbench.update(cx, |workbench, _| workbench.update_setting("window.zoomPerWindow", json!(false)));
+    run("workbench.action.zoomIn", cx);
+    assert_eq!(state(cx), (Some(1.), json!(1.)));
+    run("workbench.action.zoomReset", cx);
+    assert_eq!(state(cx), (Some(0.), json!(0.)));
+}
