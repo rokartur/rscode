@@ -20,7 +20,7 @@ use super::search_editor_view::SEARCH_EDITOR_SCHEME;
 use super::webview_panels::WEBVIEW_PANEL_SCHEME;
 use crate::commands::Outcome;
 use crate::editor::{MODAL_GROUP, is_panel_group};
-use crate::editor_grid::{Direction, EditorGrid, GridSash, GroupLayout, Orientation, SashId, SplitSizing};
+use crate::editor_grid::{Direction, EditorGrid, GridSash, GroupLayout, Orientation, SashId, SerializedNode, SplitSizing, orthogonal};
 use crate::split_view::SashState;
 use super::transition::{Transition, ease_out, next_frame};
 
@@ -186,7 +186,7 @@ impl EditorGroups {
 
 /// Editors that cannot be copied into a new group (`EditorInputCapabilities.Singleton` or not serializable):
 /// a split of one of them makes an empty group.
-fn copies_into_split(scheme: &str) -> bool {
+pub(super) fn copies_into_split(scheme: &str) -> bool {
     !matches!(scheme, WEBVIEW_PANEL_SCHEME | SEARCH_EDITOR_SCHEME)
 }
 
@@ -259,6 +259,21 @@ impl Workbench {
                 workbench.move_active_editor_to(target, window, cx);
                 Outcome::done()
             });
+            // editorActions.ts `AbstractCreateEditorGroupAction`: an empty group beside the active one, activated. It
+            // takes the focus from the editor part or from nowhere; a focused list or tree keeps it, to pick what
+            // opens in the new group.
+            self.commands.register(format!("workbench.action.newGroup{name}"), move |workbench, _, window, cx| {
+                workbench.leave_panel_group();
+                let focus_new_group = workbench.focus_is_in_editor_part_or_nowhere(window, cx);
+                let group = workbench.add_group_beside(direction);
+                if focus_new_group {
+                    workbench.focus_group(group, window, cx);
+                } else {
+                    workbench.activate_group(group);
+                    workbench.editors_changed(cx);
+                }
+                Outcome::done()
+            });
         }
         for (name, direction) in [("Left", Direction::Left), ("Right", Direction::Right), ("Up", Direction::Up), ("Down", Direction::Down)] {
             self.commands.register(format!("workbench.action.moveActiveEditorGroup{name}"), move |workbench, _, _, cx| {
@@ -306,6 +321,7 @@ impl Workbench {
                 Outcome::done()
             });
         }
+        self.commands.register("workbench.action.closeAllGroups", |workbench, _, window, cx| workbench.close_all_groups(window, cx));
         self.commands.register("workbench.action.closeGroup", |workbench, _, window, cx| {
             workbench.leave_panel_group();
             workbench.close_group(workbench.editors.id, window, cx);
@@ -345,6 +361,11 @@ impl Workbench {
                 Outcome::done()
             });
         }
+        // editorCommands.ts `registerEditorGroupsLayoutCommands`.
+        for id in ["layoutEditorGroups", "vscode.setEditorLayout"] {
+            self.commands.register(id, |workbench, args, window, cx| workbench.apply_editor_layout_argument(args.first(), window, cx));
+        }
+        self.commands.register("vscode.getEditorLayout", |workbench, _, _, _| Outcome::Ready(Ok(workbench.editor_layout())));
         self.commands.register("workbench.action.toggleEditorGroupLayout", |workbench, _, _, cx| {
             workbench.leave_panel_group();
             if let Some(grid) = workbench.editor_groups.grid.as_mut() {
@@ -501,7 +522,13 @@ impl Workbench {
 
     /// editorActions.ts `CloseEditorsInOtherGroupsAction`: each group closes all its editors in turn (a save prompt
     /// waits), then `keep` has the focus again.
-    pub(super) fn close_editors_in_groups(&mut self, mut groups: Vec<u32>, keep: u32, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    pub(super) fn close_editors_in_groups(&mut self, groups: Vec<u32>, keep: u32, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        self.close_all_in_groups(groups, keep, true, window, cx)
+    }
+
+    /// Each group's `closeAllEditors({ excludeSticky })` in turn (a save prompt waits), from the last of `groups`;
+    /// then `keep` has the focus again.
+    fn close_all_in_groups(&mut self, mut groups: Vec<u32>, keep: u32, exclude_sticky: bool, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let Some(group) = groups.pop() else {
             // An emptied group may have closed (`workbench.editor.closeEmptyGroups`).
             if self.groups_in_grid_order().contains(&keep) {
@@ -510,17 +537,17 @@ impl Workbench {
             return Outcome::done();
         };
         if !self.groups_in_grid_order().contains(&group) {
-            return self.close_editors_in_groups(groups, keep, window, cx);
+            return self.close_all_in_groups(groups, keep, exclude_sticky, window, cx);
         }
         self.focus_group(group, window, cx);
-        // `closeAllEditors({ excludeSticky: true })`.
-        match self.close_editors((self.editors.sticky_count()..self.editors.editors.len()).collect(), window, cx) {
-            Outcome::Ready(_) => self.close_editors_in_groups(groups, keep, window, cx),
+        let first = if exclude_sticky { self.editors.sticky_count() } else { 0 };
+        match self.close_editors((first..self.editors.editors.len()).collect(), window, cx) {
+            Outcome::Ready(_) => self.close_all_in_groups(groups, keep, exclude_sticky, window, cx),
             Outcome::Pending(closing) => {
                 let (sender, receiver) = futures::channel::oneshot::channel();
                 cx.spawn_in(window, async move |workbench, cx| {
                     let _ = closing.await;
-                    let next = workbench.update_in(cx, |workbench, window, cx| workbench.close_editors_in_groups(groups, keep, window, cx));
+                    let next = workbench.update_in(cx, |workbench, window, cx| workbench.close_all_in_groups(groups, keep, exclude_sticky, window, cx));
                     if let Ok(Outcome::Pending(next)) = next {
                         let _ = next.await;
                     }
@@ -530,6 +557,46 @@ impl Workbench {
                 Outcome::Pending(receiver)
             }
         }
+    }
+
+    /// editorActions.ts `CloseAllEditorGroupsAction`: every group closes all its editors, sticky ones included, from
+    /// the last in grid order so the first group stays; then each group left empty is removed (the main part keeps
+    /// one).
+    fn close_all_groups(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        self.leave_panel_group();
+        let groups = self.groups_in_grid_order();
+        let keep = groups[0];
+        match self.close_all_in_groups(groups, keep, false, window, cx) {
+            Outcome::Ready(_) => {
+                self.remove_empty_groups(window, cx);
+                Outcome::done()
+            }
+            Outcome::Pending(closing) => {
+                let (sender, receiver) = futures::channel::oneshot::channel();
+                cx.spawn_in(window, async move |workbench, cx| {
+                    let _ = closing.await;
+                    let _ = workbench.update_in(cx, |workbench, window, cx| workbench.remove_empty_groups(window, cx));
+                    let _ = sender.send(Ok(Value::Null));
+                })
+                .detach();
+                Outcome::Pending(receiver)
+            }
+        }
+    }
+
+    /// `removeGroup` of every empty group; the main part keeps its last one.
+    fn remove_empty_groups(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for group in self.groups_in_grid_order() {
+            let empty = self.editors.group_tabs(group).0.is_empty();
+            let removable = match self.part_of_group(group) {
+                Some(MAIN_PART) => self.part_groups(MAIN_PART).len() > 1,
+                _ => true,
+            };
+            if empty && removable {
+                self.remove_group(group);
+            }
+        }
+        self.focus_group(self.editors.id, window, cx);
     }
 
     /// `addGroup` without an editor, beside the active group; answers the new group.
@@ -702,7 +769,7 @@ impl Workbench {
 
     /// editorCommands.ts `moveActiveEditorToGroup`: the editor leaves its group, the target shows and focuses it,
     /// and the source closes once empty when `workbench.editor.closeEmptyGroups` is on.
-    fn move_active_editor_to(&mut self, target: u32, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn move_active_editor_to(&mut self, target: u32, window: &mut Window, cx: &mut Context<Self>) {
         let source = self.editors.id;
         let Some(index) = self.editors.active_index().filter(|_| target != source) else { return };
         let editor = self.editors.take_editor(index);
@@ -812,6 +879,8 @@ impl Workbench {
     /// editorPart.ts `applyLayout`: the groups take the new layout in grid order; the editors of groups left
     /// without a place move to the last group.
     pub(super) fn apply_editor_layout(&mut self, orientation: Orientation, groups: &[GroupLayout], window: &mut Window, cx: &mut Context<Self>) {
+        // `shouldRestoreFocus`: the active group has the focus again when the editor part had it or nothing did.
+        let restore_focus = self.focus_is_in_editor_part_or_nowhere(window, cx);
         let bounds = self.editor_groups.part_bounds.get();
         let active = self.editors.id;
         let mut grid = self.editor_groups.grid.take().unwrap_or_else(|| EditorGrid::new(active, bounds.size.width, bounds.size.height));
@@ -832,7 +901,49 @@ impl Workbench {
             self.editor_groups.grid = None;
         }
         let focus = if order.contains(&active) { active } else { last };
-        self.focus_group(focus, window, cx);
+        if restore_focus {
+            self.focus_group(focus, window, cx);
+        } else {
+            self.activate_group(focus);
+            self.editors_changed(cx);
+        }
+    }
+
+    /// editorCommands.ts `applyEditorLayout`, the `EditorGroupLayout` an extension or a keybinding passes: anything
+    /// but an object is ignored. editorPart.ts `toGridViewOrientation`: 0 is a row of groups and any other number a
+    /// column; without a number a grid in two dimensions keeps its orientation and a row or a column turns into the
+    /// other (microsoft/vscode#52975).
+    fn apply_editor_layout_argument(&mut self, layout: Option<&Value>, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+        let Some(layout) = layout.filter(|layout| layout.is_object()) else { return Outcome::done() };
+        // `countGroups` walks `layout.groups`.
+        let Some(groups) = layout["groups"].as_array() else { return Outcome::error("groups is not iterable") };
+        self.leave_panel_group();
+        let orientation = match layout["orientation"].as_f64() {
+            Some(orientation) if orientation == 0. => Orientation::Horizontal,
+            Some(_) => Orientation::Vertical,
+            None => self.with_editor_grid(|grid| if grid.is_two_dimensional() { grid.orientation() } else { orthogonal(grid.orientation()) }),
+        };
+        self.apply_editor_layout(orientation, &super::named_layouts::group_layouts(groups), window, cx);
+        Outcome::done()
+    }
+
+    /// editorPart.ts `getLayout`: the grid of the active part as an `EditorGroupLayout`, each `size` the group's or
+    /// the branch's along its row or column (`ISerializedNode.size`).
+    fn editor_layout(&self) -> Value {
+        let (SerializedNode::Branch { children, .. }, orientation, ..) = self.with_editor_grid(EditorGrid::serialize) else { unreachable!("the root is a branch") };
+        let orientation = if orientation == Orientation::Vertical { 1 } else { 0 };
+        json!({ "orientation": orientation, "groups": children.iter().map(group_layout_argument).collect::<Vec<_>>() })
+    }
+
+    /// The grid of the active part. A group alone has none: it reads as the grid it would start.
+    fn with_editor_grid<R>(&self, read: impl FnOnce(&EditorGrid) -> R) -> R {
+        match self.editor_groups.grid.as_ref() {
+            Some(grid) => read(grid),
+            None => {
+                let bounds = self.editor_groups.part_bounds.get();
+                read(&EditorGrid::new(self.editor_group_id(), bounds.size.width, bounds.size.height))
+            }
+        }
     }
 
     /// layout.ts `hasMoreThanOneColumn` unless a group is maximized.
@@ -1487,6 +1598,14 @@ fn leaves(count: usize) -> Vec<GroupLayout> {
     (0..count).map(|_| GroupLayout { size: None, groups: Vec::new() }).collect()
 }
 
+/// editorPart.ts `serializedNodeToGroupLayoutArgument`.
+fn group_layout_argument(node: &SerializedNode) -> Value {
+    match node {
+        SerializedNode::Leaf { size, .. } => json!({ "size": size }),
+        SerializedNode::Branch { children, size } => json!({ "size": size, "groups": children.iter().map(group_layout_argument).collect::<Vec<_>>() }),
+    }
+}
+
 fn opposite(direction: Direction) -> Direction {
     match direction {
         Direction::Up => Direction::Down,
@@ -1496,6 +1615,7 @@ fn opposite(direction: Direction) -> Direction {
     }
 }
 
+mod editor_limit;
 mod locked_groups;
 mod part_state;
 
