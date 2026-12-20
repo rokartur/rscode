@@ -200,6 +200,16 @@ impl Webview {
         self.native.edit_command(command);
     }
 
+    /// Paste of `text`, the clipboard's, on Windows. WebView2 keeps `execCommand('paste')` from the page, as Chromium
+    /// does for a page without clipboard-read access, so the host page's `execCommand` pasted nothing (Ctrl+V and the
+    /// context menu's Paste alike): the text goes in by script, as a paste event at the focused element of the content
+    /// frame, and is inserted (`insertText`) when the page does not cancel the event, as a browser's own paste would.
+    #[cfg(target_os = "windows")]
+    pub fn paste_text(&mut self, text: &str) {
+        self.native.take_keyboard();
+        self.native.evaluate(&paste_text_script(text));
+    }
+
     /// Keeps a focused `contenteditable`'s selection while a GPUI menu has the keyboard: WebKit clears it then and puts
     /// the caret at the start when the view gets the keyboard back (docs/webviews.md, Traps).
     pub fn save_selection(&self) {
@@ -737,6 +747,27 @@ const SAVE_SELECTION_SCRIPT: &str = r#"(() => {
   globalThis.__vscodeSelection = doc?.activeElement?.isContentEditable && selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : undefined;
 })()"#;
 
+/// `Webview::paste_text` in the host page: a paste event carrying `text`, made in the realm of the content frame
+/// (`active-frame`, upstream's pre/index.html) and dispatched at the element with the focus there, through open shadow
+/// roots; a script-made event has no default action, so the text is inserted when the page left the event alone.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn paste_text_script(text: &str) -> String {
+    let text = serde_json::to_string(text).expect("a string serializes");
+    format!(
+        r#"(() => {{
+  const frame = document.getElementById('active-frame');
+  const w = frame ? frame.contentWindow : window;
+  let target = w.document.activeElement || w.document.body;
+  while (target.shadowRoot && target.shadowRoot.activeElement) target = target.shadowRoot.activeElement;
+  const text = {text};
+  const data = new w.DataTransfer();
+  data.setData('text/plain', text);
+  const pasted = target.dispatchEvent(new w.ClipboardEvent('paste', {{ clipboardData: data, bubbles: true, cancelable: true, composed: true }}));
+  if (pasted) w.document.execCommand('insertText', false, text);
+}})()"#
+    )
+}
+
 /// `Webview::restore_selection` in the host page.
 const RESTORE_SELECTION_SCRIPT: &str = r#"(() => {
   const range = globalThis.__vscodeSelection;
@@ -901,6 +932,14 @@ const FIND_SCRIPT: &str = r#"(theme, icons, labels) => {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows' paste by script carries the clipboard's text, escaped, and inserts it only when the page left the event.
+    #[test]
+    fn the_paste_script_carries_the_text_escaped() {
+        let script = paste_text_script("a\"b\n</script>");
+        assert!(script.contains(r#"const text = "a\"b\n</script>";"#), "{script}");
+        assert!(script.contains("if (pasted) w.document.execCommand('insertText', false, text);"));
+    }
 
     #[test]
     fn hashes_the_parent_origin_as_index_html_checks_it() {

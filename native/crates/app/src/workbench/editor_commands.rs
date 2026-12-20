@@ -408,6 +408,11 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("editor.action.clipboardPasteAction", |workbench, args, window, cx| {
+            #[cfg(target_os = "windows")]
+            if workbench.paste_in_webview(cx.read_from_clipboard().and_then(|item| item.text()), &args) {
+                return Outcome::done();
+            }
+            #[cfg(not(target_os = "windows"))]
             if workbench.run_in_webview("paste", &args) {
                 return Outcome::done();
             }
