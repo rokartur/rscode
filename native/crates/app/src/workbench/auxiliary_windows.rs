@@ -484,6 +484,7 @@ impl Workbench {
             .bg(self.color("editor.background"))
             .text_color(self.color("foreground"))
             .text_size(px(13.))
+            .when_some(self.workbench_font(window), |root, font| root.font(font))
             .capture_any_mouse_down(cx.listener(|workbench, event: &gpui::MouseDownEvent, _, _| {
                 workbench.cancel_keybinding_repeat();
                 workbench.cancel_terminal_selection_on_press(event.button);

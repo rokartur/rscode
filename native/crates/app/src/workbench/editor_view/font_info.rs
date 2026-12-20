@@ -27,6 +27,16 @@ pub(in crate::workbench) struct EditorFont {
 }
 
 impl Workbench {
+    pub(in crate::workbench) fn workbench_font(&self, window: &Window) -> Option<gpui::Font> {
+        #[cfg(target_os = "linux")]
+        if LINUX_FONTS.get().is_none() {
+            return None;
+        }
+        self.workbench_font.get_or_init(|| {
+            ui_font(self.setting("workbench.fontFamily").as_str()?, |name| installed_family(window, name))
+        }).clone()
+    }
+
     /// fontInfoFromSettings.ts `createBareFontInfoFromValidatedSettings` of `editor`'s options, with the editor zoom.
     pub(in crate::workbench) fn editor_font(&self, editor: &OpenEditor, window: &Window) -> EditorFont {
         let family = resolve_family(&self.editor_option(editor, &FONT_FAMILY), window);
@@ -138,15 +148,9 @@ pub(crate) fn warm_linux_monospace(cx: &mut gpui::App) {
         }).await;
         cx.update(|cx| {
             if LINUX_FONTS.set(fonts).is_ok() {
-                let mut editors = RESOLVED.lock().unwrap();
-                let mut terminals = RESOLVED_WITH_FALLBACKS.lock().unwrap();
-                if !editors.is_empty() || !terminals.is_empty() {
-                    editors.clear();
-                    terminals.clear();
-                    drop(terminals);
-                    drop(editors);
-                    cx.refresh_windows();
-                }
+                RESOLVED.lock().unwrap().clear();
+                RESOLVED_WITH_FALLBACKS.lock().unwrap().clear();
+                cx.refresh_windows();
             }
         });
     })
@@ -187,8 +191,24 @@ fn monospace_families() -> &'static [&'static str] {
 /// terminalConfigurationService.ts getFont appends monospace. A generic name contributes only its
 /// first installed face, once, at its first position. Editors stop after the first hit.
 fn installed_families<'a>(list: &'a str, monospace: &'a [&'a str], installed: impl Fn(&str) -> Option<String> + 'a) -> impl Iterator<Item = String> + 'a {
+    family_list(list.split(',').chain(["monospace"]), monospace, installed)
+}
+
+fn ui_font(list: &str, installed: impl Fn(&str) -> Option<String>) -> Option<gpui::Font> {
+    let system = ["system-ui", "-apple-system", "BlinkMacSystemFont", "sans-serif"];
+    let names = list.split(',').take_while(|name| !system.iter().any(|alias| name.trim().eq_ignore_ascii_case(alias)));
+    let mut families = family_list(names, monospace_families(), installed);
+    let mut primary = font(families.next()?);
+    let fallbacks: Vec<_> = families.collect();
+    if !fallbacks.is_empty() {
+        primary.fallbacks = Some(FontFallbacks::from_fonts(fallbacks));
+    }
+    Some(primary)
+}
+
+fn family_list<'a>(names: impl Iterator<Item = &'a str> + 'a, monospace: &'a [&'a str], installed: impl Fn(&str) -> Option<String> + 'a) -> impl Iterator<Item = String> + 'a {
     let mut tried_monospace = false;
-    list.split(',').chain(["monospace"]).filter_map(move |name| {
+    names.filter_map(move |name| {
         let name = name.trim().trim_matches(['"', '\'']).trim();
         if name.eq_ignore_ascii_case("monospace") {
             if tried_monospace {

@@ -50,5 +50,13 @@
     "description": "RSCode: the look of the Dock icon. It follows the system's light or dark appearance; Finder and Launchpad keep the default icon.",
     "section": { "id": "window", "title": "Window", "order": 8 },
     "restricted": false
+  },
+  "workbench.fontFamily": {
+    "type": "string",
+    "default": "",
+    "scope": 4,
+    "description": "RSCode: comma-separated font families for workbench labels. Leave empty to use the system font.",
+    "section": { "id": "workbench", "order": 7.1 },
+    "restricted": false
   }
 }

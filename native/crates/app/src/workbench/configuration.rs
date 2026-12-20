@@ -233,6 +233,9 @@ impl Workbench {
         if affects(change, super::named_layouts::ENABLED_SETTING) {
             self.named_layouts_enablement_changed(cx);
         }
+        if affects(change, "workbench.fontFamily") {
+            self.workbench_font.take();
+        }
         if affects(change, "workbench.iconTheme") {
             self.restore_file_icon_theme();
         }

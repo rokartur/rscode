@@ -21,6 +21,15 @@ fn a_font_family_list_is_split_like_css() {
     assert_eq!(families, ["JetBrains Mono", "Fira Code", "A"]);
 }
 
+#[test]
+fn workbench_fonts_only_use_the_requested_families() {
+    let installed = |name: &str| (name != "Missing").then(|| name.to_owned());
+    assert!(ui_font("Missing, system-ui, Inter", installed).is_none());
+    let font = ui_font("Missing, Inter, 'Noto Sans KR', sans-serif", installed).unwrap();
+    assert_eq!(font.family.as_ref(), "Inter");
+    assert_eq!(font.fallbacks.unwrap().fallback_list(), ["Noto Sans KR"]);
+}
+
 /// rscode#269: a Linux installation without Droid Sans Mono should still use a monospace font.
 #[test]
 fn monospace_takes_the_first_installed_family_else_menlo() {
