@@ -457,6 +457,7 @@ impl Workbench {
     /// (auxiliaryEditorPart.ts `create`), and the overlays while it is the active window.
     fn auxiliary_window_contents(&mut self, part: u32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(state) = self.auxiliary_windows.windows.iter().find(|state| state.part == part) else { return div().into_any_element() };
+        self.apply_workbench_font(window);
         state.bounds.set(window.bounds());
         let Some(group) = self.part_active_group(part) else { return div().into_any_element() };
         self.sync_editors(cx);
@@ -484,7 +485,6 @@ impl Workbench {
             .bg(self.color("editor.background"))
             .text_color(self.color("foreground"))
             .text_size(px(13.))
-            .when_some(self.workbench_font(window), |root, font| root.font(font))
             .capture_any_mouse_down(cx.listener(|workbench, event: &gpui::MouseDownEvent, _, _| {
                 workbench.cancel_keybinding_repeat();
                 workbench.cancel_terminal_selection_on_press(event.button);

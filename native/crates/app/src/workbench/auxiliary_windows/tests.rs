@@ -62,6 +62,23 @@ fn editor_window(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext
     workbench.read_with(cx, |workbench, _| workbench.auxiliary_windows.windows.iter().find(|window| window.part == part).unwrap().handle.unwrap().into())
 }
 
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn both_windows_measure_text_with_the_current_workbench_font(cx: &mut TestAppContext) {
+    let (_dir, workbench, cx) = workbench_with("font", &["a.txt", "b.txt"], cx);
+    run(&workbench, "workbench.action.moveEditorToNewWindow", cx);
+    let windows = [cx.update(|window, _| window.window_handle()), editor_window(&workbench, cx)];
+    for (setting, expected) in [("Menlo", "Menlo"), ("", ".SystemUIFont")] {
+        let request = serde_json::json!({ "target": 2, "key": "workbench.fontFamily", "value": setting });
+        workbench.update(cx, |workbench, cx| workbench.update_configuration(&request, cx).unwrap());
+        cx.run_until_parked();
+        for window in windows {
+            let family = window.update(cx, |_, window, _| window.text_style().font_family).unwrap();
+            assert_eq!(family.as_ref(), expected);
+        }
+    }
+}
+
 #[gpui::test]
 fn move_editor_into_new_window_opens_a_part_with_the_editor(cx: &mut TestAppContext) {
     let (_dir, workbench, cx) = workbench_with("move", &["a.txt", "b.txt"], cx);

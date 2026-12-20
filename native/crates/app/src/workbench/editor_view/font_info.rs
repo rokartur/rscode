@@ -27,14 +27,15 @@ pub(in crate::workbench) struct EditorFont {
 }
 
 impl Workbench {
-    pub(in crate::workbench) fn workbench_font(&self, window: &Window) -> Option<gpui::Font> {
+    pub(in crate::workbench) fn apply_workbench_font(&self, window: &mut Window) {
         #[cfg(target_os = "linux")]
         if LINUX_FONTS.get().is_none() {
-            return None;
+            return;
         }
-        self.workbench_font.get_or_init(|| {
+        let font = self.workbench_font.get_or_init(|| {
             ui_font(self.setting("workbench.fontFamily").as_str()?, |name| installed_family(window, name))
-        }).clone()
+        });
+        window.set_default_font(font.clone().unwrap_or_default());
     }
 
     /// fontInfoFromSettings.ts `createBareFontInfoFromValidatedSettings` of `editor`'s options, with the editor zoom.

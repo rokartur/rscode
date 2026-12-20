@@ -1,6 +1,6 @@
 //! The window's text style stack, which remembers the styles it resolves.
 
-use crate::{TextAlign, TextStyle, TextStyleRefinement, Window};
+use crate::{Font, TextAlign, TextStyle, TextStyleRefinement, Window};
 use refineable::Refineable;
 use std::{cell::RefCell, rc::Rc};
 
@@ -103,6 +103,25 @@ impl TextStyleStack {
             .find_map(|refinement| refinement.text_align)
             // As `TextStyle::default()` has it.
             .unwrap_or_default()
+    }
+}
+
+impl Window {
+    /// Set the base font for both drawing and measurements outside the element tree.
+    pub fn set_default_font(&mut self, font: Font) {
+        let styles = self.text_style_stack.resolved.get_mut();
+        if styles[0].as_ref().is_some_and(|style| style.font() == font) {
+            return;
+        }
+        styles[0] = Some(Rc::new(TextStyle {
+            font_family: font.family,
+            font_features: font.features,
+            font_fallbacks: font.fallbacks,
+            font_weight: font.weight,
+            font_style: font.style,
+            ..TextStyle::default()
+        }));
+        styles[1..].fill(None);
     }
 }
 
