@@ -20,7 +20,7 @@ use crate::editor::minimap::{
     SliderOptions, compute_minimap_layout, contained_minimap_line_count, decoration_fills, render_lines,
 };
 use crate::editor::folding::{FoldDecoration, hidden_range};
-use crate::editor::section_headers::{FindOptions, SectionHeader, find_section_headers, fit_section_header};
+use crate::editor::section_headers::{FindOptions, SectionHeader, find_section_headers, fit_section_header, moved_section_headers};
 use crate::editor::{OpenEditor, Position, TextModel, Viewport};
 use crate::theme::relative_luminance;
 use crate::workbench::editor_options::{
@@ -180,7 +180,7 @@ fn minimap_sampling(editor: &OpenEditor, viewport: Viewport, pixel_ratio: f64, o
 struct ViewLineCounts {
     line_count: usize,
     hidden: Vec<Range<usize>>,
-    wrapped_starts: Option<Rc<Vec<usize>>>,
+    wrapped_starts: Option<Rc<crate::editor::word_wrap::ViewStarts>>,
 }
 
 impl ViewLineCounts {
@@ -190,9 +190,19 @@ impl ViewLineCounts {
 
     fn count(&self, line: usize) -> usize {
         match &self.wrapped_starts {
-            Some(starts) => starts[line + 1] - starts[line],
+            Some(starts) => starts.count(line),
             None => usize::from(hidden_range(&self.hidden, line).is_none()),
         }
+    }
+}
+
+fn follow_line_change(sampling: &mut MinimapSampling, line_start: usize, old_count: usize, new_count: usize) {
+    let kept_end = line_start + old_count.min(new_count);
+    if old_count > new_count {
+        sampling.on_lines_deleted(kept_end, kept_end + old_count - new_count - 1);
+    }
+    if new_count > old_count {
+        sampling.on_lines_inserted(kept_end, kept_end + new_count - old_count - 1);
     }
 }
 
@@ -211,7 +221,17 @@ fn follow_edits(sampling: &mut MinimapSampling, model: &TextModel, version: u32,
     if old.line_count as isize + line_delta != new.line_count as isize {
         return;
     }
-    let mut counts: Vec<_> = (0..old.line_count).map(|line| old.count(line)).collect();
+    if let [(.., start, end, new_end, _)] = edits
+        && start.line == end.line && start.line == new_end.line
+        && let Some(starts) = &old.wrapped_starts
+    {
+        follow_line_change(sampling, starts.view_line(start.line) + 1, old.count(start.line), new.count(start.line));
+        return;
+    }
+    let mut counts = match &old.wrapped_starts {
+        Some(starts) => starts.counts(),
+        None => (0..old.line_count).map(|line| old.count(line)).collect(),
+    };
     for (index, &(_, start, end, new_end, _)) in edits.iter().enumerate() {
         // shortcut: a line two versions between frames both edit counts its last line breaks at both, where upstream
         // breaks it per version; upgrade if the word wrap keeps the breaks of each version.
@@ -223,13 +243,7 @@ fn follow_edits(sampling: &mut MinimapSampling, model: &TextModel, version: u32,
         for line in (start.line..=start.line + editing).rev() {
             let (old_count, new_count) = (counts[line], new_count(line));
             line_start -= old_count;
-            let kept_end = line_start + old_count.min(new_count);
-            if old_count > new_count {
-                sampling.on_lines_deleted(kept_end, kept_end + old_count - new_count - 1);
-            }
-            if new_count > old_count {
-                sampling.on_lines_inserted(kept_end, kept_end + new_count - old_count - 1);
-            }
+            follow_line_change(sampling, line_start, old_count, new_count);
             counts[line] = new_count;
         }
         let splice = start.line + editing + 1;
@@ -305,7 +319,7 @@ impl Workbench {
         let background = self.minimap_background();
         let label_background = Rgba { a: 0.7, ..background };
         let label_foreground = Rgba { a: 1., ..self.theme.color("editor.foreground").unwrap_or_else(|| Rgba::try_from(self.theme.tokens.color_map()[1].as_str()).expect("the token color map holds hex colors")) };
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         // minimap.css: only `.slider-mouseover` hides the slider.
         let opacity = if settings.slider_always { 1. } else { self.minimap.slider.opacity(now, SLIDER_TRANSITION) };
         let minimap_opacity = if settings.autohide == Autohide::None { 1. } else { self.minimap.autohide.opacity(now, AUTOHIDE_TRANSITION) };
@@ -344,7 +358,7 @@ impl Workbench {
                     if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
                         workbench.update(cx, |workbench, cx| {
                             workbench.minimap.drag = None;
-                            workbench.minimap.update_slider(Instant::now());
+                            workbench.minimap.update_slider(cx.background_executor().now());
                             cx.notify();
                         });
                     }
@@ -555,28 +569,10 @@ impl Workbench {
         fills
     }
 
-    /// sectionHeaders.ts `SectionHeaderDetector` and `getSectionHeaderDecorationsInViewport`: the headers from a font
-    /// size above the first line to the last.
-    /// Found again for each model version, on the UI thread rather than in the worker: port/notes.md "Scheduling
-    /// differences". New tokens find them again at most once a second (`onDidChangeModelTokens`), and once all are in.
+    /// sectionHeaders.ts `getSectionHeaderDecorationsInViewport`: the headers from a font size above the first line to
+    /// the last.
     fn minimap_section_labels(&self, editor: &OpenEditor, info: &MinimapLayoutInfo, pixel_ratio: f64, layout: &MinimapLayout, options: &SectionHeaderOptions, sampling: Option<&MinimapSampling>) -> Vec<SectionLabel> {
-        let key = (editor.model_id, editor.text_model().version_id, options.show_region, options.mark_regex.clone());
-        let first_untrusted = {
-            let document = editor.document();
-            document.tokens.first_untrusted_line(&document.lines)
-        };
-        let mut cached = self.minimap.section_headers.borrow_mut();
-        let fresh = cached.as_ref().filter(|(cached_key, tokens_at, found, _)| {
-            *cached_key == key && (*tokens_at == first_untrusted || (first_untrusted.is_some() && found.elapsed() < TOKENS_CHANGED_DELAY))
-        });
-        let headers = match fresh {
-            Some((.., headers)) => headers.clone(),
-            None => {
-                let headers = Rc::new(section_headers(editor, options));
-                *cached = Some((key, first_untrusted, Instant::now(), headers.clone()));
-                headers
-            }
-        };
+        let headers = self.found_section_headers(editor, options);
         let header_lines = options.font_size * pixel_ratio / info.line_height;
         let first_line = (layout.start_line_number as f64 - header_lines).max(1.).floor() as usize;
         let mut labels: Vec<SectionLabel> = headers
@@ -590,6 +586,38 @@ impl Workbench {
             .collect();
         labels.sort_by_key(|label| label.view_line);
         labels
+    }
+
+    /// sectionHeaders.ts `SectionHeaderDetector`: the decorations of the editor's section headers. Found again 250 ms
+    /// after the editor's last edit (`computeSectionHeaders`, model_events.rs `FindSoon`), the ones found before moving
+    /// with the edits meanwhile; found at once for a model version the editor did not edit or other options. On the UI
+    /// thread rather than in the worker: port/notes.md "Scheduling differences". New tokens find them again at most
+    /// once a second (`onDidChangeModelTokens`), and once all are in.
+    pub(super) fn found_section_headers(&self, editor: &OpenEditor, options: &SectionHeaderOptions) -> Rc<Vec<SectionHeader>> {
+        let key = (editor.model_id, options.show_region, options.mark_regex.clone());
+        let version = editor.text_model().version_id;
+        let waiting = self.find_soon.model_id == Some(editor.model_id);
+        let first_untrusted = {
+            let document = editor.document();
+            document.tokens.first_untrusted_line(&document.lines)
+        };
+        let mut cached = self.minimap.section_headers.borrow_mut();
+        'headers: {
+            if let Some(found) = cached.as_mut().filter(|found| found.key == key) {
+                let tokens_seen = found.tokens_at == first_untrusted || (first_untrusted.is_some() && found.at.elapsed() < TOKENS_CHANGED_DELAY);
+                if found.shown == version && (waiting || (found.found == version && tokens_seen)) {
+                    break 'headers found.headers.clone();
+                }
+                if waiting && let Some(moved) = moved_section_headers(&found.headers, &editor.text_model(), found.shown) {
+                    found.shown = version;
+                    found.headers = Rc::new(moved);
+                    break 'headers found.headers.clone();
+                }
+            }
+            let headers = Rc::new(section_headers(editor, options));
+            *cached = Some(FoundSectionHeaders { key, found: version, shown: version, tokens_at: first_untrusted, at: Instant::now(), headers: headers.clone() });
+            headers
+        }
     }
 
     /// `MinimapOptions._getMinimapBackground`: `minimap.background`, else the token color map's default background.
@@ -630,7 +658,7 @@ impl Workbench {
 
     /// The pointer entered or left the minimap: the slider, and with `autohide: mouseover` the minimap, fade.
     fn minimap_mouse_over_changed(&mut self, cx: &mut Context<Self>) {
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         self.minimap.update_slider(now);
         if self.editors.active().is_some_and(|editor| self.minimap_settings(editor).autohide == Autohide::Mouseover) {
             self.minimap.autohide.set(self.minimap.mouse_over, now, AUTOHIDE_TRANSITION);
@@ -641,7 +669,7 @@ impl Workbench {
     fn start_minimap_drag(&mut self, pointer: f32, layout: MinimapLayout, cx: &mut Context<Self>) {
         let editor = self.editors.active().expect("the minimap shows only with an editor open");
         self.minimap.drag = Some(MinimapDrag { pointer, layout, scroll_top: editor.scroll.top });
-        self.minimap.update_slider(Instant::now());
+        self.minimap.update_slider(cx.background_executor().now());
         cx.notify();
     }
 
@@ -664,7 +692,7 @@ impl Workbench {
         }
         self.minimap.scroll_top = editor.scroll.top;
         if self.minimap_settings(editor).autohide == Autohide::Scroll {
-            self.minimap.autohide.set(true, Instant::now(), AUTOHIDE_TRANSITION);
+            self.minimap.autohide.set(true, cx.background_executor().now(), AUTOHIDE_TRANSITION);
             self.minimap.active = Some(cx.spawn(async move |workbench, cx| {
                 // `_hideSoon`: 500ms, again while the pointer is over the minimap.
                 loop {
@@ -674,7 +702,7 @@ impl Workbench {
                             return false;
                         }
                         workbench.minimap.active = None;
-                        workbench.minimap.autohide.set(false, Instant::now(), AUTOHIDE_TRANSITION);
+                        workbench.minimap.autohide.set(false, cx.background_executor().now(), AUTOHIDE_TRANSITION);
                         cx.notify();
                         true
                     });
@@ -689,19 +717,25 @@ impl Workbench {
             workbench
                 .update(cx, |workbench, cx| {
                     workbench.minimap.scrolling = None;
-                    workbench.minimap.update_slider(Instant::now());
+                    workbench.minimap.update_slider(cx.background_executor().now());
                     cx.notify();
                 })
                 .ok();
         }));
-        self.minimap.update_slider(Instant::now());
+        self.minimap.update_slider(cx.background_executor().now());
     }
 }
 
-type SectionHeaderKey = (u32, u32, bool, Option<String>);
-
-/// Section headers with their key, the first line then waiting for tokens, and when they were found.
-type FoundSectionHeaders = (SectionHeaderKey, Option<usize>, Instant, Rc<Vec<SectionHeader>>);
+/// Section headers of a code editor under some options (`show_region`, `mark_regex`): found at model version
+/// `found`, moved with the edits up to version `shown`; the first line then waiting for tokens, and when they were found.
+struct FoundSectionHeaders {
+    key: (u32, bool, Option<String>),
+    found: u32,
+    shown: u32,
+    tokens_at: Option<usize>,
+    at: Instant,
+    headers: Rc<Vec<SectionHeader>>,
+}
 
 /// The `editor.minimap` section header options as editorOptions.ts `EditorMinimap.validate` reads them.
 pub(super) struct SectionHeaderOptions {
@@ -753,7 +787,7 @@ impl Workbench {
 fn section_headers(editor: &OpenEditor, options: &SectionHeaderOptions) -> Vec<SectionHeader> {
     let document = &editor.document();
     let options = FindOptions {
-        region_start: document.folding_markers.as_deref().map(|markers| &markers.start_with_flags).filter(|_| options.show_region),
+        region_start: document.folding_markers.as_deref().filter(|_| options.show_region),
         mark_regex: options.mark_regex.as_deref(),
         block_comment: document.block_comment.as_ref().map(|(start, end)| (start.as_str(), end.as_str())),
     };
@@ -856,6 +890,12 @@ mod tests {
         editor.move_to(Position::new(2, 1), false);
         editor.type_text(" xxxx yyyy zzzz");
         assert_eq!(editor.view_line_count(), 9);
+        let mut single = sampled.clone();
+        follow_edits(&mut single, &editor.text_model(), version, &before, &ViewLineCounts::of(&editor));
+        let mut expected = sampled.clone();
+        expected.on_lines_inserted(4, 4);
+        assert_eq!(single.lines, expected.lines);
+
         editor.move_to(Position::new(3, 0), false);
         editor.move_to(Position::new(4, 0), true);
         editor.type_text("x");

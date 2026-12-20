@@ -74,8 +74,8 @@ impl OpenEditor {
     /// `_getContentHeight` with `scrollBeyondLastLine`, at least the viewport.
     pub fn scroll_height(&self, viewport: Viewport) -> f32 {
         let lines = self.line_top(self.view_line_count(), viewport);
-        // walkThroughPart.ts `getEditorOptions`, simpleCommentEditor.ts, referencesWidget.ts and testResultsOutput.ts set scrollBeyondLastLine false.
-        if self.peek_preview.is_some() || matches!(self.document().scheme.as_str(), crate::workbench::walkthrough_part::SNIPPET_SCHEME | crate::workbench::comments::INPUT_SCHEME | crate::testing::TEST_DATA_SCHEME) {
+        // walkThroughPart.ts `getEditorOptions`, simpleCommentEditor.ts, referencesWidget.ts, testResultsOutput.ts and cellEditorOptions.ts set scrollBeyondLastLine false.
+        if self.peek_preview.is_some() || matches!(self.document().scheme.as_str(), crate::workbench::walkthrough_part::SNIPPET_SCHEME | crate::workbench::comments::INPUT_SCHEME | crate::testing::TEST_DATA_SCHEME | crate::notebook::CELL_SCHEME) {
             return viewport.height.max(lines);
         }
         viewport.height.max(lines + (viewport.height - viewport.line_height).max(0.))
@@ -144,8 +144,10 @@ impl OpenEditor {
         (self.view_line(start), self.last_view_line(end))
     }
 
-    /// The view line a model line shows on; a hidden line shows on the line it is folded into.
+    /// The view line a model line shows on; a hidden line shows on the line it is folded into. A line past the end
+    /// takes the last line, as `convertModelPositionToViewPosition` validates its position first.
     pub fn view_line(&self, line: usize) -> usize {
+        let line = line.min(self.document().lines.len().saturating_sub(1));
         if self.wraps() {
             return self.wrapped_view_line(line);
         }
@@ -257,13 +259,15 @@ impl OpenEditor {
 
     /// `_computeScrollLeftToReveal` over one-line ranges: 30px of room before the box and 15px after it.
     fn reveal_columns(&mut self, ranges: &[(Position, Position)], selections: bool, viewport: Viewport) {
-        let tab_size = self.document().indentation.tab_size;
         let x = |position: Position| {
-            let text = &self.document().lines[position.line];
-            let x = match super::line_overflow(text, viewport.stop_rendering_line_after) {
+            let overflow = {
+                let document = self.document();
+                super::line_overflow(&document.lines[position.line], viewport.stop_rendering_line_after)
+            };
+            let x = match overflow {
                 // Past the cut the position is the end of the "Show more" span.
                 _ if self.wraps() => self.segment_visible_column(self.segment(self.position_view_line(position, false)), position.column) * viewport.char_width,
-                Some((limit, _, label)) if position.column > limit => super::column_x(text, limit, tab_size) * viewport.char_width + super::show_more_width(&label, viewport.char_width),
+                Some((limit, _, label)) if position.column > limit => self.column_x_of(position.line, limit) * viewport.char_width + super::show_more_width(&label, viewport.char_width),
                 _ => self.line_layout(position.line).x(position.column) * viewport.char_width,
             };
             x.round()
@@ -383,6 +387,16 @@ mod tests {
         editor.folding.set_hidden_areas(vec![1..3]);
         assert_eq!(editor.view_lines_of(5, 6), (3, 4));
         assert_eq!(editor.view_lines_of(1, 2), (0, 0), "hidden lines sit on the line before them");
+    }
+
+    /// viewModelLines.ts `convertModelPositionToViewPosition` validates the position: a ruler mark past the last line
+    /// (rscode#1022) sits on the last line.
+    #[test]
+    fn a_decoration_past_the_last_line_takes_the_last_view_line() {
+        let mut editor = editor_with("1\n2\n3");
+        assert_eq!(editor.view_lines_of(2, 5), (2, 2));
+        editor.folding.set_hidden_areas(vec![1..3]);
+        assert_eq!(editor.view_lines_of(4, 4), (0, 0));
     }
 
     const VIEWPORT: Viewport = Viewport { width: 400., height: 360., char_width: 7.2, line_height: LINE_HEIGHT, sticky_scroll_lines: 5, top_whitespace: 0., stop_rendering_line_after: None, vertical_scrollbar_width: 14., horizontal_scrollbar_height: 12. };

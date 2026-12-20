@@ -66,8 +66,20 @@ pub fn run(editor: &mut OpenEditor, command: &str, viewport: Viewport) -> Option
         "editor.action.focusPreviousCursor" => editor.focus_next_cursor(false),
         "removeSecondaryCursors" => return editor.remove_secondary_cursors(),
         "cancelSelection" => return editor.cancel_selection(),
-        "cursorPageUp" | "cursorPageUpSelect" | "cursorPageDown" | "cursorPageDownSelect" => {
-            editor.move_vertically(command.starts_with("cursorPageDown"), command.ends_with("Select"), page_size);
+        "cursorPageUp" => {
+            editor.move_vertically(false, false, page_size);
+            Reveal::All
+        }
+        "cursorPageUpSelect" => {
+            editor.move_vertically(false, true, page_size);
+            Reveal::All
+        }
+        "cursorPageDown" => {
+            editor.move_vertically(true, false, page_size);
+            Reveal::All
+        }
+        "cursorPageDownSelect" => {
+            editor.move_vertically(true, true, page_size);
             Reveal::All
         }
         "cursorColumnSelectLeft" => editor.column_select_horizontally(false),
@@ -104,7 +116,7 @@ mod tests {
     /// coreCommands.ts `CursorPageUp`, `CursorPageDown` and their `Select` forms: `pageSize` lines, keeping the column,
     /// and the document's edge when there are fewer lines left.
     #[test]
-    fn page_commands_move_a_page_of_lines() {
+    fn cursor_page_commands_move_a_page_of_lines() {
         let languages = crate::languages::Languages::new(&[]);
         let text = (0..20).map(|line| format!("line {line}")).collect::<Vec<_>>().join("\n");
         let document = TextDocument::from_bytes("file", std::path::Path::new("/a.txt"), text.as_bytes(), None, &languages, &crate::default_settings().lock().unwrap());
