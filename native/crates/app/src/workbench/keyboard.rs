@@ -162,28 +162,27 @@ impl Workbench {
     }
 
     /// The default rules with the reference profile's `resource ==` clauses naming the port's keybindings.json.
-    pub(super) fn with_user_keybindings_resource(&self, defaults: Vec<Item>) -> Vec<Item> {
+    pub(super) fn with_user_keybindings_resource(&self, mut defaults: Vec<Item>) -> Vec<Item> {
         let resource = self.keybindings.user_file.as_ref().map(|file| crate::editor::uri_string(files::user_data::SCHEME, file)).unwrap_or_default();
+        for item in &mut defaults {
+            if keybindings::with_keybindings_resource(&mut item.when, &resource) {
+                item.when_text = None;
+            }
+        }
         defaults
-            .into_iter()
-            .map(|item| {
-                let when = keybindings::with_keybindings_resource(item.when.clone(), &resource);
-                let when_text = if when == item.when { item.when_text } else { None };
-                Item { when, when_text, ..item }
-            })
-            .collect()
     }
 
     /// The Command Palette's items, whose `resource ==` clauses of the reference's profile name the port's
     /// keybindings.json once it is known (`with_keybindings_resource`).
-    pub fn set_command_palette_menu(&mut self, menu: Vec<MenuItem>) {
-        let Some(file) = &self.keybindings.user_file else {
-            self.quick_access.menu = menu;
-            return;
-        };
-        let resource = crate::editor::uri_string(files::user_data::SCHEME, file);
-        let map = |when| keybindings::with_keybindings_resource(when, &resource);
-        self.quick_access.menu = menu.into_iter().map(|item| MenuItem { when: map(item.when), precondition: map(item.precondition), ..item }).collect();
+    pub fn set_command_palette_menu(&mut self, mut menu: Vec<MenuItem>) {
+        if let Some(file) = &self.keybindings.user_file {
+            let resource = crate::editor::uri_string(files::user_data::SCHEME, file);
+            for item in &mut menu {
+                keybindings::with_keybindings_resource(&mut item.when, &resource);
+                keybindings::with_keybindings_resource(&mut item.precondition, &resource);
+            }
+        }
+        self.quick_access.menu = menu;
     }
 
     /// Rebuilds the resolver over the defaults and the user's keybindings, and syncs the system-wide ones.
@@ -409,6 +408,12 @@ impl Workbench {
                 cx.stop_propagation();
                 self.expect_another_chord(chord, window, cx);
                 self.log_keybinding(if in_chord_mode { "+ Continuing multi-chord mode..." } else { "+ Entering multi-chord mode..." });
+            }
+            // coreCommands.ts: the command acts on the code editor with the focus. In an input the port draws itself the key
+            // is the input's own, where the command would act on the active editor.
+            Resolution::KbFound { command, .. } if !in_chord_mode && is_text_command(&command) && self.focused_input(window).is_some() => {
+                self.log_keybinding(&format!("+ Leaving {command} to the focused input."));
+                return false;
             }
             Resolution::KbFound { command, args, bubble } if !command.is_empty() => {
                 if in_chord_mode {
@@ -861,6 +866,7 @@ impl Workbench {
         }
         self.scm_key_context(window, &mut context);
         self.debug_context(window, &mut context);
+        self.input_snippet_context(window, &mut context);
         self.testing_service_context(&mut context);
         self.testing_results_list_context(window, &mut context);
         self.testing_continuous_context(&mut context);
@@ -947,6 +953,15 @@ impl Workbench {
         });
         self.commands.register("_extensionTests.getLogLevel", |workbench, _, _, _| Outcome::Ready(Ok(Value::from(crate::output::log_level_name(workbench.output.log_level)))));
     }
+}
+
+/// The commands bound under `textInputFocus` that move the cursor, edit or scroll in the focused code editor (coreCommands.ts,
+/// cursorUndo.ts, wordOperations.ts, wordPartOperations.ts, linesOperations.ts, multicursor.ts).
+fn is_text_command(command: &str) -> bool {
+    command.starts_with("cursor")
+        || ["deleteAll", "deleteWord", "scrollLine", "scrollPage"].iter().any(|prefix| command.starts_with(prefix))
+        || matches!(command, "deleteLeft" | "deleteRight" | "lineBreakInsert" | "expandLineSelection" | "cancelSelection" | "removeSecondaryCursors")
+        || matches!(command, "editor.action.deleteLines" | "editor.action.transposeLetters" | "editor.action.organizeImports" | "editor.action.autoFix" | "editor.action.quickFix" | "editor.action.refactor")
 }
 
 /// GPUI reports a modifier key once, as a keystroke with no modifiers when it goes up with no other key pressed while
