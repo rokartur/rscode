@@ -4,6 +4,7 @@
 
 #[cfg(test)]
 mod tests;
+pub mod hide_state;
 
 use std::cmp::Ordering;
 use std::sync::LazyLock;

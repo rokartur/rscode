@@ -9,6 +9,7 @@ mod action_bar;
 mod actions;
 mod part_navigation;
 mod activity_bar_menu;
+mod menu_hide;
 mod breakpoint_widget;
 mod inline_breakpoints;
 mod coverage_decorations;

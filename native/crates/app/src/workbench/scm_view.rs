@@ -1206,7 +1206,9 @@ impl Workbench {
         toolbar = toolbar.child(self.inline_actions(menu, None, &context, vec![Self::provider_arg(provider)], foreground, cx));
         // `connectPrimaryMenu`: the actions outside the primary group are the toolbar's "...".
         let primary = if menu == MenuId::ScmTitle { "navigation" } else { "inline" };
-        let secondary = crate::menus::menu_group_actions(&self.menus, menu, &*context, |group| group != primary);
+        let registry = self.toolbar_overflow_registry(menu, primary);
+        // `connectPrimaryMenu` plus toolbar.ts: the hidden primary commands lead the "...".
+        let secondary = crate::menus::menu_group_actions(&registry, menu, &*context, |_| true);
         if !secondary.is_empty() {
             let more = self.icon("toolbar-more", 22., 16., foreground);
             let args = vec![Self::provider_arg(provider)];
@@ -1633,17 +1635,36 @@ impl Workbench {
     /// In a title, `bar` names the view whose action bar (actionbar.ts) the buttons are items of.
     pub(in crate::workbench) fn inline_actions(&self, menu: MenuId, bar: Option<&'static str>, context: &crate::contextkey::KeyContext, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> Div {
         let primary = if matches!(menu, MenuId::ScmTitle | MenuId::ScmSourceControlTitle | MenuId::ViewTitle) { "navigation" } else { "inline" };
-        let mut items: Vec<&crate::menus::MenuItem> = self.menus.iter().filter(|item| item.menu == menu && item.group == primary && item.when.as_ref().is_none_or(|when| when.evaluate(context))).collect();
+        // toolbar.ts `WorkbenchToolBar`: a toolbar whose menu keeps `menu.hiddenCommands` leaves the hidden commands out
+        // and opens its hide menu on a right click.
+        let hideable = menu.hide_state_id().is_some();
+        let hide_state = hideable.then(|| self.menu_hide_state());
+        let mut items: Vec<&crate::menus::MenuItem> = self
+            .menus
+            .iter()
+            .filter(|item| item.menu == menu && item.group == primary && item.when.as_ref().is_none_or(|when| when.evaluate(context)))
+            .filter(|item| hide_state.as_ref().is_none_or(|state| !self.is_toolbar_item_hidden(state, menu, item)))
+            .collect();
         items.sort_by(|a, b| a.order.total_cmp(&b.order).then_with(|| a.title.cmp(&b.title)));
         let mut buttons = div().flex().items_center();
         for item in items {
-            let (id, button) = match &item.entry {
+            let (id, mut button) = match &item.entry {
                 crate::menus::Entry::Command { id, .. } => (id.clone(), self.command_button(id, item.title.clone(), args.clone(), foreground, cx)),
                 crate::menus::Entry::Submenu { submenu, .. } => {
                     let button = self.submenu_button(*submenu, self.submenu_icons.get(submenu), item.title.clone(), context.clone(), args.clone(), foreground, cx);
                     (format!("{submenu:?}"), button)
                 }
             };
+            if hideable {
+                let (clicked, context, args) = (id.clone(), context.clone(), args.clone());
+                button = button.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        workbench.show_toolbar_hide_menu(menu, primary, Some(&clicked), &context, event.position, args.clone(), window, cx);
+                    }),
+                );
+            }
             buttons = buttons.child(match bar {
                 Some(bar) => self.action_bar_item(bar, &id, button, cx),
                 None => button,
