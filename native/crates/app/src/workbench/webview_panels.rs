@@ -933,17 +933,41 @@ impl Workbench {
     /// On Windows the host page leaves paste shortcuts to WebView2.
     /// shortcut: a custom menu's item (`action-menu-item`) with the focus does not count as the active webview editor's.
     pub(super) fn run_in_webview(&mut self, command: &str, args: &[Value]) -> bool {
-        let webview = if args.first().is_some_and(|arg| arg.get("webview").is_some()) {
-            let Some(handle) = self.webview_panels.context_menu_panel.clone() else { return false };
+        let Some(webview) = self.webview_for_edit(args) else { return false };
+        webview.edit_command(command);
+        true
+    }
+
+    /// `run_in_webview("paste")` on Windows, with the clipboard's text and image (`Webview::paste`): WebView2 keeps the
+    /// host page's `execCommand('paste')` from reading the clipboard. With neither, the page's own command runs.
+    #[cfg(target_os = "windows")]
+    pub(super) fn paste_in_webview(&mut self, clipboard: Option<gpui::ClipboardItem>, args: &[Value]) -> bool {
+        let Some(webview) = self.webview_for_edit(args) else { return false };
+        let text = clipboard.as_ref().and_then(|item| item.text());
+        let image = clipboard.as_ref().and_then(|item| {
+            item.entries().iter().find_map(|entry| match entry {
+                gpui::ClipboardEntry::Image(image) => Some(image),
+                _ => None,
+            })
+        });
+        if text.is_none() && image.is_none() {
+            webview.edit_command("paste");
+        } else {
+            webview.paste(text.as_deref(), image);
+        }
+        true
+    }
+
+    /// The webview an edit command runs in: the one whose context menu ran it, else the one that has the keyboard.
+    fn webview_for_edit(&mut self, args: &[Value]) -> Option<&mut Webview> {
+        if args.first().is_some_and(|arg| arg.get("webview").is_some()) {
+            let handle = self.webview_panels.context_menu_panel.clone()?;
             self.webview_panel_mut(&handle).and_then(|panel| panel.webview.as_mut())
         } else {
             let panels = self.webview_panels.panels.iter_mut().filter_map(|panel| panel.webview.as_mut());
             let insets = self.webview_panels.insets.iter_mut().filter_map(|inset| inset.webview.as_mut());
             panels.chain(insets).chain(self.notebook_views.webviews_mut()).find(|webview| webview.has_keyboard())
-        };
-        let Some(webview) = webview else { return false };
-        webview.edit_command(command);
-        true
+        }
     }
 
     /// `onDidHideContextMenu`: the page drops its `vscode-context-menu-visible` class, and gets back the selection the
