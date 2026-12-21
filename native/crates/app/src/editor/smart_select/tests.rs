@@ -238,3 +238,20 @@ fn the_pattern_word_at_a_column_cuts_long_lines() {
     assert_eq!(pattern_word_at(&letters, &"a".repeat(2000), 1500), Some(1001..2000));
     assert_eq!(pattern_word_at(&letters, &"a".repeat(2000), 100), Some(0..601));
 }
+
+/// rscode#1421: the byte-aware lookup answers like the char-indexed one, on multibyte lines and over 1000 chars, and its
+/// byte range slices the word out of the line.
+#[test]
+fn the_pattern_word_at_a_byte_offset_matches_the_char_column() {
+    let letters = onig::Regex::new("[^ ,]+").unwrap();
+    let line = format!("{}, 中文abc{}", "é".repeat(1500), "ü".repeat(1500));
+    let chars = line.chars().count();
+    for column in [0, 1, 750, 1499, 1501, 1503, 1505, 2000, 3000, chars - 1, chars] {
+        let byte = line.char_indices().nth(column).map_or(line.len(), |(offset, _)| offset);
+        let (word, bytes) = pattern_word_at_byte(&letters, &line, column, byte).map_or((None, None), |(word, bytes)| (Some(word), Some(bytes)));
+        assert_eq!(word, pattern_word_at(&letters, &line, column), "column {column}");
+        if let (Some(word), Some(bytes)) = (word, bytes) {
+            assert_eq!(line[bytes].chars().count(), word.len(), "column {column}");
+        }
+    }
+}
