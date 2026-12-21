@@ -285,20 +285,22 @@ pub fn parse_fish_history(content: &str) -> Vec<String> {
     unique(commands)
 }
 
-/// `sanitizeFishHistoryCmd`: `\n` after an even number of backslashes becomes a line break.
+/// `sanitizeFishHistoryCmd`: fish stores a backslash as `\\` and a new line as `\n`; any other backslash stays.
 pub fn sanitize_fish_history_cmd(cmd: &str) -> String {
-    // One pass reaches the fixed point of upstream's repeated `/(^|[^\\])((?:\\\\)*)(\\n)/g` replace.
     let mut result = String::with_capacity(cmd.len());
-    let mut backslashes = 0;
-    for c in cmd.chars() {
-        if c == 'n' && backslashes % 2 == 1 {
-            result.pop();
-            result.push('\n');
-            backslashes = 0;
-            continue;
+    let mut chars = cmd.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('\\', Some('n')) => {
+                chars.next();
+                result.push('\n');
+            }
+            ('\\', Some('\\')) => {
+                chars.next();
+                result.push('\\');
+            }
+            _ => result.push(c),
         }
-        backslashes = if c == '\\' { backslashes + 1 } else { 0 };
-        result.push(c);
     }
     result
 }

@@ -17,8 +17,8 @@ pub type PolicyValues = BTreeMap<String, Value>;
 /// applies to, the owner and its references, included or not, with each one's schema.
 pub fn policy_configurations(registry: &Registry) -> BTreeMap<String, Vec<(String, &Value)>> {
     let mut names: BTreeMap<String, Vec<(String, &Value)>> = BTreeMap::new();
-    let included = registry.keys().iter().map(|key| (key, &registry.property(key).expect("keys are registered").schema));
-    for (key, schema) in included.chain(&registry.excluded) {
+    let included = registry.keys().iter().map(|key| (key, registry.property(key).expect("keys are registered").schema.as_ref()));
+    for (key, schema) in included.chain(registry.excluded.iter().map(|(key, schema)| (key, schema.as_ref()))) {
         let name = schema["policy"]["name"].as_str().or(schema["policyReference"]["name"].as_str());
         if let Some(name) = name {
             names.entry(name.to_owned()).or_default().push((key.clone(), schema));

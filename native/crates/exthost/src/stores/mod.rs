@@ -1,38 +1,30 @@
-//! The extension stores of `extensions.stores` (port/notes.md "Extension stores"): galleries that speak
-//! extensionGalleryService.ts's protocol (`vscode.rs`: Open VSX and compatible) or Zed's extension registry
-//! (`zed.rs`), behind one registry. The registry searches every enabled store on its own, resolves an id in the stores
-//! of its kind in order (`zed.<id>` in zed stores, `publisher.name` in vscode stores), and downloads a package with the
-//! checks its store asks for. The shared model is upstream's `IGalleryExtension` with the store it came from.
+//! The extension stores (port/notes.md "Extension stores"): galleries that speak extensionGalleryService.ts's
+//! protocol (`vscode.rs`: Open VSX and compatible), in the order of `extensions.stores`, which is their priority. The
+//! product's stores are the setting's default and merge with the user's entries by id; a policy or
+//! `extensions.gallery.serviceUrl` replaces the list and locks it. Every call that depends on a store's kind goes through
+//! `Client`. The shared model is upstream's `IGalleryExtension` with the store it came from.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::bail;
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 
 use crate::scan::ScannedExtension;
 use vscode::Gallery;
-use zed::ZedStore;
 
 pub mod vscode;
 pub mod zed;
 
 /// The setting that lists the stores.
 pub const SETTING: &str = "extensions.stores";
-/// The installed extension's description key with the name of the store it came from (`metadata.store`).
+/// The policy that locks `extensions.stores`.
+pub const POLICY: &str = "ExtensionStores";
+/// Upstream's `ExtensionGalleryServiceUrlConfigKey`: one gallery in place of the product's.
+pub const SERVICE_URL_SETTING: &str = "extensions.gallery.serviceUrl";
+/// The installed extension's description key with the id of the store it came from (`metadata.store`).
 pub const STORE_KEY: &str = "store";
 
-/// `getTargetPlatform(platform, arch)`; also the update feed's platform name.
-#[cfg(target_os = "macos")]
-pub const CURRENT_TARGET_PLATFORM: &str = if cfg!(target_arch = "aarch64") { "darwin-arm64" } else { "darwin-x64" };
-#[cfg(target_os = "linux")]
-pub const CURRENT_TARGET_PLATFORM: &str = if cfg!(target_arch = "aarch64") { "linux-arm64" } else { "linux-x64" };
-#[cfg(target_os = "windows")]
-pub const CURRENT_TARGET_PLATFORM: &str = if cfg!(target_arch = "aarch64") { "win32-arm64" } else { "win32-x64" };
-pub const UNDEFINED: &str = "undefined";
-pub const UNIVERSAL: &str = "universal";
-pub const UNKNOWN: &str = "unknown";
-
-/// The protocol a store speaks, the `type` of its `extensions.stores` entry.
+/// The protocol a store speaks, the `type` of its entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StoreKind {
     #[default]
@@ -56,32 +48,49 @@ impl StoreKind {
         }
     }
 
-    /// The kind whose stores know `id`: Zed's registry names its extensions `zed.<id>`.
-    pub fn of_id(id: &str) -> StoreKind {
-        match id.get(..zed::ID_PREFIX.len()) {
-            Some(prefix) if prefix.eq_ignore_ascii_case(zed::ID_PREFIX) => StoreKind::Zed,
-            _ => StoreKind::VsCode,
+    /// The `verify` of an entry of the kind that names none.
+    pub fn default_verify(self) -> Verify {
+        match self {
+            StoreKind::VsCode | StoreKind::Zed => Verify::Gallery,
+        }
+    }
+}
+
+/// What a store's packages must carry before they install, the `verify` of its entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verify {
+    /// The gallery's signature, checked as `downloadExtension` checks the product gallery's.
+    Gallery,
+    /// No signature is asked: the package rests on the TLS connection to the store alone.
+    None,
+}
+
+impl Verify {
+    pub fn parse(value: &Value) -> Option<Verify> {
+        match value.as_str()? {
+            "gallery" => Some(Verify::Gallery),
+            "none" => Some(Verify::None),
+            _ => None,
         }
     }
 
-    /// The authority that registers the kind's publisher names, which names the publisher in a trust key: none for a
-    /// vscode store, whose galleries share the Marketplace's namespace of publisher ids as in upstream; `github.com`
-    /// for a zed store, whose publisher is the GitHub owner of the extension's repository.
-    pub fn publisher_authority(self) -> Option<&'static str> {
+    pub fn as_str(self) -> &'static str {
         match self {
-            StoreKind::VsCode => None,
-            StoreKind::Zed => Some(GITHUB),
+            Verify::Gallery => "gallery",
+            Verify::None => "none",
         }
     }
+}
 
-    /// The gallery manifest's `capabilities.signing`: Open VSX signs every public extension, as the product's gallery
-    /// of upstream; Zed's registry signs nothing, so its packages rest on the TLS connection alone.
-    pub fn signing(self) -> Option<Signing> {
-        match self {
-            StoreKind::VsCode => Some(Signing { all_private_repository_signed: false, all_public_repository_signed: true }),
-            StoreKind::Zed => None,
-        }
-    }
+/// Who put a store in the list, which decides how far its own claims are believed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The setting's default, product.json `extensionStores`.
+    Product,
+    /// An organization's `ExtensionStores` or `ExtensionGalleryServiceUrl` policy.
+    Policy,
+    /// The user's settings.
+    User,
 }
 
 /// `IExtensionGalleryManifest.capabilities.signing`.
@@ -91,45 +100,200 @@ pub struct Signing {
     pub all_public_repository_signed: bool,
 }
 
-/// `shouldRequireRepositorySignatureFor`: an unsigned extension of a store that signs its repository is refused, or
-/// installed only through Install Anyway.
-pub fn requires_signature(extension: &GalleryExtension) -> bool {
-    extension.store_kind.signing().is_some_and(|signing| if extension.private { signing.all_private_repository_signed } else { signing.all_public_repository_signed })
+impl Signing {
+    /// Whether an extension of the store, private or public, must carry a signature: an unsigned one installs only
+    /// through Install Anyway, and its download fails the `NotSigned` check.
+    pub fn requires(self, private: bool) -> bool {
+        if private { self.all_private_repository_signed } else { self.all_public_repository_signed }
+    }
 }
 
-/// One entry of `extensions.stores`.
+/// One store of the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Store {
-    pub enabled: bool,
-    pub kind: StoreKind,
+    /// The store's identity: `metadata.store` of what it installs and its cache folder.
+    pub id: String,
+    /// Display text only.
     pub name: String,
+    pub kind: StoreKind,
     pub url: String,
+    pub enabled: bool,
+    pub verify: Verify,
+    pub origin: Origin,
 }
 
 impl Store {
-    /// The entry as the setting holds it.
+    /// The `signing` capability its `verify` gives: `gallery` is upstream's product gallery, which signs every public
+    /// extension.
+    pub fn signing(&self) -> Option<Signing> {
+        match self.verify {
+            Verify::Gallery => Some(Signing { all_private_repository_signed: false, all_public_repository_signed: true }),
+            Verify::None => None,
+        }
+    }
+
+    /// Whether its claims about an extension are believed (`PrivateMarketplace`, a verified publisher domain) and its
+    /// publishers keep upstream's bare trust key: upstream believes its one gallery because the product or a policy
+    /// names it, and so does the port for the stores the product or a policy names.
+    pub fn is_managed(&self) -> bool {
+        self.origin != Origin::User
+    }
+
+    /// The authority a trust key names the store's publishers under: none for a managed store; the host and port of a
+    /// store the user added, so that one publisher name on two galleries is two publishers.
+    pub fn publisher_authority(&self) -> Option<String> {
+        if self.is_managed() {
+            return None;
+        }
+        url_authority(&self.url).map(|(_, authority)| authority.to_ascii_lowercase())
+    }
+
+    /// The entry of a store the user adds, without the fields that hold their default.
     pub fn to_value(&self) -> Value {
-        json!({ "enabled": self.enabled, "name": self.name, "type": self.kind.as_str(), "url": self.url })
+        let mut entry = Map::new();
+        entry.insert("id".into(), self.id.clone().into());
+        entry.insert("name".into(), self.name.clone().into());
+        entry.insert("type".into(), self.kind.as_str().into());
+        entry.insert("url".into(), self.url.clone().into());
+        if !self.enabled {
+            entry.insert("enabled".into(), false.into());
+        }
+        if self.verify != self.kind.default_verify() {
+            entry.insert("verify".into(), self.verify.as_str().into());
+        }
+        Value::Object(entry)
     }
 
     fn client(&self, product_version: &str) -> Client {
         match self.kind {
-            StoreKind::VsCode => Client::VsCode(Gallery { name: self.name.clone(), service_url: self.url.clone(), product_version: product_version.into() }),
-            StoreKind::Zed => Client::Zed(ZedStore { name: self.name.clone(), url: self.url.clone(), product_version: product_version.into() }),
+            StoreKind::VsCode => Client::VsCode(Gallery::new(self, product_version)),
+            StoreKind::Zed => Client::Zed(zed::ZedStore { id: self.id.clone(), publisher_authority: self.publisher_authority(), url: self.url.clone(), product_version: product_version.into() }),
         }
     }
 }
 
-enum Client {
-    VsCode(Gallery),
-    Zed(ZedStore),
+/// Add Store's probe of a URL: the kind that answers and whether the extensions it lists carry a signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Probe {
+    pub kind: StoreKind,
+    pub signs: bool,
 }
 
-/// An entry of the setting that the registry leaves out, by its index in the array.
+/// The protocol of one store. Every call of the stores that depends on the kind is one `match` here, so a new kind is
+/// a variant and a file beside `vscode.rs`.
+enum Client {
+    VsCode(Gallery),
+    Zed(zed::ZedStore),
+}
+
+impl Client {
+    fn query(&self, options: &QueryOptions) -> anyhow::Result<(Vec<GalleryExtension>, usize)> {
+        match self {
+            Client::VsCode(gallery) => gallery.query(options),
+            Client::Zed(zed) => zed.query(options),
+        }
+    }
+
+    fn get_extensions(&self, infos: &[ExtensionInfo], compatible: bool) -> anyhow::Result<Vec<GalleryExtension>> {
+        match self {
+            Client::VsCode(gallery) => gallery.get_extensions(infos, compatible),
+            Client::Zed(zed) => zed.get_extensions(infos),
+        }
+    }
+
+    fn installable(&self, id: &str, version: Option<&str>, pre_release: bool) -> anyhow::Result<GalleryExtension> {
+        match self {
+            Client::VsCode(gallery) => gallery.installable_extension(id, version, pre_release),
+            Client::Zed(zed) => zed.installable_extension(id, version),
+        }
+    }
+
+    fn versions(&self, id: &str, uuid: Option<&str>, include_pre_release: bool) -> anyhow::Result<Vec<GalleryVersion>> {
+        match self {
+            Client::VsCode(gallery) => gallery.get_all_compatible_versions(id, uuid, include_pre_release),
+            Client::Zed(zed) => zed.versions(id),
+        }
+    }
+
+    fn dependencies(&self, id: &str, dependencies: &[String], pack: &[String], installed: &[ScannedExtension], pre_release: bool) -> anyhow::Result<Vec<GalleryExtension>> {
+        match self {
+            Client::VsCode(gallery) => gallery.dependencies_and_packs(id, dependencies, pack, installed, pre_release),
+            Client::Zed(_) => Ok(Vec::new()),
+        }
+    }
+
+    fn download(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<PathBuf> {
+        match self {
+            Client::VsCode(gallery) => gallery.download(extension, operation, folder, verify_signature),
+            Client::Zed(zed) => zed.download(extension, folder),
+        }
+    }
+
+    fn readme(&self, extension: &GalleryExtension) -> anyhow::Result<String> {
+        match self {
+            Client::VsCode(gallery) => gallery.get_readme(extension),
+            Client::Zed(zed) => Ok(zed::readme(extension.repository.as_deref(), &extension.name, &extension.description, &zed.product_version)),
+        }
+    }
+
+    fn changelog(&self, extension: &GalleryExtension) -> anyhow::Result<String> {
+        match self {
+            Client::VsCode(gallery) => gallery.get_changelog(extension),
+            Client::Zed(_) => Ok(String::new()),
+        }
+    }
+
+    /// Whether the URL answers the kind's protocol, and whether its extensions are signed.
+    fn probe(&self) -> Option<bool> {
+        match self {
+            Client::VsCode(gallery) => gallery.probe(),
+            Client::Zed(zed) => zed.answers_queries().then_some(false),
+        }
+    }
+
+    /// The VS Code gallery of a vscode store, for what only that protocol offers (VSIX downloads, language packs).
+    fn into_gallery(self) -> Option<Gallery> {
+        match self {
+            Client::VsCode(gallery) => Some(gallery),
+            Client::Zed(_) => None,
+        }
+    }
+}
+
+/// An entry of the user's `extensions.stores` that is left out, by its index in the array.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SettingProblem {
     pub index: usize,
     pub message: String,
+}
+
+/// The settings the list is made of. `product` is the setting's default, `user` the user's own value.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StoreSettings<'a> {
+    pub product: Option<&'a Value>,
+    pub user: Option<&'a Value>,
+    /// The `ExtensionStores` policy: the whole list.
+    pub policy: Option<&'a Value>,
+    /// `extensions.gallery.serviceUrl` when it is not empty, and whether a policy set it.
+    pub service_url: Option<(&'a str, bool)>,
+}
+
+/// What locks the list, so that Manage Stores and the setting cannot change it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lock {
+    /// The `ExtensionStores` policy.
+    Policy,
+    /// `extensions.gallery.serviceUrl`, from the settings or its `ExtensionGalleryServiceUrl` policy.
+    ServiceUrl,
+}
+
+/// What `Stores::updates` asks of an installed extension: its id, uuid and channel, and the store its install recorded.
+pub type UpdateQuery = (ExtensionInfo, Option<String>);
+
+/// The `UpdateQuery` of an installed extension.
+pub fn update_query(extension: &ScannedExtension) -> UpdateQuery {
+    let info = ExtensionInfo { id: extension.id.clone(), uuid: extension.description["uuid"].as_str().map(str::to_owned), version: None, pre_release: extension.description["preRelease"] == true };
+    (info, extension.description[STORE_KEY].as_str().map(str::to_owned))
 }
 
 /// Where an installed extension updates from.
@@ -139,74 +303,91 @@ pub enum InstalledStore<'a> {
     None,
     Enabled(&'a Store),
     Disabled(&'a Store),
-    /// The store it came from is no longer in the setting: it is never updated.
+    /// The store it came from is no longer in the list: it is never updated.
     Removed(String),
 }
 
 /// One store's answer to a search, so that a store that fails leaves the others' results standing.
 #[derive(Debug)]
 pub struct StorePage {
+    /// The store's id.
     pub store: String,
     /// The page and the store's total, or why the store did not answer.
     pub result: Result<(Vec<GalleryExtension>, usize), String>,
 }
 
-/// The store registry: the stores of the setting in its order, duplicates and invalid entries left out.
+/// The stores in their order, entries that cannot be used left out.
 #[derive(Debug, Clone, Default)]
 pub struct Stores {
     stores: Vec<Store>,
+    lock: Option<Lock>,
     product_version: String,
 }
 
 impl Stores {
     pub fn new(stores: Vec<Store>, product_version: &str) -> Stores {
-        Stores { stores, product_version: product_version.into() }
+        Stores { stores, lock: None, product_version: product_version.into() }
     }
 
-    /// The registry of the setting's value. An entry that is not a store, or whose name or URL an earlier entry has, is
-    /// left out and named in the problems.
-    pub fn from_setting(value: &Value, product_version: &str) -> (Stores, Vec<SettingProblem>) {
-        let mut stores: Vec<Store> = Vec::new();
-        let mut problems = Vec::new();
-        for (index, entry) in value.as_array().into_iter().flatten().enumerate() {
-            let mut problem = |message: String| problems.push(SettingProblem { index, message });
-            let name = entry["name"].as_str().map(str::trim).unwrap_or_default();
-            let url = entry["url"].as_str().map(|url| url.trim().trim_end_matches('/')).unwrap_or_default();
-            if name.is_empty() {
-                problem("A store without a name is ignored.".into());
-                continue;
-            }
-            let Some(kind) = entry["type"].as_str().and_then(StoreKind::parse) else {
-                problem(format!("The store '{name}' is ignored: its type must be \"vscode\" or \"zed\"."));
-                continue;
-            };
-            if !is_store_url(url) {
-                problem(format!("The store '{name}' is ignored: its URL must start with https://, or with http:// for localhost."));
-                continue;
-            }
-            if stores.iter().any(|store| store.name.eq_ignore_ascii_case(name)) {
-                problem(format!("The store '{name}' is listed more than once; only the first entry is used."));
-                continue;
-            }
-            if let Some(store) = stores.iter().find(|store| store.url.eq_ignore_ascii_case(url)) {
-                problem(format!("The store '{name}' has the URL of the store '{}'; only the first entry is used.", store.name));
-                continue;
-            }
-            stores.push(Store { enabled: entry["enabled"].as_bool().unwrap_or(true), kind, name: name.into(), url: url.into() });
+    /// The list of the settings. The `ExtensionStores` policy is the whole list; else `extensions.gallery.serviceUrl` is
+    /// one vscode store; else the product's stores merge with the user's entries by id. The problems name the user's
+    /// entries that are left out; one of the product or a policy is reported on stderr.
+    pub fn from_settings(settings: &StoreSettings, product_version: &str) -> (Stores, Vec<SettingProblem>) {
+        if let Some(policy) = settings.policy {
+            let (stores, problems) = full_entries(policy, Origin::Policy);
+            report("policy", problems);
+            return (Stores { stores, lock: Some(Lock::Policy), product_version: product_version.into() }, Vec::new());
         }
-        (Stores::new(stores, product_version), problems)
+        if let Some((url, policy)) = settings.service_url {
+            let origin = if policy { Origin::Policy } else { Origin::User };
+            let url = url.trim().trim_end_matches('/');
+            let host = url_authority(url).map(|(host, _)| host.to_owned()).unwrap_or_default();
+            let entry = serde_json::json!({ "id": store_id_from_host(&host, |_| false), "name": host, "type": "vscode", "url": url });
+            let (stores, problems) = full_entries(&Value::Array(vec![entry]), origin);
+            report(SERVICE_URL_SETTING, problems);
+            return (Stores { stores, lock: Some(Lock::ServiceUrl), product_version: product_version.into() }, Vec::new());
+        }
+        let (product, problems) = settings.product.map(|product| full_entries(product, Origin::Product)).unwrap_or_default();
+        report("product", problems);
+        let (stores, problems) = merge(product, settings.user);
+        (Stores { stores, lock: None, product_version: product_version.into() }, problems)
     }
 
-    /// Add Store's probe: the protocol the URL answers, the Zed registry's tried first; None when it answers neither.
-    pub fn probe(url: &str, product_version: &str) -> Option<StoreKind> {
-        let store = |kind| Store { enabled: true, kind, name: String::new(), url: url.into() };
-        [StoreKind::Zed, StoreKind::VsCode].into_iter().find(|kind| match store(*kind).client(product_version) {
-            Client::VsCode(gallery) => gallery.answers_queries(),
-            Client::Zed(registry) => registry.answers_queries(),
+    /// `from_settings` of a window's configuration: the setting's default, the user's value, and the policies.
+    pub fn from_configuration(configuration: &config::configuration::Configuration, product_version: &str) -> (Stores, Vec<SettingProblem>) {
+        let overrides = config::configuration::Overrides::default();
+        let stores = configuration.inspect(SETTING, &overrides);
+        let service_url = configuration.inspect(SERVICE_URL_SETTING, &overrides);
+        let user_service_url = service_url.user_local.value.as_ref().or(service_url.application.value.as_ref());
+        let service_url = match (service_url.policy_value.as_ref().and_then(Value::as_str), user_service_url.and_then(Value::as_str)) {
+            (Some(url), _) if !url.trim().is_empty() => Some((url, true)),
+            (_, Some(url)) if !url.trim().is_empty() => Some((url, false)),
+            _ => None,
+        };
+        let settings = StoreSettings {
+            product: stores.default_value.as_ref(),
+            user: stores.user_local.value.as_ref().or(stores.application.value.as_ref()),
+            policy: stores.policy_value.as_ref(),
+            service_url,
+        };
+        Stores::from_settings(&settings, product_version)
+    }
+
+    /// Add Store's probe: the kind whose protocol the URL answers; None when it answers none.
+    pub fn probe(url: &str, product_version: &str) -> Option<Probe> {
+        let kinds = [StoreKind::VsCode, StoreKind::Zed];
+        kinds.into_iter().find_map(|kind| {
+            let store = Store { id: String::new(), name: String::new(), kind, url: url.into(), enabled: true, verify: kind.default_verify(), origin: Origin::User };
+            store.client(product_version).probe().map(|signs| Probe { kind, signs })
         })
     }
 
-    /// Every store of the setting, the disabled ones too.
+    /// What locks the list, if anything does.
+    pub fn lock(&self) -> Option<Lock> {
+        self.lock
+    }
+
+    /// Every store, the disabled ones too.
     pub fn all(&self) -> &[Store] {
         &self.stores
     }
@@ -215,55 +396,82 @@ impl Stores {
         self.stores.iter().filter(|store| store.enabled)
     }
 
-    /// The store of `name`, matched as duplicates are: case-insensitively.
-    pub fn get(&self, name: &str) -> Option<&Store> {
-        self.stores.iter().find(|store| store.name.eq_ignore_ascii_case(name))
+    /// The store of `id`.
+    pub fn get(&self, id: &str) -> Option<&Store> {
+        self.stores.iter().find(|store| store.id == id)
     }
 
-    /// The registry of the enabled store `name` alone, for a search narrowed by `@store:`; empty when no enabled store
-    /// has the name.
-    pub fn only(&self, name: &str) -> Stores {
-        Stores::new(self.get(name).filter(|store| store.enabled).cloned().into_iter().collect(), &self.product_version)
+    /// The store `@store:<text>` names: the one whose id or name is `text`, ignoring case.
+    pub fn find(&self, text: &str) -> Option<&Store> {
+        self.stores.iter().find(|store| store.id.eq_ignore_ascii_case(text) || store.name.eq_ignore_ascii_case(text))
     }
 
-    /// The registry of the stores of one protocol, for what only that protocol offers (language packs, VSIX downloads).
-    pub fn of_kind(&self, kind: StoreKind) -> Stores {
-        Stores::new(self.stores.iter().filter(|store| store.kind == kind).cloned().collect(), &self.product_version)
+    /// The stores of `@store:<text>`: the store `find` gives when it is enabled; empty when there is none.
+    pub fn only(&self, text: &str) -> Stores {
+        let store = self.find(text).filter(|store| store.enabled);
+        Stores { stores: store.cloned().into_iter().collect(), lock: self.lock, product_version: self.product_version.clone() }
     }
 
-    /// The VS Code galleries of the enabled vscode stores, in order.
+    /// The VS Code galleries of the enabled stores, in order, for what only that protocol offers.
     pub fn galleries(&self) -> impl Iterator<Item = Gallery> + '_ {
-        self.enabled().filter_map(|store| match store.client(&self.product_version) {
-            Client::VsCode(gallery) => Some(gallery),
-            Client::Zed(_) => None,
-        })
+        self.enabled().filter_map(|store| store.client(&self.product_version).into_gallery())
     }
 
-    /// The store an installed extension came from, by the name its install recorded.
+    /// Whether the store of `extension` requires its signature (`Signing::requires`).
+    pub fn requires_signature(&self, extension: &GalleryExtension) -> bool {
+        self.get(&extension.store).and_then(Store::signing).is_some_and(|signing| signing.requires(extension.private))
+    }
+
+    /// The store an installed extension came from, by the id its install recorded.
     pub fn installed_store(&self, extension: &ScannedExtension) -> InstalledStore<'_> {
-        let Some(name) = extension.description[STORE_KEY].as_str() else { return InstalledStore::None };
-        match self.get(name) {
+        self.recorded_store(extension.description[STORE_KEY].as_str())
+    }
+
+    fn recorded_store(&self, id: Option<&str>) -> InstalledStore<'_> {
+        let Some(id) = id else { return InstalledStore::None };
+        match self.get(id) {
             Some(store) if store.enabled => InstalledStore::Enabled(store),
             Some(store) => InstalledStore::Disabled(store),
-            None => InstalledStore::Removed(name.into()),
+            None => InstalledStore::Removed(id.into()),
         }
     }
 
     /// The store an install of `id` comes from: an installed extension's own store, else `requested` (the store of the
-    /// row it was installed from), else none, so the stores of its kind are asked in order. An installed extension
-    /// whose store is disabled or removed is refused.
+    /// row it was installed from), else none, so the enabled stores are asked in order. An installed extension whose
+    /// store is disabled or removed is refused.
     pub fn install_store(&self, id: &str, installed: Option<&ScannedExtension>, requested: Option<&str>) -> anyhow::Result<Option<String>> {
         match installed.map(|extension| self.installed_store(extension)) {
-            Some(InstalledStore::Enabled(store)) => Ok(Some(store.name.clone())),
-            Some(InstalledStore::Disabled(store)) => bail!("The store '{}' of '{id}' is disabled.", store.name),
-            Some(InstalledStore::Removed(name)) => bail!("The store '{name}' of '{id}' was removed."),
+            Some(InstalledStore::Enabled(store)) => Ok(Some(store.id.clone())),
+            Some(InstalledStore::Disabled(store)) => bail!("The extension '{id}' cannot be installed because its store '{}' is disabled.", store.name),
+            Some(InstalledStore::Removed(store)) => bail!("The extension '{id}' cannot be installed because its store '{store}' was removed."),
             Some(InstalledStore::None) | None => Ok(requested.map(str::to_owned)),
         }
     }
 
-    /// `query` in every enabled store at once: one page per store, in the setting's order.
+    /// The enabled store `id`, or why there is none.
+    fn enabled_store(&self, extension: &str, id: &str) -> anyhow::Result<&Store> {
+        match self.get(id) {
+            Some(store) if store.enabled => Ok(store),
+            Some(store) => bail!("The extension '{extension}' cannot be installed because its store '{}' is disabled.", store.name),
+            None => bail!("The extension '{extension}' cannot be installed because its store '{id}' was removed."),
+        }
+    }
+
+    /// The stores to ask for `extension`: `store` alone, else every enabled store in order.
+    fn stores_for(&self, extension: &str, store: Option<&str>) -> anyhow::Result<Vec<&Store>> {
+        let stores: Vec<&Store> = match store {
+            Some(store) => vec![self.enabled_store(extension, store)?],
+            None => self.enabled().collect(),
+        };
+        if stores.is_empty() {
+            bail!("The extension '{extension}' cannot be installed because no extension store is enabled. Enable one in Extensions: Manage Stores...");
+        }
+        Ok(stores)
+    }
+
+    /// `query` in every enabled store at once: one page per store, in order.
     pub fn search(&self, options: &QueryOptions) -> Vec<StorePage> {
-        let pages: Vec<(String, usize)> = self.enabled().map(|store| (store.name.clone(), options.page_number)).collect();
+        let pages: Vec<(String, usize)> = self.enabled().map(|store| (store.id.clone(), options.page_number)).collect();
         self.search_pages(&pages, options)
     }
 
@@ -273,176 +481,364 @@ impl Stores {
         std::thread::scope(|scope| {
             let searches: Vec<_> = pages
                 .iter()
-                .filter_map(|(name, page)| self.get(name).filter(|store| store.enabled).map(|store| (store, *page)))
+                .filter_map(|(id, page)| self.get(id).filter(|store| store.enabled).map(|store| (store, *page)))
                 .map(|(store, page)| scope.spawn(move || self.search_store(store, &QueryOptions { page_number: page, ..options.clone() })))
                 .collect();
             searches.into_iter().map(|search| search.join().expect("a store search does not panic")).collect()
         })
     }
 
-    /// `query` in one store, for a retry after its failure.
-    pub fn search_store(&self, store: &Store, options: &QueryOptions) -> StorePage {
-        let result = match store.client(&self.product_version) {
-            Client::VsCode(gallery) => gallery.query(options),
-            Client::Zed(zed) => zed.query(options),
-        };
-        StorePage { store: store.name.clone(), result: result.map_err(|error| format!("{error:#}")) }
+    fn search_store(&self, store: &Store, options: &QueryOptions) -> StorePage {
+        let result = store.client(&self.product_version).query(options);
+        StorePage { store: store.id.clone(), result: result.map_err(|error| format!("{error:#}")) }
     }
 
-    /// `getExtensions` across the enabled stores: each id is looked up in the stores of its kind in order, and the first
-    /// store that has it answers. Fails only when no store answered and every store that was asked failed.
+    /// `getExtensions` across the enabled stores in order: each store is asked for the ids no earlier store had. An id
+    /// that no store had while a store failed answers that store's error.
     pub fn get_extensions(&self, infos: &[ExtensionInfo], compatible: bool) -> anyhow::Result<Vec<GalleryExtension>> {
         let mut found: Vec<GalleryExtension> = Vec::new();
         let mut errors = Vec::new();
-        let mut asked = 0;
         for store in self.enabled() {
-            let wanted: Vec<ExtensionInfo> =
-                infos.iter().filter(|info| StoreKind::of_id(&info.id) == store.kind && !found.iter().any(|extension| extension.id.eq_ignore_ascii_case(&info.id))).cloned().collect();
+            let wanted: Vec<ExtensionInfo> = infos.iter().filter(|info| !found.iter().any(|extension| extension.id.eq_ignore_ascii_case(&info.id))).cloned().collect();
             if wanted.is_empty() {
-                continue;
+                break;
             }
-            asked += 1;
-            let answer = match store.client(&self.product_version) {
-                Client::VsCode(gallery) => gallery.get_extensions(&wanted, compatible),
-                Client::Zed(zed) => zed.get_extensions(&wanted),
-            };
-            match answer {
+            match self.ask(store, &wanted, compatible) {
                 Ok(extensions) => found.extend(extensions),
-                Err(error) => errors.push(anyhow::anyhow!("{}: {error:#}", store.name)),
+                Err(error) => errors.push(error),
             }
         }
-        if found.is_empty() && asked > 0 && errors.len() == asked {
+        let missing = infos.iter().any(|info| !found.iter().any(|extension| extension.id.eq_ignore_ascii_case(&info.id)));
+        if missing && !errors.is_empty() {
             return Err(errors.remove(0));
         }
         Ok(infos.iter().filter_map(|info| found.iter().find(|extension| extension.id.eq_ignore_ascii_case(&info.id)).cloned()).collect())
     }
 
-    /// `installable_extension` in `store`, or in the first store of the id's kind that has the extension.
+    /// `getExtensions` in one store, its answer kept to the ids asked: a store never answers for another's extension.
+    fn ask(&self, store: &Store, infos: &[ExtensionInfo], compatible: bool) -> anyhow::Result<Vec<GalleryExtension>> {
+        let extensions = store.client(&self.product_version).get_extensions(infos, compatible).map_err(|error| anyhow::anyhow!("{}: {error:#}", store.name))?;
+        Ok(extensions.into_iter().filter(|extension| infos.iter().any(|info| info.id.eq_ignore_ascii_case(&extension.id))).collect())
+    }
+
+    /// `installable_extension` in `store`, else in the first enabled store that has the extension.
     pub fn installable_extension(&self, id: &str, version: Option<&str>, pre_release: bool, store: Option<&str>) -> anyhow::Result<GalleryExtension> {
-        let kind = StoreKind::of_id(id);
-        let stores: Vec<&Store> = match store {
-            Some(name) => match self.get(name) {
-                Some(store) if store.enabled && store.kind == kind => vec![store],
-                Some(store) if store.enabled => bail!("The extension '{id}' cannot be installed from '{}', a store of another kind.", store.name),
-                _ => bail!("The extension '{id}' cannot be installed because its store '{name}' is not enabled."),
-            },
-            None => self.enabled().filter(|store| store.kind == kind).collect(),
-        };
         let mut last_error = None;
-        for store in stores {
-            let found = match store.client(&self.product_version) {
-                Client::VsCode(gallery) => gallery.installable_extension(id, version, pre_release),
-                Client::Zed(zed) => zed.installable_extension(id, version),
-            };
-            match found {
+        for store in self.stores_for(id, store)? {
+            match store.client(&self.product_version).installable(id, version, pre_release) {
                 Ok(extension) => return Ok(extension),
                 Err(error) => last_error = Some(error),
             }
         }
-        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("The extension '{id}' cannot be installed because it was not found.")))
+        Err(last_error.expect("one store was asked"))
     }
 
-    /// `getAllDepsAndPackExtensions` in the vscode store `store`, or in the first vscode store: what an install brings
-    /// along. Zed packages have neither dependencies nor packs.
+    /// `getAllDepsAndPackExtensions` in `store`, else in the first enabled store: what an install brings along.
     pub fn dependencies_and_packs(&self, store: Option<&str>, id: &str, dependencies: &[String], pack: &[String], installed: &[ScannedExtension], pre_release: bool) -> anyhow::Result<Vec<GalleryExtension>> {
         if dependencies.is_empty() && pack.is_empty() {
             return Ok(Vec::new());
         }
-        let gallery = match store {
-            Some(name) => self.galleries().find(|gallery| gallery.name == name),
-            None => self.galleries().next(),
-        };
-        match gallery {
-            Some(gallery) => gallery.dependencies_and_packs(id, dependencies, pack, installed, pre_release),
-            None => bail!("No enabled VS Code store can install the dependencies of '{id}'."),
-        }
+        let store = self.stores_for(id, store)?[0];
+        store.client(&self.product_version).dependencies(id, dependencies, pack, installed, pre_release)
     }
 
-    /// `getAllCompatibleVersions` in the first store of the id's kind that knows the extension.
-    pub fn get_all_compatible_versions(&self, id: &str, uuid: Option<&str>, include_pre_release: bool) -> anyhow::Result<Vec<GalleryVersion>> {
-        let mut last = Ok(Vec::new());
-        for store in self.enabled().filter(|store| store.kind == StoreKind::of_id(id)) {
-            last = match store.client(&self.product_version) {
-                Client::VsCode(gallery) => gallery.get_all_compatible_versions(id, uuid, include_pre_release),
-                Client::Zed(zed) => zed.versions(id),
-            };
-            if last.as_ref().is_ok_and(|versions| !versions.is_empty()) {
-                break;
+    /// `getAllCompatibleVersions` in `store`, else in the first enabled store that knows the extension; an earlier
+    /// store's error wins over a later store's empty answer.
+    pub fn get_all_compatible_versions(&self, id: &str, uuid: Option<&str>, include_pre_release: bool, store: Option<&str>) -> anyhow::Result<Vec<GalleryVersion>> {
+        let mut last: anyhow::Result<Vec<GalleryVersion>> = Ok(Vec::new());
+        for store in self.stores_for(id, store)? {
+            let versions = store.client(&self.product_version).versions(id, uuid, include_pre_release);
+            match versions {
+                Ok(versions) if versions.is_empty() && last.is_err() => {}
+                Ok(versions) if !versions.is_empty() => return Ok(versions),
+                versions => last = versions,
             }
         }
         last
     }
 
-    /// The latest compatible version of each installed user extension in the store it came from; an extension not
-    /// installed from a store asks the stores of its kind in order. An extension whose store is disabled or removed
-    /// is not asked for.
-    pub fn updates(&self, installed: &[ScannedExtension]) -> anyhow::Result<Vec<GalleryExtension>> {
-        let info = |extension: &ScannedExtension| ExtensionInfo {
-            id: extension.id.clone(),
-            uuid: extension.description["uuid"].as_str().map(str::to_owned),
-            version: None,
-            pre_release: extension.description["preRelease"] == true,
-        };
-        let mut found = Vec::new();
-        let mut errors = Vec::new();
-        for store in self.enabled() {
-            let infos: Vec<ExtensionInfo> = installed.iter().filter(|extension| self.installed_store(extension) == InstalledStore::Enabled(store)).map(info).collect();
-            if infos.is_empty() {
-                continue;
-            }
-            let answer = match store.client(&self.product_version) {
-                Client::VsCode(gallery) => gallery.get_extensions(&infos, true),
-                Client::Zed(zed) => zed.get_extensions(&infos),
-            };
-            match answer {
-                Ok(extensions) => found.extend(extensions),
-                Err(error) => errors.push(anyhow::anyhow!("{}: {error:#}", store.name)),
+    /// The latest compatible version of each installed user extension in the store it came from; one not installed from
+    /// a store asks the enabled stores in order. An extension whose store is disabled or removed is not asked for.
+    pub fn updates(&self, installed: &[UpdateQuery]) -> anyhow::Result<Vec<GalleryExtension>> {
+        let mut by_store: Vec<(&Store, Vec<ExtensionInfo>)> = Vec::new();
+        let mut storeless = Vec::new();
+        for (info, store) in installed {
+            match self.recorded_store(store.as_deref()) {
+                InstalledStore::Enabled(store) => match by_store.iter_mut().find(|(asked, _)| asked.id == store.id) {
+                    Some((_, infos)) => infos.push(info.clone()),
+                    None => by_store.push((store, vec![info.clone()])),
+                },
+                InstalledStore::None => storeless.push(info.clone()),
+                InstalledStore::Disabled(_) | InstalledStore::Removed(_) => {}
             }
         }
-        let storeless: Vec<ExtensionInfo> = installed.iter().filter(|extension| self.installed_store(extension) == InstalledStore::None).map(info).collect();
+        let mut found = Vec::new();
+        let mut errors = Vec::new();
+        for (store, infos) in by_store {
+            match self.ask(store, &infos, true) {
+                Ok(extensions) => found.extend(extensions),
+                Err(error) => errors.push(error),
+            }
+        }
         if !storeless.is_empty() {
             match self.get_extensions(&storeless, true) {
                 Ok(extensions) => found.extend(extensions),
                 Err(error) => errors.push(error),
             }
         }
-        if found.is_empty() && let Some(error) = errors.into_iter().next() {
+        if found.is_empty()
+            && let Some(error) = errors.into_iter().next()
+        {
             return Err(error);
         }
         Ok(found)
     }
 
-    /// `ExtensionsDownloader.download` into the store's folder of `folder` with the checks of the extension's store.
-    pub fn download(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<PathBuf> {
-        match extension.store_kind {
-            StoreKind::VsCode => Gallery { name: extension.store.clone(), service_url: String::new(), product_version: self.product_version.clone() }.download(extension, operation, folder, verify_signature),
-            StoreKind::Zed => ZedStore { name: extension.store.clone(), url: String::new(), product_version: self.product_version.clone() }.download(extension, folder),
+    /// The client of the store an extension came from.
+    fn client_of(&self, extension: &GalleryExtension) -> anyhow::Result<Client> {
+        match self.get(&extension.store) {
+            Some(store) => Ok(store.client(&self.product_version)),
+            None => bail!("The store '{}' of '{}' was removed.", extension.store, extension.id),
         }
     }
 
-    /// The extension's README from its store; a Zed extension's from its repository, else its description.
+    /// `ExtensionsDownloader.download` into the store's folder of `folder` with the checks of the extension's store.
+    pub fn download(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<PathBuf> {
+        self.client_of(extension)?.download(extension, operation, folder, verify_signature)
+    }
+
     pub fn get_readme(&self, extension: &GalleryExtension) -> anyhow::Result<String> {
-        match self.client_of(extension) {
-            Some(Client::VsCode(gallery)) => gallery.get_readme(extension),
-            _ if extension.store_kind == StoreKind::Zed => Ok(zed::readme(extension.repository.as_deref(), &extension.name, &extension.description, &self.product_version)),
-            _ => Ok(String::new()),
-        }
+        self.client_of(extension)?.readme(extension)
     }
 
     pub fn get_changelog(&self, extension: &GalleryExtension) -> anyhow::Result<String> {
-        match self.client_of(extension) {
-            Some(Client::VsCode(gallery)) => gallery.get_changelog(extension),
-            _ => Ok(String::new()),
-        }
-    }
-
-    fn client_of(&self, extension: &GalleryExtension) -> Option<Client> {
-        match extension.store_kind {
-            StoreKind::VsCode => Some(Client::VsCode(Gallery { name: extension.store.clone(), service_url: String::new(), product_version: self.product_version.clone() })),
-            StoreKind::Zed => self.get(&extension.store).map(|store| store.client(&self.product_version)),
-        }
+        self.client_of(extension)?.changelog(extension)
     }
 }
+
+/// A problem of a list that is not the user's, which no settings.json marker can show.
+fn report(source: &str, problems: Vec<SettingProblem>) {
+    for problem in problems {
+        eprintln!("[extensions] {source} store {}: {}", problem.index, problem.message);
+    }
+}
+
+/// The stores of a full list (the product's or a policy's): each entry names every field but `enabled` and `verify`.
+fn full_entries(value: &Value, origin: Origin) -> (Vec<Store>, Vec<SettingProblem>) {
+    let mut stores: Vec<Store> = Vec::new();
+    let mut problems = Vec::new();
+    for (index, entry) in value.as_array().into_iter().flatten().enumerate() {
+        match added_store(entry, origin).and_then(|store| unique(&stores, store)) {
+            Ok(store) => stores.push(store),
+            Err(message) => problems.push(SettingProblem { index, message }),
+        }
+    }
+    (stores, problems)
+}
+
+/// The product's stores merged with the user's entries by id: an entry with a product store's id changes only the
+/// fields it names, any other entry adds a store. The order is the product's stores the user does not name, then the
+/// user's entries in their order.
+fn merge(product: Vec<Store>, user: Option<&Value>) -> (Vec<Store>, Vec<SettingProblem>) {
+    let entries = user.and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let named = |store: &Store| entries.iter().any(|entry| entry["id"].as_str() == Some(store.id.as_str()));
+    let mut stores: Vec<Store> = product.iter().filter(|store| !named(store)).cloned().collect();
+    let mut seen: Vec<&str> = Vec::new();
+    let mut problems = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let id = entry["id"].as_str().unwrap_or_default();
+        let store = if !id.is_empty() && seen.contains(&id) {
+            Err(format!("The store '{id}' is listed more than once; only the first entry is used."))
+        } else {
+            match product.iter().find(|store| store.id == id) {
+                Some(store) => Ok(changed_store(store, entry)),
+                None => added_store(entry, Origin::User).map(|store| (store, None)),
+            }
+        };
+        seen.push(id);
+        match store.and_then(|(store, problem)| Ok((unique(&stores, store)?, problem))) {
+            Ok((store, problem)) => {
+                stores.push(store);
+                problems.extend(problem.map(|message| SettingProblem { index, message }));
+            }
+            Err(message) => problems.push(SettingProblem { index, message }),
+        }
+    }
+    (stores, problems)
+}
+
+/// `store`, unless an earlier store has its id or its URL.
+fn unique(stores: &[Store], store: Store) -> Result<Store, String> {
+    if let Some(other) = stores.iter().find(|other| other.id == store.id) {
+        return Err(format!("The store '{}' is listed more than once; only the first entry is used.", other.id));
+    }
+    if let Some(other) = stores.iter().find(|other| same_url(&other.url, &store.url)) {
+        return Err(format!("The store '{}' has the URL of the store '{}'; only the first entry is used.", store.id, other.id));
+    }
+    Ok(store)
+}
+
+/// The store of an entry that names every field but `enabled` (true) and `verify` (its kind's); fields it does not
+/// know are ignored.
+fn added_store(entry: &Value, origin: Origin) -> Result<Store, String> {
+    let id = entry["id"].as_str().filter(|id| is_store_id(id)).ok_or_else(|| "A store is ignored: its id must be lower-case letters, digits and '-', and not a device name.".to_owned())?;
+    let fields = || -> Result<Store, String> {
+        let kind = kind(&entry["type"])?;
+        let url = store_url(&entry["url"])?;
+        let name = text(entry, "name")?.unwrap_or(id);
+        let enabled = flag(entry, "enabled")?.unwrap_or(true);
+        let verify = verify(entry)?.unwrap_or(kind.default_verify());
+        check_verification(kind, verify)?;
+        Ok(Store { id: id.into(), name: name.into(), kind, url, enabled, verify, origin })
+    };
+    fields().map_err(|reason| format!("The store '{id}' is ignored: {reason}"))
+}
+
+/// A product store with the fields the user's entry changes, and why a field it names was not used. A field this build
+/// cannot honor turns the store off, as an entry asking for a check or a protocol the build lacks must not install
+/// with less; a URL of the user's makes it the user's store.
+fn changed_store(product: &Store, entry: &Value) -> (Store, Option<String>) {
+    let mut store = product.clone();
+    let id = &product.id;
+    let mut changes = || -> Result<(), String> {
+        if let Some(kind) = entry.get("type") {
+            store.kind = self::kind(kind)?;
+        }
+        if let Some(url) = entry.get("url") {
+            store.url = store_url(url)?;
+            if store.url != product.url {
+                store.origin = Origin::User;
+            }
+        }
+        if let Some(name) = text(entry, "name")? {
+            store.name = name.into();
+        }
+        if let Some(enabled) = flag(entry, "enabled")? {
+            store.enabled = enabled;
+        }
+        if let Some(verify) = verify(entry)? {
+            store.verify = verify;
+        }
+        check_verification(store.kind, store.verify)
+    };
+    match changes() {
+        Ok(()) => (store, None),
+        Err(reason) => (Store { enabled: false, ..product.clone() }, Some(format!("The store '{id}' is turned off: {reason}"))),
+    }
+}
+
+fn check_verification(kind: StoreKind, verify: Verify) -> Result<(), String> {
+    if kind == StoreKind::Zed && verify != Verify::None {
+        return Err("Zed packages are unsigned. Set 'verify' to 'none' to allow them.".into());
+    }
+    Ok(())
+}
+
+fn kind(kind: &Value) -> Result<StoreKind, String> {
+    kind.as_str().and_then(StoreKind::parse).ok_or_else(|| "its type must be \"vscode\" or \"zed\".".to_owned())
+}
+
+fn text<'a>(entry: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    match entry.get(key) {
+        None => Ok(None),
+        Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(text.trim())),
+        Some(_) => Err(format!("its {key} must be a text.")),
+    }
+}
+
+fn flag(entry: &Value, key: &str) -> Result<Option<bool>, String> {
+    match entry.get(key) {
+        None => Ok(None),
+        Some(Value::Bool(flag)) => Ok(Some(*flag)),
+        Some(_) => Err(format!("its {key} must be true or false.")),
+    }
+}
+
+fn verify(entry: &Value) -> Result<Option<Verify>, String> {
+    match entry.get("verify") {
+        None => Ok(None),
+        Some(value) => Verify::parse(value).map(Some).ok_or_else(|| "its verify must be \"gallery\" or \"none\".".to_owned()),
+    }
+}
+
+fn store_url(url: &Value) -> Result<String, String> {
+    let url = url.as_str().map(|url| url.trim().trim_end_matches('/')).unwrap_or_default();
+    if !is_store_url(url) {
+        return Err("its URL must start with https://, or with http:// for localhost.".into());
+    }
+    Ok(url.into())
+}
+
+/// A store id: lower-case ASCII letters, digits and `-`, at most 64, and not a name Windows keeps for a device, as it
+/// names a cache folder.
+pub fn is_store_id(id: &str) -> bool {
+    const DEVICES: [&str; 4] = ["con", "prn", "aux", "nul"];
+    let device = DEVICES.contains(&id) || ((id.starts_with("com") || id.starts_with("lpt")) && id.len() == 4 && id.as_bytes()[3].is_ascii_digit());
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-') && !device
+}
+
+/// Add Store's id for a store on `host`: the host's letters and digits joined by `-`, numbered when `taken` says the id
+/// is in use.
+pub fn store_id_from_host(host: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut base = String::new();
+    for part in host.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|part| !part.is_empty()) {
+        if !base.is_empty() {
+            base.push('-');
+        }
+        base.push_str(part);
+    }
+    base.truncate(60);
+    let base = if is_store_id(&base) { base } else { format!("store-{base}").trim_end_matches('-').to_owned() };
+    std::iter::once(base.clone()).chain((2..).map(|number| format!("{base}-{number}"))).find(|id| !taken(id)).expect("an unused id")
+}
+
+/// A URL's host and its authority (the host with its port, and user info if any); None when it has no host.
+pub fn url_authority(url: &str) -> Option<(&str, &str)> {
+    let (_, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_and_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let host = match host_and_port.strip_prefix('[') {
+        Some(bracketed) => bracketed.split_once(']').map(|(host, _)| host)?,
+        None => host_and_port.split(':').next().unwrap_or_default(),
+    };
+    (!host.is_empty()).then_some((host, authority))
+}
+
+/// Two store URLs are one store when their scheme and authority match ignoring case and their paths match exactly.
+pub fn same_url(a: &str, b: &str) -> bool {
+    let split = |url: &str| -> (String, String) {
+        let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+        let (authority, path) = rest.find('/').map_or((rest, ""), |slash| rest.split_at(slash));
+        (format!("{scheme}://{authority}").to_ascii_lowercase(), path.to_owned())
+    };
+    split(a) == split(b)
+}
+
+/// A store URL: https, or http on the loopback host, where no network carries the packages. No user info and no
+/// `\` either: WHATWG parsers read `https://a.example\@b.example` as host `a.example`, this one as `b.example`.
+pub fn is_store_url(url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once("://") else { return false };
+    let Some((host, authority)) = url_authority(url) else { return false };
+    if authority.contains('@') || url.chars().any(|c| c == '\\' || c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    match scheme.to_ascii_lowercase().as_str() {
+        "https" => true,
+        "http" => ["localhost", "127.0.0.1", "::1"].iter().any(|loopback| host.eq_ignore_ascii_case(loopback)),
+        _ => false,
+    }
+}
+
+/// `getTargetPlatform(platform, arch)`; also the update feed's platform name.
+#[cfg(target_os = "macos")]
+pub const CURRENT_TARGET_PLATFORM: &str = if cfg!(target_arch = "aarch64") { "darwin-arm64" } else { "darwin-x64" };
+#[cfg(target_os = "linux")]
+pub const CURRENT_TARGET_PLATFORM: &str = if cfg!(target_arch = "aarch64") { "linux-arm64" } else { "linux-x64" };
+#[cfg(target_os = "windows")]
+pub const CURRENT_TARGET_PLATFORM: &str = if cfg!(target_arch = "aarch64") { "win32-arm64" } else { "win32-x64" };
+pub const UNDEFINED: &str = "undefined";
+pub const UNIVERSAL: &str = "universal";
+pub const UNKNOWN: &str = "unknown";
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Asset {
@@ -453,6 +849,9 @@ pub struct Asset {
 /// `IGalleryExtension`, with the store it came from.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct GalleryExtension {
+    pub store_kind: StoreKind,
+    pub authors: Vec<String>,
+    pub provides: Vec<String>,
     pub id: String,
     pub uuid: String,
     pub name: String,
@@ -491,18 +890,14 @@ pub struct GalleryExtension {
     pub blocked: bool,
     pub private: bool,
     pub detail_link: String,
-    /// `publisherLink`: none on Open VSX, whose product configuration has no `publisherUrl`; a Zed extension's
-    /// GitHub owner.
+    /// `publisherLink`: none, as the Open VSX product configuration has no `publisherUrl`.
     pub publisher_link: Option<String>,
     /// `publisherDomain`: the domain link and whether the gallery verified it.
     pub publisher_domain: Option<(String, bool)>,
-    /// A Zed extension's `authors`.
-    pub authors: Vec<String>,
-    /// A Zed extension's `provides`: the kinds of parts it brings.
-    pub provides: Vec<String>,
-    /// The name of the store it came from.
+    /// The id of the store it came from.
     pub store: String,
-    pub store_kind: StoreKind,
+    /// The store's `publisher_authority`.
+    pub publisher_authority: Option<String>,
 }
 
 impl GalleryExtension {
@@ -510,35 +905,22 @@ impl GalleryExtension {
         if self.display_name.is_empty() { &self.id } else { &self.display_name }
     }
 
-    /// The key of `extensions.trustedPublishers`: the lower-case publisher, after its store kind's publisher authority
-    /// (`github.com/<owner>`), so that one name registered with two authorities is two publishers.
+    /// The key of `extensions.trustedPublishers`: the lower-case publisher, after its store's authority when it has one
+    /// (`<host>/<publisher>`).
     pub fn publisher_trust_key(&self) -> String {
         let publisher = self.publisher.to_lowercase();
-        match self.store_kind.publisher_authority() {
+        match &self.publisher_authority {
             Some(authority) => format!("{authority}/{publisher}"),
             None => publisher,
         }
     }
 }
 
-const GITHUB: &str = "github.com";
-
-/// A store URL: https, or http on the loopback host, where no network carries the unsigned packages.
-pub fn is_store_url(url: &str) -> bool {
-    let Some((scheme, rest)) = url.split_once("://") else { return false };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host_and_port = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
-    let host = match host_and_port.strip_prefix('[') {
-        Some(bracketed) => bracketed.split_once(']').map(|(host, _)| host).unwrap_or_default(),
-        None => host_and_port.split(':').next().unwrap_or_default(),
-    };
-    if host.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return false;
-    }
-    match scheme.to_ascii_lowercase().as_str() {
-        "https" => true,
-        "http" => ["localhost", "127.0.0.1", "::1"].iter().any(|loopback| host.eq_ignore_ascii_case(loopback)),
-        _ => false,
+/// A trust key's authority, if any, and its publisher: the reverse of `GalleryExtension::publisher_trust_key`.
+pub fn split_trust_key(key: &str) -> (Option<&str>, &str) {
+    match key.split_once('/') {
+        Some((authority, publisher)) => (Some(authority), publisher),
+        None => (None, key),
     }
 }
 
@@ -617,7 +999,13 @@ pub fn extension_key(extension: &GalleryExtension) -> String {
     }
 }
 
-/// Where the package of `extension` is kept in `folder` (`CachedExtensionVSIXs`): the store's own folder, so that two
+/// `EXTENSION_IDENTIFIER_REGEX`.
+pub fn is_extension_identifier(id: &str) -> bool {
+    let part = |part: &str| part.chars().next().is_some_and(|first| first.is_ascii_alphanumeric()) && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    id.split_once('.').is_some_and(|(publisher, name)| part(publisher) && part(name))
+}
+
+/// Where the package of `extension` is kept in `folder` (`CachedExtensionVSIXs`): its store's folder, so that two
 /// stores' packages of one id and version stay apart, and the extension's key, which the store chose and which is
 /// checked to be one plain file name.
 pub fn download_location(extension: &GalleryExtension, folder: &Path) -> anyhow::Result<PathBuf> {
@@ -625,34 +1013,16 @@ pub fn download_location(extension: &GalleryExtension, folder: &Path) -> anyhow:
     if !is_folder_name(&key) {
         bail!("The store '{}' sent an invalid extension id or version: '{key}'.", extension.store);
     }
-    let folder = folder.join(cache_folder_name(&extension.store));
+    let folder = folder.join(&extension.store);
     std::fs::create_dir_all(&folder)?;
     Ok(folder.join(key))
 }
 
 /// A name that stays one entry of the folder it is joined to on every platform: not empty, no separator, no drive or
-/// stream `:`, no `..`, no leading `.` (an install in progress).
-pub fn is_folder_name(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':']) && !name.contains("..")
-}
-
-/// A store name as a folder name: every byte but ASCII letters, digits, `-` and `_` percent-encoded, so no name
-/// leaves the cache or meets another's folder.
-fn cache_folder_name(store: &str) -> String {
-    let mut name = String::new();
-    for byte in store.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' => name.push(byte as char),
-            byte => name.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    name
-}
-
-/// `EXTENSION_IDENTIFIER_REGEX`.
-pub fn is_extension_identifier(id: &str) -> bool {
-    let part = |part: &str| part.chars().next().is_some_and(|first| first.is_ascii_alphanumeric()) && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    id.split_once('.').is_some_and(|(publisher, name)| part(publisher) && part(name))
+/// stream `:`, no `..`, no leading `.` (an install in progress), no trailing `.` or space and no control character,
+/// which Windows drops or refuses.
+pub(crate) fn is_folder_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.ends_with(['.', ' ']) && !name.contains(['/', '\\', ':']) && !name.contains("..") && !name.chars().any(char::is_control)
 }
 
 #[cfg(any(test, feature = "test-support"))]

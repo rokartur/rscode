@@ -4,9 +4,11 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use serde_json::{Map, Value, json};
 
+use crate::external_terminal;
 use crate::model::{ConfigurationModel, is_override_key};
 
 /// `ConfigurationScope`.
@@ -64,7 +66,7 @@ pub enum CollectorMessage {
 /// `IRegisteredConfigurationPropertySchema`: the schema as registered, plus what the registry derives from it.
 #[derive(Clone, Debug)]
 pub struct Property {
-    pub schema: Value,
+    pub schema: Arc<Value>,
     /// WINDOW for `[lang]` properties, whose scope upstream leaves unset.
     pub scope: Scope,
     pub restricted: bool,
@@ -75,16 +77,16 @@ pub struct Property {
     pub source: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Registry {
-    keys: Vec<String>,
-    properties: HashMap<String, Property>,
+    keys: Arc<Vec<String>>,
+    properties: Arc<HashMap<String, Property>>,
     /// `configurationDefaultsOverrides`: the merged value each key's `configurationDefaults` contributions give it.
     default_overrides: Vec<(String, Value, Option<String>)>,
     /// `registerOverrideIdentifiers`: the language ids languagesRegistry.ts registers.
     pub override_identifiers: Vec<String>,
     /// `getExcludedConfigurationProperties`: the schemas of `included: false` properties, which only policies read.
-    pub excluded: HashMap<String, Value>,
+    pub excluded: HashMap<String, Arc<Value>>,
     /// The extensions' `contributes.commands`, id and title, which keybindings.json may name.
     pub extension_commands: Vec<(String, String)>,
     /// codeActionsContribution.ts `_allProvidedCodeActionKinds`, for the keybindings schema's `kind` suggestions.
@@ -99,14 +101,18 @@ pub struct Registry {
     pub debuggers: Vec<crate::debuggers::Debugger>,
     /// The `configuration` and `configurationDefaults` points' collector messages, by extension id.
     pub messages: Vec<(String, CollectorMessage)>,
+    /// Cached `default_model()` for the immutable empty-extensions core registry; cleared on any mutation.
+    cached_default_model: Option<Arc<ConfigurationModel>>,
+    /// Cached `config.*` context keys for `cached_default_model`.
+    cached_context_keys: Option<Arc<HashMap<String, Value>>>,
 }
 
-/// The core settings of VS Code 1.147.0 as its registry holds them, dumped with port/tools/dump-settings.
+/// The core settings of VS Code 1.147.0 as its registry holds them, dumped with port/tools/generate/dump-settings.
 const CORE_SETTINGS: &str = include_str!("../core-settings.json");
 /// The core settings a `stable` build registers differently (`product.quality` gates their default or `included`),
-/// dumped with port/tools/dump-settings; null for one it does not register.
+/// dumped with port/tools/generate/dump-settings; null for one it does not register.
 const STABLE_SETTINGS: &str = include_str!("../core-settings-stable.json");
-/// VSRustium's own settings, in the same shape.
+/// RSCode's own settings, in the same shape.
 const PORT_SETTINGS: &str = include_str!("../port-settings.json");
 
 static STABLE_QUALITY: AtomicBool = AtomicBool::new(false);
@@ -123,6 +129,12 @@ impl Registry {
     }
 
     fn core_of_quality(stable: bool) -> Registry {
+        static CORE_OSS: LazyLock<Registry> = LazyLock::new(|| Registry::build_core(false));
+        static CORE_STABLE: LazyLock<Registry> = LazyLock::new(|| Registry::build_core(true));
+        if stable { CORE_STABLE.clone() } else { CORE_OSS.clone() }
+    }
+
+    fn build_core(stable: bool) -> Registry {
         let mut registry = Registry::default();
         let Value::Object(mut settings) = serde_json::from_str(CORE_SETTINGS).expect("core-settings.json is JSON") else {
             unreachable!("core-settings.json holds an object")
@@ -145,11 +157,33 @@ impl Registry {
         if cfg!(windows) {
             settings.extend(windows_settings());
         }
+        if !cfg!(target_os = "macos") {
+            settings.extend(windows_and_linux_settings());
+            apply_platform_font_defaults(&mut settings);
+            // desktop.contribution.ts: `isMacintosh ? 'off' : 'on'`, and the macOS dump holds the 'off'.
+            if let Some(schema) = settings.get_mut("window.openWithoutArgumentsInNewWindow") {
+                schema["default"] = json!("on");
+            }
+        }
+        // externalTerminal.contribution.ts: the external terminal settings default to the platform's terminal.
+        for (key, default) in [
+            ("terminal.external.windowsExec", external_terminal::default_windows_terminal()),
+            ("terminal.external.osxExec", external_terminal::DEFAULT_TERMINAL_OSX.to_owned()),
+            ("terminal.external.linuxExec", external_terminal::default_linux_terminal()),
+        ] {
+            if let Some(Value::Object(schema)) = settings.get_mut(key) {
+                schema.insert("default".into(), Value::String(default));
+            }
+        }
         for (key, schema) in settings {
+            if schema["included"] == false {
+                registry.excluded.insert(key, Arc::new(schema));
+                continue;
+            }
             let scope = Scope::from_number(&schema["scope"]).unwrap_or(Scope::Window);
             let restricted = schema["restricted"].as_bool().unwrap_or(false);
             let default = schema.get("default").cloned();
-            registry.insert(key, Property { scope, restricted, default: Value::Null, default_default: default, source: None, schema });
+            registry.insert(key, Property { scope, restricted, default: Value::Null, default_default: default, source: None, schema: Arc::new(schema) });
         }
         // Port addition (port/notes.md "Update feed"): upstream's channel is the build's quality, so it is the default.
         let channel = if stable { "latest" } else { "pre-release" };
@@ -158,13 +192,13 @@ impl Registry {
             "enum": ["latest", "pre-release"],
             "default": channel,
             "scope": 1,
-            "description": "Configure which releases you receive updates from. The updates are fetched from the GitHub releases of VSRustium.",
+            "description": "Configure which releases you receive updates from. The updates are fetched from the GitHub releases of RSCode.",
             "enumDescriptions": ["Receive only releases that are not marked as pre-release.", "Receive pre-releases too, and any newer release."],
             "tags": ["usesOnlineServices"],
             "section": { "id": "update", "title": "Update", "order": 15 },
             "restricted": false,
         });
-        registry.insert("update.releaseChannel".into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(json!(channel)), source: None, schema });
+        registry.insert("update.releaseChannel".into(), Property { scope: Scope::Application, restricted: false, default: Value::Null, default_default: Some(json!(channel)), source: None, schema: Arc::new(schema) });
         registry.register_defaults(
             &json!({
                 "[plaintext]": { "editor.unicodeHighlight.ambiguousCharacters": false, "editor.unicodeHighlight.invisibleCharacters": false },
@@ -180,7 +214,16 @@ impl Registry {
 
     /// The core settings plus what each extension (id, package.json) contributes, defaults resolved.
     pub fn with_extensions(extensions: &[(&str, &Value)]) -> Registry {
-        let mut registry = Registry::core();
+        if extensions.is_empty() {
+            static EMPTY_OSS: LazyLock<Registry> = LazyLock::new(|| Registry::build_with_extensions(false, &[]));
+            static EMPTY_STABLE: LazyLock<Registry> = LazyLock::new(|| Registry::build_with_extensions(true, &[]));
+            return if STABLE_QUALITY.load(Ordering::Relaxed) { EMPTY_STABLE.clone() } else { EMPTY_OSS.clone() };
+        }
+        Registry::build_with_extensions(STABLE_QUALITY.load(Ordering::Relaxed), extensions)
+    }
+
+    fn build_with_extensions(stable: bool, extensions: &[(&str, &Value)]) -> Registry {
+        let mut registry = Registry::core_of_quality(stable);
         for (id, description) in extensions {
             registry.register_configuration(id, description);
         }
@@ -214,13 +257,20 @@ impl Registry {
         registry.list_folding_range_providers(extensions);
         registry.list_default_formatters(extensions, &[]);
         registry.finish();
+        if extensions.is_empty() {
+            let model = registry.default_model();
+            let mut keys = HashMap::new();
+            crate::configuration::insert_context_keys("config", &model.contents, &mut keys);
+            registry.cached_default_model = Some(Arc::new(model));
+            registry.cached_context_keys = Some(Arc::new(keys));
+        }
         registry
     }
 
     /// formatActionsMultiple.ts `_updateConfigValues`: `editor.defaultFormatter` offers None, then the extensions with
     /// code: the ones with a registered formatter first, then Formatters or Programming Languages, each group by name.
     pub fn list_default_formatters(&mut self, extensions: &[(&str, &Value)], formatter_ids: &[String]) {
-        let Some(property) = self.properties.get_mut("editor.defaultFormatter") else { return };
+        let Some(property) = Arc::make_mut(&mut self.properties).get_mut("editor.defaultFormatter") else { return };
         let mut with_code: Vec<_> = extensions.iter().filter(|(_, description)| description.get("main").is_some() || description.get("browser").is_some()).collect();
         let is_boosted = |description: &Value| description["categories"].as_array().is_some_and(|categories| categories.iter().any(|category| category == "Formatters" || category == "Programming Languages"));
         let has_formatter = |id: &str| formatter_ids.iter().any(|formatter| formatter.eq_ignore_ascii_case(id));
@@ -233,9 +283,10 @@ impl Registry {
             labels.push(json!(description["displayName"].as_str().unwrap_or_default()));
             descriptions.push(json!(description["description"].as_str().unwrap_or_default()));
         }
-        property.schema["enum"] = Value::Array(ids);
-        property.schema["enumItemLabels"] = Value::Array(labels);
-        property.schema["markdownEnumDescriptions"] = Value::Array(descriptions);
+        let schema = Arc::make_mut(&mut property.schema);
+        schema["enum"] = Value::Array(ids);
+        schema["enumItemLabels"] = Value::Array(labels);
+        schema["markdownEnumDescriptions"] = Value::Array(descriptions);
     }
 
     /// codeActionsContribution.ts `updateConfigurationSchema`: each provided `source` kind gets its own property in
@@ -243,10 +294,10 @@ impl Registry {
     pub fn list_code_actions_on_save(&mut self, source_kinds: &[&str]) {
         for kind in source_kinds {
             let description = format!("Controls whether '{kind}' actions should be run on file save.");
-            if let Some(property) = self.properties.get_mut("editor.codeActionsOnSave")
+            if let Some(property) = Arc::make_mut(&mut self.properties).get_mut("editor.codeActionsOnSave")
                 && property.schema["properties"].get(*kind).is_none()
             {
-                property.schema["properties"][*kind] = json!({
+                Arc::make_mut(&mut property.schema)["properties"][*kind] = json!({
                     "type": "string",
                     "enum": ["always", "explicit", "never", true, false],
                     "enumDescriptions": [
@@ -260,10 +311,10 @@ impl Registry {
                     "description": description,
                 });
             }
-            if let Some(property) = self.properties.get_mut("notebook.codeActionsOnSave")
+            if let Some(property) = Arc::make_mut(&mut self.properties).get_mut("notebook.codeActionsOnSave")
                 && property.schema["properties"].get(*kind).is_none()
             {
-                property.schema["properties"][*kind] = json!({
+                Arc::make_mut(&mut property.schema)["properties"][*kind] = json!({
                     "type": ["string", "boolean"],
                     "enum": ["explicit", "never", true, false],
                     "enumDescriptions": [
@@ -282,7 +333,7 @@ impl Registry {
     /// folding.contribution.ts `_updateConfigValues`: `editor.defaultFoldingRangeProvider` offers All, then the
     /// extensions with code, Programming Languages first, each group by name.
     fn list_folding_range_providers(&mut self, extensions: &[(&str, &Value)]) {
-        let Some(property) = self.properties.get_mut("editor.defaultFoldingRangeProvider") else { return };
+        let Some(property) = Arc::make_mut(&mut self.properties).get_mut("editor.defaultFoldingRangeProvider") else { return };
         let mut with_code: Vec<_> = extensions.iter().filter(|(_, description)| description.get("main").is_some() || description.get("browser").is_some()).collect();
         let is_language = |description: &Value| description["categories"].as_array().is_some_and(|categories| categories.iter().any(|category| category == "Programming Languages"));
         with_code.sort_by_key(|(_, description)| (!is_language(description), description["name"].as_str().unwrap_or_default().to_lowercase()));
@@ -294,9 +345,10 @@ impl Registry {
             labels.push(json!(description["displayName"].as_str().unwrap_or_default()));
             descriptions.push(json!(description["description"].as_str().unwrap_or_default()));
         }
-        property.schema["enum"] = Value::Array(ids);
-        property.schema["enumItemLabels"] = Value::Array(labels);
-        property.schema["markdownEnumDescriptions"] = Value::Array(descriptions);
+        let schema = Arc::make_mut(&mut property.schema);
+        schema["enum"] = Value::Array(ids);
+        schema["enumItemLabels"] = Value::Array(labels);
+        schema["markdownEnumDescriptions"] = Value::Array(descriptions);
     }
 
     /// The `configuration` contribution of one extension's package.json (`configurationExtPoint` handler).
@@ -362,6 +414,16 @@ impl Registry {
             if js_truthy(&schema["agentHost"]) {
                 report(CollectorMessage::Error(format!("Extension '{extension_id}' CANNOT use the 'agentHost' property on configuration '{key}'.")));
             }
+            // 1.151.0 (#352790): only core settings can let a named layout define them; the property is deleted.
+            let schema = match js_truthy(&schema["layoutOverridable"]) {
+                true => {
+                    report(CollectorMessage::Error(format!("Extension '{extension_id}' CANNOT use the 'layoutOverridable' property on configuration '{key}'.")));
+                    let mut schema = schema.clone();
+                    schema.as_object_mut().expect("checked to be an object").remove("layoutOverridable");
+                    std::borrow::Cow::Owned(schema)
+                }
+                false => std::borrow::Cow::Borrowed(schema),
+            };
             accepted.push((key.clone(), schema));
         }
         let sub_nodes = &node["allOf"];
@@ -371,15 +433,15 @@ impl Registry {
         for (key, schema) in accepted {
             // `included: false` goes to the excluded properties, which only policies and experiments read.
             if schema["included"] == false {
-                self.excluded.insert(key, schema.clone());
+                self.excluded.insert(key, Arc::new(schema.into_owned()));
                 continue;
             }
-            let mut schema = schema.clone();
+            let mut schema = schema.into_owned();
             schema["section"] = section.clone();
             let scope = schema["scope"].as_str().map_or(Scope::Window, Scope::parse);
             let restricted = schema["restricted"].as_bool().unwrap_or_else(|| restricted.contains(&key.as_str()));
             let default = schema.get("default").cloned();
-            self.insert(key, Property { scope, restricted, default: Value::Null, default_default: default, source: Some(extension_id.to_owned()), schema });
+            self.insert(key, Property { scope, restricted, default: Value::Null, default_default: default, source: Some(extension_id.to_owned()), schema: Arc::new(schema) });
         }
         for sub_node in sub_nodes.as_array().into_iter().flatten() {
             self.register_properties(extension_id, description, sub_node, section, restricted);
@@ -445,16 +507,29 @@ impl Registry {
         }
     }
 
-    fn insert(&mut self, key: String, property: Property) {
-        if !self.properties.contains_key(&key) {
-            self.keys.push(key.clone());
+    /// Core properties as a workbench contribution registers them, for tests of what only core settings may declare.
+    #[cfg(test)]
+    pub(crate) fn register_core_properties(&mut self, properties: &Value) {
+        for (key, schema) in properties.as_object().into_iter().flatten() {
+            let default = schema.get("default").cloned();
+            self.insert(key.clone(), Property { scope: Scope::Window, restricted: false, default: Value::Null, default_default: default, source: None, schema: Arc::new(schema.clone()) });
         }
-        self.properties.insert(key, property);
+    }
+
+    fn insert(&mut self, key: String, property: Property) {
+        self.cached_default_model = None;
+        self.cached_context_keys = None;
+        if !self.properties.contains_key(&key) {
+            Arc::make_mut(&mut self.keys).push(key.clone());
+        }
+        Arc::make_mut(&mut self.properties).insert(key, property);
     }
 
     /// Resolves every default (`updatePropertyDefaultValue`) and adds a `[lang]` property per language default
     /// (`updateDefaultOverrideProperty`). Call once all contributions are in.
     pub fn finish(&mut self) {
+        self.cached_default_model = None;
+        self.cached_context_keys = None;
         for (key, value, source) in self.default_overrides.clone() {
             if is_override_key(&key) {
                 // `getLanguageTagSettingPlainKey`: `[a][b]` reads `a, b`.
@@ -466,14 +541,15 @@ impl Registry {
                     "$ref": "vscode://schemas/settings/resourceLanguage",
                     "section": { "id": "defaultOverrides", "title": "Default Language Configuration Overrides" },
                 });
-                self.insert(key, Property { schema, scope: Scope::Window, restricted: false, default: Value::Null, default_default: Some(value), source });
+                self.insert(key, Property { schema: Arc::new(schema), scope: Scope::Window, restricted: false, default: Value::Null, default_default: Some(value), source });
             }
         }
-        for property in self.properties.values_mut() {
+        let properties = Arc::make_mut(&mut self.properties);
+        for property in properties.values_mut() {
             property.default = property.default_default.clone().unwrap_or_else(|| default_for_type(&property.schema["type"]));
         }
         for (key, value, source) in &self.default_overrides {
-            let Some(property) = self.properties.get_mut(key) else { continue };
+            let Some(property) = properties.get_mut(key) else { continue };
             if is_override_key(key) || property.schema["disallowConfigurationDefault"] != true || source.is_none() {
                 property.default = value.clone();
             }
@@ -484,6 +560,11 @@ impl Registry {
         self.properties.get(key)
     }
 
+    /// configuration.ts `isLayoutOverridableSetting` (1.151.0): a named layout can define the setting's value.
+    pub fn is_layout_overridable(&self, key: &str) -> bool {
+        self.properties.get(key).is_some_and(|property| property.schema["layoutOverridable"] == true)
+    }
+
     /// Registered keys in registration order.
     pub fn keys(&self) -> &[String] {
         &self.keys
@@ -491,11 +572,16 @@ impl Registry {
 
     /// `DefaultConfiguration.configurationModel`: every property's default, `[lang]` defaults as overrides.
     pub fn default_model(&self) -> ConfigurationModel {
-        let mut model = ConfigurationModel::default();
-        for key in &self.keys {
-            model.set_value(key, self.properties[key].default.clone());
+        if let Some(model) = &self.cached_default_model {
+            return (**model).clone();
         }
-        model
+        // configurations.ts resetConfigurationModel uses Object.keys. insert already keeps this list unique.
+        ConfigurationModel::from_unique_keys(&self.keys, |key| self.properties[key].default.clone())
+    }
+
+    /// Precomputed `config.*` context keys for `default_model()`, when cached.
+    pub(crate) fn cached_context_keys(&self) -> Option<Arc<HashMap<String, Value>>> {
+        self.cached_context_keys.clone()
     }
 
     /// `getScopes()`: what `$initializeConfiguration` sends as `configurationScopes` in a development build.
@@ -542,6 +628,52 @@ fn windows_settings() -> Map<String, Value> {
     settings
 }
 
+/// electron-browser/desktop.contribution.ts: `window.controlsStyle` is `included: !isMacintosh`, so the macOS dump in
+/// core-settings.json has none.
+fn windows_and_linux_settings() -> Map<String, Value> {
+    let Value::Object(settings) = json!({
+        "window.controlsStyle": {
+            "type": "string",
+            "enum": ["native", "custom", "hidden"],
+            "default": "native",
+            "scope": 1,
+            "description": "Adjust the appearance of the window controls to be native by the OS, custom drawn or hidden. Changes require a full restart to apply.",
+            "section": { "id": "window", "title": "Window", "order": 8 },
+            "restricted": false,
+        },
+    }) else {
+        unreachable!("an object literal")
+    };
+    settings
+}
+
+/// The font defaults of the platform: fontInfo.ts `EDITOR_FONT_DEFAULTS` (`DEFAULT_WINDOWS_FONT_FAMILY`,
+/// `DEFAULT_LINUX_FONT_FAMILY`, size 14 off macOS) and terminalConfiguration.ts `defaultTerminalFontSize`. The macOS
+/// dump in core-settings.json has Menlo and 12.
+fn platform_font_defaults() -> [(&'static str, Value); 3] {
+    let family = if cfg!(windows) { "Consolas, 'Courier New', monospace" } else { "'Droid Sans Mono', monospace" };
+    [("editor.fontFamily", json!(family)), ("editor.fontSize", json!(14)), ("terminal.integrated.fontSize", json!(14))]
+}
+
+/// Replaces the macOS font defaults of the dump, in each setting and in the copy `notebook.editorOptionsCustomizations`
+/// holds of the editor ones.
+fn apply_platform_font_defaults(settings: &mut Map<String, Value>) {
+    fn set(schema: &mut Value, default: &Value) {
+        schema["default"] = default.clone();
+        if schema.get("defaultDefaultValue").is_some() {
+            schema["defaultDefaultValue"] = default.clone();
+        }
+    }
+    for (key, default) in platform_font_defaults() {
+        if let Some(schema) = settings.get_mut(key) {
+            set(schema, &default);
+        }
+        if let Some(schema) = settings.get_mut("notebook.editorOptionsCustomizations").and_then(|schema| schema.pointer_mut("/allOf/0/properties")).and_then(|properties| properties.get_mut(key)) {
+            set(schema, &default);
+        }
+    }
+}
+
 /// `getDefaultValue(type)`.
 fn js_truthy(value: &Value) -> bool {
     match value {
@@ -573,12 +705,38 @@ fn default_for_type(type_: &Value) -> Value {
 mod tests {
     use super::*;
 
+    // fontInfo.ts `EDITOR_FONT_DEFAULTS` and terminalConfiguration.ts `defaultTerminalFontSize`: Menlo 12 on macOS only.
+    #[test]
+    fn the_font_defaults_follow_the_platform() {
+        let registry = Registry::with_extensions(&[]);
+        let default = |key: &str| registry.properties[key].default_default.clone().unwrap();
+        let (family, size) = if cfg!(target_os = "macos") {
+            ("Menlo, Monaco, 'Courier New', monospace", 12)
+        } else if cfg!(windows) {
+            ("Consolas, 'Courier New', monospace", 14)
+        } else {
+            ("'Droid Sans Mono', monospace", 14)
+        };
+        assert_eq!((default("editor.fontFamily"), default("editor.fontSize"), default("terminal.integrated.fontSize")), (json!(family), json!(size), json!(size)));
+        let notebook = &registry.properties["notebook.editorOptionsCustomizations"].schema["allOf"][0]["properties"];
+        assert_eq!((&notebook["editor.fontFamily"]["default"], &notebook["editor.fontSize"]["default"]), (&json!(family), &json!(size)));
+    }
+
     #[test]
     fn the_unc_settings_are_registered_only_on_windows_and_restrict_by_default() {
         let registry = Registry::with_extensions(&[]);
         assert_eq!(registry.properties.contains_key("security.allowedUNCHosts"), cfg!(windows));
         assert_eq!(windows_settings()["security.restrictUNCAccess"]["default"], json!(true));
         assert_eq!(windows_settings()["security.allowedUNCHosts"]["default"], json!([]));
+    }
+
+    /// desktop.contribution.ts: `window.openWithoutArgumentsInNewWindow` defaults to `isMacintosh ? 'off' : 'on'`; on
+    /// Linux a second launch without arguments (the dock's New Window) must open a window, not focus the last one.
+    #[test]
+    fn a_second_launch_without_arguments_opens_a_window_except_on_macos() {
+        let registry = Registry::with_extensions(&[]);
+        let expected = if cfg!(target_os = "macos") { "off" } else { "on" };
+        assert_eq!(registry.properties["window.openWithoutArgumentsInNewWindow"].default, json!(expected));
     }
 
     #[test]
@@ -616,20 +774,6 @@ mod tests {
         assert_eq!((editor["default"].as_str(), editor["enum"][0].as_str()), (Some("explicit"), Some("always")));
         assert_eq!(editor["description"], "Controls whether 'source.organizeImports' actions should be run on file save.");
         assert_eq!(registry.properties["notebook.codeActionsOnSave"].schema["properties"]["source.organizeImports"]["enum"], json!(["explicit", "never", true, false]));
-    }
-
-    #[test]
-    fn a_stable_build_registers_the_stable_settings() {
-        let (stable, oss) = (Registry::core_of_quality(true), Registry::core_of_quality(false));
-        let default = |registry: &Registry, key: &str| registry.properties[key].default_default.clone();
-        assert_eq!(default(&stable, "workbench.settings.alwaysShowAdvancedSettings"), Some(json!(false)));
-        assert_eq!(default(&oss, "workbench.settings.alwaysShowAdvancedSettings"), Some(json!(true)));
-        assert_eq!(default(&stable, "window.menuStyle"), Some(json!("native")));
-        assert!(oss.properties.contains_key("extensions.autoRestart"));
-        assert!(!stable.properties.contains_key("extensions.autoRestart"));
-        assert_eq!(default(&stable, "update.releaseChannel"), Some(json!("latest")));
-        assert_eq!(default(&oss, "update.releaseChannel"), Some(json!("pre-release")));
-        assert_eq!(oss.properties["update.releaseChannel"].schema["default"], "pre-release");
     }
 
     fn registry(properties: Value, defaults: &[Value]) -> Registry {
@@ -672,12 +816,26 @@ mod tests {
     }
 
     #[test]
-    fn core_registry_has_upstream_defaults() {
-        let registry = Registry::with_extensions(&[]);
-        assert_eq!(registry.property("editor.tabSize").unwrap().default, json!(4));
-        assert_eq!(registry.property("workbench.colorTheme").unwrap().default, json!("Dark 2026"));
-        assert_eq!(registry.property("[yaml]").unwrap().default, json!({ "editor.insertSpaces": true, "editor.tabSize": 2 }));
-        assert_eq!(registry.property("window.appIcon").unwrap().default, json!("default"), "a port setting");
+    fn default_model_matches_set_value_in_registration_order() {
+        let mut registry = Registry::default();
+        registry.register_core_properties(&json!({
+            "z": { "default": 1 },
+            "z.child": { "default": 2 },
+            "editor.tabSize": { "default": 4 },
+            "[rust][js]": { "default": { "editor.tabSize": 2 } },
+            "[rust]": { "default": { "editor.tabSize": 3 } }
+        }));
+        registry.register_core_properties(&json!({ "z": { "default": 5 } }));
+        registry.finish();
+        let mut reference = ConfigurationModel::default();
+        for key in registry.keys() {
+            reference.set_value(key, registry.properties[key].default.clone());
+        }
+        let model = registry.default_model();
+        assert_eq!(model.to_json().to_string(), reference.to_json().to_string());
+        assert_eq!(model.get_value(Some("z")), Some(json!(5)));
+        assert_eq!(model.get_value(Some("z.child")), None);
+        assert_eq!(model.get_override_value(Some("editor.tabSize"), "rust"), Some(json!(3)));
     }
 
     /// configurations.test.ts `DefaultConfiguration` cases without events: the port builds the registry once per

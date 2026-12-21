@@ -131,13 +131,14 @@ fn an_unchanged_name_asks_for_no_edits_and_escape_cancels(cx: &mut TestAppContex
 
 #[gpui::test]
 fn no_result_falls_back_to_the_next_provider_then_an_info_notification(cx: &mut TestAppContext) {
+    let _pack = crate::nls::test_pack::set(json!({"vs/editor/contrib/rename/browser/rename": {"no result": "Brak wyniku."}}));
     let (workbench, cx, receiver) = open(cx, false);
     run(&workbench, cx, "editor.action.rename");
     workbench.update(cx, |workbench, _| workbench.rename.widget.as_mut().unwrap().input.set_value("start".into()));
     run(&workbench, cx, "acceptRenameInput");
     assert_eq!(answer(&receiver, "$provideRenameEdits", Value::Null, cx).len(), 1);
     assert_eq!(text(&workbench, cx), "main();\nfunction main() {}\n");
-    workbench.read_with(cx, |workbench, _| assert!(workbench.notifications.model.items.iter().any(|item| item.message.raw == "No result.")));
+    workbench.read_with(cx, |workbench, _| assert!(workbench.notifications.model.items.iter().any(|item| item.message.raw == "Brak wyniku.")));
 }
 
 #[gpui::test]
@@ -162,9 +163,9 @@ fn an_edit_in_the_editor_cancels_the_input(cx: &mut TestAppContext) {
 fn cmd_enter_previews_the_edit_and_apply_runs_its_file_and_text_edits(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open(cx, false);
     let uri = document_uri(&workbench, cx);
-    let dir = Path::new(uri["path"].as_str().unwrap()).parent().unwrap().to_path_buf();
+    let dir = Path::new(&crate::uri::json_fs_path(&uri)).parent().unwrap().to_path_buf();
     std::fs::write(dir.join("main.txt"), "").unwrap();
-    let file_uri = |name: &str| json!({ "$mid": 1, "scheme": "file", "path": dir.join(name).to_str().unwrap() });
+    let file_uri = |name: &str| exthost::scan::file_uri(&dir.join(name));
     run(&workbench, cx, "editor.action.rename");
     workbench.update(cx, |workbench, _| workbench.rename.widget.as_mut().unwrap().input.set_value("start".into()));
     run(&workbench, cx, "acceptRenameInputWithPreview");

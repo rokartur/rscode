@@ -18,7 +18,7 @@ fn diffs_build_the_tree_and_remove_subtrees() {
     collection.apply(&[json!({ "op": 3, "itemId": "ctrl\0a" })]);
     assert!(!collection.items.contains_key("ctrl\0a\0x"));
     assert_eq!(collection.children_of("ctrl"), ["ctrl\0b".to_owned()]);
-    assert_eq!(collection.tests_in_file("/w/a.test.js").count(), 2);
+    assert_eq!(collection.tests_in_file(&crate::uri::fs_path("file", "", "/w/a.test.js")).count(), 2);
 }
 
 /// testingExplorerView.ts `TreeSorter` by location: start line in one file, then sortText or label by `compareFileNames`.
@@ -30,6 +30,30 @@ fn children_sort_by_line_then_by_file_name_order() {
     let mut collection = TestCollection::default();
     collection.apply(&[add("ctrl", 1), test("ctrl\0z", "/w/a.js", 9, None), test("ctrl\0y", "/w/a.js", 2, None), test("ctrl\0Test10", "/w/b.js", 1, None), test("ctrl\0test9", "/w/c.js", 1, None), test("ctrl\0k", "/w/d.js", 1, Some("Test95"))]);
     assert_eq!(collection.children_of("ctrl"), ["ctrl\0test9", "ctrl\0Test10", "ctrl\0k", "ctrl\0y", "ctrl\0z"]);
+}
+
+/// rscode#466: `TreeSorter` compares two tests of one file by line and all others by label, so lists that mix both have
+/// cycles (z before a by line, a before m and m before z by label).
+#[test]
+fn tests_of_one_file_mixed_with_others_sort_without_a_total_order() {
+    let test = |label: &str, line: Option<u32>, sort_text: Option<&str>| {
+        let range = line.map(|line| json!({ "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2 }));
+        json!({ "op": 0, "item": { "expand": 0, "item": { "extId": format!("ctrl\0{label}"), "label": label, "tags": [], "sortText": sort_text, "uri": { "scheme": "file", "path": "/w/f.cs" }, "range": range } } })
+    };
+    let sorted = |tests: &[Value]| {
+        let mut collection = TestCollection::default();
+        collection.apply(tests);
+        collection.children_of("ctrl").iter().map(|id| id.rsplit('\0').next().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    // A list on which the standard library's sort notices the inconsistent comparison and panics.
+    let many: Vec<Value> = (0..40).map(|i| test(&format!("t{}", i * 37 % 40), (i % 2 == 0).then_some(40 - i), None)).collect();
+    let order = sorted(&many);
+    let line = |label: &String| many.iter().map(|op| &op["item"]["item"]).find(|item| item["label"] == **label).unwrap()["range"]["startLineNumber"].as_u64();
+    let lines: Vec<u64> = order.iter().filter_map(line).collect();
+    assert!(order.len() == 40 && lines.len() == 20 && lines.is_sorted(), "{order:?} {lines:?}");
+
+    assert_eq!(sorted(&[test("z", Some(10), None), test("a", Some(20), None), test("m", None, None)]), ["z", "m", "a"], "by line among the places of the file's tests");
+    assert_eq!(sorted(&[test("z", Some(1), None), test("x", Some(1), Some("m")), test("a", Some(1), None)]), ["z", "x", "a"], "in the extension's order around the test with a sortText");
 }
 
 #[test]

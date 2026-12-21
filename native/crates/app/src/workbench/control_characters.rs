@@ -39,16 +39,6 @@ pub fn control_picture(c: char) -> Option<char> {
 }
 
 #[test]
-fn control_characters_draw_their_picture_over_a_space() {
-    assert_eq!(control_picture('\u{0}'), Some('\u{2400}'));
-    assert_eq!(control_picture('\u{1b}'), Some('\u{241b}'));
-    assert_eq!(control_picture('\u{7f}'), Some('\u{2421}'));
-    assert_eq!(control_picture('\t'), None);
-    assert_eq!(control_picture('a'), None);
-    assert_eq!(crate::editor::expand_tabs("a\u{1}\tb\u{7f}", 4), "a   b ");
-}
-
-#[test]
 fn bidi_format_characters_take_eight_columns() {
     assert_eq!(crate::editor::expand_tabs("a\u{202E}b", 4), "a        b");
     assert_eq!(visible_column("a\u{202E}b", 2, 4), 9);

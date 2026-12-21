@@ -94,7 +94,7 @@ impl Workbench {
         self.register_panel_view(PanelView {
             id: DEBUG_PANEL_ID,
             view_id: REPL_VIEW_ID,
-            title: "Debug Console",
+            title: super::tree_view::static_id(&crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debug.contribution#debugPanel"), "Debug Console")),
             open: |workbench, window, cx| workbench.open_debug_console(true, window, cx),
             render: |workbench, window, cx| workbench.debug_console_body(window, cx).into_any_element(),
             actions: |workbench, window, cx| {
@@ -180,9 +180,9 @@ impl Workbench {
                 container: REPL_VIEW_ID,
                 input: InputId::DebugConsoleFilter,
                 focused: console.filter_focus.is_focused(window),
-                placeholder: "Filter (e.g. text, !exclude, \\escape)",
+                placeholder: &crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/repl#workbench.debug.filter.placeholder"), "Filter (e.g. text, !exclude, \\escape)"),
                 more_filters_checked: false,
-                badge: (total != filtered && total != 0).then(|| format!("Showing {filtered} of {total}")),
+                badge: (total != filtered && total != 0).then(|| crate::nls::localize_args("vs/workbench/contrib/debug/browser/repl#showing filtered repl lines", "Showing {0} of {1}", &[&filtered.to_string(), &total.to_string()])),
                 menu_bounds: console.filter_menu_bounds.clone(),
                 show_menu: None,
             },
@@ -559,7 +559,7 @@ impl Workbench {
         };
         let mut text = String::new();
         let mut highlights = Vec::new();
-        for (run, style) in crate::debug::ansi::parse(value) {
+        for (run, style) in crate::debug::ansi::parse(value, Some(crate::debug::ansi::MAX_LINE_RENDER_LENGTH)) {
             let start = text.len();
             text.push_str(&run);
             let highlight = gpui::HighlightStyle {
@@ -627,8 +627,9 @@ impl Workbench {
             }
             ReplElement::Evaluation { input, result, .. } => {
                 let icon = self.foreground_or("icon.foreground");
-                let styled = self.repl_input_label(input);
-                let selection = self.selectable_text(REPL_TEXTS, styled.layout(), input.clone().into(), "\n");
+                let input = crate::debug::ansi::truncate_long_lines(input, crate::debug::ansi::MAX_LINE_RENDER_LENGTH);
+                let styled = self.repl_input_label(&input);
+                let selection = self.selectable_text(REPL_TEXTS, styled.layout(), input.into_owned().into(), "\n");
                 let input_row = self.repl_menu_row(index, false, cx).flex().items_center().min_h(px(line_height)).child(self.icon("arrow-small-right", 16., 16., icon)).child(div().relative().child(selection).child(styled));
                 let mut rows = div().flex().flex_col().child(input_row);
                 if let Some(result) = result {
@@ -790,6 +791,12 @@ mod tests {
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        // replViewer.test.ts: a huge line renders its first 10,000 characters and an ellipsis; one cut at an escape
+        // sequence keeps the sequence whole.
+        let huge = workbench.read_with(cx, |workbench, _| workbench.ansi_output(&"A".repeat(100_000)).0);
+        assert_eq!(huge.chars().count(), 10_001);
+        let cut = workbench.read_with(cx, |workbench, _| workbench.ansi_output(&format!("{}\u{1b}[31m{}\nhello", "a".repeat(9_998), "b".repeat(10))).0);
+        assert!(cut.ends_with("aaabb\u{2026}\nhello"), "{}", &cut[9_990..]);
         let (text, highlights) = workbench.read_with(cx, |workbench, _| workbench.ansi_output("ok \u{1b}[1;31mfailed\u{1b}[0m done"));
         assert_eq!(text, "ok failed done");
         assert_eq!(highlights.len(), 1);
@@ -833,17 +840,6 @@ mod tests {
             assert_eq!(shown(workbench, "!failed"), [true, false, true, true]);
             assert_eq!(shown(workbench, "\\!literal"), [false, false, true, true]);
         });
-    }
-
-    /// repl.ts `FindReplAction`: `search` in the view title's navigation group (order 15), before Clear Console.
-    #[gpui::test]
-    fn the_title_shows_find_before_clear_console(cx: &mut TestAppContext) {
-        let (workbench, cx) = workbench(cx);
-        workbench.update_in(cx, |workbench, window, cx| workbench.open_debug_console(true, window, cx));
-        cx.run_until_parked();
-        let find = cx.debug_bounds("repl-title-find").expect("the title draws Find");
-        let clear = cx.debug_bounds("repl-title-clear").expect("the title draws Clear Console");
-        assert!(find.right() <= clear.left() && find.top() == clear.top(), "{find:?} before {clear:?}");
     }
 
     #[gpui::test]

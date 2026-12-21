@@ -26,8 +26,8 @@ use crate::split_view::{SashState, SplitView, View};
 pub const HEADER_SIZE: f32 = 28.;
 /// paneview.ts: a vertical pane's default `minimumBodySize`.
 pub(super) const MINIMUM_BODY_SIZE: f32 = 120.;
-/// viewPaneContainer.ts `layout`: the modern layout's gap below the last pane, `FLOATING_PANEL_MARGIN` and the
-/// part's 1px border; compact density has no margin.
+/// viewPaneContainer.ts `layout`: the modern layout's gap below the last pane of a panel, `FLOATING_PANEL_MARGIN`
+/// and the part's 1px border; compact density has no margin.
 const BOTTOM_GAP: f32 = 5.;
 const COMPACT_BOTTOM_GAP: f32 = 1.;
 pub const FILE_VIEW: &str = "workbench.explorer.fileView";
@@ -349,15 +349,20 @@ impl Workbench {
         }
     }
 
-    /// The containers' pane views at the side bar's height: the card's borders, the composite title, the compact
-    /// activity bar, and the pane view's 5px less.
-    fn pane_view_bottom_gap(&self) -> f32 {
-        if self.compact_density() { COMPACT_BOTTOM_GAP } else { BOTTOM_GAP }
+    /// viewPaneContainer.ts `layout`: only a panel keeps a gap below its last pane; side bars use their full height.
+    fn pane_view_bottom_gap(&self, container: PaneContainer) -> f32 {
+        match self.container_location(container.container_id()) {
+            super::layout::Part::Panel if self.compact_density() => COMPACT_BOTTOM_GAP,
+            super::layout::Part::Panel => BOTTOM_GAP,
+            _ => 0.,
+        }
     }
 
+    /// The containers' pane views at the side bar's height less the card's borders, the composite title and the
+    /// compact activity bar.
     pub(super) fn layout_view_panes(&mut self, side_bar_height: f32, cx: &mut Context<Self>) {
         let compact = if self.compact_activity_bar_location().is_some() { 32. } else { 0. };
-        let height = side_bar_height - 2. - 32. - compact - self.pane_view_bottom_gap();
+        let height = side_bar_height - 2. - 32. - compact;
         self.layout_container_panes(height, cx);
     }
 
@@ -371,7 +376,8 @@ impl Workbench {
         self.limit_open_editors_pane();
         if let Some(container) = self.side_bar_container().filter(|container| matches!(super::view_locations::pane_container(container), PaneContainer::Generated(_))) {
             // A panel container moved to the side bar draws its own views as the views moved into it.
-            let own = self.views_in(container).into_iter().filter(|view| view.default_container == container && self.movable_view_shown(view)).map(|view| (view.id, false)).collect();
+            let when_context = self.view_when_context();
+            let own = self.views_in(container).into_iter().filter(|view| view.default_container == container && self.movable_view_shown(view, &when_context)).map(|view| (view.id, false)).collect();
             self.layout_container(PaneContainer::Generated(container), height, own, cx);
         }
         let mut scm = Vec::new();
@@ -396,7 +402,7 @@ impl Workbench {
         self.limit_breakpoints_pane();
         // breakpointsView.ts `layoutBody` sets the pane's limits in the first layout, before `restoreViewSizes`.
         if created {
-            let bottom_gap = self.pane_view_bottom_gap();
+            let bottom_gap = self.pane_view_bottom_gap(PaneContainer::Debug);
             let panes = self.panes_mut(PaneContainer::Debug);
             let view = panes.view.as_mut().expect("created above");
             let stored: Vec<_> = view.ids().iter().map(|&id| panes.stored_sizes.get(id).copied()).collect();
@@ -411,7 +417,10 @@ impl Workbench {
         }
         testing.extend(self.contributed_panes("test"));
         self.layout_container(PaneContainer::Contributed(TESTING_CONTAINER), height, testing, cx);
-        let side_bar = self.tree_views.containers.iter().filter(|container| container.location == super::layout::Part::SideBar);
+        // The contributed containers in the side bar now, not those declared for it: one declared for the panel or the
+        // secondary side bar and moved here (`viewContainerLocations`) draws in the side bar too
+        // (viewDescriptorService.ts `getViewContainerLocation`).
+        let side_bar = self.tree_views.containers.iter().filter(|container| self.container_location(container.id) == super::layout::Part::SideBar);
         let containers: Vec<_> = side_bar.map(|container| (container.id, self.contributed_panes(&container.key))).collect();
         for (container, own) in containers {
             self.layout_container(PaneContainer::Contributed(container), height, own, cx);
@@ -433,7 +442,8 @@ impl Workbench {
     /// The shown views moved into the container from their own, each with its descriptor's `collapsed`
     /// (viewContainerModel.ts `add` without a stored state: a workspace that has not seen the move).
     pub(super) fn moved_views_in(&self, container: &str) -> Vec<(&'static str, bool)> {
-        let views = self.views_in(container).into_iter().filter(|view| view.default_container != container && self.movable_view_shown(view));
+        let when_context = self.view_when_context();
+        let views = self.views_in(container).into_iter().filter(|view| view.default_container != container && self.movable_view_shown(view, &when_context));
         views.map(|view| (view.id, self.view_collapsed_by_default(view.id))).collect()
     }
 
@@ -460,7 +470,7 @@ impl Workbench {
         let global_state = self.views_visibility_state(container.key());
         let order = |id: &str| global_state.iter().find(|view| view["id"] == id).and_then(|view| view["order"].as_f64());
         descriptors.sort_by(|a, b| order(a.0).unwrap_or(f64::MAX).total_cmp(&order(b.0).unwrap_or(f64::MAX)));
-        let bottom_gap = self.pane_view_bottom_gap();
+        let bottom_gap = self.pane_view_bottom_gap(container);
         let panes = self.panes_mut(container);
         panes.stored_sizes.clear();
         let mut pane_states = Vec::new();
@@ -564,12 +574,13 @@ impl Workbench {
             return;
         }
         let views = self.views_in(dragged);
+        let when_context = self.view_when_context();
         let active = |view: &super::view_locations::MovableView| match view.id {
             SCM_REPOSITORIES_VIEW => !self.scm.model.providers.is_empty(),
             OPEN_EDITORS_VIEW | OUTLINE_VIEW | TIMELINE_VIEW => true,
-            _ => self.movable_view_shown(view),
+            _ => self.movable_view_shown(view, &when_context),
         };
-        let anchor = views.iter().find(|view| active(view)).filter(|view| self.movable_view_shown(view)).map(|view| view.id);
+        let anchor = views.iter().find(|view| active(view)).filter(|view| self.movable_view_shown(view, &when_context)).map(|view| view.id);
         for view in &views {
             match target {
                 Some((target, below)) if Some(view.id) == anchor => self.drop_pane_from_container(view.id, container, target, below, cx),
@@ -614,7 +625,26 @@ impl Workbench {
         }
         let bar = container.key();
         let title = self.side_bar_title_text(crate::nls::localize_in(container.container_id(), title).into_owned()).child(self.container_title_more(container, bar, cx));
-        frame.child(title).child(self.pane_view_element(container, ordered, window, cx))
+        // viewPaneContainer.ts `showContextMenu` leaves a right click that lands inside a pane to that pane.
+        let drawn = ids;
+        frame.child(title).child(self.pane_view_element(container, ordered, window, cx)).on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                // Only the panes of this frame: `bounds` keeps the last rectangle of a pane that has since been hidden
+                // or moved away, and the empty space it left is space outside every pane.
+                if !workbench.panes_laid_out(container) {
+                    return;
+                }
+                let panes = workbench.panes(container).bounds.borrow();
+                let in_pane = drawn.iter().any(|id| panes.get(id).is_some_and(|bounds| bounds.contains(&event.position)));
+                drop(panes);
+                if in_pane {
+                    return;
+                }
+                cx.stop_propagation();
+                workbench.show_view_container_context_menu(container, event.position, window, cx);
+            }),
+        )
     }
 
     /// The container title's "..." as the one item of the title's action bar `bar`.
@@ -813,7 +843,8 @@ impl Workbench {
         let foreground = self.foreground_or("sideBarSectionHeader.foreground");
         // modernUI paneHeaders.css: in the panel the header takes the panel's background and separator colors.
         let in_panel = self.container_location(container.container_id()) == super::layout::Part::Panel;
-        let background = self.color(if in_panel { "panel.background" } else { "sideBar.background" });
+        // paneHeaders.css: a side bar's headers keep the theme's sideBar.background under a modernSideBar.background.
+        let background = self.theme.color(if in_panel { "panel.background" } else { "sideBar.background" }).unwrap_or(gpui::transparent_black().into());
         let horizontal = self.panes(container).view.as_ref().is_some_and(PaneView::is_horizontal);
         // paneview.ts `style`: side by side the border is the pane's left one, not the header's top one.
         let border = match in_panel {
@@ -906,7 +937,13 @@ impl Workbench {
                         cx.notify();
                     }
                 }))
-                .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone())),
+                .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                // viewPaneContainer.ts `onDidAddViewDescriptors`: a `contextmenu` on the header stops there and opens
+                // the pane's own menu.
+                .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    workbench.show_view_title_context_menu(container, id, event.position, window, cx);
+                })),
         )
     }
 

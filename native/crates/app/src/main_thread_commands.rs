@@ -61,6 +61,7 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("MainThreadEditorInsets", _) => (Forwarded, |workbench, request, _, cx| workbench.handle_editor_insets_request(&request.method, &request.args, cx)),
         ("MainThreadWebviews" | "MainThreadWebviewPanels", _) => (Forwarded, |workbench, request, window, cx| workbench.handle_webview_request(&request.method, &request.args, window, cx)),
         ("MainThreadDecorations", _) => (Forwarded, |workbench, request, _, cx| workbench.handle_decorations_request(&request.method, &request.args, cx)),
+        ("MainThreadExtensionService", "$acquireExtensionLock" | "$releaseExtensionLock") => (Forwarded, |workbench, request, _, cx| workbench.handle_extension_lock(&request.method, &request.args, cx)),
         ("MainThreadTreeViews", _) => (Forwarded, |workbench, request, window, cx| workbench.handle_tree_view_request(&request.method, &request.args, window, cx)),
         ("MainThreadSCM", _) => (Forwarded, |workbench, request, window, cx| workbench.handle_scm_request(&request.method, &request.args, window, cx)),
         ("MainThreadNotebook" | "MainThreadNotebookDocuments" | "MainThreadNotebookEditors" | "MainThreadNotebookKernels" | "MainThreadNotebookRenderers", _) => {
@@ -160,14 +161,13 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("MainThreadWorkspace", "$lookupKerberosAuthorization") => (Forwarded, |workbench, request, _, cx| workbench.lookup_kerberos_authorization(&arg(&request, 0), cx)),
         (
             "MainThreadWorkspace",
-            "$checkExists"
-            | "$registerCanonicalUriProvider"
+            "$registerCanonicalUriProvider"
             | "$unregisterCanonicalUriProvider"
             | "$registerEditSessionIdentityProvider"
             | "$unregisterEditSessionIdentityProvider",
         ) => (Forwarded, not_ported),
         // The session's MainThreadWorkspace serves these when the window has a workspace; without one they answer null.
-        ("MainThreadWorkspace", "$startFileSearch" | "$startTextSearch" | "$requestResourceTrust") => (Forwarded, |_, _, _, _| Outcome::done()),
+        ("MainThreadWorkspace", "$startFileSearch" | "$startTextSearch" | "$checkExists" | "$requestResourceTrust") => (Forwarded, |_, _, _, _| Outcome::done()),
         ("MainThreadWorkspace", _) => (Forwarded, unknown_method),
         ("MainThreadEditorTabs", "$moveTab") => (Forwarded, |workbench, request, _, cx| {
             workbench.move_tab(arg(&request, 0).as_str().unwrap_or_default(), arg(&request, 1).as_i64().unwrap_or(-1), arg(&request, 2).as_i64().unwrap_or(-1), cx)
@@ -327,8 +327,11 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("workbench", "defaultSettingsContent") => (Forwarded, |workbench, request, _, _| Outcome::Ready(Ok(workbench.default_settings_content(&arg(&request, 0))))),
         ("workbench", "previewWorkspaceEdit") => (Forwarded, |workbench, request, window, cx| workbench.preview_workspace_edit(&arg(&request, 0), window, cx)),
         ("workbench", "applyTextEdits") => (Forwarded, |workbench, request, _, cx| {
-            Outcome::Ready(workbench.apply_workspace_text_edits(&arg(&request, 0), &arg(&request, 1), arg(&request, 2).as_u64().unwrap_or_else(files::operations::new_undo_group), None, cx))
+            let group = arg(&request, 2).as_u64().unwrap_or_else(files::operations::new_undo_group);
+            let stops = exthost::main_thread_bulk_edits::UndoStops { before: arg(&request, 3).as_bool().unwrap_or(true), after: arg(&request, 4).as_bool().unwrap_or(true) };
+            Outcome::Ready(workbench.apply_text_edits_with_undo_stops(&arg(&request, 0), &arg(&request, 1), group, None, stops, cx).map(Value::from))
         }),
+        ("workbench", "applyTextEditSequence") => (Forwarded, |workbench, request, _, cx| Outcome::Ready(workbench.apply_workspace_text_edit_sequence(&arg(&request, 0), &arg(&request, 1), cx))),
         ("workbench", "applyCellEdits") => (Forwarded, |workbench, request, _, cx| {
             Outcome::Ready(workbench.apply_workspace_cell_edits(arg(&request, 0).as_array().map_or(&[], Vec::as_slice), arg(&request, 1).as_u64().unwrap_or_else(files::operations::new_undo_group), cx))
         }),
@@ -339,10 +342,11 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("workbench", "fileSystemProviderChanged") => (Forwarded, |workbench, request, _, cx| {
             let scheme = arg(&request, 0).as_str().unwrap_or_default().to_owned();
             if arg(&request, 1) == true {
-                workbench.file_system_providers.insert(scheme.clone());
+                workbench.file_system_providers.insert(scheme.clone(), arg(&request, 2) == true);
             } else {
                 workbench.file_system_providers.remove(&scheme);
             }
+            workbench.send_readonly_states();
             workbench.provider_files_changed(&scheme, None, cx);
             Outcome::done()
         }),
@@ -350,10 +354,21 @@ fn route(proxy: &str, method: &str) -> Option<(Path, Handler)> {
         ("workbench", "providerFilesChanged") => (Forwarded, |workbench, request, _, cx| {
             let changes = arg(&request, 0);
             for change in changes.as_array().into_iter().flatten() {
-                let scheme = change["resource"]["scheme"].as_str().unwrap_or_default().to_owned();
-                workbench.provider_files_changed(&scheme, change["resource"]["path"].as_str(), cx);
+                let resource = &change["resource"];
+                let scheme = resource["scheme"].as_str().unwrap_or_default().to_owned();
+                if matches!(change["type"].as_u64(), Some(0 | 1)) {
+                    workbench.reload_provider_model(resource, cx);
+                }
+                workbench.provider_files_changed(&scheme, resource["path"].as_str(), cx);
             }
             Outcome::done()
+        }),
+        // mainThreadConfiguration.ts `$updateConfigurationOption` and `$removeConfigurationOption`.
+        ("workbench", "updateConfiguration") => (Forwarded, |workbench, request, _, cx| {
+            match workbench.update_configuration(&arg(&request, 0), cx) {
+                Ok(()) => Outcome::done(),
+                Err(message) => Outcome::Ready(Err(serialized_error(&message))),
+            }
         }),
         ("workbench", "didRunFileOperation") => (Forwarded, |workbench, request, _, cx| {
             workbench.models_after_file_operation(arg(&request, 0).as_u64().unwrap_or_default(), &arg(&request, 1), cx);

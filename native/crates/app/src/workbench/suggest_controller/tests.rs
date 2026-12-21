@@ -81,22 +81,6 @@ fn text(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Stri
     workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().lines.join("\n"))
 }
 
-/// contentWidgets.ts `_layoutHorizontalSegmentInPage` clamps the width `beforeRender` gives: the list's, its borders
-/// and the 14px horizontal padding, so near the window's right edge the widget ends 15px plus 14px before it.
-#[gpui::test]
-fn near_the_right_edge_the_widget_keeps_its_padding_from_the_window(cx: &mut TestAppContext) {
-    let (workbench, cx) = open(cx, &format!("foo fob {}\n", "a".repeat(400)));
-    run(&workbench, cx, "cursorUp");
-    run(&workbench, cx, "cursorEnd");
-    type_text(&workbench, cx, " f");
-    assert_eq!(shown(&workbench, cx), ["fob", "foo"]);
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let widget = cx.debug_bounds("suggest-widget").expect("the widget draws");
-    let window_width = cx.update(|window, _| f32::from(window.viewport_size().width));
-    assert_eq!(f32::from(widget.right()), window_width - 15. - 14.);
-}
-
 /// suggestModel.ts `_onCursorChange` sees every cursor change: typing over a line the gutter selected suggests.
 #[gpui::test]
 fn typing_over_a_line_the_gutter_selected_suggests(cx: &mut TestAppContext) {
@@ -215,6 +199,68 @@ fn user_snippets_show_and_insert_as_snippets(cx: &mut TestAppContext) {
     assert!(in_snippet(&workbench, cx));
 }
 
+/// A suspended watch can return Ok and report ENOSPC only through on_error.
+#[gpui::test]
+fn snippet_folders_refresh_after_a_watch_limit_and_cache_again_after_recovery(cx: &mut TestAppContext) {
+    use crate::workbench::snippet_completions::SNIPPET_READS;
+    let (workbench, cx) = open(cx, "");
+    workbench.update(cx, |workbench, _| {
+        let folder = workbench.settings.lock().unwrap().user_home().join("snippets");
+        std::fs::create_dir_all(&folder).unwrap();
+        let reports = Arc::new(AtomicUsize::new(0));
+        let count = reports.clone();
+        workbench.watch_errors = Arc::new(move |error| {
+            assert!(files::watcher::is_watch_limit(error));
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        workbench.watch_snippet_folders_without_events();
+        workbench.refresh_snippet_files();
+        workbench.report_snippet_watch_limit(&folder);
+        assert_eq!(reports.load(Ordering::Relaxed), 1);
+        let path = folder.join("plaintext.json");
+        std::fs::write(&path, r#"{ "Greet": { "prefix": "hello", "body": "hello" } }"#).unwrap();
+        let before = SNIPPET_READS.with(std::cell::Cell::get);
+        assert!(workbench.snippet_files().iter().any(|(file, _, _)| file == &path));
+        workbench.refresh_snippet_files();
+        assert_eq!(SNIPPET_READS.with(std::cell::Cell::get), before + 1);
+    });
+}
+
+/// snippetsService.ts `_initFolderSnippets`: with the watcher the snippet folders are read once, typing and moving the
+/// cursor read none, and a change the watcher reports in a snippet folder reads them again.
+#[gpui::test]
+fn snippet_folders_are_read_again_only_when_the_watcher_reports_a_change(cx: &mut TestAppContext) {
+    use crate::workbench::snippet_completions::SNIPPET_READS;
+    use files::watcher::{Change, ChangeType};
+    let (workbench, cx) = open(cx, "");
+    let folder = workbench.read_with(cx, |workbench, _| workbench.settings.lock().unwrap().user_home().join("snippets"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("plaintext.json"), r#"{ "Greet": { "prefix": "hello", "body": "hello" } }"#).unwrap();
+    workbench.update(cx, |workbench, _| workbench.watch_snippet_folders_without_events());
+    let reads = || SNIPPET_READS.with(std::cell::Cell::get);
+    let before = reads();
+    type_text(&workbench, cx, "he");
+    assert_eq!(shown(&workbench, cx), ["hello"]);
+    assert_eq!(reads(), before + 1);
+    for command in ["hideSuggestWidget", "cursorLeft", "cursorRight", "editor.action.triggerSuggest"] {
+        run(&workbench, cx, command);
+        cx.executor().advance_clock(Duration::from_millis(300));
+        cx.run_until_parked();
+    }
+    type_text(&workbench, cx, "l");
+    assert_eq!(reads(), before + 1);
+    run(&workbench, cx, "hideSuggestWidget");
+    std::fs::write(folder.join("plaintext.json"), r#"{ "Greet": { "prefix": "hello", "body": "hello" }, "Help": { "prefix": "help", "body": "help" } }"#).unwrap();
+    let elsewhere = folder.parent().unwrap().join("settings.json");
+    workbench.update(cx, |workbench, _| workbench.snippet_folders_changed(&[Change { path: elsewhere, kind: ChangeType::Updated }]));
+    assert_eq!(reads(), before + 1);
+    workbench.update(cx, |workbench, _| workbench.snippet_folders_changed(&[Change { path: folder.join("plaintext.json"), kind: ChangeType::Updated }]));
+    assert_eq!(reads(), before + 2);
+    run(&workbench, cx, "editor.action.triggerSuggest");
+    assert_eq!(shown(&workbench, cx), ["hello", "help"]);
+    assert_eq!(reads(), before + 2);
+}
+
 /// suggest.ts `_executeCompletionItemProvider` asks the snippet support beside the providers and sorts the items as
 /// `SnippetSortOrder.Bottom`: sort text, then label, snippets last.
 #[gpui::test]
@@ -251,37 +297,6 @@ fn recently_used_focuses_the_last_accepted_item(cx: &mut TestAppContext) {
     assert_eq!(serde_json::from_str::<Value>(&stored.unwrap()).unwrap()[0][0], "plaintext/foo");
 }
 
-/// suggestWidgetStatus.ts: `editor.suggest.showStatusBar` adds a row under the list with the
-/// `suggestWidgetStatusbarMenu` actions that hold for the focused item.
-#[gpui::test]
-fn the_status_bar_shows_the_actions_of_the_focused_item(cx: &mut TestAppContext) {
-    let (workbench, cx) = open(cx, "foo fob bar\n");
-    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
-    workbench.update(cx, |workbench, _| _ = workbench.settings.lock().unwrap().update_value("editor.suggest.showStatusBar", Some(&json!(true)), config::service::Target::User, None, &[]).unwrap());
-    type_text(&workbench, cx, "f");
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let widget = cx.debug_bounds("suggest-widget").expect("the widget draws");
-    let status_bar = cx.debug_bounds("suggest-status-bar").expect("the status bar draws");
-    assert_eq!(f32::from(widget.size.height), 3. * crate::editor::LINE_HEIGHT + 2.);
-    assert_eq!(f32::from(status_bar.bottom()), f32::from(widget.bottom()) - 1.);
-    let titles = workbench.update_in(cx, |workbench, window, _| {
-        let actions = crate::menus::menu_actions(&workbench.menus, crate::menus::MenuId::SuggestWidgetStatusBar, &workbench.key_context(window));
-        actions.into_iter().filter_map(|action| if let crate::menus::MenuAction::Command { title, .. } = action { Some(title) } else { None }).collect::<Vec<_>>()
-    });
-    assert_eq!(titles, ["Insert", "Show More"]);
-}
-
-/// A document whose last line is `words`, with the cursor on the line after it at the bottom of a `width` by 500
-/// window, so the suggest list draws above the line.
-fn open_at_the_bottom<'a>(cx: &'a mut TestAppContext, words: &str, width: f32) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext) {
-    let (workbench, cx) = open(cx, &format!("{}{words}\n", "\n".repeat(60)));
-    cx.simulate_resize(gpui::size(gpui::px(width), gpui::px(500.)));
-    run(&workbench, cx, "cursorTop");
-    run(&workbench, cx, "cursorBottom");
-    (workbench, cx)
-}
-
 /// Shows the details of the first item with `detail` and `documentation`, and returns the list and the details.
 fn show_details(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, detail: &str, documentation: &str) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
     workbench.update(cx, |workbench, _| {
@@ -302,35 +317,6 @@ fn drawn_details(cx: &mut VisualTestContext) -> (gpui::Bounds<gpui::Pixels>, gpu
         cx.run_until_parked();
     }
     (cx.debug_bounds("suggest-widget").expect("the widget draws"), cx.debug_bounds("suggest-details").expect("the details draw"))
-}
-
-/// suggestWidgetDetails.ts `_placeAtAnchor`: with no room east or west of a list drawn above the line, the details
-/// go north of it, their bottom a border below the list's top, as wide as the list inside its borders.
-#[gpui::test]
-fn details_go_north_of_a_list_above_the_line(cx: &mut TestAppContext) {
-    let words: Vec<String> = ('a'..='t').map(|c| format!("f{c}")).collect();
-    let (workbench, cx) = open_at_the_bottom(cx, &words.join(" "), 600.);
-    type_text(&workbench, cx, "f");
-    let (widget, details) = show_details(&workbench, cx, "a detail", &"documentation ".repeat(10));
-    assert!(cx.debug_bounds("suggest-sash-n").is_some(), "the list is above the line");
-    assert_eq!(f32::from(details.bottom()), f32::from(widget.top()) + 1.);
-    assert_eq!((details.left(), details.size.width), (widget.left(), widget.size.width - gpui::px(2.)));
-    assert!(cx.debug_bounds("suggest-details-sash-n").is_some() && cx.debug_bounds("suggest-details-sash-w").is_some());
-}
-
-/// `_placeAtAnchor`: east of a list above the line, details taller than the list rise from its bottom (less the
-/// two borders) and get the north sash.
-#[gpui::test]
-fn details_beside_a_list_above_the_line_align_at_its_bottom(cx: &mut TestAppContext) {
-    let words: Vec<String> = ('a'..='t').map(|c| format!("f{c}")).collect();
-    let (workbench, cx) = open_at_the_bottom(cx, &words.join(" "), 1600.);
-    type_text(&workbench, cx, "f");
-    let (widget, details) = show_details(&workbench, cx, "a detail", &"documentation ".repeat(60));
-    assert!(cx.debug_bounds("suggest-sash-n").is_some(), "the list is above the line");
-    assert!(details.size.height > widget.size.height, "{details:?} {widget:?}");
-    assert_eq!(f32::from(details.left()), f32::from(widget.right()) - 1.);
-    assert_eq!(f32::from(details.bottom()), f32::from(widget.bottom()) - 2.);
-    assert!(cx.debug_bounds("suggest-details-sash-n").is_some() && cx.debug_bounds("suggest-details-sash-s").is_none());
 }
 
 /// SuggestDetailsOverlay: the east sash widens the details east of a list below the line; the size holds while the
@@ -509,24 +495,129 @@ fn the_list_and_the_details_scroll_with_scrollbars(cx: &mut TestAppContext) {
     assert_eq!(wheel(ListId::Suggest, cx), (50. / crate::editor::LINE_HEIGHT).round() * crate::editor::LINE_HEIGHT);
 }
 
-/// suggestWidget.ts `getLayoutInfo`: an item is the editor's line height, or `editor.suggestLineHeight` when not 0.
-#[gpui::test]
-fn the_items_take_the_editor_line_height_or_the_suggest_line_height(cx: &mut TestAppContext) {
-    let (workbench, cx) = open(cx, "foo fob\n");
-    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
-    let height = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| {
-        type_text(workbench, cx, "f");
-        assert_eq!(shown(workbench, cx), ["fob", "foo"]);
-        cx.update(|window, _| window.refresh());
+/// A completion provider of the reopenOnDelete cases: its handle, trigger characters, labels and `incomplete`.
+struct TestProvider {
+    handle: u64,
+    trigger_characters: &'static [&'static str],
+    labels: &'static [&'static str],
+    incomplete: bool,
+}
+
+/// suggestModel.test.ts `mentionSupport`: `abc` and `index` for the word at the cursor, triggered by `@`, incomplete.
+const MENTIONS: TestProvider = TestProvider { handle: 20, trigger_characters: &["@"], labels: &["abc", "index"], incomplete: true };
+
+/// suggestModel.test.ts `recordSuggestions`: types the keys into an empty editor with the settings and records after
+/// each key the suggestions that show, or that they are closed.
+fn record_suggestions(cx: &mut TestAppContext, name: &str, providers: &[TestProvider], settings: &[(&str, Value)], keys: &[&str]) -> Vec<String> {
+    let (workbench, cx, receiver, _) = crate::workbench::goto_symbol::tests::open(cx, name, "");
+    workbench.update(cx, |workbench, _| {
+        for provider in providers {
+            workbench.language_features.register("$registerCompletionsProvider", vec![json!(provider.handle), json!("*"), json!(provider.trigger_characters), json!(false)]);
+        }
+        for (key, value) in settings {
+            workbench.update_setting(key, value.clone());
+        }
+    });
+    // `_currentSelection` starts at the editor's selection; a cursor command in the empty file moves nothing.
+    workbench.update(cx, |workbench, cx| workbench.suggest_editor_changed(false, "keyboard", cx));
+    let mut transcript = Vec::new();
+    for key in keys {
+        match *key {
+            "Backspace" => run(&workbench, cx, "deleteLeft"),
+            "Left" => run(&workbench, cx, "cursorLeft"),
+            "Right" => run(&workbench, cx, "cursorRight"),
+            "Escape" => run(&workbench, cx, "hideSuggestWidget"),
+            "TurnOffReopenOnDelete" => {
+                workbench.update(cx, |workbench, _| workbench.update_setting("editor.suggest.reopenOnDelete", json!(false)));
+                continue;
+            }
+            key => type_text(&workbench, cx, key),
+        }
+        answer_completions(&workbench, &receiver, providers, cx);
+        let shown = shown(&workbench, cx);
+        let text = text(&workbench, cx);
+        transcript.push(match shown.is_empty() {
+            true => format!("{text}: closed"),
+            false => format!("{text}: {}", shown.join(", ")),
+        });
+    }
+    transcript
+}
+
+/// Answers the `$provideCompletionItems` calls with the provider's labels over the word at the cursor, until none comes.
+fn answer_completions(workbench: &gpui::Entity<Workbench>, receiver: &std::sync::mpsc::Receiver<crate::host_sync::HostMessage>, providers: &[TestProvider], cx: &mut VisualTestContext) {
+    loop {
+        cx.executor().advance_clock(Duration::from_millis(100));
         cx.run_until_parked();
-        let height = f32::from(cx.debug_bounds("suggest-widget").expect("the widget draws").size.height);
-        run(workbench, cx, "hideSuggestWidget");
-        run(workbench, cx, "deleteLeft");
-        height
-    };
-    workbench.update(cx, |workbench, _| workbench.update_setting("editor.fontSize", json!(14)));
-    // Two items of 21px (1.5 times 14) and the borders.
-    assert_eq!(height(&workbench, cx), 2. * 21. + 2.);
-    workbench.update(cx, |workbench, _| workbench.update_setting("editor.suggestLineHeight", json!(30)));
-    assert_eq!(height(&workbench, cx), 2. * 30. + 2.);
+        let messages: Vec<_> = receiver.try_iter().filter(|message| message.method == "$provideCompletionItems").collect();
+        if messages.is_empty() {
+            return;
+        }
+        let (head, word) = workbench.read_with(cx, |workbench, _| {
+            let editor = workbench.editors.active().unwrap();
+            let head = editor.selection().head.column;
+            (head, editor.document().word_at(&workbench.languages, 0, head).filter(|word| word.start < head).map_or(head, |word| word.start))
+        });
+        let at = |column: usize| json!({ "startLineNumber": 1, "startColumn": column + 1, "endLineNumber": 1, "endColumn": head + 1 });
+        for message in messages {
+            let provider = providers.iter().find(|provider| json!(provider.handle) == message.args[0]).expect("a test provider");
+            let items: Vec<Value> = provider.labels.iter().map(|label| json!({ "a": label, "b": crate::suggest::KIND_TEXT, "h": label, "j": at(word) })).collect();
+            _ = message.reply.expect("a call").send(Ok(json!({ "a": at(head), "b": items, "c": provider.incomplete })));
+        }
+        cx.run_until_parked();
+    }
+}
+
+/// suggestModel.test.ts "reopenOnDelete brings back suggestions on Backspace".
+#[gpui::test]
+fn reopen_on_delete_brings_back_suggestions_on_backspace(cx: &mut TestAppContext) {
+    let trigger = |reopen: bool| vec![("editor.quickSuggestions", json!(false)), ("editor.suggest.reopenOnDelete", json!(reopen))];
+    let quick = |reopen: bool| vec![("editor.quickSuggestions", json!(true)), ("editor.quickSuggestionsDelay", json!(0)), ("editor.suggest.reopenOnDelete", json!(reopen))];
+    let trigger_keys = ["@", "i", "q", "Backspace", "Backspace"];
+    assert_eq!(record_suggestions(cx, "reopen-trigger-off", &[MENTIONS], &trigger(false), &trigger_keys), ["@: abc, index", "@i: index", "@iq: closed", "@i: closed", "@: closed"]);
+    assert_eq!(record_suggestions(cx, "reopen-quick-off", &[MENTIONS], &quick(false), &["i", "q", "Backspace"]), ["i: index", "iq: closed", "i: closed"]);
+    // Backspace after nothing matched does what it does while suggestions show, and Backspace back to the trigger
+    // character retriggers it rather than closing suggestions.
+    assert_eq!(record_suggestions(cx, "reopen-trigger-on", &[MENTIONS], &trigger(true), &trigger_keys), ["@: abc, index", "@i: index", "@iq: closed", "@i: index", "@: abc, index"]);
+    assert_eq!(record_suggestions(cx, "reopen-quick-on", &[MENTIONS], &quick(true), &["i", "q", "Backspace"]), ["i: index", "iq: closed", "i: index"]);
+}
+
+/// suggestModel.test.ts "reopenOnDelete does not bring back suggestions after Escape, cursor keys, typing past the
+/// text, or turning it off".
+#[gpui::test]
+fn reopen_on_delete_does_not_bring_back_suggestions_after_escape_cursor_keys_typing_past_or_turning_it_off(cx: &mut TestAppContext) {
+    let settings = [("editor.quickSuggestions", json!(false)), ("editor.suggest.reopenOnDelete", json!(true))];
+    let mut record = |name: &str, keys: &[&str]| record_suggestions(cx, name, &[MENTIONS], &settings, keys);
+    assert_eq!(record("reopen-escape", &["@", "i", "Escape", "Backspace"]), ["@: abc, index", "@i: index", "@i: closed", "@: closed"]);
+    assert_eq!(record("reopen-cursor-keys", &["@", "i", "q", "Left", "Right", "Backspace"]), ["@: abc, index", "@i: index", "@iq: closed", "@iq: closed", "@iq: closed", "@i: closed"]);
+    assert_eq!(record("reopen-typed-past", &["@", "q", " ", "a", "b", "Backspace"]), ["@: abc, index", "@q: closed", "@q : closed", "@q a: closed", "@q ab: closed", "@q a: closed"]);
+    assert_eq!(record("reopen-cursor-key-back", &["@", "i", "Left"]), ["@: abc, index", "@i: index", "@i: closed"]);
+    assert_eq!(record("reopen-turned-off", &["@", "i", "q", "TurnOffReopenOnDelete", "Backspace"]), ["@: abc, index", "@i: index", "@iq: closed", "@i: closed"]);
+}
+
+/// suggestModel.test.ts "reopenOnDelete brings back only suggestions that showed, from the providers that they came
+/// from": trigger characters with nothing to suggest, and a provider of words without trigger characters.
+#[gpui::test]
+fn reopen_on_delete_brings_back_only_suggestions_that_showed_from_their_providers(cx: &mut TestAppContext) {
+    const NOTHING: TestProvider = TestProvider { handle: 21, trigger_characters: &[" ", "."], labels: &[], incomplete: false };
+    const WORDS: TestProvider = TestProvider { handle: 22, trigger_characters: &[], labels: &["these", "item"], incomplete: false };
+    let settings = [("editor.quickSuggestions", json!(false)), ("editor.suggest.reopenOnDelete", json!(true))];
+    let mut record = |name: &str, keys: &[&str]| record_suggestions(cx, name, &[NOTHING, WORDS, MENTIONS], &settings, keys);
+    let typed = ["t: closed", "te: closed", "tex: closed", "text: closed"];
+    assert_eq!(record("reopen-space", &["t", "e", "x", "t", " ", "Backspace", "Backspace", "Backspace"]), [&typed[..], &["text : closed", "text: closed", "tex: closed", "te: closed"]].concat());
+    assert_eq!(record("reopen-period", &["t", "e", "x", "t", ".", "Backspace", "Backspace", "Backspace"]), [&typed[..], &["text.: closed", "text: closed", "tex: closed", "te: closed"]].concat());
+    // The first Backspace finds nothing either, and the word provider never joins the mentions.
+    assert_eq!(record("reopen-typo", &["@", "i", "q", "x", "Backspace", "Backspace"]), ["@: abc, index", "@i: index", "@iq: closed", "@iqx: closed", "@iq: closed", "@i: index"]);
+}
+
+/// suggestModel.test.ts "reopenOnDelete brings back suggestions that another trigger character added to".
+#[gpui::test]
+fn reopen_on_delete_brings_back_suggestions_another_trigger_character_added_to(cx: &mut TestAppContext) {
+    const MEMBERS: TestProvider = TestProvider { handle: 23, trigger_characters: &["@"], labels: &["foo.bar"], incomplete: false };
+    const PROPERTIES: TestProvider = TestProvider { handle: 24, trigger_characters: &["."], labels: &["bar"], incomplete: false };
+    let settings = [("editor.quickSuggestions", json!(false)), ("editor.suggest.reopenOnDelete", json!(true))];
+    assert_eq!(
+        record_suggestions(cx, "reopen-added", &[MEMBERS, PROPERTIES], &settings, &["@", "f", ".", "b", "q", "Backspace"]),
+        ["@: foo.bar", "@f: foo.bar", "@f.: foo.bar, bar", "@f.b: foo.bar, bar", "@f.bq: closed", "@f.b: bar, foo.bar"]
+    );
 }

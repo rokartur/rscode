@@ -2,7 +2,7 @@ const childProcess = require('node:child_process');
 const net = require('node:net');
 const path = require('node:path');
 const vscode = require('vscode');
-const { clientKey, completionItemLabel, configurationSection, encodeMessage, failureText, labelText, Lifecycle, lspLanguageId, MessageReader, outputChannelName, rescoped, resolvedDebugConfiguration, scopeOf, sessionKey, statusText, stoppedExtensions, unlabelledListsAfter, within, withLanguageId } = require('./lib');
+const { clientKey, completionItemLabel, configurationSection, encodeMessage, failureText, labelText, Lifecycle, lspLanguageId, MessageReader, outputChannelName, rescoped, resolvedDebugConfiguration, scopeOf, sessionKey, statusText, stoppedExtensions, zedExtensionKeys, unlabelledListsAfter, within, withLanguageId } = require('./lib');
 
 const connectRetryMs = 100;
 const defaultConnectTimeoutMs = 2000;
@@ -34,7 +34,7 @@ const errorMessage = error => error?.message ?? String(error);
 class Bridge {
 	adapters = new Adapters();
 	clients = new Map();
-	extensions = zedExtensionFolders();
+	extensions = zedExtensionKeys(vscode.extensions.all);
 	hasClients = false;
 	servers = [];
 
@@ -95,7 +95,7 @@ class Bridge {
 	}
 
 	async extensionsChanged() {
-		const folders = zedExtensionFolders();
+		const folders = zedExtensionKeys(vscode.extensions.all);
 		const stopped = stoppedExtensions(this.extensions, folders);
 		this.extensions = folders;
 		const stopping = [...this.clients].filter(([, client]) => stopped.includes(client.server.extensionId.toLowerCase()));
@@ -145,10 +145,6 @@ class Bridge {
 		this.clients.clear();
 		return Promise.all(clients.map(client => client.dispose()));
 	}
-}
-
-function zedExtensionFolders() {
-	return new Map(vscode.extensions.all.filter(extension => extension.packageJSON.zedManifest).map(extension => [extension.id.toLowerCase(), extension.extensionPath]));
 }
 
 function workspaceFolderPaths() {

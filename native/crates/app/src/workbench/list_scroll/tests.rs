@@ -65,7 +65,7 @@ fn wheel(workbench: &gpui::Entity<Workbench>, lines: f32, modifiers: Modifiers, 
 #[gpui::test]
 fn the_wheel_and_the_scroll_commands_move_the_explorer(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = explorer("scroll", cx);
-    let boundary = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.key_context(window).get("listScrollAtBoundary").cloned());
+    let boundary = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.keybinding_context(window).get("listScrollAtBoundary").cloned());
     assert_eq!(boundary(cx), Some(json!("top")));
     run(&workbench, "list.scrollDown", cx);
     assert_eq!(scroll_top(&workbench, cx), 10.);
@@ -79,6 +79,31 @@ fn the_wheel_and_the_scroll_commands_move_the_explorer(cx: &mut TestAppContext) 
     assert_eq!(scroll_top(&workbench, cx), 210.);
     run(&workbench, "list.scrollUp", cx);
     assert_eq!(scroll_top(&workbench, cx), 200.);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// edgeScrollbar.test.ts (1.150.0) `uses the scrollbar track behavior outside the thumb`: with the side bar on the
+/// right, its card is `.floating-part-outer-right`, the window's edge beside the Explorer's track reveals it, and a
+/// press there acts as one on the track, a page with `workbench.list.scrollByPage`.
+#[gpui::test]
+fn the_window_edge_beside_the_side_bar_presses_the_explorer_scrollbar(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("edge", cx);
+    run(&workbench, "workbench.action.moveSideBarRight", cx);
+    workbench.update(cx, |workbench, _| {
+        workbench.update_setting("workbench.activityBar.location", json!("top"));
+        workbench.update_setting("workbench.list.scrollByPage", json!(true));
+    });
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let gutter = cx.debug_bounds("edge-scrollbar-gutter").expect("the side bar's card meets the window's right edge");
+    let list = workbench.read_with(cx, |workbench, _| workbench.list_scroller(ListId::Explorer).bounds());
+    let edge = point(gutter.right() - px(1.), list.bottom() - px(20.));
+    cx.simulate_mouse_move(edge, None, Modifiers::none());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.list_scrolls.lists[&ListId::Explorer].bars.shown), "the edge reveals the scrollbar");
+    cx.simulate_mouse_down(edge, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(edge, gpui::MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(scroll_top(&workbench, cx), f32::from(list.size.height), "a press below the slider scrolls a page");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

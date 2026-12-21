@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::Workbench;
 use crate::editor::unicode_highlighter::{CodePointHighlighter, HighlightReason, not_ambiguous_in_locales};
-use crate::editor::{OpenEditor, Position, utf16_column, column_x};
+use crate::editor::{OpenEditor, Position, utf16_column};
 use crate::language_features::Candidate;
 use crate::markers::{ERROR, INFO, Marker, WARNING};
 use crate::workbench::editor_options::MULTI_CURSOR_MODIFIER;
@@ -285,9 +285,10 @@ impl Workbench {
         let show = match settings.enabled.as_str() {
             "on" => true,
             "off" => false,
-            // isTriggerModifierPressed: the modifier `editor.multiCursorModifier` leaves free.
+            // hoverUtils.ts `isTriggerModifierPressed`: the modifier `editor.multiCursorModifier` leaves free, Ctrl or Cmd
+            // on every OS.
             _ => match self.editor_option(editor, &MULTI_CURSOR_MODIFIER) == "alt" {
-                true => mouse.modifiers.platform,
+                true => mouse.modifiers.control || mouse.modifiers.platform,
                 false => mouse.modifiers.alt,
             },
         };
@@ -372,7 +373,8 @@ impl Workbench {
     /// the focus the widget held back to the editor.
     pub(super) fn follow_content_hover_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(shown) = &self.content_hover.shown {
-            let drawn = self.content_hover.drawn.replace(false);
+            // The editor part kept its frame: the hover it drew still shows.
+            let drawn = self.content_hover.drawn.replace(false) || !self.part_drew(super::part_view::CachedPart::Grid(super::layout::Part::Editor));
             if !drawn || self.editor_scroll(shown.anchor.model_id) != shown.scroll {
                 self.content_hover.operation = None;
                 self.content_hover.reschedule = None;
@@ -478,9 +480,10 @@ impl Workbench {
         let Some(editor) = self.editors.model(scheme, &path) else { return illegal() };
         let uri = editor.document().uri();
         let candidate = Candidate { uri: &uri, language: &editor.document().language_id };
-        let registrations = match recursive {
-            true => self.language_features.ordered_recursive("$registerHoverProvider", &candidate),
-            false => self.language_features.ordered("$registerHoverProvider", &candidate),
+        let registrations = if recursive {
+            self.language_features.ordered_recursive("$registerHoverProvider", &candidate)
+        } else {
+            self.language_features.ordered("$registerHoverProvider", &candidate)
         };
         let calls: futures::stream::FuturesUnordered<_> = registrations
             .iter()
@@ -656,7 +659,7 @@ impl Workbench {
             return;
         }
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        self.aria_status("Copied to clipboard");
+        self.aria_status(&crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/hoverCopyButton#hover.copied"), "Copied to clipboard"));
         cx.notify();
     }
 
@@ -879,11 +882,12 @@ impl Workbench {
         }
     }
 
-    /// One provider's hover: getHover.ts `isValid` keeps only one with a range and contents.
+    /// One provider's hover: getHover.ts `isValid` keeps only one with a range and contents, and
+    /// markdownHoverParticipant.ts `_getMarkdownHovers` one whose markdown is not empty.
     fn hover_provider_answered(&mut self, serial: usize, ordinal: usize, source: ProviderHover, answer: Result<Result<Value, Value>, oneshot::Canceled>, cx: &mut Context<Self>) {
         let Some(anchor) = self.operation(serial).map(|operation| operation.anchor) else { return };
         let part = match (answer, self.hover_editor(anchor.model_id)) {
-            (Ok(Ok(hover)), Some(editor)) if is_valid_hover(&hover) => {
+            (Ok(Ok(hover)), Some(editor)) if is_valid_hover(&hover) && !crate::markdown::is_empty(&hover["contents"]) => {
                 let (start, end) = super::host_requests::range(editor, &hover["range"]);
                 let contents = hover["contents"].as_array().cloned().unwrap_or_default();
                 let source = Some(ProviderHover { hover, ..source });
@@ -972,7 +976,7 @@ impl Workbench {
         let mut parts = operation.parts.clone();
         if operation.state == State::WaitingForAsyncShowingLoading {
             let (start, end) = (Position::new(anchor.line, anchor.start), Position::new(anchor.line, anchor.end));
-            parts.push(Part { participant: Participant::Markdown, ordinal: LOADING_ORDINAL, start, end, content: PartContent::Markdown(vec![json!({ "value": "Loading..." })]), source: None, copy_content: None });
+            parts.push(Part { participant: Participant::Markdown, ordinal: LOADING_ORDINAL, start, end, content: PartContent::Markdown(vec![json!({ "value": crate::nls::localize_key(Some("vs/editor/contrib/hover/browser/markdownHoverParticipant#modesContentHover.loading"), "Loading...") })]), source: None, copy_content: None });
         }
         let complete = operation.state == State::Idle;
         let (insist, focus, keyboard, initial_mouse) = (operation.insist, operation.focus, operation.source == HoverSource::Keyboard, operation.initial_mouse);
@@ -1048,7 +1052,7 @@ impl Workbench {
                 "inString": token == textmate::StandardTokenType::String,
             });
             let uri = format!("command:editor.action.unicodeHighlight.showExcludeOptions?{}", encode_uri_component(&args.to_string()));
-            let value = format!("{reason_text}&nbsp;[Adjust settings]({uri} \"Configure Unicode Highlight Options\")");
+            let value = unicode_hover_link(&reason_text, &uri);
             let content = PartContent::Markdown(vec![json!({ "value": value, "isTrusted": true })]);
             parts.push(Part { participant: Participant::Unicode, ordinal: 300 + parts.len(), start: *start, end: *end, content, source: None, copy_content: None });
         }
@@ -1056,15 +1060,15 @@ impl Workbench {
     }
 }
 
+/// getHover.ts `isValid`: a hover with a range and at least one content, empty or not.
+fn is_valid_hover(hover: &Value) -> bool {
+    hover["range"].is_object() && hover["contents"].as_array().is_some_and(|contents| !contents.is_empty())
+}
+
 /// markerHoverParticipant.ts `computeSync` over contentHoverComputer.ts `_getLineDecorations`: marker
 /// decorations are `showIfCollapsed`, so they take an anchor one column beyond either end.
 /// contentHoverRendered.ts `hoverPartsCount`: the parts, and the status bar a marker part brings.
 /// The targets of the links of a markdown part's non-empty contents, in the order they draw.
-/// getHover.ts `isValid`: a hover with a range and contents.
-fn is_valid_hover(hover: &Value) -> bool {
-    hover["range"].is_object() && !crate::markdown::is_empty(&hover["contents"])
-}
-
 pub(super) fn markdown_link_targets(contents: &[Value]) -> Vec<String> {
     let mut targets = Vec::new();
     for content in contents.iter().filter(|content| !crate::markdown::is_empty(content)) {
@@ -1106,21 +1110,42 @@ fn marker_parts(editor: &OpenEditor, anchor: Anchor) -> Vec<Part> {
 /// contentHoverWidgetWrapper.ts `_findHoverAnchorCandidates` for a mouse target: the char under the mouse, or the
 /// end of the line when the mouse is less than half a char past it (mouseTarget.ts `createMouseTargetFromHitTestPosition`).
 pub(super) fn anchor_at(editor: &OpenEditor, line: usize, visible: f32) -> Option<Anchor> {
+    let empty = |column| Anchor { model_id: editor.model_id, line, start: column, end: column };
+    let cached = editor.cached_text_x(line);
     let document = editor.document();
     let text = document.lines.get(line)?;
-    let tab_size = editor.document().indentation.tab_size;
-    let count = text.chars().count();
-    let width = column_x(text, count, tab_size);
-    let empty = |column| Anchor { model_id: editor.model_id, line, start: column, end: column };
+    let tab_size = document.indentation.tab_size;
+    if cached.is_none() && text.is_ascii() {
+        if text.is_empty() {
+            return (visible < 0.5).then(|| empty(0));
+        }
+        let (mut vis, mut x) = (0, 0.);
+        for (index, byte) in text.bytes().enumerate() {
+            let c = byte as char;
+            x += crate::editor::char_advance(c, vis, tab_size);
+            vis += crate::editor::char_columns(c, vis, tab_size);
+            if visible < x {
+                return Some(Anchor { model_id: editor.model_id, line, start: index, end: index + 1 });
+            }
+        }
+        return (visible - x < 0.5).then(|| empty(text.len()));
+    }
+    drop(document);
+    let layout = editor.model_text_layout(line);
+    let document = editor.document();
+    let chars: Vec<char> = document.lines[line].chars().collect();
+    let count = chars.len();
+    let width = layout.width();
     if visible >= width {
         return (visible - width < 0.5).then(|| empty(count));
     }
-    let mut column_left = 0;
-    for (index, c) in text.chars().enumerate() {
-        column_left += if c == '\t' { tab_size - column_left % tab_size } else { 1 };
-        if visible < column_left as f32 {
-            return Some(Anchor { model_id: editor.model_id, line, start: index, end: index + 1 });
+    let mut offset = 0;
+    while offset < count {
+        let end = offset + crate::editor::graphemes::next_layout_cluster_len(&chars, offset);
+        if visible < layout.text_x_at(end) {
+            return Some(Anchor { model_id: editor.model_id, line, start: offset, end });
         }
+        offset = end;
     }
     Some(empty(count))
 }
@@ -1157,6 +1182,26 @@ fn unicode_reason_value(reason: HighlightReason, highlighter: &CodePointHighligh
         HighlightReason::Invisible => json!({ "kind": 1 }),
         HighlightReason::NonBasicAscii => json!({ "kind": 2 }),
     }
+}
+
+/// unicodeHighlighter.ts uses MarkdownString.appendLink on the trusted exclude-options command.
+fn unicode_hover_link(reason: &str, uri: &str) -> String {
+    use super::links::{escape_link_destination, escape_link_text, escape_link_title};
+
+    let label = crate::nls::localize_key(Some("vs/editor/contrib/unicodeHighlighter/browser/unicodeHighlighter#unicodeHighlight.adjustSettings"), "Adjust settings");
+    let title = crate::nls::localize_key(Some("vs/editor/contrib/unicodeHighlighter/browser/unicodeHighlighter#unicodeHighlight.configureUnicodeHighlightOptions"), "Configure Unicode Highlight Options");
+    format!("{reason}&nbsp;[{}]({} \"{}\")", escape_link_text(&label), escape_link_destination(uri), escape_link_title(&title))
+}
+
+#[test]
+fn localized_unicode_hover_preserves_the_command_and_escapes_link_delimiters() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/editor/contrib/unicodeHighlighter/browser/unicodeHighlighter": {
+            "unicodeHighlight.adjustSettings": "Dostosuj [ustawienia]",
+            "unicodeHighlight.configureUnicodeHighlightOptions": "Opcje \"Unicode\""
+        }
+    }));
+    assert_eq!(unicode_hover_link("U+200b", "command:exclude?%5B%5D"), r#"U+200b&nbsp;[Dostosuj \[ustawienia\]](command:exclude?%5B%5D "Opcje &#34;Unicode&#34;")"#);
 }
 
 /// `encodeURIComponent`.

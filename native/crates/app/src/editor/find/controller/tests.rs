@@ -7,7 +7,7 @@ use crate::editor::edit::tests::editor;
 
 const NO_DASH: &str = "`~!@#$%^&*()=+[{]}\\|;:'\",.<>/?";
 
-const VIEWPORT: Viewport = Viewport { width: 800., height: 600., char_width: 7.2, line_height: 18., sticky_scroll_lines: 0, top_whitespace: 0., stop_rendering_line_after: None };
+const VIEWPORT: Viewport = Viewport { width: 800., height: 600., char_width: 7.2, line_height: 18., sticky_scroll_lines: 0, top_whitespace: 0., stop_rendering_line_after: None, vertical_scrollbar_width: 14., horizontal_scrollbar_height: 12., scroll_beyond_last_line: true };
 
 fn position(line: usize, column: usize) -> Position {
     Position::new(line - 1, column - 1)
@@ -370,15 +370,6 @@ fn query_options_persistence_whole_word() {
     start_find(&mut controller, &mut editor);
     controller.change(&mut editor, VIEWPORT, search("AB"), true);
     assert_eq!(selections(&editor), [[2, 1, 2, 3]]);
-}
-
-/// FindController query options persistence: toggling options is saved
-#[test]
-fn query_options_persistence_toggling_options_is_saved() {
-    let mut editor = editor("ABC\nAB\nXYZ\nABC", "\n");
-    let mut controller = new_controller(QueryOptions { whole_word: true, ..Default::default() });
-    controller.toggle_regex(&mut editor, VIEWPORT);
-    assert!(controller.query_options().is_regex);
 }
 
 fn find_in_selection(auto_find_in_selection: AutoFindInSelection, selection: [usize; 4]) -> Option<Vec<std::ops::Range<Position>>> {

@@ -109,8 +109,17 @@ fn the_picker_previews_the_focused_theme_writes_the_accepted_one_and_escape_rest
     let methods: Vec<&str> = sent().into_iter().map(|(method, _)| method).collect();
     assert_eq!(methods, ["$onColorThemeChange", "$acceptSyntaxHighlightingThemeChanged", "$acceptConfigurationChanged"]);
 
-    // Picking the default again removes the user value (`updateValue` without a target).
+    // A translated description must still select the same settings id and remove the user value.
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/themes/browser/themes.contribution": {
+            "themes.category.dark": "mørke temaer",
+            "defaultDark": "Standard mørkt",
+            "themes.selectTheme.default": "Velg fargetema"
+        }
+    }));
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-k secondary-t"));
+    assert!(workbench.read_with(cx, rows).iter().any(|row| row == "--mørke temaer--Dark 2026 (Standard mørkt)"));
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.quick_inputs.current().unwrap().placeholder.as_deref(), Some("Velg fargetema")));
     cx.simulate_input("dark 2026");
     cx.simulate_keystrokes("enter");
     assert_eq!(theme_id(cx), "Dark 2026");
@@ -252,15 +261,23 @@ fn the_host_color_scheme_picks_the_preferred_theme_setting(cx: &mut TestAppConte
 /// Where the last frame drew: the bounds of every debug selector, then of every hitbox and icon sprite.
 /// The test platform's text system draws no glyphs: text shows through the hitboxes of its rows and buttons.
 fn drawn_layout(cx: &mut gpui::VisualTestContext) -> (Vec<String>, Vec<String>) {
-    let mut selectors: Vec<String> = cx.all_debug_bounds().into_iter().map(|(selector, bounds)| format!("{selector} {bounds:?}")).collect();
+    drawn_layout_above(cx, gpui::Pixels::MAX)
+}
+
+/// `drawn_layout` of what starts above `bottom`.
+fn drawn_layout_above(cx: &mut gpui::VisualTestContext, bottom: gpui::Pixels) -> (Vec<String>, Vec<String>) {
+    let scale = cx.update(|window, _| window.scale_factor());
+    let mut selectors: Vec<String> = cx.all_debug_bounds().into_iter().filter(|(_, bounds)| bounds.origin.y < bottom).map(|(selector, bounds)| format!("{selector} {bounds:?}")).collect();
     selectors.sort();
     let mut boxes = cx.read_rendered_frame(|scene, hitboxes| {
         let mut boxes = Vec::new();
-        for hitbox in hitboxes {
+        for hitbox in hitboxes.iter().filter(|hitbox| hitbox.origin.y < bottom) {
             boxes.push(format!("hitbox y {} x {} {}x{}", hitbox.origin.y, hitbox.origin.x, hitbox.size.width, hitbox.size.height));
         }
         for bounds in scene.monochrome_sprites.iter().map(|sprite| sprite.bounds).chain(scene.polychrome_sprites.iter().map(|sprite| sprite.bounds)) {
-            boxes.push(format!("icon y {} x {} {}x{} (device px)", bounds.origin.y.0, bounds.origin.x.0, bounds.size.width.0, bounds.size.height.0));
+            if bounds.origin.y.0 < f32::from(bottom) * scale {
+                boxes.push(format!("icon y {} x {} {}x{} (device px)", bounds.origin.y.0, bounds.origin.x.0, bounds.size.width.0, bounds.size.height.0));
+            }
         }
         boxes
     });
@@ -343,18 +360,26 @@ fn switching_the_color_theme_moves_nothing(cx: &mut TestAppContext) {
     let (workbench, cx, dir) = laid_out_workbench(cx);
     let dark_modern = drawn_layout(cx);
     assert!(dark_modern.1.len() > 50, "{:?}", dark_modern.1);
+    let status_bar_top = workbench.update_in(cx, |workbench, window, _| window.viewport_size().height - gpui::px(workbench.status_bar_height()));
+    let dark_modern_above_status_bar = drawn_layout_above(cx, status_bar_top);
     let themes = workbench.read_with(cx, |workbench, _| workbench.color_themes.iter().filter(|theme| !theme.kind.is_high_contrast()).map(|theme| theme.settings_id.clone()).collect::<Vec<_>>());
     let mut moves = Vec::new();
     for theme in themes.iter().chain(["Dark Modern".to_string()].iter()) {
         workbench.update(cx, |workbench, cx| workbench.set_color_theme(theme, SettingTarget::Preview, cx));
         cx.run_until_parked();
-        let diff = moved(&dark_modern, &drawn_layout(cx));
+        // floatingPanels.css `.matches-shell-background` (#350004): a status bar of the shell's color centers its items in its band and the gap above it.
+        let status_bar_moves = workbench.update_in(cx, |workbench, window, _| workbench.status_bar_matches_shell(workbench.color("statusBar.background"), window.is_window_active()));
+        let diff = match status_bar_moves {
+            true => moved(&dark_modern_above_status_bar, &drawn_layout_above(cx, status_bar_top)),
+            false => moved(&dark_modern, &drawn_layout(cx)),
+        };
         if !diff.is_empty() {
             moves.push(format!("{theme}:{diff}"));
         }
     }
     assert!(moves.is_empty(), "{}", moves.join("\n"));
-    std::fs::remove_dir_all(dir).unwrap();
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 // Third-party themes define borders no built-in one does. Upstream lays out only these when defined:
@@ -380,5 +405,107 @@ fn defining_a_border_color_moves_nothing(cx: &mut TestAppContext) {
         }
     }
     assert!(moves.is_empty(), "{}", moves.join("\n"));
-    std::fs::remove_dir_all(dir).unwrap();
+    // Windows cannot remove a folder while the live workbench holds a file in it.
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn localized_icon_theme_entries_keep_contributed_labels_and_settings_ids() {
+    use crate::quick_input::Entry;
+
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/themes/browser/themes.contribution": {
+            "fileIconThemeCategory": "filikoner",
+            "noIconThemeLabel": "Ingen",
+            "noIconThemeDesc": "Deaktiver filikoner",
+            "manage extension": "Administrer utvidelse",
+            "defaultProductIconThemeLabel": "Standard"
+        }
+    }));
+    let (entries, picks) = super::file_icon_theme_entries(&[crate::file_icons::FileIconThemeEntry { id: "Default".into(), label: "None".into(), description: None }]);
+    assert_eq!(picks, ["", "Default"]);
+    assert!(matches!(&entries[0], Entry::Separator(Some(label)) if label == "filikoner"));
+    assert!(matches!(&entries[1], Entry::Item(item) if item.label == "Ingen" && item.description.as_deref() == Some("Deaktiver filikoner")));
+    let Entry::Item(theme) = &entries[2] else { panic!("expected contributed theme") };
+    assert_eq!(theme.label, "None");
+    assert_eq!(theme.description.as_deref(), Some("Default"));
+    assert_eq!(theme.buttons[0].tooltip.as_deref(), Some("Administrer utvidelse"));
+    assert_eq!(theme.buttons[0].codicon.as_deref(), Some("gear"));
+
+    let (entries, picks) = super::product_icon_theme_entries(&[]);
+    assert_eq!(picks, [crate::product_icons::DEFAULT_PRODUCT_ICON_THEME]);
+    assert!(matches!(&entries[1], Entry::Item(item) if item.label == "Standard"));
+}
+
+/// colorExtensionPoint.ts: installing an extension that contributes `contributes.colors` updates the active theme's
+/// extension colors immediately without changing `settings_id` or restarting.
+#[gpui::test]
+fn set_running_extensions_reloads_contributed_theme_colors(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let defaults = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(std::slice::from_ref(&defaults), "Dark 2026").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-ext-colors-{}-{:?}", std::process::id(), std::thread::current().id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let ext_dir = dir.join("gitlens");
+    std::fs::create_dir_all(&ext_dir).unwrap();
+    std::fs::write(
+        ext_dir.join("package.json"),
+        serde_json::to_string(&json!({
+            "name": "gitlens",
+            "publisher": "eamodio",
+            "version": "1.0.0",
+            "engines": { "vscode": "*" },
+            "contributes": {
+                "colors": [{
+                    "id": "gitlens.trailingLineForegroundColor",
+                    "description": "Foreground color of the trailing line blame annotation",
+                    "defaults": {
+                        "dark": "#99999959",
+                        "light": "#99999959",
+                        "highContrast": "#99999999"
+                    }
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let gitlens = scan_extension(&ext_dir, false).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.color_themes = color_themes(std::slice::from_ref(&defaults)).unwrap();
+        workbench
+    });
+    cx.run_until_parked();
+
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.theme.settings_id, "Dark 2026");
+        assert_eq!(workbench.theme.color("gitlens.trailingLineForegroundColor"), None);
+    });
+
+    workbench.update(cx, |workbench, cx| {
+        workbench.set_running_extensions(vec![defaults.clone(), gitlens], cx);
+    });
+    cx.run_until_parked();
+
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.theme.settings_id, "Dark 2026");
+        let color = workbench.theme.color("gitlens.trailingLineForegroundColor").expect("contributed color resolves immediately");
+        assert!((color.r - (0x99 as f32 / 255.)).abs() < 0.01, "{color:?}");
+        assert!((color.g - (0x99 as f32 / 255.)).abs() < 0.01, "{color:?}");
+        assert!((color.b - (0x99 as f32 / 255.)).abs() < 0.01, "{color:?}");
+        assert!((color.a - (0x59 as f32 / 255.)).abs() < 0.02, "{color:?}");
+    });
+
+    workbench.update(cx, |workbench, cx| {
+        workbench.set_running_extensions(vec![defaults], cx);
+    });
+    cx.run_until_parked();
+
+    workbench.read_with(cx, |workbench, _| {
+        assert_eq!(workbench.theme.color("gitlens.trailingLineForegroundColor"), None);
+    });
+    let _ = std::fs::remove_dir_all(dir);
 }

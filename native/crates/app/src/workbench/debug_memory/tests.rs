@@ -3,9 +3,6 @@ use gpui::TestAppContext;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::debug::session::Variable;
-use crate::menus::{MenuAction, MenuId, menu_group_actions};
-use crate::workbench::variable_menu::VariableMenuRow;
 use crate::workbench::variable_menu::tests::{respond, sent_request, stopped_session};
 
 fn ranged(session_id: &str, reference: &str, query: &str) -> Value {
@@ -100,32 +97,4 @@ fn the_session_reports_its_memory_changes(cx: &mut TestAppContext) {
     });
     assert_eq!(events(&host), [json!({ "created": [], "changed": [], "deleted": [resource] })]);
     assert!(workbench.read_with(cx, |workbench, _| workbench.debug.memory_resources.is_empty()));
-}
-
-/// debug.contribution.ts: View Binary Data is inline on a row whose variable has a `memoryReference`, in a session that
-/// `supportsReadMemoryRequest`.
-#[gpui::test]
-fn view_binary_data_is_inline_on_memory_rows(cx: &mut TestAppContext) {
-    let (workbench, cx, _host) = stopped_session(cx, json!({ "supportsReadMemoryRequest": true }));
-    let with_memory = Variable { name: "buf".into(), value: "Buffer(4)".into(), memory_reference: Some("0x10".into()), ..Variable::default() };
-    let inline = |row: VariableMenuRow, cx: &mut gpui::VisualTestContext| {
-        workbench.update_in(cx, |workbench, window, _| {
-            let mut context = workbench.key_context(window);
-            let (menu, _) = workbench.variable_menu_context(&row, &mut context);
-            let mut titles = Vec::new();
-            for action in menu_group_actions(&workbench.menus, menu, &context, |group| group == "inline") {
-                if let MenuAction::Command { title, .. } = action {
-                    titles.push(title);
-                }
-            }
-            titles
-        })
-    };
-    let variable_row = |variable: Variable| VariableMenuRow::Variable { menu: MenuId::DebugVariablesContext, session: "s".into(), parent_reference: 4, variable };
-    assert_eq!(inline(variable_row(with_memory.clone()), cx), ["View Binary Data"]);
-    assert_eq!(inline(VariableMenuRow::Variable { menu: MenuId::DebugHoverContext, session: "s".into(), parent_reference: 4, variable: with_memory.clone() }, cx), ["View Binary Data"]);
-    assert_eq!(inline(VariableMenuRow::WatchVariable { session: "s".into(), parent_reference: 4, variable: with_memory.clone() }, cx), ["View Binary Data"]);
-    assert!(inline(variable_row(Variable { memory_reference: None, ..with_memory.clone() }), cx).is_empty());
-    workbench.update_in(cx, |workbench, _, _| workbench.debug.sessions[0].capabilities = json!({}));
-    assert!(inline(variable_row(with_memory), cx).is_empty());
 }

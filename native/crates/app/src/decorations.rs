@@ -115,9 +115,11 @@ impl Decorations {
         }
         let mut bubbled = false;
         if include_children {
-            let prefix = format!("{}/", key(path).trim_end_matches('/'));
+            let separators = ['/', std::path::MAIN_SEPARATOR];
+            let folder = key(path);
+            let folder = folder.trim_end_matches(separators);
             for (child, entries) in &self.cache {
-                if !child.starts_with(&prefix) {
+                if !child.strip_prefix(folder).is_some_and(|rest| rest.starts_with(separators)) {
                     continue;
                 }
                 for (handle, entry) in entries {
@@ -142,7 +144,7 @@ impl Decorations {
             }
         }
         let tooltip = match bubbled {
-            true => Some("Contains emphasized items".to_owned()),
+            true => Some(crate::nls::localize_key(Some("vs/workbench/services/decorations/browser/decorationsService#bubbleTitle"), "Contains emphasized items").into_owned()),
             false => Some(tooltips.join(" \u{2022} ")).filter(|tooltip| !tooltip.is_empty()),
         };
         let letter = match bubbled {
@@ -213,6 +215,9 @@ mod tests {
         let folder = decorations.decoration("/w/src", true).unwrap();
         assert!(folder.bubbled);
         assert_eq!((folder.letter, folder.tooltip.as_deref(), folder.color.as_deref()), (None, Some("Contains emphasized items"), Some("gitDecoration.modifiedResourceForeground")));
+        let _pack = crate::nls::test_pack::set(json!({ "vs/workbench/services/decorations/browser/decorationsService": { "bubbleTitle": "Zawiera wyróżnione elementy" } }));
+        assert_eq!(decorations.decoration("/w/src", true).unwrap().tooltip.as_deref(), Some("Zawiera wyróżnione elementy"));
+        assert_eq!(decorations.decoration("/w/src/a.ts", false).unwrap().tooltip.as_deref(), Some("Modified"));
     }
 
     #[test]

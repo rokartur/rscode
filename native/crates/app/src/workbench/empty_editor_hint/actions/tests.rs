@@ -65,6 +65,34 @@ fn the_actions_hint_offers_the_last_picked_editor_first_and_escape_closes_it(cx:
     assert!(shown(cx).1, "another model shows it");
 }
 
+/// emptyEditorHintActions.test.ts (1.150.0, #349453, #351642): Escape hides the classic hint of this model too, and
+/// the footer's "dismiss" link hides the list.
+#[gpui::test]
+fn escape_hides_the_classic_hint_and_dismiss_hides_the_list(cx: &mut TestAppContext) {
+    let (workbench, cx, _, _) = open(cx, "empty-hint-dismiss", "text");
+    workbench.update(cx, |workbench, _| {
+        let app_root = workbench.app_root.clone();
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("keybindings-unused.json"));
+        workbench.update_setting(ACTIONS_SETTING, json!(false));
+    });
+    run(&workbench, cx, "workbench.action.files.newUntitledFile");
+    let visible = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.empty_editor_hint_visible());
+    assert!(visible(cx), "the classic hint");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!visible(cx), "Escape hides the classic hint");
+
+    workbench.update(cx, |workbench, _| workbench.update_setting(ACTIONS_SETTING, json!(true)));
+    run(&workbench, cx, "workbench.action.files.newUntitledFile");
+    workbench.update_in(cx, |_, window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.empty_editor_hint_actions_visible()), "the list");
+    let dismiss = cx.debug_bounds("empty-editor-hint-actions-dismiss").expect("the dismiss link is drawn");
+    cx.simulate_click(dismiss.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(!visible(cx), "dismiss hides the list");
+}
+
 /// `layout`: the list shrinks to a narrow editor and moves up in a short one, keeping three lines above it, and does
 /// not fit below 236px width or under its height plus those lines.
 #[test]

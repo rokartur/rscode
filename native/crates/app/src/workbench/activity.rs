@@ -26,7 +26,7 @@ pub(super) fn progress_badge_icon(color: gpui::Rgba) -> AnyElement {
 fn progress_icon_path() -> &'static str {
     static PATH: OnceLock<String> = OnceLock::new();
     PATH.get_or_init(|| {
-        let path = std::env::temp_dir().join(format!("vsrustium-progress-badge-{}.svg", std::process::id()));
+        let path = std::env::temp_dir().join(format!("rscode-progress-badge-{}.svg", std::process::id()));
         std::fs::write(&path, PROGRESS_ICON).expect("the temporary folder is writable");
         path.to_string_lossy().into_owned()
     })
@@ -105,6 +105,10 @@ fn visible_badge_descriptions(activities: Vec<(Badge, String)>) -> Vec<String> {
     icons.into_iter().chain(rest).map(|(_, description)| description).filter(|description| !description.is_empty()).collect()
 }
 
+fn scm_pending_changes(count: u64) -> String {
+    crate::nls::localize_args("vs/workbench/contrib/scm/browser/activity#scmPendingChangesBadge", "{0} pending changes", &[&count.to_string()])
+}
+
 impl Workbench {
     /// The view container of a view id, as `getViewContainerByViewId` for the views the port has.
     pub(super) fn view_container_of_view(&self, view: &str) -> Option<String> {
@@ -147,9 +151,9 @@ impl Workbench {
         }
         match container {
             // dirtyFilesIndicator.ts.
-            "workbench.view.explorer" => badges.push(number(self.dirty_working_copy_count(), &|count| if count == 1 { "1 unsaved file".into() } else { format!("{count} unsaved files") })),
+            "workbench.view.explorer" => badges.push(number(self.dirty_working_copy_count(), &|count| if count == 1 { crate::nls::localize_key(Some("vs/workbench/contrib/files/common/dirtyFilesIndicator#dirtyFile"), "1 unsaved file").into_owned() } else { crate::nls::localize_args("vs/workbench/contrib/files/common/dirtyFilesIndicator#dirtyFiles", "{0} unsaved files", &[&count.to_string()]) })),
             // scm/browser/activity.ts.
-            "workbench.view.scm" => badges.push(number(self.scm_badge(), &|count| format!("{count} pending changes"))),
+            "workbench.view.scm" => badges.push(number(self.scm_badge(), &scm_pending_changes)),
             "workbench.view.extensions" => {
                 let (count, description) = self.extensions_badge().unwrap_or_default();
                 badges.push(number(count as u64, &|_| description.clone()));
@@ -158,15 +162,15 @@ impl Workbench {
                 let description = match (&badge, describe) {
                     (_, false) => String::new(),
                     (Badge::Number(count), true) => self.testing_badge_description(*count),
-                    (Badge::Icon("loading~spin"), true) => "Tests are running".into(),
-                    (_, true) => "Tests are being watched for changes".into(),
+                    (Badge::Icon("loading~spin"), true) => crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingExplorerView#testingRunningBadge"), "Tests are running").into_owned(),
+                    (_, true) => crate::nls::localize_key(Some("vs/workbench/contrib/testing/browser/testingExplorerView#testingContinuousBadge"), "Tests are being watched for changes").into_owned(),
                 };
                 (badge, description)
             })),
             // debugService.ts `onDidChangeCallStack`: the Call Stack's container counts the sessions without a parent.
             "workbench.view.debug" => {
                 let sessions = self.debug.sessions.iter().filter(|session| session.parent.is_none()).count() as u64;
-                badges.push(number(sessions, &|count| if count == 1 { "1 active session".into() } else { format!("{count} active sessions") }));
+                badges.push(number(sessions, &|count| if count == 1 { crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugService#1activeSession"), "1 active session").into_owned() } else { crate::nls::localize_args("vs/workbench/contrib/debug/browser/debugService#nActiveSessions", "{0} active sessions", &[&count.to_string()]) }));
             }
             _ => {}
         }
@@ -187,20 +191,23 @@ impl Workbench {
         text
     }
 
-    pub(super) fn container_activity_badge(&self, container: &str) -> Option<Div> {
+    pub(super) fn container_activity_badge(&self, container: &'static str, compact: bool) -> Option<Div> {
         if !self.badges_enabled(container) {
             return None;
         }
-        Some(self.activity_badge(visible_badge(&self.container_badges(container))?))
+        let content = visible_badge(&self.container_badges(container))?;
+        Some(self.activity_badge(content, compact).debug_selector(move || format!("badge-{container}")))
     }
 
-    pub(super) fn activity_badge(&self, content: BadgeContent) -> Div {
+    /// paneCompositePart.css and modernUI/tabs.css use a smaller badge on horizontal activity items.
+    pub(super) fn activity_badge(&self, content: BadgeContent, compact: bool) -> Div {
         let foreground = self.color("activityBarBadge.foreground");
+        let (top, right, size) = if compact { (13., 2., 13.) } else { (18., 3., 16.) };
         let badge = div()
             .absolute()
-            .top(px(18.))
-            .right(px(3.))
-            .h(px(16.))
+            .top(px(top))
+            .right(px(right))
+            .h(px(size))
             .rounded(px(20.))
             .flex()
             .items_center()
@@ -209,10 +216,19 @@ impl Workbench {
             .text_color(foreground)
             .when_some(self.theme.color("contrastBorder"), |badge, border| badge.border_1().border_color(border));
         match content {
-            BadgeContent::Text(text) => badge.min_w(px(16.)).px(px(4.)).text_size(px(9.)).font_weight(gpui::FontWeight::SEMIBOLD).line_height(px(16.)).child(text),
-            BadgeContent::Progress => badge.w(px(16.)).child(progress_badge_icon(foreground)),
-            // activityaction.css `.badge .codicon.badge-content`: the 13px glyph.
-            BadgeContent::Icon(icon) => badge.w(px(16.)).child(self.badge_icon(icon, 13., foreground)),
+            BadgeContent::Text(text) => {
+                // compositeBarActions.ts adds compact-content from three characters on.
+                let (font, padding) = match (compact, text.len()) {
+                    (true, 3..) => (8., 3.),
+                    (true, _) => (9., 2.),
+                    _ => (9., 4.),
+                };
+                badge.min_w(px(size)).px(px(padding)).text_size(px(font)).font_weight(gpui::FontWeight::SEMIBOLD).line_height(px(size)).child(text)
+            }
+            BadgeContent::Progress => badge.w(px(size)).child(progress_badge_icon(foreground)),
+            // activityaction.css `.codicon.badge-content` uses 13px. paneCompositePart.css `.badge.compact.icon-badge`
+            // uses `codiconFontSize.compact` from baseSizes.ts (12px).
+            BadgeContent::Icon(icon) => badge.w(px(size)).child(self.badge_icon(icon, if compact { 12. } else { 13. }, foreground)),
         }
     }
 
@@ -332,6 +348,15 @@ impl Workbench {
 #[cfg(test)]
 mod tests {
     use super::{Badge, BadgeContent, visible_badge, visible_badge_descriptions};
+
+    #[test]
+    fn scm_pending_change_counts_follow_the_same_activity_template() {
+        let _pack = crate::nls::test_pack::set(serde_json::json!({
+            "vs/workbench/contrib/scm/browser/activity": { "scmPendingChangesBadge": "Oczekujące zmiany: {0}" }
+        }));
+        assert_eq!(super::scm_pending_changes(1), "Oczekujące zmiany: 1");
+        assert_eq!(super::scm_pending_changes(17), "Oczekujące zmiany: 17");
+    }
 
     #[test]
     fn progress_wins_and_numbers_add_up() {

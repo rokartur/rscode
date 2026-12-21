@@ -1,6 +1,7 @@
 //! Quick Open's file picks (anythingQuickAccess.ts) in the workbench: the editor history of historyService.ts, the
 //! file list a search loads once per picker (FileQueryCacheState), and opening the accepted file.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -24,9 +25,11 @@ use crate::quick_input::{Button, Entry, Item};
 /// The glob expression a `ResourceGlobMatcher` reads from a folder's settings, or the global ones for `None`.
 pub(super) type ExpressionFor = dyn Fn(search::query::Setting, Option<&Path>) -> serde_json::Map<String, Value>;
 
-pub const PLACEHOLDER: &str = "Search files by name (append : to go to line or @ to go to symbol), or paste a link";
+pub const PLACEHOLDER: &str = "Search files by name (append {0} to go to line or {1} to go to symbol), or paste a link";
 /// `SYMBOL_PICKS_MERGE_DELAY`: how long the history picks wait for the file results before showing alone.
 const MERGE_DELAY: Duration = Duration::from_millis(200);
+/// rawSearchService.ts `new LRUCache(4)`: the rankings of the recent filters a picker keeps.
+const RECENT_FILE_RESULTS: usize = 4;
 
 /// `pickState` of one Quick Open picker.
 pub struct FilePickState {
@@ -37,8 +40,9 @@ pub struct FilePickState {
     scorer_cache: FuzzyScorerCache,
     /// The workspace files; `None` while the search loads them.
     files: Option<Arc<Vec<FileEntry>>>,
-    /// The file picks of a filter and the history picks they leave out, scored in the background.
-    file_results: Option<(String, Vec<PathBuf>, Vec<FilePick>)>,
+    /// The file picks of the last `RECENT_FILE_RESULTS` filters, the latest last, each with the history picks they
+    /// leave out, scored in the background (rawSearchService.ts `rankings`, #351881).
+    file_results: VecDeque<(String, Vec<PathBuf>, Vec<FilePick>)>,
     _scoring: Option<Task<()>>,
     merge_delay_passed: bool,
     cancellation: Arc<Cancellation>,
@@ -54,7 +58,16 @@ impl Drop for FilePickState {
 impl Workbench {
     /// Switches to the folder's workspace storage and reads the editor history from it.
     pub fn restore_workspace_state(&mut self, storage: Arc<Mutex<Storage>>) {
+        // Upstream reloads the window for another workspace: the active layout saves as the window closes.
+        self.save_named_layout_on_shutdown();
+        self.named_layouts = Default::default();
         self.workspace_storage = storage;
+        // `applyNamedLayoutSettingsAtStartup`: the settings of the active named layout before the workbench renders.
+        let change = self.update_named_layout_settings();
+        if !change.is_empty() {
+            self.host.send_configuration_change(&self.settings.lock().unwrap(), &change);
+        }
+        self.restore_pending_comments();
         self.reset_part_grid();
         self.restore_active_side_bar_container();
         let stored = self.workspace_storage.lock().unwrap().get(HISTORY_STORAGE_KEY).map(str::to_owned);
@@ -86,10 +99,14 @@ impl Workbench {
         if editor.document().scheme == super::modal_editor_group::PREFERENCES_EDITOR_SCHEME {
             return;
         }
-        // A notebook editor's history entry is its notebook (a cell model is what its code editor edits).
+        // A notebook editor's history entry is its notebook (a cell model is what its code editor edits), a custom editor's
+        // or media preview's the file it shows (historyService.ts keeps the editor input; customEditorInput.ts's resource is
+        // that file, not the webview panel's placeholder). shortcut: a custom editor of another scheme keeps its placeholder,
+        // and reopening an entry uses the file's default editor, so a custom editor picked with Reopen With reopens in the
+        // default one where upstream reopens the same editor; upgrade when the history holds editor inputs.
         let path = match self.active_notebook_resource() {
             Some((_, path)) => path,
-            None => editor.document().path.clone(),
+            None => self.webview_resource(&editor.document().path).unwrap_or_else(|| editor.document().path.clone()),
         };
         if self.quick_access.editor_history.entries.first() == Some(&path) || self.history_exclude_matcher()(&path, None) {
             return;
@@ -179,8 +196,13 @@ impl Workbench {
         let history_paths: Vec<PathBuf> = history.iter().map(|pick| pick.path.clone()).collect();
         let files = match &state.files {
             _ if query.piece.normalized.is_empty() => Some(Vec::new()),
-            Some(files) => match &state.file_results {
-                Some((scored_filter, scored_history, picks)) if *scored_filter == filter && *scored_history == history_paths => Some(picks.clone()),
+            Some(files) => match state.file_results.iter().position(|(scored_filter, scored_history, _)| *scored_filter == filter && *scored_history == history_paths) {
+                Some(index) => {
+                    let recent = state.file_results.remove(index).expect("found above");
+                    let picks = recent.2.clone();
+                    state.file_results.push_back(recent);
+                    Some(picks)
+                }
                 // Scoring a large workspace takes longer than a frame; the shown picks stay until it ends.
                 _ => {
                     let (files, history) = (files.clone(), history.clone());
@@ -204,7 +226,7 @@ impl Workbench {
             self.help_picks(id, &mut entries, &mut accepts, window);
         }
         if !history.is_empty() {
-            entries.push(Entry::Separator(Some("recently opened".into())));
+            entries.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/anythingQuickAccess#recentlyOpenedSeparator"), "recently opened").into_owned())));
             for pick in &history {
                 entries.push(self.file_pick_entry(pick, accepts.len() as i64, true));
                 accepts.push(Accept::File { path: pick.path.clone() });
@@ -213,14 +235,14 @@ impl Workbench {
         let loading = files.is_none();
         let files = files.unwrap_or_default();
         if !files.is_empty() {
-            entries.push(Entry::Separator(Some("file results".into())));
+            entries.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/anythingQuickAccess#fileResultsSeparator"), "file results").into_owned())));
             for pick in &files {
                 entries.push(self.file_pick_entry(pick, accepts.len() as i64, false));
                 accepts.push(Accept::File { path: pick.path.clone() });
             }
         }
         if accepts.is_empty() && !original_filter.is_empty() {
-            entries = vec![Entry::Item(Item { handle: 0, label: "No matching results".into(), ..Item::default() })];
+            entries = vec![Entry::Item(Item { handle: 0, label: crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/anythingQuickAccess#noAnythingResults"), "No matching results").into_owned(), ..Item::default() })];
             accepts = vec![Accept::Nothing];
         }
         Some((entries, accepts, loading))
@@ -229,11 +251,11 @@ impl Workbench {
     /// `createAnythingPick`: the file icon, the Open to the Side button, and for a history entry the remove button,
     /// kept visible as a dirty dot.
     fn file_pick_entry(&self, pick: &FilePick, handle: i64, in_history: bool) -> Entry {
-        let mut buttons = vec![self.open_to_side_button()];
+        let mut buttons = vec![self.open_to_side_button("vs/workbench/contrib/search/browser/anythingQuickAccess#openToSide", "vs/workbench/contrib/search/browser/anythingQuickAccess#openToBottom")];
         if in_history {
             let dirty = self.editors.find("file", &pick.path).is_some_and(|index| self.editors.editors[index].is_dirty());
             let codicon = if dirty { "circle-filled" } else { "close" };
-            buttons.push(Button { handle: 1, codicon: Some(codicon.into()), tooltip: Some("Remove from Recently Opened".into()), always_visible: dirty, ..Button::default() });
+            buttons.push(Button { handle: 1, codicon: Some(codicon.into()), tooltip: Some(crate::nls::localize_key(Some("vs/workbench/contrib/search/browser/anythingQuickAccess#closeEditor"), "Remove from Recently Opened").into_owned()), always_visible: dirty, ..Button::default() });
         }
         Entry::Item(Item {
             handle,
@@ -248,12 +270,12 @@ impl Workbench {
     }
 
     /// The pick button that opens to the side, after `workbench.editor.openSideBySideDirection`.
-    pub(super) fn open_to_side_button(&self) -> Button {
+    pub(super) fn open_to_side_button(&self, side_key: &str, bottom_key: &str) -> Button {
         let (codicon, tooltip) = match self.setting("workbench.editor.openSideBySideDirection") == "down" {
-            true => ("split-vertical", "Open to the Bottom"),
-            false => ("split-horizontal", "Open to the Side"),
+            true => ("split-vertical", crate::nls::localize_key(Some(bottom_key), "Open to the Bottom")),
+            false => ("split-horizontal", crate::nls::localize_key(Some(side_key), "Open to the Side")),
         };
-        Button { handle: 0, codicon: Some(codicon.into()), tooltip: Some(tooltip.into()), ..Button::default() }
+        Button { handle: 0, codicon: Some(codicon.into()), tooltip: Some(tooltip.into_owned()), ..Button::default() }
     }
 
     /// `createFileQueryCache`: one search lists the workspace files and the opened files outside it, then the picks
@@ -311,7 +333,7 @@ impl Workbench {
             last_range: None,
             scorer_cache: FuzzyScorerCache::default(),
             files: None,
-            file_results: None,
+            file_results: VecDeque::new(),
             _scoring: None,
             merge_delay_passed: false,
             cancellation,
@@ -322,7 +344,11 @@ impl Workbench {
     /// The file picks of a filter, scored off the main thread: the picker's picks update with them.
     fn file_picks_scored(&mut self, id: i64, results: (String, Vec<PathBuf>, Vec<FilePick>), window: &mut Window, cx: &mut Context<Self>) {
         let Some(state) = self.quick_access.files.as_mut().filter(|state| state.input == id) else { return };
-        state.file_results = Some(results);
+        state.file_results.retain(|(filter, history, _)| (filter, history) != (&results.0, &results.1));
+        if state.file_results.len() == RECENT_FILE_RESULTS {
+            state.file_results.pop_front();
+        }
+        state.file_results.push_back(results);
         // The value did not change; a cleared last filter keeps the `:line` check in file_picks from skipping the update.
         state.last_filter = None;
         self.update_quick_access_picks(id, window, cx);

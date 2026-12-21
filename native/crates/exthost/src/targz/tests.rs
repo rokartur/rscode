@@ -47,6 +47,7 @@ fn refuses_links_that_leave_the_package() {
 #[test]
 fn keeps_a_link_inside_the_package() {
     let package = Package::open(&tar_gz(&[TarEntry::File("./languages/toml/config.toml", b"name = \"TOML\"", 0o644), TarEntry::Symlink("./languages/alias", "toml/../toml")])).unwrap();
+    assert!(package.check_extension().is_err());
     let folder = temp("link");
     package.extract(&folder).unwrap();
     #[cfg(unix)]
@@ -64,7 +65,7 @@ fn writes_nothing_through_a_link_on_the_disk_that_leads_out() {
     std::os::unix::fs::symlink(&outside, folder.join("lib")).unwrap();
     let package = Package::open(&tar_gz(&[TarEntry::File("./lib/escape", b"x", 0o644)])).unwrap();
     let error = format!("{:#}", package.extract(&folder).unwrap_err());
-    assert!(error.ends_with(&format!("lib leads outside {}.", folder.display())), "{error}");
+    assert!(error.ends_with(&format!("lib leads outside {}.", folder.canonicalize().unwrap().display())), "{error}");
     assert!(!outside.join("escape").exists());
     let linked = Package::open(&tar_gz(&[TarEntry::Directory("./sub"), TarEntry::Symlink("./link", "sub")])).unwrap();
     let inner = folder.join("inner");
@@ -74,4 +75,11 @@ fn writes_nothing_through_a_link_on_the_disk_that_leads_out() {
     assert_eq!(std::fs::read_to_string(inner.join("sub/file")).unwrap(), "through the link");
     std::fs::remove_dir_all(&folder).unwrap();
     std::fs::remove_dir_all(&outside).unwrap();
+}
+
+#[test]
+fn the_unpacked_limit_counts_all_files() {
+    let bytes = tar_gz(&[TarEntry::File("first", b"123", 0o644), TarEntry::File("second", b"456", 0o644)]);
+    assert!(Package::open_with_limit(&bytes, 6).is_ok());
+    assert_eq!(Package::open_with_limit(&bytes, 5).unwrap_err().to_string(), "The unpacked archive exceeds the size limit.");
 }

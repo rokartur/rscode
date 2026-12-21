@@ -18,6 +18,8 @@ pub struct Source {
     pub user_dir: PathBuf,
     /// The extensions folder with its `extensions.json`.
     pub extensions_dir: PathBuf,
+    /// `~/<sharedDataFolderName>` of its product.json, with the shared storage.
+    pub shared_dir: PathBuf,
 }
 
 /// The editors the import looks for in their user data folders under `home` (Electron's `appData`).
@@ -27,16 +29,17 @@ pub fn sources(home: &Path) -> Vec<Source> {
     // shortcut: ignores XDG_CONFIG_HOME, read it when a user moves ~/.config.
     #[cfg(target_os = "linux")]
     let support = home.join(".config");
-    // shortcut: the default %APPDATA%, not FOLDERID_RoamingAppData; read it when a user moves AppData.
+    // %APPDATA% is FOLDERID_RoamingAppData, moved folder included, set at logon.
     #[cfg(target_os = "windows")]
-    let support = home.join("AppData").join("Roaming");
+    let support = std::env::var_os("APPDATA").map_or_else(|| home.join("AppData").join("Roaming"), PathBuf::from);
     sources_in(home, &support)
 }
 
 /// `sources` with the user data folders under `support`.
 fn sources_in(home: &Path, support: &Path) -> Vec<Source> {
-    let source = |name, folder: &str, extensions: &str| Source { name, user_dir: support.join(folder).join("User"), extensions_dir: home.join(extensions).join("extensions") };
-    let all = [source("VS Code", "Code", ".vscode"), source("Cursor", "Cursor", ".cursor"), source("VSCodium", "VSCodium", ".vscode-oss")];
+    let source = |name, folder: &str, extensions: &str, shared: &str| Source { name, user_dir: support.join(folder).join("User"), extensions_dir: home.join(extensions).join("extensions"), shared_dir: home.join(shared) };
+    // VSCodium keeps Code - OSS's sharedDataFolderName.
+    let all = [source("VS Code", "Code", ".vscode", ".vscode-shared"), source("Cursor", "Cursor", ".cursor", ".cursor-shared"), source("VSCodium", "VSCodium", ".vscode-oss", ".vscode-oss-shared")];
     all.into_iter().filter(|source| source.user_dir.is_dir() || source.extensions_dir.is_dir()).collect()
 }
 
@@ -56,6 +59,8 @@ pub struct Import {
     pub disabled_extensions: Vec<String>,
     /// The global storage entries a profile export carries as its UI state (view locations, pinned and hidden views).
     pub ui_state: Map<String, Value>,
+    /// The `history.recentlyOpenedPathsList` entries: folders, workspaces and files.
+    pub recently_opened: Vec<Value>,
 }
 
 /// Setting prefixes of removed features.
@@ -136,7 +141,17 @@ pub fn read(source: &Source) -> Import {
         import.disabled_extensions = import.extensions.iter().filter(|id| ids.contains(id)).cloned().collect();
     }
     import.ui_state = ui_state(&source.user_dir.join("globalStorage/state.vscdb"));
+    import.recently_opened = recently_opened(source);
     import
+}
+
+/// The recently opened list of the source's shared storage, else of its global storage, where editors on an older
+/// VS Code keep it. Only `file` entries: the port cannot open remote ones, and Open Recent hides them.
+fn recently_opened(source: &Source) -> Vec<Value> {
+    let databases = [source.shared_dir.join("sharedStorage/state.vscdb"), source.user_dir.join("globalStorage/state.vscdb")];
+    let stored = databases.iter().find_map(|database| storage::read_item(database, crate::recently_opened::STORAGE_KEY));
+    let stored: Value = stored.and_then(|stored| serde_json::from_str(&stored).ok()).unwrap_or_default();
+    stored["entries"].as_array().into_iter().flatten().filter(|entry| crate::recently_opened::kind(entry).is_some() && crate::recently_opened::path(entry).is_some()).cloned().collect()
 }
 
 /// The layout part of globalStateResource.ts `getGlobalState` (the keys stored with `StorageTarget.USER`): view
@@ -181,7 +196,7 @@ pub fn extension_folder(folder: &Path, id: &str) -> Option<PathBuf> {
         let entry = entries.iter().find(|entry| entry["identifier"]["id"].as_str().is_some_and(|other| other.eq_ignore_ascii_case(id)))?;
         return match entry["relativeLocation"].as_str() {
             Some(relative) => Some(folder.join(relative)),
-            None => entry["location"]["path"].as_str().map(PathBuf::from),
+            None => entry["location"]["path"].is_string().then(|| PathBuf::from(crate::uri::json_fs_path(&entry["location"]))),
         };
     }
     let children = std::fs::read_dir(folder).ok()?.flatten().map(|entry| entry.path());

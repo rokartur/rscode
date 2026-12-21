@@ -4,18 +4,18 @@
 //! `comments/commentThread/context` items; each comment is drawn by comment_node.rs. The reply and edit forms are
 //! code editors on a `comment` model; every thread's reply and every comment's edit has its own.
 
-use std::collections::HashMap;
 
 use gpui::{AnyElement, Context, MouseButton, PathBuilder, Rgba, Window, canvas, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::Workbench;
+use super::activity::CompositeProgress;
 use super::comment_node::{REACTIONS_ROW, comment_text};
 use super::comment_thread_floating::{Floating, FloatingHost};
 use super::comments::{INPUT_SCHEME, Thread};
 use super::hover::{HoverContent, HoverOptions};
 use super::peek_view::UI_FONT;
-use crate::editor::{OpenEditor, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, column_x};
+use crate::editor::{OpenEditor, Position, Selection};
 use crate::menus::{MenuAction, MenuId, menu_actions};
 
 #[cfg(test)]
@@ -60,6 +60,54 @@ pub(super) struct Reply {
     pub comment: Option<u64>,
     /// Its editor's model, of the `comment` scheme.
     pub path: std::path::PathBuf,
+    /// `_runningEditorActions`: its editor actions still running, which can take the focus from it, such as to show
+    /// a file dialog, without it collapsing (#350755).
+    pub running_actions: usize,
+    /// `_isRunningFormAction` (#350396): when an action of the form started running; the form takes no other input.
+    pub busy: Option<std::time::Instant>,
+    /// The busy form's progress bar shows, `FORM_ACTION_PROGRESS_DELAY` after the action started.
+    pub progress_shown: bool,
+    /// simpleCommentEditor.ts `heightLimit`: the tallest a floating reply's editor grows.
+    pub editor_height_limit: Option<f32>,
+}
+
+const CONTINUE_ON_COMMENTS: &str = "comments.continueOnComments";
+
+/// commentService.ts PendingCommentThread. Store stable owner and resource identities,
+/// since extension host controller and thread handles change on reload.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PendingThread {
+    unique_owner: String,
+    uri: Value,
+    range: Option<Value>,
+    comment: PendingComment,
+    #[serde(default)]
+    is_reply: bool,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct PendingComment {
+    body: String,
+    cursor: Cursor,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Cursor {
+    line_number: usize,
+    column: usize,
+}
+
+/// commentReply.ts: how long an action of the form runs before its progress shows, so quick actions don't flash it.
+const FORM_ACTION_PROGRESS_DELAY: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// simpleCommentEditor.ts `calculateEditorHeight`: the lines, at least 5 and at most 25, and 90px less than the parent,
+/// and no taller than `limit` (the room a floating thread has).
+pub(super) fn calculate_editor_height(lines: f32, line_height: f32, parent_height: f32, limit: f32) -> f32 {
+    let content = lines * line_height;
+    let max = (parent_height - 90.).min(limit).clamp(MIN_EDITOR_HEIGHT, MAX_EDITOR_HEIGHT);
+    content.clamp(MIN_EDITOR_HEIGHT, max)
 }
 
 impl Workbench {
@@ -92,7 +140,12 @@ impl Workbench {
                 Place::Floating(_) => None,
             };
             let (Some(index), true) = (want, zone_id.is_none() == floating) else {
-                if let Some(zone_id) = zone_id {
+                // A docked floating widget's zone goes with it.
+                let dock_zone = match &widget.place {
+                    Place::Floating(floating) => floating.dock_zone(),
+                    Place::Zone(_) => None,
+                };
+                if let Some(zone_id) = zone_id.or(dock_zone) {
                     editor.remove_view_zone(zone_id);
                 }
                 continue;
@@ -131,7 +184,7 @@ impl Workbench {
     /// `rangeActiveBackground`. Inline threads fill a line broken by the range to the editor's edge; floating ones end
     /// with the code, and a floating thread's empty range highlights its line's text (commentThreadFloatingWidget.ts).
     pub(super) fn comment_range_highlights(&self, editor: &OpenEditor, index: usize, char_width: f32, window: &Window) -> Vec<gpui::Div> {
-        if self.comments.commenting_disabled {
+        if self.comments.commenting_disabled || !self.comments.controllers.iter().any(|controller| controller.threads.iter().any(|thread| thread.zone_shown() && thread.range.is_some())) {
             return Vec::new();
         }
         let floating = self.floating_comment_threads();
@@ -210,6 +263,12 @@ impl Workbench {
             self.focus_code_editor(model_id, window, cx);
             return;
         }
+        let model_id = self.create_comment_editor(controller, thread, comment, text, cx);
+        self.focus_code_editor(model_id, window, cx);
+    }
+
+    /// Restoring a draft creates its model without moving keyboard focus from the active editor.
+    fn create_comment_editor(&mut self, controller: u64, thread: u64, comment: Option<u64>, text: &str, cx: &mut Context<Self>) -> u32 {
         let path = match comment {
             Some(id) => {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis());
@@ -233,11 +292,10 @@ impl Workbench {
         let document = crate::editor::TextDocument::from_text(INPUT_SCHEME, &path, text, "utf8".into(), Some("markdown"), &self.languages, &self.settings.lock().unwrap());
         let index = self.editors.open_model(document);
         self.editors.models[index].move_to_document_edge(true, false);
-        self.comments.forms.push(Reply { controller, thread, comment, path });
+        self.comments.forms.push(Reply { controller, thread, comment, path, running_actions: 0, busy: None, progress_shown: false, editor_height_limit: None });
         self.sync_comment_widgets();
         self.editors_changed(cx);
-        let model_id = self.editors.models[index].model_id;
-        self.focus_code_editor(model_id, window, cx);
+        self.editors.models[index].model_id
     }
 
     /// A form's editor or the references peek's preview takes the focus for `model_id`, or another code editor does,
@@ -282,6 +340,10 @@ impl Workbench {
         self.comments.forms.iter().find(|form| (form.controller, form.thread, form.comment) == (controller, thread, comment))
     }
 
+    fn comment_form_mut(&mut self, controller: u64, thread: u64, comment: Option<u64>) -> Option<&mut Reply> {
+        self.comments.forms.iter_mut().find(|form| (form.controller, form.thread, form.comment) == (controller, thread, comment))
+    }
+
     pub(super) fn form_editor(&self, form: &Reply) -> Option<&OpenEditor> {
         self.editors.model(INPUT_SCHEME, &form.path)
     }
@@ -310,7 +372,7 @@ impl Workbench {
     fn comment_editor_blurred(&mut self, controller: u64, thread: u64, comment: Option<u64>, window: &Window, cx: &mut Context<Self>) {
         let Some(form) = self.comment_form(controller, thread, comment) else { return };
         let is_reply = self.comment_thread(controller, thread).is_some_and(|thread| !thread.comments.is_empty());
-        if window.is_window_active() && comment.is_none() && self.form_text(form).is_empty() && is_reply {
+        if window.is_window_active() && comment.is_none() && form.running_actions == 0 && self.form_text(form).is_empty() && is_reply {
             self.close_comment_editor(controller, thread, comment);
             self.sync_comment_widgets();
             self.editors_changed(cx);
@@ -346,13 +408,15 @@ impl Workbench {
 
     /// The context the thread's menus see: `commentController`, `commentThread`, `commentThreadIsEmpty` and, in the
     /// reply form, `commentIsEmpty`.
-    pub(super) fn comment_thread_context(&self, controller: u64, thread: &Thread, window: &Window) -> HashMap<String, Value> {
+    pub(super) fn comment_thread_context(&self, controller: u64, thread: &Thread, window: &Window) -> crate::contextkey::KeyContext {
         let mut context = self.key_context(window);
         let reply = self.comment_form(controller, thread.handle, None);
         context.insert("commentIsEmpty".into(), json!(reply.is_none_or(|form| self.form_text(form).is_empty())));
-        let controller = self.comments.controllers.iter().find(|candidate| candidate.handle == controller);
-        if let Some(value) = controller.and_then(|controller| controller.context_value.as_ref()) {
-            context.insert("commentController".into(), json!(value));
+        // mainThreadComments.ts: MainThreadCommentController.contextValue returns the registered id.
+        if let Some(controller) = self.comments.controllers.iter().find(|candidate| candidate.handle == controller)
+            && !controller.id.is_empty()
+        {
+            context.insert("commentController".into(), json!(controller.id));
         }
         if let Some(value) = &thread.context_value {
             context.insert("commentThread".into(), json!(value));
@@ -362,13 +426,48 @@ impl Workbench {
     }
 
     /// `CommentFormActions` run: the command gets the `CommentReply` (`MarshalledId.CommentThreadReply`, 9) with the
-    /// thread (`MarshalledId.CommentThread`, 7) and the typed text, then the form hides.
+    /// thread (`MarshalledId.CommentThread`, 7) and the typed text, then the form hides. The form is busy until the
+    /// command is done (#350396), so the action doesn't run twice and its comment doesn't change.
     fn run_comment_reply_action(&mut self, id: &str, controller: u64, thread: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.comment_form(controller, thread, None).map(|form| self.form_text(form)).unwrap_or_default();
+        let Some(form) = self.comment_form(controller, thread, None).filter(|form| form.busy.is_none()) else { return };
+        let text = self.form_text(form);
         let marshalled = json!({ "$mid": 7, "commentControlHandle": controller, "commentThreadHandle": thread });
         let argument = json!({ "thread": marshalled, "text": text, "$mid": 9 });
-        self.run_code_lens_command(id, vec![argument], window, cx);
-        self.hide_comment_reply(controller, thread, None, window, cx);
+        self.set_comment_form_busy(controller, thread, true, window, cx);
+        let done = self.run_command_until_done(id, vec![argument], window, cx);
+        cx.spawn_in(window, async move |workbench, cx| {
+            let succeeded = done.await;
+            let _ = workbench.update_in(cx, |workbench, window, cx| {
+                workbench.set_comment_form_busy(controller, thread, false, window, cx);
+                if succeeded {
+                    workbench.hide_comment_reply(controller, thread, None, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// commentReply.ts `setFormBusy`: the form's buttons and default action do nothing and its editor is read-only
+    /// while busy, with a progress bar once the action has run for `FORM_ACTION_PROGRESS_DELAY`. An action can remove
+    /// its thread, and the form with it.
+    fn set_comment_form_busy(&mut self, controller: u64, thread: u64, busy: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let Some(form) = self.comment_form_mut(controller, thread, None) else { return };
+        form.busy = busy.then_some(now);
+        form.progress_shown = false;
+        cx.notify();
+        if !busy {
+            return;
+        }
+        cx.spawn_in(window, async move |workbench, cx| {
+            cx.background_executor().timer(FORM_ACTION_PROGRESS_DELAY).await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                let Some(form) = workbench.comment_form_mut(controller, thread, None).filter(|form| form.busy == Some(now)) else { return };
+                form.progress_shown = true;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// `editor.action.submitComment` (Cmd+Enter in the reply's editor): a typed reply runs the first form action.
@@ -391,7 +490,7 @@ impl Workbench {
     pub(super) fn comment_thread_widgets(&self, editor: &OpenEditor, content_left: f32, char_width: f32, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let widgets = self.comments.widgets.iter().filter(|widget| widget.model_id == editor.model_id);
         let viewport = self.editors.viewport;
-        let width = content_left + viewport.width - VERTICAL_SCROLLBAR_WIDTH;
+        let width = content_left + viewport.width - viewport.vertical_scrollbar_width;
         let mut elements = Vec::new();
         for widget in widgets {
             let Place::Zone(zone_id) = widget.place else { continue };
@@ -416,10 +515,10 @@ impl Workbench {
         let state_color = self.comment_thread_state_color(thread);
         let state_styled = thread.state_styled_in.contains(&editor.model_id);
         let anchor = zone.anchor?;
-        let line = &editor.document().lines[anchor.line];
+        let line_len = editor.document().lines[anchor.line].chars().count();
         // zoneWidget.ts `show`: the arrow is not pretty at column 1 and moves to column 2.
-        let arrow_column = anchor.column.max(1).min(line.chars().count().max(1));
-        let arrow_x = content_left + column_x(line, arrow_column, editor.document().indentation.tab_size) * char_width - editor.scroll.left;
+        let arrow_column = anchor.column.max(1).min(line_len.max(1));
+        let arrow_x = content_left + editor.column_x_of(anchor.line, arrow_column) * char_width - editor.scroll.left;
         let arrow = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -483,11 +582,7 @@ impl Workbench {
     /// Collapse (Delete for a thread without comments; a floating widget's `collapseAction` is Close), on
     /// `state_color` at 10% when given.
     pub(super) fn comment_thread_head(&self, widget: &ThreadWidget, thread: &Thread, height: f32, state_color: Option<Rgba>, floating: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let label = match (&thread.label, thread.comments.is_empty()) {
-            (Some(label), _) => label.clone(),
-            (None, true) => "Start discussion".to_owned(),
-            (None, false) => String::new(),
-        };
+        let label = comment_thread_label(thread, floating);
         let icon_color = self.foreground_or("icon.foreground");
         let (controller, thread_handle) = (widget.controller, widget.thread);
         let context = self.comment_thread_context(controller, thread, window);
@@ -495,14 +590,14 @@ impl Workbench {
         for action in menu_actions(&self.menus, MenuId::CommentThreadTitle, &context) {
             let MenuAction::Command { id, title, enabled: true, .. } = action else { continue };
             let marshalled = json!({ "$mid": 7, "commentControlHandle": controller, "commentThreadHandle": thread_handle });
-            actions.push(self.command_button(&id, title, vec![marshalled], icon_color, cx).ml(px(4.)).into_any_element());
+            actions.push(self.command_button(&id, title, vec![marshalled], icon_color, cx).debug_selector(move || format!("comment-thread-action-{id}")).ml(px(4.)).into_any_element());
         }
         let empty = thread.comments.is_empty();
-        let (collapse_icon, collapse_title) = match (empty, floating) {
-            (true, false) => ("trash", "Delete"),
-            (true, true) => ("trash", "Close"),
-            (false, false) => ("chevron-up", "Collapse"),
-            (false, true) => ("close", "Close"),
+        let collapse_icon = if empty { "trash" } else if floating { "close" } else { "chevron-up" };
+        let collapse_title = if floating {
+            crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentThreadFloatingWidget#label.close"), "Close")
+        } else {
+            crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentThreadHeader#label.collapse"), "Collapse")
         };
         let collapse = self
             .icon(collapse_icon, 22., 16., icon_color)
@@ -528,10 +623,23 @@ impl Workbench {
                 cx.stop_propagation();
                 workbench.show_comment_thread_title_context_menu(controller, thread_handle, event.position, window, cx);
             }))
-            // review.css: a floating widget's title is 12px in, in descriptionForeground, its actions 12px from the end.
-            .child(div().ml(px(if floating { 12. } else { 20. })).flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().when(floating, |title| title.text_color(self.foreground_or("descriptionForeground"))).child(label))
+            .child(match floating {
+                // review.css 1.150.0 (#350534): a floating widget's title is 12px in after the comment icon, in the
+                // heading3 size and semibold, its actions 4px from the end.
+                true => div()
+                    .ml(px(12.))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .text_color(self.foreground_or("foreground"))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(self.icon("review-comment-thread", 16., 16., self.foreground_or("descriptionForeground")).flex_none().mr(px(8.)))
+                    .child(div().relative().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().debug_selector(|| "comment-thread-title".into()).child(label.clone()).child(self.cut_off_text_hover("comment-thread-title-hover", label.into(), HoverOptions::element()))),
+                false => div().ml(px(20.)).flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(label),
+            })
             // The actions take their own clicks: a floating widget's title drags from everywhere else.
-            .child(div().flex_none().flex().items_center().pr(px(if floating { 12. } else { 2. })).children(actions).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+            .child(div().flex_none().flex().items_center().pr(px(if floating { 4. } else { 2. })).children(actions).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
             .into_any_element()
     }
 
@@ -569,7 +677,8 @@ impl Workbench {
         if (controller, thread) != (widget.controller, widget.thread) || !active || self.editor_groups.drawing_inactive {
             return comments;
         }
-        let outlined = comment.is_none() && self.comments.thread_focus.is_focused(window);
+        // review.css 1.150.0: a floating widget's frame shows the thread focus, its comments draw no outline.
+        let outlined = comment.is_none() && self.comments.thread_focus.is_focused(window) && !matches!(widget.place, Place::Floating(_));
         comments
             .track_focus(&self.comments.thread_focus)
             .on_key_down(cx.listener(move |workbench, event: &gpui::KeyDownEvent, _, cx| {
@@ -596,7 +705,7 @@ impl Workbench {
         let (controller, thread_handle) = (widget.controller, widget.thread);
         let reply = self.comment_form(controller, thread_handle, None);
         let replying = reply.is_some();
-        let prompt = if thread.comments.is_empty() { "Type a new comment" } else { "Reply..." };
+        let prompt = comment_prompt(thread);
         let floating = matches!(widget.place, Place::Floating(_));
         // review.css: a floating widget's reply fills its width, `margin: 8px 12px 12px`.
         let form = match floating {
@@ -615,29 +724,32 @@ impl Workbench {
                 .h(px(32.))
                 .border_1()
                 .border_color(outline)
-                // review.css draws an outline outside the 32px button.
-                .when(floating, |button| button.rounded(px(4.)).h(px(34.)).m(px(-1.)))
-                .px(px(12.))
+                // review.css 1.150.0: 4px padding around a 17px line of the widget's text, the outline outside it.
+                .when(floating, |button| button.rounded(px(4.)).h(px(27.)).m(px(-1.)))
                 .flex()
                 .items_center()
-                .font_family("Menlo")
+                // review.css 1.150.0: a floating widget's button is in the widget's font, 6px in.
+                .when(floating, |button| button.px(px(6.)).font_weight(gpui::FontWeight::NORMAL))
                 // review.css asks 600; the reference draws Menlo, which has no semibold, at its regular weight.
-                .font_weight(if floating { gpui::FontWeight::NORMAL } else { gpui::FontWeight::MEDIUM })
+                .when(!floating, |button| button.px(px(12.)).font_family("Menlo").font_weight(gpui::FontWeight::MEDIUM))
                 .whitespace_nowrap()
                 .bg(self.color("editorCommentsWidget.replyInputBackground"))
                 .text_color(color)
                 .cursor_text()
                 .on_click(cx.listener(move |workbench, _, window, cx| workbench.expand_comment_reply(controller, thread_handle, window, cx)))
-                .child(prompt);
+                .child(prompt.into_owned());
             return form.child(button).into_any_element();
         }
-        let input = self.comment_editor_box(reply, Some(prompt), floating, window, cx);
+        let input = self.comment_editor_box(reply, Some(&prompt), floating, window, cx);
+        // review.css `.comment-form-progress`: the busy form's progress overlays the input's bottom edge.
+        let progress = reply.filter(|reply| reply.progress_shown).map(|_| self.progress_bar(CompositeProgress::Infinite { after_discrete: false }, "comment-form-progress").top(px(-2.)).debug_selector(|| "comment-form-progress".into()));
         let context = self.comment_thread_context(controller, thread, window);
+        let busy = reply.is_some_and(|reply| reply.busy.is_some());
         let mut buttons = Vec::new();
         for (index, action) in menu_actions(&self.menus, MenuId::CommentThreadActions, &context).into_iter().enumerate() {
             let MenuAction::Command { id, title, enabled, .. } = action else { continue };
             let key = format!("comment-reply-action-{id}");
-            buttons.push(self.comment_form_button(key, title, enabled, index == 0, move |workbench, window, cx| workbench.run_comment_reply_action(&id, controller, thread_handle, window, cx), cx));
+            buttons.push(self.comment_form_button(key, title, enabled && !busy, index == 0, move |workbench, window, cx| workbench.run_comment_reply_action(&id, controller, thread_handle, window, cx), cx));
         }
         let editor_actions = self.comment_editor_actions(&context, controller, thread_handle, None, cx);
         // review.css: a floating widget's form actions are 8px below the input, the form 12px above its end.
@@ -645,7 +757,8 @@ impl Workbench {
             true => div().mt(px(8.)).mb(px(12.)),
             false => div().my(px(10.)),
         };
-        form.child(input).child(actions.flex().flex_row_reverse().children(buttons.into_iter().rev()).children(editor_actions)).into_any_element()
+        let progress = div().relative().children(progress);
+        form.child(input).child(progress).child(actions.flex().flex_row_reverse().children(buttons.into_iter().rev()).children(editor_actions)).into_any_element()
     }
 
     /// commentThreadAdditionalActions.ts: a separator and the `comments/commentThread/additionalActions` buttons under
@@ -700,7 +813,7 @@ impl Workbench {
 
     /// button.ts `ButtonWithDropdown` in the secondary colors: the submenu's first action as a small text button, a
     /// separator, and a chevron that opens all its actions below it.
-    fn comment_button_with_dropdown(&self, actions: Vec<MenuAction>, context: &HashMap<String, Value>, argument: Value, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn comment_button_with_dropdown(&self, actions: Vec<MenuAction>, context: &crate::contextkey::KeyContext, argument: Value, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(MenuAction::Command { id, title, enabled, .. }) = actions.first().cloned() else { return None };
         let args = vec![argument.clone()];
         let primary = self
@@ -730,7 +843,7 @@ impl Workbench {
             .cursor_pointer()
             .hover(|button| button.bg(self.color("button.secondaryHoverBackground")))
             .child(self.icon("drop-down-button", 16., 16., self.color("button.secondaryForeground")))
-            .child(self.hover_target("comment-additional-dropdown-hover", HoverContent::Text("More Actions...".into()), HoverOptions::mouse()))
+            .child(self.hover_target("comment-additional-dropdown-hover", HoverContent::Text(crate::nls::localize_key(Some("vs/base/browser/ui/toolbar/toolbar#moreActions"), "More Actions...").into_owned()), HoverOptions::mouse()))
             .child(canvas(move |element, _, _| measured.set(element), |_, _, _, _| ()).absolute().inset_0())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |workbench, _, window, cx| workbench.show_context_menu_actions(actions.clone(), &context, bounds.get(), vec![argument.clone()], window, cx)));
@@ -771,15 +884,17 @@ impl Workbench {
 
     /// `createCommentWidgetEditorActions`: the `comments/comment/editorActions` buttons, all secondary, floated right
     /// after the form's own actions so they sit left of them, the first rightmost; `comment` is the edited comment.
-    pub(super) fn comment_editor_actions(&self, context: &HashMap<String, Value>, controller: u64, thread: u64, comment: Option<u64>, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
+    pub(super) fn comment_editor_actions(&self, context: &crate::contextkey::KeyContext, controller: u64, thread: u64, comment: Option<u64>, cx: &mut Context<Self>) -> Vec<gpui::Stateful<gpui::Div>> {
         let mut buttons = Vec::new();
+        // A reply's editor actions wait while an action of its form runs.
+        let busy = comment.is_none() && self.comment_form(controller, thread, None).is_some_and(|form| form.busy.is_some());
         for action in menu_actions(&self.menus, MenuId::CommentEditorActions, context) {
             let MenuAction::Command { id, title, enabled, .. } = action else { continue };
             let key = match comment {
                 Some(comment) => format!("comment-edit-editor-action-{comment}-{id}"),
                 None => format!("comment-reply-editor-action-{id}"),
             };
-            buttons.push(self.comment_form_button(key, title, enabled, false, move |workbench, window, cx| workbench.run_comment_editor_action(&id, controller, thread, comment, window, cx), cx));
+            buttons.push(self.comment_form_button(key, title, enabled && !busy, false, move |workbench, window, cx| workbench.run_comment_editor_action(&id, controller, thread, comment, window, cx), cx));
         }
         buttons
     }
@@ -795,23 +910,152 @@ impl Workbench {
             Some(comment) => json!({ "thread": marshalled, "commentUniqueId": comment, "text": text, "$mid": 11 }),
             None => json!({ "thread": marshalled, "text": text, "$mid": 9 }),
         };
-        self.run_code_lens_command(id, vec![argument], window, cx);
+        let done = self.run_command_until_done(id, vec![argument], window, cx);
         if let Some(model_id) = model_id {
             self.focus_code_editor(model_id, window, cx);
         }
+        let Some(form) = self.comment_form_mut(controller, thread, comment) else { return };
+        form.running_actions += 1;
+        cx.spawn(async move |workbench, cx| {
+            done.await;
+            let _ = workbench.update(cx, |workbench, _| {
+                if let Some(form) = workbench.comment_form_mut(controller, thread, comment) {
+                    form.running_actions -= 1;
+                }
+            });
+        })
+        .detach();
     }
 
     /// review.css `.comment-form .monaco-editor`: the reply or edit editor, 90px in 6px and 12px padding on
     /// `editorCommentsWidget.replyInputBackground`, outlined in `focusBorder` while it has the keyboard; an empty one
     /// shows `placeholder` (placeholderTextContribution.ts).
     /// simpleCommentEditor.ts `calculateEditorHeight`: the comment editor's lines, 5 to 25 of 18px and 90px less than
-    /// the editor it is in.
+    /// the editor it is in. A floating thread also caps it at the room the widget has (`heightLimit`).
     pub(super) fn comment_editor_height(&self, form: &Reply) -> f32 {
         let Some(editor) = self.form_editor(form) else { return MIN_EDITOR_HEIGHT };
         let parent = self.pane_editor_viewport();
-        let content = editor.view_line_count() as f32 * parent.line_height;
-        let max = (parent.height - 90.).clamp(MIN_EDITOR_HEIGHT, MAX_EDITOR_HEIGHT);
-        content.clamp(MIN_EDITOR_HEIGHT, max)
+        let limit = match self.floating_comment_threads() {
+            true => form.editor_height_limit.unwrap_or(f32::INFINITY),
+            false => f32::INFINITY,
+        };
+        calculate_editor_height(editor.view_line_count() as f32, parent.line_height, parent.height, limit)
+    }
+
+    pub(super) fn restore_pending_comments(&mut self) {
+        let storage = self.workspace_storage.lock().unwrap();
+        self.comments.pending = storage.get(CONTINUE_ON_COMMENTS).and_then(|value| serde_json::from_str(value).ok()).unwrap_or_default();
+    }
+
+    /// commentsController.ts provideContinueOnComments and commentReply.ts getPendingComment.
+    /// Keep the stored text until its model is ready. A disposed reply is no longer in forms.
+    pub(super) fn save_pending_comments(&self) {
+        let mut pending = self.comments.pending.clone();
+        for form in self.comments.forms.iter().filter(|form| form.comment.is_none()) {
+            let Some(editor) = self.form_editor(form) else { continue };
+            let Some(owner) = self.comments.controllers.iter().find(|owner| owner.handle == form.controller) else { continue };
+            let Some(thread) = self.comment_thread(form.controller, form.thread) else { continue };
+            let body = editor.document().lines.join(editor.document().eol);
+            if body.is_empty() || thread.comments.last().is_some_and(|last| comment_text(last) == body) {
+                continue;
+            }
+            let head = editor.selection().head;
+            let cursor = Cursor { line_number: head.line + 1, column: crate::editor::utf16_column(&editor.document().lines[head.line], head.column) + 1 };
+            pending.push(PendingThread {
+                unique_owner: format!("{}-{}", owner.id, owner.extension_id),
+                uri: thread.resource.clone(),
+                range: thread.range.clone(),
+                comment: PendingComment { body, cursor },
+                is_reply: !thread.comments.is_empty(),
+            });
+        }
+        let mut storage = self.workspace_storage.lock().unwrap();
+        if pending.is_empty() {
+            storage.delete(CONTINUE_ON_COMMENTS);
+        } else if let Ok(value) = serde_json::to_string(&pending) {
+            storage.set(CONTINUE_ON_COMMENTS, value);
+        }
+    }
+
+    /// New comments have no published thread to trigger creation of the reply form.
+    pub(super) fn request_pending_comment_templates(&mut self, controller: u64, owner: &str) {
+        let templates: Vec<_> = self.comments.pending.iter().filter(|draft| !draft.is_reply && draft.unique_owner == owner).map(|draft| (draft.uri.clone(), draft.range.clone().unwrap_or_default())).collect();
+        for (uri, range) in templates {
+            self.create_comment_thread_template(controller, uri, range);
+        }
+    }
+
+    /// commentsController.ts resumePendingComment. A reply replaces the draft at its
+    /// range. Reconcile overlapping drafts of a new comment without duplicating text.
+    pub(super) fn resume_pending_comment(&mut self, controller: u64, thread: u64, cx: &mut Context<Self>) -> bool {
+        if self.comments.pending.is_empty() {
+            return false;
+        }
+        let Some(owner) = self.comments.controllers.iter().find(|owner| owner.handle == controller) else { return false };
+        let key = format!("{}-{}", owner.id, owner.extension_id);
+        let Some(target) = self.comment_thread(controller, thread) else { return false };
+        let Some(uri) = crate::references_model::uri_key(&target.resource) else { return false };
+        let range = target.range.clone();
+        let matches = |draft: &PendingThread| draft.unique_owner == key && draft.range == range && crate::references_model::uri_key(&draft.uri).as_ref() == Some(&uri);
+        let mut merged: Option<PendingComment> = None;
+        self.comments.pending.retain(|draft| {
+            if !matches(draft) {
+                return true;
+            }
+            let incoming = &draft.comment;
+            match merged.as_mut() {
+                Some(existing) if !draft.is_reply && !incoming.body.contains(&existing.body) => {
+                    if !existing.body.contains(&incoming.body) {
+                        existing.body.push('\n');
+                        existing.body.push_str(&incoming.body);
+                        existing.cursor = incoming.cursor.clone();
+                    }
+                }
+                _ => merged = Some(incoming.clone()),
+            }
+            false
+        });
+        let Some(draft) = merged else { return false };
+        self.comment_thread_mut(controller, thread).expect("matched thread").revealed = true;
+        let model = self.create_comment_editor(controller, thread, None, &draft.body, cx);
+        if let Some(editor) = self.editors.code_editor_mut(model) {
+            let line = draft.cursor.line_number.saturating_sub(1).min(editor.document().lines.len().saturating_sub(1));
+            let column = crate::editor::char_column(&editor.document().lines[line], draft.cursor.column.saturating_sub(1));
+            editor.set_selections(vec![Selection::caret(Position::new(line, column))]);
+        }
+        true
+    }
+
+    /// commentReply.ts `limitEditorHeight`: caps the reply editor at `max_growth` above its current height.
+    /// Returns the height delta. A shorter editor reveals its caret.
+    pub(super) fn limit_reply_growth(&mut self, controller: u64, thread: u64, max_growth: f32) -> f32 {
+        let Some(form) = self.comment_form(controller, thread, None) else { return 0. };
+        let current = self.comment_editor_height(form);
+        let limit = current + max_growth;
+        if form.editor_height_limit == Some(limit) {
+            return 0.;
+        }
+        let model_id = self.form_editor(form).map(|editor| editor.model_id);
+        let Some(form) = self.comment_form_mut(controller, thread, None) else { return 0. };
+        form.editor_height_limit = Some(limit);
+        let next = self.comment_form(controller, thread, None).map(|form| self.comment_editor_height(form)).unwrap_or(current);
+        if next >= current {
+            return next - current;
+        }
+        if let Some(model_id) = model_id {
+            let line = self.editors.code_editors().find(|editor| editor.model_id == model_id).map(|editor| (editor.selection().head.line, editor.scroll.top, editor.scroll.left));
+            let mut viewport = self.pane_editor_viewport();
+            viewport.height = next;
+            if let Some((line, scroll_top, left)) = line
+                && let Some(editor) = self.editors.code_editor_mut(model_id)
+            {
+                let top = line as f32 * viewport.line_height;
+                if top + viewport.line_height > scroll_top + next {
+                    editor.set_scroll((top + viewport.line_height - next).max(0.), left, viewport);
+                }
+            }
+        }
+        next - current
     }
 
     /// In a floating widget it looks like an input: `input.border` (else none) while unfocused, round corners.
@@ -848,6 +1092,7 @@ impl Workbench {
                 .left(px(12. + metrics.content_left()))
                 .whitespace_nowrap()
                 .font_family(metrics.font_family)
+                .font_weight(metrics.font_weight)
                 .text_size(px(metrics.font_size))
                 .line_height(px(metrics.line_height))
                 .text_color(self.color("editor.placeholder.foreground"))
@@ -863,6 +1108,26 @@ fn arrow_position(range: &Value) -> Position {
     let end_line = number("endLineNumber");
     let column = if end_line == number("startLineNumber") { (number("startColumn") + number("endColumn") + 1) / 2 } else { 1 };
     Position::new(end_line.max(1) - 1, column - 1)
+}
+
+/// commentReply.ts: measurement and painting must use the same placeholder.
+pub(super) fn comment_prompt(thread: &Thread) -> std::borrow::Cow<'static, str> {
+    if thread.comments.is_empty() {
+        crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentReply#newComment"), "Type a new comment")
+    } else {
+        crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentReply#reply"), "Reply...")
+    }
+}
+
+/// commentThreadHeader.ts `createThreadLabel`: the thread's label, else "Start discussion" for a thread without
+/// comments, else a floating widget's `defaultTitle`.
+pub(super) fn comment_thread_label(thread: &Thread, floating: bool) -> String {
+    match thread.label.as_deref() {
+        Some(label) if !label.is_empty() => label.to_owned(),
+        _ if thread.comments.is_empty() => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentThreadHeader#startThread"), "Start discussion").into_owned(),
+        _ if floating => crate::nls::localize_key(Some("vs/workbench/contrib/comments/browser/commentThreadFloatingWidget#commentThreadDefaultTitle"), "Discussion").into_owned(),
+        _ => String::new(),
+    }
 }
 
 /// `CommentFormActions.setActions` with `maxActions` 4 and dropdowns, and `_enableDisableMenu`: the commands and

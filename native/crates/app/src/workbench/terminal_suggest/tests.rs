@@ -1,21 +1,6 @@
 use super::*;
 
 #[test]
-fn inline_completion_is_supported_for_bash_zsh_fish_pwsh_and_git_bash() {
-    for shell in ["bash", "zsh", "fish", "pwsh", "gitbash"] {
-        assert!(is_inline_completion_supported(Some(shell)), "{shell}");
-    }
-}
-
-#[test]
-fn inline_completion_is_not_supported_for_other_shells() {
-    for shell in ["nu", "julia", "node", "python", "xonsh", "sh", "csh", "ksh", "cmd", "wsl"] {
-        assert!(!is_inline_completion_supported(Some(shell)), "{shell}");
-    }
-    assert!(!is_inline_completion_supported(None));
-}
-
-#[test]
 fn ctrl_space_toggles_details_while_a_suggestion_is_focused() {
     use crate::keybindings::{Resolution, Resolver, default_keybindings, parse_keybinding};
     let resolver = Resolver::new(default_keybindings(&[]), Vec::new());

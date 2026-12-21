@@ -17,6 +17,8 @@ use crate::model::{Change, ConfigurationModel, ParseFilter, compare, is_override
 use crate::registry::{APPLICATION_SCOPES, FOLDER_SCOPES, PROFILE_SCOPES, Registry, Scope, WORKSPACE_SCOPES};
 use crate::workspace::Workspace;
 
+pub mod layout;
+
 /// `ConfigurationTarget` of platform/configuration/common/configuration.ts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -28,6 +30,8 @@ pub enum Target {
     WorkspaceFolder = 6,
     Default = 7,
     Memory = 8,
+    /// `LAYOUT` (1.151.0): the settings of the named layout active in the window.
+    Layout = 9,
 }
 
 impl Target {
@@ -41,6 +45,7 @@ impl Target {
             6 => Target::WorkspaceFolder,
             7 => Target::Default,
             8 => Target::Memory,
+            9 => Target::Layout,
             _ => return None,
         })
     }
@@ -54,13 +59,13 @@ enum Editable {
     WorkspaceFolder,
 }
 
-/// Port decision, not upstream: a folder's configuration is read from both, `.vsrustium` winning per key.
-pub const FOLDER_CONFIG_DIRS: [&str; 2] = [".vscode", ".vsrustium"];
+/// Port decision, not upstream: a folder's configuration is read from each, the later winning per key. `.vsrustium`
+/// is the folder of the port's name before RSCode.
+pub const FOLDER_CONFIG_DIRS: [&str; 3] = [".vscode", ".vsrustium", ".rscode"];
 
-/// Where UI writes a folder's configuration: `.vsrustium` when that folder exists, else `.vscode`.
+/// Where UI writes a folder's configuration: `.rscode` when that folder exists, else `.vsrustium`, else `.vscode`.
 pub fn folder_config_dir(folder: &Path) -> PathBuf {
-    let preferred = folder.join(".vsrustium");
-    if preferred.is_dir() { preferred } else { folder.join(".vscode") }
+    [".rscode", ".vsrustium"].map(|dir| folder.join(dir)).into_iter().find(|dir| dir.is_dir()).unwrap_or_else(|| folder.join(".vscode"))
 }
 
 /// `TASKS_DEFAULT`: what configurationEditing.ts writes into a new tasks.json before editing it.
@@ -102,6 +107,11 @@ pub struct Settings {
     policy_values: PolicyValues,
     /// The settings, tasks, launch and mcp files of each folder of another scheme, as its provider last read them.
     provider_folders: HashMap<PathBuf, HashMap<String, String>>,
+    /// `layoutSettings` (1.151.0): the named layout active in the window.
+    layout: Option<layout::LayoutSettings>,
+    /// The application storage of the named layouts, where their settings are read and written.
+    layout_store: Option<std::sync::Arc<dyn layout::LayoutSettingsStore>>,
+    layout_files: HashMap<String, layout::LayoutFile>,
 }
 
 impl Settings {
@@ -114,9 +124,10 @@ impl Settings {
     /// `load` in a profile: its settings, tasks and mcp files.
     pub fn load_with_profile(registry: Registry, user_home: PathBuf, user_files: UserFiles, workspace: Option<Workspace>) -> Settings {
         let defaults = registry.default_model();
+        let default_context_keys = registry.cached_context_keys();
         let has_workspace = workspace.is_some();
-        let configuration = Configuration { defaults, has_workspace, ..Configuration::default() };
-        let mut settings = Settings { registry, configuration, user_home, user_files, workspace, stamps: Vec::new(), trusted: true, policy_values: PolicyValues::new(), provider_folders: HashMap::new() };
+        let configuration = Configuration { defaults, has_workspace, default_context_keys, ..Configuration::default() };
+        let mut settings = Settings { registry, configuration, user_home, user_files, workspace, stamps: Vec::new(), trusted: true, policy_values: PolicyValues::new(), provider_folders: HashMap::new(), layout: None, layout_store: None, layout_files: HashMap::new() };
         settings.configuration.application = settings.load_application();
         settings.configuration.local_user = settings.load_user();
         // `FolderConfiguration` reads a folder's files through the file service: a folder of another scheme has no
@@ -132,8 +143,10 @@ impl Settings {
     /// `onDefaultConfigurationChanged` after extensions were added or removed: the defaults of the new registry.
     pub fn set_registry(&mut self, registry: Registry) -> Change {
         let defaults = registry.default_model();
+        let default_context_keys = registry.cached_context_keys();
         let change = compare(Some(&self.configuration.defaults), Some(&defaults));
         self.configuration.defaults = defaults;
+        self.configuration.default_context_keys = default_context_keys;
         self.configuration.layers_changed();
         self.registry = registry;
         let policy = policy_model(&self.registry, &self.policy_values);
@@ -141,6 +154,10 @@ impl Settings {
         // The application and profile layers are parsed against the registry's scopes.
         if self.user_files.default_settings.is_some() {
             changes.push(self.reload_user_layers());
+        }
+        // The settings of the active named layout ignore settings that were not registered when they were read.
+        if self.layout.is_some() {
+            changes.push(self.reload_layout_settings());
         }
         merge_changes(&changes)
     }
@@ -317,6 +334,7 @@ impl Settings {
             Target::Application | Target::User | Target::UserLocal => Editable::UserLocal,
             Target::Workspace => Editable::Workspace,
             Target::WorkspaceFolder => Editable::WorkspaceFolder,
+            Target::Layout => return self.update_layout_value(key, value, None, override_identifiers),
             Target::UserRemote | Target::Default | Target::Memory => return Err("Invalid configuration target".into()),
         };
         let operation = self.edit_operation(editable, key, resource, override_identifiers);
@@ -326,12 +344,17 @@ impl Settings {
         Ok(self.reload_after_write(editable))
     }
 
-    /// `updateValue(key, value)` without a target, as the workbench calls it: written where the key is already
-    /// set (`deriveConfigurationTargets`), else into user settings, where the default value removes the key.
+    /// `updateValue(key, value)` without a target, as the workbench calls it: into the active named layout when it can
+    /// define the key, else where the key is already set (`deriveConfigurationTargets`), else into user settings,
+    /// where the default value removes the key.
     pub fn update_value_derived(&mut self, key: &str, value: Option<&Value>) -> Result<Change, String> {
         let inspected = self.configuration.inspect(key, &Overrides::default());
         if value.cloned() == inspected.value {
             return Ok(Change::default());
+        }
+        // Changes of a setting the active named layout can define belong to that layout.
+        if let Some(result) = self.update_layout_value_derived(key, value, &inspected) {
+            return result;
         }
         let mut targets = Vec::new();
         if inspected.workspace_folder.value.is_some() {
@@ -453,9 +476,17 @@ impl Settings {
     }
 
     /// The folder of the local `resource`, as `IWorkspaceContextService.getWorkspaceFolder` finds `URI.file` of it: a
-    /// `file` folder, also under a nearer folder of another scheme at its path.
+    /// `file` folder, also under a nearer folder of another scheme at its path. A folder target passes the folder's own
+    /// path (`{ resource: folder.uri }`): at the path of folders of other schemes only, it is one of them, whose settings
+    /// only its file system provider writes, so `None`. A `file` folder at that path too keeps it, as the folders'
+    /// settings layers are keyed by path.
     fn folder_of(&self, resource: Option<&Path>) -> Option<&Path> {
-        self.workspace.as_ref()?.folder_of_resource("file", resource?)?.local_path()
+        let (workspace, resource) = (self.workspace.as_ref()?, resource?);
+        let mut at_path = workspace.folders.iter().filter(|folder| folder.fs_path() == resource).peekable();
+        if at_path.peek().is_some() && at_path.all(|folder| folder.local_path().is_none()) {
+            return None;
+        }
+        workspace.folder_of_resource("file", resource)?.local_path()
     }
 
     /// The settings, tasks, launch and mcp files whose changes `reload_changed_files` reads.
@@ -662,6 +693,8 @@ impl Settings {
     fn write(&self, path: &Path, operation: &Operation, value: Option<&Value>, editable: Editable) -> Result<(), String> {
         let content = match std::fs::read_to_string(path) {
             Ok(content) => content,
+            // A file that exists but cannot be read (not UTF-8, no permission) is an error, never replaced by `{}`.
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(self.fs_error(editable, &error)),
             Err(_) => {
                 let initial = if operation.standalone == Some("tasks") { TASKS_DEFAULT } else { "{}" };
                 self.write_settings_file(path, initial).map_err(|error| self.fs_error(editable, &error))?;
@@ -855,6 +888,9 @@ fn stringify(value: &Value, options: &FormattingOptions) -> String {
 mod profile_tests;
 
 #[cfg(test)]
+mod layout_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
@@ -918,16 +954,38 @@ mod tests {
         json::parse(&std::fs::read_to_string(path).unwrap(), &mut Vec::new(), ParseOptions::default()).unwrap()
     }
 
+    /// A settings.json that exists but is not UTF-8 fails the write and keeps its bytes, never replaced by `{}`.
     #[test]
-    fn context_keys_follow_a_write() {
-        let mut fixture = Fixture::new("context-keys", false);
+    fn write_keeps_an_unreadable_settings_file() {
+        let mut fixture = Fixture::new("unreadable-settings", false);
+        let path = fixture.user("settings.json");
+        let latin1 = b"{ // caf\xe9\n  \"editor.fontSize\": 20\n}";
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, latin1).unwrap();
+        assert!(fixture.write("configurationEditing.service.testSetting", Some(json!("value")), Target::User).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), latin1);
+    }
+
+    /// rscode#498: the workbench asks for the keys several times a frame, so the map is handed out shared, and a write
+    /// drops it with the merged models instead of handing out the keys of the layer before.
+    #[test]
+    fn context_keys_are_shared_until_a_layer_changes() {
+        let mut fixture = Fixture::new("context-keys-shared", false);
         let key = "config.configurationEditing.service.testSetting";
-        assert_eq!(fixture.settings.configuration.context_keys()[key], json!("isSet"));
+        let keys = fixture.settings.configuration.context_keys();
+        assert!(std::sync::Arc::ptr_eq(&keys, &fixture.settings.configuration.context_keys()), "the same map, not a copy of it");
         fixture.write("configurationEditing.service.testSetting", Some(json!("written")), Target::User).unwrap();
-        assert_eq!(fixture.settings.configuration.context_keys()[key], json!("written"));
+        let written = fixture.settings.configuration.context_keys();
+        assert!(!std::sync::Arc::ptr_eq(&keys, &written), "dropped by the write");
+        assert_eq!(written[key], json!("written"));
+        // The same keys as before the write, one value changed.
+        assert_eq!(written.len(), keys.len());
+        assert!(written.keys().all(|name| keys.contains_key(name)));
+        assert_eq!(written.iter().filter(|(name, value)| keys.get(*name) != Some(*value)).map(|(name, _)| name.as_str()).collect::<Vec<_>>(), [key]);
     }
 
     #[test]
+    #[cfg(unix)]
     fn user_settings_are_written_atomically_and_folder_settings_in_place() {
         use std::os::unix::fs::MetadataExt;
         let mut fixture = Fixture::new("atomic", true);
@@ -1016,23 +1074,39 @@ mod tests {
     }
 
     #[test]
-    fn vsrustium_wins_over_vscode_and_takes_writes_when_present() {
-        let mut fixture = Fixture::new("vsrustium", true);
+    fn rscode_wins_over_vscode_and_takes_writes_when_present() {
+        let mut fixture = Fixture::new("rscode", true);
         let (test, two) = (Some("configurationEditing.service.testSetting"), Some("configurationEditing.service.testSettingTwo"));
         write_file(&fixture.folder("settings.json"), r#"{ "configurationEditing.service.testSetting": "vscode", "configurationEditing.service.testSettingTwo": "vscode" }"#);
         fixture.settings.reload_changed_files().unwrap();
         fixture.write("configurationEditing.service.testSetting", Some(json!("written")), Target::Workspace).unwrap();
-        assert_eq!(parsed(&fixture.folder("settings.json"))["configurationEditing.service.testSetting"], "written", "without .vsrustium writes go to .vscode");
+        assert_eq!(parsed(&fixture.folder("settings.json"))["configurationEditing.service.testSetting"], "written", "without .rscode writes go to .vscode");
 
-        let vsrustium = fixture.root.join("folder/.vsrustium/settings.json");
-        write_file(&vsrustium, r#"{ "configurationEditing.service.testSetting": "vsrustium" }"#);
-        fixture.settings.reload_changed_files().expect("the .vsrustium file is watched");
-        assert_eq!(fixture.settings.get_value(test, &Overrides::default()), Some(json!("vsrustium")));
+        let rscode = fixture.root.join("folder/.rscode/settings.json");
+        write_file(&rscode, r#"{ "configurationEditing.service.testSetting": "rscode" }"#);
+        fixture.settings.reload_changed_files().expect("the .rscode file is watched");
+        assert_eq!(fixture.settings.get_value(test, &Overrides::default()), Some(json!("rscode")));
         assert_eq!(fixture.settings.get_value(two, &Overrides::default()), Some(json!("vscode")));
 
         fixture.write("configurationEditing.service.testSettingTwo", Some(json!("written")), Target::Workspace).unwrap();
-        assert_eq!(parsed(&vsrustium)["configurationEditing.service.testSettingTwo"], "written");
+        assert_eq!(parsed(&rscode)["configurationEditing.service.testSettingTwo"], "written");
         assert_eq!(fixture.settings.get_value(two, &Overrides::default()), Some(json!("written")));
+    }
+
+    #[test]
+    fn a_vsrustium_folder_is_read_and_written_until_an_rscode_folder_exists() {
+        let mut fixture = Fixture::new("vsrustium", true);
+        let test = Some("configurationEditing.service.testSetting");
+        let legacy = fixture.root.join("folder/.vsrustium/settings.json");
+        write_file(&legacy, r#"{ "configurationEditing.service.testSetting": "vsrustium" }"#);
+        fixture.settings.reload_changed_files().expect("the .vsrustium file is watched");
+        assert_eq!(fixture.settings.get_value(test, &Overrides::default()), Some(json!("vsrustium")));
+        fixture.write("configurationEditing.service.testSettingTwo", Some(json!("written")), Target::Workspace).unwrap();
+        assert_eq!(parsed(&legacy)["configurationEditing.service.testSettingTwo"], "written");
+
+        write_file(&fixture.root.join("folder/.rscode/settings.json"), r#"{ "configurationEditing.service.testSetting": "rscode" }"#);
+        fixture.settings.reload_changed_files().unwrap();
+        assert_eq!(fixture.settings.get_value(test, &Overrides::default()), Some(json!("rscode")));
     }
 
     #[test]
@@ -1326,5 +1400,16 @@ mod tests {
         let resource = root.join("folder/vfs/a.txt");
         assert_eq!(fixture.settings.get_value(Some("files.trimFinalNewlines"), &Overrides { resource: Some(&resource), ..Overrides::default() }), Some(json!(true)));
         assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&resource)), Some(Ok(root.join("folder/.vscode/settings.json"))));
+        // preferences.contribution.ts `_workbench.action.openFolderSettings` of the vfs folder targets that folder, not the
+        // `file` folder around it.
+        let vfs = root.join("folder/vfs");
+        assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&vfs)), None);
+        let written = fixture.settings.update_value("files.trimFinalNewlines", Some(&json!(false)), Target::WorkspaceFolder, Some(&vfs), &[]);
+        assert_eq!(written.err().as_deref(), Some("Unable to write to Folder Settings because no resource is provided."));
+        // A `file` folder at the vfs folder's path too: the shared path is the `file` folder's.
+        let mut both = workspace(&root);
+        both.folders.push(WorkspaceFolder::file(vfs.clone(), "local".into()));
+        fixture.settings = Settings::load(Registry::with_extensions(&[]), root.join("User"), Some(both));
+        assert_eq!(fixture.settings.create_settings_if_not_exists(Target::WorkspaceFolder, Some(&vfs)), Some(Ok(vfs.join(".vscode/settings.json"))));
     }
 }

@@ -8,7 +8,6 @@ use crate::text::TextBuffer;
 fn capture(name: &str, start_index: usize, end_index: usize) -> QueryCapture {
     QueryCapture {
         name: Arc::from(name),
-        capture_name: Arc::from(name),
         start_index,
         end_index,
         start_position: Point::new(0, start_index),
@@ -43,7 +42,7 @@ fn no_captures_give_one_token_with_a_tree_and_none_without() {
         vec![EndOffsetAndScopes {
             end_offset: 7,
             scopes: Vec::new(),
-            bracket: None,
+            bracket: Vec::new(),
             encoded_language_id: 1
         }]
     );
@@ -101,7 +100,7 @@ fn punctuation_captures_carry_their_brackets() {
         1,
     )
     .expect("tokens");
-    assert_eq!(tokens[1].bracket.as_deref(), Some([2, 3].as_slice()));
+    assert_eq!(tokens[1].bracket, [2, 3]);
     assert!(bracket_indices("keyword", b"()").is_empty());
 }
 
@@ -140,29 +139,6 @@ fn range_tokens_become_store_updates() {
             token: 2
         }]
     );
-    assert_eq!(end_offset_tokens_to_array(&tokens), vec![3, 1, 5, 2]);
-}
-
-#[test]
-fn tokens_split_by_line() {
-    let tokens = [
-        EndOffsetToken {
-            end_offset: 1,
-            metadata: 7,
-        },
-        EndOffsetToken {
-            end_offset: 4,
-            metadata: 8,
-        },
-        EndOffsetToken {
-            end_offset: 6,
-            metadata: 9,
-        },
-    ];
-    assert_eq!(
-        split_tokens_by_line(&tokens, &["ab", "cde"], 1),
-        vec![vec![1, 7, 2, 8], vec![1, 8, 3, 9]]
-    );
 }
 
 #[test]
@@ -173,12 +149,6 @@ fn likely_relevant_lines_are_the_less_indented_ones_above() {
         vec!["a".to_owned(), "\tb".to_owned()]
     );
     assert!(find_likely_relevant_lines(&text, 0).is_empty());
-}
-
-#[test]
-fn base_scopes() {
-    assert_eq!(base_scope("typescript"), "source.ts");
-    assert_eq!(base_scope("toml"), "source");
 }
 
 #[test]
@@ -230,9 +200,9 @@ fn edits_guess_tokens_until_the_next_tree() {
         2,
         12,
     );
-    assert_eq!(tokens.guess_version(), 2);
+    assert_eq!(tokens.guess_version, 2);
     assert_eq!(
-        tokens.token_store().get_token_at(11),
+        tokens.token_store.get_token_at(11),
         Some(TokenUpdate {
             start_offset_inclusive: 0,
             length: 12,
@@ -273,7 +243,7 @@ fn edits_guess_tokens_until_the_next_tree() {
         }],
         TokenQuality::Accurate,
     );
-    assert_eq!(tokens.accurate_version(), 3);
+    assert_eq!(tokens.accurate_version, 3);
     assert_eq!(tokens.get_tokens(0, 9), vec![4, 1, 9, 2]);
     assert!(tokens.has_tokens(Some((0, 9))));
     assert!(tokens.range_has_tokens(0, 9, TokenQuality::Accurate));
@@ -283,4 +253,53 @@ fn edits_guess_tokens_until_the_next_tree() {
                 .iter()
                 .all(|change| change.new_range_end_offset <= 9)
     );
+}
+
+fn ranges(tokens: &TreeSitterTokens) -> Vec<(usize, usize)> {
+    let needs_refresh = tokens.get_needs_refresh();
+    needs_refresh.iter().map(|range| (range.start_offset, range.end_offset)).collect()
+}
+
+#[test]
+fn a_range_marked_for_refresh_is_stale_until_tokens_replace_it() {
+    let token = |start_offset_inclusive| TokenUpdate {
+        start_offset_inclusive,
+        length: 4,
+        token: 1,
+    };
+    let accurate = |tokens: &mut TreeSitterTokens, version, new_tokens| {
+        let update = TokensUpdate {
+            old_range_length: None,
+            new_tokens,
+        };
+        tokens.update_tokens_in_store(version, &[update], TokenQuality::Accurate);
+    };
+    let mut tokens = TreeSitterTokens::new(20, 1, 0);
+    accurate(&mut tokens, 1, (0..5).map(|index| token(index * 4)).collect());
+    assert_eq!(ranges(&tokens), []);
+
+    // The range itself, not the three tokens it touches (4 to 16).
+    tokens.mark_for_refresh(5, 14);
+    assert_eq!(ranges(&tokens), [(5, 14)]);
+    assert!(!tokens.range_has_tokens(13, 16, TokenQuality::ViewportGuess));
+    assert!(tokens.range_has_tokens(14, 16, TokenQuality::Accurate));
+    assert!(tokens.range_has_tokens(5, 14, TokenQuality::None));
+
+    // Two bytes typed in the first token: it is an edit guess, and the stale range moves by two.
+    tokens.handle_content_changed(
+        &[ContentChange {
+            range: TextRange::new(Point::new(0, 2), Point::new(0, 2)),
+            range_offset: 2,
+            range_length: 0,
+            text: "xy".to_owned(),
+        }],
+        2,
+        22,
+    );
+    assert_eq!(ranges(&tokens), [(0, 6), (7, 16)]);
+
+    accurate(&mut tokens, 2, vec![token(10)]);
+    assert_eq!(ranges(&tokens), [(0, 6), (7, 10), (14, 16)]);
+    assert!(!tokens.range_has_tokens(8, 9, TokenQuality::Accurate));
+    assert!(tokens.range_has_tokens(10, 14, TokenQuality::Accurate));
 }

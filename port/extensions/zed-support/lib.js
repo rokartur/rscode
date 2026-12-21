@@ -55,8 +55,16 @@ function clientKey(server, folder) {
 	return JSON.stringify([server.extensionId.toLowerCase(), server.server, folder]);
 }
 
+// Enabling a language provider can change the document selector without changing the package path.
+function zedExtensionKeys(extensions) {
+	return new Map(extensions.filter(extension => extension.packageJSON.zedManifest).map(extension => {
+		const languages = extension.packageJSON.contributes?.languages?.map(language => language.id);
+		return [extension.id.toLowerCase(), JSON.stringify([extension.extensionPath, languages])];
+	}));
+}
+
 function stoppedExtensions(before, after) {
-	return [...before].filter(([id, folder]) => after.get(id) !== folder).map(([id]) => id);
+	return [...before].filter(([id, key]) => after.get(id) !== key).map(([id]) => id);
 }
 
 function isInside(folder, file) {
@@ -220,4 +228,4 @@ class MessageReader {
 	}
 }
 
-module.exports = { clientKey, completionItemLabel, configurationSection, encodeMessage, failureText, labelText, Lifecycle, lspLanguageId, MessageReader, outputChannelName, rescoped, resolvedDebugConfiguration, scopeOf, sessionKey, statusText, stoppedExtensions, unlabelledListsAfter, within, withLanguageId };
+module.exports = { clientKey, completionItemLabel, configurationSection, encodeMessage, failureText, labelText, Lifecycle, lspLanguageId, MessageReader, outputChannelName, rescoped, resolvedDebugConfiguration, scopeOf, sessionKey, statusText, stoppedExtensions, zedExtensionKeys, unlabelledListsAfter, within, withLanguageId };

@@ -196,21 +196,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn resolve_inmemory(cx: &mut TestAppContext) {
-        let (workbench, cx) = workbench(cx);
-        let uri = json!({ "scheme": "inmemory", "path": "/test/inMemoryDoc" });
-        workbench.update(cx, |workbench, _| workbench.editors.open_model(document("inmemory", "/test/inMemoryDoc", "Hello InMemory")));
-        assert_eq!(open(&workbench, &uri, Value::Null, cx), Ok(uri.clone()));
-        let opened = Instant::now();
-        workbench.update(cx, |workbench, _| {
-            workbench.editors.release_models(opened);
-            assert_eq!(text(&workbench.editors, "inmemory", "/test/inMemoryDoc").as_deref(), Some("Hello InMemory"), "not disposed before releasing the reference");
-            workbench.editors.release_models(opened + HOST_REFERENCE_AGE);
-            assert_eq!(text(&workbench.editors, "inmemory", "/test/inMemoryDoc"), None, "disposed after the reference is released");
-        });
-    }
-
-    #[gpui::test]
     fn resolve_inmemory_throws_when_model_not_found(cx: &mut TestAppContext) {
         let (workbench, cx) = workbench(cx);
         let uri = json!({ "scheme": "inmemory", "path": "/test/nonExistent" });

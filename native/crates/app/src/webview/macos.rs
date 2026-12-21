@@ -20,7 +20,7 @@ use objc2_foundation::{NSData, NSDictionary, NSError, NSHTTPURLResponse, NSObjec
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKScriptMessage, WKScriptMessageHandler, WKURLSchemeHandler, WKURLSchemeTask, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::{BRIDGE_SCRIPT, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, Resources, Response, Webview};
+use super::{BRIDGE_SCRIPT, HOST_SCHEME, HTTP_LOOPBACK_ONLY_RULES, MESSAGE_HANDLER, Resources, Response, Webview, is_host_page};
 
 /// The native view of a webview, which `place` shows.
 pub type View = Retained<WKWebView>;
@@ -30,6 +30,9 @@ pub(super) struct Native {
     /// The view as an element of GPUI's content (`Native::element`): GPUI frames, shows and hides it, gives it the
     /// keyboard while its focus handle is focused, and leaves the cursor to it while the pointer is over it.
     element: Option<NativeView>,
+    /// The window the element shows in. An element only resolves in the window that made it, so the element is
+    /// remade (`Native::reattach`) when the webview's editor body is drawn in another.
+    window: Option<gpui::AnyWindowHandle>,
 }
 
 /// WebKit needs AppKit's main thread, which unit tests do not run on.
@@ -42,7 +45,7 @@ impl Native {
         let view = web_view(resources, url);
         view.setHidden(true);
         gpui_view(window).addSubview(&view);
-        Native { view, element: None }
+        Native { view, element: None, window: None }
     }
 
     /// A webview GPUI draws as an element of the window's content, where elements painted after it cover it and the
@@ -50,15 +53,16 @@ impl Native {
     /// arrow there: GPUI's cursor rect covers the whole window.
     pub(super) fn element(window: &mut Window, cx: &mut App, resources: Rc<Resources>, url: String) -> Self {
         let view = web_view(resources, url);
+        let handle = Window::window_handle(window);
         // SAFETY: `view` is a live WKWebView, an NSView, made above and in no view hierarchy. GPUI retains it until the
         // last clone of the element drops; this file leaves its frame, hidden state and superview to GPUI then (`hide`,
         // `release_keyboard`, `Drop`).
         match unsafe { NativeView::new(NonNull::from(&*view).cast(), window, cx) } {
-            Ok(element) => Native { view, element: Some(element) },
+            Ok(element) => Native { view, element: Some(element), window: Some(handle) },
             Err(_) => {
                 view.setHidden(true);
                 gpui_view(window).addSubview(&view);
-                Native { view, element: None }
+                Native { view, element: None, window: None }
             }
         }
     }
@@ -66,6 +70,39 @@ impl Native {
     /// The element that shows the view, for a webview made by `element`.
     pub(super) fn native_element(&self) -> Option<NativeView> {
         self.element.clone()
+    }
+
+    /// `webviewEditor.ts` `claimWebview` for an element: the editor group the webview's panel moved to lives in
+    /// another window, and a GPUI element only resolves in the window that made it. The element is rebuilt for
+    /// `window` around the same WKWebView, so the panel's body draws the webview in the window it moved to.
+    pub(super) fn reattach(&mut self, window: &mut Window, cx: &mut App) -> bool {
+        let handle = Window::window_handle(window);
+        if self.window.is_none() || (self.window == Some(handle) && self.element.is_some()) {
+            return true;
+        }
+        // An old frame can still hold an element clone. Keep the window recorded until GPUI detaches
+        // the view so hide, release_keyboard and Drop leave it alone while another frame owns it.
+        self.element = None;
+        // SAFETY: self retains the WKWebView and this call runs on the AppKit main thread.
+        if unsafe { self.view.superview() }.is_some() {
+            window.request_animation_frame();
+            return false;
+        }
+        // SAFETY: self retains this WKWebView (an NSView) and it has no superview, checked above on
+        // the main thread. GPUI controls its frame, visibility and superview until the last clone drops.
+        match unsafe { NativeView::new(NonNull::from(&*self.view).cast(), window, cx) } {
+            Ok(element) => {
+                self.element = Some(element);
+                self.window = Some(handle);
+            }
+            Err(_) => {
+                // As `element`'s fallback: the placed path shows the view.
+                self.view.setHidden(true);
+                gpui_view(window).addSubview(&self.view);
+                self.window = None;
+            }
+        }
+        true
     }
 
     /// The focus handle that gives the view the keyboard, for a webview made by `element`.
@@ -79,7 +116,7 @@ impl Native {
 
     pub(super) fn hide(&self) {
         // GPUI hides an element's view in a frame that does not paint it.
-        if self.element.is_some() || self.view.isHidden() {
+        if self.window.is_some() || self.view.isHidden() {
             return;
         }
         self.release_keyboard();
@@ -87,14 +124,24 @@ impl Native {
     }
 
     /// WebKit's own editing commands in the page, as Cmd+C runs them.
-    pub(super) fn clipboard_command(&self, command: &str) {
+    pub(super) fn edit_command(&self, command: &str) {
         let nil = std::ptr::null::<objc2::runtime::AnyObject>();
-        // SAFETY: WKWebView answers the NSResponder editing actions, whose sender may be nil.
+        // SAFETY: WKWebView answers the NSResponder editing actions, whose sender may be nil; it does not answer `undo:`
+        // and `redo:`, which its NSResponder `undoManager` (an NSUndoManager, or nil) runs.
         unsafe {
             match command {
                 "cut" => msg_send![&*self.view, cut: nil],
                 "copy" => msg_send![&*self.view, copy: nil],
-                _ => msg_send![&*self.view, paste: nil],
+                "paste" => msg_send![&*self.view, paste: nil],
+                "selectAll" => msg_send![&*self.view, selectAll: nil],
+                "undo" | "redo" => {
+                    let Some(manager): Option<Retained<NSObject>> = msg_send![&*self.view, undoManager] else { return };
+                    match command {
+                        "undo" => msg_send![&*manager, undo],
+                        _ => msg_send![&*manager, redo],
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -109,7 +156,7 @@ impl Native {
     /// Gives the keyboard back to GPUI's view, the view's superview. An element's view has it while its focus handle
     /// is focused, so GPUI moves it.
     pub(super) fn release_keyboard(&self) {
-        if self.element.is_some() {
+        if self.window.is_some() {
             return;
         }
         // SAFETY: the view is alive; its superview is GPUI's view or none.
@@ -163,11 +210,17 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     // SAFETY: `mtm` proves the main thread, where WebKit objects are made.
     let configuration = unsafe { WKWebViewConfiguration::new(mtm) };
     let handler = SchemeHandler::new(mtm, SchemeState { resources: resources.clone(), tasks: RefCell::default(), session: OnceLock::new() });
-    // SAFETY: allow_https_scheme_handler ran, so WebKit takes a handler for https instead of raising; the configuration retains `handler`.
-    unsafe { configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str("https")) };
-    // SAFETY: WKProcessPoolPrivate.h, macOS 10.13+. HTTP_LOOPBACK_ONLY_RULES keep http to loopback.
+    // SAFETY: allow_https_scheme_handler ran, so WebKit takes a handler for https instead of raising; `HOST_SCHEME` is a
+    // custom scheme WebKit does not claim. The configuration retains `handler`.
+    unsafe {
+        configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str(HOST_SCHEME));
+        configuration.setURLSchemeHandler_forURLScheme(Some(ProtocolObject::from_ref(&*handler)), &NSString::from_str("https"));
+    }
+    // SAFETY: WKProcessPoolPrivate.h, macOS 10.13+. `HOST_SCHEME` is the desktop webview origin; HTTP_LOOPBACK_ONLY_RULES
+    // keep http to loopback.
     unsafe {
         let pool: *mut objc2::runtime::AnyObject = msg_send![&*configuration, processPool];
+        let _: () = msg_send![pool, _registerURLSchemeAsSecure: &*NSString::from_str(HOST_SCHEME)];
         let _: () = msg_send![pool, _registerURLSchemeAsSecure: &*NSString::from_str("http")];
     }
     // A frame goes fullscreen only with its `allow=fullscreen` (`WebviewOptions.allowFullscreen`, index.html), as in
@@ -176,7 +229,8 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     unsafe { configuration.preferences().setElementFullscreenEnabled(true) };
     // SAFETY: a getter on the configuration made above, on the main thread.
     let content = unsafe { configuration.userContentController() };
-    let bridge = MessageHandler::new(mtm, resources);
+    let origin = url::Url::parse(&url).expect("host page URL");
+    let bridge = MessageHandler::new(mtm, resources, origin);
     // SAFETY: main thread; the controller retains `bridge` and the script, and MESSAGE_HANDLER is added once per configuration.
     unsafe {
         content.addScriptMessageHandler_name(ProtocolObject::from_ref(&*bridge), &NSString::from_str(MESSAGE_HANDLER));
@@ -191,8 +245,8 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     unsafe {
         // The page background shows until the host page paints, as the transparent iframe does upstream.
         view.setValue_forKey(Some(no), &NSString::from_str("drawsBackground"));
-        view.setInspectable(true);
     }
+    set_inspectable(&view);
 
     let url = objc2_foundation::NSURL::URLWithString(&NSString::from_str(&url)).expect("host page URL");
     let request = objc2_foundation::NSURLRequest::requestWithURL(&url);
@@ -214,6 +268,18 @@ fn web_view(resources: Rc<Resources>, url: String) -> View {
     view
 }
 
+/// Lets Safari's Web Inspector attach to `view`. WKWebView has `setInspectable:` from macOS 13.3 (WKWebView.h), and the
+/// app runs from 13.0, where the message raises an unrecognized selector exception that ends the app (rscode#351,
+/// rscode#353); there the view stays inspectable through `open_inspector` only.
+fn set_inspectable(view: &NSObject) {
+    if !view.respondsToSelector(sel!(setInspectable:)) {
+        return;
+    }
+    // SAFETY: the object answers `setInspectable:`, WKWebView's `- (void)setInspectable:(BOOL)`; a view is on the main
+    // thread (`web_view` holds a MainThreadMarker).
+    unsafe { msg_send![view, setInspectable: true] }
+}
+
 impl Drop for Native {
     fn drop(&mut self) {
         // SAFETY: the view is alive in its own drop, on the main thread.
@@ -221,7 +287,7 @@ impl Drop for Native {
         // SAFETY: removing a handler name is valid whether or not it is still registered.
         unsafe { content.removeScriptMessageHandlerForName(&NSString::from_str(MESSAGE_HANDLER)) };
         // GPUI detaches an element's view as the element drops, after this.
-        if self.element.is_none() {
+        if self.window.is_none() {
             self.release_keyboard();
             self.view.removeFromSuperview();
         }
@@ -229,7 +295,7 @@ impl Drop for Native {
 }
 
 /// Shows `view` over `bounds`, in GPUI window coordinates.
-pub fn place(view: &NSView, window: &Window, bounds: Bounds<Pixels>) {
+pub fn place(view: &NSView, window: &Window, bounds: Bounds<Pixels>, _cx: &mut App) {
     let parent = gpui_view(window);
     let (x, width, height) = (f64::from(f32::from(bounds.origin.x)), f64::from(f32::from(bounds.size.width)), f64::from(f32::from(bounds.size.height)));
     let top = f64::from(f32::from(bounds.origin.y));
@@ -306,8 +372,8 @@ impl ClipView {
 
     /// Shows the clip over `bounds` in GPUI window coordinates, its webview at `webview` (relative to the clip's
     /// origin, as `hit_rects` are).
-    pub fn place(&self, webview: &WKWebView, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>) {
-        place(self, window, bounds);
+    pub fn place(&self, webview: &WKWebView, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, cx: &mut App) {
+        place(self, window, bounds, cx);
         let frame = ns_rect(webview_frame);
         if webview.frame() != frame {
             webview.setFrame(frame);
@@ -387,7 +453,7 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "CodeGpuiWebviewMessageHandler"]
-    #[ivars = Rc<Resources>]
+    #[ivars = MessageState]
     struct MessageHandler;
 
     // SAFETY: the superclass is NSObject, which implements NSObjectProtocol.
@@ -397,17 +463,30 @@ define_class!(
     unsafe impl WKScriptMessageHandler for MessageHandler {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
+            // SAFETY: WebKit passes a valid message; `frameInfo` and its `request` are retained objects it keeps alive.
+            let (main_frame, url) = unsafe {
+                let frame = message.frameInfo();
+                (frame.isMainFrame(), frame.request().URL())
+            };
+            if !main_frame || !url.and_then(|url| url.absoluteString()).is_some_and(|url| is_host_page(&self.ivars().origin, &url.to_string())) {
+                return;
+            }
             // SAFETY: WebKit passes a valid message; `body` returns a retained object.
             let body = unsafe { message.body() };
             let Ok(text) = body.downcast::<NSString>() else { return };
-            self.ivars().receive(&text.to_string());
+            self.ivars().resources.receive(&text.to_string());
         }
     }
 );
 
+struct MessageState {
+    resources: Rc<Resources>,
+    origin: url::Url,
+}
+
 impl MessageHandler {
-    fn new(mtm: MainThreadMarker, resources: Rc<Resources>) -> Retained<Self> {
-        let this = Self::alloc(mtm).set_ivars(resources);
+    fn new(mtm: MainThreadMarker, resources: Rc<Resources>, origin: url::Url) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(MessageState { resources, origin });
         // SAFETY: `init` of NSObject on the object allocated above, whose ivars are set.
         unsafe { msg_send![super(this), init] }
     }
@@ -455,6 +534,7 @@ impl SchemeHandler {
         // SAFETY: WebKit passes a valid task, on the main thread.
         let request = unsafe { task.request() };
         let Some(url) = request.URL() else { return respond(task, (404, Vec::new(), Vec::new())) };
+        let scheme = url.scheme().map(|scheme| scheme.to_string().to_ascii_lowercase()).unwrap_or_default();
         let host = url.host().map(|host| host.to_string().to_ascii_lowercase()).unwrap_or_default();
         let path = url.path().map(|path| path.to_string()).unwrap_or_default();
         let query = url.query().map(|query| crate::uri::percent_decode(&query.to_string())).unwrap_or_default();
@@ -467,7 +547,7 @@ impl SchemeHandler {
             let Some(task) = this.ivars().tasks.borrow_mut().remove(&key) else { return };
             respond(&task, response);
         };
-        if !state.resources.serve(&host, &path, &query, range, answer) {
+        if !state.resources.serve(&scheme, &host, &path, &query, range, answer) {
             self.fetch(task, key);
         }
     }
@@ -543,4 +623,28 @@ extern "C-unwind" fn handles_url_scheme(class: &AnyClass, selector: Sel, scheme:
     // SAFETY: the original implementation of the same method.
     let original: extern "C-unwind" fn(&AnyClass, Sel, &NSString) -> Bool = unsafe { std::mem::transmute(original) };
     original(class, selector, scheme)
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2::runtime::NSObject;
+    use objc2::{ClassType, sel};
+    use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
+    use objc2_web_kit::WKWebView;
+
+    use super::set_inspectable;
+
+    /// WKWebView on macOS 13.0 to 13.2 has no `setInspectable:`, as a plain NSObject has none: the message would raise
+    /// and abort the test (rscode#351, rscode#353).
+    #[test]
+    fn set_inspectable_skips_a_view_without_the_selector() {
+        set_inspectable(&NSObject::new());
+    }
+
+    /// The check keeps remote inspection on from macOS 13.3, where WKWebView has the selector.
+    #[test]
+    fn web_view_has_set_inspectable_from_macos_13_3() {
+        let from_13_3 = NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(NSOperatingSystemVersion { majorVersion: 13, minorVersion: 3, patchVersion: 0 });
+        assert_eq!(WKWebView::class().instance_method(sel!(setInspectable:)).is_some(), from_13_3);
+    }
 }

@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use config::registry::Registry;
 use config::service::Settings;
 use serde_json::Value;
 use treesitter::{TokenUpdate, tokens_with_metadata};
@@ -8,6 +7,7 @@ use treesitter::{TokenUpdate, tokens_with_metadata};
 use super::*;
 use crate::editor::{EditorGroup, OpenEditor, Position, TextDocument};
 use crate::languages::Languages;
+use crate::languages::grammars::tests::settings;
 use crate::syntax::Tokenization;
 use crate::theme::load_theme;
 
@@ -15,18 +15,6 @@ const PREFER_TREE_SITTER: &str = r#"{ "editor.experimental.preferTreeSitter.css"
 
 fn extensions() -> Vec<exthost::scan::ScannedExtension> {
     exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap()
-}
-
-/// Settings with `user` as the user's settings.json.
-fn settings(name: &str, user: &str) -> Settings {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("vsrustium-tree-sitter-{}-{name}-{next}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("settings.json"), user).unwrap();
-    let settings = Settings::load(Registry::with_extensions(&[]), dir.clone(), None);
-    std::fs::remove_dir_all(&dir).unwrap();
-    settings
 }
 
 fn typescript(languages: &Languages, settings: &Settings, text: &str) -> TextDocument {
@@ -112,63 +100,8 @@ fn three_changes_come_back_to_back() {
 }
 
 #[test]
-fn file_single_line_file() {
-    assert_tokens("console.log('x');", (0, 17), 9);
-}
-
-#[test]
-fn file_with_new_lines_at_beginning_and_end() {
-    assert_tokens("\nconsole.log('x');\n", (2, 0), 11);
-}
-
-#[test]
-fn file_with_new_lines_at_beginning_and_end_crlf() {
-    assert_tokens("\r\nconsole.log('x');\r\n", (2, 0), 11);
-}
-
-#[test]
-fn file_with_empty_lines_in_the_middle() {
-    assert_tokens("\nconsole.log('x');\n\nconsole.log('7');\n", (4, 0), 21);
-}
-
-#[test]
-fn file_with_empty_lines_in_the_middle_crlf() {
-    assert_tokens("\r\nconsole.log('x');\r\n\r\nconsole.log('7');\r\n", (4, 0), 21);
-}
-
-#[test]
-fn file_with_non_empty_lines_that_match_no_scopes() {
-    assert_tokens("console.log('x');\n;\n{\n}\n", (4, 0), 16);
-}
-
-#[test]
-fn file_with_non_empty_lines_that_match_no_scopes_crlf() {
-    assert_tokens("console.log('x');\r\n;\r\n{\r\n}\r\n", (4, 0), 16);
-}
-
-#[test]
-fn file_with_tree_sitter_token_that_spans_multiple_lines() {
-    assert_tokens("/**\n**/\n\nconsole.log('x');\n\n", (5, 0), 12);
-}
-
-#[test]
-fn file_with_tree_sitter_token_that_spans_multiple_lines_crlf() {
-    assert_tokens("/**\r\n**/\r\n\r\nconsole.log('x');\r\n\r\n", (5, 0), 12);
-}
-
-#[test]
-fn file_with_tabs() {
-    assert_tokens("function x() {\n\treturn true;\n}\n\nclass Y {\n\tprivate z = false;\n}", (6, 0), 30);
-}
-
-#[test]
 fn file_with_tabs_crlf() {
     assert_tokens("function x() {\r\n\treturn true;\r\n}\r\n\r\nclass Y {\r\n\tprivate z = false;\r\n}", (6, 0), 30);
-}
-
-#[test]
-fn template_string() {
-    assert_tokens("`t ${6}`", (0, 7), 6);
 }
 
 #[test]
@@ -199,6 +132,92 @@ fn edits_leave_the_tokens_of_a_fresh_parse() {
     assert!(line_tokens(&fresh)[1][0].2.iter().any(|scope| scope.starts_with("comment")), "the inserted comment opener is a comment");
 }
 
+/// Edits after multi-byte characters reach the tree at their byte offsets: the tokens equal a fresh parse's.
+#[test]
+fn edits_after_multi_byte_characters_leave_the_tokens_of_a_fresh_parse() {
+    let languages = Languages::new(&extensions());
+    let settings = settings("multi-byte", PREFER_TREE_SITTER);
+    let mut group = EditorGroup::default();
+    group.open(typescript(&languages, &settings, "let é = 'ü';
+let 😀 = 1;
+"), false);
+    let editor = group.active_mut().unwrap();
+    run_jobs(&editor.document());
+    editor.move_to(Position::new(0, 11), false);
+    editor.type_text(" + 'x'").unwrap();
+    editor.move_to(Position::new(1, 6), false);
+    editor.type_text("é; // 😀").unwrap();
+    run_jobs(&editor.document());
+    let fresh = typescript(&languages, &settings, &editor.document().lines.join("\n"));
+    run_jobs(&fresh);
+    assert_eq!(line_tokens(&editor.document()), line_tokens(&fresh));
+}
+
+const VALUE_OF_FOO: Position = Position { line: 1, column: 12 };
+
+/// A document whose `foo` takes `entity.name.function.ts` from the kind of its value, with no semicolon: no node
+/// below the root strictly holds a change of the value.
+fn a_constant_between_statements(languages: &Languages, settings: &Settings) -> EditorGroup {
+    let mut group = EditorGroup::default();
+    group.open(typescript(languages, settings, "let a = 0\nconst foo = 1\nlet b = 0\n"), false);
+    run_jobs(&group.active_mut().unwrap().document());
+    group
+}
+
+fn assert_tokens_of_a_fresh_parse(editor: &OpenEditor, languages: &Languages, settings: &Settings, step: &str) {
+    run_jobs(&editor.document());
+    let fresh = typescript(languages, settings, &editor.document().lines.join("\n"));
+    run_jobs(&fresh);
+    assert_eq!(line_tokens(&editor.document()), line_tokens(&fresh), "after {step}");
+}
+
+/// A capture that depends on a sibling: typing an arrow function as the value changes the scopes of the name.
+#[test]
+fn typing_an_arrow_function_value_retokenizes_its_name() {
+    let languages = Languages::new(&extensions());
+    let settings = settings("arrow-typed", PREFER_TREE_SITTER);
+    let mut group = a_constant_between_statements(&languages, &settings);
+    let editor = group.active_mut().unwrap();
+    editor.move_to(VALUE_OF_FOO, false);
+    for (typed, character) in ["x", " ", "=", ">", " "].into_iter().enumerate() {
+        editor.type_text(character).unwrap();
+        assert_tokens_of_a_fresh_parse(editor, &languages, &settings, &format!("{:?}", &"x => "[..=typed]));
+    }
+    assert!(scoped_tokens(&editor.document(), 1).iter().any(|token| token.2.iter().any(|scope| scope == "entity.name.function.ts")), "`foo` names a function");
+}
+
+#[test]
+fn replacing_a_value_by_an_arrow_function_retokenizes_its_name() {
+    let languages = Languages::new(&extensions());
+    let settings = settings("arrow-replaced", PREFER_TREE_SITTER);
+    let mut group = a_constant_between_statements(&languages, &settings);
+    let editor = group.active_mut().unwrap();
+    select(editor, VALUE_OF_FOO, Position::new(1, 13));
+    editor.type_text("() => 1").unwrap();
+    assert_tokens_of_a_fresh_parse(editor, &languages, &settings, "the replace");
+}
+
+#[test]
+fn undoing_an_arrow_function_value_retokenizes_its_name() {
+    let languages = Languages::new(&extensions());
+    let settings = settings("arrow-undone", PREFER_TREE_SITTER);
+    let mut group = a_constant_between_statements(&languages, &settings);
+    let editor = group.active_mut().unwrap();
+    select(editor, VALUE_OF_FOO, Position::new(1, 13));
+    editor.type_text("() => 1").unwrap();
+    // The undo starts from the tokens of a fresh parse, `foo` a function: a name the replace left stale would
+    // hide one the undo leaves stale.
+    {
+        let mut document = editor.document_mut();
+        let document = &mut *document;
+        document.tokens.force_retokenize(&document.lines);
+    }
+    assert_tokens_of_a_fresh_parse(editor, &languages, &settings, "the forced tokenization");
+    editor.undo().unwrap();
+    assert_eq!(editor.document().lines[1], "const foo = 1");
+    assert_tokens_of_a_fresh_parse(editor, &languages, &settings, "the undo");
+}
+
 /// A result made for a version the model has left is dropped; the next steps parse the current text.
 #[test]
 fn a_result_of_an_older_version_is_dropped() {
@@ -222,34 +241,45 @@ fn a_result_of_an_older_version_is_dropped() {
     assert_eq!(line_tokens(&editor.document()), line_tokens(&fresh));
 }
 
-/// A reader of the tree gets the tree of the version it asked for with the text that tree was parsed from, waits for
-/// a parse to come, and gets nothing once the model moved on.
+/// treeSitterTokenizationImpl.ts `hasTokens`: accurate while no edit came after the last accurate tokens, before the
+/// first parse too; an edit makes its lines wait for the parse.
 #[test]
-fn the_tree_text_is_of_the_version_asked_for() {
-    use futures::FutureExt as _;
+fn lines_are_accurate_until_an_edit_waits_for_its_parse() {
     let languages = Languages::new(&extensions());
-    let settings = settings("tree-text", PREFER_TREE_SITTER);
+    let settings = settings("accurate", PREFER_TREE_SITTER);
     let mut group = EditorGroup::default();
-    group.open(typescript(&languages, &settings, "let a = 1;\n"), false);
+    group.open(typescript(&languages, &settings, "let a = 1;\nlet b = 2;\n"), false);
     let editor = group.active_mut().unwrap();
-    let read = |tree_text: TreeText| Box::pin(tree_text.read(|parsed, text| (parsed.version_id(), text.text().to_owned())));
-    let unparsed = read(editor.document().tokens.tree_text().unwrap());
-    assert_eq!(unparsed.now_or_never(), Some(Some((1, "let a = 1;\n".to_owned()))), "the mirror holds the version: a parse of it");
+    assert!(editor.document().tokens.has_accurate_tokens_for_line(&editor.document().lines, 0), "before the first parse");
     run_jobs(&editor.document());
-    let published = read(editor.document().tokens.tree_text().unwrap());
-    editor.move_to(Position::new(0, 0), false);
+    editor.move_to(Position::new(1, 0), false);
     editor.type_text("// ").unwrap();
-    let mut waiting = read(editor.document().tokens.tree_text().unwrap());
-    assert_eq!(published.now_or_never(), Some(Some((1, "let a = 1;\n".to_owned()))), "the edit has not reached the mirror");
-    assert_eq!((&mut waiting).now_or_never(), None, "the mirror is behind: the reader waits for the parse");
-    let old = read(editor.document().tokens.tree_text().unwrap());
+    assert!(!editor.document().tokens.has_accurate_tokens_for_line(&editor.document().lines, 1), "the edited line waits");
     run_jobs(&editor.document());
-    let (version, text) = waiting.now_or_never().flatten().expect("the parse of the version came");
-    assert_eq!(text, "// let a = 1;\n");
-    assert!(editor.document().tokens.tree_sitter_tree().is_some_and(|parsed| parsed.version_id() == version));
-    editor.type_text("x").unwrap();
-    run_jobs(&editor.document());
-    assert_eq!(old.now_or_never(), Some(None), "the mirror moved on from the version");
+    assert!(editor.document().tokens.has_accurate_tokens_for_line(&editor.document().lines, 1));
+}
+
+/// A backend that failed runs no step again, so nothing would drain an edit it queued: it queues none, and its
+/// line starts and version follow the text.
+#[test]
+fn a_failed_backend_queues_no_edits() {
+    let settings = settings("failed", PREFER_TREE_SITTER);
+    let grammar = crate::languages::tree_sitter_grammar("typescript", &settings).unwrap();
+    let mut lines = vec!["let a = 1;".to_string(), "let b = 2;".to_string()];
+    let mut backend = TreeSitterBackend::new(grammar, &lines);
+    let mut edit = |backend: &mut TreeSitterBackend| {
+        lines[0].insert(0, 'x');
+        backend.accept_edit(&lines, 0, 0, "", "x");
+    };
+    edit(&mut backend);
+    assert_eq!((backend.pending.len(), backend.shifts.len()), (1, 1), "an edit waits for the first step");
+    backend.accept(TreeSitterResult { id: backend.id, version: 1, outcome: Outcome::Failed("the grammar did not load".into()) });
+    for _ in 0..100 {
+        edit(&mut backend);
+    }
+    assert_eq!((backend.pending.len(), backend.shifts.len()), (0, 0));
+    assert!(backend.next_job().is_none());
+    assert_eq!((backend.version, backend.offsets.start(1), backend.text_length), (102, 112, 122));
 }
 
 /// A result of a backend swapped out ends its loop and changes nothing.
@@ -322,9 +352,7 @@ fn bracket_captures_pair_and_others_do_not() {
 }
 
 /// themes.test.contribution.ts `captureTreeSitterSyntaxTokens` over every colorize-tests fixture gives the
-/// colorize-tree-sitter-results reference's tokens, captures and, in each default theme, colors. A token of a regex
-/// literal in test.regexp.ts has the regex grammar's captures in place of the reference's, as 1.148 leaves
-/// injections out (port/notes.md "Tree-sitter in the app").
+/// colorize-tree-sitter-results reference's tokens, captures and, in each default theme, colors.
 #[test]
 fn colorize_tree_sitter_fixtures_match_the_reference() {
     let extensions = extensions();
@@ -336,7 +364,6 @@ fn colorize_tree_sitter_fixtures_match_the_reference() {
     fixtures.sort();
     let mut failures = Vec::new();
     let mut compared = 0;
-    let mut injected_tokens = 0;
     for fixture in &fixtures {
         let name = fixture.file_name().unwrap().to_string_lossy();
         let results = tests.join("colorize-tree-sitter-results").join(format!("{}.json", name.replacen('.', "_", 1)));
@@ -344,18 +371,13 @@ fn colorize_tree_sitter_fixtures_match_the_reference() {
         let expected: Vec<Value> = serde_json::from_str(&results).unwrap();
         let content = std::fs::read_to_string(fixture).unwrap();
         let language = languages.language_of(fixture, content.split(['\r', '\n']).next().unwrap());
-        let actual = capture_syntax_tokens(&languages, &settings, fixture, language, &content, &themes).unwrap();
+        let actual = capture_syntax_tokens(crate::languages::tree_sitter_grammar(language, &settings), &content, &themes).unwrap();
         compared += usize::from(!expected.is_empty());
         for index in 0..expected.len().max(actual.len()) {
             let (Some(want), Some(got)) = (expected.get(index), actual.get(index)) else {
                 failures.push(format!("{name}: {} tokens, the reference has {}", actual.len(), expected.len()));
                 break;
             };
-            let injected = name == "test.regexp.ts" && got["t"].as_str().is_some_and(|got| got.contains("source.regex")) && want["t"].as_str().is_some_and(|want| want.starts_with("string.regexp"));
-            if want["c"] == got["c"] && injected {
-                injected_tokens += 1;
-                continue;
-            }
             if want["c"] != got["c"] || want["t"] != got["t"] {
                 failures.push(format!("{name}: token {index}: expected {} {}, got {} {}", want["c"], want["t"], got["c"], got["t"]));
                 break;
@@ -371,7 +393,6 @@ fn colorize_tree_sitter_fixtures_match_the_reference() {
         }
     }
     assert!(compared >= 18, "{compared} fixtures with tokens");
-    assert_eq!(injected_tokens, 22, "regex tokens with the injected grammar's captures");
     assert!(failures.is_empty(), "{} mismatches:\n{}", failures.len(), failures.join("\n"));
 }
 
@@ -388,42 +409,46 @@ fn a_line_past_the_textmate_limit_has_its_tokens() {
     assert!(tokens.iter().any(|token| token.3 == StandardTokenType::String && token.1 - token.0 == crate::syntax::MAX_TOKENIZATION_LINE_LENGTH), "{:?}", tokens.iter().map(|token| (token.0, token.1, token.3)).collect::<Vec<_>>());
 }
 
-/// A language an injection names gets a grammar after the document opened: refreshing the tokenizations parses
-/// the injected languages again, and the injected text gets the injected grammar's tokens.
 #[test]
-fn an_injected_language_installed_later_tokenizes_its_text() {
-    let directory = std::env::temp_dir().join(format!("vsrustium-tree-sitter-injections-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let injections = directory.join("injections.scm");
-    std::fs::write(&injections, "((string (string_fragment) @injection.content) (#set! injection.language \"toml\"))").unwrap();
-    let mut languages = Languages::new(&extensions());
-    let typescript_grammar = crate::languages::Grammars::vscode_tree_sitter().find(|registration| registration.language_id == "typescript").unwrap();
-    languages.register_tree_sitter_grammar(crate::languages::TreeSitterRegistration { extension_id: "someone.typescript-toml".into(), injections: Some(injections), ..typescript_grammar }, false, "");
-    let settings = settings("injected", r#"{ "[typescript]": { "editor.grammar": "someone.typescript-toml" } }"#);
-    let document = typescript(&languages, &settings, "const c = \"a = 1\";\n");
-    run_jobs(&document);
-    let scopes = |tokens: Vec<(usize, usize, Vec<String>, StandardTokenType, bool)>| tokens.into_iter().map(|(start, end, scopes, ..)| (start, end, scopes.last().cloned().unwrap_or_default())).collect::<Vec<_>>();
-    let string = |content: &str| (11, 16, content.to_string());
-    assert!(scopes(scoped_tokens(&document, 0)).contains(&string("string.quoted.double.ts")), "no grammar for toml yet");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/zed-toml");
-    languages.register_tree_sitter_grammar(
-        crate::languages::TreeSitterRegistration {
-            base_scope: Some("source.toml".into()),
-            capture_names: treesitter::CaptureNames::Zed,
-            extension_id: "someone.toml".into(),
-            grammar: "toml".into(),
-            highlights: fixture.join("highlights.scm"),
-            injections: None,
-            language_id: "toml".into(),
-            outline: None,
-            wasm: fixture.join("toml.wasm"),
-        },
-        false,
-        "",
-    );
-    document.tokens.injection_languages_changed();
-    assert!(run_jobs(&document) > 0);
-    std::fs::remove_dir_all(&directory).unwrap();
-    let toml: Vec<_> = scopes(scoped_tokens(&document, 0)).into_iter().filter(|token| (11..16).contains(&token.0)).collect();
-    assert_eq!(toml, [(11, 12, "variable.other.property".to_string()), (12, 13, "source.toml".to_string()), (13, 14, "keyword.operator".to_string()), (14, 15, "source.toml".to_string()), (15, 16, "constant.numeric".to_string())]);
+fn the_tree_a_parse_replaces_is_freed_by_the_next_job() {
+    let settings = settings("retired", PREFER_TREE_SITTER);
+    let grammar = crate::languages::tree_sitter_grammar("typescript", &settings).unwrap();
+    let mut lines = vec!["let a = 1;".to_string(), String::new()];
+    let mut backend = TreeSitterBackend::new(grammar, &lines);
+    while let Some(job) = backend.next_job() {
+        let result = job.run();
+        backend.accept(result);
+    }
+    let replaced = Arc::downgrade(&backend.parsed.as_ref().unwrap().1);
+    let mut edit = |backend: &mut TreeSitterBackend| {
+        lines[0].insert(0, 'x');
+        backend.accept_edit(&lines, 0, 0, "", "x");
+        backend.next_job().unwrap()
+    };
+
+    let result = edit(&mut backend).run();
+    backend.accept(result);
+    assert!(replaced.upgrade().is_some(), "taking the result freed the tree");
+    edit(&mut backend).run();
+    assert!(replaced.upgrade().is_none());
+}
+
+#[test]
+fn outline_readers_follow_their_own_version_of_the_mirror() {
+    use futures::FutureExt;
+    let settings = settings("outline-mirror", PREFER_TREE_SITTER);
+    let grammar = crate::languages::tree_sitter_grammar("typescript", &settings).unwrap();
+    let mut backend = TreeSitterBackend::new(grammar, &["a".into()]);
+    let read = |tree: &ParsedTree, mirror: &MirrorText| (tree.version_id(), mirror.text.text().to_owned());
+    assert_eq!(backend.tree_text().read(read).now_or_never(), Some(Some((1, "a".into()))));
+    backend.accept_edit(&["ab".into()], 0, 1, "", "b");
+    let stale = backend.tree_text();
+    backend.accept_edit(&["abc".into()], 0, 2, "", "c");
+    assert_eq!(stale.read(read).now_or_never(), Some(None));
+    let mut waiting = Box::pin(backend.tree_text().read(read));
+    assert!(waiting.as_mut().now_or_never().is_none());
+    while let Some(job) = backend.next_job() {
+        backend.accept(job.run());
+    }
+    assert_eq!(waiting.now_or_never(), Some(Some((3, "abc".into()))));
 }

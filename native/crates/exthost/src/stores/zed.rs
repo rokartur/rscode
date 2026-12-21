@@ -25,7 +25,8 @@ const WASM_API_VERSIONS: (semver::Version, semver::Version) = (semver::Version::
 /// The registry of one zed store.
 #[derive(Clone, Debug)]
 pub struct ZedStore {
-    pub name: String,
+    pub id: String,
+    pub publisher_authority: Option<String>,
     pub url: String,
     pub product_version: String,
 }
@@ -91,7 +92,7 @@ impl ZedStore {
         let mut found = Vec::new();
         if !ids.is_empty() {
             let rows = self.rows(&format!("/extensions/updates?ids={}&{}", ids.iter().map(|id| encode_component(id)).collect::<Vec<_>>().join(","), Self::compatibility()))?;
-            found.extend(rows.iter().filter_map(|row| self.to_extension(row)));
+            found.extend(rows.iter().filter_map(|row| self.to_extension(row)).filter(|extension| ids.iter().any(|id| id.eq_ignore_ascii_case(&extension.name))));
         }
         for info in infos {
             if let (Some(id), Some(version)) = (zed_id(&info.id), &info.version)
@@ -125,7 +126,7 @@ impl ZedStore {
         if !zed_manifest::is_id(id) {
             return Ok(Vec::new());
         }
-        Ok(self.rows(&format!("/extensions/{id}?{}", Self::compatibility()))?.iter().filter_map(|row| self.to_extension(row)).collect())
+        Ok(self.rows(&format!("/extensions/{id}?{}", Self::compatibility()))?.iter().filter_map(|row| self.to_extension(row)).filter(|extension| extension.name.eq_ignore_ascii_case(id)).collect())
     }
 
     /// Whether the URL answers the registry's search as a Zed registry does: Add Store's probe.
@@ -168,7 +169,8 @@ impl ZedStore {
             repository,
             authors,
             provides,
-            store: self.name.clone(),
+            store: self.id.clone(),
+            publisher_authority: self.publisher_authority.clone(),
             store_kind: StoreKind::Zed,
             ..GalleryExtension::default()
         })
@@ -208,7 +210,8 @@ fn is_package(bytes: &[u8]) -> bool {
 
 /// The registry id of `zed.<id>`.
 fn zed_id(id: &str) -> Option<&str> {
-    (StoreKind::of_id(id) == StoreKind::Zed).then(|| &id[ID_PREFIX.len()..])
+    let (prefix, name) = id.split_once('.')?;
+    (prefix.eq_ignore_ascii_case(zed_manifest::PUBLISHER) && zed_manifest::is_id(name)).then_some(name)
 }
 
 /// A schema this host reads and a wasm API it offers; a package without wasm (a theme) runs anywhere.

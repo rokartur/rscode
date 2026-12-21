@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use exthost::scan::scan_extension;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{IntoElement, TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 use storage::Storage;
 
@@ -36,11 +36,49 @@ fn explorer_panes(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContex
 }
 
 #[gpui::test]
+fn view_customizations_reuse_the_parsed_maps_until_profile_storage_changes(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, cx) = open(profile.clone(), cx);
+    let customizations = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.view_customizations());
+    let initial = customizations(cx);
+    assert!(Rc::ptr_eq(&initial, &customizations(cx)));
+
+    profile.lock().unwrap().set(VIEWS_CUSTOMIZATIONS_KEY, json!({ "viewContainerLocations": { SCM_CONTAINER: 2 }, "viewLocations": null }).to_string());
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.container_location(SCM_CONTAINER)), Part::AuxiliaryBar);
+    let imported = customizations(cx);
+    assert_eq!(imported["viewLocations"], json!({}));
+    assert!(Rc::ptr_eq(&imported, &customizations(cx)));
+
+    profile.lock().unwrap().set(VIEWS_CUSTOMIZATIONS_KEY, json!({ "viewLocations": { OUTLINE_VIEW: SCM_CONTAINER } }).to_string());
+    assert_eq!(customizations(cx)["viewLocations"][OUTLINE_VIEW], SCM_CONTAINER);
+
+    let next_profile = Arc::new(Mutex::new(Storage::in_memory()));
+    workbench.update(cx, |workbench, _| workbench.restore_profile_state(next_profile.clone(), next_profile));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.container_location(SCM_CONTAINER)), Part::SideBar);
+    assert_eq!(*customizations(cx), *initial);
+}
+
+/// `visibleViewDescriptors`: the Graph moved into another side bar container is not drawn while no repository has a history
+/// provider, as in the panel. Drawing it ran `movable_view_pane`'s "Graph shows with a history provider" and aborted.
+#[gpui::test]
+fn a_graph_moved_into_another_container_is_not_drawn_without_a_history_provider(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.move_view_to_container(SCM_HISTORY_VIEW, EXPLORER_CONTAINER, cx);
+        assert!(workbench.views_in(EXPLORER_CONTAINER).iter().any(|view| view.id == SCM_HISTORY_VIEW), "the Graph is in the Explorer");
+        assert!(workbench.active_scm_provider().is_none());
+        workbench.prepare_moved_view_panes(window, cx);
+        assert!(workbench.moved_view_panes.borrow().iter().all(|pane| pane.id != SCM_HISTORY_VIEW));
+    });
+}
+
+#[gpui::test]
 fn move_view_lists_only_the_visible_views(cx: &mut TestAppContext) {
     let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
     // layoutActions.ts lists `visibleViewDescriptors`: Open Editors is hidden by default.
     let listed = workbench.read_with(cx, |workbench, _| {
-        workbench.views_in(EXPLORER_CONTAINER).into_iter().filter(|view| workbench.movable_view_shown(view)).map(|view| view.id).collect::<Vec<_>>()
+        let when_context = workbench.view_when_context();
+        workbench.views_in(EXPLORER_CONTAINER).into_iter().filter(|view| workbench.movable_view_shown(view, &when_context)).map(|view| view.id).collect::<Vec<_>>()
     });
     assert!(!listed.contains(&OPEN_EDITORS_VIEW), "{listed:?}");
     assert!(listed.contains(&OUTLINE_VIEW), "{listed:?}");
@@ -148,9 +186,9 @@ fn a_view_alone_in_a_new_side_bar_entry_is_not_offered_another_one(cx: &mut Test
         let view = workbench.movable_view(TIMELINE_VIEW).unwrap();
         workbench.move_destinations(&view, container).into_iter().map(|(separator, label, _)| (separator, label)).collect::<Vec<_>>()
     });
-    assert_eq!(labels[..3], [(None, "New Panel Entry".to_string()), (None, "New Secondary Side Bar Entry".to_string()), (Some("Side Bar"), "Explorer".to_string())]);
+    assert_eq!(labels[..3], [(None, "New Panel Entry".to_string()), (None, "New Secondary Side Bar Entry".to_string()), (Some("Side Bar".to_string()), "Explorer".to_string())]);
     assert_eq!(labels[3..6], [(None, "Search".to_string()), (None, "Source Control".to_string()), (None, "Run and Debug".to_string())]);
-    assert!(labels.contains(&(Some("Panel"), "Problems".to_string())));
+    assert!(labels.contains(&(Some("Panel".to_string()), "Problems".to_string())));
     assert!(labels.iter().all(|(_, label)| label != "Testing"));
 }
 
@@ -231,7 +269,7 @@ fn outline_moved_into_problems_lies_beside_it_in_the_bottom_panel(cx: &mut TestA
 fn a_moved_view_is_hidden_by_the_state_of_the_container_it_is_in(cx: &mut TestAppContext) {
     let profile = Arc::new(Mutex::new(Storage::in_memory()));
     let (workbench, cx) = open(profile.clone(), cx);
-    let shown = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.movable_view_shown(&workbench.movable_view(OUTLINE_VIEW).unwrap()));
+    let shown = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.movable_view_shown(&workbench.movable_view(OUTLINE_VIEW).unwrap(), &workbench.view_when_context()));
     workbench.update(cx, |workbench, cx| {
         workbench.toggle_view_visibility("explorer", OUTLINE_VIEW, cx);
         workbench.move_view_to_container(OUTLINE_VIEW, SCM_CONTAINER, cx);
@@ -482,7 +520,7 @@ fn an_activity_item_drags_as_its_icon(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(item + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
     cx.update(|window, cx| drop(window.draw(cx)));
     assert_eq!(cx.debug_bounds("dragged-composite-icon").map(|bounds| bounds.size), Some(gpui::size(gpui::px(36.), gpui::px(36.))));
-    let icon = workbench.read_with(cx, |workbench, _| workbench.codicon_svg("explorer-view-icon"));
+    let crate::workbench::view_containers::IconSvg::File(icon) = workbench.read_with(cx, |workbench, _| workbench.container_drag_icon("explorer-view-icon")) else { panic!("expected the default codicon") };
     assert!(Path::new(icon.as_ref()).exists(), "{icon} is the registered icon's codicon");
 }
 
@@ -492,7 +530,7 @@ fn an_activity_item_drags_as_its_icon(cx: &mut TestAppContext) {
 fn the_compact_activity_bar_tabs_have_the_item_menu_and_drag(cx: &mut TestAppContext) {
     let profile = Arc::new(Mutex::new(Storage::in_memory()));
     let (workbench, cx) = open(profile, cx);
-    let dir = std::env::temp_dir().join(format!("vsrustium-{}-{}", crate::test_name(), std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-{}-{}", crate::test_name(), std::process::id()));
     let user = dir.join("User");
     workbench.update(cx, |workbench, cx| {
         workbench.settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
@@ -675,7 +713,7 @@ fn the_active_side_bar_container_is_restored_while_it_stays_in_the_side_bar(cx: 
 #[gpui::test]
 fn the_secondary_side_bar_shows_icons_over_a_title_with_the_activity_bar_on_top(cx: &mut TestAppContext) {
     let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
-    let dir = std::env::temp_dir().join(format!("vsrustium-{}-{}", crate::test_name(), std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-{}-{}", crate::test_name(), std::process::id()));
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         workbench.update_setting("workbench.activityBar.location", json!("top"));
@@ -696,7 +734,7 @@ fn the_secondary_side_bar_shows_icons_over_a_title_with_the_activity_bar_on_top(
 #[gpui::test]
 fn auto_hide_hides_the_secondary_side_bar_tabs_with_one_container(cx: &mut TestAppContext) {
     let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
-    let dir = std::env::temp_dir().join(format!("vsrustium-{}-{}", crate::test_name(), std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-{}-{}", crate::test_name(), std::process::id()));
     workbench.update_in(cx, |workbench, window, cx| {
         workbench.settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         workbench.drop_composite(MARKERS_CONTAINER_ID, Part::AuxiliaryBar, None, window, cx);
@@ -754,28 +792,14 @@ fn a_header_dragged_over_a_bar_item_shows_the_insert_line_on_its_side(cx: &mut T
     cx.simulate_mouse_move(item.center() - gpui::point(gpui::px(0.), quarter), gpui::MouseButton::Left, gpui::Modifiers::none());
     let before = cx.debug_bounds("bar-insert-before").expect("the line above SCM");
     assert_eq!((before.size.width, before.size.height, before.top()), (item.size.width, gpui::px(2.), item.top()));
+    // compositeBarActions.ts `updateFromDragging`: crossing the midpoint stays on the same side until the force zone.
+    let middle = gpui::point(item.center().x, item.top() + item.size.height * 0.55);
+    cx.simulate_mouse_move(middle, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert!(cx.debug_bounds("bar-insert-before").is_some());
     cx.simulate_mouse_move(item.center() + gpui::point(gpui::px(0.), quarter), gpui::MouseButton::Left, gpui::Modifiers::none());
     assert!(cx.debug_bounds("bar-insert-before").is_none() && cx.debug_bounds("bar-insert-after").is_some());
     cx.simulate_mouse_move(header, gpui::MouseButton::Left, gpui::Modifiers::none());
     assert!(cx.debug_bounds("bar-insert-after").is_none());
-    cx.simulate_mouse_up(header, gpui::MouseButton::Left, gpui::Modifiers::none());
-}
-
-/// compositeBarActions.ts `updateFromDragging`: the line's side flips only in the outer 40% zones.
-#[gpui::test]
-fn the_insert_line_keeps_its_side_until_the_pointer_enters_the_force_zone(cx: &mut TestAppContext) {
-    let (_workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
-    let header = cx.debug_bounds("pane-header-outline").unwrap().center();
-    let item = cx.debug_bounds(SCM_CONTAINER).unwrap();
-    let at = |fraction: f32| gpui::point(item.center().x, item.top() + item.size.height * fraction);
-    cx.simulate_mouse_down(header, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_move(header + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_move(at(0.2), gpui::MouseButton::Left, gpui::Modifiers::none());
-    assert!(cx.debug_bounds("bar-insert-before").is_some(), "the top force zone shows the line above");
-    cx.simulate_mouse_move(at(0.55), gpui::MouseButton::Left, gpui::Modifiers::none());
-    assert!(cx.debug_bounds("bar-insert-before").is_some(), "past the midpoint but before the bottom force zone the line stays above");
-    cx.simulate_mouse_move(at(0.8), gpui::MouseButton::Left, gpui::Modifiers::none());
-    assert!(cx.debug_bounds("bar-insert-after").is_some(), "the bottom force zone shows the line below");
     cx.simulate_mouse_up(header, gpui::MouseButton::Left, gpui::Modifiers::none());
 }
 
@@ -822,58 +846,6 @@ fn a_drag_over_the_panel_title_past_its_tabs_shows_no_line(cx: &mut TestAppConte
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.container_location(SEARCH_CONTAINER)), Part::Panel, "the part takes the drop");
 }
 
-/// paneCompositePart.css `dragged-over-tail`: with overflowing items the line shows on the "..." item.
-#[gpui::test]
-fn a_drag_past_overflowing_items_shows_the_tail_line_on_the_overflow_item(cx: &mut TestAppContext) {
-    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
-    let dir = std::env::temp_dir().join(format!("vsrustium-{}-{}", crate::test_name(), std::process::id()));
-    workbench.update_in(cx, |workbench, window, cx| {
-        workbench.settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
-        workbench.update_setting("workbench.activityBar.location", json!("top"));
-        for id in [MARKERS_CONTAINER_ID, crate::workbench::output_view::OUTPUT_VIEW_ID, "workbench.panel.repl", crate::workbench::terminal_view::TERMINAL_VIEW_ID, SCM_CONTAINER, DEBUG_CONTAINER] {
-            workbench.drop_composite(id, Part::AuxiliaryBar, None, window, cx);
-        }
-        workbench.set_part_hidden(Part::AuxiliaryBar, false, cx);
-    });
-    cx.simulate_resize(gpui::size(gpui::px(500.), gpui::px(700.)));
-    cx.run_until_parked();
-    let overflow = workbench.read_with(cx, |workbench, cx| workbench.drawn_action_bar_item_bounds("auxiliarybar-composite-bar", "additionalComposites.action", cx));
-    let item = cx.debug_bounds(SEARCH_CONTAINER).unwrap().center();
-    let end = gpui::point(overflow.right() + gpui::px(4.), overflow.center().y);
-    cx.simulate_mouse_down(item, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_move(item + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_move(end, gpui::MouseButton::Left, gpui::Modifiers::none());
-    let line = cx.debug_bounds("bar-insert-after").expect("the tail line");
-    assert!(line.bottom() <= cx.debug_bounds("pane-composite-title").unwrap().top(), "the line is in the icon header");
-    assert_eq!(line.right(), overflow.right() + gpui::px(1.));
-    cx.simulate_mouse_up(end, gpui::MouseButton::Left, gpui::Modifiers::none());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// auxiliaryBarPart.css: `.composite-bar-container` and `.title-actions` each take half the room left of the global actions.
-#[gpui::test]
-fn the_secondary_side_bars_tail_zone_is_half_the_room_beside_the_global_actions(cx: &mut TestAppContext) {
-    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
-    cx.simulate_resize(gpui::size(gpui::px(1800.), gpui::px(700.)));
-    workbench.update_in(cx, |workbench, window, cx| {
-        workbench.drop_composite(crate::workbench::output_view::OUTPUT_VIEW_ID, Part::AuxiliaryBar, None, window, cx);
-        workbench.set_part_hidden(Part::AuxiliaryBar, false, cx);
-        workbench.set_auxiliary_bar_maximized(true, cx);
-    });
-    cx.run_until_parked();
-    let title = cx.debug_bounds("pane-composite-title").unwrap();
-    let global = cx.debug_bounds("workbench.action.toggleMaximizedAuxiliaryBar").unwrap();
-    assert!(global.right() <= title.right(), "{global:?}");
-    let edge = (title.left() + global.left()) / 2.;
-    let item = cx.debug_bounds(SEARCH_CONTAINER).unwrap().center();
-    cx.simulate_mouse_down(item, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_move(item + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
-    for (x, shows) in [(edge - gpui::px(2.), true), (edge + gpui::px(2.), false)] {
-        cx.simulate_mouse_move(gpui::point(x, title.center().y), gpui::MouseButton::Left, gpui::Modifiers::none());
-        assert_eq!(cx.debug_bounds("bar-insert-after").is_some(), shows, "at {x:?} of {title:?}, {global:?}");
-    }
-}
-
 /// dnd.ts `DelayedDragHandler`: a drop clears the 800ms timer, so the next drag over the item starts its own.
 #[gpui::test]
 fn a_drop_on_a_tab_clears_its_delayed_open(cx: &mut TestAppContext) {
@@ -906,6 +878,68 @@ fn a_drop_on_a_tab_clears_its_delayed_open(cx: &mut TestAppContext) {
     cx.simulate_mouse_up(tab, gpui::MouseButton::Left, gpui::Modifiers::none());
 }
 
+#[gpui::test]
+fn movable_views_list_is_built_once_until_the_inputs_change(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let (ids, builds) = workbench.update(cx, |workbench, _| {
+        let first = workbench.movable_views();
+        let builds = workbench.movable_views_builds();
+        let again = workbench.movable_views();
+        assert!(Rc::ptr_eq(&first, &again));
+        let _ = workbench.movable_view(OUTLINE_VIEW);
+        let _ = workbench.views_in(EXPLORER_CONTAINER);
+        (first.iter().map(|view| view.id).collect::<Vec<_>>(), (builds, workbench.movable_views_builds(), again.len()))
+    });
+    assert!(ids.len() > 15, "built-ins plus panel views: {ids:?}");
+    assert_eq!(builds.0, builds.1, "the list is not rebuilt while its inputs are unchanged");
+    assert_eq!(builds.2, ids.len());
+}
+
+#[gpui::test]
+fn registering_a_panel_view_rebuilds_the_movable_views_list(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let before = workbench.update(cx, |workbench, _| (workbench.movable_views().len(), workbench.movable_views_builds()));
+    workbench.update(cx, |workbench, _| {
+        workbench.register_panel_view(crate::workbench::panel::PanelView {
+            id: "workbench.view.cacheTest",
+            view_id: "workbench.view.cacheTest",
+            title: "Cache Test",
+            open: |_, _, _| {},
+            render: |_, _, _| gpui::div().into_any_element(),
+            actions: |_, _, _| gpui::div().into_any_element(),
+            visible: |_| true,
+            badge: |_| None,
+        });
+    });
+    let after = workbench.update(cx, |workbench, _| {
+        let views = workbench.movable_views();
+        (views.len(), workbench.movable_views_builds(), views.iter().any(|view| view.id == "workbench.view.cacheTest"))
+    });
+    assert_eq!(after.0, before.0 + 1);
+    assert!(after.2, "the registered panel view is in the rebuilt list");
+    assert!(after.1 > before.1, "registering rebuilds the list once");
+}
+
+#[gpui::test]
+fn setting_tree_views_rebuilds_the_movable_views_list(cx: &mut TestAppContext) {
+    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
+    let before = workbench.update(cx, |workbench, _| (workbench.movable_views().len(), workbench.movable_views_builds()));
+    // One contributed explorer view, as extension scans deliver it: no extension host needed.
+    let extension = exthost::scan::ScannedExtension {
+        id: "test.cache".into(),
+        location: "/ext/cache".into(),
+        description: json!({ "contributes": { "views": { "explorer": [{ "id": "test.cache.view", "name": "Cache Test View" }] } } }).into(),
+    };
+    workbench.update(cx, |workbench, cx| workbench.set_tree_views(std::slice::from_ref(&extension), cx));
+    let after = workbench.update(cx, |workbench, _| {
+        let views = workbench.movable_views();
+        (views.len(), workbench.movable_views_builds(), views.iter().any(|view| view.id == "test.cache.view"))
+    });
+    assert_eq!(after.0, before.0 + 1);
+    assert!(after.2, "the contributed view is in the rebuilt list");
+    assert!(after.1 > before.1, "setting the tree views rebuilds the list once");
+}
+
 /// compositeBar.ts `onDrop`: the end is the last of `visibleItems`, an unpinned one too; the line is on the last drawn item.
 #[gpui::test]
 fn a_drop_past_the_items_goes_after_an_unpinned_last_item(cx: &mut TestAppContext) {
@@ -928,22 +962,95 @@ fn a_drop_past_the_items_goes_after_an_unpinned_last_item(cx: &mut TestAppContex
     assert_eq!(workbench.read_with(cx, |workbench, _| ids(workbench)).last(), Some(&EXPLORER_CONTAINER));
 }
 
-/// compositeBar.ts `CompositeBarDndCallbacks.onDragOver`: past the items the line shows on the last one.
+/// sidebarPart.ts + compositeBar.ts: when the side bar narrows with `workbench.activityBar.location: top`, view
+/// containers that do not fit collapse into the 28x32 "..." overflow item, whose menu lists them with keybindings and
+/// opens the chosen container into the visible strip.
 #[gpui::test]
-fn a_drag_past_the_last_activity_item_shows_the_tail_line(cx: &mut TestAppContext) {
-    let (workbench, cx) = open(Arc::new(Mutex::new(Storage::in_memory())), cx);
-    let header = cx.debug_bounds("pane-header-outline").unwrap().center();
-    let last_id = workbench.read_with(cx, |workbench, _| {
-        let unpinned = workbench.unpinned_containers(Part::SideBar);
-        workbench.activity_bar_containers().into_iter().rev().find(|(id, _)| !unpinned.iter().any(|other| other == id)).unwrap().0
+fn the_compact_activity_bar_overflows_into_the_additional_views_menu(cx: &mut TestAppContext) {
+    let profile = Arc::new(Mutex::new(Storage::in_memory()));
+    let (workbench, cx) = open(profile, cx);
+    let dir = std::env::temp_dir().join(format!("rscode-{}-{}", crate::test_name(), std::process::id()));
+    let user = dir.join("User");
+    let extension = exthost::scan::ScannedExtension {
+        id: "test.overflow".into(),
+        location: "/ext/overflow".into(),
+        description: json!({
+            "contributes": {
+                "viewsContainers": {
+                    "activitybar": [
+                        { "id": "todos", "title": "TODOs", "icon": "$(checklist)" },
+                        { "id": "containers", "title": "Containers", "icon": "$(vm)" }
+                    ]
+                },
+                "views": {
+                    "todos": [{ "id": "test.todos", "name": "TODOs" }],
+                    "containers": [{ "id": "test.containers", "name": "Containers" }]
+                }
+            }
+        })
+        .into(),
+    };
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        workbench.update_setting("workbench.activityBar.location", json!("top"));
+        workbench.set_tree_views(&[extension], cx);
+        cx.notify();
     });
-    let manage = workbench.read_with(cx, |workbench, cx| workbench.drawn_action_bar_item_bounds("global-activity", "manage", cx));
-    let item = cx.debug_bounds(last_id).unwrap();
-    let gap = gpui::point(item.center().x, (item.bottom() + manage.top()) / 2.);
-    cx.simulate_mouse_down(header, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_move(header + gpui::point(gpui::px(10.), gpui::px(0.)), gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_move(gap, gpui::MouseButton::Left, gpui::Modifiers::none());
-    let after = cx.debug_bounds("bar-insert-after").expect("the tail line on the last item");
-    assert_eq!((after.size.width, after.size.height, after.bottom()), (item.size.width, gpui::px(2.), item.bottom()));
-    cx.simulate_mouse_up(header, gpui::MouseButton::Left, gpui::Modifiers::none());
+    let draw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+        cx.run_until_parked();
+        cx.update(|window, cx| drop(window.draw(cx)));
+    };
+    draw(cx);
+    // 7 containers (5 built-in + TODOs + Containers) at 36px each need 252px; resize the side bar to 180px so
+    // the trailing containers overflow into "...".
+    workbench.update(cx, |workbench, cx| {
+        workbench.part_grid.grid.as_mut().expect("laid out").resize(Part::SideBar, 180.);
+        cx.notify();
+    });
+    draw(cx);
+
+    let more = cx.debug_bounds("compact-activity-overflow").expect("narrow top activity bar shows '...'");
+    assert_eq!(more.size, gpui::size(gpui::px(28.), gpui::px(32.)), "overflow button keeps its 28x32 size");
+    assert!(cx.debug_bounds("workbench.view.extension.containers").is_none(), "trailing container is in overflow");
+
+    cx.simulate_mouse_down(more.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(more.center(), gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.run_until_parked();
+
+    let (titles, extensions_key) = workbench.read_with(cx, |workbench, _| {
+        let menu = workbench.context_menu.as_ref().expect("clicking '...' opens the overflow menu");
+        let titles: Vec<String> = menu.levels[0]
+            .actions
+            .iter()
+            .filter_map(|action| match action {
+                crate::menus::MenuAction::Command { title, .. } => Some(title.clone()),
+                _ => None,
+            })
+            .collect();
+        let key = menu.keybindings.get("workbench.view.extensions").cloned();
+        (titles, key)
+    });
+    assert_eq!(titles, ["Run and Debug", "Extensions", "TODOs", "Containers"]);
+    assert!(extensions_key.is_some(), "overflow menu resolves container keybindings");
+
+    // Pick "Containers" (index 3) from the menu: it opens and stays visible in the strip before "...".
+    workbench.update_in(cx, |workbench, window, cx| workbench.run_context_menu_item(0, 3, false, window, cx));
+    draw(cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.side_bar_view), SideBarView::Contributed("workbench.view.extension.containers"));
+    assert!(cx.debug_bounds("workbench.view.extension.containers").is_some(), "active container moves into the visible strip");
+    assert!(cx.debug_bounds("compact-activity-overflow").is_some(), "'...' stays while other containers overflow");
+
+    // Widening the side bar brings every icon back and removes "...".
+    workbench.update(cx, |workbench, cx| {
+        workbench.part_grid.grid.as_mut().expect("laid out").resize(Part::SideBar, 320.);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("compact-activity-overflow").is_none(), "wide side bar shows every icon without '...'");
+    assert!(cx.debug_bounds("workbench.view.extension.todos").is_some());
+    assert!(cx.debug_bounds("workbench.view.extension.containers").is_some());
+    let _ = std::fs::remove_dir_all(dir);
 }

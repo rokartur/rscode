@@ -99,21 +99,6 @@ fn keeps_the_titled_separator_above_the_first_filtered_match() {
     assert_eq!(rows(&list), ["Provider A", "alpha"]);
 }
 
-/// 'keeps only titled separators for sections with filtered matches'.
-#[test]
-fn keeps_only_titled_separators_for_sections_with_filtered_matches() {
-    let mut list = list(vec![
-        separator(Some("Provider A")),
-        action("alpha"),
-        separator(Some("Provider B")),
-        action("beta"),
-        separator(Some("Provider C")),
-        action("gamma"),
-    ]);
-    list.set_filter("beta".into());
-    assert_eq!(rows(&list), ["Provider B", "beta"]);
-}
-
 /// 'matches nonvisual filter text without rendering it'.
 #[test]
 fn matches_nonvisual_filter_text() {

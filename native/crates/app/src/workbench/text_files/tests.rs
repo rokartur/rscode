@@ -18,7 +18,7 @@ fn workbench_in<'a>(name: &str, user_settings: &str, cx: &'a mut TestAppContext)
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-text-files-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-text-files-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     std::fs::write(dir.join("User/settings.json"), user_settings).unwrap();
@@ -30,6 +30,18 @@ fn workbench_in<'a>(name: &str, user_settings: &str, cx: &'a mut TestAppContext)
         workbench
     });
     (dir, workbench, cx)
+}
+
+/// Removes `dir`, which holds the workspace's folders, and tells the workbench what its file watcher would: each folder
+/// inside `dir` deleted (`coalesce` drops the deletes below a deleted folder). A test that cleans up while the window
+/// still draws leaves no explorer showing files the disk no longer has.
+pub(in crate::workbench) fn remove_workspace_from_disk(workbench: &gpui::Entity<Workbench>, dir: &Path, cx: &mut VisualTestContext) {
+    std::fs::remove_dir_all(dir).unwrap();
+    workbench.update(cx, |workbench, cx| {
+        let folders = workbench.workspace().map(|workspace| workspace.folders.iter().map(|folder| folder.fs_path().to_path_buf()).collect::<Vec<_>>()).unwrap_or_default();
+        let changes = folders.into_iter().filter(|folder| folder.starts_with(dir)).map(|path| Change { path, kind: ChangeType::Deleted }).collect();
+        workbench.files_changed(changes, cx);
+    });
 }
 
 fn run(workbench: &gpui::Entity<Workbench>, id: &str, args: Vec<serde_json::Value>, cx: &mut VisualTestContext) {
@@ -143,7 +155,7 @@ fn compare_opens_the_save_conflict_editor(cx: &mut TestAppContext) {
     assert_eq!(messages(cx), [help.clone()], "the help replaces the save error of the same model");
     workbench.update_in(cx, |workbench, window, cx| {
         let diff = workbench.editors.active_diff().expect("the conflict editor");
-        assert_eq!(diff.label.as_deref(), Some("a.txt (in file) \u{2194} a.txt (in VSRustium) - Resolve save conflict"));
+        assert_eq!(diff.label.as_deref(), Some("a.txt (in file) \u{2194} a.txt (in RSCode) - Resolve save conflict"));
         assert_eq!((diff.original.scheme.as_str(), diff.modified.scheme.as_str()), ("conflictResolution", "file"));
         let original = workbench.editors.model("conflictResolution", &file).unwrap();
         assert_eq!(original.document().lines.join("\n"), "changed elsewhere");
@@ -278,14 +290,14 @@ fn a_model_in_another_group_keeps_its_picked_language_and_orphan_mark(cx: &mut T
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[cfg(unix)]
 #[gpui::test]
 fn a_write_locked_file_saves_after_overwrite(cx: &mut TestAppContext) {
-    use std::os::unix::fs::PermissionsExt;
     let (dir, workbench, cx) = workbench_in("locked", "{}", cx);
     let file = dir.join("a.txt");
     std::fs::write(&file, "one").unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&file, permissions).unwrap();
     open(&workbench, &file, cx);
     type_text(&workbench, "x", cx);
     run(&workbench, "workbench.action.files.save", Vec::new(), cx);
@@ -295,7 +307,7 @@ fn a_write_locked_file_saves_after_overwrite(cx: &mut TestAppContext) {
     let uri = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri());
     run(&workbench, "workbench.files.action.unlock", vec![uri], cx);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "xone");
-    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o200, 0o200);
+    assert!(!files::disk::write_locked(&std::fs::metadata(&file).unwrap()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -316,4 +328,20 @@ fn user_data_models_save_and_follow_their_file(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: file.clone(), kind: ChangeType::Updated }], cx));
     assert_eq!(active_text(&workbench, cx), ("{ \"a\": 1 }".to_string(), false));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// explorerService.ts `onDidChangeFiles`: the watcher reports a workspace folder deleted from outside as the folder
+/// alone (`coalesce` drops the deletes below it), and the explorer, which read the folder's children as it drew,
+/// draws again without them.
+#[gpui::test]
+fn a_workspace_folder_deleted_from_outside_draws_the_explorer_again(cx: &mut TestAppContext) {
+    let (workbench, cx, _receiver, dir) = crate::workbench::goto_symbol::tests::open(cx, "deleted-root", "text\n");
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _observer = {
+        let notified = notified.clone();
+        cx.update(|_, cx| cx.observe(&workbench, move |_, _| notified.set(notified.get() + 1)))
+    };
+    std::fs::remove_dir_all(&dir).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: dir.clone(), kind: ChangeType::Deleted }], cx));
+    assert!(notified.get() > 0, "the explorer still shows the folder's children");
 }

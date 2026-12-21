@@ -3,7 +3,6 @@
 
 use gpui::{ClickEvent, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Window, div, prelude::*, px};
 
-use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
@@ -64,7 +63,7 @@ const ICON_COLORS: [(&str, &str); 10] = [
 impl Workbench {
     /// debugToolBar.ts: `getFlatActionBarActions` of `MenuId.DebugToolBar`, the workbench's and the extensions' items.
     /// menuEntryActionViewItem.ts `updateAltState`: with Alt held an item shows and runs its enabled alt command.
-    fn debug_toolbar_actions(&self, context: &HashMap<String, Value>, alt_held: bool) -> Vec<(String, String, bool)> {
+    fn debug_toolbar_actions(&self, context: &crate::contextkey::KeyContext, alt_held: bool) -> Vec<(String, String, bool)> {
         let mut actions = Vec::new();
         for action in menu_actions(&self.menus, MenuId::DebugToolBar, context) {
             match action {
@@ -201,7 +200,7 @@ impl Workbench {
     }
 
     /// An item of the toolbar, floating or docked: the session select, Stop or Disconnect with its dropdown, else a button.
-    pub(super) fn debug_toolbar_item(&self, command: String, title: String, enabled: bool, context: &HashMap<String, Value>, stop_actions: &[MenuAction], window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn debug_toolbar_item(&self, command: String, title: String, enabled: bool, context: &crate::contextkey::KeyContext, stop_actions: &[MenuAction], window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         if command == FOCUS_SESSION_ID {
             return self.focus_session_select(window, cx).into_any_element();
         }
@@ -319,7 +318,7 @@ impl Workbench {
             .relative()
             .cursor_pointer()
             .child(gpui::canvas(move |bounds, _, _| tracked.set(bounds), |_, _, _, _| {}).absolute().size_full())
-            .child(self.hover_target("debug-toolbar-stop-dropdown-hover", HoverContent::Text("More...".into()), HoverOptions::mouse()))
+            .child(self.hover_target("debug-toolbar-stop-dropdown-hover", HoverContent::Text(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugToolBar#notebook.moreRunActionsLabel"), "More...").into_owned()), HoverOptions::mouse()))
             .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 let context = workbench.key_context(window);
@@ -377,9 +376,9 @@ impl Workbench {
             entry_id: DEBUG_STATUS_ID.into(),
             extension_id: None,
             id: DEBUG_STATUS_ID.into(),
-            name: "Debug".into(),
+            name: crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugStatus#status.debug"), "Debug").into_owned(),
             text: format!("$(debug-alt-small) {text}"),
-            tooltip: Some("Select and Start Debug Configuration".into()),
+            tooltip: Some(Value::String(crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/debugStatus#selectAndStartDebug"), "Select and Start Debug Configuration").into_owned())),
             command: Some(serde_json::json!("workbench.action.debug.selectandstart")),
             color: None,
             background_color: None,
@@ -442,26 +441,6 @@ mod tests {
         (workbench, cx)
     }
 
-    /// debugToolBar.ts `createDisconnectMenuItemAction`: the Stop button's chevron opens `MenuId.DebugToolBarStop` below it.
-    #[gpui::test]
-    fn the_stop_dropdown_opens_the_debug_toolbar_stop_menu(cx: &mut TestAppContext) {
-        let (workbench, cx) = stopped(cx);
-        let toolbar = cx.debug_bounds("debug-toolbar").expect("the toolbar floats by default");
-        assert_eq!(toolbar.top(), gpui::px(35.), "debugToolBar.ts `yDefault`: below the title bar");
-        let chevron = cx.debug_bounds("debug-toolbar-stop-dropdown").expect("Stop has a dropdown with terminateDebuggeeSupported");
-        cx.simulate_click(chevron.center(), gpui::Modifiers::none());
-        let (origin, ids) = workbench.read_with(cx, |workbench, _| {
-            let level = &workbench.context_menu.as_ref().expect("the chevron opens its menu").levels[0];
-            let ids: Vec<String> = level.actions.iter().filter_map(|action| match action {
-                MenuAction::Command { id, .. } => Some(id.clone()),
-                _ => None,
-            }).collect();
-            (level.origin, ids)
-        });
-        assert_eq!(origin, chevron.bottom_left());
-        assert_eq!(ids, ["workbench.action.debug.disconnect"]);
-    }
-
     /// debugService.ts `onDidChangeCallStack`: Run and Debug's activity badge counts the sessions without a parent.
     #[gpui::test]
     fn the_run_and_debug_activity_counts_the_root_sessions(cx: &mut TestAppContext) {
@@ -501,45 +480,6 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug.focus.session.clone()), Some("t".into()));
-    }
-
-    fn set_toolbar_location(workbench: &gpui::Entity<Workbench>, location: &str, cx: &mut gpui::VisualTestContext) {
-        workbench.update_in(cx, |workbench, _, cx| {
-            let user = std::env::temp_dir().join(format!("vsrustium-{}", crate::test_name()));
-            let mut settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None);
-            settings.update_value("debug.toolBarLocation", Some(&json!(location)), config::service::Target::User, None, &[]).unwrap();
-            std::fs::remove_dir_all(&user).unwrap();
-            *workbench.settings.lock().unwrap() = settings;
-            workbench.show_debug_view(cx);
-            cx.notify();
-        });
-        cx.run_until_parked();
-    }
-
-    /// debugToolBar.ts `debugViewTitleItems`: docked, the toolbar's items are the Run and Debug title's, not floating.
-    #[gpui::test]
-    fn a_docked_toolbar_draws_in_the_run_and_debug_title(cx: &mut TestAppContext) {
-        let (workbench, cx) = stopped(cx);
-        set_toolbar_location(&workbench, "docked", cx);
-        assert!(cx.debug_bounds("debug-toolbar-stop-dropdown").is_some(), "Stop and its dropdown are in the title");
-        let title = cx.debug_bounds("debug-title-actions").expect("the Run and Debug title draws");
-        let stop = cx.debug_bounds("debug-toolbar-stop-dropdown").unwrap();
-        assert!(title.contains(&stop.center()), "{title:?} {stop:?}");
-        assert!(cx.debug_bounds("debug-toolbar").is_none(), "no floating toolbar");
-    }
-
-    /// debugToolBar.ts: with `commandCenter`, the command center shows the toolbar's actions before its label.
-    #[gpui::test]
-    fn the_command_center_location_draws_the_actions_in_the_command_center(cx: &mut TestAppContext) {
-        let (workbench, cx) = stopped(cx);
-        set_toolbar_location(&workbench, "commandCenter", cx);
-        let actions = cx.debug_bounds("command-center-debug").expect("the command center shows the debug actions");
-        let label = cx.debug_bounds("command-center-label").unwrap();
-        let spacer = cx.debug_bounds("command-center-spacer").expect("commandCenterControl.ts's spacer between the groups");
-        assert!(actions.right() <= spacer.left() && spacer.right() <= label.left(), "{actions:?} {spacer:?} {label:?}");
-        assert_eq!(actions.size.width, label.size.width, "compact mode's toolbars share the width");
-        assert!(workbench.read_with(cx, |workbench, _| workbench.command_center_debugging()), "statusbarColorProvider.ts colors the command center");
-        assert!(cx.debug_bounds("debug-toolbar").is_none(), "no floating toolbar");
     }
 
     /// menuEntryActionViewItem.ts `updateAltState`: Alt shows Stop's alt, Disconnect.

@@ -22,7 +22,7 @@ impl Workbench {
             "$registerDecorationProvider" => decorations.register(handle),
             "$unregisterDecorationProvider" => decorations.unregister(handle),
             "$onDidChange" => {
-                let paths = args.get(1).and_then(Value::as_array).map(|uris| uris.iter().filter_map(|uri| uri["path"].as_str().map(str::to_owned)).collect());
+                let paths = args.get(1).and_then(Value::as_array).map(|uris| uris.iter().filter_map(|uri| super::host_requests::uri_parts(uri).ok()).map(|(_, path)| path.to_string_lossy().into_owned()).collect());
                 decorations.changed(handle, paths);
             }
             _ => {}
@@ -38,7 +38,7 @@ impl Workbench {
     pub(super) fn send_decoration_requests(&mut self, view: EntityId, cx: &mut Context<Self>) {
         let requests = self.decorations.borrow_mut().take_requests();
         for (handle, requests) in requests {
-            let dtos: Vec<Value> = requests.iter().map(|(id, path)| json!({ "id": id, "uri": { "$mid": 1, "scheme": "file", "path": path } })).collect();
+            let dtos: Vec<Value> = requests.iter().map(|(id, path)| json!({ "id": id, "uri": crate::editor::uri_value("file", Path::new(path)) })).collect();
             let reply = self.host.call_cancellable("ExtHostDecorations", "$provideDecorations", vec![json!(handle), Value::Array(dtos)]);
             cx.spawn(async move |workbench, cx| {
                 let Ok(Ok(reply)) = reply.await else { return };
@@ -87,8 +87,8 @@ impl Workbench {
             weight: 100 * u32::from(severity),
             bubble: true,
             tooltip: Some(match markers.len() {
-                1 => "1 problem in this file".to_owned(),
-                count => format!("{count} problems in this file"),
+                1 => crate::nls::localize_key(Some("vs/workbench/contrib/markers/browser/markersFileDecorations#tooltip.1"), "1 problem in this file").into_owned(),
+                count => crate::nls::localize_args("vs/workbench/contrib/markers/browser/markersFileDecorations#tooltip.N", "{0} problems in this file", &[&count.to_string()]),
             }),
             letter: Some(if markers.len() < 10 { markers.len().to_string() } else { "9+".to_owned() }),
             color: Some(if severity == ERROR { "list.errorForeground" } else { "list.warningForeground" }.to_owned()),
@@ -104,7 +104,7 @@ impl Workbench {
             let data = folder.root_error(path).map(|error| DecorationData {
                 weight: 0,
                 bubble: false,
-                tooltip: Some(format!("Unable to resolve workspace folder ({error})")),
+                tooltip: Some(crate::nls::localize_args("vs/workbench/contrib/files/browser/views/explorerDecorationsProvider#canNotResolve", "Unable to resolve workspace folder ({0})", &[&error])),
                 letter: Some("!".to_owned()),
                 color: Some("list.invalidItemForeground".to_owned()),
             });

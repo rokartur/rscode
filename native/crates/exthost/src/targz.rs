@@ -1,7 +1,7 @@
 //! Reads a gzip tar archive, the package of a Zed extension (zed: crates/extension_host `install_extension`, which
 //! unpacks it with async-tar). Every entry is checked before anything is written: a path that leaves the package, a
 //! path beneath a symbolic link, a link whose target leaves the package, a hard link and a device refuse the archive.
-//! The inflated size is not bounded, as in `zip::Archive`.
+//! Limit the total inflated data retained before extraction, including multi-file packages.
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -30,6 +30,10 @@ pub struct Package {
 
 impl Package {
     pub fn open(bytes: &[u8]) -> anyhow::Result<Package> {
+        Self::open_with_limit(bytes, 512 << 20)
+    }
+
+    fn open_with_limit(bytes: &[u8], mut remaining: u64) -> anyhow::Result<Package> {
         let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
         let mut entries = Vec::new();
         for entry in archive.entries().context("reading the package")? {
@@ -39,6 +43,7 @@ impl Package {
             let kind = match entry.header().entry_type() {
                 tar::EntryType::Directory => Kind::Directory,
                 tar::EntryType::Regular | tar::EntryType::Continuous => {
+                    remaining = remaining.checked_sub(entry.size()).context("The unpacked archive exceeds the size limit.")?;
                     let mut data = Vec::new();
                     entry.read_to_end(&mut data).with_context(|| format!("reading {}", raw_path.display()))?;
                     Kind::File { data, executable: entry.header().mode().is_ok_and(|mode| mode & 0o111 != 0) }
@@ -64,10 +69,22 @@ impl Package {
         })
     }
 
+    /// Installed extensions contain regular files and directories only. Downloaded tools can also
+    /// contain internal links, so this check belongs to the extension installer.
+    pub(crate) fn check_extension(&self) -> anyhow::Result<()> {
+        for entry in &self.entries {
+            if matches!(entry.kind, Kind::Symlink(_)) {
+                bail!("A Zed extension cannot contain a symbolic link.");
+            }
+        }
+        Ok(())
+    }
+
     /// Writes the package into `folder`: directories and files first, then the symbolic links. Nothing is written
     /// through a symbolic link that leads out of `folder` (`inside`).
     pub fn extract(&self, folder: &Path) -> anyhow::Result<()> {
         std::fs::create_dir_all(folder)?;
+        let folder = &folder.canonicalize()?;
         for entry in &self.entries {
             match &entry.kind {
                 Kind::Directory => {

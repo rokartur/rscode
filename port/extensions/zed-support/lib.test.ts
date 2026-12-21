@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { clientKey, completionItemLabel, configurationSection, encodeMessage, failureText, labelText, Lifecycle, lspLanguageId, MessageReader, outputChannelName, rescoped, resolvedDebugConfiguration, scopeOf, sessionKey, statusText, stoppedExtensions, unlabelledListsAfter, within, withLanguageId } from './lib.js';
+import { clientKey, completionItemLabel, configurationSection, encodeMessage, failureText, labelText, Lifecycle, lspLanguageId, MessageReader, outputChannelName, rescoped, resolvedDebugConfiguration, scopeOf, sessionKey, statusText, stoppedExtensions, zedExtensionKeys, unlabelledListsAfter, within, withLanguageId } from './lib.js';
 
 const regExpSpecial = /[\\^$.*+?()[\]{}|]/g;
 
@@ -168,4 +168,10 @@ test('debug adapter messages are framed by their byte length, across and within 
 	expect(reader.append(bytes.subarray(70))).toEqual([second]);
 	expect(() => new MessageReader().append(Buffer.from('Length: 2\r\n\r\n{}'))).toThrow('without Content-Length');
 	expect(() => new MessageReader().append(Buffer.from('Content-Length: 2\r\n\r\n{]'))).toThrow('not JSON: {]');
+});
+
+test('remapping a language stops the old client even when the package path stays the same', () => {
+	const keys = (id: string) => zedExtensionKeys([{ id: 'zed.toml', extensionPath: '/x/zed.toml', packageJSON: { zedManifest: {}, contributes: { languages: [{ id }] } } }]);
+	expect(stoppedExtensions(keys('toml'), keys('toml'))).toEqual([]);
+	expect(stoppedExtensions(keys('toml'), keys('another-toml'))).toEqual(['zed.toml']);
 });

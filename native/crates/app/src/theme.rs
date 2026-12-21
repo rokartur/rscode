@@ -16,7 +16,7 @@ mod debug_colors;
 mod notebook_colors;
 mod welcome_colors;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ThemeKind {
     Dark,
     Light,
@@ -36,6 +36,7 @@ impl ThemeKind {
     }
 }
 
+#[derive(Clone)]
 pub struct Theme {
     pub kind: ThemeKind,
     /// `IWorkbenchColorTheme.settingsId`, the `workbench.colorTheme` value.
@@ -58,6 +59,45 @@ pub struct Theme {
     extension_colors: Arc<ExtensionColors>,
 }
 
+/// `Theme::editor_tab_colors`: one group's Modern UI editor tab colors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EditorTabColors {
+    pub active_background: Option<Rgba>,
+    pub active_hover_background: Option<Rgba>,
+    pub inactive_background: Option<Rgba>,
+    pub hover_background: Option<Rgba>,
+    pub active_foreground: Option<Rgba>,
+    pub inactive_foreground: Option<Rgba>,
+    pub hover_foreground: Option<Rgba>,
+}
+
+/// `Theme::editor_tab_strokes`: one group's Modern UI editor tab borders and tab action backgrounds after
+/// modernTabColorCustomizations.ts; `None` keeps tabs.css's transparent default.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EditorTabStrokes {
+    /// `--modern-ui-editor-tab-border`: every pill's outline.
+    pub border: Option<Rgba>,
+    /// `--modern-ui-editor-tab-last-pinned-border`: before the first tab after the sticky ones.
+    pub last_pinned_border: Option<Rgba>,
+    /// `--modern-ui-editor-tab-active-border` and `-active-border-top`: under and over the active pill.
+    pub active_border: Option<Rgba>,
+    pub active_border_top: Option<Rgba>,
+    /// `--modern-ui-editor-tab-hover-border`: under a hovered inactive pill.
+    pub hover_border: Option<Rgba>,
+    /// `--modern-ui-editor-tab-custom-active-border-top`: the connected active tab's top accent.
+    pub custom_active_border_top: Option<Rgba>,
+    /// `--modern-ui-editor-tab-action-*-background`: behind a pill's action column and its fade, of the focused active
+    /// tab, a hovered tab and the hovered active tab.
+    pub action_active: Option<Rgba>,
+    pub action_hover: Option<Rgba>,
+    pub action_active_hover: Option<Rgba>,
+    /// `--modern-ui-editor-tab-custom-action-*-background`: a hovered or focused action button's, else
+    /// `toolbar.hoverBackground`.
+    pub button_active: Option<Rgba>,
+    pub button_active_hover: Option<Rgba>,
+    pub button_hover: Option<Rgba>,
+}
+
 /// A contributed color's defaults for dark, light, high contrast and high contrast light themes: a hex value or the
 /// id of the color that provides it.
 type ExtensionColors = HashMap<String, [Option<String>; 4]>;
@@ -78,6 +118,23 @@ pub struct ColorThemeEntry {
 
 impl ColorThemeEntry {
     pub fn load(&self) -> anyhow::Result<Theme> {
+        #[cfg(test)]
+        if self.extension_colors.is_empty() && self.path.starts_with(env!("VSCODE_SRC")) {
+            thread_local! {
+                static CACHE: std::cell::RefCell<HashMap<(PathBuf, ThemeKind, String), Theme>> = std::cell::RefCell::default();
+            }
+            let key = (self.path.clone(), self.kind, self.settings_id.clone());
+            if let Some(theme) = CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+                return Ok(theme);
+            }
+            let theme = self.load_uncached()?;
+            CACHE.with(|cache| cache.borrow_mut().insert(key, theme.clone()));
+            return Ok(theme);
+        }
+        self.load_uncached()
+    }
+
+    fn load_uncached(&self) -> anyhow::Result<Theme> {
         let (mut colors, mut token_colors) = (HashMap::new(), Vec::new());
         let (mut semantic_rules, mut file_semantic_highlighting) = (Vec::new(), false);
         match &self.zed_theme {
@@ -195,7 +252,11 @@ fn read_colors(path: &Path, colors: &mut HashMap<String, Rgba>, token_colors: &m
         Value::Array(rules) => token_colors.extend(rules.iter().cloned()),
         Value::String(file) => read_syntax_tokens(&path.parent().unwrap().join(file), colors, token_colors)?,
         Value::Null => {}
-        _ => anyhow::bail!("Problem parsing color theme file: {}. Property 'tokenColors' should be either an array specifying colors or a path to a TextMate theme file", path.display()),
+        _ => anyhow::bail!(crate::nls::localize_args(
+            "vs/workbench/services/themes/common/colorThemeData#error.invalidformat.tokenColors",
+            "Problem parsing color theme file: {0}. Property 'tokenColors' should be either an array specifying colors or a path to a TextMate theme file",
+            &[&path.display().to_string()],
+        )),
     }
     Ok(())
 }
@@ -214,10 +275,26 @@ fn read_zed_colors(path: &Path, name: &str, colors: &mut HashMap<String, Rgba>, 
 
 /// `_loadSyntaxTokens`: the `settings` rules of a .tmTheme plist.
 fn read_syntax_tokens(path: &Path, colors: &mut HashMap<String, Rgba>, token_colors: &mut Vec<Value>) -> anyhow::Result<()> {
-    let content = std::fs::read_to_string(path).with_context(|| format!("Problems loading tmTheme file {}", path.display()))?;
-    let theme = textmate::plist::parse(&content).map_err(|error| anyhow::anyhow!("Problems parsing tmTheme file: {error}"))?;
+    let content = std::fs::read_to_string(path).map_err(|error| {
+        anyhow::anyhow!(crate::nls::localize_args(
+            "vs/workbench/services/themes/common/colorThemeData#error.cannotload",
+            "Problems loading tmTheme file {0}: {1}",
+            &[&path.display().to_string(), &error.to_string()],
+        ))
+    })?;
+    let theme = textmate::plist::parse(&content).map_err(|error| {
+        anyhow::anyhow!(crate::nls::localize_args(
+            "vs/workbench/services/themes/common/colorThemeData#error.cannotparse",
+            "Problems parsing tmTheme file: {0}",
+            &[&error.to_string()],
+        ))
+    })?;
     let Some(settings) = theme["settings"].as_array() else {
-        anyhow::bail!("Problem parsing tmTheme file: {}. 'settings' is not array.", path.display());
+        anyhow::bail!(crate::nls::localize_args(
+            "vs/workbench/services/themes/common/colorThemeData#error.plist.invalidformat",
+            "Problem parsing tmTheme file: {0}. 'settings' is not array.",
+            &[&path.display().to_string()],
+        ));
     };
     convert_settings(settings, colors, token_colors);
     Ok(())
@@ -290,14 +367,21 @@ impl Theme {
 
     fn resolve(&self, key: &str) -> Option<Rgba> {
         match self.custom_colors.get(key) {
-            Some(Some(color)) => return Some(*color),
-            Some(None) => {}
-            None => {
-                if let Some(color) = self.colors.get(key) {
-                    return Some(*color);
-                }
-            }
+            Some(Some(color)) => Some(*color),
+            Some(None) => self.default_color(key),
+            None => self.theme_color(key),
         }
+    }
+
+    /// `getColor(color, true, ignoreOverrides)`: the theme file's color, else the default, without the user's.
+    fn theme_color(&self, key: &str) -> Option<Rgba> {
+        match self.colors.get(key) {
+            Some(color) => Some(*color),
+            None => self.default_color(key),
+        }
+    }
+
+    fn default_color(&self, key: &str) -> Option<Rgba> {
         if let Some(defaults) = self.extension_colors.get(key) {
             let index = match self.kind {
                 ThemeKind::Dark => 0,
@@ -337,9 +421,170 @@ impl Theme {
         ["tab.border", "editorGroupHeader.tabsBorder"].into_iter().find(|key| self.customizes(key)).and_then(|key| self.color(key))
     }
 
+    /// The Modern UI editor tab colors of a group (tabs.css, connectedEditorTabs.css) after modernTabColorCustomizations.ts:
+    /// a customized legacy `tab.*` color wins over the modern default unless a modern color is customized too. Connected
+    /// tabs fill only with an explicit color, `None` keeps their surface or the strip.
+    pub fn editor_tab_colors(&self, active_group: bool, connected: bool) -> EditorTabColors {
+        const ACTIVE: [&str; 2] = ["modernEditorTab.activeBackground", "modernTab.activeBackground"];
+        const INACTIVE: [&str; 1] = ["modernEditorTab.inactiveBackground"];
+        const HOVER: [&str; 2] = ["modernEditorTab.hoverBackground", "modernTab.hoverBackground"];
+        const ACTIVE_HOVER: [&str; 3] = ["modernEditorTab.activeHoverBackground", "modernEditorTab.hoverBackground", "modernTab.hoverBackground"];
+        const ACTIVE_FOREGROUND: [&str; 2] = ["modernEditorTab.activeForeground", "modernTab.activeForeground"];
+        const HOVER_FOREGROUND: [&str; 2] = ["modernEditorTab.hoverForeground", "modernTab.hoverForeground"];
+        let (unfocused_active, unfocused_inactive, unfocused_hover) = match active_group {
+            true => (None, None, None),
+            false => (Some("tab.unfocusedActiveBackground"), Some("tab.unfocusedInactiveBackground"), Some("tab.unfocusedHoverBackground")),
+        };
+        // `--modern-ui-editor-tab-unfocused-*` defaults to the focused variable: the legacy unfocused color, else the focused one.
+        let legacy = |focused: &str, unfocused: Option<&str>, modern: &[&str], related: &[&str]| match unfocused {
+            Some(unfocused) => self.legacy_tab_color(unfocused, modern, &[related, &[focused]].concat()).or_else(|| self.legacy_tab_color(focused, modern, related)),
+            None => self.legacy_tab_color(focused, modern, related),
+        };
+        let explicit = |modern_key: &str, focused: &str, unfocused: Option<&str>, modern: &[&str]| match modern.iter().any(|key| self.customizes(key)) {
+            true => self.color(modern_key),
+            false => match unfocused {
+                Some(unfocused) => self.legacy_tab_color(unfocused, modern, &[focused]),
+                None => self.legacy_tab_color(focused, modern, &[]),
+            },
+        };
+        let hover_foreground = legacy("tab.hoverForeground", (!active_group).then_some("tab.unfocusedHoverForeground"), &HOVER_FOREGROUND, &[]).or_else(|| self.color("modernEditorTab.hoverForeground"));
+        let active_foreground = legacy("tab.activeForeground", (!active_group).then_some("tab.unfocusedActiveForeground"), &ACTIVE_FOREGROUND, &[]).or_else(|| self.color("modernEditorTab.activeForeground"));
+        // The connected tabs' `:where` default is tab.inactiveForeground, outside high contrast.
+        let default_inactive_foreground = match connected && !self.kind.is_high_contrast() {
+            true => self.color("tab.inactiveForeground"),
+            false => self.color("foreground").map(|foreground| color_mix(foreground, 0.5, gpui::transparent_black().into())),
+        };
+        let inactive_foreground = match active_group {
+            true => self.legacy_tab_color("tab.inactiveForeground", &[], &["tab.activeForeground"]),
+            false => self.legacy_tab_color("tab.unfocusedInactiveForeground", &[], &["tab.inactiveForeground", "tab.activeForeground"]).or_else(|| self.legacy_tab_color("tab.inactiveForeground", &[], &["tab.activeForeground"])),
+        }
+        .or(default_inactive_foreground);
+        if connected {
+            // connectedEditorTabs.css: `--modern-ui-editor-tab-custom-*` or the connected surface and strip.
+            let active = match unfocused_active {
+                Some(unfocused) => self.theme_defined_active_tab_color(unfocused, &["tab.activeBackground"]),
+                None => self.theme_defined_active_tab_color("tab.activeBackground", &[]),
+            };
+            return EditorTabColors {
+                active_background: active,
+                active_hover_background: explicit("modernEditorTab.activeHoverBackground", "tab.hoverBackground", unfocused_hover, &ACTIVE_HOVER).or(active),
+                inactive_background: explicit("modernEditorTab.inactiveBackground", "tab.inactiveBackground", unfocused_inactive, &INACTIVE),
+                hover_background: explicit("modernEditorTab.hoverBackground", "tab.hoverBackground", unfocused_hover, &HOVER),
+                active_foreground,
+                inactive_foreground,
+                hover_foreground,
+            };
+        }
+        EditorTabColors {
+            active_background: legacy("tab.activeBackground", unfocused_active, &ACTIVE, &[]).or_else(|| self.color("modernEditorTab.activeBackground")),
+            active_hover_background: legacy("tab.hoverBackground", unfocused_hover, &ACTIVE_HOVER, &[]).or_else(|| self.color("modernEditorTab.activeHoverBackground")),
+            inactive_background: legacy("tab.inactiveBackground", unfocused_inactive, &INACTIVE, &[]).or_else(|| self.color("modernEditorTab.inactiveBackground")),
+            hover_background: legacy("tab.hoverBackground", unfocused_hover, &HOVER, &[]).or_else(|| self.color("modernEditorTab.hoverBackground")),
+            active_foreground,
+            inactive_foreground,
+            hover_foreground,
+        }
+    }
+
+    /// modernTabColorCustomizations.ts `resolveLegacyTabColor`: the legacy color when it, or a color its default derives
+    /// from, is customized and none of `modern` is.
+    fn legacy_tab_color(&self, legacy: &str, modern: &[&str], related: &[&str]) -> Option<Rgba> {
+        if modern.iter().any(|key| self.customizes(key)) || !(self.customizes(legacy) || related.iter().any(|key| self.customizes(key))) {
+            return None;
+        }
+        self.color(legacy)
+    }
+
+    /// modernTabColorCustomizations.ts `collectModernTabColorCustomizations`, the borders and the action backgrounds.
+    pub fn editor_tab_strokes(&self, active_group: bool) -> EditorTabStrokes {
+        const ACTIVE: [&str; 2] = ["modernEditorTab.activeBackground", "modernTab.activeBackground"];
+        const HOVER: [&str; 2] = ["modernEditorTab.hoverBackground", "modernTab.hoverBackground"];
+        const ACTIVE_HOVER: [&str; 3] = ["modernEditorTab.activeHoverBackground", "modernEditorTab.hoverBackground", "modernTab.hoverBackground"];
+        const ACTIVE_ACTION: &str = "modernEditorTab.activeActionBackground";
+        const HOVER_ACTION: &str = "modernEditorTab.hoverActionBackground";
+        const ACTIVE_HOVER_ACTION: &str = "modernEditorTab.activeHoverActionBackground";
+        // An unfocused variable that is not emitted falls back to the focused one (tabs.css).
+        let legacy = |focused: &str, unfocused: &str, modern: &[&str]| match active_group {
+            true => self.legacy_tab_color(focused, modern, &[]),
+            false => self.legacy_tab_color(unfocused, modern, &[focused]).or_else(|| self.legacy_tab_color(focused, modern, &[])),
+        };
+        let editor = self.color("editor.background");
+        // `flattenTabBackground`, emitted only while the theme does not define the action color.
+        let action = |modern_action: &str, focused: &str, unfocused: &str, modern: &[&str]| {
+            let flattened = |color: Option<Rgba>| color.filter(|_| !self.defines(modern_action)).map(|color| editor.map_or(color, |editor| make_opaque(color, editor)));
+            let focused_value = flattened(self.legacy_tab_color(focused, modern, &[])).or_else(|| self.color(modern_action));
+            match active_group {
+                true => focused_value,
+                false => flattened(self.legacy_tab_color(unfocused, modern, &[focused])).or(focused_value),
+            }
+        };
+        let custom = |key: &str| self.defines(key).then(|| self.color(key)).flatten();
+        let selected_border_top = self.legacy_tab_color("tab.selectedBorderTop", &[], &[]);
+        let custom_active_border_top = match active_group {
+            true if self.color("tab.activeBorderTop").is_some() => self.legacy_tab_color("tab.activeBorderTop", &[], &[]),
+            false if self.color("tab.unfocusedActiveBorderTop").is_some() => self.legacy_tab_color("tab.unfocusedActiveBorderTop", &[], &["tab.activeBorderTop"]),
+            _ => selected_border_top,
+        };
+        EditorTabStrokes {
+            border: self.legacy_tab_color("tab.border", &[], &[]),
+            last_pinned_border: self.legacy_tab_color("tab.lastPinnedBorder", &[], &[]),
+            active_border: legacy("tab.activeBorder", "tab.unfocusedActiveBorder", &[]),
+            active_border_top: legacy("tab.activeBorderTop", "tab.unfocusedActiveBorderTop", &[]),
+            hover_border: legacy("tab.hoverBorder", "tab.unfocusedHoverBorder", &[]),
+            custom_active_border_top,
+            action_active: action(ACTIVE_ACTION, "tab.activeBackground", "tab.unfocusedActiveBackground", &ACTIVE),
+            action_hover: action(HOVER_ACTION, "tab.hoverBackground", "tab.unfocusedHoverBackground", &HOVER),
+            action_active_hover: action(ACTIVE_HOVER_ACTION, "tab.hoverBackground", "tab.unfocusedHoverBackground", &ACTIVE_HOVER),
+            button_active: custom(ACTIVE_ACTION),
+            button_active_hover: custom(ACTIVE_HOVER_ACTION),
+            button_hover: custom(HOVER_ACTION),
+        }
+    }
+
+    /// `resolveThemeDefinedActiveTabColor` (#350185): a customized modern or legacy active background, else the theme
+    /// file's own modern one.
+    fn theme_defined_active_tab_color(&self, legacy: &str, related: &[&str]) -> Option<Rgba> {
+        const ACTIVE: [&str; 2] = ["modernEditorTab.activeBackground", "modernTab.activeBackground"];
+        if ACTIVE.iter().any(|key| self.customizes(key)) {
+            return self.color("modernEditorTab.activeBackground");
+        }
+        self.legacy_tab_color(legacy, &ACTIVE, related).or_else(|| ACTIVE.iter().any(|key| self.colors.contains_key(*key)).then(|| self.color("modernEditorTab.activeBackground")).flatten())
+    }
+
+    /// connectedPaneTabs.css `--modern-ui-connected-tab-border` of a panel or a side bar: the part's own
+    /// `connectedTabsBorder` (#351190), a side bar's `modernSideBar.border`, then `modernPanel.border`, `contrastBorder`
+    /// in high contrast.
+    pub fn connected_pane_tab_border(&self, panel: bool) -> Option<Rgba> {
+        let own = match panel {
+            true => self.color("panelTitle.connectedTabsBorder"),
+            false => self.color("sideBarTitle.connectedTabsBorder").or_else(|| self.color("modernSideBar.border")),
+        };
+        own.or_else(|| self.color(if self.kind.is_high_contrast() { "contrastBorder" } else { "modernPanel.border" }))
+    }
+
+    /// common/theme.ts `getModernSideBarBackground`: `modernSideBar.background` made opaque over the side bar's, itself
+    /// made opaque over the editor's, over black or white.
+    pub fn modern_side_bar_background(&self) -> Option<Rgba> {
+        let background = self.color("modernSideBar.background")?;
+        let fallback = parse_hex(if self.kind.is_light() { "#FFFFFF" } else { "#000000" }).expect("a hex color");
+        let editor = make_opaque(self.color("editor.background").unwrap_or(fallback), fallback);
+        let side_bar = make_opaque(self.color("sideBar.background").unwrap_or(editor), editor);
+        Some(make_opaque(background, side_bar))
+    }
+
+    /// floatingPanels.css `--modern-ui-floating-card-edge-color` and the compact stroke of both side bars.
+    pub fn side_bar_card_border(&self) -> &'static str {
+        if self.color("modernSideBar.border").is_some() { "modernSideBar.border" } else { "surface.border" }
+    }
+
     /// `ColorThemeData.getColorCustomization`: the user's settings set the color.
     fn customizes(&self, key: &str) -> bool {
         matches!(self.custom_colors.get(key), Some(Some(_)))
+    }
+
+    /// colorExtensionPoint.ts: reloads the `contributes.colors` defaults from the running extensions.
+    pub fn set_extension_colors(&mut self, extensions: &[ScannedExtension]) {
+        self.extension_colors = Arc::new(extension_colors(extensions));
     }
 
     /// `ColorThemeData.setCustomColors` and `setCustomTokenColors`: the settings' values, then those of every
@@ -439,6 +684,7 @@ impl Theme {
                 Some(less_prominent(color, background, *factor, *transparency))
             }
             ColorValue::IfDefinedThenElse(key, then, otherwise) => self.evaluate(if self.defines(key) { then } else { otherwise }),
+            ColorValue::ThemeColor(key) => self.theme_color(key),
         }
     }
 }
@@ -613,6 +859,8 @@ pub(crate) enum ColorValue {
     LessProminent(&'static ColorValue, &'static ColorValue, f32, f32),
     /// `ifDefinedThenElse`: the first color when the theme defines the key, else the second.
     IfDefinedThenElse(&'static str, &'static ColorValue, &'static ColorValue),
+    /// `themeColor`: the key's color without the user's customization of that key.
+    ThemeColor(&'static str),
 }
 
 const MINIMAP_FIND_MATCH: ColorValue = ColorValue::Opacity(&ColorValue::Key("editorOverviewRuler.findMatchForeground"), 0.8);
@@ -622,6 +870,10 @@ const MINIMAP_SLIDER_HOVER: ColorValue = ColorValue::Transparent(&ColorValue::Ke
 const MINIMAP_SLIDER_ACTIVE: ColorValue = ColorValue::Transparent(&ColorValue::Key("scrollbarSlider.activeBackground"), 0.5);
 const MINIMAP_OCCURRENCE: ColorValue = ColorValue::Key("editor.selectionHighlightBackground");
 const MINIMAP_SELECTION: ColorValue = ColorValue::Key("editor.selectionBackground");
+const TAB_ACTIVE_ACTION: ColorValue = ColorValue::Opaque(&ColorValue::Key("modernEditorTab.activeBackground"), &ColorValue::Key("editor.background"));
+const TAB_HOVER_ACTION: ColorValue = ColorValue::Opaque(&ColorValue::Key("modernEditorTab.hoverBackground"), &ColorValue::Key("editor.background"));
+const TAB_ACTIVE_HOVER_ACTION: ColorValue = ColorValue::Opaque(&ColorValue::Key("modernEditorTab.activeHoverBackground"), &ColorValue::Key("editor.background"));
+const TAB_SELECTED_ACTION: ColorValue = ColorValue::Opaque(&ColorValue::Key("tab.selectedBackground"), &ColorValue::Key("editor.background"));
 
 /// Registry defaults of the keys the workbench shell paints, copied from their `registerColor` calls
 /// (theme.ts, baseColors.ts, editorColors.ts, miscColors.ts, minimapColors.ts). Keys not listed resolve to no color.
@@ -672,7 +924,10 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "window.activeBorder" => (None, None, Key("contrastBorder")),
         "titleBar.activeBackground" => (Hex("#3C3C3C"), Hex("#DDDDDD"), Hex("#000000")),
         "titleBar.activeForeground" => (Hex("#CCCCCC"), Hex("#333333"), Hex("#FFFFFF")),
-        "commandCenter.foreground" => (Key("titleBar.activeForeground"), Key("titleBar.activeForeground"), Key("titleBar.activeForeground")),
+        // src/vs/workbench/common/theme.ts: the Command Center inherits the menu selection colors on hover.
+        "menubar.selectionForeground" | "commandCenter.foreground" => (Key("titleBar.activeForeground"), Key("titleBar.activeForeground"), Key("titleBar.activeForeground")),
+        "menubar.selectionBackground" => (Key("toolbar.hoverBackground"), Key("toolbar.hoverBackground"), None),
+        "commandCenter.activeForeground" => (Key("menubar.selectionForeground"), Key("menubar.selectionForeground"), Key("menubar.selectionForeground")),
         "titleBar.inactiveForeground" => (Transparent(&Key("titleBar.activeForeground"), 0.6), Transparent(&Key("titleBar.activeForeground"), 0.6), None),
         "titleBar.inactiveBackground" => (Transparent(&Key("titleBar.activeBackground"), 0.6), Transparent(&Key("titleBar.activeBackground"), 0.6), None),
         "modernUI.shellBackground" => (Key("titleBar.activeBackground"), Key("titleBar.activeBackground"), Key("titleBar.activeBackground")),
@@ -683,10 +938,16 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
             Transparent(&Key("titleBar.inactiveForeground"), 0.25),
         ),
         "commandCenter.background" => (Hex("#FFFFFF0D"), Hex("#0000000D"), None),
+        "commandCenter.activeBackground" => (Hex("#FFFFFF14"), Hex("#00000014"), Key("menubar.selectionBackground")),
         "commandCenter.border" => (
             Transparent(&Key("titleBar.activeForeground"), 0.2),
             Transparent(&Key("titleBar.activeForeground"), 0.2),
             Key("contrastBorder"),
+        ),
+        "commandCenter.activeBorder" => (
+            Transparent(&Key("titleBar.activeForeground"), 0.3),
+            Transparent(&Key("titleBar.activeForeground"), 0.3),
+            Key("titleBar.activeForeground"),
         ),
         "activityBar.background" => (Hex("#333333"), Hex("#2C2C2C"), Hex("#000000")),
         "activityBar.foreground" => (Hex("#FFFFFF"), Hex("#FFFFFF"), Hex("#FFFFFF")),
@@ -781,8 +1042,10 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "editorOverviewRuler.wordHighlightStrongForeground" => (Hex("#C0A0C0CC"), Hex("#C0A0C0CC"), Hex("#C0A0C0CC")),
         "editor.selectionHighlightBorder" => (None, None, Key("contrastActiveBorder")),
         "editor.wordHighlightTextBorder" => (Key("editor.wordHighlightBorder"), Key("editor.wordHighlightBorder"), Key("editor.wordHighlightBorder")),
-        "editor.findMatchBackground" => (Hex("#515C6A"), Hex("#A8AC94"), None),
-        "editor.findMatchHighlightBackground" => (Hex("#EA5C0055"), Hex("#EA5C0055"), None),
+        // editorColors.ts (1.151.0, #352678): high contrast themes get the find match fills and foregrounds.
+        "editor.findMatchBackground" => (Hex("#515C6A"), Hex("#A8AC94"), Opaque(&Transparent(&Key("contrastActiveBorder"), 0.6), &Key("editor.background"))),
+        "editor.findMatchHighlightBackground" => (Hex("#EA5C0055"), Hex("#EA5C0055"), Transparent(&Key("contrastActiveBorder"), 0.35)),
+        "editor.findMatchForeground" | "editor.findMatchHighlightForeground" => (None, None, Hex("#FFFFFF")),
         "editor.findRangeHighlightBackground" => (Hex("#3a3d4166"), Hex("#b4b4b44d"), None),
         "editor.findMatchBorder" | "editor.findMatchHighlightBorder" | "editor.rangeHighlightBorder" => (None, None, Key("contrastActiveBorder")),
         "editor.findRangeHighlightBorder" => (None, None, Transparent(&Key("contrastActiveBorder"), 0.4)),
@@ -869,6 +1132,24 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "tab.divider" => (Key("tab.border"), Key("tab.border"), Key("tab.border")),
         "tab.activeForeground" => (Hex("#FFFFFF"), Hex("#333333"), Hex("#FFFFFF")),
         "tab.inactiveForeground" => (Transparent(&Key("tab.activeForeground"), 0.5), Transparent(&Key("tab.activeForeground"), 0.7), Hex("#FFFFFF")),
+        "tab.activeBackground" => (Key("editor.background"), Key("editor.background"), Key("editor.background")),
+        "tab.unfocusedActiveBackground" => (Key("tab.activeBackground"), Key("tab.activeBackground"), Key("tab.activeBackground")),
+        "tab.inactiveBackground" => (Hex("#2D2D2D"), Hex("#ECECEC"), None),
+        "tab.unfocusedInactiveBackground" => (Key("tab.inactiveBackground"), Key("tab.inactiveBackground"), Key("tab.inactiveBackground")),
+        "tab.unfocusedActiveForeground" => (Transparent(&Key("tab.activeForeground"), 0.5), Transparent(&Key("tab.activeForeground"), 0.7), Hex("#FFFFFF")),
+        "tab.unfocusedInactiveForeground" => (Transparent(&Key("tab.inactiveForeground"), 0.5), Transparent(&Key("tab.inactiveForeground"), 0.5), Hex("#FFFFFF")),
+        "tab.unfocusedHoverBackground" => (Transparent(&Key("tab.hoverBackground"), 0.5), Transparent(&Key("tab.hoverBackground"), 0.7), None),
+        "tab.unfocusedHoverForeground" => (Transparent(&Key("tab.hoverForeground"), 0.5), Transparent(&Key("tab.hoverForeground"), 0.5), None),
+        "tab.unfocusedActiveBorder" => (Transparent(&Key("tab.activeBorder"), 0.5), Transparent(&Key("tab.activeBorder"), 0.7), None),
+        "tab.unfocusedActiveBorderTop" => (Transparent(&Key("tab.activeBorderTop"), 0.5), Transparent(&Key("tab.activeBorderTop"), 0.7), None),
+        "tab.unfocusedHoverBorder" => (Transparent(&Key("tab.hoverBorder"), 0.5), Transparent(&Key("tab.hoverBorder"), 0.7), None),
+        "tab.selectedBorderTop" => (Key("focusBorder"), Key("focusBorder"), Key("contrastActiveBorder")),
+        "tab.lastPinnedBorder" => (Key("tree.indentGuidesStroke"), Key("tree.indentGuidesStroke"), Key("contrastBorder")),
+        "tab.selectedBackground" => (Key("list.inactiveSelectionBackground"), Key("list.inactiveSelectionBackground"), Key("list.inactiveSelectionBackground")),
+        "modernEditorTab.activeActionBackground" => (TAB_ACTIVE_ACTION, TAB_ACTIVE_ACTION, TAB_ACTIVE_ACTION),
+        "modernEditorTab.hoverActionBackground" => (TAB_HOVER_ACTION, TAB_HOVER_ACTION, TAB_HOVER_ACTION),
+        "modernEditorTab.activeHoverActionBackground" => (TAB_ACTIVE_HOVER_ACTION, TAB_ACTIVE_HOVER_ACTION, TAB_ACTIVE_HOVER_ACTION),
+        "modernEditorTab.selectedActionBackground" => (TAB_SELECTED_ACTION, TAB_SELECTED_ACTION, TAB_SELECTED_ACTION),
         "editorBracketMatch.background" => (Hex("#0064001A"), Hex("#0064001A"), Hex("#0064001A")),
         "editorBracketMatch.border" => (Hex("#888"), Hex("#B9B9B9"), Key("contrastBorder")),
         "editorWarning.foreground" => (Hex("#CCA700"), Hex("#BF8803"), Hex("#FFD370")),
@@ -1003,8 +1284,11 @@ fn registry_default(key: &str, kind: ThemeKind) -> ColorValue {
         "scmGraph.historyItemRefColor" => (Key("charts.blue"), Key("charts.blue"), Key("charts.blue")),
         "scmGraph.historyItemRemoteRefColor" => (Key("charts.purple"), Key("charts.purple"), Key("charts.purple")),
         "scmGraph.historyItemBaseRefColor" => (Hex("#EA5C00"), Hex("#EA5C00"), Hex("#EA5C00")),
+        "scmGraph.historyItemHoverDefaultLabelForeground" => (Key("foreground"), Key("foreground"), Key("foreground")),
         "scmGraph.historyItemHoverDefaultLabelBackground" => (Key("badge.background"), Key("badge.background"), Key("badge.background")),
         "scmGraph.historyItemHoverLabelForeground" => (Key("panel.background"), Key("panel.background"), Key("panel.background")),
+        "scmGraph.historyItemHoverAdditionsForeground" => (Hex("#81B88B"), Hex("#587C0C"), Hex("#A1E3AD")),
+        "scmGraph.historyItemHoverDeletionsForeground" => (Hex("#C74E39"), Hex("#AD0707"), Hex("#C74E39")),
         "scmGraph.foreground1" => (Hex("#FFB000"), Hex("#FFB000"), Hex("#FFB000")),
         "scmGraph.foreground2" => (Hex("#DC267F"), Hex("#DC267F"), Hex("#DC267F")),
         "scmGraph.foreground3" => (Hex("#994F00"), Hex("#994F00"), Hex("#994F00")),
@@ -1094,7 +1378,9 @@ fn hc_light_default(key: &str) -> ColorValue {
         "window.activeBorder" => Key("contrastBorder"),
         "titleBar.activeBackground" => Hex("#FFFFFF"),
         "titleBar.activeForeground" => Hex("#292929"),
-        "commandCenter.foreground" => Key("titleBar.activeForeground"),
+        "menubar.selectionForeground" | "commandCenter.foreground" | "commandCenter.activeBorder" => Key("titleBar.activeForeground"),
+        "commandCenter.activeForeground" => Key("menubar.selectionForeground"),
+        "commandCenter.activeBackground" => Key("menubar.selectionBackground"),
         "commandCenter.border" => Key("contrastBorder"),
         "titleBar.inactiveForeground" => Hex("#292929"),
         "modernUI.shellBackground" => Key("titleBar.activeBackground"),
@@ -1173,7 +1459,8 @@ fn hc_light_default(key: &str) -> ColorValue {
         "sideBarTitle.border" => Key("sideBar.border"),
         "sideBarSectionHeader.foreground" => Key("sideBar.foreground"),
         "sideBarSectionHeader.border" => Key("contrastBorder"),
-        "list.inactiveSelectionBackground" => Hex("#0F4A851A"),
+        // `Color.transparent(0.1)`: an alpha of 0.1, where `#...1A` is 0.102 and blends a step apart (`makeOpaque`).
+        "list.inactiveSelectionBackground" => Transparent(&Hex("#0F4A85"), 0.1),
         "modernTab.activeBackground" => Key("list.inactiveSelectionBackground"),
         "modernTab.activeForeground" => Key("foreground"),
         "modernEditorTab.activeForeground" => Key("modernTab.activeForeground"),
@@ -1205,6 +1492,9 @@ fn hc_light_default(key: &str) -> ColorValue {
         "editorOverviewRuler.wordHighlightStrongForeground" => Hex("#C0A0C0CC"),
         "editor.wordHighlightTextBorder" => Key("editor.wordHighlightBorder"),
         "editor.findMatchBorder" | "editor.findMatchHighlightBorder" | "editor.rangeHighlightBorder" => Key("contrastActiveBorder"),
+        "editor.findMatchBackground" => Opaque(&Transparent(&Key("contrastActiveBorder"), 0.69), &Key("editor.background")),
+        "editor.findMatchHighlightBackground" => Transparent(&Key("contrastActiveBorder"), 0.35),
+        "editor.findMatchForeground" | "editor.findMatchHighlightForeground" => Hex("#000000"),
         "editor.findRangeHighlightBorder" => Transparent(&Key("contrastActiveBorder"), 0.4),
         "editorWhitespace.foreground" => Hex("#CCCCCC"),
         "editorIndentGuide.background" => Key("editorWhitespace.foreground"),
@@ -1217,8 +1507,9 @@ fn hc_light_default(key: &str) -> ColorValue {
         "editorOverviewRuler.findMatchForeground" => Hex("#AB5A00"),
         "minimap.findMatchHighlight" => Key("editor.findMatchHighlightBorder"),
         "searchEditor.findMatchBackground" => Key("editor.findMatchHighlightBackground"),
-        "terminal.findMatchBackground" => Key("editor.findMatchBackground"),
-        "terminal.findMatchHighlightBackground" => Key("editor.findMatchHighlightBackground"),
+        // terminalColorRegistry.ts: the terminal keeps its own high contrast light fill, the other matches none.
+        "terminal.findMatchBackground" => Hex("#0F4A85"),
+        "terminal.findMatchHighlightBackground" => None,
         "searchEditor.findMatchBorder" => Key("editor.findMatchHighlightBorder"),
         "searchEditor.textInputBorder" => Key("input.border"),
         "editorOverviewRuler.wordHighlightTextForeground" => Key("editorOverviewRuler.selectionHighlightForeground"),
@@ -1228,7 +1519,18 @@ fn hc_light_default(key: &str) -> ColorValue {
         "breadcrumbPicker.background" => Key("editorWidget.background"),
         "tab.border" => Key("contrastBorder"),
         "tab.divider" => Key("tab.border"),
-        "tab.activeForeground" | "tab.inactiveForeground" => Hex("#292929"),
+        "tab.activeForeground" | "tab.inactiveForeground" | "tab.unfocusedActiveForeground" | "tab.unfocusedInactiveForeground" => Hex("#292929"),
+        "tab.activeBackground" => Key("editor.background"),
+        "tab.unfocusedActiveBackground" => Key("tab.activeBackground"),
+        "tab.unfocusedInactiveBackground" => Key("tab.inactiveBackground"),
+        "tab.activeBorderTop" | "tab.unfocusedActiveBorderTop" => Hex("#B5200D"),
+        "tab.unfocusedHoverBorder" | "tab.lastPinnedBorder" => Key("contrastBorder"),
+        "tab.selectedBorderTop" => Key("contrastActiveBorder"),
+        "tab.selectedBackground" => Key("list.inactiveSelectionBackground"),
+        "modernEditorTab.activeActionBackground" => TAB_ACTIVE_ACTION,
+        "modernEditorTab.hoverActionBackground" => TAB_HOVER_ACTION,
+        "modernEditorTab.activeHoverActionBackground" => TAB_ACTIVE_HOVER_ACTION,
+        "modernEditorTab.selectedActionBackground" => TAB_SELECTED_ACTION,
         "textLink.foreground" => Hex("#0F4A85"),
         "textLink.activeForeground" => Hex("#0F4A85"),
         "search.resultsInfoForeground" => Key("foreground"),
@@ -1248,8 +1550,11 @@ fn hc_light_default(key: &str) -> ColorValue {
         "scmGraph.historyItemRefColor" => Key("charts.blue"),
         "scmGraph.historyItemRemoteRefColor" => Key("charts.purple"),
         "scmGraph.historyItemBaseRefColor" => Hex("#EA5C00"),
+        "scmGraph.historyItemHoverDefaultLabelForeground" => Key("foreground"),
         "scmGraph.historyItemHoverDefaultLabelBackground" => Key("badge.background"),
         "scmGraph.historyItemHoverLabelForeground" => Key("panel.background"),
+        "scmGraph.historyItemHoverAdditionsForeground" => Hex("#374E06"),
+        "scmGraph.historyItemHoverDeletionsForeground" => Hex("#AD0707"),
         "scmGraph.foreground1" => Hex("#FFB000"),
         "scmGraph.foreground2" => Hex("#DC267F"),
         "scmGraph.foreground3" => Hex("#994F00"),
@@ -1302,7 +1607,7 @@ fn quick_input_default(key: &str) -> (ColorValue, ColorValue, ColorValue) {
         "descriptionForeground" => (Transparent(&Key("foreground"), 0.7), Hex("#717171"), Transparent(&Key("foreground"), 0.7)),
         "list.activeSelectionBackground" => (Hex("#04395E"), Hex("#0060C0"), None),
         "list.activeSelectionForeground" => (Hex("#FFFFFF"), Hex("#FFFFFF"), None),
-        "list.hoverBackground" => (Hex("#2A2D2E"), Hex("#F0F0F0"), Hex("#FFFFFF1A")),
+        "list.hoverBackground" => (Hex("#2A2D2E"), Hex("#F0F0F0"), Transparent(&Hex("#FFFFFF"), 0.1)),
         "list.highlightForeground" => (Hex("#2AAAFF"), Hex("#0066BF"), Key("focusBorder")),
         // light: ifDefinedThenElse(list.activeSelectionBackground, ...), and that key always resolves there.
         "list.focusHighlightForeground" => (Key("list.highlightForeground"), Key("list.highlightForeground"), Key("list.highlightForeground")),
@@ -1483,7 +1788,7 @@ fn quick_input_default_hc_light(key: &str) -> ColorValue {
         "pickerGroup.foreground" | "pickerGroup.border" => Hex("#0F4A85"),
         "descriptionForeground" => Transparent(&Key("foreground"), 0.7),
         "list.activeSelectionBackground" => Hex("#0F4A851A"),
-        "list.hoverBackground" => Hex("#0F4A851A"),
+        "list.hoverBackground" => Transparent(&Hex("#0F4A85"), 0.1),
         "list.highlightForeground" => Key("focusBorder"),
         "list.focusHighlightForeground" => Key("list.highlightForeground"),
         "quickInputList.focusHighlightForeground" => Key("list.focusHighlightForeground"),
@@ -1669,19 +1974,10 @@ mod tests {
         assert_eq!((half.r, half.a), (parse_hex("#CCCCCC").unwrap().r, 0.5));
     }
 
-    #[test]
-    fn activity_bar_hover_colors_fall_back_to_modern_tab_ones() {
-        let theme = builtin_theme("Default High Contrast");
-        assert!(theme.color("modernTab.hoverBackground").is_some());
-        assert_eq!(theme.color("modernActivityBarItem.hoverBackground"), theme.color("modernTab.hoverBackground"));
-        assert_eq!(theme.color("modernActivityBarItem.hoverForeground"), theme.color("modernTab.hoverForeground"));
-        assert_eq!(theme.color("modernEditorTab.hoverForeground"), theme.color("modernTab.hoverForeground"));
-    }
-
     /// colorThemeData.ts `_loadSyntaxTokens`: a JSON theme's `tokenColors` path and a theme that is a .tmTheme file.
     #[test]
     fn tm_theme_settings_give_token_rules_and_editor_colors() {
-        let folder = std::env::temp_dir().join(format!("vsrustium-tm-theme-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("rscode-tm-theme-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(folder.join("themes")).unwrap();
         let themes = r#"[{ "id": "Json", "label": "Json", "uiTheme": "vs-dark", "path": "./themes/json.json" }, { "id": "Tm", "label": "Tm", "uiTheme": "vs-dark", "path": "./themes/plain.tmTheme" }]"#;
@@ -1731,19 +2027,24 @@ mod tests {
         assert_eq!(hex(theme.color("gitDecoration.modifiedResourceForeground").unwrap()), "#e2c08dff");
         assert_eq!(theme.color("git.blame.editorDecorationForeground"), theme.color("editorInlayHint.foreground"));
     }
-    /// theme.ts title bar and command center defaults for the inactive window, and titlebarPart.ts `makeOpaque` over
-    /// WORKBENCH_BACKGROUND (#252526 dark): #CCCCCC at 0.6 gives 37 + 0.6 * (204 - 37) = 137.2, truncated to 0x89.
+
+    // Solarized Light relies on the defaults in workbench/common/theme.ts (port/fixtures/theme-colors/slight.json).
     #[test]
-    fn inactive_title_bar_colors_follow_the_registry() {
-        let dark_modern = builtin_theme("Dark Modern");
-        assert_eq!(dark_modern.color("commandCenter.inactiveBorder").map(hex).as_deref(), Some("#9d9d9d40"));
-        let dark_plus = builtin_theme("Dark+");
-        assert_eq!(dark_plus.color("titleBar.inactiveForeground").map(hex).as_deref(), Some("#cccccc99"));
-        assert_eq!(dark_plus.opaque_on_workbench("titleBar.inactiveForeground").map(hex).as_deref(), Some("#898989ff"));
-        assert_eq!(builtin_theme("Default High Contrast").color("titleBar.inactiveForeground"), None);
+    fn command_center_hover_uses_defaults_unless_the_theme_overrides_them() {
+        let folder = Path::new(env!("VSCODE_SRC")).join("extensions/theme-solarized-light");
+        let solarized = load_theme(&[scan_extension(&folder, true).unwrap()], "Solarized Light").unwrap();
+        let dark = builtin_theme("Dark 2026");
+        for (key, default, overridden) in [
+            ("commandCenter.activeForeground", "#333333ff", "#bfbfbfff"),
+            ("commandCenter.activeBackground", "#00000014", "#ffffff0f"),
+            ("commandCenter.activeBorder", "#3333334d", "#333536ff"),
+        ] {
+            assert_eq!(solarized.color(key).map(hex).as_deref(), Some(default), "Solarized Light {key}");
+            assert_eq!(dark.color(key).map(hex).as_deref(), Some(overridden), "Dark 2026 {key}");
+        }
     }
 
-    // Expected values: the reference workbench's --vscode-* variables per theme (port/results/pixels.md method).
+    // Expected values: the reference workbench's --vscode-* variables per theme (port/results/appearance/pixels.md method).
     #[test]
     fn resolves_like_the_reference_workbench() {
         let cases = [
@@ -1805,6 +2106,13 @@ mod tests {
             ("Dark Modern", "tab.activeForeground", "#ffffffff"),
             ("Default High Contrast", "tab.inactiveForeground", "#ffffffff"),
             ("Default High Contrast Light", "tab.activeForeground", "#292929ff"),
+            // 2026-dark.json (1.150.0, #350022) outlines the current find match.
+            ("Dark 2026", "editor.findMatchBorder", "#3994bcff"),
+            // 2026-dark.json (1.151.0, #353057): the tab strip and surface borders, the Modern UI panel border with them.
+            ("Dark 2026", "editorGroupHeader.tabsBorder", "#242526ff"),
+            ("Dark 2026", "surface.border", "#242526ff"),
+            ("Dark 2026", "modernPanel.border", "#242526ff"),
+            ("Dark 2026", "editor.border", "#242526ff"),
         ];
         for (theme, key, expected) in cases {
             assert_eq!(builtin_theme(theme).color(key).map(hex).as_deref(), Some(expected), "{theme} {key}");
@@ -1858,7 +2166,7 @@ mod tests {
         Some(Rgba { r: r / 255., g: g / 255., b: b / 255., a })
     }
 
-    // port/fixtures/theme-colors: the reference workbench's --vscode-* variables per theme (`port/tools/ref-dom colors:<key>`).
+    // port/fixtures/theme-colors: the reference workbench's --vscode-* variables per theme (`port/tools/reference/ref-dom colors:<key>`).
     // Each color the port resolves must equal the reference's; ids the port leaves unresolved are not painted by it.
     #[test]
     fn resolved_colors_match_the_reference_workbench_variables() {
@@ -1940,6 +2248,41 @@ mod tests {
         assert_eq!(theme.color("tab.divider").map(hex).as_deref(), Some("#abcdefff"));
     }
 
+    /// defaultThemeColors.test.ts "hc-black find match fills distinguish the current match and keep text readable" and
+    /// its hc-light case (1.151.0, #352678).
+    #[test]
+    fn high_contrast_find_match_fills_distinguish_the_current_match_and_keep_text_readable() {
+        for id in ["Default High Contrast", "Default High Contrast Light"] {
+            let theme = builtin_theme(id);
+            let background = theme.color("editor.background").unwrap();
+            let current = make_opaque(theme.color("editor.findMatchBackground").expect(id), background);
+            let other = make_opaque(theme.color("editor.findMatchHighlightBackground").expect(id), background);
+            let current_foreground = theme.color("editor.findMatchForeground").expect(id);
+            let other_foreground = theme.color("editor.findMatchHighlightForeground").expect(id);
+            let stacked_current = make_opaque(theme.color("editor.findMatchBackground").unwrap(), other);
+            let border = theme.color("editor.findMatchHighlightBorder").unwrap();
+            assert!(contrast_ratio(current, background) >= 3., "{id} current visible");
+            assert!(contrast_ratio(other, background) >= 1.5 && contrast_ratio(border, other) >= 3., "{id} other visible");
+            assert!(contrast_ratio(current, background) > contrast_ratio(other, background), "{id} current stands out");
+            assert!(contrast_ratio(current_foreground, current) >= 4.5 && contrast_ratio(other_foreground, other) >= 4.5, "{id} match text readable");
+            assert!(contrast_ratio(current_foreground, stacked_current) >= 4.5, "{id} overlapping match text readable");
+        }
+        // The other themes keep no match foreground: the syntax colors show through.
+        assert_eq!(builtin_theme("Dark Modern").color("editor.findMatchForeground"), None);
+        assert_eq!(builtin_theme("Light Modern").color("editor.findMatchHighlightForeground"), None);
+        let cases = [
+            ("Default High Contrast", "editor.findMatchBackground", "#914f0eff"),
+            ("Default High Contrast", "editor.findMatchHighlightBackground", "#f3851859"),
+            ("Default High Contrast", "editor.findMatchForeground", "#ffffffff"),
+            ("Default High Contrast Light", "editor.findMatchBackground", "#4f98d1ff"),
+            ("Default High Contrast Light", "editor.findMatchHighlightBackground", "#006bbd59"),
+            ("Default High Contrast Light", "editor.findMatchHighlightForeground", "#000000ff"),
+        ];
+        for (theme, key, expected) in cases {
+            assert_eq!(builtin_theme(theme).color(key).map(hex).as_deref(), Some(expected), "{theme} {key}");
+        }
+    }
+
     /// defaultThemeColors.test.ts "Light 2026 dividers follow a customized tab.border unless tab.divider is customized".
     #[test]
     fn light_2026_dividers_follow_a_customized_tab_border_unless_tab_divider_is_customized() {
@@ -1951,6 +2294,43 @@ mod tests {
         assert_eq!(resolve(json!({})), ["#cececeff", "#cececeff"]);
         assert_eq!(resolve(json!({ "tab.border": "#ff0000" })), ["#ff0000ff", "#cececeff"]);
         assert_eq!(resolve(json!({ "tab.border": "#ff0000", "tab.divider": "#00ff00" })), ["#00ff00ff", "#00ff00ff"]);
+    }
+
+    /// modernUI.contribution.test.ts "connected pane tab outlines can be customized independently of their frames and
+    /// each other": the panel's and the side bars' outlines each take their own color, the frame's otherwise.
+    #[test]
+    fn connected_pane_tab_outlines_can_be_customized_independently_of_their_frames_and_each_other() {
+        for (name, frame) in [("Dark Modern", "modernPanel.border"), ("Default High Contrast", "contrastBorder")] {
+            let mut theme = builtin_theme(name);
+            let default = theme.color(frame).map(hex);
+            let mut outlines = |colors: Value| {
+                theme.set_customizations(&colors, &json!({}));
+                [true, false].map(|panel| theme.connected_pane_tab_border(panel).map(hex))
+            };
+            let custom = Some("#555555ff".to_string());
+            let side_custom = Some("#777777ff".to_string());
+            assert_eq!(outlines(json!({})), [default.clone(), default.clone()], "{name}");
+            assert_eq!(outlines(json!({ "panelTitle.connectedTabsBorder": "#555555" })), [custom.clone(), default.clone()], "{name}");
+            assert_eq!(outlines(json!({ "sideBarTitle.connectedTabsBorder": "#777777" })), [default.clone(), side_custom.clone()], "{name}");
+            assert_eq!(outlines(json!({ "panelTitle.connectedTabsBorder": "#555555", "sideBarTitle.connectedTabsBorder": "#777777" })), [custom.clone(), side_custom.clone()], "{name}");
+            assert_eq!(outlines(json!({ "modernSideBar.border": "#345678" })), [default.clone(), Some("#345678ff".to_string())], "{name}");
+            assert_eq!(outlines(json!({ "modernSideBar.border": "#345678", "sideBarTitle.connectedTabsBorder": "#777777" })), [default, side_custom], "{name}");
+        }
+    }
+
+    /// modernUI.contribution.test.ts "composites translucent modern side bar backgrounds once and restores the theme"
+    /// (#350536): modernSideBar.background is made opaque over sideBar.background, itself over the editor's.
+    #[test]
+    fn a_translucent_modern_side_bar_background_is_composited_once() {
+        let mut theme = builtin_theme("Dark Modern");
+        let mut background = |colors: Value| {
+            theme.set_customizations(&json!({ "sideBar.background": "#101010", "editor.background": "#FFFFFF" }).as_object().unwrap().iter().chain(colors.as_object().unwrap()).map(|(key, value)| (key.clone(), value.clone())).collect::<serde_json::Map<_, _>>().into(), &json!({}));
+            theme.modern_side_bar_background().map(hex)
+        };
+        assert_eq!(background(json!({})), None);
+        assert_eq!(background(json!({ "modernSideBar.background": "#FF000080" })).as_deref(), Some("#870707ff"));
+        assert_eq!(background(json!({ "modernSideBar.background": "#FF000080", "sideBar.background": "#000000" })).as_deref(), Some("#800000ff"));
+        assert_eq!(background(json!({ "modernSideBar.background": "#123456" })).as_deref(), Some("#123456ff"));
     }
 
     /// suggestWidgetColors.test.ts "focused match highlights follow the source of the focused row background".
@@ -1972,5 +2352,216 @@ mod tests {
         assert_eq!(theme.custom_tab_border().map(hex).as_deref(), Some("#123456ff"));
         theme.set_customizations(&json!({ "editorGroupHeader.tabsBorder": "#123456", "tab.border": "#654321" }), &json!({}));
         assert_eq!(theme.custom_tab_border().map(hex).as_deref(), Some("#654321ff"));
+    }
+
+    /// A dark theme whose file defines only `colors`, as `ColorThemeData.createUnloadedTheme('vs-dark', colors)`.
+    fn theme_with_colors(colors: Value, customizations: Value) -> Theme {
+        let mut theme = builtin_theme("Dark Modern");
+        theme.colors = colors.as_object().unwrap().iter().map(|(key, value)| (key.clone(), parse_hex(value.as_str().unwrap()).unwrap())).collect();
+        theme.set_customizations(&customizations, &json!({}));
+        theme
+    }
+
+    /// modernUI.contribution.test.ts (1.150.0, #350185) "uses theme-defined modern tab backgrounds while preserving user
+    /// customizations": the active tab's fill in the active and an inactive group; a connected one without a color of
+    /// its own keeps the editor's background.
+    #[test]
+    fn theme_defined_modern_tab_backgrounds_keep_the_user_customizations() {
+        let cases = [
+            (json!({ "modernEditorTab.activeBackground": "#2468AC", "tab.activeBackground": "#123456" }), json!({}), true),
+            (json!({ "modernEditorTab.activeBackground": "#2468AC", "tab.activeBackground": "#123456" }), json!({}), false),
+            (json!({ "modernTab.activeBackground": "#345678" }), json!({}), true),
+            (json!({ "modernEditorTab.activeBackground": "#2468AC" }), json!({ "tab.activeBackground": "#56789A" }), true),
+            (json!({ "modernEditorTab.activeBackground": "#2468AC" }), json!({ "modernEditorTab.activeBackground": "#789ABC" }), true),
+            (json!({ "modernEditorTab.activeBackground": "#00000000" }), json!({}), true),
+            (json!({ "tab.activeBackground": "#123456" }), json!({}), true),
+        ];
+        let actual: Vec<[String; 2]> = cases
+            .into_iter()
+            .map(|(colors, customizations, connected)| {
+                let theme = theme_with_colors(json!({ "editor.background": "#000000" }).as_object().unwrap().iter().chain(colors.as_object().unwrap()).map(|(key, value)| (key.clone(), value.clone())).collect::<serde_json::Map<_, _>>().into(), customizations);
+                [true, false].map(|active_group| hex(theme.editor_tab_colors(active_group, connected).active_background.or(theme.color("editor.background")).unwrap()))
+            })
+            .collect();
+        let expected = ["#2468acff", "#2468acff", "#345678ff", "#56789aff", "#789abcff", "#00000000", "#000000ff"];
+        assert_eq!(actual, expected.map(|color| [color.to_string(), color.to_string()]));
+    }
+
+    /// modernUI.contribution.test.ts "derives inactive tab foreground from a legacy active foreground customization".
+    #[test]
+    fn a_customized_active_tab_foreground_derives_the_inactive_ones() {
+        let theme = theme_with_colors(json!({ "editor.background": "#000000" }), json!({ "tab.activeForeground": "#FEDCBA" }));
+        let inactive = [true, false].map(|active_group| theme.editor_tab_colors(active_group, false).inactive_foreground.map(hex).unwrap());
+        assert_eq!(inactive, ["#fedcba80", "#fedcba40"]);
+    }
+
+    /// modernUI.contribution.test.ts "prefers editor-specific modern tab customizations over legacy colors" (pills) and
+    /// "prefers explicit modern tab customizations over legacy colors" (connected tabs).
+    #[test]
+    fn modern_tab_customizations_win_over_legacy_ones() {
+        let theme = theme_with_colors(
+            json!({ "editor.background": "#000000", "modernTab.activeBackground": "#ABCDEF", "modernTab.activeForeground": "#102030" }),
+            json!({
+                "modernEditorTab.activeBackground": "#2468AC", "modernEditorTab.activeForeground": "#13579B", "modernEditorTab.activeHoverBackground": "#48ACF0",
+                "modernEditorTab.inactiveBackground": "#369CF0", "modernEditorTab.hoverBackground": "#7C2D12", "modernEditorTab.hoverForeground": "#FFEDD5",
+                "tab.activeBackground": "#123456", "tab.activeForeground": "#FEDCBA", "tab.hoverBackground": "#456789", "tab.inactiveBackground": "#345678",
+            }),
+        );
+        let pill = theme.editor_tab_colors(true, false);
+        let pill = [pill.active_background, pill.active_foreground, pill.inactive_background, pill.active_hover_background, pill.hover_background, pill.hover_foreground].map(|color| color.map(hex).unwrap());
+        assert_eq!(pill, ["#2468acff", "#13579bff", "#369cf0ff", "#48acf0ff", "#7c2d12ff", "#ffedd5ff"]);
+        let theme = theme_with_colors(
+            json!({ "editor.background": "#000000" }),
+            json!({ "modernTab.activeBackground": "#ABCDEF", "modernTab.activeForeground": "#102030", "modernTab.hoverBackground": "#9A3412", "modernTab.hoverForeground": "#FFF7ED", "tab.activeBackground": "#123456", "tab.activeForeground": "#FEDCBA" }),
+        );
+        let connected = theme.editor_tab_colors(true, true);
+        let connected = [connected.active_background, connected.active_foreground, connected.hover_background, connected.hover_foreground].map(|color| color.map(hex).unwrap());
+        assert_eq!(connected, ["#abcdefff", "#102030ff", "#9a3412ff", "#fff7edff"]);
+    }
+
+    /// modernTabColorCustomizations.ts `resolveLegacyTabColor`: a customized legacy color drives the pills of both
+    /// groups, the unfocused ones through their registry defaults, until a modern color is customized.
+    #[test]
+    fn legacy_tab_customizations_color_the_modern_pills() {
+        let theme = theme_with_colors(json!({ "editor.background": "#000000" }), json!({ "tab.activeBackground": "#123456", "tab.hoverBackground": "#456789", "tab.unfocusedHoverBackground": "#0A0B0C" }));
+        let colors = |active_group| {
+            let colors = theme.editor_tab_colors(active_group, false);
+            [colors.active_background, colors.hover_background, colors.active_hover_background].map(|color| color.map(hex).unwrap())
+        };
+        assert_eq!(colors(true), ["#123456ff", "#456789ff", "#456789ff"]);
+        assert_eq!(colors(false), ["#123456ff", "#0a0b0cff", "#0a0b0cff"]);
+        let default = theme_with_colors(json!({ "editor.background": "#000000" }), json!({}));
+        assert_eq!(default.editor_tab_colors(true, true), EditorTabColors { active_hover_background: None, inactive_background: None, hover_background: None, active_background: None, ..default.editor_tab_colors(true, true) });
+    }
+
+    /// modernUI.contribution.test.ts "uses legacy color customizations for Modern UI editor tabs only", its borders and
+    /// action backgrounds.
+    #[test]
+    fn legacy_tab_customizations_give_the_modern_tab_borders_and_action_backgrounds() {
+        let theme = theme_with_colors(
+            json!({ "editor.background": "#000000", "modernTab.activeBackground": "#010203", "modernTab.activeForeground": "#A0B0C0", "modernTab.hoverBackground": "#020304", "modernTab.hoverForeground": "#B0C0D0", "tab.unfocusedHoverBackground": "#0A0B0C" }),
+            json!({
+                "tab.activeBackground": "#123456", "tab.activeBorder": "#556677", "tab.activeBorderTop": "#334455", "tab.activeForeground": "#FEDCBA", "tab.border": "#778899",
+                "tab.hoverBackground": "#456789", "tab.hoverBorder": "#112233", "tab.hoverForeground": "#DDEEFF", "tab.inactiveBackground": "#345678", "tab.inactiveForeground": "#CCDDEE",
+                "tab.lastPinnedBorder": "#8899AA",
+            }),
+        );
+        let strokes = theme.editor_tab_strokes(true);
+        let focused = [strokes.active_border_top, strokes.active_border, strokes.action_active, strokes.action_active_hover, strokes.border, strokes.last_pinned_border];
+        assert_eq!(focused.map(|color| color.map(hex).unwrap()), ["#334455ff", "#556677ff", "#123456ff", "#456789ff", "#778899ff", "#8899aaff"]);
+        assert_eq!(theme.custom_tab_border().map(hex).as_deref(), Some("#778899ff"));
+        let unfocused = theme.editor_tab_strokes(false);
+        let unfocused = [unfocused.active_border, unfocused.active_border_top, unfocused.hover_border];
+        assert_eq!(unfocused.map(|color| color.map(hex).unwrap()), ["#55667780", "#33445580", "#11223380"]);
+    }
+
+    /// modernUI.contribution.test.ts "uses explicitly customized selected borders only when the active top border is
+    /// absent": the connected active tab's top accent of the active and an unfocused group, `None` for the tab border.
+    #[test]
+    fn a_customized_selected_border_is_the_top_accent_only_without_an_active_top_border() {
+        let cases = [
+            (json!({}), json!({}), [None, None]),
+            (json!({}), json!({ "tab.selectedBorderTop": "#a3e635" }), [Some("#a3e635ff"), Some("#a3e635ff")]),
+            (json!({ "tab.activeBorderTop": "#3994bc" }), json!({ "tab.selectedBorderTop": "#a3e635" }), [None, None]),
+            (json!({}), json!({ "tab.selectedBorderTop": "#a3e635", "tab.activeBorderTop": "#22d3ee", "tab.unfocusedActiveBorderTop": "#c084fc" }), [Some("#22d3eeff"), Some("#c084fcff")]),
+            (json!({}), json!({ "tab.selectedBorderTop": "#a3e635", "tab.activeBorderTop": "#00000000" }), [Some("#00000000"), Some("#00000000")]),
+        ];
+        for (colors, customizations, expected) in cases {
+            let theme = theme_with_colors(colors, customizations);
+            let accents = [true, false].map(|active_group| theme.editor_tab_strokes(active_group).custom_active_border_top.map(hex));
+            assert_eq!(accents, expected.map(|color| color.map(str::to_string)));
+        }
+    }
+
+    /// modernUI.contribution.test.ts "uses theme-defined action colors while preserving user overrides and default hover
+    /// colors": the action buttons' backgrounds, `None` for `toolbar.hoverBackground`.
+    #[test]
+    fn theme_defined_tab_action_colors_keep_the_user_overrides() {
+        let action_colors = json!({ "modernEditorTab.activeActionBackground": "#0E3747", "modernEditorTab.activeHoverActionBackground": "#4C1678", "modernEditorTab.hoverActionBackground": "#5A1F0C" });
+        let cases = [(json!({}), json!({})), (action_colors.clone(), json!({})), (json!({}), action_colors.clone()), (action_colors, json!({ "modernEditorTab.activeActionBackground": "#123456" }))];
+        let actual: Vec<[Option<String>; 3]> = cases
+            .into_iter()
+            .map(|(colors, customizations)| {
+                let strokes = theme_with_colors(colors, customizations).editor_tab_strokes(true);
+                [strokes.button_active, strokes.button_hover, strokes.button_active_hover].map(|color| color.map(hex))
+            })
+            .collect();
+        let some = |colors: [&str; 3]| colors.map(|color| Some(color.to_string()));
+        assert_eq!(actual, [[None, None, None], some(["#0e3747ff", "#5a1f0cff", "#4c1678ff"]), some(["#0e3747ff", "#5a1f0cff", "#4c1678ff"]), some(["#123456ff", "#5a1f0cff", "#4c1678ff"])]);
+    }
+
+    /// debugColors.test.ts (1.150.0, #350385): the Debug Console's info and warning colors take the theme's editor
+    /// diagnostic colors, not the user's transparent customizations of them; its own customizations still win.
+    #[test]
+    fn debug_console_colors_ignore_customized_editor_diagnostic_colors() {
+        let unloaded = |kind, colors: &[(&str, &str)]| {
+            let mut theme = builtin_theme("Dark Modern");
+            theme.kind = kind;
+            theme.colors = colors.iter().map(|(key, value)| (key.to_string(), parse_hex(value).unwrap())).collect();
+            theme
+        };
+        let transparent = json!({ "editorInfo.foreground": "#00000000", "editorWarning.foreground": "#00000000" });
+        let console = |theme: &Theme| ["debugConsole.infoForeground", "debugConsole.warningForeground"].map(|key| theme.color(key).map(hex).unwrap());
+        let kinds = [ThemeKind::Dark, ThemeKind::Light, ThemeKind::HighContrastDark, ThemeKind::HighContrastLight];
+        let defaults = [["#59a4f9ff", "#cca700ff"], ["#0063d3ff", "#bf8803ff"], ["#ffffffff", "#008000ff"], ["#292929ff", "#895503ff"]];
+        let theme_defined = [["#17ff12ff", "#ff1212ff"], ["#17ff12ff", "#ff1212ff"], ["#ffffffff", "#008000ff"], ["#292929ff", "#ff1212ff"]];
+        let diagnostics = [("editorInfo.foreground", "#17ff12"), ("editorWarning.foreground", "#ff1212")];
+        for (index, kind) in kinds.into_iter().enumerate() {
+            let mut theme = unloaded(kind, &[]);
+            theme.set_customizations(&transparent, &json!({}));
+            assert_eq!(console(&theme), defaults[index], "{kind:?}");
+            let mut theme = unloaded(kind, &diagnostics);
+            theme.set_customizations(&transparent, &json!({}));
+            assert_eq!(console(&theme), theme_defined[index], "{kind:?} theme-defined");
+        }
+        let mut theme = unloaded(ThemeKind::Dark, &[diagnostics[0], diagnostics[1], ("debugConsole.infoForeground", "#112233"), ("debugConsole.warningForeground", "#445566")]);
+        assert_eq!(console(&theme), ["#112233ff", "#445566ff"]);
+        theme.set_customizations(&json!({ "editorInfo.foreground": "#00000000", "editorWarning.foreground": "#00000000", "debugConsole.infoForeground": "#123456", "debugConsole.warningForeground": "#abcdef" }), &json!({}));
+        assert_eq!(console(&theme), ["#123456ff", "#abcdefff"]);
+    }
+
+    /// colorThemeData.test.ts "preserves default-color customization semantics" (1.150.0): `"default"` unsets the
+    /// theme's color, the theme color without overrides keeps it.
+    #[test]
+    fn a_default_customization_unsets_the_theme_color_but_not_the_theme_color_without_overrides() {
+        let mut theme = builtin_theme("Dark Modern");
+        theme.colors = HashMap::from([("editor.background".to_string(), parse_hex("#202020").unwrap())]);
+        theme.set_customizations(&json!({ "editor.background": "#123456" }), &json!({}));
+        assert_eq!([theme.color("editor.background"), theme.theme_color("editor.background")].map(|color| hex(color.unwrap())), ["#123456ff", "#202020ff"]);
+        theme.set_customizations(&json!({ "editor.background": "default" }), &json!({}));
+        assert_eq!([theme.color("editor.background"), theme.theme_color("editor.background")].map(|color| hex(color.unwrap())), ["#1e1e1eff", "#202020ff"]);
+    }
+
+    /// colorThemeData.ts `error.invalidformat.tokenColors`, `error.cannotparse`, `error.plist.invalidformat` and
+    /// `error.cannotload` of a theme that cannot be read.
+    #[test]
+    fn theme_parse_errors_follow_the_display_language_pack() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/services/themes/common/colorThemeData": {
+                "error.invalidformat.tokenColors": "Problem beim Parsen der Farbdesign-Datei: {0}. Die Eigenschaft 'tokenColors' sollte entweder ein Array mit Farben oder ein Pfad zu einer TextMate-Designdatei sein",
+                "error.cannotparse": "Probleme beim Parsen der tmTheme-Datei: {0}",
+                "error.plist.invalidformat": "Problem beim Parsen der tmTheme-Datei: {0}. 'settings' ist kein Array.",
+                "error.cannotload": "Probleme beim Laden der tmTheme-Datei {0}: {1}",
+            },
+        }));
+        let folder = std::env::temp_dir().join(format!("rscode-theme-errors-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("themes")).unwrap();
+        let themes = r#"[{ "id": "Bad", "label": "Bad", "uiTheme": "vs-dark", "path": "./themes/bad.json" }, { "id": "BadPlist", "label": "BadPlist", "uiTheme": "vs-dark", "path": "./themes/plain.tmTheme" }, { "id": "BadXml", "label": "BadXml", "uiTheme": "vs-dark", "path": "./themes/broken.tmTheme" }, { "id": "Missing", "label": "Missing", "uiTheme": "vs-dark", "path": "./themes/missing.json" }]"#;
+        std::fs::write(folder.join("package.json"), format!(r#"{{ "name": "t", "publisher": "p", "version": "1.0.0", "engines": {{ "vscode": "*" }}, "contributes": {{ "themes": {themes} }} }}"#)).unwrap();
+        std::fs::write(folder.join("themes/bad.json"), r#"{ "colors": {}, "tokenColors": 5 }"#).unwrap();
+        std::fs::write(folder.join("themes/plain.tmTheme"), r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>name</key><string>x</string></dict></plist>"#).unwrap();
+        std::fs::write(folder.join("themes/broken.tmTheme"), "not a plist").unwrap();
+        std::fs::write(folder.join("themes/missing.json"), r#"{ "colors": {}, "tokenColors": "./gone.tmTheme" }"#).unwrap();
+        let extension = scan_extension(&folder, false).unwrap();
+        let message = |id: &str| match load_theme(std::slice::from_ref(&extension), id) {
+            Err(error) => error.to_string(),
+            Ok(_) => panic!("{id} loads"),
+        };
+        assert!(message("Bad").starts_with("Problem beim Parsen der Farbdesign-Datei: "), "{}", message("Bad"));
+        assert!(message("BadPlist").starts_with("Problem beim Parsen der tmTheme-Datei: "), "{}", message("BadPlist"));
+        assert!(message("BadXml").starts_with("Probleme beim Parsen der tmTheme-Datei: "), "{}", message("BadXml"));
+        assert!(message("Missing").starts_with("Probleme beim Laden der tmTheme-Datei "), "{}", message("Missing"));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

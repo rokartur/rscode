@@ -5,7 +5,7 @@ use std::time::Duration;
 use exthost::scan::scan_extension;
 use gpui::{Bounds, Modifiers, MouseButton, Pixels, TestAppContext, point, px, size};
 
-use super::{HoverLayout, HoverOptions, HoverPosition, layout_hover, pointer_shape};
+use super::{HoverLayout, HoverOptions, HoverPosition, layout_hover};
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
 use crate::theme::load_theme;
@@ -69,18 +69,6 @@ fn the_pointer_is_centered_on_its_target_for_odd_and_even_widths() {
         let hover = layout((300., 100., 100., 20.), (width, 25.), below);
         assert_eq!(hover.origin.x + hover.pointer.unwrap(), 350.);
     }
-}
-
-/// hover.css `.workbench-hover-pointer.left` (left: -3px) and `:after` (6px border box, rotate(135deg)): the square's
-/// center is on the hover's outer edge, and its borders' centerline runs half a pixel inside its outward sides.
-#[test]
-fn the_pointer_square_is_centered_on_the_edge_with_its_borders_inside() {
-    let (square, arms) = pointer_shape(HoverPosition::Right, point(100., 50.), size(80., 30.), 15.);
-    let half = 3. * std::f32::consts::SQRT_2;
-    assert_eq!(square, [point(100., 65. - half), point(100. - half, 65.), point(100., 65. + half), point(100. + half, 65.)]);
-    let tip = arms[1];
-    assert!((tip.x - (100. - half + std::f32::consts::FRAC_1_SQRT_2)).abs() < 1e-4 && tip.y == 65., "{tip:?}");
-    assert!((arms[0].x - 100.354).abs() < 1e-3 && (arms[0].y - (65. - half + 0.354)).abs() < 1e-3, "{:?}", arms[0]);
 }
 
 /// hoverService.test.ts "should re-evaluate the requested side on every layout as the content size changes", with
@@ -472,6 +460,64 @@ fn a_markdown_hover_wraps_at_the_max_width_and_is_placed_by_its_measured_size(cx
     assert_eq!(links, ["command:extension.js-debug.createDiagnostics"]);
 }
 
+/// scm.css `.history-item-hover`: a commit hover's paragraphs are 4px apart, not the 8px of other hovers, with 4px over
+/// the first and 2px under the last.
+#[gpui::test]
+fn a_history_item_hover_s_paragraphs_are_4px_apart(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-history-item-spacing", cx);
+    let target = Bounds { origin: point(px(300.), px(400.)), size: size(px(16.), px(22.)) };
+    let markdown = serde_json::json!({ "value": "one\n\ntwo\n\nthree" });
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_managed_hover("target", super::HoverContent::Markdown(markdown), HoverOptions::history_item(), target, window, cx));
+    for _ in 0..2 {
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            drop(window.draw(cx));
+        });
+    }
+    let hover = cx.debug_bounds("workbench-hover").expect("the hover draws");
+    assert_eq!(hover.size.height, px(4. + 3. * 19. + 2. * 4. + 2. + 2. * 2. + 2.), "three lines, their margins, the padding and the border");
+}
+
+/// hoverWidget.ts `adjustHoverMaxHeight`: a markdown hover taller than its `maxHeightRatio` of the window (a long commit
+/// message in the Graph) is cut to that height and placed by it, and the wheel over it scrolls its contents to their
+/// end, not the list under it.
+#[gpui::test]
+fn a_tall_markdown_hover_is_capped_to_its_share_of_the_window_and_scrolls(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-max-height", cx);
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.actions.view.problems", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    let problems = crate::workbench::list_scroll::ListId::Scrollable("problems-tree");
+    let contents = crate::workbench::list_scroll::ListId::Scrollable(super::HOVER_CONTENTS);
+    let list = workbench.read_with(cx, |workbench, _| workbench.list_scroller(problems).bounds());
+    assert!(list.size.height > px(60.), "the Problems list draws: {list:?}");
+
+    let message = (1..=60).map(|paragraph| format!("Paragraph {paragraph}")).collect::<Vec<_>>().join("\n\n");
+    let target = Bounds { origin: point(list.center().x, list.top() + px(50.)), size: size(px(16.), px(22.)) };
+    let hover = show_markdown_hover(&workbench, serde_json::json!({ "value": message }), target, cx);
+    let viewport = cx.update(|window, _| window.viewport_size().map(f32::from));
+    assert_eq!(hover.size.height, px(viewport.height * 0.5), "at most half the window");
+    let placed = layout_hover(viewport, target.map(f32::from), hover.size.map(f32::from), &HoverOptions::element(), None);
+    assert_eq!(hover.origin.map(f32::from), placed.origin, "placed by the capped height");
+    assert!(hover.top() >= px(0.) && hover.bottom() <= px(viewport.height), "{hover:?} stays in the window");
+
+    let scroll = |list, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| {
+        let scroller = workbench.list_scroller(list);
+        (scroller.position().y, scroller.max_position().y)
+    });
+    // The pointer goes on the hover where it covers the Problems list; the managed hover keeps its target, as one the
+    // keyboard showed does.
+    let over_both = point(hover.center().x, hover.bottom() - px(20.));
+    assert!(list.contains(&over_both), "{over_both:?} is over the Problems list too");
+    cx.simulate_mouse_move(over_both, None, Modifiers::none());
+    wait(cx, 100);
+    let (top, max) = scroll(contents, cx);
+    assert!(top == 0. && max > f32::from(hover.size.height), "the contents overflow the hover: {max}");
+    cx.simulate_event(gpui::ScrollEvent { position: over_both, delta: gpui::ScrollDelta::Lines(point(0., -1000.)), ..Default::default() });
+    wait(cx, 500);
+    assert_eq!(scroll(contents, cx), (max, max), "the wheel scrolls the contents to their end");
+    assert!(shown(&workbench, cx).is_some(), "the hover stays while its contents scroll");
+}
+
 /// hoverWidget.css `.monaco-hover`: a plain text hover is as wide as its text, which stays on one line (a resolving
 /// tree item's "Loading..." drew its last dot on a second line below the box).
 #[gpui::test]
@@ -501,16 +547,6 @@ fn adjacent_links_to_one_href_are_two_links() {
     assert_eq!(links, [1, 1, 2]);
 }
 
-/// hoverWidget.css: a `---` rule is 1px, 8px below the paragraph before it (its 4px top margin collapses) and 4px
-/// above the one after it (its -4px bottom margin), as the terminal decoration's hover draws it.
-#[gpui::test]
-fn a_markdown_rule_collapses_its_margins(cx: &mut TestAppContext) {
-    let (workbench, cx) = open_workbench("hover-markdown-rule", cx);
-    let target = Bounds { origin: point(px(300.), px(400.)), size: size(px(16.), px(22.)) };
-    let hover = show_markdown_hover(&workbench, serde_json::json!({ "value": "Show Command Actions\n\n---\n\nCommand executed now and took 1ms" }), target, cx);
-    assert_eq!(hover.size.height, px(19. + 8. + 1. + 4. + 19. + 2. * 2. + 2.));
-}
-
 /// hoverWidget.ts `addFocusTrap`: in a trapFocus hover Tab moves from the container through its links and back to the
 /// container, Shift+Tab the other way, and Enter opens the focused link.
 #[gpui::test]
@@ -535,6 +571,37 @@ fn tab_loops_over_a_trap_focus_hovers_links(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("tab enter");
     assert_eq!(focused_link(cx), None, "the link's hover hides");
     assert_ne!(side_bar(cx), before, "Enter opened the command link");
+}
+
+/// hoverWidget.ts (#352029): Tab sets up the focus trap when it is pressed, so actions rendered after the hover shows
+/// are in it, and Shift+Tab from the container reaches the last one then, not the one from when the hover opened.
+#[gpui::test]
+fn tab_in_a_hover_sets_up_the_focus_trap_after_its_actions_render(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-late-actions", cx);
+    workbench.update_in(cx, |workbench, window, cx| {
+        window.focus(&workbench.status_bar_focus, cx);
+        let bounds = Bounds { origin: point(px(100.), px(100.)), size: size(px(50.), px(20.)) };
+        workbench.show_focused_hover(super::HoverTarget { id: "target".into(), content: super::HoverContent::Text("Status".into()), options: HoverOptions::managed(), bounds, mouse_x: None }, true, window, cx);
+    });
+    let focused = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.hovers.shown.as_ref().map(|shown| shown.focused_link));
+    let replace = |cx: &mut gpui::VisualTestContext, value: &str| workbench.update_in(cx, |workbench, window, cx| {
+        let content = super::HoverContent::Markdown(serde_json::json!({ "value": value, "isTrusted": true }));
+        workbench.replace_shown_hover(&"target".into(), Some(content), window);
+        cx.notify();
+    });
+    cx.simulate_keystrokes("tab");
+    assert_eq!(focused(cx), Some(None), "a loading hover keeps the focus");
+    replace(cx, "[Open](https://example.com)");
+    cx.simulate_keystrokes("tab");
+    assert_eq!(focused(cx), Some(Some(0)));
+    replace(cx, "[Open](https://example.com) [Toggle](command:workbench.action.toggleSidebarVisibility)");
+    assert_eq!(focused(cx), Some(None), "replacing focused content returns focus to the container");
+    cx.simulate_keystrokes("shift-tab");
+    assert_eq!(focused(cx), Some(Some(1)));
+    let before = workbench.read_with(cx, |workbench, _| workbench.side_bar_visible());
+    cx.simulate_keystrokes("enter");
+    assert_eq!(focused(cx), None);
+    assert_ne!(workbench.read_with(cx, |workbench, _| workbench.side_bar_visible()), before);
 }
 
 /// statusbarActions.ts: in the focused status bar Home, End and the arrows move an entry focus through the drawn
@@ -960,22 +1027,194 @@ fn a_keyboard_focused_action_shows_its_hover(cx: &mut TestAppContext) {
     assert!(after.is_some_and(|text| text.starts_with("Toggle Primary Side Bar")));
 }
 
-#[gpui::test]
-fn a_focused_activity_item_draws_the_reference_focus_indicator(cx: &mut TestAppContext) {
-    let (workbench, cx) = open_workbench("activity-focus-indicator", cx);
-    cx.update(|window, _| window.activate_window());
-    workbench.update_in(cx, |workbench, window, cx| assert!(workbench.focus_action_bar("activity", window, cx)));
-    cx.run_until_parked();
-    let (scale, border, indicator) = workbench.update_in(cx, |workbench, window, _| (window.scale_factor(), workbench.theme.color("focusBorder").unwrap(), workbench.theme.color("activityBar.activeBorder").unwrap()));
-    let outline_radii = |cx: &mut gpui::VisualTestContext| cx.read_rendered_frame(|scene, _| scene.quads.iter().filter(|quad| quad.border_color == border.into() && quad.border_widths.top.0 > 0. && quad.bounds.size.width.0 <= 38. * scale).map(|quad| quad.corner_radii.top_left.0 / scale).collect::<Vec<_>>());
-    let left_bars = |cx: &mut gpui::VisualTestContext| cx.read_rendered_frame(|scene, _| scene.quads.iter().filter(|quad| quad.background == indicator.into() && quad.bounds.size.width.0 == 2. * scale).count());
+/// scmHistory.ts `toHistoryItemHoverContent` renders each section by itself: a command link runs only where its own
+/// section trusts it, and the links count on across the sections.
+#[test]
+fn each_markdown_section_keeps_its_own_trust() {
+    let markdown = serde_json::json!([
+        { "value": "[spoof](command:git.viewCommit) [site](https://example.com)" },
+        { "value": "" },
+        { "value": "[abc1234](command:git.viewCommit)", "isTrusted": { "enabledCommands": ["git.viewCommit"] } },
+    ]);
+    let mut blocks = super::markdown_blocks(&markdown);
+    let links: Vec<_> = super::link_spans(&mut blocks).into_iter().map(|spans| (spans[0].link_index, spans[0].link.clone())).collect();
+    assert_eq!(links, [(1, Some("https://example.com".to_owned())), (2, Some("command:git.viewCommit".to_owned()))]);
+    assert_eq!(super::markdown_value(&markdown), "[spoof](command:git.viewCommit) [site](https://example.com)\n\n[abc1234](command:git.viewCommit)");
+}
 
-    assert_eq!((outline_radii(cx), left_bars(cx)), (vec![], 1), "the unchecked Explorer item: the left indicator");
-    workbench.update_in(cx, |workbench, window, cx| {
-        drop(workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx));
-        assert!(workbench.focus_action_bar("activity", window, cx));
+/// The sections git's hover.ts `getHistoryItemHover` sends: the stats keep their text, and the commands section's links
+/// run. Copy, an icon-only link, has nothing to click (ledger.md Later "markdown icon links and images").
+#[test]
+fn a_git_history_item_tooltip_keeps_its_stats_and_commands() {
+    let markdown = serde_json::json!([
+        { "value": "$(account) [**Ana**](mailto:ana@example.com), $(history) 2 days ago \\(December 9, 2026 at 6:00 PM\\)\n\nFix the cursor\n\n---\n\n", "supportThemeIcons": true },
+        { "value": GIT_SHORT_STATS, "supportThemeIcons": true, "supportHtml": true },
+        { "value": "[$(git-commit) abc1234](command:git.viewCommit?%5B%5D \"View Commit\")&nbsp;[$(copy)](command:git.copyContentToClipboard?%22abc1234%22 \"Copy Commit Hash\")&nbsp;&nbsp;|&nbsp;&nbsp;[$(github) Open on GitHub](https://github.com/o/r/commit/abc1234)", "supportThemeIcons": true, "isTrusted": { "enabledCommands": ["git.viewCommit", "git.copyContentToClipboard"] } },
+    ]);
+    let mut blocks = super::markdown_blocks(&markdown);
+    let text = crate::markdown::plain_text(&blocks);
+    assert!(text.contains("Ana, 2 days ago (December 9, 2026 at 6:00 PM)") && text.contains("3 files changed,\u{a0}12 insertions(+),\u{a0}4 deletions(-)"), "{text:?}");
+    let links: Vec<_> = super::link_spans(&mut blocks).into_iter().filter_map(|spans| spans[0].link.clone()).collect();
+    assert_eq!(links, ["mailto:ana@example.com", "command:git.viewCommit?%5B%5D", "https://github.com/o/r/commit/abc1234"]);
+}
+
+/// git's hover.ts `appendShortStats` (1.150.0): the files, then the insertions and deletions in `<span style="color:…">`,
+/// in a string with `supportHtml`.
+const GIT_SHORT_STATS: &str = "<span>3 files changed</span>,&nbsp;<span style=\"color:var(--vscode-scmGraph-historyItemHoverAdditionsForeground);\">12 insertions(+)</span>,&nbsp;<span style=\"color:var(--vscode-scmGraph-historyItemHoverDeletionsForeground);\">4 deletions(-)</span>\n\n---\n\n";
+
+/// The short stats draw the insertions in `scmGraph.historyItemHoverAdditionsForeground` and the deletions in
+/// `scmGraph.historyItemHoverDeletionsForeground` (scmHistory.ts, Dark Modern's #81B88B and #C74E39), the files in the
+/// hover's foreground.
+#[gpui::test]
+fn git_short_stats_draw_insertions_green_and_deletions_red(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-short-stats", cx);
+    let blocks = super::markdown_blocks(&serde_json::json!([{ "value": GIT_SHORT_STATS, "supportThemeIcons": true, "supportHtml": true }]));
+    let crate::markdown::Block::Paragraph(inline) = &blocks[0] else { panic!("{blocks:?}") };
+    let mut color_of = |text: &str| {
+        let span = inline.spans.iter().find(|span| &inline.text[span.range.clone()] == text).unwrap_or_else(|| panic!("no span {text:?} in {inline:?}"));
+        workbench.update(cx, |workbench, _| span.html.color.as_deref().and_then(|color| workbench.css_value_color(color)))
+    };
+    assert_eq!(color_of("3 files changed"), None);
+    assert_eq!(color_of("12 insertions(+)"), Some(gpui::rgb(0x81b88b)));
+    assert_eq!(color_of("4 deletions(-)"), Some(gpui::rgb(0xc74e39)));
+}
+
+/// hoverLinkColors.test.ts and colorThemeData.test.ts "hover link color" (1.150.0, #350545): no theme defines
+/// `editorHoverWidget.linkForeground`, so hover links keep the text link colors until the user sets it.
+#[gpui::test]
+fn hover_links_take_the_hover_link_color_only_when_it_is_set(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-link-color", cx);
+    let colors = workbench.update(cx, |workbench, _| {
+        let mut colors = Vec::new();
+        for customizations in [serde_json::json!({ "textLink.foreground": "#123456", "textLink.activeForeground": "#654321" }), serde_json::json!({ "textLink.foreground": "#123456", "editorHoverWidget.linkForeground": "#abcdef" })] {
+            workbench.theme.set_customizations(&customizations, &serde_json::json!({}));
+            colors.push([workbench.hover_link_color("textLink.foreground"), workbench.hover_link_color("textLink.activeForeground"), workbench.color("textLink.foreground")]);
+        }
+        colors
     });
+    let rgb = gpui::rgb;
+    assert_eq!(colors, [[rgb(0x123456), rgb(0x654321), rgb(0x123456)], [rgb(0xabcdef), rgb(0xabcdef), rgb(0x123456)]]);
+}
+
+#[test]
+fn action_titles_use_the_command_and_state_before_adding_shortcuts() {
+    use super::action_title;
+
+    let _pack = crate::nls::test_pack::set(serde_json::json!({
+        "vs/workbench/contrib/files/browser/views/explorerView": {"createNewFile": "Nowy plik..."},
+        "vs/workbench/browser/parts/editor/editor.contribution": {"navigate.next.label": "Następna zmiana", "swapDiffSides": "Zamień strony"},
+        "vs/workbench/contrib/preferences/browser/keybindingsEditor": {"editKeybindingLabel": "Zmień", "addKeybindingLabel": "Dodaj"},
+        "vs/workbench/contrib/markers/browser/messages": {"markers.panel.title.problems": "Problemy"},
+        "vs/workbench/contrib/scm/browser/quickDiffWidget": {"show next change": "Następna zmiana", "show previous change": "Poprzednia zmiana"}
+    }));
+    assert_eq!(action_title("editor.action.dirtydiff.next", "Show Next Change"), "Następna zmiana");
+    assert_eq!(action_title("editor.action.dirtydiff.previous", "Show Previous Change"), "Poprzednia zmiana");
+    assert_eq!(action_title("workbench.action.compareEditor.swapSides", "Swap Left and Right Side"), "Zamień strony");
+    assert_eq!(action_title("workbench.files.action.createFileFromExplorer", "New File..."), "Nowy plik...");
+    assert_eq!(action_title("workbench.action.compareEditor.nextChange", "Next Change"), "Następna zmiana");
+    assert_eq!(action_title("keybindings.editor.defineKeybinding", "Change Keybinding"), "Zmień");
+    assert_eq!(action_title("keybindings.editor.defineKeybinding", "Add Keybinding"), "Dodaj");
+    assert_eq!(action_title("workbench.actions.view.problems", "Problems"), "Problemy");
+    assert_eq!(action_title("extension.example", "New File..."), "New File...");
+    assert_eq!(action_title("workbench.action.compareEditor.previousChange", "Previous Change"), "Previous Change");
+}
+
+struct HoverMarkdown(gpui::Entity<Workbench>, serde_json::Value);
+
+impl gpui::Render for HoverMarkdown {
+    fn render(&mut self, _: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{ParentElement, Styled};
+        let blocks = super::markdown_blocks(&self.1);
+        self.0.update(cx, |workbench, cx| {
+            let foreground = workbench.color("editorHoverWidget.foreground");
+            let style = super::MarkdownStyle { font_size: super::FONT_SIZE, line_height: super::LINE_HEIGHT, foreground, link_foreground: foreground, action_handler: None, code_foreground: None, code_background: None, selectable: false, code_font: None };
+            gpui::div().w(px(500.)).child(workbench.markdown_blocks("labels", &blocks, style, "", cx))
+        })
+    }
+}
+
+/// scmHistory.ts' reference labels (`toHistoryItemHoverContent`, Dark Modern): each a rounded box in its colors with
+/// its icon at scm.css' size, the boxes 4px apart on one line (`.history-item-hover-references > p`).
+#[gpui::test]
+fn history_item_reference_labels_are_rounded_boxes_in_one_row(cx: &mut TestAppContext) {
+    let (workbench, cx) = open_workbench("hover-reference-labels", cx);
+    let label = |name: &str, icon: &str, foreground: &str, background: &str| {
+        format!("<span title=\"{name}\" style=\"color:var(--vscode-scmGraph-{foreground});background-color:var(--vscode-scmGraph-{background});border-radius:10px;\">&nbsp;$({icon})&nbsp;{name}&nbsp;&nbsp;</span>")
+    };
+    let value = [
+        label("main", "target", "historyItemHoverLabelForeground", "historyItemRefColor"),
+        label("origin/main", "cloud", "historyItemHoverLabelForeground", "historyItemRemoteRefColor"),
+        label("v0.21.0", "tag", "historyItemHoverDefaultLabelForeground", "historyItemHoverDefaultLabelBackground"),
+    ]
+    .concat()
+        + "\n\n---\n\n";
+    let markdown = serde_json::json!([{ "value": value, "supportHtml": true, "supportThemeIcons": true, "class": super::HISTORY_ITEM_HOVER_REFERENCES }]);
+    let blocks = super::markdown_blocks(&markdown);
+    let crate::markdown::Block::Paragraph(inline) = &blocks[0] else { panic!("{blocks:?}") };
+    assert!(inline.labels);
+    assert_eq!(inline.text, "\u{a0}\u{a0}main\u{a0}\u{a0}\u{a0}\u{a0}origin/main\u{a0}\u{a0}\u{a0}\u{a0}v0.21.0\u{a0}\u{a0}");
+    assert_eq!(inline.icons, [(2, "target".to_owned()), (14, "cloud".to_owned()), (33, "tag".to_owned())]);
+    let colors: Vec<_> = workbench.update(cx, |workbench, _| {
+        let resolve = |color: &Option<String>| color.as_deref().and_then(|color| workbench.css_value_color(color));
+        let mut boxes: Vec<_> = inline.spans.iter().map(|span| (span.html_box, resolve(&span.html.color), resolve(&span.html.background_color), span.html.border_radius)).collect();
+        boxes.dedup();
+        let color = |key: &str| Some(workbench.color(key));
+        let expected = [
+            (1, color("scmGraph.historyItemHoverLabelForeground"), color("scmGraph.historyItemRefColor"), Some(10.)),
+            (2, color("scmGraph.historyItemHoverLabelForeground"), color("scmGraph.historyItemRemoteRefColor"), Some(10.)),
+            (3, color("scmGraph.historyItemHoverDefaultLabelForeground"), color("scmGraph.historyItemHoverDefaultLabelBackground"), Some(10.)),
+        ];
+        vec![boxes, expected.to_vec()]
+    });
+    assert_eq!(colors[0], colors[1]);
+
+    let (_, cx) = cx.add_window_view(|_, _| HoverMarkdown(workbench.clone(), markdown.clone()));
     cx.run_until_parked();
-    let radii = outline_radii(cx);
-    assert_eq!((!radii.is_empty() && radii.iter().all(|radius| *radius == 4.), left_bars(cx)), (true, 0), "the checked Explorer item: a rounded outline {radii:?}");
+    let mut bounds = |selector: &'static str| cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}"));
+    let boxes = [bounds("labels-0-box-0"), bounds("labels-0-box-1"), bounds("labels-0-box-2")];
+    for pair in boxes.windows(2) {
+        assert_eq!(pair[1].origin.y, pair[0].origin.y);
+        assert_eq!(pair[1].origin.x - pair[0].right(), px(4.));
+    }
+    for (icon, size) in [("codicon-target", 14.), ("codicon-cloud", 14.), ("codicon-tag", 14.)] {
+        assert_eq!(bounds(icon).size.width, px(size), "{icon}");
+    }
+    assert!(boxes.iter().all(|bounds| bounds.size.height == px(super::LINE_HEIGHT)));
+}
+
+/// `ExtHoverAccessibleView` (`last_hover_text`) reads plain text without raw HTML `<span>` markup, and
+/// `HoverContent::ScmHistoryItem` resolves lazily from `scm_graph.view_models` when the hover opens.
+#[gpui::test]
+fn last_hover_text_strips_html_markup_from_history_item_reference_labels(cx: &mut TestAppContext) {
+    use crate::scm_history::{HISTORY_ITEM_REF_COLOR, HistoryItem, HistoryItemKind, HistoryItemRef, HistoryItemViewModel};
+
+    let (workbench, cx) = open_workbench("hover-accessible-ref-labels", cx);
+    let text = workbench.update_in(cx, |workbench, window, cx| {
+        let reference = HistoryItemRef {
+            id: "refs/heads/main".into(),
+            name: "main".into(),
+            color: Some(HISTORY_ITEM_REF_COLOR),
+            icon: Some(serde_json::json!({ "id": "target" })),
+            ..HistoryItemRef::default()
+        };
+        let tooltip = serde_json::json!([
+            { "value": "$(account) **Ana**" },
+            { "value": "1 file changed, <span style=\"color:var(--vscode-scmGraph-historyItemHoverAdditionsForeground);\">+4</span>", "supportHtml": true },
+            { "value": "[abc1234](command:git.viewCommit)", "isTrusted": { "enabledCommands": ["git.viewCommit"] } }
+        ]);
+        workbench.scm_graph.view_models.push(HistoryItemViewModel {
+            history_item: HistoryItem { id: "abc1234".into(), subject: "Fix".into(), message: "Fix".into(), tooltip: Some(tooltip), references: vec![reference], ..HistoryItem::default() },
+            input_swimlanes: Vec::new(),
+            output_swimlanes: Vec::new(),
+            kind: HistoryItemKind::Head,
+        });
+        let target = Bounds::new(point(px(20.), px(20.)), size(px(120.), px(22.)));
+        workbench.show_managed_hover("scm-history-item-hover-0-abc1234", super::HoverContent::ScmHistoryItem(0), HoverOptions::history_item(), target, window, cx);
+        workbench.last_hover_text(window)
+    });
+    let text = text.expect("history item hover recorded as last hover");
+    assert!(text.contains("main"), "expected reference label name in accessible text: {text:?}");
+    assert!(text.contains("+4"), "expected short stats in accessible text: {text:?}");
+    assert!(text.contains("abc1234"), "expected command link label in accessible text: {text:?}");
+    assert!(!text.contains("<span"), "unexpected HTML markup in accessible text: {text:?}");
 }

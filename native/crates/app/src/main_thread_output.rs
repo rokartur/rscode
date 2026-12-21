@@ -18,7 +18,7 @@ impl Workbench {
     pub fn handle_output_request(&mut self, request: ForwardedRequest, window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let arg = |index: usize| request.args.get(index).cloned().unwrap_or(Value::Null);
         let text = |index: usize| arg(index).as_str().unwrap_or_default().to_owned();
-        let path = |value: Value| PathBuf::from(value["path"].as_str().unwrap_or_default());
+        let path = |value: Value| PathBuf::from(crate::uri::json_fs_path(&value));
         match (request.proxy, request.method.as_str()) {
             ("MainThreadOutputService", "$register") => {
                 let id = self.output.register_extension_channel(&text(0), path(arg(1)), arg(2).as_str().map(str::to_owned), &text(3));

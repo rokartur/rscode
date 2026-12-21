@@ -9,8 +9,9 @@ use files::glob::{self, ExcludeExpression, ExcludeTreeEntry, Options};
 use search::ignore_file::IgnoreFile;
 use serde_json::Value;
 
-/// The macOS disk has no PathCaseSensitive, so upstream reads `.gitignore` case-insensitively.
-const IGNORE_CASE: bool = true;
+/// The disk has PathCaseSensitive on Linux only (diskFileSystemProvider.ts), so elsewhere upstream matches
+/// `files.exclude` and `.gitignore` case-insensitively (#352205).
+const IGNORE_CASE: bool = !cfg!(target_os = "linux");
 
 /// What a folder's filter is built from: a folder's entries are read again when it changes.
 #[derive(Clone, PartialEq)]
@@ -47,11 +48,11 @@ pub(super) struct FilesFilter {
 
 impl FilesFilter {
     pub(super) fn new(key: &FilterKey) -> Self {
-        let exclude = glob::parse_exclude_expression(&key.exclude.as_object().cloned().unwrap_or_default(), Options::default());
+        let exclude = glob::parse_exclude_expression(&key.exclude.as_object().cloned().unwrap_or_default(), Options { ignore_case: IGNORE_CASE, ..Options::default() });
         let ignore_files = key.gitignores.as_ref().map(|gitignores| {
             let mut files: Vec<(String, Arc<IgnoreFile>)> = Vec::new();
             for (file, _) in gitignores {
-                let dir = file.parent().expect("a .gitignore has a folder").to_string_lossy();
+                let dir = uri_path(file.parent().expect("a .gitignore has a folder"));
                 // A file deleted since it was listed reads as empty, as the next frame lists it no more.
                 let contents = std::fs::read_to_string(file).unwrap_or_default();
                 let parent = files.last().map(|(_, parent)| parent.clone());
@@ -103,8 +104,17 @@ impl FilesFilter {
     /// `isGitIgnored`: by the `.gitignore` of the nearest folder above the item that has one.
     fn is_git_ignored(&self, path: &Path, is_dir: bool) -> bool {
         let Some(files) = &self.ignore_files else { return false };
-        let path = path.to_string_lossy();
+        let path = uri_path(path);
         let nearest = files.iter().rev().find(|(dir, _)| path.starts_with(dir.as_str()));
         nearest.is_some_and(|(_, file)| !file.is_path_included_in_traversal(&path, is_dir))
+    }
+}
+
+/// explorerFileFilter.ts matches ignore files against `resource.path`, `/c:/a` on Windows.
+fn uri_path(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    match cfg!(windows) {
+        true => crate::uri::Uri::file(&path).path,
+        false => path.into_owned(),
     }
 }

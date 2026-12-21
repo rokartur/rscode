@@ -1,15 +1,17 @@
 //! The NLS index: every `localize`/`localize2` call of src/vs with literal key and message, as
 //! `module\tkey\tmessage` lines (the message's escapes kept), for the display language (src/nls.rs).
-//! The binary's own Info.plist, for a run outside VSRustium.app (`cargo run`), and the Dock icons.
+//! The binary's own Info.plist, for a run outside RSCode.app (`cargo run`), and the Dock icons; on Windows the
+//! executable's icon and version resource.
 
 use std::path::Path;
 
 include!("../../vscode_src.rs");
 
 fn main() {
-    let src = emit_vscode_src().join("src");
+    let vscode = emit_vscode_src();
+    let src = vscode.join("src");
     println!("cargo::rerun-if-changed={}", src.join("vs").display());
-    let call = regex::Regex::new(r#"\blocalize2?\(\s*(?:'([^']+)'|"([^"]+)"|\{\s*key:\s*['"]([^'"]+)['"](?:[^{}]|\{[^{}]*\})*\})\s*,\s*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`)"#).unwrap();
+    let call = regex::Regex::new(r#"\blocalize2?\(\s*(?:'([^']+)'|"([^"]+)"|\{(?:[^{}]|\{[^{}]*\})*?\bkey\s*:\s*['"]([^'"]+)['"](?:[^{}]|\{[^{}]*\})*\})\s*,\s*(?:"((?:[^"\\\n]|\\.)*)"|'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\]|\\.)*)`)"#).unwrap();
     let mut index = String::new();
     let mut files = Vec::new();
     collect_ts(&src.join("vs"), &mut files);
@@ -27,16 +29,44 @@ fn main() {
         }
     }
     std::fs::write(Path::new(&std::env::var("OUT_DIR").unwrap()).join("nls_index.tsv"), index).unwrap();
-    if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos" {
-        embed_info_plist();
-        render_app_icons();
+    match std::env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
+        "macos" => {
+            embed_info_plist();
+            render_app_icons();
+        }
+        "windows" => embed_windows_resources(&vscode),
+        _ => {}
     }
+}
+
+/// The executable's icon and version resource (resources/win32/code.ico and the VERSIONINFO electron.rc fills):
+/// Explorer, the taskbar and GPUI's window class (gpui_platform_windows `load_icon`, icon id 1) show port/AppIcon.ico,
+/// ImageMagick's 16-256 px render of port/AppIcon.png.
+fn embed_windows_resources(vscode: &Path) {
+    let port = manifest_dir().join("../../../port");
+    let upstream_package = vscode.join("package.json");
+    for file in [port.join("AppIcon.ico"), port.join("product.json"), upstream_package.clone()] {
+        println!("cargo::rerun-if-changed={}", file.display());
+    }
+    let product: serde_json::Value = serde_json::from_slice(&std::fs::read(port.join("product.json")).unwrap()).unwrap();
+    let package: serde_json::Value = serde_json::from_slice(&std::fs::read(&upstream_package).unwrap()).unwrap();
+    let version = format!("{}.{}", package["version"].as_str().unwrap(), product["release"]);
+    let name = product["nameLong"].as_str().unwrap();
+    let executable = product["applicationName"].as_str().unwrap();
+    let icon = port.join("AppIcon.ico").display().to_string().replace('\\', "/");
+    let numbers = version.replace('.', ",");
+    let rc = format!(
+        "1 ICON \"{icon}\"\n1 VERSIONINFO\nFILEVERSION {numbers}\nPRODUCTVERSION {numbers}\nBEGIN\n  BLOCK \"StringFileInfo\"\n  BEGIN\n    BLOCK \"040904B0\"\n    BEGIN\n      VALUE \"CompanyName\", \"{name}\"\n      VALUE \"FileDescription\", \"{name}\"\n      VALUE \"FileVersion\", \"{version}\"\n      VALUE \"InternalName\", \"{executable}\"\n      VALUE \"OriginalFilename\", \"{executable}.exe\"\n      VALUE \"ProductName\", \"{name}\"\n      VALUE \"ProductVersion\", \"{version}\"\n    END\n  END\n  BLOCK \"VarFileInfo\"\n  BEGIN\n    VALUE \"Translation\", 0x409, 1200\n  END\nEND\n"
+    );
+    let path = Path::new(&std::env::var("OUT_DIR").unwrap()).join("rscode.rc");
+    std::fs::write(&path, rc).unwrap();
+    embed_resource::compile(&path, embed_resource::NONE).manifest_optional().unwrap();
 }
 
 /// An unbundled executable takes CFBundleName from its `__TEXT,__info_plist` section: the app menu and the Dock
 /// name the product instead of the executable.
 fn embed_info_plist() {
-    let product = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/product.json");
+    let product = manifest_dir().join("../../../port/product.json");
     println!("cargo::rerun-if-changed={}", product.display());
     let product: serde_json::Value = serde_json::from_slice(&std::fs::read(&product).unwrap()).unwrap();
     let plist = format!(
@@ -57,7 +87,7 @@ fn render_app_icons() {
     let ictool = Path::new(developer.trim()).parent().unwrap().join("Applications/Icon Composer.app/Contents/Executables/ictool");
     let out = std::env::var("OUT_DIR").unwrap();
     for name in ["AppIcon", "AppIconBars", "AppIconBarsCream"] {
-        let icon = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../../port/{name}.icon"));
+        let icon = manifest_dir().join(format!("../../../port/{name}.icon"));
         println!("cargo::rerun-if-changed={}", icon.display());
         for rendition in ["Default", "Dark"] {
             let png = Path::new(&out).join(format!("{name}-{rendition}.png"));

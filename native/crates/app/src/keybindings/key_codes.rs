@@ -1,4 +1,5 @@
-// Generated from src/vs/base/common/keyCodes.ts: KeyCodeUtils labels per key code, then the US layout scan codes.
+// Generated from src/vs/base/common/keyCodes.ts: KeyCodeUtils labels per key code, then the US layout scan codes,
+// then the Windows virtual keys.
 
 /// (toString, toUserSettingsUS, toUserSettingsGeneral) per key code; index 0 is KeyCode.Unknown.
 pub const KEY_CODES: [(&str, &str, &str); 132] = [
@@ -275,4 +276,37 @@ pub const SCAN_CODES: [(&str, usize); 132] = [
     ("browserhome", 121),
     ("browserback", 122),
     ("browserforward", 123),
+];
+
+/// `NATIVE_WINDOWS_KEY_CODE_TO_KEY_CODE`: each Windows virtual key's KeyCode (`toString`), the last row of the table winning.
+pub const NATIVE_WINDOWS_KEY_CODES: [(&str, &str); 172] = [
+    ("VK_UNKNOWN", "unknown"), ("VK_SLEEP", "unknown"), ("VK_A", "A"), ("VK_B", "B"), ("VK_C", "C"), ("VK_D", "D"),
+    ("VK_E", "E"), ("VK_F", "F"), ("VK_G", "G"), ("VK_H", "H"), ("VK_I", "I"), ("VK_J", "J"),
+    ("VK_K", "K"), ("VK_L", "L"), ("VK_M", "M"), ("VK_N", "N"), ("VK_O", "O"), ("VK_P", "P"),
+    ("VK_Q", "Q"), ("VK_R", "R"), ("VK_S", "S"), ("VK_T", "T"), ("VK_U", "U"), ("VK_V", "V"),
+    ("VK_W", "W"), ("VK_X", "X"), ("VK_Y", "Y"), ("VK_Z", "Z"), ("VK_1", "1"), ("VK_2", "2"),
+    ("VK_3", "3"), ("VK_4", "4"), ("VK_5", "5"), ("VK_6", "6"), ("VK_7", "7"), ("VK_8", "8"),
+    ("VK_9", "9"), ("VK_0", "0"), ("VK_RETURN", "Enter"), ("VK_ESCAPE", "Escape"), ("VK_BACK", "Backspace"), ("VK_TAB", "Tab"),
+    ("VK_SPACE", "Space"), ("VK_OEM_MINUS", "-"), ("VK_OEM_PLUS", "="), ("VK_OEM_4", "["), ("VK_OEM_6", "]"), ("VK_OEM_5", "\\"),
+    ("VK_OEM_1", ";"), ("VK_OEM_7", "'"), ("VK_OEM_3", "`"), ("VK_OEM_COMMA", ","), ("VK_OEM_PERIOD", "."), ("VK_OEM_2", "/"),
+    ("VK_CAPITAL", "CapsLock"), ("VK_F1", "F1"), ("VK_F2", "F2"), ("VK_F3", "F3"), ("VK_F4", "F4"), ("VK_F5", "F5"),
+    ("VK_F6", "F6"), ("VK_F7", "F7"), ("VK_F8", "F8"), ("VK_F9", "F9"), ("VK_F10", "F10"), ("VK_F11", "F11"),
+    ("VK_F12", "F12"), ("VK_SCROLL", "ScrollLock"), ("VK_PAUSE", "PauseBreak"), ("VK_INSERT", "Insert"), ("VK_HOME", "Home"), ("VK_PRIOR", "PageUp"),
+    ("VK_DELETE", "Del"), ("VK_END", "End"), ("VK_NEXT", "PageDown"), ("VK_RIGHT", "RightArrow"), ("VK_LEFT", "LeftArrow"), ("VK_DOWN", "DownArrow"),
+    ("VK_UP", "UpArrow"), ("VK_NUMLOCK", "NumLock"), ("VK_DIVIDE", "NumPad_Divide"), ("VK_MULTIPLY", "NumPad_Multiply"), ("VK_SUBTRACT", "NumPad_Subtract"), ("VK_ADD", "NumPad_Add"),
+    ("VK_NUMPAD1", "NumPad1"), ("VK_NUMPAD2", "NumPad2"), ("VK_NUMPAD3", "NumPad3"), ("VK_NUMPAD4", "NumPad4"), ("VK_NUMPAD5", "NumPad5"), ("VK_NUMPAD6", "NumPad6"),
+    ("VK_NUMPAD7", "NumPad7"), ("VK_NUMPAD8", "NumPad8"), ("VK_NUMPAD9", "NumPad9"), ("VK_NUMPAD0", "NumPad0"), ("VK_DECIMAL", "NumPad_Decimal"), ("VK_OEM_102", "OEM_102"),
+    ("VK_F13", "F13"), ("VK_F14", "F14"), ("VK_F15", "F15"), ("VK_F16", "F16"), ("VK_F17", "F17"), ("VK_F18", "F18"),
+    ("VK_F19", "F19"), ("VK_F20", "F20"), ("VK_F21", "F21"), ("VK_F22", "F22"), ("VK_F23", "F23"), ("VK_F24", "F24"),
+    ("VK_VOLUME_MUTE", "AudioVolumeMute"), ("VK_VOLUME_UP", "AudioVolumeUp"), ("VK_VOLUME_DOWN", "AudioVolumeDown"), ("VK_SEPARATOR", "NumPad_Separator"), ("VK_ABNT_C1", "ABNT_C1"), ("VK_CLEAR", "Clear"),
+    ("VK_CONTROL", "Ctrl"), ("VK_SHIFT", "Shift"), ("VK_MENU", "Alt"), ("VK_COMMAND", "Meta"), ("VK_LCONTROL", "Ctrl"), ("VK_LSHIFT", "Shift"),
+    ("VK_LMENU", "Alt"), ("VK_LWIN", "Meta"), ("VK_RCONTROL", "Ctrl"), ("VK_RSHIFT", "Shift"), ("VK_RMENU", "Alt"), ("VK_RWIN", "Meta"),
+    ("VK_MEDIA_NEXT_TRACK", "MediaTrackNext"), ("VK_MEDIA_PREV_TRACK", "MediaTrackPrevious"), ("VK_MEDIA_STOP", "MediaStop"), ("VK_MEDIA_PLAY_PAUSE", "MediaPlayPause"), ("VK_MEDIA_LAUNCH_MEDIA_SELECT", "LaunchMediaPlayer"), ("VK_MEDIA_LAUNCH_MAIL", "LaunchMail"),
+    ("VK_MEDIA_LAUNCH_APP2", "LaunchApp2"), ("VK_MEDIA_LAUNCH_APP1", "unknown"), ("VK_BROWSER_SEARCH", "BrowserSearch"), ("VK_BROWSER_HOME", "BrowserHome"), ("VK_BROWSER_BACK", "BrowserBack"), ("VK_BROWSER_FORWARD", "BrowserForward"),
+    ("VK_BROWSER_STOP", "unknown"), ("VK_BROWSER_REFRESH", "unknown"), ("VK_BROWSER_FAVORITES", "unknown"), ("VK_ABNT_C2", "ABNT_C2"), ("VK_OEM_8", "OEM_8"), ("VK_KANA", "unknown"),
+    ("VK_HANGUL", "unknown"), ("VK_JUNJA", "unknown"), ("VK_FINAL", "unknown"), ("VK_HANJA", "unknown"), ("VK_KANJI", "unknown"), ("VK_CONVERT", "unknown"),
+    ("VK_NONCONVERT", "unknown"), ("VK_ACCEPT", "unknown"), ("VK_MODECHANGE", "unknown"), ("VK_SELECT", "unknown"), ("VK_PRINT", "unknown"), ("VK_EXECUTE", "unknown"),
+    ("VK_SNAPSHOT", "unknown"), ("VK_HELP", "unknown"), ("VK_APPS", "unknown"), ("VK_PROCESSKEY", "unknown"), ("VK_PACKET", "unknown"), ("VK_DBE_SBCSCHAR", "unknown"),
+    ("VK_DBE_DBCSCHAR", "unknown"), ("VK_ATTN", "unknown"), ("VK_CRSEL", "unknown"), ("VK_EXSEL", "unknown"), ("VK_EREOF", "unknown"), ("VK_PLAY", "unknown"),
+    ("VK_ZOOM", "unknown"), ("VK_NONAME", "unknown"), ("VK_PA1", "unknown"), ("VK_OEM_CLEAR", "unknown"),
 ];

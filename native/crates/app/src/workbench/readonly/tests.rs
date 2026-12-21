@@ -1,5 +1,3 @@
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,6 +16,10 @@ use crate::workbench::editor_message::{MessageLayout, layout_in_page};
 
 /// A folder holding `name` with `text` and `.vscode/settings.json` with `settings`, opened in a workbench.
 fn open<'a>(cx: &'a mut TestAppContext, name: &str, text: &str, settings_json: &str) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, PathBuf) {
+    open_with_host(cx, name, text, settings_json, HostSync::new(std::sync::mpsc::channel().0))
+}
+
+fn open_with_host<'a>(cx: &'a mut TestAppContext, name: &str, text: &str, settings_json: &str, host: HostSync) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, PathBuf) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
@@ -30,7 +32,7 @@ fn open<'a>(cx: &'a mut TestAppContext, name: &str, text: &str, settings_json: &
     let workspace = config::workspace::Workspace::folder(dir.clone());
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
     let (workbench, cx) = cx.add_window_view(|window, cx| {
-        let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        let mut workbench = Workbench::new(theme, app_root.clone(), Some(workspace), Languages::new(&[]), settings, host, cx);
         workbench.watch_editor_focus(window, cx);
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json"));
         workbench.open_file(file.clone(), true, window, cx);
@@ -68,7 +70,6 @@ fn the_session_commands_set_toggle_and_reset_the_override(cx: &mut TestAppContex
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[cfg(unix)]
 #[gpui::test]
 fn include_minus_exclude_then_permissions_decide_and_the_session_wins(cx: &mut TestAppContext) {
     let settings = r#"{"files.readonlyInclude": {"**/*.txt": true}, "files.readonlyExclude": {"keep.txt": true}, "files.readonlyFromPermissions": true}"#;
@@ -76,7 +77,9 @@ fn include_minus_exclude_then_permissions_decide_and_the_session_wins(cx: &mut T
     std::fs::write(dir.join("keep.txt"), "").unwrap();
     let locked = dir.join("locked.md");
     std::fs::write(&locked, "").unwrap();
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let mut permissions = std::fs::metadata(&locked).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&locked, permissions.clone()).unwrap();
     assert_eq!(readonly_of(&workbench, cx, &dir.join("ro.txt")), Some(Readonly::Configured));
     assert_eq!(readonly_of(&workbench, cx, &dir.join("keep.txt")), None, "readonlyExclude wins over readonlyInclude");
     assert_eq!(readonly_of(&workbench, cx, &dir.join(".vscode/settings.json")), None);
@@ -85,7 +88,73 @@ fn include_minus_exclude_then_permissions_decide_and_the_session_wins(cx: &mut T
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.readonly("untitled", Path::new("Untitled-1.txt"))), None);
     run(&workbench, cx, "workbench.action.files.setActiveEditorWriteableInSession");
     assert_eq!(readonly_of(&workbench, cx, &dir.join("ro.txt")), None, "the session override wins");
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    #[expect(clippy::permissions_set_readonly_false, reason = "the test's own file")]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&locked, permissions).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// readonlyFileSystem.test.ts: a provider registered with `isReadonly` makes its files read-only.
+#[gpui::test]
+fn a_read_only_extension_file_system_provider_makes_its_files_read_only(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "a.txt", "a", "{}");
+    let readonly = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, scheme: &str| workbench.read_with(cx, |workbench, _| workbench.readonly(scheme, Path::new("/file.txt")));
+    workbench.update(cx, |workbench, _| {
+        workbench.file_system_providers.insert("ro-fs".into(), true);
+        workbench.file_system_providers.insert("rw-fs".into(), false);
+    });
+    assert_eq!(readonly(&workbench, cx, "ro-fs"), Some(Readonly::Provider));
+    assert_eq!(readonly(&workbench, cx, "rw-fs"), None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// mainThreadDocumentsAndEditors.test.ts "propagates initial and dynamic document read-only state": the added
+/// document carries `isReadonly`, each change of the session override or the `files.readonly*` settings sends
+/// `$acceptReadonlyStateChanged` once, an unchanged state sends nothing.
+#[gpui::test]
+fn the_host_gets_the_initial_and_changed_read_only_state_of_a_document(cx: &mut TestAppContext) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (workbench, cx, dir) = open_with_host(cx, "ro.md", "# Read-only", r#"{"files.readonlyInclude": {"ro.md": true}}"#, HostSync::new(sender));
+    workbench.update(cx, |workbench, _| workbench.send_host_changes());
+    let added: Vec<_> = receiver.try_iter().filter(|message| message.method == "$acceptDocumentsAndEditorsDelta").flat_map(|message| message.args[0]["addedDocuments"].as_array().cloned().unwrap_or_default()).collect();
+    assert_eq!(added.iter().map(|document| document["isReadonly"].clone()).collect::<Vec<_>>(), [serde_json::json!(true)]);
+
+    run(&workbench, cx, "workbench.action.files.setActiveEditorWriteableInSession");
+    run(&workbench, cx, "workbench.action.files.setActiveEditorWriteableInSession");
+    run(&workbench, cx, "workbench.action.files.resetActiveEditorReadonlyInSession");
+    let set = |workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, key: &str, value: serde_json::Value| {
+        workbench.update(cx, |workbench, cx| {
+            let before = workbench.model_creation_options();
+            let change = workbench.settings.lock().unwrap().update_value(key, Some(&value), config::service::Target::Workspace, None, &[]).unwrap();
+            workbench.configuration_changed(&change, before, cx);
+        })
+    };
+    set(&workbench, cx, "files.readonlyExclude", serde_json::json!({"ro.md": true}));
+    set(&workbench, cx, "files.readonlyInclude", serde_json::json!({}));
+    let changes: Vec<_> = receiver.try_iter().filter(|message| message.method == "$acceptReadonlyStateChanged").map(|message| message.args[1].clone()).collect();
+    let [writeable, reset, excluded] = [false, true, false].map(serde_json::Value::Bool);
+    assert_eq!(changes, [writeable, reset, excluded], "the second writeable and the include no longer matching change nothing");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// markdownEditorBridge.test.ts "propagates document read-only state": an extension's `files.readonlyInclude` write
+/// (`$updateConfigurationOption`) runs the workbench's configuration listeners, so the document turns read-only.
+#[gpui::test]
+fn an_extension_s_configuration_write_reaches_the_workbench_listeners(cx: &mut TestAppContext) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (workbench, cx, dir) = open_with_host(cx, "ro.md", "# Read-only", "{}", HostSync::new(sender));
+    workbench.update(cx, |workbench, _| workbench.send_host_changes());
+    let configuration = exthost::main_thread_configuration::MainThreadConfiguration::new(workbench.read_with(cx, |workbench, _| workbench.settings.clone()), false);
+    let json = exthost::rpc::Arg::Json;
+    let args = [json(serde_json::json!(5)), json(serde_json::json!("files.readonlyInclude")), json(serde_json::json!({"ro.md": true}))];
+    let request = configuration.write_request("$updateConfigurationOption", &args);
+    workbench.update_in(cx, |workbench, window, cx| {
+        let outcome = workbench.handle_host_request(exthost::session::ForwardedRequest { req: 1, proxy: "workbench", method: "updateConfiguration".into(), args: vec![request] }, window, cx);
+        assert!(matches!(outcome, crate::commands::Outcome::Ready(Ok(_))));
+    });
+    let methods: Vec<_> = receiver.try_iter().filter(|message| message.method != "$acceptDocumentsAndEditorsDelta").map(|message| (message.method, message.args.get(1).cloned())).collect();
+    assert_eq!(methods.iter().filter(|(method, _)| *method == "$acceptConfigurationChanged").count(), 1);
+    assert!(methods.iter().any(|(method, readonly)| *method == "$acceptReadonlyStateChanged" && *readonly == Some(serde_json::json!(true))), "{methods:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

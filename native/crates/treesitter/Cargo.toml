@@ -13,6 +13,7 @@ wasmtime = { workspace = true, features = ["cache"] }
 
 [dev-dependencies]
 bench_metrics.workspace = true
+config = { path = "../config" }
 criterion.workspace = true
 serde_json.workspace = true
 textmate = { path = "../textmate" }

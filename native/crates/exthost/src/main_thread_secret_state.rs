@@ -279,7 +279,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn secrets_in_a_keyring() {
         let file = block_on(oo7::file::UnlockedKeyring::temporary(oo7::Secret::text("test"))).unwrap();
-        let keyring = oo7::Keyring::File(std::sync::Arc::new(async_lock::RwLock::new(Some(oo7::file::Keyring::Unlocked(file)))));
+        let keyring = oo7::Keyring::File(std::sync::Arc::new(async_lock::RwLock::new(Some(oo7::file::Keyring::Unlocked(file)))), oo7::Secret::text("test"));
         check_flow(&mut MainThreadSecretState { secrets: Secrets::Keyring(keyring) });
     }
 
@@ -287,7 +287,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "windows")]
     fn secrets_in_credential_manager() {
-        let service = format!("VSRustium Test Secret Storage {}", std::process::id());
+        let service = format!("RSCode Test Secret Storage {}", std::process::id());
         let mut state = MainThreadSecretState { secrets: Secrets::CredentialManager { service } };
         check_flow(&mut state);
         call(&mut state, "$deletePassword", &["pub.ext", "other"]);

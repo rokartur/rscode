@@ -4,7 +4,7 @@
 //! and the top and bottom bars that show 20 more lines on click or follow a drag.
 
 use gpui::{Context, CursorStyle, DispatchPhase, Div, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, canvas, div, prelude::*, px};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Workbench;
 use crate::commands::Outcome;
@@ -80,7 +80,7 @@ impl Workbench {
         if input.symbols_version == Some(version) {
             return;
         }
-        let outline = self.outline_symbols(modified, cx);
+        let outline = self.outline_symbols(modified);
         self.editors.diffs.get_mut(&id).expect("found above").symbols_version = Some(version);
         cx.spawn(async move |workbench, cx| {
             let symbols = outline.await;
@@ -95,27 +95,21 @@ impl Workbench {
     }
 
     /// The outline of `model`: every document symbol provider's symbols, flattened.
-    pub(super) fn outline_symbols(&self, model: &crate::editor::OpenEditor, cx: &mut Context<Self>) -> impl std::future::Future<Output = Vec<OutlineSymbol>> + 'static {
-        use crate::workbench::document_symbols::{SymbolCall, TREE_SITTER_OUTLINE_PROVIDER, symbol_dto};
+    pub(super) fn outline_symbols(&self, model: &crate::editor::OpenEditor) -> impl std::future::Future<Output = Vec<OutlineSymbol>> + 'static {
         let uri = model.document().uri();
-        let calls: Vec<SymbolCall> = self
-            .document_symbol_providers(model)
-            .into_iter()
-            .map(|(handle, _)| match handle {
-                TREE_SITTER_OUTLINE_PROVIDER => SymbolCall::TreeSitter(self.tree_sitter_document_symbols(model, cx)),
-                _ => SymbolCall::Host(self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentSymbols", vec![json!(handle), uri.clone(), json!({})])),
-            })
+        let language = model.document().language_id.clone();
+        let candidate = crate::language_features::Candidate { uri: &uri, language: &language };
+        let calls: Vec<_> = self
+            .language_features
+            .ordered("$registerDocumentSymbolProvider", &candidate)
+            .iter()
+            .map(|registration| self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentSymbols", vec![json!(registration.handle), uri.clone(), json!({})]))
             .collect();
         async move {
             let mut symbols = Vec::new();
             for call in calls {
-                match call {
-                    SymbolCall::TreeSitter(task) => flatten_symbols(&Value::Array(task.await.iter().map(symbol_dto).collect()), &mut symbols),
-                    SymbolCall::Host(call) => {
-                        if let Ok(Ok(answer)) = call.await {
-                            flatten_symbols(&answer, &mut symbols);
-                        }
-                    }
+                if let Ok(Ok(answer)) = call.await {
+                    flatten_symbols(&answer, &mut symbols);
                 }
             }
             symbols
@@ -156,7 +150,7 @@ impl Workbench {
         let focus = self.color("focusBorder");
         let dragged = input.unchanged_drag.filter(|drag| drag.region == index);
         let bar = |top: bool| {
-            let title = if top { "Click or drag to show more above" } else { "Click or drag to show more below" };
+            let title = if top { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.top"), "Click or drag to show more above") } else { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.bottom"), "Click or drag to show more below") };
             let fill = div().absolute().left_0().right_0().top(px(4.)).h(px(4.));
             let fill = match dragged.filter(|drag| drag.top == top) {
                 Some(_) => fill.bg(focus),
@@ -206,7 +200,7 @@ impl Workbench {
                 .cursor_pointer()
                 .child(self.icon("unfold", 16., 16., self.color("diffEditor.unchangedRegionForeground")))
                 .hover(|link| link.text_color(self.color("editorLink.activeForeground")))
-                .child(self.hover_target(id("unfold-hover"), HoverContent::Text("Show Unchanged Region".into()), HoverOptions::mouse()))
+                .child(self.hover_target(id("unfold-hover"), HoverContent::Text(crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#showUnchangedRegion"), "Show Unchanged Region").into_owned()), HoverOptions::mouse()))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |workbench, _: &MouseDownEvent, _, cx| {
@@ -217,8 +211,8 @@ impl Workbench {
             let hidden_count = region.hidden_modified().len();
             let label = div()
                 .id(id("label"))
-                .child(format!("{hidden_count} hidden lines"))
-                .child(self.hover_target(id("label-hover"), HoverContent::Text("Double click to unfold".into()), HoverOptions::mouse()))
+                .child(crate::nls::localize_args("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#hiddenLines", "{0} hidden lines", &[&hidden_count.to_string()]))
+                .child(self.hover_target(id("label-hover"), HoverContent::Text(crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.expandAll"), "Double click to unfold").into_owned()), HoverOptions::mouse()))
                 .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, _, cx| {
                     if event.click_count() == 2 {
                         workbench.change_unchanged_regions(|input| input.unchanged[index].show_all(), cx);

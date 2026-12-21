@@ -2,9 +2,11 @@
 //! configurationExtensionPoint.ts, languageService.ts, colorExtensionPoint.ts, themeExtensionPoints.ts and the
 //! others): the features an extension's manifest contributes, each as a table or as markdown.
 
+use crate::nls::localize_key;
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
-use gpui::{AnyElement, Context, Div, FontWeight, Rgba, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, FontWeight, Rgba, Window, div, prelude::*, px};
 use serde_json::Value;
 
 use super::Workbench;
@@ -13,33 +15,31 @@ use crate::command_palette::locale_compare;
 use crate::notifications::Severity;
 
 /// `runtimeStatusFeature`: listed first, before the sorted registered features.
-pub(super) const RUNTIME_STATUS: (&str, &str) = ("runtimeStatus", "Runtime Status");
+const RUNTIME_STATUS: &str = "runtimeStatus";
 
-/// The registered features' ids and labels; the chat, language model and MCP ones are removed with AI, and a Zed
-/// package's language servers are the port's own.
-const FEATURES: [(&str, &str); 18] = [
-    ("jsonValidation", "JSON Validation"),
-    ("debuggers", "Debuggers"),
-    ("enabledApiProposals", "API Proposals"),
-    ("activationEvents", "Activation Events"),
-    ("configuration", "Settings"),
-    ("configurationDefaults", "Settings Default Overrides"),
-    ("colors", "Colors"),
-    ("themes", "Themes"),
-    ("languages", "Programming Languages"),
-    ("customEditors", "Custom Editors"),
-    ("commands", "Commands"),
-    ("localizations", "Language Packs"),
-    ("viewsContainers", "View Containers"),
-    ("views", "Views"),
-    ("authentication", "Authentication"),
-    ("notebooks", "Notebooks"),
-    ("notebookRenderer", "Notebook Renderers"),
-    (LANGUAGE_SERVERS, "Language Servers"),
-];
-
-/// The language servers of a Zed package (`exthost::zed_manifest::MANIFEST_KEY`), with the languages each serves.
+/// The registered features' ids and labels; the chat, language model and MCP ones are removed with AI.
+type Feature = (&'static str, fn() -> Cow<'static, str>);
 const LANGUAGE_SERVERS: &str = "zedLanguageServers";
+const FEATURES: [Feature; 18] = [
+    ("jsonValidation", || localize_key(Some("vs/workbench/api/common/jsonValidationExtensionPoint#jsonValidation"), "JSON Validation")),
+    ("debuggers", || localize_key(Some("vs/workbench/contrib/debug/common/debugSchemas#debuggers"), "Debuggers")),
+    ("enabledApiProposals", || localize_key(Some("vs/workbench/services/extensions/common/extensionsProposedApi#enabledProposedAPIs"), "API Proposals")),
+    ("activationEvents", || localize_key(Some("vs/workbench/services/extensions/common/abstractExtensionService#activation"), "Activation Events")),
+    ("configuration", || localize_key(Some("vs/workbench/api/common/configurationExtensionPoint#settings"), "Settings")),
+    ("configurationDefaults", || localize_key(Some("vs/workbench/api/common/configurationExtensionPoint#settings default overrides"), "Settings Default Overrides")),
+    ("colors", || localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#colors"), "Colors")),
+    ("themes", || localize_key(Some("vs/workbench/services/themes/common/themeExtensionPoints#themes"), "Themes")),
+    ("languages", || localize_key(Some("vs/workbench/services/language/common/languageService#languages"), "Programming Languages")),
+    ("customEditors", || localize_key(Some("vs/workbench/contrib/customEditor/common/extensionPoint#customEditors"), "Custom Editors")),
+    ("commands", || localize_key(Some("vs/workbench/services/actions/common/menusExtensionPoint#commands"), "Commands")),
+    ("localizations", || localize_key(Some("vs/workbench/contrib/localization/common/localization.contribution#localizations"), "Language Packs")),
+    ("viewsContainers", || localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#viewsContainers"), "View Containers")),
+    ("views", || localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#views"), "Views")),
+    ("authentication", || localize_key(Some("vs/workbench/contrib/authentication/browser/authentication.contribution#authentication"), "Authentication")),
+    ("notebooks", || localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#notebooks"), "Notebooks")),
+    (LANGUAGE_SERVERS, || "Language Servers".into()),
+    ("notebookRenderer", || localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#notebookRenderer"), "Notebook Renderers")),
+];
 
 /// `IRowData`: a cell of a feature table.
 #[derive(Debug, PartialEq)]
@@ -53,17 +53,17 @@ pub(super) enum Cell {
 
 #[derive(Debug, PartialEq)]
 pub(super) enum FeatureData {
-    Table { headers: Vec<&'static str>, rows: Vec<Vec<Cell>> },
+    Table { headers: Vec<Cow<'static, str>>, rows: Vec<Vec<Cell>> },
     Markdown(String),
 }
 
 /// `getFeatures`: the features whose renderer `shouldRender` the manifest, by label, the runtime status first when
 /// the extension runs and has code.
-pub(super) fn features(manifest: &Value, running: bool) -> Vec<(&'static str, &'static str)> {
-    let mut features: Vec<_> = FEATURES.into_iter().filter(|(id, _)| should_render(manifest, id)).collect();
-    features.sort_by(|a, b| locale_compare(a.1, b.1));
+pub(super) fn features(manifest: &Value, running: bool) -> Vec<(&'static str, Cow<'static, str>)> {
+    let mut features: Vec<_> = FEATURES.into_iter().filter(|(id, _)| should_render(manifest, id)).map(|(id, label)| (id, label())).collect();
+    features.sort_by(|a, b| locale_compare(&a.1, &b.1));
     if running && (truthy(&manifest["main"]) || truthy(&manifest["browser"])) {
-        features.insert(0, RUNTIME_STATUS);
+        features.insert(0, (RUNTIME_STATUS, localize_key(Some("vs/workbench/contrib/extensions/browser/extensionFeaturesTab#runtime"), "Runtime Status")));
     }
     features
 }
@@ -106,7 +106,7 @@ fn json_code_block(value: &Value) -> Cell {
     Cell::Markdown(format!("\n```json\n{}\n```\n", serde_json::to_string_pretty(value).expect("JSON values serialize")))
 }
 
-fn table(headers: Vec<&'static str>, rows: Vec<Vec<Cell>>) -> FeatureData {
+fn table(headers: Vec<Cow<'static, str>>, rows: Vec<Vec<Cell>>) -> FeatureData {
     FeatureData::Table { headers, rows }
 }
 
@@ -144,11 +144,11 @@ pub(super) fn feature_data(manifest: &Value, feature: &str) -> FeatureData {
                     vec![code(&file_match), Cell::Text(text(&item["url"]))]
                 })
                 .collect();
-            table(vec!["File Match", "Schema"], rows)
+            table(vec![localize_key(Some("vs/workbench/api/common/jsonValidationExtensionPoint#fileMatch"), "File Match"), localize_key(Some("vs/workbench/api/common/jsonValidationExtensionPoint#schema"), "Schema")], rows)
         }
         "debuggers" => {
             let rows = items(&contributes["debuggers"]).into_iter().map(|item| vec![Cell::Text(text(&item["label"])), Cell::Text(text(&item["type"]))]).collect();
-            table(vec!["Name", "Type"], rows)
+            table(vec![localize_key(Some("vs/workbench/contrib/debug/common/debugSchemas#debugger name"), "Name"), localize_key(Some("vs/workbench/contrib/debug/common/debugSchemas#debugger type"), "Type")], rows)
         }
         "customEditors" => {
             let rows = items(&contributes["customEditors"])
@@ -158,19 +158,19 @@ pub(super) fn feature_data(manifest: &Value, feature: &str) -> FeatureData {
                     vec![Cell::Text(text(&item["viewType"])), Cell::Text(custom_editor_priority(&item["priority"])), Cell::Text(patterns.join(", "))]
                 })
                 .collect();
-            table(vec!["View Type", "Priority", "Filename Pattern"], rows)
+            table(vec![localize_key(Some("vs/workbench/contrib/customEditor/common/extensionPoint#customEditors view type"), "View Type"), localize_key(Some("vs/workbench/contrib/customEditor/common/extensionPoint#customEditors priority"), "Priority"), localize_key(Some("vs/workbench/contrib/customEditor/common/extensionPoint#customEditors filenamePattern"), "Filename Pattern")], rows)
         }
-        "localizations" => sorted_table(&contributes["localizations"], "languageId", vec!["Language ID", "Language Name", "Language Name (Localized)"], &[field("languageId"), field("languageName"), field("localizedLanguageName")]),
-        "viewsContainers" => located_table(&contributes["viewsContainers"], vec!["ID", "Title", "Where"], "title"),
-        "views" => located_table(&contributes["views"], vec!["ID", "Name", "Where"], "name"),
+        "localizations" => sorted_table(&contributes["localizations"], "languageId", vec![localize_key(Some("vs/workbench/contrib/localization/common/localization.contribution#language id"), "Language ID"), localize_key(Some("vs/workbench/contrib/localization/common/localization.contribution#localizations language name"), "Language Name"), localize_key(Some("vs/workbench/contrib/localization/common/localization.contribution#localizations localized language name"), "Language Name (Localized)")], &[field("languageId"), field("languageName"), field("localizedLanguageName")]),
+        "viewsContainers" => located_table(&contributes["viewsContainers"], vec![localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#view container id"), "ID"), localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#view container title"), "Title"), localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#view container location"), "Where")], "title"),
+        "views" => located_table(&contributes["views"], vec![localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#view id"), "ID"), localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#view name title"), "Name"), localize_key(Some("vs/workbench/api/browser/viewsExtensionPoint#view container location"), "Where")], "name"),
         "authentication" => {
             let globs = |item: &Value| items(&item["authorizationServerGlobs"]).into_iter().map(|glob| glob.as_str().unwrap_or_default()).collect::<Vec<_>>().join(",\n");
-            sorted_table(&contributes["authentication"], "label", vec!["Label", "ID", "MCP Authorization Servers"], &[field("label"), field("id"), Box::new(globs)])
+            sorted_table(&contributes["authentication"], "label", vec![localize_key(Some("vs/workbench/contrib/authentication/browser/authentication.contribution#authenticationlabel"), "Label"), localize_key(Some("vs/workbench/contrib/authentication/browser/authentication.contribution#authenticationid"), "ID"), localize_key(Some("vs/workbench/contrib/authentication/browser/authentication.contribution#authenticationMcpAuthorizationServers"), "MCP Authorization Servers")], &[field("label"), field("id"), Box::new(globs)])
         }
-        "notebooks" => sorted_table(&contributes["notebooks"], "type", vec!["ID", "Name"], &[field("type"), field("displayName")]),
+        "notebooks" => sorted_table(&contributes["notebooks"], "type", vec![localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#Notebook id"), "ID"), localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#Notebook name"), "Name")], &[field("type"), field("displayName")]),
         "notebookRenderer" => {
             let mime_types = |item: &Value| items(&item["mimeTypes"]).into_iter().map(|mime| mime.as_str().unwrap_or_default()).collect::<Vec<_>>().join(",");
-            sorted_table(&contributes["notebookRenderer"], "displayName", vec!["Name", "Mimetypes"], &[field("displayName"), Box::new(mime_types)])
+            sorted_table(&contributes["notebookRenderer"], "displayName", vec![localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#Notebook renderer name"), "Name"), localize_key(Some("vs/workbench/contrib/notebook/browser/notebookExtensionPoint#Notebook mimetypes"), "Mimetypes")], &[field("displayName"), Box::new(mime_types)])
         }
         LANGUAGE_SERVERS => {
             let servers = manifest[exthost::zed_manifest::MANIFEST_KEY]["language_servers"].as_object().cloned().unwrap_or_default();
@@ -184,14 +184,14 @@ pub(super) fn feature_data(manifest: &Value, feature: &str) -> FeatureData {
                     vec![Cell::Text(id.clone()), Cell::Text(languages.join(", "))]
                 })
                 .collect();
-            table(vec!["ID", "Languages"], rows)
+            table(vec!["ID".into(), "Languages".into()], rows)
         }
         _ => table(Vec::new(), Vec::new()),
     }
 }
 
 /// A table of text columns sorted by `key`, empty without items.
-fn sorted_table(value: &Value, key: &'static str, headers: Vec<&'static str>, columns: &[Box<dyn Fn(&Value) -> String + '_>]) -> FeatureData {
+fn sorted_table(value: &Value, key: &'static str, headers: Vec<Cow<'static, str>>, columns: &[Box<dyn Fn(&Value) -> String + '_>]) -> FeatureData {
     let mut entries = items(value);
     if entries.is_empty() {
         return table(Vec::new(), Vec::new());
@@ -202,7 +202,7 @@ fn sorted_table(value: &Value, key: &'static str, headers: Vec<&'static str>, co
 }
 
 /// viewsExtensionPoint.ts: the views or view containers of every location, by id, with their location.
-fn located_table(value: &Value, headers: Vec<&'static str>, name: &str) -> FeatureData {
+fn located_table(value: &Value, headers: Vec<Cow<'static, str>>, name: &str) -> FeatureData {
     let mut entries = Vec::new();
     for (location, items_at) in value.as_object().into_iter().flatten() {
         entries.extend(items(items_at).into_iter().map(|item| (item, location.as_str())));
@@ -234,7 +234,7 @@ fn code_list(values: &Value) -> String {
 /// themeExtensionPoints.ts `ThemeDataRenderer`.
 fn themes_markdown(contributes: &Value) -> String {
     let mut markdown = String::new();
-    for (key, title) in [("themes", "Color Themes"), ("iconThemes", "File Icon Themes"), ("productIconThemes", "Product Icon Themes")] {
+    for (key, title) in [("themes", localize_key(Some("vs/workbench/services/themes/common/themeExtensionPoints#color themes"), "Color Themes")), ("iconThemes", localize_key(Some("vs/workbench/services/themes/common/themeExtensionPoints#file icon themes"), "File Icon Themes")), ("productIconThemes", localize_key(Some("vs/workbench/services/themes/common/themeExtensionPoints#product icon themes"), "Product Icon Themes"))] {
         if !truthy(&contributes[key]) {
             continue;
         }
@@ -271,7 +271,8 @@ fn commands_table(contributes: &Value) -> FeatureData {
     let implicit: Vec<Value> = commands.iter().filter(|command| !in_palette.contains(&command.id.as_str())).map(|command| serde_json::json!({ "command": command.id })).collect();
     if !implicit.is_empty() {
         match entries.iter_mut().find(|(context, _)| context == "commandPalette") {
-            Some((_, palette)) => palette.as_array_mut().expect("a contributed menu is an array").extend(implicit),
+            Some((_, Value::Array(palette))) => palette.extend(implicit),
+            Some((_, palette)) => *palette = Value::Array(implicit),
             None => entries.push(("commandPalette".into(), Value::Array(implicit))),
         }
     }
@@ -326,7 +327,7 @@ fn commands_table(contributes: &Value) -> FeatureData {
             vec![code(&command.id), Cell::Text(command.title), Cell::Keybindings(command.keybindings), Cell::Markdown(menus)]
         })
         .collect();
-    table(vec!["ID", "Title", "Keyboard Shortcuts", "Menu Contexts"], rows)
+    table(vec![localize_key(Some("vs/workbench/services/actions/common/menusExtensionPoint#command name"), "ID"), localize_key(Some("vs/workbench/services/actions/common/menusExtensionPoint#command title"), "Title"), localize_key(Some("vs/workbench/services/actions/common/menusExtensionPoint#keyboard shortcuts"), "Keyboard Shortcuts"), localize_key(Some("vs/workbench/services/actions/common/menusExtensionPoint#menuContexts"), "Menu Contexts")], rows)
 }
 
 /// configurationExtensionPoint.ts `SettingsTableRenderer`: the settings of every node and its `allOf`, by key.
@@ -352,7 +353,7 @@ fn settings_table(configuration: &Value) -> FeatureData {
             vec![code(key), description, json_code_block(&default)]
         })
         .collect();
-    table(vec!["ID", "Description", "Default"], rows)
+    table(vec![localize_key(Some("vs/workbench/api/common/configurationExtensionPoint#setting name"), "ID"), localize_key(Some("vs/workbench/api/common/configurationExtensionPoint#description"), "Description"), localize_key(Some("vs/workbench/api/common/configurationExtensionPoint#default"), "Default")], rows)
 }
 
 /// configurationRegistry.ts `getAllConfigurationProperties`.
@@ -404,7 +405,7 @@ fn configuration_defaults_table(defaults: &Value) -> FeatureData {
             rows.push(vec![Cell::Markdown(languages.clone()), code(setting), json_code_block(&settings[setting])]);
         }
     }
-    table(vec!["Languages", "Setting", "Override Value"], rows)
+    table(vec![localize_key(Some("vs/workbench/api/common/configurationExtensionPoint#language"), "Languages"), localize_key(Some("vs/workbench/api/common/configurationExtensionPoint#setting"), "Setting"), localize_key(Some("vs/workbench/api/common/configurationExtensionPoint#default override value"), "Override Value")], rows)
 }
 
 /// languageService.ts `LanguageTableRenderer`: the valid languages, and those only a grammar or snippets name.
@@ -456,7 +457,7 @@ fn languages_table(contributes: &Value) -> FeatureData {
             vec![Cell::Text(language.id), Cell::Text(language.name), Cell::Markdown(extensions), check(language.grammar), check(language.snippets)]
         })
         .collect();
-    table(vec!["ID", "Name", "File Extensions", "Grammar", "Snippets"], rows)
+    table(vec![localize_key(Some("vs/workbench/services/language/common/languageService#language id"), "ID"), localize_key(Some("vs/workbench/services/language/common/languageService#language name"), "Name"), localize_key(Some("vs/workbench/services/language/common/languageService#file extensions"), "File Extensions"), localize_key(Some("vs/workbench/services/language/common/languageService#grammar"), "Grammar"), localize_key(Some("vs/workbench/services/language/common/languageService#snippets"), "Snippets")], rows)
 }
 
 /// languageService.ts `isValidLanguageExtensionPoint`.
@@ -495,7 +496,7 @@ fn colors_table(colors: &Value) -> FeatureData {
             vec![code(color["id"].as_str().unwrap_or_default()), Cell::Text(text(&color["description"])), default(&defaults["dark"]), default(&defaults["light"]), default(&defaults["highContrast"])]
         })
         .collect();
-    table(vec!["ID", "Description", "Dark Default", "Light Default", "High Contrast Default"], rows)
+    table(vec![localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#id"), "ID"), localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#description"), "Description"), localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#defaultDark"), "Dark Default"), localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#defaultLight"), "Light Default"), localize_key(Some("vs/workbench/services/themes/common/colorExtensionPoint#defaultHC"), "High Contrast Default")], rows)
 }
 
 /// `RuntimeStatusMarkdownRenderer.createElement` without the feature access data, which only AI features record.
@@ -519,15 +520,15 @@ pub(super) fn runtime_status_markdown(activation: Option<crate::perf::Activation
         Some(activation) => format!("Activated by `{}` event: `{}ms`", activation.event, activation.activate_call),
         None => "Not yet activated".to_owned(),
     };
-    let mut markdown = format!("### Activation\n\n{state}");
+    let mut markdown = format!("### {}\n\n{state}", localize_key(Some("vs/workbench/contrib/extensions/browser/extensionFeaturesTab#activation"), "Activation"));
     if !runtime_errors.is_empty() {
-        markdown += &format!("\n ### Uncaught Errors ({})\n", runtime_errors.len());
+        markdown += &format!("\n ### {}\n", crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionFeaturesTab#uncaught errors", "Uncaught Errors ({0})", &[&runtime_errors.len().to_string()]));
         for error in runtime_errors {
             markdown += &format!("$(error)&nbsp;{error}\n\n");
         }
     }
     if !messages.is_empty() {
-        markdown += &format!("\n ### Messages ({})\n", messages.len());
+        markdown += &format!("\n ### {}\n", crate::nls::localize_args("vs/workbench/contrib/extensions/browser/extensionFeaturesTab#messaages", "Messages ({0})", &[&messages.len().to_string()]));
         for (severity, message) in messages {
             let icon = match severity {
                 Severity::Error => "error",
@@ -552,48 +553,47 @@ const CODE_BACKGROUND: Rgba = Rgba { r: 128. / 255., g: 128. / 255., b: 128. / 2
 
 impl Workbench {
     pub(super) fn feature_markdown(&self, id: &str, markdown: &str, cx: &mut Context<Self>) -> Div {
-        let blocks = crate::markdown::parse(&crate::markdown::MarkdownString { value: markdown, is_trusted: &Value::Bool(false), support_theme_icons: true });
-        let style = MarkdownStyle { font_size: 13., line_height: 19.5, foreground: self.foreground_or("foreground"), action_handler: None, code_foreground: None, code_background: None, selectable: false, code_font: None };
+        let blocks = crate::markdown::parse(&crate::markdown::MarkdownString { value: markdown, is_trusted: &Value::Bool(false), support_theme_icons: true, support_html: false });
+        let style = MarkdownStyle { font_size: 13., line_height: 19.5, foreground: self.foreground_or("foreground"), link_foreground: self.color("textLink.foreground"), action_handler: None, code_foreground: None, code_background: None, selectable: false, code_font: None };
         self.markdown_blocks(id, &blocks, style, "", cx)
     }
 
     /// extensionFeaturesTab.ts `renderTable` with extensionEditor.css `table`: the header row and every other row
-    /// striped, the hovered data row highlighted.
-    pub(super) fn feature_table(&self, path: &std::path::Path, hovered: Option<usize>, headers: &[&str], rows: &[Vec<Cell>], cx: &mut Context<Self>) -> Div {
+    /// striped, the hovered data row highlighted, each column `widths` wide (`table_column_widths`).
+    pub(super) fn feature_table(&self, path: &std::path::Path, hovered: Option<usize>, headers: &[Cow<'static, str>], rows: &[Vec<Cell>], widths: &[f32], cx: &mut Context<Self>) -> Div {
         let columns = headers.len();
-        let mut grid = div().w_full().grid().grid_cols_min_content(columns.max(1) as u16);
         // `th, td { padding: 2px 16px 2px 4px }`, the last column's `2px 4px`.
         let right_padding = |column: usize| if column + 1 == columns { px(4.) } else { px(16.) };
-        for (column, header) in headers.iter().enumerate() {
-            grid = grid.child(div().bg(ROW_STRIPE).pl(px(4.)).pr(right_padding(column)).py(px(2.)).font_weight(FontWeight::BOLD).whitespace_nowrap().child(header.to_string()));
-        }
+        let cell = |column: usize| div().flex_none().w(px(widths[column])).pl(px(4.)).pr(right_padding(column)).py(px(2.));
+        let mut table = div().flex().flex_col();
+        let header_cells = headers.iter().enumerate().map(|(column, header)| cell(column).debug_selector(move || format!("feature-header-{column}")).bg(ROW_STRIPE).font_weight(FontWeight::BOLD).child(header.to_string()));
+        table = table.child(div().flex().children(header_cells));
         for (index, row) in rows.iter().enumerate() {
             // `tr:nth-child(odd)` counts the header row first.
             let background = if hovered == Some(index) { Some(ROW_HOVER) } else if index % 2 == 1 { Some(ROW_STRIPE) } else { None };
-            for (column, cell) in row.iter().enumerate() {
+            let mut table_row = div().flex();
+            for (column, content) in row.iter().enumerate() {
                 let path = path.to_owned();
-                let content = self.feature_cell(&format!("feature-cell-{index}-{column}"), cell, cx);
-                let cell = div()
-                    .id(("feature-cell", index * columns + column))
-                    .min_w_0()
-                    .pl(px(4.))
-                    .pr(right_padding(column))
-                    .py(px(2.))
-                    .when_some(background, |cell, background| cell.bg(background))
-                    .child(content)
-                    .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
-                        let Some(editor) = workbench.extension_editors.iter_mut().find(|editor| editor.path == path) else { return };
-                        if *hovered {
-                            editor.hovered_feature_row = Some(index);
-                        } else if editor.hovered_feature_row == Some(index) {
-                            editor.hovered_feature_row = None;
-                        }
-                        cx.notify();
-                    }));
-                grid = grid.child(cell);
+                let content = self.feature_cell(&format!("feature-cell-{index}-{column}"), content, cx);
+                table_row = table_row.child(
+                    cell(column)
+                        .id(("feature-cell", index * columns + column))
+                        .when_some(background, |cell, background| cell.bg(background))
+                        .child(content)
+                        .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
+                            let Some(editor) = workbench.extension_editors.iter_mut().find(|editor| editor.path == path) else { return };
+                            if *hovered {
+                                editor.hovered_feature_row = Some(index);
+                            } else if editor.hovered_feature_row == Some(index) {
+                                editor.hovered_feature_row = None;
+                            }
+                            cx.notify();
+                        })),
+                );
             }
+            table = table.child(table_row);
         }
-        grid
+        table
     }
 
     fn feature_cell(&self, id: &str, cell: &Cell, cx: &mut Context<Self>) -> AnyElement {
@@ -617,6 +617,175 @@ impl Workbench {
             }
         }
     }
+}
+
+/// A table column's widths for CSS auto table layout: its widest unbreakable run and its widest cell on one line.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct ColumnWidths {
+    pub min: f32,
+    pub max: f32,
+}
+
+impl ColumnWidths {
+    fn widest(self, other: ColumnWidths) -> ColumnWidths {
+        ColumnWidths { min: self.min.max(other.min), max: self.max.max(other.max) }
+    }
+
+    fn padded(self, padding: f32) -> ColumnWidths {
+        ColumnWidths { min: self.min + padding, max: self.max + padding }
+    }
+}
+
+/// The widths auto table layout reads from each column of a feature table, the cells' padding included.
+pub(super) fn feature_column_widths(headers: &[Cow<'static, str>], rows: &[Vec<Cell>], window: &Window) -> Vec<ColumnWidths> {
+    let ui_font = window.text_style().font();
+    let bold = gpui::Font { weight: FontWeight::BOLD, ..ui_font.clone() };
+    let mut columns: Vec<_> = headers.iter().map(|header| lines_widths(header, &bold, 13., window)).collect();
+    for row in rows {
+        for (column, cell) in row.iter().enumerate() {
+            columns[column] = columns[column].widest(cell_widths(cell, &ui_font, window));
+        }
+    }
+    // `th, td { padding: 2px 16px 2px 4px }`, the last column's `2px 4px`.
+    let count = columns.len();
+    columns.into_iter().enumerate().map(|(column, widths)| widths.padded(if column + 1 == count { 8. } else { 20. })).collect()
+}
+
+/// extensionFeaturesTab.ts: the list keeps its default 200px unless its widest row, `.features-list-measure`'s 24px
+/// padding and the item's 10px at each side, needs more (#351760).
+pub(super) fn features_list_width<'a>(labels: impl IntoIterator<Item = &'a str>, window: &Window) -> f32 {
+    let ui_font = window.text_style().font();
+    let widest = labels.into_iter().map(|label| lines_widths(label, &ui_font, 13., window).max).fold(0., f32::max);
+    (widest + 44.).ceil().max(200.)
+}
+
+fn cell_widths(cell: &Cell, ui_font: &gpui::Font, window: &Window) -> ColumnWidths {
+    match cell {
+        Cell::Text(text) => lines_widths(text, ui_font, 13., window),
+        Cell::Markdown(markdown) => {
+            let blocks = crate::markdown::parse(&crate::markdown::MarkdownString { value: markdown, is_trusted: &Value::Bool(false), support_theme_icons: true, support_html: false });
+            blocks_widths(&blocks, ui_font, window)
+        }
+        // quick_input_view.rs `key_cap`: 2px margins, 5px padding and a 1px border around 11px text, at least 24px wide.
+        Cell::Keybindings(keybindings) => {
+            let cap = |label: &str| 4. + (12. + run_widths(label, &[text_run(label.len(), ui_font.clone())], 11., window).max).max(24.);
+            let chords_width = |chords: &Vec<Vec<String>>| chords.iter().map(|caps| caps.iter().map(|label| cap(label)).sum::<f32>()).sum::<f32>() + 5. * chords.len().saturating_sub(1) as f32;
+            let width = keybindings.iter().map(chords_width).fold(0., f32::max);
+            ColumnWidths { min: width, max: width }
+        }
+        // The 10.4px swatch with its 2.6px margins, then the hex code with 4px of padding at each side.
+        Cell::Color(color) => {
+            let hex = format_hex(*color);
+            let width = 15.6 + 8. + run_widths(&hex, &[text_run(hex.len(), gpui::font("Menlo"))], 11.7, window).max;
+            ColumnWidths { min: width, max: width }
+        }
+    }
+}
+
+/// markdown_view.rs draws paragraphs in the UI font with `code` in Menlo and code blocks in Menlo 12px, unwrapped.
+fn blocks_widths(blocks: &[crate::markdown::Block], ui_font: &gpui::Font, window: &Window) -> ColumnWidths {
+    use crate::markdown::Block;
+    let mut widths = ColumnWidths::default();
+    for block in blocks {
+        let block_widths = match block {
+            Block::Paragraph(inline) | Block::Heading(_, inline) => inline_widths(inline, ui_font, window),
+            Block::Code { text, .. } => {
+                let width = text.lines().map(|line| run_widths(line, &[text_run(line.len(), gpui::font("Menlo"))], 12., window).max).fold(0., f32::max);
+                ColumnWidths { min: width, max: width }
+            }
+            Block::List { items, .. } => items.iter().map(|item| blocks_widths(item, ui_font, window)).fold(ColumnWidths::default(), ColumnWidths::widest),
+            Block::Quote(blocks) => blocks_widths(blocks, ui_font, window),
+            Block::Rule => ColumnWidths::default(),
+        };
+        widths = widths.widest(block_widths);
+    }
+    widths
+}
+
+fn inline_widths(inline: &crate::markdown::Inline, ui_font: &gpui::Font, window: &Window) -> ColumnWidths {
+    // A soft break draws as a space, and shaping takes one line.
+    let text = inline.text.replace('\n', " ");
+    let mut runs = Vec::new();
+    let mut offset = 0;
+    for span in &inline.spans {
+        if span.range.start > offset {
+            runs.push(text_run(span.range.start - offset, ui_font.clone()));
+        }
+        let mut font = if span.code { gpui::font("Menlo") } else { ui_font.clone() };
+        if span.bold {
+            font.weight = FontWeight::BOLD;
+        }
+        runs.push(text_run(span.range.len(), font));
+        offset = span.range.end;
+    }
+    if text.len() > offset {
+        runs.push(text_run(text.len() - offset, ui_font.clone()));
+    }
+    run_widths(&text, &runs, 13., window)
+}
+
+fn lines_widths(text: &str, font: &gpui::Font, size: f32, window: &Window) -> ColumnWidths {
+    text.lines().map(|line| run_widths(line, &[text_run(line.len(), font.clone())], size, window)).fold(ColumnWidths::default(), ColumnWidths::widest)
+}
+
+/// One shaped line's width and its widest run between whitespace.
+fn run_widths(text: &str, runs: &[gpui::TextRun], size: f32, window: &Window) -> ColumnWidths {
+    if text.is_empty() {
+        return ColumnWidths::default();
+    }
+    let line = window.text_system().shape_line(text.to_owned().into(), px(size), runs, None);
+    let mut min = 0f32;
+    let mut word_start = 0;
+    for (index, character) in text.char_indices().chain([(text.len(), ' ')]) {
+        if character.is_whitespace() {
+            if index > word_start {
+                min = min.max(f32::from(line.x_for_index(index) - line.x_for_index(word_start)));
+            }
+            word_start = index + character.len_utf8();
+        }
+    }
+    ColumnWidths { min, max: f32::from(line.width) }
+}
+
+fn text_run(len: usize, font: gpui::Font) -> gpui::TextRun {
+    gpui::TextRun { len, font, color: gpui::black(), background_color: None, underline: None, strikethrough: None }
+}
+
+/// The width of each column of a feature table in `width`: Chromium's auto layout of a `width: 100%` table, which
+/// shares the room over the narrowest columns by how much more each wants, and the room past the widest by their
+/// widths; extensionFeaturesTab.ts `fitTableToWidth` when even the narrowest columns are wider than `width`.
+pub(super) fn table_column_widths(columns: &[ColumnWidths], width: f32) -> Vec<f32> {
+    let min: f32 = columns.iter().map(|column| column.min).sum();
+    let max: f32 = columns.iter().map(|column| column.max).sum();
+    // Such as before the box is laid out: `fitTableToWidth` leaves the table to its natural layout.
+    if width <= 0. {
+        return columns.iter().map(|column| column.max).collect();
+    }
+    if min > width {
+        let minimum: Vec<_> = columns.iter().map(|column| column.min).collect();
+        return fit_columns_to_width(&minimum, width);
+    }
+    if max <= width {
+        return columns.iter().map(|column| column.max + (width - max) * column.max / max).collect();
+    }
+    columns.iter().map(|column| column.min + (width - min) * (column.max - column.min) / (max - min)).collect()
+}
+
+/// `fitTableToWidth`: columns that need no more than an equal share of `width` keep what they need, and the others
+/// share what remains equally, wrapping their long words.
+fn fit_columns_to_width(minimum: &[f32], width: f32) -> Vec<f32> {
+    let mut ascending = minimum.to_vec();
+    ascending.sort_by(f32::total_cmp);
+    let mut remaining = width;
+    let mut maximum = 0.;
+    for (index, column) in ascending.iter().enumerate() {
+        maximum = (remaining / (ascending.len() - index) as f32).floor();
+        if *column > maximum {
+            break;
+        }
+        remaining -= column;
+    }
+    minimum.iter().map(|column| column.min(maximum)).collect()
 }
 
 #[cfg(test)]

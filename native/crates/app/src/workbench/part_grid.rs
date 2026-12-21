@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, CursorStyle, Div, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Size, StatefulInteractiveElement, Styled, Task, Window, canvas, div,
-    prelude::FluentBuilder, px,
+    AnyElement, Context, CursorStyle, DispatchPhase, Div, ElementId, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Size,
+    StatefulInteractiveElement, Styled, Task, Window, canvas, div, prelude::FluentBuilder, px,
 };
 use serde_json::{Value, json};
 
@@ -148,7 +148,7 @@ impl Workbench {
         }
     }
 
-    pub(super) fn layout_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn layout_context(&self, context: &mut crate::contextkey::KeyContext) {
         let arrangement = self.arrangement();
         context.insert("sideBarVisible".into(), json!(self.is_part_visible(Part::SideBar)));
         context.insert("panelVisible".into(), json!(self.is_part_visible(Part::Panel)));
@@ -156,6 +156,9 @@ impl Workbench {
         context.insert("panelPosition".into(), json!(arrangement.panel.name()));
         context.insert("panelAlignment".into(), json!(arrangement.alignment.name()));
         context.insert("auxiliaryBarVisible".into(), json!(self.is_part_visible(Part::AuxiliaryBar)));
+        // contextkeys.ts `SecondarySideBarVisibleContext`: `isSecondarySideBarVisible`, the auxiliary bar in a window
+        // without a chat part.
+        context.insert("secondarySideBarVisible".into(), json!(self.is_part_visible(Part::AuxiliaryBar)));
         context.insert("auxiliaryBarMaximized".into(), json!(self.is_auxiliary_bar_maximized()));
         context.insert("mainEditorAreaVisible".into(), json!(self.is_part_visible(Part::Editor)));
         context.insert("inZenMode".into(), json!(self.zen_mode.active));
@@ -181,9 +184,9 @@ impl Workbench {
     }
 
     /// `setPartHidden`. A shown panel opens maximized per `workbench.panel.opensMaximized` (`panelOpensMaximized`); a
-    /// hidden one gives the editor back first; the editor and the panel never hide together (`setEditorHidden`)
-    /// unless the secondary side bar is maximized. Showing another part, or hiding the secondary side bar, leaves its
-    /// maximized state first; done when that already showed or hid the part.
+    /// hidden one gives the editor back first, and the focus too when it had an active view; the editor and the panel
+    /// never hide together (`setEditorHidden`) unless the secondary side bar is maximized. Showing another part, or
+    /// hiding the secondary side bar, leaves its maximized state first; done when that already showed or hid the part.
     pub(super) fn set_part_hidden(&mut self, part: Part, hidden: bool, cx: &mut Context<Self>) {
         let leaves_maximized = match part {
             Part::AuxiliaryBar => hidden,
@@ -207,7 +210,20 @@ impl Workbench {
         if part == Part::Editor && hidden && !self.is_part_visible(Part::Panel) && !self.is_auxiliary_bar_maximized() {
             self.set_part_hidden(Part::Panel, false, cx);
         }
+        if part == Part::Panel && hidden && !was_hidden && self.active_container_in(Part::Panel).is_some() && !self.is_auxiliary_bar_maximized() {
+            self.focus_editor_after_update(cx);
+        }
         cx.notify();
+    }
+
+    /// `setPanelHidden(true)` passes the focus to the editor group. Deferred to the main window: host messages hide the
+    /// panel without a `Window` at hand.
+    fn focus_editor_after_update(&mut self, cx: &mut Context<Self>) {
+        let Some(handle) = self.auxiliary_windows.main_window else { return };
+        let workbench = cx.entity();
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| workbench.update(cx, |workbench, cx| workbench.focus_group(workbench.editors.id, window, cx)));
+        });
     }
 
     /// layout.ts `showEditorIfHidden` on the main part's `onDidVisibleEditorsChange`: an editor to show brings the
@@ -444,6 +460,19 @@ impl Workbench {
         if self.compact_density() { 26. } else { 28. }
     }
 
+    /// floatingPanels.css `--modern-ui-statusbar-inline-inset`: 12px beside the activity bar, 8px beside a compact
+    /// one or in compact density, 4px without an activity bar or with a compact one in compact density.
+    pub(super) fn status_bar_inline_inset(&self) -> f32 {
+        if !self.is_part_visible(Part::ActivityBar) {
+            return 4.;
+        }
+        match (self.compact_density(), self.setting("workbench.activityBar.compact") == true) {
+            (true, true) => 4.,
+            (false, false) => 12.,
+            _ => 8.,
+        }
+    }
+
     /// modernUI padding.css: a pane's list rows sit 4px in from its edges, 2px in compact density.
     pub(super) fn pane_row_inset(&self) -> f32 {
         if self.compact_density() { 2. } else { 4. }
@@ -515,6 +544,7 @@ impl Workbench {
             let hidden: Vec<Part> = [Part::SideBar, Part::Editor, Part::Panel, Part::AuxiliaryBar].into_iter().filter(|&part| self.stored_part_hidden(part)).collect();
             self.part_grid.grid = Some(Grid::new(width, height, sizes, stored, |part| if part == Part::ActivityBar { activity_bar_visible } else { !hidden.contains(&part) }));
             self.restore_zen_mode(window, cx);
+            self.restore_named_layout(window, cx);
         }
         let grid = self.part_grid.grid.as_ref().expect("laid out above");
         if grid.arrangement().side_bar != stored.side_bar {
@@ -527,7 +557,7 @@ impl Workbench {
         let grid = self.part_grid.grid.as_mut().expect("laid out above");
         grid.set_compact(compact);
         grid.layout(width, height);
-        grid.set_surroundings(Surroundings { above, below: status_bar_height, edge_snapping: window.is_fullscreen() });
+        grid.set_surroundings(Surroundings { above, below: status_bar_height, edge_snapping: crate::full_screen::is_full_screen(window) });
         grid.set_visible(Part::ActivityBar, activity_bar_visible);
         let arrangement = grid.arrangement();
         let parts = grid.bounds();
@@ -544,6 +574,14 @@ impl Workbench {
             let content = self.part_view(CachedPart::Grid(part), cx);
             let [x, y, w, h] = rect;
             section = section.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).flex().pl(px(left)).pt(px(top)).pr(px(right)).pb(px(bottom)).child(content));
+        }
+        // edgeScrollbar.ts: the margin and the card's 1px right border beside every outer right card, the editor's, a
+        // side bar's or the panel's; in compact density only the border (the event target is then the `.part` itself).
+        let outer_right = parts.iter().filter(|(_, [x, _, w, _])| x + w >= width - 0.5).map(|(_, [_, y, _, h])| (*y, y + h));
+        let span = outer_right.reduce(|(top, bottom), (y, end)| (top.min(y), bottom.max(end)));
+        if let Some((top, bottom)) = span {
+            let gutter = if compact { 1. } else { super::layout::CARD_MARGIN + 1. };
+            section = section.child(self.edge_scrollbar_gutter(width - gutter, top, gutter, bottom - top, cx));
         }
         let section = section
             .children(sashes.into_iter().map(|(sash, state, bounds)| self.part_sash(sash, state, bounds, cx)))
@@ -570,7 +608,7 @@ impl Workbench {
                     return;
                 }
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                    if phase != gpui::DispatchPhase::Capture {
+                    if phase != DispatchPhase::Capture {
                         return;
                     }
                     workbench.update(cx, |workbench, cx| {
@@ -589,13 +627,13 @@ impl Workbench {
         let delay = self.setting("workbench.sash.autoHideGrippersDelay").as_f64().unwrap_or(2000.).max(0.);
         if self.part_grid.grippers_hidden {
             self.part_grid.grippers_hidden = false;
-            cx.notify();
+            self.redraw_root(cx);
         }
         self.part_grid.grippers_timer = Some(cx.spawn(async move |workbench, cx| {
             cx.background_executor().timer(Duration::from_millis(delay as u64)).await;
             let _ = workbench.update(cx, |workbench, cx| {
                 workbench.part_grid.grippers_hidden = true;
-                cx.notify();
+                workbench.redraw_root(cx);
             });
         }));
     }
@@ -651,7 +689,7 @@ impl Workbench {
                     if workbench.part_grid.hover.as_ref().is_some_and(|(pending, _)| *pending == sash) {
                         workbench.part_grid.hover = None;
                     }
-                    cx.notify();
+                    workbench.redraw_root(cx);
                     return;
                 }
                 workbench.part_grid.hovered = None;
@@ -660,10 +698,10 @@ impl Workbench {
                         cx.background_executor().timer(delay).await;
                         let _ = workbench.update(cx, |workbench, cx| {
                             workbench.part_grid.hovered = Some(sash);
-                            cx.notify();
+                            workbench.redraw_root(cx);
                         });
                     })));
-                cx.notify();
+                workbench.redraw_root(cx);
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -685,15 +723,30 @@ impl Workbench {
             |_, _, _| (),
             move |_, _, window, _| {
                 let moved = workbench.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
                     moved.update(cx, |workbench, cx| {
                         let position = if vertical { event.position.x } else { event.position.y };
-                        workbench.part_grid.grid.as_mut().expect("a sash drags in the grid").drag_sash(f32::from(position), event.modifiers.alt);
-                        cx.notify();
+                        let grid = workbench.part_grid.grid.as_mut().expect("a sash drags in the grid");
+                        let visibility = |grid: &Grid| [Part::SideBar, Part::Editor, Part::Panel, Part::AuxiliaryBar].map(|part| grid.is_visible(part));
+                        let before = visibility(grid);
+                        if grid.drag_sash(f32::from(position), event.modifiers.alt) {
+                            if visibility(grid) == before {
+                                workbench.redraw_root(cx);
+                            } else {
+                                // Snapping a part also changes the title bar's layout controls.
+                                cx.notify();
+                            }
+                        }
                     });
                 });
                 let released = workbench.clone();
-                window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
                     released.update(cx, |workbench, cx| {
                         workbench.part_grid.grid.as_mut().expect("a sash drags in the grid").end_sash_drag();
                         workbench.store_part_layout();
@@ -706,5 +759,8 @@ impl Workbench {
     }
 }
 
+mod parts_layout_state;
+pub(super) use parts_layout_state::PartsLayoutState;
+
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

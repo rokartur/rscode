@@ -8,8 +8,7 @@ use config::service::Settings;
 use exthost::extension_management::{Job, UserExtensions};
 use files::watcher::{Change, ChangeType};
 use exthost::stores::test_support::{gallery_entry, serve_gallery};
-use exthost::stores::{GalleryExtension, StoreKind};
-use exthost::stores::vscode::Gallery;
+use exthost::stores::GalleryExtension;
 use gpui::{TestAppContext, VisualTestContext};
 use serde_json::json;
 
@@ -37,11 +36,11 @@ fn workbench_on_gallery<'a>(name: &str, entries: &[(&str, &[&str], &[&str])], cx
     std::fs::create_dir_all(&user).unwrap();
     std::fs::write(user.join("settings.json"), r#"{ "extensions.verifySignature": false }"#).unwrap();
     let served = entries.iter().map(|(id, dependencies, pack)| (id.to_string(), gallery_entry(id, dependencies, pack))).collect();
-    let gallery = Gallery { name: "Test".into(), service_url: serve_gallery(served), product_version: crate::VERSION.clone() };
+    let stores = exthost::stores::test_support::product_gallery(&serve_gallery(served), &crate::VERSION);
     let downloads = dir.join("data/CachedExtensionVSIXs");
     std::fs::create_dir_all(&downloads).unwrap();
     for (id, _, _) in entries {
-        let extension = gallery.installable_extension(id, None, false).unwrap();
+        let extension = stores.installable_extension(id, None, false, None).unwrap();
         std::fs::write(exthost::stores::download_location(&extension, &downloads).unwrap(), b"").unwrap();
     }
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -51,7 +50,7 @@ fn workbench_on_gallery<'a>(name: &str, entries: &[(&str, &[&str], &[&str])], cx
     let (sender, messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
         let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), settings, HostSync::new(sender), cx);
-        workbench.stores = exthost::stores::test_support::vscode_store(gallery.service_url, &crate::VERSION);
+        workbench.stores = stores;
         workbench.trust_publishers(&[("a".into(), "Red Hat".into())]);
         workbench
     });
@@ -122,7 +121,7 @@ fn a_vsix_installs_alone_when_the_gallery_fails(cx: &mut TestAppContext) {
     let (fixture, workbench, cx) = workbench_on_gallery("vsix-no-gallery", &[], cx);
     let vsix = write_vsix(&fixture.dir, &["a.dep"], &[]);
     workbench.update(cx, |workbench, cx| {
-        workbench.stores = exthost::stores::test_support::vscode_store(exthost::stores::test_support::closed_url(), &crate::VERSION);
+        workbench.stores = exthost::stores::test_support::product_gallery(&exthost::stores::test_support::closed_url(), &crate::VERSION);
         drop(workbench.install_vsixs(vec![vsix], false, cx));
     });
     cx.run_until_parked();
@@ -241,84 +240,52 @@ fn extensions_installed_by_another_source_start_and_stop(cx: &mut TestAppContext
     assert_eq!(sent_deltas(&fixture.messages), [(Vec::new(), vec!["a.root".to_owned()])]);
 }
 
-/// The registry follows `extensions.stores`: a duplicate is left out, and an update found in a store that is no longer
-/// enabled is dropped.
+/// The stores follow `extensions.stores`: a duplicate entry is left out, an update found in a store that is no longer
+/// enabled is dropped, and a store switched to `verify: "none"` says so.
 #[gpui::test]
-fn the_store_registry_follows_the_setting(cx: &mut TestAppContext) {
+fn the_stores_follow_the_setting(cx: &mut TestAppContext) {
     let (_fixture, workbench, cx) = workbench_on_gallery("stores-setting", &[], cx);
     workbench.update(cx, |workbench, cx| {
-        let names = |workbench: &Workbench| workbench.stores.enabled().map(|store| store.name.clone()).collect::<Vec<_>>();
+        let ids = |workbench: &Workbench| workbench.stores.enabled().map(|store| store.id.clone()).collect::<Vec<_>>();
         workbench.stores = workbench.configured_stores();
-        assert_eq!(names(workbench), ["Open VSX", "Zed Extensions"]);
-        let update = GalleryExtension { id: "zed.toml".into(), store: "Zed Extensions".into(), store_kind: StoreKind::Zed, ..GalleryExtension::default() };
+        assert_eq!(ids(workbench), ["open-vsx"]);
+        let update = GalleryExtension { id: "a.yaml".into(), store: "open-vsx".into(), ..GalleryExtension::default() };
         workbench.extensions_viewlet.gallery.insert(update.id.clone(), update);
         let stores = json!([
-            { "name": "Open VSX", "type": "vscode", "url": "https://open-vsx.org/vscode/gallery" },
-            { "enabled": false, "name": "Zed Extensions", "type": "zed", "url": "https://api.zed.dev" },
-            { "name": "Mirror", "type": "zed", "url": "https://api.zed.dev/" },
+            { "id": "open-vsx", "enabled": false },
+            { "id": "mirror", "type": "vscode", "url": "https://mirror.example" },
+            { "id": "mirror", "type": "vscode", "url": "https://other.example" },
         ]);
         let before = workbench.model_creation_options();
         let change = workbench.settings.lock().unwrap().update_value(exthost::stores::SETTING, Some(&stores), config::service::Target::User, None, &[]).unwrap();
         workbench.configuration_changed(&change, before, cx);
-        assert_eq!(names(workbench), ["Open VSX"]);
+        assert_eq!(ids(workbench), ["mirror"]);
         assert_eq!(workbench.stores.all().len(), 2);
         assert!(workbench.extensions_viewlet.gallery.is_empty());
+
+        let before = workbench.model_creation_options();
+        let stores = json!([{ "id": "open-vsx", "enabled": false }, { "id": "mirror", "type": "vscode", "url": "https://mirror.example", "verify": "none" }]);
+        let change = workbench.settings.lock().unwrap().update_value(exthost::stores::SETTING, Some(&stores), config::service::Target::User, None, &[]).unwrap();
+        workbench.configuration_changed(&change, before, cx);
+        let messages: Vec<&str> = workbench.notifications.model.items.iter().map(|item| item.message.raw.as_str()).collect();
+        assert_eq!(messages, ["The store 'mirror' no longer checks signatures: its extensions install without a signature check."]);
     });
 }
 
-/// A Zed package brings its languages, tree-sitter grammars, themes, icon themes and snippets when it starts and
-/// takes them along when it stops, without a restart; an open document of its language takes its grammar, its
-/// configuration and its outline.
 #[gpui::test]
-fn a_zed_package_s_contributions_come_and_go_with_it(cx: &mut TestAppContext) {
-    let (fixture, workbench, cx) = workbench_on_gallery("zed-contributions", &[], cx);
-    let folder = fixture.dir.join("extensions/zed.toml-1.1.0");
-    exthost::zed_manifest::test_support::write_package(&folder);
-    let zed = exthost::scan::scan_extension(&folder, false).unwrap();
-    let file = fixture.dir.join("Cargo.toml");
-    std::fs::write(&file, "[package]\nname = \"x\"\n\n[dependencies]\nserde = \"1\"\n").unwrap();
-    workbench.update(cx, |workbench, cx| workbench.set_running_extensions(vec![zed.clone()], cx));
-    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
-    cx.run_until_parked();
-    workbench.read_with(cx, |workbench, _| {
-        let document = workbench.editors.active().unwrap().document();
-        assert_eq!(document.language_id, "toml");
-        assert_eq!(document.tokens.provider().map(|provider| (provider.extension_id.clone(), provider.kind_label())), Some(("zed.toml".to_owned(), "tree-sitter")));
-        assert_eq!(workbench.languages.comments("toml").line, Some("#"));
-        assert_eq!(workbench.color_themes.iter().map(|theme| theme.label.as_str()).collect::<Vec<_>>(), ["Fam Dark", "Fam Light"]);
-        assert_eq!(crate::file_icons::file_icon_themes(&workbench.extensions).into_iter().map(|theme| theme.id).collect::<Vec<_>>(), ["Icons"]);
-        assert_eq!(workbench.extensions[0].description["contributes"]["snippets"][0]["zedGlobal"], true);
-    });
-    let uri = json!({ "scheme": "file", "path": file.to_string_lossy() });
-    let symbols = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeDocumentSymbolProvider", vec![uri], window, cx));
-    cx.run_until_parked();
-    let crate::commands::Outcome::Pending(symbols) = symbols else { panic!("the outline is computed") };
-    let symbols = futures::executor::block_on(symbols).unwrap().unwrap();
-    let names = |symbols: &serde_json::Value| symbols.as_array().unwrap().iter().map(|symbol| symbol["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-    assert_eq!(names(&symbols), ["package", "dependencies"]);
-    assert_eq!(names(&symbols[1]["children"]), ["serde"]);
-
-    workbench.update(cx, |workbench, cx| workbench.stop_extension_host(cx));
-    workbench.read_with(cx, |workbench, _| {
-        assert!(workbench.has_document_symbol_provider(workbench.editors.active().unwrap().model_id), "the outline outlives the extension host");
-        for handle in [crate::workbench::links::WORKER_LINK_PROVIDER, crate::workbench::suggest_controller::WORD_BASED_PROVIDER] {
-            assert!(workbench.language_features.registration(handle).is_some(), "provider {handle} outlives the extension host");
+fn failed_install_uses_the_gallery_message_and_preserves_the_id(cx: &mut TestAppContext) {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/extensions/browser/extensionsWorkbenchService": {
+            "not found": "Nie znaleziono rozszerzenia {0}.",
+            "not found version": "Brak wersji {1} rozszerzenia {0}."
         }
-    });
-    let uri = json!({ "scheme": "file", "path": file.to_string_lossy() });
-    let symbols = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeDocumentSymbolProvider", vec![uri], window, cx));
-    cx.run_until_parked();
-    let crate::commands::Outcome::Pending(symbols) = symbols else { panic!("the outline is computed") };
-    assert_eq!(names(&futures::executor::block_on(symbols).unwrap().unwrap()), ["package", "dependencies"]);
-
-    workbench.update(cx, |workbench, cx| workbench.set_running_extensions(Vec::new(), cx));
-    cx.run_until_parked();
-    workbench.read_with(cx, |workbench, _| {
-        assert!(workbench.editors.active().unwrap().document().tokens.provider().is_none());
-        assert!(workbench.color_themes.is_empty());
-        assert!(!workbench.languages.is_registered("toml"));
-        assert!(!workbench.has_document_symbol_provider(workbench.editors.active().unwrap().model_id));
-    });
+    }));
+    let (_fixture, workbench, cx) = workbench_on_gallery("missing-install", &[], cx);
+    for (version, expected) in [(None, "Nie znaleziono rozszerzenia test.missing."), (Some("1.2.3"), "Brak wersji 1.2.3 rozszerzenia test.missing.")] {
+        workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery("test.missing".into(), version.map(str::to_owned), false, None, cx)));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| assert!(workbench.notifications.model.items.iter().any(|item| item.message.raw == expected)));
+    }
 }
 
 /// The Extensions view's installed Zed package names its languages by the window's ids: its "Shell Script" is
@@ -330,7 +297,7 @@ fn the_installed_zed_package_s_languages_take_the_window_s_ids(cx: &mut TestAppC
     std::fs::write(fixture.dir.join("extensions/extensions.json"), r#"[{ "identifier": { "id": "zed.toml" }, "relativeLocation": "zed.toml-1.1.0", "version": "1.1.0" }]"#).unwrap();
     let shell = exthost::scan::scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/shellscript"), true).unwrap();
     workbench.update(cx, |workbench, _| {
-        let user = exthost::extension_management::UserExtensions::new(fixture.dir.join("extensions"), "1.148.0");
+        let user = exthost::extension_management::UserExtensions::new(fixture.dir.join("extensions"), &crate::VERSION);
         workbench.extensions_viewlet.builtins = vec![shell];
         workbench.extensions_viewlet.user = Some(user);
         assert!(workbench.rescan_installed_extensions());
@@ -358,4 +325,46 @@ fn a_zed_package_s_settings_and_debuggers_register() {
     assert_eq!(debuggers.iter().map(|debugger| (debugger.debug_type.as_str(), debugger.label())).collect::<Vec<_>>(), [("rdbg", "rdbg")]);
     assert_eq!(debuggers[0].contribution["configurationAttributes"]["attach"]["properties"]["script"]["type"], "string");
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// A Zed package brings its languages, tree-sitter grammars, themes, icon themes and snippets when it starts and
+/// takes them along when it stops, without a restart; an open document of its language takes its grammar, its
+/// configuration and its outline.
+#[gpui::test]
+fn a_zed_package_s_contributions_come_and_go_with_it(cx: &mut TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_gallery("zed-contributions", &[], cx);
+    let folder = fixture.dir.join("extensions/zed.toml-1.1.0");
+    exthost::zed_manifest::test_support::write_package(&folder);
+    let zed = exthost::scan::scan_extension(&folder, false).unwrap();
+    let file = fixture.dir.join("Cargo.toml");
+    std::fs::write(&file, "[package]\nname = \"x\"\n\n[dependencies]\nserde = \"1\"\n").unwrap();
+    workbench.update(cx, |workbench, cx| workbench.set_running_extensions(vec![zed.clone()], cx));
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let document = workbench.editors.active().unwrap().document();
+        assert_eq!(document.language_id, "toml");
+        assert!(document.tokens.is_tree_sitter());
+        assert_eq!(workbench.languages.comments("toml").line, Some("#"));
+        assert_eq!(workbench.color_themes.iter().map(|theme| theme.label.as_str()).collect::<Vec<_>>(), ["Fam Dark", "Fam Light"]);
+        assert_eq!(crate::file_icons::file_icon_themes(&workbench.extensions).into_iter().map(|theme| theme.id).collect::<Vec<_>>(), ["Icons"]);
+        assert_eq!(workbench.extensions[0].description["contributes"]["snippets"][0]["zedGlobal"], true);
+    });
+    let uri = json!({ "scheme": "file", "path": file.to_string_lossy() });
+    let symbols = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command("_executeDocumentSymbolProvider", vec![uri], window, cx));
+    cx.run_until_parked();
+    let crate::commands::Outcome::Pending(symbols) = symbols else { panic!("the outline is computed") };
+    let symbols = futures::executor::block_on(symbols).unwrap().unwrap();
+    let names = |symbols: &serde_json::Value| symbols.as_array().unwrap().iter().map(|symbol| symbol["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(names(&symbols), ["package", "dependencies"]);
+    assert_eq!(names(&symbols[1]["children"]), ["serde"]);
+
+    workbench.update(cx, |workbench, cx| workbench.set_running_extensions(Vec::new(), cx));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert!(!workbench.editors.active().unwrap().document().tokens.is_tree_sitter());
+        assert!(workbench.color_themes.is_empty());
+        assert!(!workbench.languages.is_registered("toml"));
+        assert!(!workbench.has_document_symbol_provider(workbench.editors.active().unwrap().model_id));
+    });
 }

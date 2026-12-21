@@ -17,7 +17,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> WindowHandle<
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let profile = cx.update_global(|service: &mut UserDataProfilesService, _| service.resolve(None, request.profile.name.as_deref(), request.profile.temp, false));
-    cx.open_window(WindowOptions::default(), |_, cx| {
+    cx.open_window_sync(WindowOptions::default(), |_, cx| {
         cx.new(|cx| {
             let mut workbench = Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
             workbench.set_user_data_profiles(profile, cx);
@@ -65,7 +65,7 @@ fn template_extensions_ask_for_publisher_trust_once(cx: &mut TestAppContext) {
     let handle = cx.update(|cx| open_window(WindowRequest::default(), cx));
     handle
         .update(cx, |workbench, window, cx| {
-            workbench.stores = exthost::stores::test_support::vscode_store(store_url, &crate::VERSION);
+            workbench.stores = exthost::stores::test_support::product_gallery(&store_url, &crate::VERSION);
             let profile_id = workbench.user_data_profiles.state.as_ref().unwrap().current.id.clone();
             let ids = vec!["redhat.vscode-yaml".to_owned(), "beta.vscode-yaml".to_owned()];
             cx.global_mut::<UserDataProfilesService>().pending_installs.insert(profile_id, ids);

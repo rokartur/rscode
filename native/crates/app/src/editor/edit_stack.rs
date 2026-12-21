@@ -143,6 +143,12 @@ impl UndoElement {
         }
     }
 
+    /// bulkTextEdits.ts `applySingleModelEditWithUndoStops`: an open element of the model `uri` alone, not a multi-model
+    /// one, takes a workspace edit without an undo stop before it.
+    pub fn is_open_model_element_of(&self, uri: &str) -> bool {
+        matches!(self, UndoElement::Model(element) if element.is_open && element.resource.uri == uri)
+    }
+
     /// `pushStackElement`: the model's next change starts a new element.
     pub fn close(&mut self) {
         match self {

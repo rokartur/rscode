@@ -9,7 +9,7 @@ use crate::workbench::goto_symbol::tests::{answer, open, run};
 #[gpui::test]
 fn a_commenting_range_click_creates_a_template_thread(cx: &mut TestAppContext) {
     let (workbench, cx, receiver, dir) = open(cx, "commenting-ranges", "one\ntwo\nthree\n");
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let request = |method: &str, args: Vec<serde_json::Value>, cx: &mut gpui::VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };

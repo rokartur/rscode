@@ -17,7 +17,7 @@ pub fn running_bundle() -> Option<PathBuf> {
     (bundle.extension()? == "app" && executable.parent()?.ends_with("Contents/MacOS")).then(|| bundle.to_path_buf())
 }
 
-/// The Linux and Windows archive's folder (port/tools/package-linux): the executable beside `resources/app`.
+/// The Linux and Windows archive's folder (port/tools/linux/package-linux): the executable beside `resources/app`.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub fn running_bundle() -> Option<PathBuf> {
     let folder = std::env::current_exe().ok()?.parent()?.to_path_buf();
@@ -52,10 +52,7 @@ pub fn check_writable(bundle: &Path) -> anyhow::Result<()> {
 /// Checks the zip against the feed's hash, extracts it into `staging` and verifies the bundle in it against the
 /// installed one; answers the extracted bundle.
 pub fn verify_download(zip: &Path, sha256hash: &str, staging: &Path, installed: &Path) -> anyhow::Result<PathBuf> {
-    let actual = sha256_file(zip)?;
-    if actual != sha256hash {
-        bail!("The update's SHA-256 {actual} is not the feed's {sha256hash}");
-    }
+    check_sha256(zip, sha256hash)?;
     let extracted = staging.join("extracted");
     let _ = std::fs::remove_dir_all(&extracted);
     run(Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(zip).arg(&extracted)).context("Could not extract the update")?;
@@ -66,6 +63,15 @@ pub fn verify_download(zip: &Path, sha256hash: &str, staging: &Path, installed: 
     };
     verify_signature(&app, installed)?;
     Ok(app)
+}
+
+/// The download against the feed's hash (crypto.ts `checksum`).
+pub fn check_sha256(path: &Path, sha256hash: &str) -> anyhow::Result<()> {
+    let actual = sha256_file(path)?;
+    if actual != sha256hash {
+        bail!("The update's SHA-256 {actual} is not the feed's {sha256hash}");
+    }
+    Ok(())
 }
 
 fn sha256_file(path: &Path) -> anyhow::Result<String> {
@@ -90,14 +96,27 @@ pub fn verify_signature(candidate: &Path, installed: &Path) -> anyhow::Result<()
     let Some(team) = team else {
         bail!("{} is not signed with a Developer ID, so an update cannot be verified", installed.display());
     };
-    let requirement = designated_requirement(installed)?;
+    let (candidate_identifier, candidate_team) = signing_identity(candidate)?;
+    let (identifier, requirement) = accepted_identity(&identifier, &designated_requirement(installed)?, &candidate_identifier);
     run(Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict", "-R"]).arg(format!("={requirement}")).arg(candidate))
         .with_context(|| format!("The update's code signature is not valid or does not satisfy {requirement}"))?;
-    let (candidate_identifier, candidate_team) = signing_identity(candidate)?;
     if candidate_identifier != identifier || candidate_team.as_deref() != Some(team.as_str()) {
         bail!("The update is signed as {candidate_identifier} ({}), not as {identifier} ({team})", candidate_team.as_deref().unwrap_or("no Team ID"));
     }
     Ok(())
+}
+
+/// The bundle id the port shipped as VSRustium, and the one it ships as since it was renamed RSCode.
+const RENAMED_BUNDLE_ID: (&str, &str) = ("com.rokartur.vsrustium", "com.rokartur.rscode");
+
+/// The bundle id and designated requirement a candidate must carry: the installed bundle's, except that a
+/// VSRustium install accepts its RSCode successor, still pinned to the same certificate and Team ID.
+fn accepted_identity(identifier: &str, requirement: &str, candidate_identifier: &str) -> (String, String) {
+    let (old, new) = RENAMED_BUNDLE_ID;
+    if identifier != old || candidate_identifier != new {
+        return (identifier.to_owned(), requirement.to_owned());
+    }
+    (new.to_owned(), requirement.replace(&format!("identifier \"{old}\""), &format!("identifier \"{new}\"")))
 }
 
 /// `Identifier` and `TeamIdentifier` of `codesign -dv` (none for "not set").
@@ -114,7 +133,7 @@ fn designated_requirement(bundle: &Path) -> anyhow::Result<String> {
     output.lines().find_map(|line| line.trim_start_matches("# ").strip_prefix("designated => ")).map(str::to_owned).context("codesign printed no designated requirement")
 }
 
-/// The helper's first argument: `vsrustium --apply-update <pid> <staged .app> <installed .app> [--relaunch <args>...]`.
+/// The helper's first argument: `rscode --apply-update <pid> <staged .app> <installed .app> [--relaunch <args>...]`.
 pub const APPLY_UPDATE: &str = "--apply-update";
 
 /// Starts the helper (ShipIt) from this executable, in its own process group so it outlives the app, logging to
@@ -147,7 +166,7 @@ pub fn apply_update(args: &[String]) -> anyhow::Result<()> {
         Err(error) => log(format!("update not installed: {error:#}")),
     }
     if let Some(args) = relaunch {
-        let executable = installed.join("Contents/MacOS").join(std::env::current_exe()?.file_name().context("an executable name")?);
+        let executable = bundle_executable(installed)?;
         Command::new(&executable).args(args).spawn().with_context(|| format!("relaunching {}", executable.display()))?;
         log(format!("relaunched {}", executable.display()));
     }
@@ -157,15 +176,30 @@ pub fn apply_update(args: &[String]) -> anyhow::Result<()> {
     swapped
 }
 
-/// Windows updates are a download link (port/ledger.md decision "Windows updates"): no update is ever staged.
+/// updateService.win32.ts `doQuitAndInstall` without background updates: Restart to Update runs the downloaded user
+/// setup, detached, whose `runcode` task starts the app again once installed; a plain quit installs nothing.
 #[cfg(windows)]
-pub fn spawn_helper(_staged: &Path, _installed: &Path, _relaunch: bool) -> anyhow::Result<()> {
-    bail!("updates are not installed in place on Windows")
+pub fn spawn_helper(setup: &Path, _installed: &Path, relaunch: bool) -> anyhow::Result<()> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
+    if !relaunch {
+        return Ok(());
+    }
+    Command::new(setup)
+        .args(["/silent", "/log", "/mergetasks=runcode,!desktopicon"])
+        .env("__COMPAT_LAYER", "RunAsInvoker")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .spawn()
+        .with_context(|| format!("running {}", setup.display()))?;
+    Ok(())
 }
 
 #[cfg(windows)]
 fn wait_for_exit(_pid: u32) -> anyhow::Result<()> {
-    bail!("updates are not installed in place on Windows")
+    bail!("{APPLY_UPDATE} is the macOS helper: the setup installs a Windows update")
 }
 
 #[cfg(unix)]
@@ -178,6 +212,12 @@ fn wait_for_exit(pid: libc::pid_t) -> anyhow::Result<()> {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     bail!("process {pid} did not exit in 5 minutes")
+}
+
+/// The bundle's `CFBundleExecutable`: an update may rename it (vsrustium to rscode).
+fn bundle_executable(bundle: &Path) -> anyhow::Result<PathBuf> {
+    let name = run(Command::new("/usr/bin/plutil").args(["-extract", "CFBundleExecutable", "raw", "-o", "-"]).arg(bundle.join("Contents/Info.plist")))?;
+    Ok(bundle.join("Contents/MacOS").join(name.trim()))
 }
 
 /// Moves `installed` to `aside`, then `new` to `installed` (a copy with ditto across volumes); any failure after the

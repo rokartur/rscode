@@ -1,4 +1,4 @@
-//! platform/meteredConnection on macOS and Linux: whether the OS reports the network path as metered, the native side of
+//! platform/meteredConnection on macOS, Linux and Windows: whether the OS reports the network path as metered, the native side of
 //! meteredConnection.ts `getIsBrowserConnectionMetered`, and the `network.meteredConnection` setting over it.
 
 #[cfg(target_os = "macos")]
@@ -58,25 +58,86 @@ pub fn watch(updates: UnboundedSender<bool>) {
 /// NetworkManager's `Metered` (NMMetered) is `YES` or `GUESS_YES`. Sent first, then on every change.
 #[cfg(target_os = "linux")]
 pub fn watch(updates: UnboundedSender<bool>) {
+    use futures::StreamExt;
     std::thread::spawn(move || {
-        let manager = zbus::blocking::Connection::system().and_then(|system| zbus::blocking::Proxy::new(&system, "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager"));
-        let Ok(manager) = manager else { return };
-        let is_metered = |metered: u32| matches!(metered, 1 | 3);
-        if let Ok(metered) = manager.get_property::<u32>("Metered") {
-            drop(updates.unbounded_send(is_metered(metered)));
-        }
-        for change in manager.receive_property_changed::<u32>("Metered") {
-            let Ok(metered) = change.get() else { continue };
-            if updates.unbounded_send(is_metered(metered)).is_err() {
-                return;
+        zbus::block_on(async {
+            let Ok(system) = zbus::Connection::system().await else { return };
+            let Ok(manager) = zbus::Proxy::new(&system, "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager").await else { return };
+            let is_metered = |metered: u32| matches!(metered, 1 | 3);
+            if let Ok(metered) = manager.get_property::<u32>("Metered").await {
+                drop(updates.unbounded_send(is_metered(metered)));
             }
+            let mut changes = manager.receive_property_changed::<u32>("Metered").await;
+            while let Some(change) = changes.next().await {
+                let Ok(metered) = change.get().await else { continue };
+                if updates.unbounded_send(is_metered(metered)).is_err() {
+                    return;
+                }
+            }
+        });
+    });
+}
+
+/// Chromium on Windows (network_cost_change_notifier_win.cc): `INetworkCostManager`'s machine-wide cost, metered
+/// when it is known and not unrestricted. Sent first, then on every `CostChanged`, on an STA thread of its own that
+/// lives as long as the app.
+#[cfg(target_os = "windows")]
+pub fn watch(updates: UnboundedSender<bool>) {
+    std::thread::spawn(move || {
+        if let Err(error) = cost::watch(updates) {
+            eprintln!("[metered] INetworkCostManager: {error}");
         }
     });
 }
 
-// shortcut: never metered on Windows yet; port/ledger.md M24 row app/src/metered_connection.rs:57 (INetworkCostManager).
 #[cfg(target_os = "windows")]
-pub fn watch(_updates: UnboundedSender<bool>) {}
+mod cost {
+    use futures::channel::mpsc::UnboundedSender;
+    use windows::Win32::Networking::NetworkListManager::{
+        INetworkCostManager, INetworkCostManagerEvents, INetworkCostManagerEvents_Impl, NLM_CONNECTION_COST_UNKNOWN, NLM_CONNECTION_COST_UNRESTRICTED, NLM_SOCKADDR, NetworkListManager,
+    };
+    use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IConnectionPointContainer};
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG};
+    use windows::core::{Interface, implement};
+
+    #[implement(INetworkCostManagerEvents)]
+    struct CostEvents(UnboundedSender<bool>);
+
+    impl INetworkCostManagerEvents_Impl for CostEvents_Impl {
+        fn CostChanged(&self, cost: u32, _: *const NLM_SOCKADDR) -> windows::core::Result<()> {
+            let _ = self.0.unbounded_send(metered(cost));
+            Ok(())
+        }
+
+        fn DataPlanStatusChanged(&self, _: *const NLM_SOCKADDR) -> windows::core::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn metered(cost: u32) -> bool {
+        cost != NLM_CONNECTION_COST_UNKNOWN.0 as u32 && cost & NLM_CONNECTION_COST_UNRESTRICTED.0 as u32 == 0
+    }
+
+    pub(super) fn watch(updates: UnboundedSender<bool>) -> windows::core::Result<()> {
+        // SAFETY: COM on this thread, which runs the message loop the events arrive through and never returns from it;
+        // `cost` is alive for GetCost and a null address asks for the machine-wide cost.
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+            let manager: INetworkCostManager = CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL)?;
+            let mut cost = 0;
+            manager.GetCost(&mut cost, std::ptr::null())?;
+            let _ = updates.unbounded_send(metered(cost));
+            let point = manager.cast::<IConnectionPointContainer>()?.FindConnectionPoint(&INetworkCostManagerEvents::IID)?;
+            let events: INetworkCostManagerEvents = CostEvents(updates).into();
+            point.Advise(&events)?;
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                DispatchMessageW(&msg);
+            }
+        }
+        Ok(())
+    }
+}
 
 /// `AbstractMeteredConnectionService`: `on` always, `off` never, `auto` (or any other value) the OS state.
 pub fn is_metered(setting: Option<&str>, os_metered: bool) -> bool {

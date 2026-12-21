@@ -103,7 +103,8 @@ fn quick_open_lists_history_and_files_and_opens_at_the_line(cx: &mut TestAppCont
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
     let storage = Arc::new(Mutex::new(Storage::in_memory()));
-    let guide = format!(r#"[{{"editor":{{"resource":"file://{}/docs/guide.md"}}}}]"#, folder.display());
+    let guide_uri = crate::uri::Uri::file(&folder.join("docs").join("guide.md").to_string_lossy()).to_string(false);
+    let guide = serde_json::json!([{ "editor": { "resource": guide_uri } }]).to_string();
     storage.lock().unwrap().set("history.entries", guide);
     let workspace = storage.clone();
     let (workbench, cx) = cx.add_window_view(|_, cx| {
@@ -127,6 +128,12 @@ fn quick_open_lists_history_and_files_and_opens_at_the_line(cx: &mut TestAppCont
     cx.simulate_input("zzz");
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, labels), ["No matching results"]);
+    // rawSearchService.integrationTest.ts (1.150.0 #351881): a recent filter's ranking is reused, not scored again.
+    let reused = workbench.update_in(cx, |workbench, window, cx| {
+        let id = workbench.quick_access.files.as_ref().unwrap().input;
+        workbench.file_picks(id, "util", window, cx).map(|(entries, _, _)| entries.len())
+    });
+    assert_eq!(reused, Some(2), "the separator and util.ts, without a background scoring");
     cx.simulate_keystrokes("enter");
     assert!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().is_some()), "no matching results keeps the picker");
     cx.simulate_keystrokes("escape");
@@ -149,7 +156,8 @@ fn quick_open_lists_history_and_files_and_opens_at_the_line(cx: &mut TestAppCont
     assert_eq!(selection, Selection::caret(Position::new(1, 2)));
     assert!(!preview, "Quick Open opens pinned without workbench.editor.enablePreviewFromQuickOpen");
     let stored = storage.lock().unwrap().get("history.entries").map(str::to_owned).unwrap();
-    assert!(stored.starts_with(&format!(r#"[{{"editor":{{"resource":"file://{}/src/main.ts""#, folder.display())), "{stored}");
+    let main_uri = crate::uri::Uri::file(&folder.join("src").join("main.ts").to_string_lossy()).to_string(false);
+    assert!(stored.starts_with(&format!(r#"[{{"editor":{{"resource":"{main_uri}""#)), "{stored}");
 
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-p"));
     cx.run_until_parked();
@@ -190,20 +198,30 @@ fn the_description_follows_the_highlighted_name_s_exact_width(cx: &mut TestAppCo
     assert_eq!(left("quick-input-description", cx) - left("quick-input-label", cx), 60.5);
 }
 
+/// historyService.ts keeps the editor input of a custom editor, whose resource is the file it shows
+/// (customEditorInput.ts), so Quick Open labels the entry with the file's name and not the webview panel's placeholder.
 #[gpui::test]
-fn the_row_label_is_a_22px_line(cx: &mut TestAppContext) {
+fn a_media_preview_s_history_entry_is_the_file_it_shows(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/workspace");
-    let (_, cx) = cx.add_window_view(|_, cx| {
-        let mut workbench = Workbench::new(theme, app_root.clone(), Some(Workspace::folder(folder.clone())), Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), app_root.join("keybindings-unused.json"));
-        workbench
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    let video = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/webviews/video.mp4");
+    let video = std::path::PathBuf::from(crate::uri::Uri::file(&video.to_string_lossy()).fs_path());
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file(video.clone(), true, window, cx));
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        assert!(workbench.webview_panels.panels.iter().any(|panel| panel.media.is_some()), "the video opens in its preview");
+        assert_eq!(workbench.quick_access.editor_history.entries.first(), Some(&video));
     });
+    // Picking the entry in Quick Open opens the preview again, not the file in a text editor.
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeActiveEditor", Vec::new(), window, cx)));
     cx.run_until_parked();
-    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-p"));
-    cx.simulate_input("util");
+    workbench.read_with(cx, |workbench, _| assert!(!workbench.webview_panels.panels.iter().any(|panel| panel.media.is_some()), "the preview closed"));
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_file_pick(video.clone(), false, window, cx));
     cx.run_until_parked();
-    assert_eq!(cx.debug_bounds("quick-input-label").unwrap().size.height, gpui::px(22.));
+    workbench.read_with(cx, |workbench, _| {
+        let active = workbench.editors.active().expect("an active editor");
+        assert!(workbench.webview_panels.panels.iter().any(|panel| panel.media.is_some() && panel.shows(active)), "the entry reopens the media preview");
+    });
 }

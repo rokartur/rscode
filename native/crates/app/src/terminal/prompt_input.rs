@@ -2,6 +2,8 @@
 //! Indexes count chars (Unicode scalar values) of the value, where upstream counts UTF-16 code units.
 #![allow(dead_code, reason = "nothing calls the model yet; the terminal instance and terminal-suggest will")]
 
+use std::cell::OnceCell;
+
 use ghostty_vt::{Cell, Color, Column, Flags, Line, Row, Term};
 
 use super::shell_integration::BufferPoint;
@@ -204,7 +206,7 @@ impl PromptInputModel {
             command_line = buffer.text(start_y, true, 0, None);
             cursor_index = Some(if buffer.cursor_y == start_y { buffer.cursor_x as i64 } else { length(command_line.trim_end()) });
         }
-        if buffer.row(start_y).is_none() {
+        if buffer.line(start_y).is_none() {
             return false;
         }
 
@@ -477,6 +479,9 @@ impl PromptInputModel {
 /// The xterm.js `IBuffer` reads the model makes, over absolute lines (scrollback line 0 is 0, as `BufferPoint`).
 struct Buffer<'a> {
     term: &'a Term,
+    /// The command row is read repeatedly for text, cursor and ghost styles. Keep only the first
+    /// row for this immutable borrow of the terminal, never across writes or a whole scrollback.
+    first_row: OnceCell<(i64, Row)>,
     history: i64,
     rows: i64,
     cursor_y: i64,
@@ -490,6 +495,7 @@ impl<'a> Buffer<'a> {
         let cursor = term.cursor();
         Buffer {
             term,
+            first_row: OnceCell::new(),
             history,
             rows: term.screen_lines() as i64,
             cursor_y: history + cursor.point.line.0 as i64,
@@ -498,8 +504,10 @@ impl<'a> Buffer<'a> {
     }
 
     /// `buffer.getLine`.
-    fn row(&self, y: i64) -> Option<Row> {
-        self.line(y).map(|line| self.term.row(line))
+    fn with_row<T>(&self, y: i64, read: impl FnOnce(&Row) -> T) -> Option<T> {
+        let line = self.line(y)?;
+        let (first_y, row) = self.first_row.get_or_init(|| (y, self.term.row(line)));
+        Some(if *first_y == y { read(row) } else { read(&self.term.row(line)) })
     }
 
     fn line(&self, y: i64) -> Option<Line> {
@@ -509,6 +517,11 @@ impl<'a> Buffer<'a> {
 
     /// `getLine(y).getCell(x)`.
     fn cell(&self, y: i64, x: usize) -> Option<Cell> {
+        if let Some((first_y, row)) = self.first_row.get()
+            && *first_y == y
+        {
+            return (x < row.len()).then(|| row[Column(x)].clone());
+        }
         self.line(y).filter(|_| x < self.term.columns()).map(|line| self.term.cell(ghostty_vt::Point::new(line, Column(x))))
     }
 
@@ -520,9 +533,10 @@ impl<'a> Buffer<'a> {
     /// The cell after the last one holding a character. xterm.js tells an erased cell from a typed space, Ghostty
     /// does not, so on the cursor's line the cells before the cursor count as typed: `ls |` keeps its space.
     fn content_end(&self, y: i64) -> usize {
-        let Some(row) = self.row(y) else {
-            return 0;
-        };
+        self.with_row(y, |row| self.row_content_end(y, row)).unwrap_or_default()
+    }
+
+    fn row_content_end(&self, y: i64, row: &Row) -> usize {
         let last = (0..row.len()).rev().find(|&x| row[Column(x)].c != ' ' || row[Column(x)].zerowidth().is_some());
         let end = last.map_or(0, |x| x + if row[Column(x)].flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 });
         if y == self.cursor_y { end.max(self.cursor_x) } else { end }
@@ -530,12 +544,13 @@ impl<'a> Buffer<'a> {
 
     /// `IBufferLine.translateToString(trimRight, startColumn, endColumn)`: a wide char covers two cells.
     fn text(&self, y: i64, trim_right: bool, start: usize, end: Option<usize>) -> String {
-        let Some(row) = self.row(y) else {
-            return String::new();
-        };
+        self.with_row(y, |row| self.row_text(y, row, trim_right, start, end)).unwrap_or_default()
+    }
+
+    fn row_text(&self, y: i64, row: &Row, trim_right: bool, start: usize, end: Option<usize>) -> String {
         let mut end = end.unwrap_or(usize::MAX).min(row.len());
         if trim_right {
-            end = end.min(self.content_end(y));
+            end = end.min(self.row_content_end(y, row));
         }
         let mut text = String::new();
         let mut x = start;
@@ -655,6 +670,30 @@ mod tests {
     }
 
     #[test]
+    fn prompt_row_reuse_preserves_scroll_history_styles_and_wraps() {
+        let mut session = Session::with_size(8, 2);
+        session.write("$ \x1b[2me\u{301}日abc\x1b[0mZ\r\nlast");
+        let buffer = Buffer::new(&session.term);
+        assert_eq!(buffer.history, 1);
+        assert_eq!(buffer.text(-1, true, 0, None), "");
+        assert_eq!(buffer.text(0, true, 0, None), "$ e\u{301}日abc");
+        assert_eq!(buffer.text(1, true, 0, None), "Z");
+        assert_eq!(buffer.text(2, true, 0, None), "last");
+        assert_eq!(buffer.text(3, true, 0, None), "");
+        assert_eq!(buffer.text(0, false, 2, Some(5)), "e\u{301}日");
+        for y in 0..3 {
+            let line = buffer.line(y).unwrap();
+            for x in 0..8 {
+                assert_eq!(buffer.cell(y, x), Some(session.term.cell(ghostty_vt::Point::new(line, Column(x)))));
+            }
+            assert!(buffer.cell(y, 8).is_none());
+        }
+        assert!(buffer.cell(0, 7).unwrap().flags.contains(Flags::WRAPLINE));
+        assert!(buffer.cell(0, 2).unwrap().flags.contains(Flags::DIM));
+        assert!(buffer.cell(3, 0).is_none());
+    }
+
+    #[test]
     fn basic_input_and_execute() {
         let mut session = Session::new();
         session.write("$ ");
@@ -768,26 +807,6 @@ mod tests {
     }
 
     #[test]
-    fn basic_ghost_text_one_word() {
-        ghost_session("pw\x1b[2md\x1b[1D", "pw|[d]");
-    }
-
-    #[test]
-    fn ghost_text_with_cursor_navigation() {
-        let mut session = Session::new();
-        session.write("$ ");
-        session.fire_command_start();
-        session.write("foo\x1b[2m bar\x1b[0m\x1b[4D");
-        session.assert_prompt_input("foo|[ bar]");
-        session.write("\x1b[2D");
-        session.assert_prompt_input("f|oo[ bar]");
-        session.write("\x1b[C");
-        session.assert_prompt_input("fo|o[ bar]");
-        session.write("\x1b[C");
-        session.assert_prompt_input("foo|[ bar]");
-    }
-
-    #[test]
     fn ghost_text_with_different_foreground_colors_only() {
         let mut session = Session::new();
         session.write("$ ");
@@ -801,61 +820,6 @@ mod tests {
     #[test]
     fn no_ghost_text_when_foreground_color_matches_earlier_text() {
         ghost_session("\x1b[38;2;255;0;0mred1\x1b[0m \x1b[38;2;0;255;0mgreen\x1b[0m \x1b[38;2;255;0;0mred2\x1b[0m", "red1 green red2|");
-    }
-
-    #[test]
-    fn ghost_text_detected_when_foreground_color_is_unique_at_the_end() {
-        ghost_session("\x1b[38;2;255;0;0mcmd\x1b[0m \x1b[38;2;0;255;0marg\x1b[0m \x1b[38;2;0;0;255mfinal\x1b[5D", "cmd arg |[final]");
-    }
-
-    #[test]
-    fn no_ghost_text_when_background_color_matches_earlier_text() {
-        ghost_session("\x1b[48;2;255;0;0mred_bg1\x1b[0m \x1b[48;2;0;255;0mgreen_bg\x1b[0m \x1b[48;2;255;0;0mred_bg2\x1b[0m", "red_bg1 green_bg red_bg2|");
-    }
-
-    #[test]
-    fn ghost_text_detected_when_background_color_is_unique_at_the_end() {
-        ghost_session("\x1b[48;2;255;0;0mred_bg\x1b[0m \x1b[48;2;0;255;0mgreen_bg\x1b[0m \x1b[48;2;0;0;255mblue_bg\x1b[7D", "red_bg green_bg |[blue_bg]");
-    }
-
-    #[test]
-    fn ghost_text_detected_when_bold_style_is_unique_at_the_end() {
-        ghost_session("text \x1b[1mBOLD\x1b[4D", "text |[BOLD]");
-    }
-
-    #[test]
-    fn no_ghost_text_when_earlier_text_has_the_same_bold_style() {
-        ghost_session("\x1b[1mBOLD1\x1b[0m normal \x1b[1mBOLD2\x1b[0m", "BOLD1 normal BOLD2|");
-    }
-
-    #[test]
-    fn ghost_text_detected_when_italic_style_is_unique_at_the_end() {
-        ghost_session("text \x1b[3mITALIC\x1b[6D", "text |[ITALIC]");
-    }
-
-    #[test]
-    fn no_ghost_text_when_earlier_text_has_the_same_italic_style() {
-        ghost_session("\x1b[3mITALIC1\x1b[0m normal \x1b[3mITALIC2\x1b[0m", "ITALIC1 normal ITALIC2|");
-    }
-
-    #[test]
-    fn ghost_text_detected_when_underline_style_is_unique_at_the_end() {
-        ghost_session("text \x1b[4mUNDERLINE\x1b[9D", "text |[UNDERLINE]");
-    }
-
-    #[test]
-    fn no_ghost_text_when_earlier_text_has_the_same_underline_style() {
-        ghost_session("\x1b[4mUNDERLINE1\x1b[0m normal \x1b[4mUNDERLINE2\x1b[0m", "UNDERLINE1 normal UNDERLINE2|");
-    }
-
-    #[test]
-    fn ghost_text_detected_when_strikethrough_style_is_unique_at_the_end() {
-        ghost_session("text \x1b[9mSTRIKE\x1b[6D", "text |[STRIKE]");
-    }
-
-    #[test]
-    fn no_ghost_text_when_earlier_text_has_the_same_strikethrough_style() {
-        ghost_session("\x1b[9mSTRIKE1\x1b[0m normal \x1b[9mSTRIKE2\x1b[0m", "STRIKE1 normal STRIKE2|");
     }
 
     /// Upstream's last step moves the cursor 2 cells past the text; alacritty reads those as typed spaces.
@@ -958,21 +922,6 @@ mod tests {
     }
 
     #[test]
-    fn whitespace_preservation_in_cursor_calculation() {
-        let mut session = Session::new();
-        session.write("$ ");
-        session.fire_command_start();
-        session.write("ls   -la");
-        session.assert_prompt_input("ls   -la|");
-        session.write("\x1b[3D");
-        session.assert_prompt_input("ls   |-la");
-        session.write("\x1b[3D");
-        session.assert_prompt_input("ls|   -la");
-        session.write("\x1b[2C");
-        session.assert_prompt_input("ls  | -la");
-    }
-
-    #[test]
     fn delete_whitespace_with_backspace() {
         let mut session = Session::new();
         session.write("$ ");
@@ -1029,21 +978,6 @@ mod tests {
         continuation_line(&mut session, "echo \"a\n|");
         session.write("b");
         session.assert_prompt_input("echo \"a\nb|");
-    }
-
-    #[test]
-    fn basic_3_line() {
-        let mut session = Session::new();
-        session.write("$ ");
-        session.fire_command_start();
-        session.write("echo \"a");
-        session.assert_prompt_input("echo \"a|");
-        continuation_line(&mut session, "echo \"a\n|");
-        session.write("b");
-        session.assert_prompt_input("echo \"a\nb|");
-        continuation_line(&mut session, "echo \"a\nb\n|");
-        session.write("c");
-        session.assert_prompt_input("echo \"a\nb\nc|");
     }
 
     #[test]

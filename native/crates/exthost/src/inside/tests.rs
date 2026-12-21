@@ -40,3 +40,31 @@ fn a_link_in_a_file_s_place_is_removed_not_followed() {
     assert_eq!(std::fs::read_to_string(root.join("outside/victim")).unwrap(), "kept");
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_hard_link_in_a_file_s_place_is_removed_not_written_through() {
+    let root = temp("hard");
+    let target = root.join("target");
+    std::fs::write(root.join("outside/victim"), "kept").unwrap();
+    std::fs::hard_link(root.join("outside/victim"), target.join("server")).unwrap();
+    std::fs::write(file(&target, Path::new("server")).unwrap(), "written").unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("outside/victim")).unwrap(), "kept");
+    assert_eq!(std::fs::read_to_string(target.join("server")).unwrap(), "written");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// APFS and NTFS find `Far` for `far`: the link is refused there, and on a disk that keeps case `far` is a new folder.
+#[test]
+fn a_link_named_in_another_letter_case_leads_nowhere_outside() {
+    let root = temp("case");
+    let target = root.join("target");
+    symlink(root.join("outside"), target.join("Far")).unwrap();
+    std::fs::write(root.join("outside/victim"), "kept").unwrap();
+    symlink(root.join("outside/victim"), target.join("Server")).unwrap();
+    let ignores_case = root.join("TARGET").exists();
+    assert_eq!(folder(&target, Path::new("far/made")).is_err(), ignores_case);
+    std::fs::write(file(&target, Path::new("server")).unwrap(), "written").unwrap();
+    assert!(!root.join("outside/made").exists());
+    assert_eq!(std::fs::read_to_string(root.join("outside/victim")).unwrap(), "kept");
+    std::fs::remove_dir_all(&root).unwrap();
+}

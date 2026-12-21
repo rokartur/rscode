@@ -14,9 +14,12 @@ use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
-/// The US layout as native-keymap reads it (macLinuxKeyboardMapper.test.ts's mac_en_us fixture).
+/// The US layout as native-keymap reads it (the keyboard mapper tests' mac_en_us and win_en_us fixtures).
 fn us_mapping() -> Value {
-    crate::keyboard_mapper::tests::raw_mapping("mac_en_us")
+    match crate::keybindings::OS {
+        crate::keybindings::Os::Windows => crate::keyboard_mapper::tests::raw_mapping("win_en_us"),
+        _ => crate::keyboard_mapper::tests::raw_mapping("mac_en_us"),
+    }
 }
 
 #[test]
@@ -31,17 +34,28 @@ fn user_settings_fuzzy_equals_as_upstream() {
 #[test]
 fn keys_the_layout_cannot_type_are_errors_and_odd_spellings_info() {
     let us = us_mapping();
-    assert_eq!(key_mark("cmd+k cmd+;", &us), None);
-    assert_eq!(key_mark("shift+cmd+p", &us), None, "the modifier order does not matter");
-    assert_eq!(
-        key_mark("cmd+nokey", &us),
-        Some((true, "You won't be able to produce this key combination under your current keyboard layout.".into()))
-    );
+    // `ctrl`: Windows spells the Meta key `win` in user settings, so `cmd+k` is info there.
+    assert_eq!(key_mark("ctrl+k ctrl+;", &us), None);
+    assert_eq!(key_mark("shift+ctrl+p", &us), None, "the modifier order does not matter");
+    let unproducible = Some((true, "You won't be able to produce this key combination under your current keyboard layout.".to_owned()));
+    assert_eq!(key_mark("ctrl+abnt_c1", &us), unproducible, "the US layout has no ABNT_C1 key");
+    // windowsKeyboardMapper.ts marks the Unknown key code as existing (ScanCode.None's immutable key code), so an
+    // unknown key name resolves there, to the `win+unknown` that `_userSettingsFuzzyEquals` takes as the same key.
+    let unknown = match crate::keybindings::OS {
+        crate::keybindings::Os::Windows => None,
+        _ => unproducible,
+    };
+    assert_eq!(key_mark("cmd+nokey", &us), unknown);
     // German: no key types `;` on its own, the semicolon is Shift+Comma.
-    let german = json!({ "Comma": { "value": ",", "withShift": ";", "withAltGr": "", "withShiftAltGr": "" } });
-    // `;` is Shift+Comma there, so the key string is not what the layout shows (`isWYSIWYG` false).
-    let shift_meta_comma = if crate::keybindings::OS == crate::keybindings::Os::Linux { "Shift+Super+," } else { "⇧⌘," };
-    assert_eq!(key_mark("cmd+;", &german), Some((false, format!("**{shift_meta_comma}** for your current keyboard layout."))));
+    let german = json!({ "Comma": { "vkey": "VK_OEM_COMMA", "value": ",", "withShift": ";", "withAltGr": "", "withShiftAltGr": "" } });
+    // `;` is Shift+Comma there, so the key string is not what the layout shows (`isWYSIWYG` false); Windows
+    // dispatches on key codes, and the layout has no `;` key code.
+    let semicolon = match crate::keybindings::OS {
+        crate::keybindings::Os::Linux => Some((false, "**Shift+Super+,** for your current keyboard layout.".to_owned())),
+        crate::keybindings::Os::Windows => Some((true, "You won't be able to produce this key combination under your current keyboard layout.".to_owned())),
+        crate::keybindings::Os::Macintosh => Some((false, "**⇧⌘,** for your current keyboard layout.".to_owned())),
+    };
+    assert_eq!(key_mark("cmd+;", &german), semicolon);
     assert_eq!(key_mark("cmd+[", &german).map(|(error, _)| error), Some(true));
     assert_eq!(key_mark("cmd+oem_1", &us).map(|(error, _)| error), Some(false), "abnt_ and oem_ names are always info");
 }
@@ -50,8 +64,8 @@ fn keys_the_layout_cannot_type_are_errors_and_odd_spellings_info() {
 fn each_key_string_of_the_array_is_marked_where_it_stands() {
     let lines: Vec<String> = [
         "[",
-        "\t{ \"key\": \"cmd+nokey\", \"command\": \"a\" },",
-        "\t{ \"key\": \"cmd+k\", \"command\": \"b\" },",
+        "\t{ \"key\": \"ctrl+abnt_c1\", \"command\": \"a\" },",
+        "\t{ \"key\": \"ctrl+k\", \"command\": \"b\" },",
         "\t{ \"command\": \"c\", \"key\": \"cmd+oem_1\" }",
         "]",
     ]
@@ -59,7 +73,7 @@ fn each_key_string_of_the_array_is_marked_where_it_stands() {
     .to_vec();
     let marks = keybinding_marks(&lines, "\n", &us_mapping());
     let found: Vec<_> = marks.iter().map(|KeybindingMark { line, columns, error, .. }| (*line, columns.clone(), *error)).collect();
-    assert_eq!(found, vec![(1, 10..21, true), (3, 26..37, false)]);
+    assert_eq!(found, vec![(1, 10..24, true), (3, 26..37, false)]);
 }
 
 /// A workbench over `User/keybindings.json` holding `text` in a temp dir named after `name`.
@@ -93,7 +107,10 @@ fn keybindings_workbench<'a>(cx: &'a mut TestAppContext, name: &str, text: &str)
 /// keybindingsEditorContribution.ts `_createDecoration`: the mark's `hoverMessage` shows in the editor hover.
 #[gpui::test]
 fn the_editor_hover_shows_the_message_of_a_marked_key(cx: &mut TestAppContext) {
-    let (workbench, cx, dir, file) = keybindings_workbench(cx, "keybinding-mark-hover", "[{ \"key\": \"cmd+nokey\" }]");
+    // An unknown key resolves on Windows (see above), where ABNT_C1 is an error or info by the layout.
+    let key = if crate::keybindings::OS == crate::keybindings::Os::Windows { "ctrl+abnt_c1" } else { "cmd+nokey" };
+    let (_, message) = key_mark(key, &crate::keyboard_layout::current_raw_mapping()).expect("the key is marked");
+    let (workbench, cx, dir, file) = keybindings_workbench(cx, "keybinding-mark-hover", &format!("[{{ \"key\": \"{key}\" }}]"));
     workbench.update_in(cx, |workbench, window, cx| workbench.open_disk_resource(files::user_data::SCHEME, file.clone(), true, window, cx));
     cx.executor().advance_clock(super::MARKS_DELAY);
     cx.run_until_parked();
@@ -110,7 +127,7 @@ fn the_editor_hover_shows_the_message_of_a_marked_key(cx: &mut TestAppContext) {
         });
         contents.collect::<Vec<_>>()
     });
-    assert_eq!(values, vec![json!("You won't be able to produce this key combination under your current keyboard layout.")]);
+    assert_eq!(values, vec![json!(message)]);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

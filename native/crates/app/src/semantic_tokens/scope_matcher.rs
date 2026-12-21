@@ -1,6 +1,7 @@
 //! The scope selectors of theme rules as `ColorThemeData.resolveScopes` scores them: `createMatchers` of
 //! workbench/services/themes/common/textMateScopeMatcher.ts with colorThemeData.ts `nameMatcher`.
 
+#[derive(Clone)]
 pub enum ScopeMatcher {
     Names(Vec<String>),
     Not(Box<ScopeMatcher>),

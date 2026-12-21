@@ -13,7 +13,7 @@ use crate::workbench::goto_symbol::tests::open;
 fn a_comment_switched_to_editing_runs_the_edit_actions(cx: &mut TestAppContext) {
     let (workbench, cx, _, dir) = open(cx, "comment-node", "one\ntwo\nthree\n");
     workbench.update_in(cx, |workbench, _, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json")));
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
@@ -68,7 +68,7 @@ fn a_reaction_tooltip_names_its_count_or_reactors() {
 #[gpui::test]
 fn reactions_are_action_items_4px_apart(cx: &mut TestAppContext) {
     let (workbench, cx, _, dir) = open(cx, "comment-reaction-row", "one\ntwo\n");
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
@@ -87,6 +87,35 @@ fn reactions_are_action_items_4px_apart(cx: &mut TestAppContext) {
     assert_eq!(f32::from(picker.left() - reaction.right()), 4.);
 }
 
+/// commentReactionStyles.test.ts 'does not open an empty reaction menu' (reactionsAction.ts `ToggleReactionsAction`
+/// enabled only with menu actions); with reactions the menu is as wide as its emoji (`comment-reaction-picker-menu`).
+#[gpui::test]
+fn the_reaction_picker_opens_an_emoji_wide_menu_only_with_reactions(cx: &mut TestAppContext) {
+    let (workbench, cx, _, dir) = open(cx, "comment-reaction-picker-menu", "one\ntwo\n");
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    request("$updateCommentControllerFeatures", vec![json!(1), json!({ "reactionHandler": true })], cx);
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 4 });
+    request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    let press_picker = |reactions: Value, cx: &mut VisualTestContext| {
+        let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann", "commentReactions": reactions });
+        request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), json!({ "comments": [comment], "collapseState": 1 })], cx);
+        cx.run_until_parked();
+        let picker = cx.debug_bounds("comment-reaction-picker").expect("the reaction handler adds the picker");
+        cx.simulate_click(picker.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        workbench.update(cx, |workbench, _| workbench.context_menu.take().map(|menu| (menu.reaction_picker, menu.levels[0].width)))
+    };
+    assert_eq!(press_picker(json!([]), cx), None, "no reactions, no menu");
+    let (reaction_picker, width) = press_picker(json!([{ "label": "+1", "count": 0 }, { "label": "heart", "count": 0 }]), cx).expect("the picker opens its menu");
+    assert!(reaction_picker);
+    assert!(width < 160., "the menu is {width}px wide");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The picker registers one `reaction.command.<label>` per reaction; the next picker replaces them.
 #[gpui::test]
 fn the_reaction_picker_registers_a_command_per_reaction(cx: &mut TestAppContext) {
@@ -102,4 +131,17 @@ fn the_reaction_picker_registers_a_command_per_reaction(cx: &mut TestAppContext)
     assert_eq!(ids, ["reaction.command.+1", "reaction.command.heart"]);
     workbench.update_in(cx, |workbench, window, cx| workbench.show_reaction_picker(1, 7, &comment(&["laugh"]), anchor, window, cx));
     assert_eq!(registered(cx), ["reaction.command.laugh"]);
+}
+
+#[test]
+fn localized_reaction_keeps_reactor_names_literal() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/comments/browser/reactionsAction": {
+            "comment.toggleableReaction": "Zmień reakcję, ",
+            "comment.reactionLessThanTen": "{0}reakcja {2} od {1}"
+        }
+    }));
+    let reaction = json!({"reactors": ["Ann {2}", "Bob"], "count": 2, "label": "+1"});
+    assert_eq!(reaction_tooltip(&reaction, true), "Zmień reakcję, reakcja +1 od Ann {2}, Bob");
+    assert_eq!(reaction_tooltip(&reaction, false), "reakcja +1 od Ann {2}, Bob");
 }

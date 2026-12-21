@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
 
-use super::{Asset, CURRENT_TARGET_PLATFORM, ExtensionInfo, GalleryExtension, GalleryVersion, Operation, QueryOptions, Signing, SortBy, StoreKind, UNDEFINED, UNIVERSAL, UNKNOWN, download_location, is_extension_identifier, target_platform_label};
+use super::{Asset, CURRENT_TARGET_PLATFORM, ExtensionInfo, GalleryExtension, GalleryVersion, Operation, QueryOptions, SortBy, Store, UNDEFINED, UNIVERSAL, UNKNOWN, Verify, download_location, is_extension_identifier, is_store_url, target_platform_label};
 use crate::extension_validator::{is_engine_valid, semver_version};
 use crate::request::{Request, Response, request};
 use crate::scan::ScannedExtension;
@@ -114,22 +114,57 @@ struct ExtensionsCriteria<'a> {
     versions: &'a [ExtensionInfo],
 }
 
+/// Failures with upstream messages. The CLI uses Display, the workbench formats the same
+/// arguments with the active language pack after the background request completes.
+#[derive(Debug)]
+pub enum InstallError {
+    NotFound(String, Option<String>),
+    Blocked,
+    Platform(String, &'static str),
+    NoRelease(String),
+    Incompatible(String, String),
+    Signature(&'static str),
+}
+
+impl std::error::Error for InstallError {}
+
+impl std::fmt::Display for InstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound(id, Some(version)) => write!(f, "The extension '{id}' cannot be installed because the requested version '{version}' was not found."),
+            Self::NotFound(id, None) => write!(f, "The extension '{id}' cannot be installed because it was not found."),
+            Self::Blocked => f.write_str(BLOCKED_MESSAGE),
+            Self::Platform(id, platform) => write!(f, "The '{id}' extension is not available in {} for the {platform} platform.", crate::product_name()),
+            Self::NoRelease(name) => write!(f, "Can't install release version of '{name}' extension because it has no release version."),
+            Self::Incompatible(id, version) => write!(f, "Can't install '{id}' extension because it is not compatible with the current version of {} (version {version}).", crate::product_name()),
+            Self::Signature(code) => write!(f, "Signature verification failed with '{code}' error."),
+        }
+    }
+}
+
 /// The client of one vscode store: product.json `extensionsGallery.serviceUrl` of upstream.
 #[derive(Clone, Debug)]
 pub struct Gallery {
-    /// The store's name, which every extension it answers carries.
-    pub name: String,
-    pub service_url: String,
-    pub product_version: String,
+    store: Store,
+    product_version: String,
 }
 
 impl Gallery {
+    pub fn new(store: &Store, product_version: &str) -> Self {
+        Gallery { store: store.clone(), product_version: product_version.into() }
+    }
+
     /// `resolveMarketplaceHeaders` without the telemetry ids.
     fn headers(&self) -> [(&'static str, String); 2] {
         [("X-Market-Client-Id", format!("VSCode {}", self.product_version)), ("User-Agent", format!("VSCode {} (Code - OSS)", self.product_version))]
     }
 
+    /// A GET of a URL the store sent, which must be a store URL: a package, its signature and its key over http could
+    /// be swapped together on the way.
     fn get(&self, url: &str, accept: &str) -> anyhow::Result<Response> {
+        // http is for a store on this machine: an https store cannot point the app at a local service.
+        let plain = |url: &str| url.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"));
+        anyhow::ensure!(is_store_url(url) && (!plain(url) || plain(&self.store.url)), "The store '{}' sent the URL '{url}', which is not https.", self.store.name);
         let [client, agent] = self.headers();
         let headers = [(client.0, client.1.as_str()), (agent.0, agent.1.as_str()), ("Accept", accept), ("Content-Type", "application/json")];
         request(&Request { url, method: "GET", headers: &headers, body: None, timeout: Duration::from_secs(60) })
@@ -267,10 +302,7 @@ impl Gallery {
     pub fn installable_extension(&self, id: &str, version: Option<&str>, pre_release: bool) -> anyhow::Result<GalleryExtension> {
         let info = ExtensionInfo { id: id.into(), uuid: None, version: version.map(Into::into), pre_release };
         let Some(extension) = self.get_extensions(&[info], false)?.into_iter().next() else {
-            match version {
-                Some(version) => bail!("The extension '{id}' cannot be installed because the requested version '{version}' was not found."),
-                None => bail!("The extension '{id}' cannot be installed because it was not found."),
-            }
+            bail!(InstallError::NotFound(id.into(), version.map(str::to_owned)));
         };
         self.checked_compatible(extension, version.is_some(), pre_release)
     }
@@ -331,21 +363,21 @@ impl Gallery {
     /// `checkAndGetCompatibleVersion`: `extension` or its latest version this product can install.
     fn checked_compatible(&self, extension: GalleryExtension, same_version: bool, pre_release: bool) -> anyhow::Result<GalleryExtension> {
         if extension.blocked {
-            bail!("{BLOCKED_MESSAGE}");
+            bail!(InstallError::Blocked);
         }
         let all = &extension.all_target_platforms;
         if !all.iter().any(|platform| is_target_platform_compatible(platform, all, CURRENT_TARGET_PLATFORM)) {
-            bail!("The '{}' extension is not available in {} for the {} platform.", extension.id, crate::product_name(), target_platform_label(CURRENT_TARGET_PLATFORM));
+            bail!(InstallError::Platform(extension.id, target_platform_label(CURRENT_TARGET_PLATFORM)));
         }
         let compatible = self.compatible_version(&extension, same_version, pre_release)?;
         let Some(compatible) = compatible else {
             if !pre_release && extension.has_pre_release_version && extension.is_pre_release_version {
-                bail!("Can't install release version of '{}' extension because it has no release version.", extension.display_name_or_id());
+                bail!(InstallError::NoRelease(extension.display_name_or_id().to_owned()));
             }
-            bail!("Can't install '{}' extension because it is not compatible with the current version of {} (version {}).", extension.id, crate::product_name(), self.product_version);
+            bail!(InstallError::Incompatible(extension.id, self.product_version.clone()));
         };
         if compatible.blocked {
-            bail!("{BLOCKED_MESSAGE}");
+            bail!(InstallError::Blocked);
         }
         Ok(compatible)
     }
@@ -455,17 +487,22 @@ impl Gallery {
         Ok((result.into_iter().map(|(_, extension)| extension).collect(), total))
     }
 
-    /// Whether the service answers `extensionquery` with a gallery's `results`: Add Store's probe.
-    pub fn answers_queries(&self) -> bool {
-        let query = Query::new(1).with_filter(filter::SEARCH_TEXT, &["a".to_owned()]);
-        self.post_query(&query).and_then(|response| response.as_json()).is_ok_and(|answer| answer["results"].is_array())
+    /// Add Store's probe: whether the URL answers `extensionquery` with a gallery's `results`, and then whether the
+    /// first extension it lists carries a signature (true when it lists none).
+    pub fn probe(&self) -> Option<bool> {
+        let mut query = Query::new(1).with_filter(filter::SEARCH_TEXT, &["a".to_owned()]);
+        query.flags = flag::INCLUDE_VERSIONS | flag::INCLUDE_FILES | flag::INCLUDE_ASSET_URI | flag::INCLUDE_LATEST_VERSION_ONLY;
+        let answer = self.post_query(&query).and_then(|response| response.as_json()).ok()?;
+        let results = answer["results"].as_array()?;
+        let version = &results.first()?["extensions"][0]["versions"][0];
+        Some(version.is_null() || version_asset(version, SIGNATURE).is_some())
     }
 
-    fn post_query(&self, query: &Query) -> anyhow::Result<crate::request::Response> {
+    fn post_query(&self, query: &Query) -> anyhow::Result<Response> {
         let body = query.body().to_string();
         let [client, agent] = self.headers();
         let headers = [(client.0, client.1.as_str()), (agent.0, agent.1.as_str()), ("Content-Type", "application/json"), ("Accept", "application/json;api-version=3.0-preview.1")];
-        let url = format!("{}/extensionquery", self.service_url);
+        let url = format!("{}/extensionquery", self.store.url);
         request(&Request { url: &url, method: "POST", headers: &headers, body: Some(body.as_bytes()), timeout: Duration::from_secs(60) })
     }
 
@@ -488,7 +525,7 @@ impl Gallery {
     /// `getLatestGalleryExtension`: `None` when the resource has no fitting version and the query should answer.
     fn latest_gallery_extension(&self, info: &ExtensionInfo, compatible: bool, target_platform: &'static str) -> anyhow::Result<Option<GalleryExtension>> {
         let (publisher, name) = info.id.split_once('.').context("invalid extension id")?;
-        let url = format!("{}/vscode/{publisher}/{name}/latest", self.service_url);
+        let url = format!("{}/vscode/{publisher}/{name}/latest", self.store.url);
         let response = self.get(&url, "application/json;api-version=7.2-preview")?;
         if response.status == 404 {
             return Ok(None);
@@ -626,14 +663,15 @@ impl Gallery {
     }
 
     /// `ExtensionsDownloader.download` to the extension's `download_location` in `folder` and the signature check of
-    /// `downloadExtension`. A VSIX that fails the check is deleted.
+    /// `downloadExtension`, which a store with `verify: "none"` skips. A VSIX that fails the check is deleted.
     pub fn download(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<PathBuf> {
         let (location, code) = self.download_and_verify(extension, operation, folder, verify_signature)?;
-        check_verification(code, extension.private, StoreKind::VsCode.signing()).inspect_err(|_| drop(std::fs::remove_file(&location)))?;
+        let required = self.store.signing().is_some_and(|signing| signing.requires(extension.private));
+        check_verification(code, required).inspect_err(|_| drop(std::fs::remove_file(&location)))?;
         Ok(location)
     }
 
-    /// `None` is "not verified": `extensions.verifySignature` is off.
+    /// `None` is "not verified": `extensions.verifySignature` is off, or the store asks for no signature.
     fn download_and_verify(&self, extension: &GalleryExtension, operation: Operation, folder: &Path, verify_signature: bool) -> anyhow::Result<(PathBuf, Option<VerificationCode>)> {
         let location = download_location(extension, folder)?;
         let vsix = match std::fs::read(&location) {
@@ -644,7 +682,7 @@ impl Gallery {
                 vsix
             }
         };
-        if !verify_signature {
+        if !verify_signature || self.store.verify == Verify::None {
             return Ok((location, None));
         }
         let (Some(signature), Some(public_key)) = (&extension.signature, &extension.public_key) else {
@@ -693,14 +731,13 @@ impl Gallery {
     }
 }
 
-/// The check in `downloadExtension`: anything but `Success` refuses the install, `NotSigned` too when the store's
-/// `signing` capability says its repository of the extension is signed (`shouldRequireRepositorySignatureFor`).
-fn check_verification(code: Option<VerificationCode>, private: bool, signing: Option<Signing>) -> anyhow::Result<()> {
-    let required = signing.is_some_and(|signing| if private { signing.all_private_repository_signed } else { signing.all_public_repository_signed });
+/// The check in `downloadExtension`: anything but `Success` refuses the install, `NotSigned` only when the store's
+/// signing capability `required` a signature.
+fn check_verification(code: Option<VerificationCode>, required: bool) -> anyhow::Result<()> {
     match code {
         None | Some(VerificationCode::Success) => Ok(()),
         Some(VerificationCode::NotSigned) if !required => Ok(()),
-        Some(code) => bail!("Signature verification failed with '{}' error.", code.name()),
+        Some(code) => bail!(InstallError::Signature(code.name())),
     }
 }
 
@@ -921,11 +958,13 @@ fn strings(value: &Value) -> Vec<String> {
 impl Gallery {
     /// The gallery's `itemUrl`: Open VSX serves its item pages beside the gallery.
     fn item_url(&self) -> Option<String> {
-        self.service_url.strip_suffix("/gallery").map(|base| format!("{base}/item"))
+        self.store.url.strip_suffix("/gallery").map(|base| format!("{base}/item"))
     }
 
-    /// `toExtension`.
+    /// `toExtension`, with the store it came from. Only a managed store is believed about a private extension and a
+    /// verified publisher domain.
     fn to_extension(&self, raw: &Value, version: &Value, all_target_platforms: &[&'static str]) -> GalleryExtension {
+        let managed = self.store.is_managed();
         let latest = &raw["versions"][0];
         let publisher = raw["publisher"]["publisherName"].as_str().unwrap_or_default().to_owned();
         let name = raw["extensionName"].as_str().unwrap_or_default().to_owned();
@@ -966,16 +1005,17 @@ impl Gallery {
             repository: repository(version),
             preview: raw["flags"].as_str().is_some_and(|flags| flags.contains("preview")),
             blocked: !raw["blocking"].is_null() || raw["flags"].as_str().is_some_and(|flags| flags.split(',').any(|flag| flag.trim() == "blocked")) || is_blocked(version),
-            private: property(latest, "PrivateMarketplace") == Some("true"),
+            private: managed && property(latest, "PrivateMarketplace") == Some("true"),
             detail_link: self.item_url().map(|item_url| format!("{item_url}?itemName={publisher}.{name}")).unwrap_or_default(),
             publisher_link: None,
-            publisher_domain: raw["publisher"]["domain"].as_str().filter(|domain| !domain.is_empty()).map(|domain| (domain.to_owned(), raw["publisher"]["isDomainVerified"] == true)),
+            publisher_domain: raw["publisher"]["domain"].as_str().filter(|domain| managed && !domain.is_empty()).map(|domain| (domain.to_owned(), raw["publisher"]["isDomainVerified"] == true)),
             publisher,
             name,
+            store: self.store.id.clone(),
+            publisher_authority: self.store.publisher_authority(),
+            store_kind: super::StoreKind::VsCode,
             authors: Vec::new(),
             provides: Vec::new(),
-            store: self.name.clone(),
-            store_kind: StoreKind::VsCode,
         }
     }
 }

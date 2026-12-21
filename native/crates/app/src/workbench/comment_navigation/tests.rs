@@ -43,7 +43,7 @@ fn a_commenting_range_is_reached_at_its_columns_unless_it_holds_the_cursor() {
 #[gpui::test]
 fn dismissing_a_reply_collapses_its_thread(cx: &mut gpui::TestAppContext) {
     let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "comment-dismiss", "one\ntwo\nthree\n");
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
     let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
     let state = |cx: &mut gpui::VisualTestContext| {
@@ -83,7 +83,7 @@ fn cmd_escape_collapses_the_visible_threads(cx: &mut gpui::TestAppContext) {
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
         workbench.skip_dialogs = true;
     });
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let comment = json!([{ "uniqueIdInThread": 1, "body": "One", "userName": "Ann" }]);
     workbench.update_in(cx, |workbench, window, cx| {
         let request = |workbench: &mut Workbench, method: &str, args: Vec<Value>, window: &mut Window, cx: &mut Context<Workbench>| drop(workbench.handle_comments_request(method, &args, window, cx));
@@ -121,7 +121,7 @@ fn cmd_escape_collapses_the_visible_threads(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn dismissing_a_new_template_keeps_it_open(cx: &mut gpui::TestAppContext) {
     let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "comment-template", "one\ntwo\nthree\n");
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let range = json!({ "startLineNumber": 3, "startColumn": 1, "endLineNumber": 3, "endColumn": 1 });
     let state = |cx: &mut gpui::VisualTestContext| {
         workbench.read_with(cx, |workbench, _| {
@@ -151,7 +151,7 @@ fn dismissing_a_new_template_keeps_it_open(cx: &mut gpui::TestAppContext) {
 fn the_reached_thread_takes_the_focus(cx: &mut gpui::TestAppContext) {
     let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "comment-focus", "one\ntwo\nthree\n");
     workbench.update_in(cx, |workbench, _, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json")));
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
     let comments = json!([{ "uniqueIdInThread": 1, "body": "One", "userName": "Ann" }, { "uniqueIdInThread": 2, "body": "Two", "userName": "Bob" }]);
     workbench.update_in(cx, |workbench, window, cx| {
@@ -179,4 +179,78 @@ fn the_reached_thread_takes_the_focus(cx: &mut gpui::TestAppContext) {
         assert!(workbench.editor_focus.is_focused(window));
         assert_eq!(workbench.editors.active().unwrap().selection().start(), Position::new(1, 0));
     });
+}
+
+/// commentsController.test.ts: a right click on the gutter glyph opens Collapse, Expand and Toggle, and does not toggle the thread.
+#[gpui::test]
+fn comments_glyph_menu_opens_on_a_right_click_and_a_ctrl_click_on_macos(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "comment-glyph-menu", "one\ntwo\nthree\n");
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
+    let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.handle_comments_request("$registerCommentController", &[json!(1), json!("review"), json!("Review"), json!("test.ext")], window, cx));
+        drop(workbench.handle_comments_request("$createCommentThread", &[json!(1), json!(7), json!("t"), resource, range, json!([]), json!({ "value": "test.ext" }), json!(false)], window, cx));
+    });
+    cx.run_until_parked();
+    let collapse = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.comments.controllers[0].threads[0].collapse_state);
+    assert_eq!(collapse(cx), COLLAPSED);
+    let glyph = cx.debug_bounds("comment-range-glyph").expect("the gutter glyph");
+    cx.simulate_mouse_down(glyph.center(), gpui::MouseButton::Right, gpui::Modifiers::default());
+    cx.simulate_mouse_up(glyph.center(), gpui::MouseButton::Right, gpui::Modifiers::default());
+    let titles = workbench.read_with(cx, |workbench, _| {
+        workbench.context_menu.as_ref().map(|menu| {
+            menu.levels[0].actions.iter().filter_map(|action| match action {
+                crate::menus::MenuAction::Command { title, .. } => Some(title.clone()),
+                _ => None,
+            }).collect::<Vec<_>>()
+        })
+    });
+    assert_eq!(titles, Some(vec!["Collapse All Comments".into(), "Expand All Comments".into(), "Toggle Editor Commenting".into()]));
+    assert_eq!(collapse(cx), COLLAPSED, "the right click does not toggle the thread");
+}
+
+/// commentReply.test.ts: a restored draft is reported before the reply editor exists, and not after the reply is disposed.
+#[gpui::test]
+fn comments_restored_draft_survives_the_reply_editors_init(cx: &mut gpui::TestAppContext) {
+    let (workbench, cx, _, dir) = crate::workbench::goto_symbol::tests::open(cx, "comment-draft", "one\n");
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
+    let key = "comments.continueOnComments";
+    let register = |workbench: &mut Workbench, window: &mut Window, cx: &mut Context<Workbench>, handle, id: &str| {
+        drop(workbench.handle_comments_request("$registerCommentController", &[json!(handle), json!(id), json!("Review"), json!("test.ext")], window, cx));
+        drop(workbench.handle_comments_request("$createCommentThread", &[json!(handle), json!(7), json!("t"), resource.clone(), range.clone(), json!([{ "body": "Hello", "userName": "Ann", "uniqueIdInThread": 1 }]), json!({ "value": "test.ext" }), json!(false)], window, cx));
+    };
+    workbench.update_in(cx, |workbench, window, cx| {
+        register(workbench, window, cx, 1, "review");
+        workbench.open_comment_editor(1, 7, None, "A draft\n🙂 text", window, cx);
+        workbench.will_save_state();
+        let saved = || workbench.workspace_storage.lock().unwrap().get(key).map(str::to_owned);
+        let before = saved().unwrap();
+        let draft: Value = serde_json::from_str(&before).unwrap();
+        assert_eq!(draft[0]["comment"]["cursor"], json!({ "lineNumber": 2, "column": 8 }));
+        drop(workbench.handle_comments_request("$unregisterCommentController", &[json!(1)], window, cx));
+        workbench.restore_pending_comments();
+        register(workbench, window, cx, 2, "other");
+        assert!(workbench.comment_form(2, 7, None).is_none());
+        workbench.will_save_state();
+        assert_eq!(workbench.workspace_storage.lock().unwrap().get(key), Some(before.as_str()));
+        register(workbench, window, cx, 3, "review");
+        let editor = workbench.form_editor(workbench.comment_form(3, 7, None).unwrap()).unwrap();
+        assert_eq!(editor.document().lines.join("\n"), "A draft\n🙂 text");
+        assert_eq!(editor.selection().head, Position::new(1, 6));
+        assert!(workbench.comments.pending.is_empty());
+        drop(workbench.handle_comments_request("$deleteCommentThread", &[json!(3), json!(7)], window, cx));
+        workbench.will_save_state();
+        assert!(workbench.workspace_storage.lock().unwrap().get(key).is_none());
+    });
+}
+
+/// simpleCommentEditor.ts `calculateEditorHeight` and commentReply.test.ts: a floating reply grows with its text up to
+/// the parent editor minus 90px, then only as far as the thread has room, and never below 90px.
+#[test]
+fn comments_floating_reply_grows_no_taller_than_the_room_it_has() {
+    let height = super::super::comment_thread_widget::calculate_editor_height;
+    assert_eq!(height(40., 18., 500., f32::INFINITY), 410.);
+    assert_eq!(height(40., 18., 500., 200.), 200.);
+    assert_eq!(height(40., 18., 500., 20.), 90.);
 }

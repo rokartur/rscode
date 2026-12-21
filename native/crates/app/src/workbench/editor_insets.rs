@@ -2,7 +2,6 @@
 //! editor, `heightInLines` lines high.
 
 use std::ops::Range;
-use std::path::PathBuf;
 
 use gpui::{AnyElement, Bounds, Context, Window, canvas, div, point, prelude::*, px, size};
 use serde_json::{Value, json};
@@ -61,7 +60,11 @@ impl Workbench {
             }
             "$setOptions" => {
                 let Some(inset) = self.inset_mut(handle) else { return Outcome::error("Unknown inset") };
-                inset.content_options = arg(1);
+                let options = arg(1);
+                if options == inset.content_options {
+                    return Outcome::done();
+                }
+                inset.content_options = options;
                 if let Some(webview) = &inset.webview {
                     webview.set_local_resource_roots(local_resource_roots(&inset.content_options));
                 }
@@ -82,8 +85,11 @@ impl Workbench {
     /// `$createEditorInset`: the zone goes below `afterLineNumber` of the group's editor whose id and model match;
     /// without one the host hears the inset disposed.
     fn create_editor_inset(&mut self, handle: i64, args: &[Value], cx: &mut Context<Self>) {
-        let (editor_id, uri, line, height, options, extension_id) = (args[1].as_str().unwrap_or_default(), &args[2], args[3].as_u64().unwrap_or_default() as usize, args[4].as_f64().unwrap_or_default(), args[5].clone(), &args[6]);
-        let path = PathBuf::from(uri["path"].as_str().unwrap_or_default());
+        // A short call from an extension reaches upstream as undefined per field, not a crash, so read tolerantly (#816).
+        const NULL: Value = Value::Null;
+        let at = |index: usize| args.get(index).unwrap_or(&NULL);
+        let (editor_id, uri, line, height, options, extension_id) = (at(1).as_str().unwrap_or_default(), at(2), at(3).as_u64().unwrap_or_default() as usize, at(4).as_f64().unwrap_or_default(), at(5).clone(), at(6));
+        let path = super::host_requests::uri_parts(uri).map(|(_, path)| path).unwrap_or_default();
         let scheme = uri["scheme"].as_str().unwrap_or_default();
         let group = self.groups_in_grid_order().into_iter().find(|&group| self.editors.group_active(group).is_some_and(|(editor, _)| snapshot_id(editor) == editor_id && editor.document().is(scheme, &path)));
         let Some(group) = group else {
@@ -143,7 +149,7 @@ impl Workbench {
             return;
         }
         let events = self.webview_events(window, cx);
-        let pre = self.app_root.join("src/vs/workbench/contrib/webview/browser/pre");
+        let pre = webview::pre_dir(&self.app_root);
         let styles = self.webview_styles();
         for index in created {
             let inset = &mut self.webview_panels.insets[index];
@@ -167,10 +173,10 @@ impl Workbench {
             let Some(visible) = visible_part(top, zone.height, viewport.height) else { continue };
             let zone_height = zone.height;
             let place = canvas(
-                move |bounds, window, _| {
+                move |bounds, window, cx| {
                     let frame = Bounds { origin: point(px(0.), px(top - visible.start)), size: size(bounds.size.width, px(zone_height)) };
                     let whole_clip = Bounds { origin: point(px(0.), px(0.)), size: bounds.size };
-                    clip.place(&view, window, bounds, frame, vec![whole_clip], None);
+                    clip.place(&view, window, bounds, frame, vec![whole_clip], None, cx);
                     #[cfg(target_os = "macos")]
                     view.setHidden(false);
                 },

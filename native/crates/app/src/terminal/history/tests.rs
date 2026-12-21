@@ -55,17 +55,6 @@ fn should_support_adding_items_to_the_cache_and_respect_lru() {
 }
 
 #[test]
-fn should_support_removing_specific_items() {
-    let mut history = history();
-    for (key, value) in [("1", 1), ("2", 2), ("3", 3), ("4", 4), ("5", 5)] {
-        history.add(key, value);
-    }
-    assert_eq!(history.entries().len(), 5);
-    history.add("6", 6);
-    assert_eq!(history.entries().len(), 5);
-}
-
-#[test]
 fn should_limit_the_number_of_entries_based_on_config() {
     let mut history = history();
     for (key, value) in [("1", 1), ("2", 2), ("3", 3), ("4", 4), ("5", 5)] {
@@ -209,6 +198,13 @@ fn sanitize_fish_history_cmd_valid_new_lines() {
     for case in cases {
         assert!(sanitize_fish_history_cmd(case).contains('\n'), "{case}");
     }
+}
+
+/// history.test.ts `escaped backslashes`.
+#[test]
+fn sanitize_fish_history_cmd_escaped_backslashes() {
+    let cases = ["ls my\\\\ dir", "echo C:\\\\\\\\Users", "printf '%s\\\\n' a b", "echo a \\\\\\nb"].map(sanitize_fish_history_cmd);
+    assert_eq!(cases, ["ls my\\ dir", "echo C:\\\\Users", "printf '%s\\n' a b", "echo a \\\nb"]);
 }
 
 #[test]

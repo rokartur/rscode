@@ -77,14 +77,6 @@ fn scopes_that_cannot_apply_in_the_target_are_marked() {
 }
 
 #[test]
-fn preview_and_experimental_settings_get_a_hint_that_does_not_fade() {
-    let text = "{\"test.preview\": \"\", \"test.experimental\": \"\"}";
-    let markers = summary(&unsupported_settings_markers(text, Target::UserLocal, false, true, &registry(), &ConfigurationModel::default(), &ProfileFile::Shared));
-    assert!(markers[0].4.starts_with("Preview setting:") && !markers[0].5);
-    assert!(markers[1].4.starts_with("Experimental setting:") && !markers[1].5);
-}
-
-#[test]
 fn the_workspace_file_checks_its_settings_key_only() {
     let text = "{\"folders\": [], \"nope\": 1, \"settings\": {\"nope.too\": 1, \"mcp\": {}}}";
     let markers = summary(&unsupported_settings_markers(text, Target::Workspace, true, true, &registry(), &ConfigurationModel::default(), &ProfileFile::Shared));
@@ -164,8 +156,18 @@ fn an_untrusted_setting_offers_to_manage_workspace_trust(cx: &mut gpui::TestAppC
 
 #[test]
 fn an_ignored_extension_store_gets_a_warning_on_its_entry() {
-    let text = "{\n\t\"extensions.stores\": [\n\t\t{ \"name\": \"A\", \"type\": \"zed\", \"url\": \"https://a.example\" },\n\t\t{ \"name\": \"a\", \"type\": \"zed\", \"url\": \"https://b.example\" }\n\t]\n}";
+    let text = "{\n\t\"extensions.stores\": [\n\t\t{ \"id\": \"a\", \"type\": \"vscode\", \"url\": \"https://a.example\" },\n\t\t{ \"id\": \"a\", \"type\": \"vscode\", \"url\": \"https://b.example\" },\n\t\t{ \"id\": \"b\", \"type\": \"vscode\", \"url\": \"https://c.example\", \"mirrors\": [] }\n\t]\n}";
     let markers = unsupported_settings_markers(text, Target::UserLocal, false, true, &Registry::core(), &ConfigurationModel::default(), &ProfileFile::Shared);
-    assert_eq!(summary(&markers), vec![(4, 3, 4, 61, "The store 'a' is listed more than once; only the first entry is used.".into(), false)]);
+    assert_eq!(summary(&markers), vec![(4, 3, 4, 62, "The store 'a' is listed more than once; only the first entry is used.".into(), false)], "an unknown field is no warning");
     assert_eq!(markers[0]["severity"], 4, "MarkerSeverity.Warning");
+}
+
+#[test]
+fn layout_settings_mark_other_keys_and_language_blocks_once() {
+    let text = r#"{"workbench.statusBar.visible":false,"editor.fontSize":17,"[rust]":{"editor.tabSize":2}}"#;
+    let markers = summary(&unsupported_settings_markers(text, Target::Layout, false, true, &registry(), &ConfigurationModel::default(), &ProfileFile::Shared));
+    assert_eq!(markers.iter().map(|marker| marker.4.as_str()).collect::<Vec<_>>(), [
+        "This setting cannot be applied because a layout cannot define it.",
+        "This setting cannot be applied because a layout cannot define language specific values.",
+    ]);
 }

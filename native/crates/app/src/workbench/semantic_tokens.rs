@@ -829,7 +829,8 @@ fn merge_styles(base: HighlightStyle, semantic: HighlightStyle) -> HighlightStyl
     };
     HighlightStyle {
         color,
-        font_weight: semantic.font_weight.or(base.font_weight),
+        // A non-bold token has no `mtkb` class and inherits the editor's `font-weight`.
+        font_weight: semantic.font_weight.or(base.font_weight).filter(|weight| *weight == FontWeight::BOLD),
         font_style: semantic.font_style.or(base.font_style),
         underline,
         strikethrough,

@@ -23,10 +23,10 @@ fn the_outline_query_gives_nested_symbols_with_utf16_columns() {
     let language = treesitter::load_language("toml", &std::fs::read(format!("{ZED_TOML}/toml.wasm")).unwrap()).unwrap();
     let query = OutlineQuery::new(&language, &std::fs::read_to_string(format!("{ZED_TOML}/outline.scm")).unwrap()).unwrap().unwrap();
     let text = "[\"größe\"]\n\"ü\" = 1\n";
-    let mut parser = treesitter::create_parser().unwrap();
-    parser.set_language(&language).unwrap();
-    let tree = parser.parse(text, None).unwrap();
-    let symbols = document_symbols(&query, &tree, text);
+    let grammar = treesitter::Grammar::zed(treesitter::GrammarOptions { language_id: "toml", encoded_language_id: 1, language, highlights: "" }, "source.toml").unwrap();
+    let tree = treesitter::TreeSitterTree::new(std::sync::Arc::new(grammar), 1).unwrap();
+    let parsed = tree.parse(&treesitter::TextBuffer::new(text), 1).unwrap().unwrap().tree;
+    let symbols = document_symbols(&query, parsed.tree(), text);
     assert_eq!(symbols.len(), 1);
     assert_eq!((symbols[0].name.as_str(), symbols[0].kind, symbols[0].selection_range), ("\"größe\"", OBJECT, Range::new(1, 2, 1, 9)));
     let child = &symbols[0].children[0];
@@ -38,10 +38,10 @@ fn a_symbol_s_detail_is_its_context_words() {
     let language = treesitter::load_language("toml", &std::fs::read(format!("{ZED_TOML}/toml.wasm")).unwrap()).unwrap();
     let query = OutlineQuery::new(&language, "(table \"[\" @context (_) @name \"]\" @context) @item\n(pair (_) @name \"=\") @item").unwrap().unwrap();
     let text = "[server]\nport = 1\n";
-    let mut parser = treesitter::create_parser().unwrap();
-    parser.set_language(&language).unwrap();
-    let tree = parser.parse(text, None).unwrap();
-    let symbols = document_symbols(&query, &tree, text);
+    let grammar = treesitter::Grammar::zed(treesitter::GrammarOptions { language_id: "toml", encoded_language_id: 1, language, highlights: "" }, "source.toml").unwrap();
+    let tree = treesitter::TreeSitterTree::new(std::sync::Arc::new(grammar), 1).unwrap();
+    let parsed = tree.parse(&treesitter::TextBuffer::new(text), 1).unwrap().unwrap().tree;
+    let symbols = document_symbols(&query, parsed.tree(), text);
     assert_eq!((symbols[0].name.as_str(), symbols[0].detail.as_str()), ("server", "[ ]"));
     assert_eq!((symbols[0].children[0].name.as_str(), symbols[0].children[0].detail.as_str()), ("port", ""));
 }

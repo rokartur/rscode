@@ -8,12 +8,16 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
 use config::configuration::Overrides;
 use config::service::Settings;
 use files::glob;
+use icu_datetime::DateTimeFormatter;
+use icu_datetime::fieldsets::YMDT;
+use icu_datetime::input::{Date, DateTime, Time};
+use icu_datetime::options::TimePrecision;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -96,7 +100,7 @@ pub fn entries_folder(history_home: &Path, resource: &str) -> PathBuf {
 pub fn add_entry(history_home: &Path, resource: &str, file: &Path, source: Option<&str>, source_description: Option<String>, timestamp: i64, limits: &Limits) -> io::Result<Entry> {
     let _writing = WRITING.lock().unwrap();
     let folder = entries_folder(history_home, resource);
-    let mut entries = read_entries(&folder, file)?;
+    let mut entries = read_entries(&folder)?;
     let merges_last = entries.last().is_some_and(|last| last.source.as_deref() == source && (timestamp - last.timestamp) as f64 <= limits.merge_window * 1000.);
     let entry = match merges_last {
         true => {
@@ -124,20 +128,20 @@ pub fn add_entry(history_home: &Path, resource: &str, file: &Path, source: Optio
 }
 
 /// `WorkingCopyHistoryModel.updateEntry`: the entry `id` takes `source` as its name.
-pub fn rename_entry(history_home: &Path, resource: &str, file: &Path, id: &str, source: &str) -> io::Result<()> {
+pub fn rename_entry(history_home: &Path, resource: &str, id: &str, source: &str) -> io::Result<()> {
     let _writing = WRITING.lock().unwrap();
     let folder = entries_folder(history_home, resource);
-    let mut entries = read_entries(&folder, file)?;
+    let mut entries = read_entries(&folder)?;
     let Some(entry) = entries.iter_mut().find(|entry| entry.id == id) else { return Ok(()) };
     entry.source = Some(source.to_string());
     write_listing(&folder, resource, entries)
 }
 
 /// `WorkingCopyHistoryModel.removeEntry`: the entry's file and its line of the listing.
-pub fn remove_entry(history_home: &Path, resource: &str, file: &Path, id: &str) -> io::Result<()> {
+pub fn remove_entry(history_home: &Path, resource: &str, id: &str) -> io::Result<()> {
     let _writing = WRITING.lock().unwrap();
     let folder = entries_folder(history_home, resource);
-    let mut entries = read_entries(&folder, file)?;
+    let mut entries = read_entries(&folder)?;
     entries.retain(|entry| entry.id != id);
     std::fs::remove_file(folder.join(id))?;
     write_listing(&folder, resource, entries)
@@ -177,14 +181,14 @@ fn move_model_entries(history_home: &Path, source_folder: &Path, old_file: &Path
     let new_resource = uri_string("file", new_file);
     {
         let _writing = WRITING.lock().unwrap();
-        let mut entries = read_entries(source_folder, old_file)?;
+        let mut entries = read_entries(source_folder)?;
         let target_folder = entries_folder(history_home, &new_resource);
         std::fs::create_dir_all(&target_folder)?;
         for entry in &entries {
             std::fs::rename(source_folder.join(&entry.id), target_folder.join(&entry.id))?;
         }
         std::fs::remove_dir_all(source_folder)?;
-        for existing in read_entries(&target_folder, new_file)? {
+        for existing in read_entries(&target_folder)? {
             if !entries.iter().any(|entry| entry.id == existing.id) {
                 entries.push(existing);
             }
@@ -228,12 +232,40 @@ pub fn all_files(history_home: &Path) -> Vec<Resource> {
     files
 }
 
-/// localHistoryCommands.ts `toLocalHistoryEntryDateLabel`: `Intl.DateTimeFormat('en', { year: 'numeric', month:
-/// 'long', day: 'numeric', hour: 'numeric', minute: 'numeric' })` in the local time zone, `/` replaced by `-`.
+/// localHistory.ts `getLocalHistoryDateFormatter`. The display language is fixed until restart.
+fn date_formatter(language: &str) -> Option<DateTimeFormatter<YMDT>> {
+    let locale = language.parse::<icu_locale_core::Locale>().ok()?;
+    DateTimeFormatter::try_new(locale.into(), YMDT::long().with_time_precision(TimePrecision::Minute)).ok()
+}
+
+pub fn format_date(timestamp: i64) -> String {
+    static FORMATTER: LazyLock<Option<DateTimeFormatter<YMDT>>> = LazyLock::new(|| date_formatter(&exthost::language_packs::nls().language));
+    format_date_with(FORMATTER.as_ref(), timestamp)
+}
+
+fn format_date_with(formatter: Option<&DateTimeFormatter<YMDT>>, timestamp: i64) -> String {
+    use chrono::{Datelike, TimeZone, Timelike};
+    let Some(local) = chrono::Local.timestamp_millis_opt(timestamp).single() else {
+        return String::new();
+    };
+    if let Some(formatter) = formatter
+        && let Ok(date) = Date::try_new_iso(local.year(), local.month() as u8, local.day() as u8)
+        && let Ok(time) = Time::try_new(local.hour() as u8, local.minute() as u8, 0, 0)
+    {
+        // V8's Intl.DateTimeFormat uses a regular space before the day period.
+        let text = formatter.format(&DateTime { date, time }).to_string();
+        return if text.contains('\u{202f}') { text.replace('\u{202f}', " ") } else { text };
+    }
+    local.format("%B %-d, %Y at %-I:%M %p").to_string()
+}
+
+/// localHistoryCommands.ts `toLocalHistoryEntryDateLabel`. Slashes break editor labels.
 pub fn date_label(timestamp: i64) -> String {
-    use chrono::TimeZone;
-    let date = chrono::Local.timestamp_millis_opt(timestamp).single().expect("a local history timestamp is a valid time");
-    date.format("%B %-d, %Y at %-I:%M %p").to_string()
+    command_date_label(format_date(timestamp))
+}
+
+fn command_date_label(text: String) -> String {
+    if text.contains('/') { text.replace('/', "-") } else { text }
 }
 
 fn write_listing(folder: &Path, resource: &str, entries: Vec<Entry>) -> io::Result<()> {
@@ -242,27 +274,29 @@ fn write_listing(folder: &Path, resource: &str, entries: Vec<Entry>) -> io::Resu
 }
 
 /// SaveSourceRegistry `getSourceLabel`: the label of a registered source, else the source itself.
-pub fn source_label(source: Option<&str>) -> &str {
+pub fn source_label(source: Option<&str>) -> std::borrow::Cow<'_, str> {
     match source {
-        None | Some("default.source") => "File Saved",
-        Some("moved.source") => "File Moved",
-        Some("renamed.source") => "File Renamed",
-        Some("localHistoryRestore.source") => "File Restored",
-        Some("undoRedo.source") => "Undo / Redo",
-        Some(source) => source,
+        None | Some("default.source") => crate::nls::localize_key(Some("vs/workbench/services/workingCopy/common/workingCopyHistoryService#default.source"), "File Saved"),
+        Some("moved.source") => crate::nls::localize_key(Some("vs/workbench/services/workingCopy/common/workingCopyHistoryService#moved.source"), "File Moved"),
+        Some("renamed.source") => crate::nls::localize_key(Some("vs/workbench/services/workingCopy/common/workingCopyHistoryService#renamed.source"), "File Renamed"),
+        Some("localHistoryRestore.source") => crate::nls::localize_key(Some("vs/workbench/contrib/localHistory/browser/localHistoryCommands#localHistoryRestore.source"), "File Restored"),
+        Some("undoRedo.source") => crate::nls::localize_key(Some("vs/workbench/services/workingCopy/common/workingCopyHistoryTracker#undoRedo.source"), "Undo / Redo"),
+        Some(source) => std::borrow::Cow::Borrowed(source),
     }
 }
 
 /// `resolveEntriesFromDisk`: every entry file in the folder with its modification time, then the listing's timestamp
 /// and source for the ids it has, oldest first.
-pub fn read_entries(folder: &Path, file: &Path) -> io::Result<Vec<Entry>> {
+pub fn read_entries(folder: &Path) -> io::Result<Vec<Entry>> {
+    // `ENTRY_NAME_MATCHER`: 4 random characters and the extension the file had when the entry was made, which a
+    // rename can change.
+    static NAME_MATCHER: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^[A-Za-z0-9]{4}(\.[^.]*)?$").unwrap());
     let Ok(children) = std::fs::read_dir(folder) else { return Ok(Vec::new()) };
-    let name_matcher = regex::Regex::new(&format!("[A-Za-z0-9]{{4}}{}", regex::escape(&extname(file)))).expect("escaped pattern");
     let mut entries = HashMap::new();
     for child in children {
         let child = child?;
         let name = child.file_name().to_string_lossy().into_owned();
-        if name == ENTRIES_FILE || !name_matcher.is_match(&name) {
+        if name == ENTRIES_FILE || !NAME_MATCHER.is_match(&name) {
             continue;
         }
         let modified = child.metadata()?.modified()?;

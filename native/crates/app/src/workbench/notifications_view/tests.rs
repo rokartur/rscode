@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use config::registry::Registry;
 use config::service::Settings;
 use exthost::scan::scan_extension;
-use gpui::{TestAppContext, VisualTestContext, px};
+use gpui::{TestAppContext, VisualTestContext};
 use serde_json::{Value, json};
 
 use crate::commands::Outcome;
@@ -95,47 +95,6 @@ fn run_commands_argument_errors_notify(cx: &mut TestAppContext) {
     });
 }
 
-#[gpui::test]
-fn the_position_moves_the_bell_between_status_bar_sides_and_the_title_bar(cx: &mut TestAppContext) {
-    let (workbench, cx) = workbench(cx);
-    let sides = |workbench: &gpui::Entity<Workbench>, command: &str, cx: &mut VisualTestContext| {
-        workbench.update_in(cx, |workbench, window, cx| {
-            drop(workbench.execute_command(command, Vec::new(), window, cx));
-            let foreground = gpui::rgba(0xffffffff);
-            let left = workbench.notifications_status_item(true, foreground, cx).is_some();
-            let right = workbench.notifications_status_item(false, foreground, cx).is_some();
-            let title_bar = workbench.title_bar_global_buttons("navigation", foreground, window, cx).iter().any(|(id, _)| id == "notifications.toggleList");
-            (left, right, title_bar)
-        })
-    };
-    assert_eq!(sides(&workbench, "workbench.action.setNotificationsPosition.bottomLeft", cx), (true, false, false));
-    assert_eq!(sides(&workbench, "workbench.action.setNotificationsPosition.topRight", cx), (false, false, true));
-    assert_eq!(sides(&workbench, "workbench.action.setNotificationsPosition.bottomRight", cx), (false, true, false));
-}
-
-#[gpui::test]
-fn toasts_keep_the_modern_ui_insets_from_the_window_edges(cx: &mut TestAppContext) {
-    let (workbench, cx) = workbench(cx);
-    drop(show_message(&workbench, vec![json!(1), json!("Hello"), json!({}), json!([])], cx));
-    let window_height = workbench.update_in(cx, |_, window, _| window.viewport_size().height);
-    let bottom_inset = |cx: &mut VisualTestContext| f32::from(window_height - cx.debug_bounds("notification-toasts").unwrap().bottom());
-    assert_eq!(bottom_inset(cx), 32.);
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.toggleStatusbarVisibility", Vec::new(), window, cx)));
-    cx.run_until_parked();
-    assert_eq!(bottom_inset(cx), 28.);
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.setNotificationsPosition.topRight", Vec::new(), window, cx)));
-    cx.run_until_parked();
-    assert_eq!(f32::from(cx.debug_bounds("notification-toasts").unwrap().top()), 32.);
-}
-
-#[gpui::test]
-fn the_bell_ends_the_status_bar_at_the_right_edge(cx: &mut TestAppContext) {
-    let (workbench, cx) = workbench(cx);
-    let width = workbench.update_in(cx, |_, window, _| window.viewport_size().width);
-    let bell = cx.debug_bounds("status-bar-entry-status.notifications").unwrap();
-    assert_eq!(bell.right(), width - px(12.));
-}
-
 fn progress(workbench: &gpui::Entity<Workbench>, method: &str, args: Vec<Value>, cx: &mut VisualTestContext) {
     workbench.update_in(cx, |workbench, window, cx| match method {
         "start" => drop(workbench.start_progress(&args, window, cx)),
@@ -182,7 +141,7 @@ fn window_progress_is_a_silent_notification_shown_in_the_status_bar(cx: &mut Tes
     cx.run_until_parked();
     let entry = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, cx| workbench.window_progress_entry(cx.background_executor().now()));
     let shown = entry(cx).unwrap();
-    assert_eq!((shown.text.as_str(), shown.tooltip.as_deref(), shown.show_progress), ("Indexing: src", Some("[Port] Indexing: src"), true));
+    assert_eq!((shown.text.as_str(), shown.tooltip.as_ref().and_then(serde_json::Value::as_str), shown.show_progress), ("Indexing: src", Some("[Port] Indexing: src"), true));
     progress(&workbench, "end", vec![json!(2)], cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.is_empty()));
     // withWindowProgress keeps the entry 150ms after it showed.
@@ -223,4 +182,26 @@ fn window_progress_moves_into_the_open_center_and_back(cx: &mut TestAppContext) 
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("notifications.hideList", Vec::new(), window, cx)));
     cx.run_until_parked();
     assert!(entry(cx).is_some());
+}
+
+#[gpui::test]
+fn localized_notification_preserves_extension_text_and_action_handles(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(cx);
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/api/browser/mainThreadMessageService": { "manageExtension": "Zarządzaj rozszerzeniem" },
+        "vs/workbench/browser/parts/notifications/notificationsStatus": { "oneNotification": "Jedno nowe powiadomienie" }
+    }));
+    let source = json!({ "source": { "identifier": { "value": "pub.example" }, "label": "Example" } });
+    let mut reply = show_message(&workbench, vec![json!(1), json!("Hello {1}"), source, json!([{ "title": "Open", "handle": 42 }])], cx);
+    let key = workbench.read_with(cx, |workbench, _| {
+        let item = &workbench.notifications.model.items[0];
+        assert_eq!(item.message.raw, "Hello {1}");
+        assert_eq!(item.primary[0].label, "Open");
+        assert_eq!(item.secondary[0].label, "Zarządzaj rozszerzeniem");
+        assert_eq!(workbench.notifications_tooltip(0), "Jedno nowe powiadomienie");
+        item.key
+    });
+    workbench.update_in(cx, |workbench, window, cx| workbench.run_notification_action(key, 0, window, cx));
+    cx.run_until_parked();
+    assert_eq!(reply.try_recv().unwrap(), Some(Ok(json!(42))));
 }

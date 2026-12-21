@@ -1,8 +1,8 @@
-VSRustium 1.147.0
+RSCode 1.147.0
 
-Usage: vsrustium [options] [paths...]
+Usage: rscode [options] [paths...]
 
-To read from stdin, append '-' (e.g. 'ps aux | grep code | vsrustium -')
+To read from stdin, append '-' (e.g. 'ps aux | grep code | rscode -')
 
 Options
   -d --diff <file> <file>                    Compare two files with each

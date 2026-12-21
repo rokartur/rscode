@@ -227,10 +227,12 @@ fn update_markers(children: &mut [OutlineElement], markers: &mut Vec<OutlineMark
         if start > 0 && markers[start - 1].range.intersects(&range) {
             start -= 1;
         }
-        let mut mine = Vec::new();
-        while start < markers.len() && range.intersects(&markers[start].range) {
-            mine.push(markers.remove(start));
+        let mut end = start;
+        while end < markers.len() && range.intersects(&markers[end].range) {
+            end += 1;
         }
+        // outlineModel.ts (1.150.0, #350792): the element's markers are one run, taken out with one splice.
+        let mut mine: Vec<OutlineMarker> = markers.drain(start..end).collect();
         let top = mine.iter().map(|marker| marker.severity).max();
         update_markers(&mut item.children, &mut mine);
         if let Some(top) = top {

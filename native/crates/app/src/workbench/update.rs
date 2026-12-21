@@ -1,6 +1,6 @@
 //! workbench/contrib/update (update.ts `UpdateContribution` and `ProductContribution`, update.contribution.ts) over
 //! the app's update service (`crate::update`): the update commands, the Manage menu's update items (menus.rs, group
-//! `7_update`) and badge, "There are currently no updates available." after an explicit check, and the release
+//! `7_update`) and badge, &crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update#noUpdatesAvailable"), "There are currently no updates available.") after an explicit check, and the release
 //! notes after an update. The title bar's entry, which shows an explicit check's error, is update_title_bar.rs.
 
 use gpui::{Context, PromptLevel, Window};
@@ -69,7 +69,16 @@ impl Workbench {
         if let State::Idle { error: None, not_available: true } = state
             && window.is_window_active()
         {
-            drop(crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Info, "There are currently no updates available.", None, &["OK"], None, cx));
+            drop(crate::dialog::show_message_box(
+                window,
+                crate::dialog::InTests::Refuse,
+                PromptLevel::Info,
+                &crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update#noUpdatesAvailable"), "There are currently no updates available."),
+                None,
+                &[&crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#okButton"), "&&OK")],
+                None,
+                cx,
+            ));
         }
         self.update_title_bar_state_changed(window, cx);
         cx.notify();
@@ -82,11 +91,15 @@ impl Workbench {
         if self.update_title_bar_entry_visible() && self.setting("workbench.activityBar.location") == "top" {
             return None;
         }
-        let name = crate::product::get("nameShort").as_str().unwrap_or("VSRustium");
+        let name = crate::product::get("nameShort").as_str().unwrap_or("RSCode");
         match &self.update_state {
-            State::AvailableForDownload { .. } | State::Downloaded { .. } | State::Ready { .. } => Some((Badge::Number(1), format!("New {name} update available."))),
-            State::CheckingForUpdates { .. } => Some((Badge::Progress, format!("Checking for {name} updates..."))),
-            State::Downloading { .. } => Some((Badge::Progress, format!("Downloading {name} update..."))),
+            State::AvailableForDownload { .. } | State::Downloaded { .. } | State::Ready { .. } => {
+                Some((Badge::Number(1), crate::nls::localize_args("vs/workbench/contrib/update/browser/update#updateIsReady", "New {0} update available.", &[name])))
+            }
+            State::CheckingForUpdates { .. } => {
+                Some((Badge::Progress, crate::nls::localize_args("vs/workbench/contrib/update/browser/update#checkingForUpdates", "Checking for {0} updates...", &[name])))
+            }
+            State::Downloading { .. } => Some((Badge::Progress, crate::nls::localize_args("vs/workbench/contrib/update/browser/update#downloading", "Downloading {0} update...", &[name]))),
             _ => None,
         }
     }
@@ -116,8 +129,12 @@ impl Workbench {
                 return;
             }
             let Ok(reply) = workbench.update(cx, |workbench, cx| {
-                let message = format!("Welcome to {} v{current}! Would you like to read the Release Notes?", crate::product::name_long());
-                let reply = workbench.prompt_notification(Severity::Info, message, &["Release Notes"]);
+                let message = crate::nls::localize_args(
+                    "vs/workbench/contrib/update/browser/update#read the release notes",
+                    "Welcome to {0} v{1}! Would you like to read the Release Notes?",
+                    &[crate::product::name_long(), &current],
+                );
+                let reply = workbench.prompt_notification(Severity::Info, message, &[&crate::nls::localize_key(Some("vs/workbench/contrib/update/browser/update#releaseNotes"), "Release Notes")]);
                 cx.notify();
                 reply
             }) else {
@@ -162,17 +179,15 @@ pub(super) fn is_major_minor_update(before: &str, after: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::Path;
     use std::sync::{Arc, Mutex};
 
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::menus::{MenuAction, MenuId, menu_actions};
-    use crate::update::Update;
 
-    fn workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestContext) {
+    pub(in crate::workbench) fn workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTestContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
@@ -181,97 +196,10 @@ mod tests {
         let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
         let host = crate::host_sync::HostSync::new(std::sync::mpsc::channel().0);
         let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
-        cx.update(|cx| cx.set_global(crate::AppState { args: vec!["vsrustium".into()], runtime: exthost::Runtime::Bun, user_data: dir.clone(), app_root: app_root.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage }));
+        cx.update(|cx| cx.set_global(crate::AppState { args: vec!["rscode".into()], runtime: exthost::Runtime::Bun, user_data: dir.clone(), app_root: app_root.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage }));
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), settings, host, cx));
         cx.run_until_parked();
         (workbench, cx)
-    }
-
-    fn update_titles(workbench: &Workbench, window: &Window) -> Vec<String> {
-        let actions = menu_actions(&workbench.menus, MenuId::GlobalActivity, &workbench.key_context(window));
-        let titles = actions.into_iter().filter_map(|action| match action {
-            MenuAction::Command { id, title, enabled, .. } if id.starts_with("update.") => Some(format!("{title}{}", if enabled { "" } else { " (disabled)" })),
-            _ => None,
-        });
-        titles.collect()
-    }
-
-    #[gpui::test]
-    fn the_update_state_picks_the_manage_menu_item_and_badge(cx: &mut TestAppContext) {
-        let (workbench, cx) = workbench(cx);
-        let update = Update { version: "bbbb".into(), product_version: "1.148.0".into(), timestamp: 2, url: "https://example.com/a.zip".into(), sha256hash: "ab".repeat(32) };
-        workbench.update_in(cx, |workbench, window, cx| {
-            let name = crate::product::get("nameShort").as_str().unwrap_or("VSRustium");
-            let steps = [
-                (State::Idle { error: None, not_available: false }, "Check for Updates...", None),
-                (State::CheckingForUpdates { explicit: true }, "Checking for Updates... (disabled)", Some((Badge::Progress, format!("Checking for {name} updates...")))),
-                (State::AvailableForDownload { update: update.clone() }, "Download Update (1)", Some((Badge::Number(1), format!("New {name} update available.")))),
-                (State::Downloading { update: update.clone(), explicit: false, downloaded_bytes: 1, total_bytes: Some(2), started_at: std::time::Instant::now() }, "Downloading Update... (disabled)", Some((Badge::Progress, format!("Downloading {name} update...")))),
-                (State::Ready { update: update.clone(), app: "/tmp/VSRustium.app".into() }, "Restart to Update (1)", Some((Badge::Number(1), format!("New {name} update available.")))),
-            ];
-            for (state, title, badge) in steps {
-                workbench.update_state_changed(&state, window, cx);
-                assert_eq!(update_titles(workbench, window), [title], "{state:?}");
-                assert_eq!(workbench.update_badge(), badge);
-            }
-            assert_eq!(workbench.manage_activity_title(), format!("Manage - New {name} update available."));
-            workbench.update_state_changed(&State::Disabled(crate::update::DisablementReason::NotBuilt), window, cx);
-            assert!(update_titles(workbench, window).is_empty());
-            assert_eq!(workbench.manage_activity_title(), "Manage");
-        });
-    }
-
-    #[gpui::test]
-    fn a_stable_build_shows_the_release_notes_of_a_ready_minor_update(cx: &mut TestAppContext) {
-        let update = |product_version: &str| Update { version: "bbbb".into(), product_version: product_version.into(), timestamp: 2, url: "https://example.com/a.zip".into(), sha256hash: "ab".repeat(32) };
-        let ready = |product_version: &str| State::Ready { update: update(product_version), app: "/tmp/VSRustium.app".into() };
-        // The checkout's product.json version, 1.148.x.
-        crate::product::load(Path::new(env!("VSCODE_SRC")), false);
-        for quality in [Some("stable"), Some("insider"), None] {
-            let _quality = crate::product::test_quality::set(quality);
-            let (workbench, cx) = workbench(cx);
-            let shown = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-            workbench.update_in(cx, |workbench, window, cx| {
-                workbench.register_update_actions(window, cx);
-                let spy = shown.clone();
-                workbench.commands.register("update.showCurrentReleaseNotes", move |_, args, _, _| {
-                    spy.borrow_mut().push(args);
-                    Outcome::done()
-                });
-                let stable = quality == Some("stable");
-                let item = |workbench: &Workbench, window: &Window| update_titles(workbench, window).contains(&"Show Update Release Notes".to_owned());
-                workbench.update_state_changed(&ready("1.149.0"), window, cx);
-                assert_eq!(item(workbench, window), stable, "{quality:?}");
-                assert_eq!(workbench.commands.get("update.showUpdateReleaseNotes").is_some(), stable, "{quality:?}");
-                if stable {
-                    workbench.execute_command("update.showUpdateReleaseNotes", Vec::new(), window, cx);
-                    assert_eq!(*shown.borrow(), [vec![serde_json::json!("1.149.0")]]);
-                    workbench.update_state_changed(&ready("1.148.9"), window, cx);
-                    assert!(!item(workbench, window), "a patch update has no item");
-                    workbench.update_state_changed(&State::Idle { error: None, not_available: false }, window, cx);
-                    workbench.execute_command("update.showUpdateReleaseNotes", Vec::new(), window, cx);
-                    assert_eq!(shown.borrow().len(), 1, "only a ready update has notes to show");
-                }
-            });
-        }
-    }
-
-    #[gpui::test]
-    fn an_explicit_checks_error_shows_in_the_title_bar_tooltip(cx: &mut TestAppContext) {
-        let (workbench, cx) = workbench(cx);
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-        workbench.update_in(cx, |workbench, window, cx| {
-            workbench.update_state_changed(&State::Idle { error: Some("boom".into()), not_available: false }, window, cx);
-            assert!(workbench.notifications.model.items.is_empty());
-            assert!(workbench.update_title_bar_entry_visible());
-            assert!(workbench.hovers.sticky_shown(super::super::update_title_bar::TOOLTIP));
-            workbench.dismiss_hover(cx);
-            assert!(!workbench.update_title_bar_entry_visible(), "a dismissed error hides the entry");
-            let update = crate::update::Update { version: "b".into(), product_version: "1.148.0".into(), timestamp: 2, url: String::new(), sha256hash: String::new() };
-            workbench.update_state_changed(&State::Downloaded { update }, window, cx);
-            assert!(workbench.update_title_bar_entry_visible());
-        });
     }
 
     #[gpui::test]

@@ -1,22 +1,22 @@
 ---
 name: vscode-uplift
-description: Plans the port's move to a newer VS Code release. Use when a new VS Code version is out, or when asked what an update of VSRustium to it takes.
+description: Plans the port's move to a newer VS Code release. Use when a new VS Code version is out, or when asked what an update of RSCode to it takes.
 ---
 
 # VS Code uplift plan
 
-VSRustium ports one VS Code release 1:1. This skill compares that release with a newer one and writes the plan for the uplift. It plans only: it changes no code, and the reference on the Studio stays on the current release until the plan's work starts.
+RSCode ports one VS Code release 1:1. This skill compares that release with a newer one and writes the plan for the uplift. It plans only: it changes no code, and the reference on the Studio stays on the current release until the plan's work starts.
 
 ## 1. Versions
 
 - Port release: `version` in `upstream/package.json`, the tag `upstream/` is checked out at (the same value is `VERSION` in `native/crates/app/src/main.rs`).
 - Newest upstream release: `git -C upstream ls-remote --tags origin 'refs/tags/1.*' | grep -v '\^{}' | sed 's|.*refs/tags/||' | sort -V | tail -1`.
 
-Equal versions: report "VSRustium follows the newest release" and stop. Otherwise `git -C upstream fetch origin tag <to> --no-tags`.
+Equal versions: report "RSCode follows the newest release" and stop. Otherwise `git -C upstream fetch origin tag <to> --no-tags`.
 
 ## 2. Map the diff
 
-`bun port/tools/uplift-diff.ts <to>` maps every changed upstream file to its `port/ledger/units` row and groups the rows: to port, new upstream unit, removed by decision, tests only, API typings, not mapped. Save its output; the plan cites its numbers.
+`bun port/tools/ledger/uplift-diff.ts <to>` maps every changed upstream file to its `port/ledger/units` row and groups the rows: to port, new upstream unit, removed by decision, tests only, API typings, not mapped. Save its output; the plan cites its numbers.
 
 ## 3. Triage
 
@@ -37,7 +37,7 @@ Done when every row and file of the tool's output, outside "removed by decision"
 Write `port/plans/uplift-<from>-to-<to>.md`:
 
 1. Summary: both versions, the tool's group counts, lines to port against lines skipped.
-2. Setup: check out `<to>` in `~/Developer/vscode-ref` on the Studio, compile it and its extensions (the "Reference" line under Layout in `port/notes.md`), refresh the pixel-check baseline and the api-tests reference numbers (`port/results/api-tests-reference.md`), `git -C upstream checkout <to>`, refresh `port/patches/` against it, bump `VERSION`, rerun `bun port/tools/gen-ledger.ts` for new rows.
+2. Setup: check out `<to>` in `~/Developer/vscode-ref` on the Studio, compile it and its extensions (the "Reference" line under Layout in `port/notes.md`), refresh the pixel-check baseline and the api-tests reference numbers (`port/results/extensions/api-tests-reference.md`), `git -C upstream checkout <to>`, refresh `port/patches/` against it, bump `VERSION`, rerun `bun port/tools/ledger/gen-ledger.ts` for new rows.
 3. Work items grouped by milestone, each with its row, the change, the upstream files and the check that proves it (ui-pair, api-tests suite, cargo test).
 4. Skipped: one line per skip-set area with its line count.
 5. A session split: about 3000 changed lines to port per session, grouped by milestone so sessions touch different files.

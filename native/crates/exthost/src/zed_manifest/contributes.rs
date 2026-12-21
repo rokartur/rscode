@@ -1,7 +1,7 @@
 //! What a Zed package brings, as VS Code's `contributes`: languages and their tree-sitter grammars from
 //! `languages/*/config.toml`, theme and icon theme families, snippet files, a setting section per language server
 //! and debug adapter, and debuggers from their schemas. The files keep Zed's format; the readers convert them when
-//! they load (docs/zed-extensions.md).
+//! they load (docs/extensions.md).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path};
@@ -393,6 +393,9 @@ const RESOLVED_FIELDS: [&str; 5] = ["configurationDefaults", "debuggers", "gramm
 /// others keep sharing theirs with the other extension lists.
 pub fn resolve_language_ids(extensions: &mut [ScannedExtension], others: &[ScannedExtension]) -> Vec<usize> {
     let is_zed = |extension: &ScannedExtension| extension.description[MANIFEST_KEY].is_object();
+    if !extensions.iter().any(is_zed) {
+        return Vec::new();
+    }
     let mut known: HashMap<String, String> = HashMap::new();
     for extension in others.iter().chain(extensions.iter()).filter(|extension| !is_zed(extension)) {
         for language in extension.description["contributes"]["languages"].as_array().into_iter().flatten() {

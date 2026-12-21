@@ -1,5 +1,5 @@
 //! A Zed theme or icon theme family file read as the VS Code theme it stands for, when the theme loads: the colors
-//! of a theme by `COLORS` (docs/zed-extensions.md, "Themes"), its `syntax` as token rules through the inverse of the
+//! of a theme by `COLORS` (docs/extensions.md, "Zed extensions"), its `syntax` as token rules through the inverse of the
 //! capture table (`treesitter::scope_keys`), an icon theme as a file icon theme document.
 
 use std::path::Path;

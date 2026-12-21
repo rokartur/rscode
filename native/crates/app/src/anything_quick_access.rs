@@ -1,7 +1,6 @@
 //! The file picks of Quick Open (workbench/contrib/search/browser/anythingQuickAccess.ts): editor history and
 //! file search results scored with the fuzzy scorer, and `extractRangeFromFilter` (contrib/search/common/search.ts).
 
-use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -102,7 +101,7 @@ pub fn editor_history_picks(history: &[PathBuf], query: &PreparedQuery, workspac
         score.score > 0
     });
     if !sort_by_recency {
-        picks.sort_by(|a, b| fuzzy_scorer::compare_items_by_fuzzy_score(&a.scorer_item(skip_description), &b.scorer_item(skip_description), query, false, cache));
+        fuzzy_scorer::sort_items_by_fuzzy_score(&mut picks, |pick| pick.scorer_item(skip_description), query, false, cache);
     }
     picks
 }
@@ -175,7 +174,7 @@ fn file_match_item(file: &FileEntry) -> ScorerItem<'_> {
 /// `getAdditionalPicks` for files: the best `MAX_RESULTS` picks by score, with their highlights.
 pub fn additional_picks(mut picks: Vec<FilePick>, query: &PreparedQuery, cache: &mut FuzzyScorerCache) -> Vec<FilePick> {
     // `top` keeps equal items in their order, as a stable sort does.
-    picks.sort_by(|a, b| compare_picks(a, b, query, cache));
+    fuzzy_scorer::sort_items_by_fuzzy_score(&mut picks, |pick| pick.scorer_item(false), query, true, cache);
     picks.truncate(MAX_RESULTS);
     picks.retain_mut(|pick| {
         let score = fuzzy_scorer::score_item_fuzzy(Some(&pick.scorer_item(false)), query, true, cache);
@@ -184,10 +183,6 @@ pub fn additional_picks(mut picks: Vec<FilePick>, query: &PreparedQuery, cache: 
         score.score > 0
     });
     picks
-}
-
-fn compare_picks(a: &FilePick, b: &FilePick, query: &PreparedQuery, cache: &mut FuzzyScorerCache) -> Ordering {
-    fuzzy_scorer::compare_items_by_fuzzy_score(&a.scorer_item(false), &b.scorer_item(false), query, true, cache)
 }
 
 /// `getFilePicks` over the loaded file list: an absolute path names the only pick, else the search results and

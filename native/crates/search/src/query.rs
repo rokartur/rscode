@@ -85,8 +85,8 @@ pub fn text_query(pattern: &Value, folders: &[PathBuf], options: &Value, setting
     query
 }
 
-/// `pathIncludedInQuery` (search.ts): whether a file outside the searched folders, as an open editor is, passes the
-/// query's include and exclude patterns.
+/// `createQueryResourceFilter` (search.ts): whether an open editor's file passes the query, the global include and
+/// exclude patterns and, inside a searched folder, that folder's excludes and include (#351568).
 pub fn path_included_in_query(query: &Query, path: &Path) -> bool {
     let options = glob::Options { ignore_case: query.ignore_glob_case, ..glob::Options::default() };
     let fs_path = path.to_string_lossy();
@@ -95,19 +95,43 @@ pub fn path_included_in_query(query: &Query, path: &Path) -> bool {
     {
         return false;
     }
-    if query.include_pattern.is_none() && !query.using_search_paths {
-        return true;
+    let included = match &query.include_pattern {
+        Some(include) => glob::parse_expression(include, options).matches(&fs_path, None, None).is_some(),
+        None => !query.using_search_paths,
+    };
+    let mut in_search_folder = false;
+    for folder_query in &query.folder_queries {
+        let Some(relative) = relative_path(&folder_query.folder, path, query.ignore_glob_case) else { continue };
+        in_search_folder = true;
+        if !relative.is_empty() && folder_query.exclude_pattern.as_ref().is_some_and(|exclude| folder_excludes(exclude, options, &relative)) {
+            continue;
+        }
+        let include = folder_query.include_pattern.as_ref().filter(|_| query.using_search_paths);
+        if included || (query.using_search_paths && include.is_none_or(|include| glob::parse_expression(include, options).is_match(&relative))) {
+            return true;
+        }
     }
-    if let Some(include) = &query.include_pattern
-        && glob::parse_expression(include, options).matches(&fs_path, None, None).is_some()
-    {
-        return true;
-    }
-    query.using_search_paths
-        && query.folder_queries.iter().any(|folder_query| {
-            let Ok(relative) = path.strip_prefix(&folder_query.folder) else { return false };
-            folder_query.include_pattern.as_ref().is_none_or(|include| glob::parse_expression(include, options).matches(&relative.to_string_lossy(), None, None).is_some())
-        })
+    !in_search_folder && included
+}
+
+/// `createFolderExcludeFilter`: the path or one of its folders is excluded, and no exception takes the path back.
+fn folder_excludes(exclude: &Expression, options: glob::Options, relative: &str) -> bool {
+    let parsed = glob::parse_exclude_expression(exclude, options);
+    let excluded = |path: &str| parsed.matches_exclude.is_match(path);
+    let in_excluded_folder = relative.match_indices('/').any(|(index, _)| excluded(&relative[..index]));
+    (excluded(relative) || in_excluded_folder) && !parsed.is_excepted(relative, None)
+}
+
+/// `extUri.relativePath` of a path under `root`, `/`-separated; `None` outside it. `ignore_case` compares as
+/// `extUriIgnorePathCase` does.
+fn relative_path(root: &Path, path: &Path, ignore_case: bool) -> Option<String> {
+    // Windows paths use `\`, the globs and the relative path `/`.
+    let (root, path) = (root.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"), path.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"));
+    let root = root.trim_end_matches('/');
+    let prefix = path.get(..root.len())?;
+    let same = if ignore_case { prefix.to_lowercase() == root.to_lowercase() } else { prefix == root };
+    let rest = &path[root.len()..];
+    (same && (rest.is_empty() || rest.starts_with('/'))).then(|| rest.trim_start_matches('/').to_string())
 }
 
 /// `getContentPattern`.
@@ -121,7 +145,7 @@ fn content_pattern(input: &Value, options: &Value) -> PatternInfo {
     let smart_case_upper = options["isSmartCase"] == true && contains_uppercase_character(&pattern, is_reg_exp);
     PatternInfo {
         is_case_sensitive: smart_case_upper || flag("isCaseSensitive"),
-        is_multiline: flag("isMultiline") || (is_reg_exp && is_multiline_regex_source(&pattern)),
+        is_multiline: flag("isMultiline") || if is_reg_exp { is_multiline_regex_source(&pattern) } else { pattern.contains('\n') },
         is_word_match: flag("isWordMatch"),
         is_reg_exp,
         pattern,
@@ -280,5 +304,9 @@ mod tests {
         let pattern = content_pattern(&json!({ "pattern": "a\nb", "isRegExp": true }), &json!({}));
         assert_eq!(pattern.pattern, "a\\nb");
         assert!(pattern.is_multiline);
+        for (text, multiline) in [("a\nb", true), (r"a\nb", false)] {
+            let pattern = text_query(&json!({ "pattern": text, "isRegExp": false }), &[], &json!({}), &settings).content_pattern.unwrap();
+            assert_eq!(pattern.is_multiline, multiline, "{text:?}");
+        }
     }
 }

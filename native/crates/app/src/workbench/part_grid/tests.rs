@@ -12,12 +12,12 @@ use crate::languages::Languages;
 use crate::theme::load_theme;
 use crate::workbench::Workbench;
 
-struct Stores {
-    profile: Arc<Mutex<Storage>>,
-    workspace: Arc<Mutex<Storage>>,
+pub(in crate::workbench) struct Stores {
+    pub(in crate::workbench) profile: Arc<Mutex<Storage>>,
+    pub(in crate::workbench) workspace: Arc<Mutex<Storage>>,
 }
 
-fn open<'a>(folder: Option<PathBuf>, stores: &Stores, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+pub(in crate::workbench) fn open<'a>(folder: Option<PathBuf>, stores: &Stores, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     let (profile, workspace) = (stores.profile.clone(), stores.workspace.clone());
@@ -32,29 +32,12 @@ fn open<'a>(folder: Option<PathBuf>, stores: &Stores, cx: &'a mut TestAppContext
     (workbench, cx)
 }
 
-fn stores() -> Stores {
+pub(in crate::workbench) fn stores() -> Stores {
     Stores { profile: Arc::new(Mutex::new(Storage::in_memory())), workspace: Arc::new(Mutex::new(Storage::in_memory())) }
 }
 
 fn side_bar_visible(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> bool {
     workbench.read_with(cx, |workbench, _| workbench.is_part_visible(Part::SideBar))
-}
-
-#[gpui::test]
-fn the_activity_bar_on_top_is_a_tab_strip_in_the_side_bar_header_whose_tabs_switch_views(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("code-gpui-compact-bar-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let (workbench, window_cx) = open(Some(dir.clone()), &stores(), cx);
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
-    workbench.update(window_cx, |workbench, _| *workbench.settings.lock().unwrap() = settings);
-    workbench.update_in(window_cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.activityBarLocation.top", Vec::new(), window, cx)));
-    window_cx.run_until_parked();
-    assert!(workbench.read_with(window_cx, |workbench, _| !workbench.is_part_visible(Part::ActivityBar)));
-    // The side bar card starts 4pt in under the 35pt title bar; its second 36pt tab is Search.
-    window_cx.simulate_click(point(px(4. + 36. + 18.), px(35. + 1. + 16.)), Modifiers::none());
-    assert!(workbench.read_with(window_cx, |workbench, _| workbench.side_bar_view == crate::workbench::search_view::SideBarView::Search));
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[gpui::test]
@@ -439,7 +422,7 @@ fn the_source_control_and_extensions_items_badge_their_counts(cx: &mut TestAppCo
     assert!(!badges("workbench.view.extensions", window_cx).iter().any(|badge| matches!(badge, Badge::Number(1..))));
 
     let input = json!({ "scheme": "vscode-scm", "path": "git/scm0/input" });
-    let register = [json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": "/w" }), Value::Null, json!(false), input];
+    let register = [json!(0), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": "/w" }), Value::Null, input];
     workbench.update_in(window_cx, |workbench, window, cx| {
         drop(workbench.handle_scm_request("$registerSourceControl", &register, window, cx));
         drop(workbench.handle_scm_request("$updateSourceControl", &[json!(0), json!({ "count": 3 })], window, cx));
@@ -504,27 +487,6 @@ fn progress_at_a_view_container_shows_its_progress_bar_under_the_title(cx: &mut 
         assert!(workbench.scoped_progress_bar("outline").is_some());
         assert!(workbench.scoped_progress_bar("workbench.view.explorer").is_none());
     });
-}
-
-/// layoutDensityActions.ts: Compact writes `window.density.layout`, and the rail narrows to 40px and the cards close up.
-#[gpui::test]
-fn the_compact_layout_density_narrows_the_rail_and_joins_the_cards(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("code-gpui-layout-density-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    let (workbench, window_cx) = open(Some(dir.clone()), &stores(), cx);
-    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
-    workbench.update(window_cx, |workbench, _| *workbench.settings.lock().unwrap() = settings);
-    let rail = |window_cx: &mut VisualTestContext| workbench.read_with(window_cx, |workbench, _| workbench.part_grid.grid.as_ref().unwrap().part_bounds(Part::ActivityBar).unwrap()[2]);
-    assert_eq!(rail(window_cx), 48.);
-    workbench.update_in(window_cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.setLayoutDensity.compact", Vec::new(), window, cx)));
-    window_cx.run_until_parked();
-    assert_eq!(workbench.read_with(window_cx, |workbench, _| workbench.setting("window.density.layout")), "compact");
-    assert_eq!(rail(window_cx), 40.);
-    assert_eq!(workbench.read_with(window_cx, |workbench, _| (workbench.status_bar_height(), workbench.pane_row_inset())), (26., 2.));
-    workbench.update_in(window_cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.setLayoutDensity.default", Vec::new(), window, cx)));
-    window_cx.run_until_parked();
-    assert_eq!(rail(window_cx), 48.);
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// layoutActions.ts `CustomizeLayoutAction`: the sections with their icons, eye buttons and checks; a pick runs its
@@ -629,4 +591,26 @@ fn toggling_the_activity_bar_restores_its_location(cx: &mut TestAppContext) {
     }
     assert_eq!(locations, ["top", "hidden", "top"]);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// layout.ts `isSecondarySideBarVisible` behind `SecondarySideBarVisibleContext` (browser/contextkeys.ts): View >
+/// Appearance > Secondary Side Bar is checked while the auxiliary bar shows, as its `toggled` reads that key.
+#[gpui::test]
+fn the_appearance_menu_checks_secondary_side_bar_while_the_auxiliary_bar_shows(cx: &mut TestAppContext) {
+    let stores = stores();
+    let (workbench, window_cx) = open(None, &stores, cx);
+    let checked = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, _| {
+            let context = workbench.key_context(window);
+            let actions = crate::menus::menu_actions(&workbench.menus, crate::menus::MenuId::MenubarAppearanceMenu, &context);
+            actions.into_iter().find_map(|action| match action {
+                crate::menus::MenuAction::Command { id, checked, .. } if id == "workbench.action.toggleAuxiliaryBar" => Some(checked),
+                _ => None,
+            })
+        })
+    };
+    assert_eq!(checked(window_cx), Some(false));
+    window_cx.simulate_keystrokes(&crate::keybindings::primary_keys("alt-secondary-b"));
+    assert!(workbench.read_with(window_cx, |workbench, _| workbench.is_part_visible(Part::AuxiliaryBar)));
+    assert_eq!(checked(window_cx), Some(true));
 }

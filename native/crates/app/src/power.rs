@@ -23,7 +23,7 @@ mod windows;
 #[cfg(target_os = "windows")]
 use windows::{Assertion, create_assertion, release_assertion, screen_locked};
 #[cfg(target_os = "windows")]
-pub use windows::{on_battery_power, system_idle_time, thermal_state, watch, watch_accessibility_display};
+pub use windows::{animations_disabled, high_contrast, on_battery_power, screen_reader, system_idle_time, thermal_state, watch, watch_accessibility_display};
 
 /// powerMonitor.getSystemIdleState (Chromium `CalculateIdleState`): locked first, then idle past the threshold.
 pub fn system_idle_state(threshold: u64) -> &'static str {

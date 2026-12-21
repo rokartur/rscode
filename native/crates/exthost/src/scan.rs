@@ -38,13 +38,26 @@ pub fn scan_builtin_extensions(dir: &Path) -> anyhow::Result<Vec<ScannedExtensio
 }
 
 /// extensionsScannerService.ts `scanDevSystemExtensions`: the named extensions (product.json `builtInExtensions` and
-/// `portBuiltInExtensions`) from `.build/builtInExtensions`, where port/tools/fetch-builtin-extensions puts them.
+/// `portBuiltInExtensions`) from `.build/builtInExtensions`, where port/tools/build/fetch-builtin-extensions puts them.
 pub fn scan_dev_system_extensions<'a>(app_root: &Path, names: impl IntoIterator<Item = &'a str>) -> anyhow::Result<Vec<ScannedExtension>> {
     let folders = names.into_iter().map(|name| app_root.join(".build/builtInExtensions").join(name)).filter(|folder| folder.join("package.json").is_file());
     folders.map(|folder| scan_extension(&folder, true)).collect()
 }
 
 pub fn scan_extension(folder: &Path, is_builtin: bool) -> anyhow::Result<ScannedExtension> {
+    if is_builtin && crate::language_packs::nls().translations.is_empty() && folder.starts_with(env!("VSCODE_SRC")) {
+        static CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, ScannedExtension>>> = std::sync::LazyLock::new(Default::default);
+        if let Some(extension) = CACHE.lock().unwrap().get(folder).cloned() {
+            return Ok(extension);
+        }
+        let extension = scan_extension_uncached(folder, is_builtin)?;
+        CACHE.lock().unwrap().insert(folder.to_path_buf(), extension.clone());
+        return Ok(extension);
+    }
+    scan_extension_uncached(folder, is_builtin)
+}
+
+fn scan_extension_uncached(folder: &Path, is_builtin: bool) -> anyhow::Result<ScannedExtension> {
     let mut manifest: Value = match std::fs::read(folder.join("package.json")) {
         Ok(bytes) => serde_json::from_slice(&bytes)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound && crate::zed_manifest::is_package(folder) => crate::zed_manifest::scan(folder)?,
@@ -83,6 +96,10 @@ pub fn extension_identifier(id: &str) -> Value {
 
 /// `UriComponents` of a file path, marked as a URI for revival on the other side.
 pub fn file_uri(path: &Path) -> Value {
+    // `C:\x` is no URI path: `URI.file` makes it `/C:/x`.
+    if cfg!(windows) {
+        return config::uri::Uri::file(&path.to_string_lossy()).to_json();
+    }
     json!({ "$mid": 1, "scheme": "file", "authority": "", "path": path.to_string_lossy(), "query": "", "fragment": "" })
 }
 

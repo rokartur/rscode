@@ -17,13 +17,20 @@ use std::time::Duration;
 use crate::argv::{self, OPTIONS};
 use crate::product;
 
+/// Whether a launcher script of upstream's `resources/*/bin` started the binary: `ELECTRON_RUN_AS_NODE` and cli.js as
+/// the script. The variable alone is inherited, from VS Code's extension host for one: Electron then runs the first
+/// argument as a Node script, the port starts the app and opens it (port/notes.md, "Console").
+pub fn is_cli_start(run_as_node: bool, process_args: &[String]) -> bool {
+    run_as_node && process_args.get(1).is_some_and(|script| Path::new(script).ends_with("app/out/cli.js"))
+}
+
 /// `main(argv)`: the process exit code. As cli.js the arguments start after the binary and code.sh's `$CLI`.
 /// `--version` of the app and its CLI: the display version, commit and arch.
 pub fn version_message() -> String {
     argv::build_version_message(Some(&product::display_version()), product::get("commit").as_str())
 }
 
-pub fn main(process_args: Vec<String>, user_data: &Path, working_dir: &Path, app_root: &Path) -> i32 {
+pub fn main(process_args: Vec<String>, working_dir: &Path, app_root: &Path) -> i32 {
     let args = process_args.get(2..).unwrap_or_default();
     let (parsed, warnings) = match argv::parse_and_validate(args) {
         Ok(parsed) => parsed,
@@ -50,9 +57,28 @@ pub fn main(process_args: Vec<String>, user_data: &Path, working_dir: &Path, app
         println!("{}", version_message());
         return 0;
     }
+    if let Some(shell) = parsed.string("locate-shell-integration-path").filter(|shell| !shell.is_empty()) {
+        let file = match shell {
+            "bash" => "shellIntegration-bash.sh",
+            "pwsh" => "shellIntegration.ps1",
+            "zsh" => "shellIntegration-rc.zsh",
+            "fish" => "shellIntegration.fish",
+            _ => {
+                eprintln!("Error using --locate-shell-integration-path: Invalid shell type");
+                return 1;
+            }
+        };
+        return match std::path::absolute(app_root.join(crate::terminal::injection::SCRIPTS_DIR).join(file)) {
+            Ok(path) => { println!("{}", path.display()); 0 }
+            Err(error) => { eprintln!("{error}"); 1 }
+        };
+    }
     if crate::cli_process::handles(&parsed) {
-        let run = crate::scan_system_extensions(app_root).and_then(|system| crate::cli_process::run(&parsed, user_data, working_dir, &system, &mut std::io::stdout()));
-        return match run {
+        let run = || {
+            let user_data = crate::prepare_user_data(parsed.non_empty_string("user-data-dir"))?;
+            crate::cli_process::run(&parsed, &user_data, working_dir, &crate::scan_system_extensions(app_root)?, &mut std::io::stdout())
+        };
+        return match run() {
             Ok(()) => 0,
             Err(error) => {
                 eprintln!("{error:#}");
@@ -61,6 +87,15 @@ pub fn main(process_args: Vec<String>, user_data: &Path, working_dir: &Path, app
         };
     }
     let mut argv = args.to_vec();
+    if parsed.flag("transient") {
+        match add_transient_dirs(&mut argv) {
+            Ok(paths) => println!("State is temporarily stored. Relaunch this state with: {executable}{paths}"),
+            Err(error) => {
+                eprintln!("Could not create transient state: {error}");
+                return 1;
+            }
+        }
+    }
     let reads_stdin = parsed.positional.iter().any(|arg| arg == "-");
     argv.retain(|arg| arg != "-");
     let mut stdin_file = None;
@@ -183,6 +218,23 @@ fn random_path(prefix: &str, length: usize) -> PathBuf {
     std::env::temp_dir().join(if prefix.is_empty() { name } else { format!("{prefix}-{name}") })
 }
 
+/// cli.ts: a fresh, reusable state, not a profile in the regular data directory.
+fn add_transient_dirs(argv: &mut Vec<String>) -> std::io::Result<String> {
+    let root = random_path("vscode", 8);
+    let mut relaunch = String::new();
+    for (flag, leaf) in [("--user-data-dir", "data"), ("--extensions-dir", "extensions"), ("--shared-data-dir", "shared")] {
+        let path = root.join(leaf);
+        let path = path.to_str().ok_or_else(|| std::io::Error::other("non-UTF-8 temporary directory"))?;
+        argv::add_arg(argv, &[flag, path]);
+        relaunch.push_str(&format!(" {flag} \"{path}\""));
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&root)?;
+    #[cfg(windows)]
+    std::fs::create_dir(&root)?;
+    Ok(relaunch)
+}
+
 /// stdin.ts `createStdInFile` and wait.ts `createWaitMarkerFileSync`: mode 0600 (vscode-remote-release 9048), and a
 /// new file only, so a planted symlink in the temp folder is not followed.
 #[cfg(unix)]
@@ -234,7 +286,14 @@ fn terminal_encoding(verbose: bool) -> String {
                 println!("Running \"chcp\" to detect terminal encoding...");
             }
             // Node's `exec` runs it through cmd.exe, which finds chcp.com; Command only adds `.exe`.
-            let stdout = Command::new("chcp.com").output().map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default();
+            let mut command = Command::new("chcp.com");
+            // chcp reports the code page of the console it runs in, so with one attached it must inherit it;
+            // without one, CREATE_NO_WINDOW stops a console window flashing.
+            // SAFETY: GetConsoleWindow takes no arguments and returns a handle or null; no pointers pass.
+            if unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() }.is_null() {
+                exthost::hide_console(&mut command);
+            }
+            let stdout = command.output().map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default();
             if verbose && !stdout.is_empty() {
                 println!("Output from \"chcp\" command is: {stdout}");
             }
@@ -374,6 +433,38 @@ mod tests {
     }
 
     #[test]
+    fn only_the_launcher_scripts_start_the_cli() {
+        let is_cli = |run_as_node: bool, args: &[&str]| super::is_cli_start(run_as_node, &args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+        // code.sh on Linux and macOS, and the Git Bash one on Windows, which passes `cygpath -m`'s `/`.
+        assert!(is_cli(true, &["rscode", "/usr/share/rscode/bin/../resources/app/out/cli.js", "folder"]));
+        assert!(is_cli(true, &["rscode", "/Applications/RSCode.app/Contents/Resources/app/out/cli.js"]));
+        assert!(is_cli(true, &["rscode.exe", "C:/RSCode/resources/app/out/cli.js", "--version"]));
+        #[cfg(windows)]
+        assert!(is_cli(true, &["rscode.exe", r"C:\RSCode\bin\..\resources\app\out\cli.js", "folder"]));
+        // An inherited variable: the folder is the app's to open.
+        assert!(!is_cli(true, &["rscode", "/home/me/project"]));
+        assert!(!is_cli(true, &["rscode", "--new-window", "/home/me/project"]));
+        assert!(!is_cli(true, &["rscode"]));
+        assert!(!is_cli(false, &["rscode", "/usr/share/rscode/resources/app/out/cli.js"]));
+    }
+
+    #[test]
+    fn transient_paths_override_explicit_dirs_without_consuming_filenames() {
+        let mut args = ["--extensions-dir", "old", "--", "--shared-data-dir"].map(String::from).to_vec();
+        let relaunch = super::add_transient_dirs(&mut args).unwrap();
+        let parsed = crate::argv::parse_and_validate(&args).unwrap().0;
+        let data = Path::new(parsed.string("user-data-dir").unwrap());
+        let root = data.parent().unwrap();
+        assert_eq!(parsed.positional, ["--shared-data-dir"]);
+        for (flag, leaf) in [("user-data-dir", "data"), ("extensions-dir", "extensions"), ("shared-data-dir", "shared")] {
+            let path = root.join(leaf);
+            assert_eq!(parsed.string(flag), path.to_str());
+            assert!(relaunch.contains(&format!(" --{flag} \"{}\"", path.display())));
+        }
+        std::fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
     fn terminal_encodings_map_to_iconv_lite_names() {
         assert_eq!(super::to_iconv_lite_encoding(""), "utf8");
         assert_eq!(super::to_iconv_lite_encoding("UTF-8\n"), "utf8");
@@ -384,7 +475,7 @@ mod tests {
 
     #[test]
     fn piped_input_is_written_as_text_of_the_terminal_encoding() {
-        let path = std::env::temp_dir().join(format!("vsrustium-cli-stdin-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("rscode-cli-stdin-{}", std::process::id()));
         let file = std::fs::File::create(&path).unwrap();
         super::copy_stdin(&[b'G', 0xFC, b'n'][..], file, "iso88591");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "Gün");
@@ -393,7 +484,7 @@ mod tests {
 
     #[test]
     fn uninstall_extension_runs_in_the_cli_without_the_app() {
-        let root = std::env::temp_dir().join(format!("vsrustium-cli-uninstall-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rscode-cli-uninstall-{}", std::process::id()));
         let extensions = root.join("extensions");
         std::fs::create_dir_all(extensions.join("port.sample-1.0.0")).unwrap();
         let manifest = serde_json::json!({ "name": "sample", "publisher": "port", "version": "1.0.0", "engines": { "vscode": "^1.80.0" } });
@@ -401,8 +492,8 @@ mod tests {
         let entries = serde_json::json!([{ "identifier": { "id": "port.sample" }, "version": "1.0.0", "relativeLocation": "port.sample-1.0.0" }]);
         std::fs::write(extensions.join("extensions.json"), entries.to_string()).unwrap();
 
-        let args = ["vsrustium", "cli.js", "--uninstall-extension", "port.sample"].map(String::from).to_vec();
-        assert_eq!(super::main(args, &root, &root, Path::new(env!("VSCODE_SRC"))), 0);
+        let args = ["rscode", "cli.js", "--user-data-dir", root.to_str().unwrap(), "--uninstall-extension", "port.sample"].map(String::from).to_vec();
+        assert_eq!(super::main(args, &root, Path::new(env!("VSCODE_SRC"))), 0);
 
         let profile = std::fs::read_to_string(extensions.join("extensions.json")).unwrap();
         std::fs::remove_dir_all(&root).unwrap();

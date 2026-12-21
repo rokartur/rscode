@@ -1,4 +1,4 @@
-# VSRustium
+# RSCode
 
 The words the port gave its own parts and its own way of working. A VS Code word (part, view, contribution, extension host, context key) means what it means upstream and is not repeated here.
 
@@ -101,25 +101,13 @@ _Avoid_: critical path, performance-sensitive code
 ### Extensions
 
 **Store**:
-A source the Extensions view searches and installs extensions from, listed in `extensions.stores`: a VS Code gallery such as Open VSX, or Zed's extension registry. An installed extension updates only from its own store.
-_Avoid_: marketplace, gallery (one kind of store), registry, source
-
-**Zed package**:
-A Zed extension's folder, with `extension.toml` and no `package.json`, which the scan reads into the same description as a VS Code extension's.
-_Avoid_: Zed plugin, converted extension
-
-**Bridge extension**:
-The port's built-in `vsrustium.zed-support`, which runs the language servers and debug adapters of Zed extensions in the extension host.
-_Avoid_: Zed host, Zed LSP client, shim
-
-**Grammar provider**:
-The extension a language's grammar comes from, TextMate or tree-sitter; `editor.grammar` names it per language.
-_Avoid_: highlighter, grammar source
+A VS Code gallery the Extensions view searches and installs extensions from, listed in `extensions.stores` by a stable id; Open VSX is the product's. An installed extension updates only from its own store.
+_Avoid_: marketplace, registry, source
 
 ### Checking a change
 
 **Studio**:
-The build machine. Every build, test and GUI run happens there, not on a laptop.
+The shared Mac Studio used for builds, tests and GUI runs. Local builds and non-GUI tests work without Studio access.
 _Avoid_: CI, server, remote
 
 **Lane**:

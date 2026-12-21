@@ -121,12 +121,12 @@ impl Workspace {
         Workspace { transient: raw["transient"] == true, file: Some(file), folders }
     }
 
-    /// `Workspace.getFolder`: the folder closest to `resource`, compared ignoring case as macOS paths are.
+    /// `Workspace.getFolder`: the folder closest to `resource`, compared as `local_folder_key` (case kept on Linux).
     pub fn folder_of(&self, resource: &Path) -> Option<&WorkspaceFolder> {
-        let resource = comparison_key(resource);
+        let resource = local_folder_key(resource);
         self.folders
             .iter()
-            .filter(|folder| resource.starts_with(&comparison_key(folder.fs_path())))
+            .filter(|folder| resource.starts_with(&local_folder_key(folder.fs_path())))
             .max_by_key(|folder| folder.fs_path().components().count())
     }
 
@@ -134,12 +134,12 @@ impl Workspace {
     /// `TernarySearchTree.forUris` keys by scheme before the path; a `file` folder compared as `folder_of`, another
     /// scheme's by path components, case kept.
     pub fn folder_of_resource(&self, scheme: &str, path: &Path) -> Option<&WorkspaceFolder> {
-        let key = comparison_key(path);
+        let key = local_folder_key(path);
         self.folders
             .iter()
             .filter(|folder| folder.uri().scheme == scheme)
             .filter(|folder| match folder.local_path() {
-                Some(folder) => key.starts_with(&comparison_key(folder)),
+                Some(folder) => key.starts_with(&local_folder_key(folder)),
                 None => path.starts_with(folder.fs_path()),
             })
             .max_by_key(|folder| folder.fs_path().components().count())
@@ -201,15 +201,20 @@ fn local_folder(path: PathBuf, name: Option<&str>) -> WorkspaceFolder {
     WorkspaceFolder::file(path, name)
 }
 
-/// resources.ts `getComparisonKey` of a folder: a `file` folder's path as `comparison_key` folds it; another scheme's
-/// URI as `toString` writes it (authority and a drive letter lowercased, fragment kept), path case kept, as no file
-/// system provider here says its paths ignore case. The two never equal each other: a path does not start with
-/// `<scheme>:`.
+/// `extUri.getComparisonKey` of a folder: a `file` folder's path as `local_folder_key` keys it; another scheme's URI as
+/// `toString` writes it (authority and a drive letter lowercased, fragment kept), path case kept, as no file system
+/// provider here says its paths ignore case. The two never equal each other: a path does not start with `<scheme>:`.
 pub fn folder_key(folder: &WorkspaceFolder) -> String {
     match folder.local_path() {
-        Some(path) => comparison_key(path),
+        Some(path) => local_folder_key(path),
         None => folder.uri().to_string(false),
     }
+}
+
+/// `extUri.getComparisonKey` of a `file` path: its case kept on Linux, where the disk provider is `PathCaseSensitive`,
+/// else as `comparison_key` folds it.
+pub fn local_folder_key(path: &Path) -> String {
+    if cfg!(target_os = "linux") { format!("{}/", path.to_string_lossy().trim_end_matches('/')) } else { comparison_key(path) }
 }
 
 /// `toWorkspaceFolders` keeping each folder's entry (`IWorkspaceFolder.raw`).
@@ -221,6 +226,7 @@ fn stored_folders(configured: &[Value], workspace_file: &Path) -> Vec<(Workspace
         let folder = match (configured["path"].as_str(), configured["uri"].as_str()) {
             (Some(""), _) => None,
             (Some(path), _) => Some(local_folder(resolve(relative_to, path), name)),
+            (None, Some(uri)) if uri.starts_with("file://") && cfg!(windows) => Uri::parse(uri).ok().map(|uri| local_folder(PathBuf::from(uri.fs_path()), name)),
             (None, Some(uri)) if uri.starts_with("file://") => uri.strip_prefix("file://").map(|rest| local_folder(PathBuf::from(percent_decode(&rest[rest.find('/').unwrap_or(rest.len())..])), name)),
             // `URI.parse`, its path made absolute.
             (None, Some(uri)) => Uri::parse(uri).and_then(|uri| match uri.path.starts_with('/') {
@@ -253,17 +259,15 @@ pub fn updated_folders(configured: &[Value], workspace_file: &Path, to_add: &[(W
     let kept = to_workspace_folders(&entries, workspace_file);
     let mut added = Vec::new();
     for (folder, name) in to_add {
-        let Some(path) = folder.local_path() else {
-            if !kept.iter().any(|kept| folder_key(kept) == folder_key(folder)) {
-                added.push(stored_uri_folder(folder.uri(), name.as_deref()));
-            }
-            continue;
-        };
-        // A path that cannot be read is added, as the `stat` error is ignored.
-        if kept.iter().filter_map(WorkspaceFolder::local_path).any(|kept| comparison_key(kept) == comparison_key(path)) || path.metadata().is_ok_and(|metadata| !metadata.is_dir()) {
+        if kept.iter().any(|kept| folder_key(kept) == folder_key(folder)) {
             continue;
         }
-        added.push(stored_folder(path, false, name.as_deref(), config_folder));
+        match folder.local_path() {
+            None => added.push(stored_uri_folder(folder.uri(), name.as_deref())),
+            // A path that cannot be read is added, as the `stat` error is ignored.
+            Some(path) if path.metadata().is_ok_and(|metadata| !metadata.is_dir()) => {}
+            Some(path) => added.push(stored_folder(path, false, name.as_deref(), config_folder)),
+        }
     }
     if !added.is_empty() {
         changed = true;
@@ -315,7 +319,7 @@ pub fn rewrite_for_new_location(content: &str, source: &Path, target: &Path) -> 
             rewritten.push(entry.clone());
             continue;
         }
-        let absolute = !from_untitled && entry["path"].as_str().is_none_or(|path| path.starts_with('/'));
+        let absolute = !from_untitled && entry["path"].as_str().is_none_or(|path| Path::new(path).has_root());
         rewritten.push(stored_folder(folder.fs_path(), absolute, entry["name"].as_str(), target_folder));
     }
     let options = crate::json_edit::FormattingOptions { insert_spaces: false, tab_size: 4, eol: "\n".into() };
@@ -336,7 +340,9 @@ fn relative_path(from: &Path, to: &Path) -> String {
 /// Node's `path.resolve(base, path)`: lexical, `..` and `.` removed, symbolic links kept.
 fn resolve(base: &Path, path: &str) -> PathBuf {
     let mut resolved = PathBuf::new();
-    for component in base.join(path).components() {
+    // workspaces.ts `toWorkspaceFolders` takes an absolute path as `URI.file`: `/One` keeps no drive on Windows.
+    let joined = if Path::new(path).has_root() { PathBuf::from(path) } else { base.join(path) };
+    for component in joined.components() {
         match component {
             Component::ParentDir => _ = resolved.pop(),
             Component::CurDir => {}
@@ -391,7 +397,7 @@ mod tests {
     }
 
     fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
-        expected.iter().map(|(path, name)| (path.to_string(), name.to_string())).collect()
+        expected.iter().map(|(path, name)| (Uri::file(path).fs_path(), name.to_string())).collect()
     }
 
     #[test]
@@ -448,9 +454,16 @@ mod tests {
         assert_eq!(found(&workspace, "memfs", "/w/x"), None);
         let reverse = Workspace { file: None, folders: vec![memfs("/w"), local("/w/sub")], transient: false };
         assert_eq!(found(&reverse, "file", "/w/x"), None);
-        assert_eq!(found(&reverse, "file", "/W/SUB/x"), Some("file:///w/sub".to_owned()), "a file folder compared as folder_of");
+        let other_case = (!cfg!(target_os = "linux")).then(|| "file:///w/sub".to_owned());
+        assert_eq!(found(&reverse, "file", "/W/SUB/x"), other_case, "a file folder's path case counts on Linux only");
         assert_eq!(found(&reverse, "memfs", "/w/sub/x"), Some("memfs:/w".to_owned()));
         assert_eq!(found(&reverse, "memfs", "/W/x"), None, "another scheme's path case kept");
+        // Linux keeps `Folder` and `folder` as two folders (`folder_key`), so each takes its own resources.
+        let two_case = Workspace { file: None, folders: vec![local("/x/Folder"), local("/x/folder")], transient: false };
+        if cfg!(target_os = "linux") {
+            assert_eq!(found(&two_case, "file", "/x/Folder/a"), Some("file:///x/Folder".to_owned()));
+            assert_eq!(two_case.folder_of(Path::new("/x/Folder/a")).map(WorkspaceFolder::fs_path), Some(Path::new("/x/Folder")));
+        }
     }
 
     /// `extUri.isEqualOrParent(URI.file(path), folder.uri)`: a `file` folder holds the paths below it and itself, a
@@ -485,7 +498,9 @@ mod tests {
         assert_ne!(vfs("vscode-vfs://github/a#x"), vfs("vscode-vfs://github/a"));
         assert_ne!(vfs("vscode-vfs://github/A"), vfs("vscode-vfs://github/a"));
         assert_ne!(vfs("vscode-vfs://github/a"), folder_key(&WorkspaceFolder::file(PathBuf::from("/a"), String::new())));
-        assert_eq!(folder_key(&WorkspaceFolder::file(PathBuf::from("/A/b"), String::new())), comparison_key(Path::new("/A/b")));
+        let local = |path: &str| folder_key(&WorkspaceFolder::file(PathBuf::from(path), String::new()));
+        assert_eq!(local("/A/b") == local("/a/b"), !cfg!(target_os = "linux"), "a file path's case counts on Linux only");
+        assert_eq!(local("/a/b/"), local("/a/b"));
         let file = Path::new("/nonexistent/w.code-workspace");
         let configured = json!([{ "uri": "vscode-vfs://github/a" }, { "path": "/a" }]);
         let configured = configured.as_array().unwrap();
@@ -512,10 +527,14 @@ mod tests {
             let latin1 = PathBuf::from(std::ffi::OsStr::from_bytes(b"/src/caf\xe9"));
             assert_eq!(Workspace::folder(latin1.clone()).folders[0].fs_path(), latin1, "a non-UTF-8 name is kept, not made lossy");
         }
-        assert_eq!(folders(json!([{ "uri": "file://////tmp" }])), pairs(&[("////tmp", "tmp")]), "a uri entry URI.parse rejects still opens as its path");
-        let rejected = &Workspace::folder(PathBuf::from("////tmp")).folders[0];
-        assert_eq!(rejected.fs_path(), Path::new("////tmp"), "a path URI.file rejects still opens");
-        assert_eq!((rejected.uri().scheme.as_str(), rejected.uri().path.as_str(), rejected.local_path()), ("file", "////tmp", Some(Path::new("////tmp"))), "as a `file` folder of that path");
+        // On Windows a `file` uri entry is read through URI.parse, which drops the one it rejects.
+        #[cfg(unix)]
+        {
+            assert_eq!(folders(json!([{ "uri": "file://////tmp" }])), [("////tmp".to_owned(), "tmp".to_owned())], "a uri entry URI.parse rejects still opens as its path");
+            let rejected = &Workspace::folder(PathBuf::from("////tmp")).folders[0];
+            assert_eq!(rejected.fs_path(), Path::new("////tmp"), "a path URI.file rejects still opens");
+            assert_eq!((rejected.uri().scheme.as_str(), rejected.uri().path.as_str(), rejected.local_path()), ("file", "////tmp", Some(Path::new("////tmp"))), "as a `file` folder of that path");
+        }
         let vfs = WorkspaceFolder::new(Uri::parse("vscode-vfs://github/home/p").unwrap(), "p".into());
         assert_eq!((vfs.uri().scheme.as_str(), vfs.uri().authority.as_str(), vfs.fs_path()), ("vscode-vfs", "github", Path::new("/home/p")));
     }
@@ -561,7 +580,13 @@ mod tests {
         let configured = json!([{ "path": "a" }, { "path": "/nonexistent/b", "name": "B" }, { "path": "a" }]);
         let configured = configured.as_array().unwrap();
         let add = |path: &str, name: Option<&str>| (WorkspaceFolder::file(PathBuf::from(path), String::new()), name.map(str::to_owned));
-        assert_eq!(updated_folders(configured, file, &[], &[WorkspaceFolder::file(PathBuf::from("/nonexistent/B"), String::new())], None), Some(vec![json!({ "path": "a" })]), "removal compares ignoring case and drops duplicates");
+        assert_eq!(updated_folders(configured, file, &[], &[WorkspaceFolder::file(PathBuf::from("/nonexistent/b"), String::new())], None), Some(vec![json!({ "path": "a" })]), "removal drops duplicates");
+        // `extUri.isEqual`: on Linux, whose disk provider is `PathCaseSensitive`, `Folder` and `folder` are two folders.
+        let two_case = json!([{ "path": "/nonexistent/Folder" }, { "path": "/nonexistent/folder" }]);
+        let two_case = two_case.as_array().unwrap();
+        let (left, readded) = if cfg!(target_os = "linux") { (vec![two_case[1].clone()], Some(vec![two_case[0].clone(), json!({ "path": "../folder" })])) } else { (Vec::new(), None) };
+        assert_eq!(updated_folders(two_case, file, &[], &[WorkspaceFolder::file(PathBuf::from("/nonexistent/Folder"), String::new())], None), Some(left), "only the folder in that case leaves");
+        assert_eq!(updated_folders(&two_case[..1], file, &[add("/nonexistent/folder", None)], &[], None), readded, "and the other case is added");
         assert_eq!(
             updated_folders(configured, file, &[add("/nonexistent/c", Some("C")), add("/nonexistent/src/a", None)], &[], Some(1)),
             Some(vec![json!({ "path": "a" }), json!({ "name": "C", "path": "../c" }), json!({ "path": "/nonexistent/b", "name": "B" })])
@@ -572,7 +597,7 @@ mod tests {
         let added = updated_folders(&configured[..1], file, std::slice::from_ref(&memfs), &[], Some(0));
         assert_eq!(added, Some(vec![json!({ "name": "MemFS", "uri": "memfs:/" }), json!({ "path": "a" })]), "a folder of another scheme is stored by its URI");
         assert_eq!(updated_folders(added.as_deref().unwrap(), file, &[memfs], &[], None), None, "and found there again");
-        let dir = std::env::temp_dir().join(format!("vsrustium-updated-folders-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rscode-updated-folders-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("folder")).unwrap();
         std::fs::write(dir.join("file.txt"), "").unwrap();
         let workspace_file = dir.join("w.code-workspace");
@@ -585,19 +610,19 @@ mod tests {
     /// URI and takes `basenameOrAuthority` as its name.
     #[test]
     fn a_folder_uri_opens_as_its_scheme_resolves_it() {
-        let path = PathBuf::from(Uri::file(&std::env::temp_dir().join("vsrustium-open-uri").to_string_lossy()).fs_path());
+        let path = PathBuf::from(Uri::file(&std::env::temp_dir().join("rscode-open-uri").to_string_lossy()).fs_path());
         let local = Uri::file(&path.to_string_lossy());
         assert_eq!(Workspace::open_uri(local), Workspace::folder(path.clone()));
         let vfs = Uri::new("vscode-vfs", "github", &Uri::file(&path.to_string_lossy()).path, "", "").unwrap();
         let opened = Workspace::open_uri(vfs.clone());
-        assert_eq!((opened.file, opened.folders[0].uri(), opened.folders[0].name.as_str(), opened.folders[0].local_path()), (None, &vfs, "vsrustium-open-uri", None));
+        assert_eq!((opened.file, opened.folders[0].uri(), opened.folders[0].name.as_str(), opened.folders[0].local_path()), (None, &vfs, "rscode-open-uri", None));
         assert_eq!(Workspace::open_uri(Uri::parse("vscode-vfs://github/").unwrap()).folders[0].name, "github", "no basename: the authority");
     }
 
     /// `unread` is `open` before the workspace file is read: the file without its folders, a folder as `open` has it.
     #[test]
     fn unread_leaves_the_workspace_file_to_read() {
-        let dir = std::env::temp_dir().join(format!("vsrustium-unread-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rscode-unread-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.code-workspace");
         std::fs::write(&file, r#"{ "folders": [{ "path": "." }], "transient": true }"#).unwrap();
@@ -611,10 +636,11 @@ mod tests {
     #[test]
     fn rewrites_an_untitled_workspace_for_its_new_location() {
         let untitled = Path::new("/data/Workspaces/1/workspace.json");
-        let content = "{\n\t\"folders\": [\n\t\t{\n\t\t\t\"path\": \"/src/a\"\n\t\t}\n\t],\n\t\"settings\": {}\n}";
-        let rewritten = rewrite_for_new_location(content, untitled, Path::new("/src/w.code-workspace"));
+        let path = Value::String(Uri::file("/src/a").fs_path());
+        let content = format!("{{\n\t\"folders\": [\n\t\t{{\n\t\t\t\"path\": {path}\n\t\t}}\n\t],\n\t\"settings\": {{}}\n}}");
+        let rewritten = rewrite_for_new_location(&content, untitled, Path::new("/src/w.code-workspace"));
         assert_eq!(rewritten, "{\n\t\"folders\": [\n\t\t{\n\t\t\t\"path\": \"a\"\n\t\t}\n\t],\n\t\"settings\": {}\n}");
-        let saved = rewrite_for_new_location(content, Path::new("/src/w.code-workspace"), Path::new("/other/w.code-workspace"));
-        assert!(saved.contains("\"path\": \"/src/a\""), "an absolute path of a saved workspace stays absolute: {saved}");
+        let saved = rewrite_for_new_location(&content, Path::new("/src/w.code-workspace"), Path::new("/other/w.code-workspace"));
+        assert!(saved.contains(&format!("\"path\": {path}")), "an absolute path of a saved workspace stays absolute: {saved}");
     }
 }

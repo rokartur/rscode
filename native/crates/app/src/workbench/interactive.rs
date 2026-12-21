@@ -426,6 +426,8 @@ impl Workbench {
         }
         let keybinding = self.input_hint_keybinding()?;
         let metrics = self.editor_metrics(input, window);
+        let hint = crate::nls::localize_key(Some("vs/workbench/contrib/interactive/browser/replInputHintContentWidget#emptyHintText"), "Press {0} to execute. ");
+        let (before, after) = hint.split_once("{0}").unwrap_or((&hint, ""));
         let italic = |text: &str| div().italic().child(text.to_owned());
         let placeholder = self.color("input.placeholderForeground");
         // keybindingLabel.css without styles (the widget passes none): a 1px border in the text color, no background.
@@ -445,11 +447,12 @@ impl Workbench {
                 .items_center()
                 .whitespace_nowrap()
                 .font_family(metrics.font_family)
+                .font_weight(metrics.font_weight)
                 .text_size(px(metrics.font_size))
                 .text_color(placeholder)
-                .child(italic("Press "))
+                .child(italic(before))
                 .child(div().flex().children(caps))
-                .child(italic(" to execute. ")),
+                .child(italic(after)),
         )
     }
 

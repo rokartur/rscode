@@ -143,25 +143,26 @@ fn a_workspace_unsupported_query_turns_specific_per_view() {
 
 #[test]
 fn a_store_filter_leaves_the_text_and_survives_a_sort_change() {
-    let query = Query::parse("@store:\"Zed Extensions\" toml @sort:installs");
-    assert_eq!((query.value.as_str(), query.store.as_str(), query.sort_by.as_str()), ("toml", "Zed Extensions", "installs"));
-    assert_eq!(query.to_string(), "toml @store:\"Zed Extensions\" @sort:installs");
-    assert_eq!(Query::parse("@STORE:Zed yaml").store, "Zed");
+    let query = Query::parse("@store:\"My Gallery\" toml @sort:installs");
+    assert_eq!((query.value.as_str(), query.store.as_str(), query.sort_by.as_str()), ("toml", "My Gallery", "installs"));
+    assert_eq!(query.to_string(), "toml @store:\"My Gallery\" @sort:installs");
+    assert_eq!(Query::parse("@STORE:mine yaml").store, "mine");
     assert_eq!(Query::parse(&store_filter("Open VSX")).store, "Open VSX");
 }
 
+/// The workbench reads `@store:` as the id an install records (`Workbench::parse_query`).
 #[test]
 fn an_installed_query_with_a_store_lists_the_extensions_installed_from_it() {
     let extensions = vec![
-        local("toml", json!({ "store": "Zed Extensions" }), false, 1, true),
-        local("yaml", json!({ "store": "Open VSX" }), false, 2, true),
+        local("toml", json!({ "store": "mine" }), false, 1, true),
+        local("yaml", json!({ "store": "open-vsx" }), false, 2, true),
         local("vsix", json!({}), false, 3, true),
     ];
     let names = |text: &str| {
         let query = Query::parse(text);
         filter_local(&extensions, &query, None, NOW, None).iter().map(|extension| extension.name().to_owned()).collect::<Vec<_>>()
     };
-    assert_eq!(names("@installed @store:\"zed extensions\""), ["toml"]);
+    assert_eq!(names("@installed @store:mine"), ["toml"]);
     assert_eq!(names("@installed @store:Nowhere"), Vec::<String>::new());
     assert_eq!(names("@installed").len(), 3);
 }
@@ -169,8 +170,32 @@ fn an_installed_query_with_a_store_lists_the_extensions_installed_from_it() {
 #[test]
 fn store_pages_merge_in_turns_or_by_install_count() {
     let gallery = |id: &str, installs: f64| GalleryExtension { id: id.into(), install_count: installs, ..GalleryExtension::default() };
-    let pages = || vec![vec![gallery("a.one", 5.), gallery("a.two", 50.)], vec![gallery("zed.one", 20.)], vec![gallery("b.one", 20.), gallery("b.two", 1.)]];
+    let pages = || vec![vec![gallery("a.one", 5.), gallery("a.two", 50.)], vec![gallery("c.one", 20.)], vec![gallery("b.one", 20.), gallery("b.two", 1.)]];
     let ids = |merged: Vec<GalleryExtension>| merged.into_iter().map(|extension| extension.id).collect::<Vec<_>>();
-    assert_eq!(ids(merge_store_pages(pages(), false)), ["a.one", "zed.one", "b.one", "a.two", "b.two"]);
-    assert_eq!(ids(merge_store_pages(pages(), true)), ["a.two", "zed.one", "b.one", "a.one", "b.two"]);
+    assert_eq!(ids(merge_store_pages(pages(), None)), ["a.one", "c.one", "b.one", "a.two", "b.two"]);
+    assert_eq!(ids(merge_store_pages(pages(), Some(exthost::stores::SortBy::InstallCount))), ["a.two", "c.one", "b.one", "a.one", "b.two"]);
+    assert_eq!(ids(merge_store_pages(pages(), Some(exthost::stores::SortBy::Title))), ["a.one", "a.two", "b.one", "b.two", "c.one"], "each store sorted its page by name");
+    let one_store = vec![vec![gallery("b.one", 1.), gallery("a.one", 2.)]];
+    assert_eq!(ids(merge_store_pages(one_store, Some(exthost::stores::SortBy::Title))), ["b.one", "a.one"], "one store's order is the store's");
+}
+
+#[test]
+fn installed_order_sorts_multiple_language_packs_without_panicking() {
+    let language_pack = |name: &str| local(name, json!({ "contributes": { "localizations": [{ "languageId": name }] } }), false, 0, false);
+    let mut extensions = vec![
+        local("disabled-extension", json!({}), false, 0, false),
+        language_pack("lang-zh"),
+        local("enabled-extension", json!({}), false, 0, true),
+        language_pack("lang-de"),
+        language_pack("lang-fr"),
+    ];
+    let query = Query::parse("@installed");
+    let ordered: Vec<String> = filter_local(&extensions, &query, None, NOW, None).iter().map(|extension| extension.name().to_owned()).collect();
+    assert_eq!(ordered, ["enabled-extension", "lang-de", "lang-fr", "lang-zh", "disabled-extension"]);
+
+    // More than 20 entries in one group reaches driftsort's total-order check.
+    extensions.extend((0..25).rev().map(|index| language_pack(&format!("pack-{index:02}"))));
+    let ordered = filter_local(&extensions, &query, None, NOW, None);
+    assert_eq!(ordered.last().map(|extension| extension.name()), Some("disabled-extension"));
+    assert_eq!(ordered.len(), extensions.len());
 }

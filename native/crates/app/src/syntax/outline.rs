@@ -29,7 +29,7 @@ const EVENT: u64 = 23;
 const OPERATOR: u64 = 24;
 const TYPE_PARAMETER: u64 = 25;
 
-/// A context word's kind (docs/zed-extensions.md, "Outline").
+/// A context word's kind (docs/tree-sitter.md, "Zed grammars and outline").
 const CONTEXT_KINDS: [(&str, u64); 37] = [
     ("case", ENUM_MEMBER),
     ("class", CLASS),

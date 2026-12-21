@@ -1,10 +1,10 @@
 //! TextMate against tree-sitter on one large TypeScript file (upstream's `textModel.ts` repeated to 50,000 lines),
-//! and Zed's TOML grammar on a large TOML file, each engine driven as `app/src/syntax.rs` drives it: the first
-//! colored lines of a file just opened, the whole file tokenized in the background, and one keystroke tokenized
-//! again (docs/performance.md, "Tokenization benchmark").
+//! each engine driven as `app/src/syntax.rs` drives it: the first colored lines of a file just opened, the whole
+//! file tokenized in the background, and one keystroke tokenized again (docs/performance.md, "Tokenization
+//! benchmark").
 //!
 //! `cd native && timeout 300 cargo gc bench -p treesitter --bench tokenization -- <filter>`;
-//! `TOKENIZATION_MEMORY=textmate|tree-sitter|toml` prints instead what one engine holds for the file.
+//! `TOKENIZATION_MEMORY=textmate|tree-sitter` prints instead what one engine holds for the file.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,9 +18,9 @@ use serde_json::Value;
 use textmate::{Registry, ScopeStack, State, Theme, Token};
 use treesitter::tree_sitter::Point;
 use treesitter::{
-    CaptureNames, ContentChange, Grammar, GrammarOptions, InjectionResolver, TextRange, TextSource,
-    TokenQuality, TokensUpdate, TreeSitterTokens, TreeSitterTree, chunk_range_changes,
-    load_language, range_tokens_as_updates, tokens_with_metadata,
+    ContentChange, Grammar, GrammarOptions, TextBuffer, TextRange, TextSource, TokenQuality,
+    TokensUpdate, TreeSitterTokens, TreeSitterTree, chunk_range_changes, load_language,
+    range_tokens_as_updates, tokens_with_metadata,
 };
 
 #[global_allocator]
@@ -33,12 +33,6 @@ const EDITED_LINE: usize = 25_000;
 
 fn upstream(path: &str) -> PathBuf {
     Path::new(UPSTREAM).join(path)
-}
-
-fn fixture(path: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../port/fixtures/zed-toml")
-        .join(path)
 }
 
 fn read(path: &Path) -> String {
@@ -55,53 +49,9 @@ fn typescript_file() -> String {
     repeated(&upstream("src/vs/editor/common/model/textModel.ts"))
 }
 
-fn toml_file() -> String {
-    repeated(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock"))
-}
-
-fn strict_json(source: &str) -> String {
-    let mut out = String::with_capacity(source.len());
-    let mut chars = source.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                out.push(c);
-                while let Some(c) = chars.next() {
-                    out.push(c);
-                    match c {
-                        '\\' => out.extend(chars.next()),
-                        '"' => break,
-                        _ => {}
-                    }
-                }
-            }
-            '/' if chars.peek() == Some(&'/') => while chars.next_if(|&c| c != '\n').is_some() {},
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                while let Some(c) = chars.next() {
-                    if c == '*' && chars.next_if_eq(&'/').is_some() {
-                        break;
-                    }
-                }
-            }
-            ']' | '}' => {
-                let kept = out.trim_end().len();
-                if out[..kept].ends_with(',') {
-                    out.truncate(kept - 1);
-                }
-                out.push(c);
-            }
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
 fn theme_rules(file: &str, rules: &mut Vec<Value>) {
-    let theme: Value = serde_json::from_str(&strict_json(&read(&upstream(&format!(
-        "extensions/theme-defaults/themes/{file}"
-    )))))
-    .unwrap();
+    let text = read(&upstream(&format!("extensions/theme-defaults/themes/{file}")));
+    let theme = config::json::parse(&text, &mut Vec::new(), Default::default()).unwrap();
     if let Some(include) = theme["include"].as_str() {
         theme_rules(include.trim_start_matches("./"), rules);
     }
@@ -199,134 +149,23 @@ fn lines_of(text: &str) -> Vec<String> {
     text.lines().map(str::to_string).collect()
 }
 
-struct Languages {
-    regex: Arc<Grammar>,
-}
-
-impl InjectionResolver for Languages {
-    fn resolve(&self, name: &str) -> Option<Arc<Grammar>> {
-        name.eq_ignore_ascii_case("regex")
-            .then(|| self.regex.clone())
-    }
-}
-
-struct GrammarFiles {
-    base_scope: Option<&'static str>,
-    capture_names: CaptureNames,
-    highlights: PathBuf,
-    injections: Option<PathBuf>,
-    language_id: &'static str,
-    name: &'static str,
-    wasm: PathBuf,
-}
-
-fn vscode_grammar(name: &'static str, injections: bool) -> GrammarFiles {
-    let queries = upstream("src/vs/editor/common/languages");
-    GrammarFiles {
-        base_scope: None,
-        capture_names: CaptureNames::Scopes,
-        highlights: queries.join(format!("highlights/{name}.scm")),
-        injections: injections.then(|| queries.join(format!("injections/{name}.scm"))),
-        language_id: name,
-        name,
-        wasm: upstream(&format!(
-            "node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-{name}.wasm"
-        )),
-    }
-}
-
-fn zed_toml_grammar() -> GrammarFiles {
-    GrammarFiles {
-        base_scope: Some("source.toml"),
-        capture_names: CaptureNames::Zed,
-        highlights: fixture("highlights.scm"),
-        injections: Some(fixture("injections.scm")),
-        language_id: "toml",
-        name: "toml",
-        wasm: fixture("toml.wasm"),
-    }
-}
-
-fn load(files: &GrammarFiles, encoded_language_id: u32) -> Arc<Grammar> {
-    let wasm = std::fs::read(&files.wasm).unwrap();
-    let injections = files.injections.as_deref().map(read);
+fn typescript_grammar() -> Arc<Grammar> {
+    let wasm = std::fs::read(upstream(
+        "node_modules/@vscode/tree-sitter-wasm/wasm/tree-sitter-typescript.wasm",
+    ))
+    .unwrap();
+    let highlights = read(&upstream(
+        "src/vs/editor/common/languages/highlights/typescript.scm",
+    ));
     Arc::new(
         Grammar::new(GrammarOptions {
-            base_scope: files.base_scope,
-            capture_names: files.capture_names,
-            encoded_language_id,
-            highlights: &read(&files.highlights),
-            injections: injections.as_deref(),
-            language: load_language(files.name, &wasm).unwrap(),
-            language_id: files.language_id,
+            encoded_language_id: 1,
+            highlights: &highlights,
+            language: load_language("typescript", &wasm).unwrap(),
+            language_id: "typescript",
         })
         .unwrap(),
     )
-}
-
-struct Mirror {
-    line_starts: Vec<usize>,
-    text: String,
-}
-
-impl Mirror {
-    fn new(text: String) -> Self {
-        let mut line_starts = vec![0];
-        line_starts.extend(text.match_indices('\n').map(|(index, _)| index + 1));
-        Mirror { line_starts, text }
-    }
-
-    fn line_end(&self, row: usize) -> usize {
-        self.line_starts
-            .get(row + 1)
-            .map_or(self.text.len(), |next| next - 1)
-    }
-
-    fn apply(&mut self, change: &ContentChange) {
-        let start = change.range_offset;
-        self.text
-            .replace_range(start..start + change.range_length, &change.text);
-        let shift = change.text.len() as isize - change.range_length as isize;
-        for line_start in &mut self.line_starts[change.range.start.row + 1..] {
-            *line_start = line_start.wrapping_add_signed(shift);
-        }
-    }
-}
-
-impl TextSource for Mirror {
-    fn len(&self) -> usize {
-        self.text.len()
-    }
-
-    fn line_count(&self) -> usize {
-        self.line_starts.len()
-    }
-
-    fn line_length(&self, row: usize) -> usize {
-        self.line_end(row) - self.line_starts[row]
-    }
-
-    fn line_content(&self, row: usize) -> &str {
-        &self.text[self.line_starts[row]..self.line_end(row)]
-    }
-
-    fn offset_at(&self, position: Point) -> usize {
-        let row = position.row.min(self.line_starts.len() - 1);
-        (self.line_starts[row] + position.column).min(self.text.len())
-    }
-
-    fn position_at(&self, offset: usize) -> Point {
-        let row = self.line_starts.partition_point(|&start| start <= offset) - 1;
-        Point::new(row, offset - self.line_starts[row])
-    }
-
-    fn chunk_at(&self, offset: usize) -> &[u8] {
-        self.text.as_bytes().get(offset..).unwrap_or_default()
-    }
-
-    fn eol(&self) -> &str {
-        "\n"
-    }
 }
 
 #[derive(Default)]
@@ -349,7 +188,7 @@ impl ScopeSets {
 }
 
 struct TreeSitterDocument {
-    mirror: Mirror,
+    mirror: TextBuffer,
     scope_sets: ScopeSets,
     tokens: TreeSitterTokens,
     tree: TreeSitterTree,
@@ -357,10 +196,9 @@ struct TreeSitterDocument {
 }
 
 impl TreeSitterDocument {
-    fn open(grammar: &Arc<Grammar>, languages: Option<&Arc<Languages>>, text: &str) -> Self {
-        let mirror = Mirror::new(text.to_string());
-        let resolver = languages.map(|languages| languages.clone() as Arc<dyn InjectionResolver>);
-        let tree = TreeSitterTree::new(grammar.clone(), None, 1, resolver).unwrap();
+    fn open(grammar: &Arc<Grammar>, text: &str) -> Self {
+        let mirror = TextBuffer::new(text);
+        let tree = TreeSitterTree::new(grammar.clone(), 1).unwrap();
         let mut document = TreeSitterDocument {
             tokens: TreeSitterTokens::new(mirror.len(), 1, 0),
             mirror,
@@ -379,13 +217,13 @@ impl TreeSitterDocument {
             .offset_at(Point::new(last, self.mirror.line_length(last)));
         let guessed = self
             .tree
-            .force_parse_and_tokenize_content(&self.mirror, 0, &self.mirror.text[..end_offset])
+            .force_parse_and_tokenize_content(&self.mirror, 0, &self.mirror.text()[..end_offset])
             .unwrap();
         let scope_sets = &mut self.scope_sets;
         let tokens = tokens_with_metadata(&guessed.tokens, |scopes, _, brackets| {
             scope_sets.id(scopes, brackets)
         });
-        let updates = range_tokens_as_updates(0, &tokens, Some(guessed.prefix_length));
+        let updates = range_tokens_as_updates(0, &tokens, None);
         let last = updates.last().unwrap();
         let old_range_length = last.start_offset_inclusive + last.length;
         self.tokens.update_tokens_in_store(
@@ -399,7 +237,7 @@ impl TreeSitterDocument {
     }
 
     fn parse_and_tokenize(&mut self) -> usize {
-        let update = self.tree.parse(&self.mirror, self.version).unwrap();
+        let update = self.tree.parse(&self.mirror, self.version).unwrap().unwrap();
         let chunks = chunk_range_changes(&update.ranges, &self.mirror);
         for chunk in &chunks {
             let tokens = update
@@ -448,7 +286,7 @@ impl TreeSitterDocument {
         };
         self.version += 1;
         self.tree
-            .handle_content_change(std::slice::from_ref(&change), self.version, None);
+            .handle_content_change(std::slice::from_ref(&change), self.version);
         self.mirror.apply(&change);
         self.tokens
             .handle_content_changed(&[change], self.version, self.mirror.len());
@@ -458,8 +296,9 @@ impl TreeSitterDocument {
     fn colored_tokens(&self, theme: &Theme) -> usize {
         (0..VIEWPORT_LINES)
             .flat_map(|row| {
-                let start = self.mirror.line_starts[row];
-                self.tokens.get_tokens(start, self.mirror.line_end(row))
+                let start = self.mirror.offset_at(Point::new(row, 0));
+                self.tokens
+                    .get_tokens(start, start + self.mirror.line_length(row))
             })
             .skip(1)
             .step_by(2)
@@ -472,10 +311,7 @@ impl TreeSitterDocument {
 }
 
 struct Fixture {
-    languages: Arc<Languages>,
     theme: Theme,
-    toml: Arc<Grammar>,
-    toml_text: String,
     typescript: Arc<Grammar>,
     typescript_text: String,
 }
@@ -483,13 +319,8 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         Fixture {
-            languages: Arc::new(Languages {
-                regex: load(&vscode_grammar("regex", false), 2),
-            }),
             theme: dark_modern(),
-            toml: load(&zed_toml_grammar(), 3),
-            toml_text: toml_file(),
-            typescript: load(&vscode_grammar("typescript", true), 1),
+            typescript: typescript_grammar(),
             typescript_text: typescript_file(),
         }
     }
@@ -525,47 +356,17 @@ fn first_colored_lines(c: &mut Criterion<BenchMeasurement>, fixture: &Fixture) {
     let report = MetricReport::new();
     group.bench_function("typescript/tree-sitter", |b| {
         report.iter(b, || {
-            let document = TreeSitterDocument::open(
-                &fixture.typescript,
-                Some(&fixture.languages),
-                &fixture.typescript_text,
-            );
+            let document = TreeSitterDocument::open(&fixture.typescript, &fixture.typescript_text);
             assert!(document.colored_tokens(&fixture.theme) > 0);
             document
         })
     });
     report.print("  ");
     let report = MetricReport::new();
-    group.bench_function("typescript/tree-sitter, grammar not loaded", |b| {
-        report.iter(b, || {
-            let grammar = load(&vscode_grammar("typescript", true), 1);
-            let document = TreeSitterDocument::open(
-                &grammar,
-                Some(&fixture.languages),
-                &fixture.typescript_text,
-            );
-            assert!(document.colored_tokens(&fixture.theme) > 0);
-            document
-        })
-    });
-    report.print("  ");
-    let report = MetricReport::new();
-    group.bench_function("toml/tree-sitter (Zed)", |b| {
-        report.iter(b, || {
-            let document = TreeSitterDocument::open(&fixture.toml, None, &fixture.toml_text);
-            assert!(document.colored_tokens(&fixture.theme) > 0);
-            document
-        })
-    });
-    report.print("  ");
-    let report = MetricReport::new();
-    group.bench_function("toml/tree-sitter (Zed), grammar not loaded", |b| {
-        report.iter(b, || {
-            let grammar = load(&zed_toml_grammar(), 3);
-            let document = TreeSitterDocument::open(&grammar, None, &fixture.toml_text);
-            assert!(document.colored_tokens(&fixture.theme) > 0);
-            document
-        })
+    // The load alone: a document per new `Language` would pile up its instances in the pooled parsers' stores, where
+    // the app loads each grammar once.
+    group.bench_function("typescript/tree-sitter, grammar load", |b| {
+        report.iter(b, typescript_grammar)
     });
     report.print("  ");
     group.finish();
@@ -592,21 +393,8 @@ fn whole_file(c: &mut Criterion<BenchMeasurement>, fixture: &Fixture) {
     let report = MetricReport::new();
     group.bench_function("typescript/tree-sitter", |b| {
         report.iter(b, || {
-            let mut document = TreeSitterDocument::open(
-                &fixture.typescript,
-                Some(&fixture.languages),
-                &fixture.typescript_text,
-            );
-            assert!(document.parse_and_tokenize() > 50);
-            assert!(document.tokens.has_tokens(Some((0, document.mirror.len()))));
-            document
-        })
-    });
-    report.print("  ");
-    let report = MetricReport::new();
-    group.bench_function("toml/tree-sitter (Zed)", |b| {
-        report.iter(b, || {
-            let mut document = TreeSitterDocument::open(&fixture.toml, None, &fixture.toml_text);
+            let mut document =
+                TreeSitterDocument::open(&fixture.typescript, &fixture.typescript_text);
             assert!(document.parse_and_tokenize() > 50);
             assert!(document.tokens.has_tokens(Some((0, document.mirror.len()))));
             document
@@ -634,49 +422,33 @@ fn keystroke(c: &mut Criterion<BenchMeasurement>, fixture: &Fixture) {
         })
     });
     report.print("  ");
-    for (name, grammar, languages, text) in [
-        (
-            "typescript/tree-sitter",
-            &fixture.typescript,
-            Some(&fixture.languages),
-            &fixture.typescript_text,
-        ),
-        (
-            "toml/tree-sitter (Zed)",
-            &fixture.toml,
-            None,
-            &fixture.toml_text,
-        ),
-    ] {
-        let report = MetricReport::new();
-        let mut document = TreeSitterDocument::open(grammar, languages, text);
-        document.parse_and_tokenize();
-        let first = document.type_at_line_start(true) + document.type_at_line_start(false);
-        let chunks = document.type_at_line_start(true) + document.type_at_line_start(false);
-        eprintln!(
-            "{name}: {first} chunks tokenized again for the first two keystrokes, {chunks} for the next two"
-        );
-        let mut insert = true;
-        group.bench_function(name, |b| {
-            report.iter(b, || {
-                let chunks = document.type_at_line_start(insert);
-                insert = !insert;
-                chunks
-            })
-        });
-        report.print("  ");
-        assert!(document.tokens.has_tokens(Some((0, document.mirror.len()))));
-    }
+    let report = MetricReport::new();
+    let mut document = TreeSitterDocument::open(&fixture.typescript, &fixture.typescript_text);
+    document.parse_and_tokenize();
+    let first = document.type_at_line_start(true) + document.type_at_line_start(false);
+    let chunks = document.type_at_line_start(true) + document.type_at_line_start(false);
+    eprintln!(
+        "typescript/tree-sitter: {first} chunks tokenized again for the first two keystrokes, {chunks} for the next two"
+    );
+    let mut insert = true;
+    group.bench_function("typescript/tree-sitter", |b| {
+        report.iter(b, || {
+            let chunks = document.type_at_line_start(insert);
+            insert = !insert;
+            chunks
+        })
+    });
+    report.print("  ");
+    assert!(document.tokens.has_tokens(Some((0, document.mirror.len()))));
     group.finish();
 }
 
 fn resident_kib() -> i64 {
-    let status = read(Path::new("/proc/self/status"));
-    let line = status
-        .lines()
-        .find(|line| line.starts_with("VmRSS:"))
+    let output = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
         .unwrap();
-    line.split_whitespace().nth(1).unwrap().parse().unwrap()
+    String::from_utf8(output.stdout).unwrap().trim().parse().unwrap()
 }
 
 fn live_bytes() -> i64 {
@@ -684,10 +456,7 @@ fn live_bytes() -> i64 {
 }
 
 fn memory(engine: &str) {
-    let text = match engine {
-        "toml" => toml_file(),
-        _ => typescript_file(),
-    };
+    let text = typescript_file();
     let lines = lines_of(&text);
     let (resident, live) = (resident_kib(), live_bytes());
     let held: Box<dyn std::any::Any> = match engine {
@@ -698,21 +467,13 @@ fn memory(engine: &str) {
             tokenize_lines(&grammar, &lines, &mut tokens, usize::MAX);
             Box::new((registry, grammar, tokens))
         }
-        "tree-sitter" | "toml" => {
-            let (grammar, languages) = match engine {
-                "toml" => (load(&zed_toml_grammar(), 3), None),
-                _ => (
-                    load(&vscode_grammar("typescript", true), 1),
-                    Some(Arc::new(Languages {
-                        regex: load(&vscode_grammar("regex", false), 2),
-                    })),
-                ),
-            };
-            let mut document = TreeSitterDocument::open(&grammar, languages.as_ref(), &text);
+        "tree-sitter" => {
+            let grammar = typescript_grammar();
+            let mut document = TreeSitterDocument::open(&grammar, &text);
             document.parse_and_tokenize();
-            Box::new((grammar, languages, document))
+            Box::new((grammar, document))
         }
-        _ => panic!("TOKENIZATION_MEMORY is textmate, tree-sitter or toml, not {engine}"),
+        _ => panic!("TOKENIZATION_MEMORY is textmate or tree-sitter, not {engine}"),
     };
     println!(
         "{engine}: {} lines, {} bytes: resident memory +{} KiB, live heap +{} KiB",

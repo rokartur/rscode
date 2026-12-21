@@ -14,18 +14,18 @@ fn entry(version: &str, timestamp: i64) -> Vec<u8> {
 }
 
 fn release(version: &str, product_version: &str, timestamp: i64) -> Vec<u8> {
-    json!({ "version": version, "productVersion": product_version, "timestamp": timestamp, "url": "VSRustium-darwin-arm64.zip", "sha256hash": "AB".repeat(32) }).to_string().into_bytes()
+    json!({ "version": version, "productVersion": product_version, "timestamp": timestamp, "url": "RSCode-darwin-arm64.zip", "sha256hash": "AB".repeat(32) }).to_string().into_bytes()
 }
 
-const FEED: &str = "https://github.com/rokartur/vsrustium/releases/latest/download/darwin-arm64.json";
+const FEED: &str = "https://github.com/rokartur/rscode/releases/latest/download/darwin-arm64.json";
 
 #[test]
 fn each_channel_has_its_feed_under_the_releases_url() {
-    let releases = "https://github.com/rokartur/vsrustium/releases";
+    let releases = "https://github.com/rokartur/rscode/releases";
     assert_eq!(feed_url(releases, "darwin-arm64", "latest"), FEED);
-    assert_eq!(feed_url(&format!("{releases}/"), "darwin-arm64", "pre-release"), "https://github.com/rokartur/vsrustium/releases/download/pre-release/darwin-arm64-prerelease.json");
-    assert_eq!(feed_url(releases, "darwin-x64", "latest"), "https://github.com/rokartur/vsrustium/releases/latest/download/darwin-x64.json");
-    assert_eq!(feed_url(releases, "darwin-x64", "pre-release"), "https://github.com/rokartur/vsrustium/releases/download/pre-release/darwin-x64-prerelease.json");
+    assert_eq!(feed_url(&format!("{releases}/"), "darwin-arm64", "pre-release"), "https://github.com/rokartur/rscode/releases/download/pre-release/darwin-arm64-prerelease.json");
+    assert_eq!(feed_url(releases, "darwin-x64", "latest"), "https://github.com/rokartur/rscode/releases/latest/download/darwin-x64.json");
+    assert_eq!(feed_url(releases, "darwin-x64", "pre-release"), "https://github.com/rokartur/rscode/releases/download/pre-release/darwin-x64-prerelease.json");
 }
 
 #[test]
@@ -50,7 +50,7 @@ fn a_higher_version_is_an_update_and_a_lower_one_never() {
 fn the_vscode_version_then_the_release_then_the_timestamp_decide() {
     let on = |version: &str, release: u64, timestamp: i64| Build { version: semver::Version::parse(version).unwrap(), release, commit: "aaaa".into(), timestamp };
     let offered = |release: Option<u64>, product_version: &str, timestamp: i64, build: &Build| {
-        let mut feed = json!({ "version": "bbbb", "productVersion": product_version, "timestamp": timestamp, "url": "VSRustium-darwin-arm64.zip", "sha256hash": "ab".repeat(32) });
+        let mut feed = json!({ "version": "bbbb", "productVersion": product_version, "timestamp": timestamp, "url": "RSCode-darwin-arm64.zip", "sha256hash": "ab".repeat(32) });
         if let Some(release) = release {
             feed["release"] = json!(release);
         }
@@ -84,7 +84,7 @@ fn a_release_that_is_not_a_non_negative_integer_is_refused() {
 #[test]
 fn a_later_build_is_an_update_with_its_zip_beside_the_feed() {
     let update = parse_feed(FEED, 200, &entry("bbbb", 2_000), &build()).unwrap().unwrap();
-    assert_eq!(update.url, "https://github.com/rokartur/vsrustium/releases/latest/download/VSRustium-darwin-arm64.zip");
+    assert_eq!(update.url, "https://github.com/rokartur/rscode/releases/latest/download/RSCode-darwin-arm64.zip");
     assert_eq!(update.sha256hash, "ab".repeat(32));
     assert_eq!((update.version.as_str(), update.product_version.as_str(), update.timestamp), ("bbbb", "1.148.0", 2_000));
 }
@@ -119,12 +119,12 @@ fn a_feed_without_a_sha256_or_with_a_plain_http_zip_is_refused() {
     feed["sha256hash"] = json!("abc");
     assert!(parse_feed(FEED, 200, feed.to_string().as_bytes(), &build()).is_err());
     feed["sha256hash"] = json!("ab".repeat(32));
-    feed["url"] = json!("http://example.com/VSRustium.zip");
+    feed["url"] = json!("http://example.com/RSCode.zip");
     assert!(parse_feed(FEED, 200, feed.to_string().as_bytes(), &build()).is_err());
-    feed["url"] = json!("file:///tmp/VSRustium.zip");
+    feed["url"] = json!("file:///tmp/RSCode.zip");
     assert!(parse_feed(FEED, 200, feed.to_string().as_bytes(), &build()).is_err());
     let local = parse_feed("http://127.0.0.1:8080/darwin-arm64.json", 200, &entry("bbbb", 2_000), &build()).unwrap().unwrap();
-    assert_eq!(local.url, "http://127.0.0.1:8080/VSRustium-darwin-arm64.zip");
+    assert_eq!(local.url, "http://127.0.0.1:8080/RSCode-darwin-arm64.zip");
 }
 
 /// Answers each request with the next reply, on 127.0.0.1: the releases URL and the requested paths.
@@ -153,11 +153,12 @@ fn service_with(config: Result<Config, DisablementReason>, cx: &mut gpui::TestAp
 }
 
 fn config(update_url: String, bundle: &std::path::Path) -> Config {
-    Config { update_url, build: build(), bundle: bundle.to_path_buf(), staging: bundle.with_file_name("staging") }
+    let platform = exthost::stores::CURRENT_TARGET_PLATFORM.to_owned();
+    Config { update_url, build: build(), bundle: bundle.to_path_buf(), staging: bundle.with_file_name("staging"), platform, in_place: cfg!(target_os = "macos") }
 }
 
 fn writable_bundle(name: &str) -> PathBuf {
-    let bundle = std::env::temp_dir().join(format!("vsrustium-service-{name}-{}/VSRustium.app", std::process::id()));
+    let bundle = std::env::temp_dir().join(format!("rscode-service-{name}-{}/RSCode.app", std::process::id()));
     std::fs::create_dir_all(&bundle).unwrap();
     bundle
 }
@@ -208,7 +209,7 @@ fn an_explicit_check_without_an_update_says_so_once(cx: &mut gpui::TestAppContex
 #[cfg(target_os = "macos")]
 fn a_read_only_bundle_fails_the_check_with_squirrels_message_when_explicit(cx: &mut gpui::TestAppContext) {
     let bundle = PathBuf::from("/System/Applications/Calculator.app");
-    let (service, events) = service_with(Ok(Config { update_url: "http://127.0.0.1:9".into(), build: build(), bundle, staging: std::env::temp_dir().join("vsrustium-service-unused") }), cx);
+    let (service, events) = service_with(Ok(Config { bundle, staging: std::env::temp_dir().join("rscode-service-unused"), ..config("http://127.0.0.1:9".into(), std::path::Path::new("/unused")) }), cx);
     service.update(cx, |service, cx| {
         service.reconfigure("manual", "latest", cx);
         service.check_for_updates(false, cx);
@@ -310,8 +311,8 @@ fn a_deferred_download_starts_once_the_connection_is_not_metered(cx: &mut gpui::
 }
 
 #[gpui::test]
-#[cfg(target_os = "linux")]
-fn an_update_found_on_linux_waits_and_download_opens_its_link(cx: &mut gpui::TestAppContext) {
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn an_update_found_on_linux_waits_and_download_opens_the_download_page(cx: &mut gpui::TestAppContext) {
     let bundle = writable_bundle("linux-download");
     let body = String::from_utf8(release("bbbb", "1.149.0", 2_000)).unwrap();
     let reply: &'static str = Box::leak(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_boxed_str());
@@ -322,10 +323,44 @@ fn an_update_found_on_linux_waits_and_download_opens_its_link(cx: &mut gpui::Tes
         service.check_for_updates(true, cx);
     });
     cx.run_until_parked();
-    let State::AvailableForDownload { update } = service.read_with(cx, |service, _| service.state().clone()) else { panic!("no update found") };
+    assert_eq!(service.read_with(cx, |service, _| service.state().type_name()), "available for download");
     service.update(cx, |service, cx| service.download_update(true, cx));
-    assert_eq!(cx.opened_url(), Some(update.url));
+    // port/product.json `downloadUrl`: the feed's archive would not upgrade a .deb, .rpm or AppImage install.
+    assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/rokartur/rscode/releases/latest"));
     assert_eq!(service.read_with(cx, |service, _| service.state().type_name()), "idle");
+}
+
+/// updateService.win32.ts on a user setup install: the `-user` feed, the setup downloaded into the cache folder and
+/// checked against the feed's hash, then Ready.
+#[gpui::test]
+#[cfg(windows)]
+fn a_user_setup_install_downloads_the_setup_of_its_feed(cx: &mut gpui::TestAppContext) {
+    use sha2::Digest;
+    let bundle = writable_bundle("user-setup");
+    let setup = "MZ the next setup";
+    let hash: String = sha2::Sha256::digest(setup).iter().map(|byte| format!("{byte:02x}")).collect();
+    let feed = json!({ "version": "bbbb", "productVersion": "1.149.0", "timestamp": 2_000, "url": "RSCodeUserSetup.exe", "sha256hash": hash }).to_string();
+    let reply = |body: &str| -> &'static str { Box::leak(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_boxed_str()) };
+    let (url, paths) = serve(Box::leak(Box::new([reply(&feed), reply(setup)])));
+    let platform = format!("{}-user", exthost::stores::CURRENT_TARGET_PLATFORM);
+    let (service, _) = service_with(Ok(Config { platform: platform.clone(), in_place: true, ..config(url, &bundle) }), cx);
+    service.update(cx, |service, cx| {
+        service.reconfigure("manual", "latest", cx);
+        service.check_for_updates(true, cx);
+    });
+    // curl runs in real time; the progress timer on the test clock.
+    for _ in 0..200 {
+        cx.executor().advance_clock(PROGRESS_INTERVAL);
+        cx.run_until_parked();
+        if service.read_with(cx, |service, _| matches!(service.state(), State::Ready { .. })) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let State::Ready { app, .. } = service.read_with(cx, |service, _| service.state().clone()) else { panic!("not ready") };
+    assert_eq!(app, bundle.with_file_name("staging").join("RSCodeSetup-bbbb.exe"));
+    assert_eq!(std::fs::read_to_string(&app).unwrap(), setup);
+    assert_eq!(paths.try_iter().collect::<Vec<_>>(), [format!("/latest/download/{platform}.json"), "/latest/download/RSCodeUserSetup.exe".to_owned()]);
 }
 
 #[gpui::test]
@@ -347,6 +382,10 @@ fn restart_starts_only_from_ready_and_a_veto_puts_ready_back(cx: &mut gpui::Test
 #[test]
 fn the_content_length_is_the_last_responses() {
     assert_eq!(content_length("HTTP/1.1 302 Found\r\ncontent-length: 0\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1234\r\n\r\n"), Some(1234));
+    let redirect = "HTTP/1.1 302 Found\r\nContent-Length: 32\r\n\r\n";
+    for final_response in ["", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 1"] {
+        assert_eq!(content_length(&format!("{redirect}{final_response}")), None);
+    }
     assert_eq!(content_length(""), None);
 }
 

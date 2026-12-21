@@ -452,7 +452,7 @@
 		"workbench.action.compareEditor.openSide": "Open Active Diff Side",
 		"workbench.action.compareEditor.nextChange": "Go to Next Change",
 		"workbench.action.compareEditor.previousChange": "Go to Previous Change",
-		"toggle.diff.renderSideBySide": "Compare: Toggle Inline View",
+		"toggle.diff.renderSideBySide": "Changes: Toggle Preferred Diff View",
 		"workbench.action.compareEditor.swapSides": "Compare: Swap Left and Right Editor Side",
 		"workbench.action.toggleEditorGroupLock": "View: Toggle Editor Group Lock",
 		"workbench.action.lockEditorGroup": "View: Lock Editor Group",
@@ -664,6 +664,7 @@
 		"agentSessions.showAgentSessionsSidebar": "Chat Agent Sessions: Show Agent Sessions Sidebar",
 		"agentSessions.hideAgentSessionsSidebar": "Chat Agent Sessions: Hide Agent Sessions Sidebar",
 		"agentSessions.toggleAgentSessionsSidebar": "Chat Agent Sessions: Toggle Agent Sessions Sidebar",
+		"workbench.action.chat.resetConnectorSuggestions": "Chat: Reset Connector Suggestions",
 		"aiCustomization.openManagementEditor": "Chat: Open Customizations",
 		"chat.pet.developer.unlockAllAchievements": "Developer: Unlock All Pet Achievements",
 		"chat.pet.developer.resetAchievements": "Developer: Reset Pet Achievements",
@@ -793,6 +794,10 @@
 		"workbench.action.chat.addPluginMarketplace": "Chat: Add Plugin Marketplace",
 		"workbench.action.chat.managePluginMarketplaces": "Chat: Manage Plugin Marketplaces",
 		"chat.configureToolSets": "Chat: Configure Tool Sets...",
+		"chat.nextActionPrediction.openSettings": "Next Action Prediction: Open Settings",
+		"workbench.action.chat.planAwareness.focusMoment": "Chat: Focus Copilot Plan Suggestion",
+		"workbench.action.chat.planAwareness.useCopilotFromCustomization": "Chat: Use Copilot",
+		"workbench.action.chat.planAwareness.preview": "Developer: Preview Copilot Plan Suggestion...",
 		"workbench.action.chat.exportAgentHostDebugLogs": "Developer: Export Agent Host Debug Logs...",
 		"workbench.action.chat.openAgentHostSettings": "Open Host Settings",
 		"workbench.action.chat.connectMissionControlEnvironment": "Connect to Environment...",
@@ -821,11 +826,31 @@
 		"workbench.mcp.openWorkspaceFolderMcpJson": "MCP: Open Workspace Folder MCP Configuration",
 		"workbench.mcp.showInstalledServers": "MCP: Show Installed Servers",
 		"workbench.mcp.browseResources": "MCP: Browse Resources...",
+		"sessions.inbox.editPriorities": "Agents: Edit Inbox Priorities...",
+		"sessions.inbox.hidePrioritiesHint": "Agents: Hide Inbox Priorities Hint",
+		"sessions.workspaces.new": "Chat: New Workspace...",
+		"sessions.workspaces.edit": "Chat: Edit Workspace...",
+		"sessions.workspaces.openInEditor": "Chat: Open Workspace in Editor Window...",
+		"sessions.workspaces.remove": "Chat: Remove Workspace...",
+		"sessions.groups.new": "Chat: New Group...",
+		"workbench.action.chatWindow.showChatOnly": "Agents: Show Chat Only",
+		"workbench.action.chatWindow.showEditorOnly": "Agents: Show Editor Only",
+		"workbench.action.chatWindow.showEditorAboveChat": "Agents: Show Chat and Editor Stacked",
+		"workbench.action.chatWindow.showSideBySide": "Agents: Show Chat and Editor Side by Side",
+		"workbench.action.chatWindow.toggleChat": "Agents: Show Chat",
+		"workbench.action.chatWindow.toggleEditor": "Agents: Show Editor",
+		"workbench.action.chatWindow.toggleArrangement": "Agents: Stacked",
+		"workbench.action.chatWindow.toggleConversation": "Agents: Toggle Chat Conversation",
+		"workbench.action.chatWindow.resetLayout": "Developer: Reset Chat Window Layout",
 		"workbench.action.chat.changeAgentSessionsBackground": "Chat: Set Background...",
 		"workbench.action.chat.changeAgentSessionsBackgroundLayout": "Chat: Change Background Layout...",
 		"workbench.action.chat.toggleAgentSessionsBackgroundTint": "Chat: Tint Window to Match Background",
 		"sessions.chat.manageAgentSessionWorktrees": "Chat: Open Worktree Cleanup",
 		"sessions.chat.disableSessionStorageCleanupSuggestions": "Chat: Disable Session Storage Cleanup Suggestions",
+		"workbench.action.chat.showChatIn.chatPanel": "Chat: Show Chat in Chat Panel",
+		"workbench.action.chat.showChatIn.chatArea": "Chat: Show Chat in Chat Area",
+		"workbench.action.chat.showChatIn.editorArea": "Chat: Show Chat in Editor Area",
+		"sessions.ports.forward": "Agents: Forward a Port...",
 		"interactive.input.focus": "Interactive Window: Focus Input Editor",
 		"interactive.history.focus": "Interactive Window: Focus History",
 		"workbench.debug.panel.action.clearReplAction": "Clear Console",
@@ -956,6 +981,12 @@
 		"multiDiffEditor.collapseAll": "Collapse All Diffs",
 		"multiDiffEditor.expandAll": "Expand All Diffs",
 		"multiDiffEditor.openLayoutDebug": "Developer: Open Multi Diff Editor Layout Debug State",
+		"workbench.action.switchLayout": "View: Switch Layout...",
+		"workbench.action.switchToDefaultLayout": "View: Switch to Default Layout",
+		"workbench.action.newLayout": "View: New Layout...",
+		"workbench.action.saveLayout": "View: Save Layout",
+		"workbench.action.renameLayout": "View: Rename Layout...",
+		"workbench.action.deleteLayout": "View: Delete Layout...",
 		"editor.action.nextCommentedRangeAction": "Comments: Go to Next Commented Range",
 		"editor.action.previousCommentedRangeAction": "Comments: Go to Previous Commented Range",
 		"editor.action.nextCommentingRange": "Comments: Go to Next Commenting Range",
@@ -1157,6 +1188,7 @@
 		"signals.sounds.help": "Help: List Signal Sounds",
 		"accessibility.announcement.help": "Help: List Signal Announcements",
 		"workbench.action.configureMeteredConnection": "Configure Metered Connection",
+		"workbench.action.showAiToolUsageProfile": "Developer: Show AI Tool Usage Profile",
 		"workbench.action.zoomIn": "View: Zoom In",
 		"workbench.action.zoomOut": "View: Zoom Out",
 		"workbench.action.zoomReset": "View: Reset Zoom",
@@ -1290,6 +1322,7 @@
 		"workbench.debug.action.focusBreakpointsView": "Run and Debug: Focus on Breakpoints View",
 		"workbench.view.debug": "View: Show Run and Debug",
 		"workbench.view.remote": "View: Show Remote Explorer",
+		"workbench.view.sessionPorts.focus": "Agent Ports: Focus on Agent Ports View",
 		"workbench.panel.testResults.view.focus": "Test Results: Focus on Test Results View",
 		"refactorPreview.focus": "Refactor Preview: Focus on Refactor Preview View",
 		"refactorPreview": "View: Toggle Refactor Preview",
@@ -1348,6 +1381,14 @@
 		"notifications.focusToasts": "Notifications: Focus Notification Toast",
 		"workbench.files.action.focusOpenEditorsView": "Explorer: Focus on Open Editors View",
 		"workbench.explorer.fileView.focus": "Explorer: Focus on No Folder Opened View",
+		"workbench.view.extension.references-view": "View: Show References",
+		"jsBrowserBreakpoints.focus": "Run and Debug: Focus on Browser Options View",
+		"jsExcludedCallers.focus": "Run and Debug: Focus on Excluded Callers View",
+		"jsDebugNetworkTree.focus": "Run and Debug: Focus on Network View",
+		"npm.focus": "Explorer: Focus on NPM Scripts View",
+		"references-view.tree.focus": "References: Focus on Reference Search Results View",
+		"workbench.action.openRemoteSettings": "Preferences: Open Remote Settings (vscode-remote)",
+		"workbench.action.openRemoteSettingsFile": "Preferences: Open Remote Settings (JSON) (vscode-remote)",
 		"workbench.action.terminal.newWithProfile": "Create New Terminal (With Profile)",
 		"workbench.action.showTelemetry": "Developer: Show Telemetry",
 		"aiCustomization.generateDebugReport": "Developer: Generate Customization Debug Report",
@@ -1421,14 +1462,6 @@
 		"workbench.views.mcp.installed.focus": "Extensions: Focus on MCP Servers - Installed View",
 		"workbench.views.mcp.marketplace.focus": "Extensions: Focus on MCP Servers View",
 		"workbench.action.showWindowLog": "Developer: Show Window Log",
-		"workbench.view.extension.references-view": "View: Show References",
-		"jsBrowserBreakpoints.focus": "Run and Debug: Focus on Browser Options View",
-		"jsExcludedCallers.focus": "Run and Debug: Focus on Excluded Callers View",
-		"jsDebugNetworkTree.focus": "Run and Debug: Focus on Network View",
-		"npm.focus": "Explorer: Focus on NPM Scripts View",
-		"references-view.tree.focus": "References: Focus on Reference Search Results View",
-		"workbench.action.openRemoteSettings": "Preferences: Open Remote Settings (vscode-remote)",
-		"workbench.action.openRemoteSettingsFile": "Preferences: Open Remote Settings (JSON) (vscode-remote)",
 		"workbench.action.output.addCompoundLog": "Output: Add Compound Log...",
 		"workbench.action.output.remove": "Output: Remove Output...",
 		"workbench.action.showOutputChannels": "Output: Show Output Channels...",
@@ -1444,11 +1477,11 @@
 		"_manageAccountPreferencesForExtension": "Accounts: Manage Extension Account Preferences...",
 		"_manageTrustedMCPServersForAccount": "Accounts: Manage Trusted MCP Servers For Account",
 		"workbench.action.removeDynamicAuthenticationProviders": "Authentication: Remove Dynamic Authentication Providers",
-		"workbench.editSessions.actions.resetAuth": "Cloud Changes: Turn off Cloud Changes...",
 		"workbench.extensions.action.openExtensionsFolder": "Developer: Open Extensions Folder",
 		"_workbench.extensions.action.cleanUpExtensionsFolder": "Developer: Cleanup Extensions Folder",
 		"workbench.action.openIssueReporter": "Help: Report Issue...",
 		"workbench.action.reportPerformanceIssueUsingReporter": "Help: Report Performance Issue...",
+		"workbench.editSessions.actions.resetAuth": "Cloud Changes: Turn off Cloud Changes...",
 		"workbench.extensions.installMissingDependencies": "Extensions: Install Missing Dependencies",
 		"workbench.action.toggleLockedScrolling": "View: Toggle Locked Scrolling Across Editors",
 		"workbench.action.configureLocale": "Configure Display Language",
@@ -2380,8 +2413,8 @@
 			"titleKey": "vs/workbench/browser/actions/workspaceCommands#addFolderToWorkspace",
 			"category": "Workspaces",
 			"categoryKey": "vs/workbench/browser/actions/workspaceActions#workspaces",
-			"when": "enterMultiRootWorkspaceSupport && !isSessionsWindow || !isSessionsWindow && workbenchState == 'workspace'",
-			"precondition": "enterMultiRootWorkspaceSupport && !isSessionsWindow || !isSessionsWindow && workbenchState == 'workspace'"
+			"when": "enterMultiRootWorkspaceSupport && !isSessionsWindow && workbenchMode != 'agents' || !isSessionsWindow && workbenchState == 'workspace' && workbenchMode != 'agents'",
+			"precondition": "enterMultiRootWorkspaceSupport && !isSessionsWindow && workbenchMode != 'agents' || !isSessionsWindow && workbenchState == 'workspace' && workbenchMode != 'agents'"
 		},
 		{
 			"id": "workbench.action.removeRootFolder",
@@ -2389,8 +2422,8 @@
 			"titleKey": "vs/workbench/browser/actions/workspaceActions#globalRemoveFolderFromWorkspace",
 			"category": "Workspaces",
 			"categoryKey": "vs/workbench/browser/actions/workspaceActions#workspaces",
-			"when": "enterMultiRootWorkspaceSupport && !isSessionsWindow && workspaceFolderCount != '0' || !isSessionsWindow && workbenchState == 'workspace' && workspaceFolderCount != '0'",
-			"precondition": "enterMultiRootWorkspaceSupport && !isSessionsWindow && workspaceFolderCount != '0' || !isSessionsWindow && workbenchState == 'workspace' && workspaceFolderCount != '0'"
+			"when": "enterMultiRootWorkspaceSupport && !isSessionsWindow && workbenchMode != 'agents' && workspaceFolderCount != '0' || !isSessionsWindow && workbenchState == 'workspace' && workbenchMode != 'agents' && workspaceFolderCount != '0'",
+			"precondition": "enterMultiRootWorkspaceSupport && !isSessionsWindow && workbenchMode != 'agents' && workspaceFolderCount != '0' || !isSessionsWindow && workbenchState == 'workspace' && workbenchMode != 'agents' && workspaceFolderCount != '0'"
 		},
 		{
 			"id": "workbench.action.files.openFile",
@@ -2441,8 +2474,8 @@
 			"titleKey": "vs/workbench/browser/actions/workspaceActions#openWorkspaceConfigFile",
 			"category": "Workspaces",
 			"categoryKey": "vs/workbench/browser/actions/workspaceActions#workspaces",
-			"when": "!isSessionsWindow && workbenchState == 'workspace'",
-			"precondition": "!isSessionsWindow && workbenchState == 'workspace'"
+			"when": "!isSessionsWindow && workbenchState == 'workspace' && workbenchMode != 'agents'",
+			"precondition": "!isSessionsWindow && workbenchState == 'workspace' && workbenchMode != 'agents'"
 		},
 		{
 			"id": "workbench.action.closeFolder",
@@ -2450,8 +2483,8 @@
 			"titleKey": "vs/workbench/browser/actions/workspaceActions#closeWorkspace",
 			"category": "Workspaces",
 			"categoryKey": "vs/workbench/browser/actions/workspaceActions#workspaces",
-			"when": "emptyWorkspaceSupport && !isSessionsWindow && workbenchState != 'empty'",
-			"precondition": "emptyWorkspaceSupport && !isSessionsWindow && workbenchState != 'empty'"
+			"when": "emptyWorkspaceSupport && !isSessionsWindow && workbenchMode != 'agents' && workbenchState != 'empty'",
+			"precondition": "emptyWorkspaceSupport && !isSessionsWindow && workbenchMode != 'agents' && workbenchState != 'empty'"
 		},
 		{
 			"id": "workbench.action.saveWorkspaceAs",
@@ -2459,8 +2492,8 @@
 			"titleKey": "vs/workbench/browser/actions/workspaceActions#saveWorkspaceAsAction",
 			"category": "Workspaces",
 			"categoryKey": "vs/workbench/browser/actions/workspaceActions#workspaces",
-			"when": "enterMultiRootWorkspaceSupport && !isSessionsWindow",
-			"precondition": "enterMultiRootWorkspaceSupport && !isSessionsWindow"
+			"when": "enterMultiRootWorkspaceSupport && !isSessionsWindow && workbenchMode != 'agents'",
+			"precondition": "enterMultiRootWorkspaceSupport && !isSessionsWindow && workbenchMode != 'agents'"
 		},
 		{
 			"id": "workbench.action.duplicateWorkspaceInNewWindow",
@@ -2468,8 +2501,8 @@
 			"titleKey": "vs/workbench/browser/actions/workspaceActions#duplicateWorkspaceInNewWindow",
 			"category": "Workspaces",
 			"categoryKey": "vs/workbench/browser/actions/workspaceActions#workspaces",
-			"when": "enterMultiRootWorkspaceSupport && !isSessionsWindow",
-			"precondition": "enterMultiRootWorkspaceSupport && !isSessionsWindow"
+			"when": "enterMultiRootWorkspaceSupport && !isSessionsWindow && workbenchMode != 'agents'",
+			"precondition": "enterMultiRootWorkspaceSupport && !isSessionsWindow && workbenchMode != 'agents'"
 		},
 		{
 			"id": "workbench.action.quickOpen",
@@ -3552,8 +3585,8 @@
 			"titleKey": "vs/workbench/browser/parts/editor/editorCommands#toggleModalEditorMaximized",
 			"category": "View",
 			"categoryKey": "vs/platform/action/common/actionCommonCategories#view",
-			"when": "editorPartModal",
-			"precondition": "editorPartModal"
+			"when": "editorPartModal && editorPartModalCanMaximize",
+			"precondition": "editorPartModal && editorPartModalCanMaximize"
 		},
 		{
 			"id": "workbench.action.closeModalEditor",
@@ -4351,8 +4384,8 @@
 			"titleKey": "vs/workbench/contrib/chat/browser/chatEditing/chatEditingActions#chat.restoreLastCheckpoint.label",
 			"category": "Chat",
 			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
-			"when": "chatIsAgentHostSession && config.chat.checkpoints.enabled && inChat && !chatIsReadonly || config.chat.checkpoints.enabled && inChat && !chatIsReadonly && !lockedToCodingAgent",
-			"precondition": "chatIsAgentHostSession && config.chat.checkpoints.enabled && inChat && !chatIsReadonly || config.chat.checkpoints.enabled && inChat && !chatIsReadonly && !lockedToCodingAgent"
+			"when": "chatIsAgentHostSession && chatIsEnabled && config.chat.checkpoints.enabled && !chatIsReadonly || chatIsEnabled && config.chat.checkpoints.enabled && !chatIsReadonly && !lockedToCodingAgent",
+			"precondition": "chatIsAgentHostSession && chatIsEnabled && config.chat.checkpoints.enabled && !chatIsReadonly || chatIsEnabled && config.chat.checkpoints.enabled && !chatIsReadonly && !lockedToCodingAgent"
 		},
 		{
 			"id": "chatEditing.viewPreviousEdits",
@@ -5145,8 +5178,8 @@
 			"titleKey": "vs/workbench/contrib/chat/browser/agentSessions/agentSessionsActions#showAgentSessionsSidebar",
 			"category": "Chat Agent Sessions",
 			"categoryKey": "vs/workbench/contrib/chat/browser/agentSessions/agentSessionsActions#chatSessions",
-			"when": "chatIsEnabled && !chatAgentsViewActive && agentSessionsViewerOrientation == '1'",
-			"precondition": "chatIsEnabled && !chatAgentsViewActive && agentSessionsViewerOrientation == '1'"
+			"when": "chatIsEnabled && !chatAgentsModeActive && !chatAgentsViewActive && agentSessionsViewerOrientation == '1'",
+			"precondition": "chatIsEnabled && !chatAgentsModeActive && !chatAgentsViewActive && agentSessionsViewerOrientation == '1'"
 		},
 		{
 			"id": "agentSessions.hideAgentSessionsSidebar",
@@ -5154,8 +5187,8 @@
 			"titleKey": "vs/workbench/contrib/chat/browser/agentSessions/agentSessionsActions#hideAgentSessionsSidebar",
 			"category": "Chat Agent Sessions",
 			"categoryKey": "vs/workbench/contrib/chat/browser/agentSessions/agentSessionsActions#chatSessions",
-			"when": "chatIsEnabled && !chatAgentsViewActive && agentSessionsViewerOrientation == '2'",
-			"precondition": "chatIsEnabled && !chatAgentsViewActive && agentSessionsViewerOrientation == '2'"
+			"when": "chatIsEnabled && !chatAgentsModeActive && !chatAgentsViewActive && agentSessionsViewerOrientation == '2'",
+			"precondition": "chatIsEnabled && !chatAgentsModeActive && !chatAgentsViewActive && agentSessionsViewerOrientation == '2'"
 		},
 		{
 			"id": "agentSessions.toggleAgentSessionsSidebar",
@@ -5163,8 +5196,17 @@
 			"titleKey": "vs/workbench/contrib/chat/browser/agentSessions/agentSessionsActions#toggleAgentSessionsSidebar",
 			"category": "Chat Agent Sessions",
 			"categoryKey": "vs/workbench/contrib/chat/browser/agentSessions/agentSessionsActions#chatSessions",
-			"when": "chatIsEnabled && !chatAgentsViewActive",
-			"precondition": "chatIsEnabled && !chatAgentsViewActive"
+			"when": "chatIsEnabled && !chatAgentsModeActive && !chatAgentsViewActive",
+			"precondition": "chatIsEnabled && !chatAgentsModeActive && !chatAgentsViewActive"
+		},
+		{
+			"id": "workbench.action.chat.resetConnectorSuggestions",
+			"title": "Reset Connector Suggestions",
+			"titleKey": "vs/workbench/contrib/chat/browser/aiCustomization/customizationMarketplace.contribution#chat.resetConnectorSuggestions",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "chatIsEnabled && config.chat.customizations.copilotConnectors.enabled && config.chat.customizations.copilotConnectors.suggestions.enabled",
+			"precondition": "chatIsEnabled && config.chat.customizations.copilotConnectors.enabled && config.chat.customizations.copilotConnectors.suggestions.enabled"
 		},
 		{
 			"id": "aiCustomization.openManagementEditor",
@@ -5930,8 +5972,8 @@
 			"titleKey": "vs/workbench/contrib/chat/browser/actions/chatNewActions#chat.newEdits.label",
 			"category": "Chat",
 			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
-			"when": "chatIsEnabled && chatLocation == 'panel'",
-			"precondition": "chatIsEnabled && chatLocation == 'panel'"
+			"when": "chatIsEnabled && chatViewNewChatsOpenInEditor || chatIsEnabled && chatLocation == 'panel'",
+			"precondition": "chatIsEnabled && chatViewNewChatsOpenInEditor || chatIsEnabled && chatLocation == 'panel'"
 		},
 		{
 			"id": "workbench.action.chat.undoEdit",
@@ -6038,8 +6080,8 @@
 			"titleKey": "vs/workbench/contrib/chat/browser/promptSyntax/hookActions#configure-hooks",
 			"category": "Chat",
 			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
-			"when": "chatIsEnabled",
-			"precondition": "chatIsEnabled"
+			"when": "chatIsEnabled && !sessionsIsPhoneLayout",
+			"precondition": "chatIsEnabled && !sessionsIsPhoneLayout"
 		},
 		{
 			"id": "workbench.action.chat.configure.customagents",
@@ -6294,6 +6336,42 @@
 			"precondition": "chatIsEnabled && toolsCount > 0"
 		},
 		{
+			"id": "chat.nextActionPrediction.openSettings",
+			"title": "Open Settings",
+			"titleKey": "vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostNextActionPredictionActions#nextActionPrediction.openSettings",
+			"category": "Next Action Prediction",
+			"categoryKey": "vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostNextActionPredictionActions#nextActionPrediction.category",
+			"when": "chatIsEnabled && config.chat.nextActionPrediction.enabled",
+			"precondition": "chatIsEnabled && config.chat.nextActionPrediction.enabled"
+		},
+		{
+			"id": "workbench.action.chat.planAwareness.focusMoment",
+			"title": "Focus Copilot Plan Suggestion",
+			"titleKey": "vs/workbench/contrib/chat/browser/planAwareness/chatPlanCard#planAwareness.moment.focus",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "chatPlanMomentVisible",
+			"precondition": "chatPlanMomentVisible"
+		},
+		{
+			"id": "workbench.action.chat.planAwareness.useCopilotFromCustomization",
+			"title": "Use Copilot",
+			"titleKey": "vs/workbench/contrib/chat/browser/planAwareness/chatPlanCustomizationBanner#planAwareness.fileBanner.useAction",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "chatIsEnabled && chatPlanCustomizationBannerVisible",
+			"precondition": "chatIsEnabled && chatPlanCustomizationBannerVisible"
+		},
+		{
+			"id": "workbench.action.chat.planAwareness.preview",
+			"title": "Preview Copilot Plan Suggestion...",
+			"titleKey": "vs/workbench/contrib/chat/browser/planAwareness/chatPlanAwareness.contribution#planAwareness.preview",
+			"category": "Developer",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer",
+			"when": "chatIsEnabled",
+			"precondition": "chatIsEnabled"
+		},
+		{
 			"id": "workbench.action.chat.exportAgentHostDebugLogs",
 			"title": "Export Agent Host Debug Logs...",
 			"titleKey": "vs/workbench/contrib/chat/browser/actions/exportAgentHostDebugLogsAction#exportAgentHostDebugLogs",
@@ -6515,6 +6593,150 @@
 			"precondition": "!chatSetupDisabledInWorkspace && !chatSetupHidden && mcp.serverCount > 0"
 		},
 		{
+			"id": "sessions.inbox.editPriorities",
+			"title": "Edit Inbox Priorities...",
+			"titleKey": "vs/workbench/contrib/sessions/browser/sessionInboxPrioritiesActions#editInboxPriorities",
+			"category": "Agents",
+			"categoryKey": "vs/workbench/contrib/sessions/common/categories#agents",
+			"when": "chatIsEnabled && config.sessions.list.inboxEnabled && config.sessions.list.inboxPriorities.enabled",
+			"precondition": "chatIsEnabled && config.sessions.list.inboxEnabled && config.sessions.list.inboxPriorities.enabled"
+		},
+		{
+			"id": "sessions.inbox.hidePrioritiesHint",
+			"title": "Hide Inbox Priorities Hint",
+			"titleKey": "vs/workbench/contrib/sessions/browser/sessionInboxPrioritiesActions#hideInboxPrioritiesHint",
+			"category": "Agents",
+			"categoryKey": "vs/workbench/contrib/sessions/common/categories#agents",
+			"when": "chatIsEnabled && config.sessions.list.inboxEnabled && config.sessions.list.inboxPriorities.enabled && config.sessions.list.inboxPrioritiesHint.enabled",
+			"precondition": "chatIsEnabled && config.sessions.list.inboxEnabled && config.sessions.list.inboxPriorities.enabled && config.sessions.list.inboxPrioritiesHint.enabled"
+		},
+		{
+			"id": "sessions.workspaces.new",
+			"title": "New Workspace...",
+			"titleKey": "vs/workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution#newWorkspace",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "chatIsEnabled && sessionWorkspaceEditorAvailable && sessionsWorkspacesEnabled",
+			"precondition": "chatIsEnabled && sessionWorkspaceEditorAvailable && sessionsWorkspacesEnabled"
+		},
+		{
+			"id": "sessions.workspaces.edit",
+			"title": "Edit Workspace...",
+			"titleKey": "vs/workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution#editWorkspace",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "chatIsEnabled && sessionWorkspaceEditorAvailable && sessionsWorkspacesEnabled",
+			"precondition": "chatIsEnabled && sessionWorkspaceEditorAvailable && sessionsWorkspacesEnabled"
+		},
+		{
+			"id": "sessions.workspaces.openInEditor",
+			"title": "Open Workspace in Editor Window...",
+			"titleKey": "vs/workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution#openWorkspaceInEditor",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "chatIsEnabled && sessionWorkspaceEditorAvailable && sessionsWorkspacesEnabled",
+			"precondition": "chatIsEnabled && sessionWorkspaceEditorAvailable && sessionsWorkspacesEnabled"
+		},
+		{
+			"id": "sessions.workspaces.remove",
+			"title": "Remove Workspace...",
+			"titleKey": "vs/workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution#removeWorkspace",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "chatIsEnabled && sessionWorkspaceEditorAvailable && sessionsWorkspacesEnabled",
+			"precondition": "chatIsEnabled && sessionWorkspaceEditorAvailable && sessionsWorkspacesEnabled"
+		},
+		{
+			"id": "sessions.groups.new",
+			"title": "New Group...",
+			"titleKey": "vs/workbench/contrib/sessions/browser/workspaceEditor/sessionWorkspaceEditor.contribution#newGroup",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "chatIsEnabled && sessionWorkspaceEditorAvailable && sessionsWorkspacesEnabled",
+			"precondition": "chatIsEnabled && sessionWorkspaceEditorAvailable && sessionsWorkspacesEnabled"
+		},
+		{
+			"id": "workbench.action.chatWindow.showChatOnly",
+			"title": "Show Chat Only",
+			"titleKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowLayoutChatOnly",
+			"category": "Agents",
+			"categoryKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowCategory",
+			"when": "chatIsEnabled && isSessionsWindow && layoutMode",
+			"precondition": "chatIsEnabled && isSessionsWindow && layoutMode"
+		},
+		{
+			"id": "workbench.action.chatWindow.showEditorOnly",
+			"title": "Show Editor Only",
+			"titleKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowLayoutEditorOnly",
+			"category": "Agents",
+			"categoryKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowCategory",
+			"when": "chatIsEnabled && isSessionsWindow && layoutMode",
+			"precondition": "chatIsEnabled && isSessionsWindow && layoutMode"
+		},
+		{
+			"id": "workbench.action.chatWindow.showEditorAboveChat",
+			"title": "Show Chat and Editor Stacked",
+			"titleKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowLayoutStacked",
+			"category": "Agents",
+			"categoryKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowCategory",
+			"when": "chatIsEnabled && isSessionsWindow && layoutMode",
+			"precondition": "chatIsEnabled && isSessionsWindow && layoutMode"
+		},
+		{
+			"id": "workbench.action.chatWindow.showSideBySide",
+			"title": "Show Chat and Editor Side by Side",
+			"titleKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowLayoutSideBySide",
+			"category": "Agents",
+			"categoryKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowCategory",
+			"when": "chatIsEnabled && isSessionsWindow && layoutMode",
+			"precondition": "chatIsEnabled && isSessionsWindow && layoutMode"
+		},
+		{
+			"id": "workbench.action.chatWindow.toggleChat",
+			"title": "Show Chat",
+			"titleKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowShowChat",
+			"category": "Agents",
+			"categoryKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowCategory",
+			"when": "chatIsEnabled && isSessionsWindow && layoutMode && layoutMode != 'chatOnly'",
+			"precondition": "chatIsEnabled && isSessionsWindow && layoutMode && layoutMode != 'chatOnly'"
+		},
+		{
+			"id": "workbench.action.chatWindow.toggleEditor",
+			"title": "Show Editor",
+			"titleKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowShowEditor",
+			"category": "Agents",
+			"categoryKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowCategory",
+			"when": "chatIsEnabled && isSessionsWindow && layoutMode && layoutMode != 'editorOnly'",
+			"precondition": "chatIsEnabled && isSessionsWindow && layoutMode && layoutMode != 'editorOnly'"
+		},
+		{
+			"id": "workbench.action.chatWindow.toggleArrangement",
+			"title": "Stacked",
+			"titleKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowStacked",
+			"category": "Agents",
+			"categoryKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowCategory",
+			"when": "chatIsEnabled && isSessionsWindow && layoutMode",
+			"precondition": "chatIsEnabled && isSessionsWindow && layoutMode"
+		},
+		{
+			"id": "workbench.action.chatWindow.toggleConversation",
+			"title": "Toggle Chat Conversation",
+			"titleKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowToggleConversation",
+			"category": "Agents",
+			"categoryKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowCategory",
+			"when": "chatIsEnabled && isSessionsWindow && layoutMode && layoutMode == 'stacked'",
+			"precondition": "chatIsEnabled && isSessionsWindow && layoutMode && layoutMode == 'stacked'"
+		},
+		{
+			"id": "workbench.action.chatWindow.resetLayout",
+			"title": "Reset Chat Window Layout",
+			"titleKey": "vs/workbench/contrib/chatWindow/browser/chatWindowLayoutActions#chatWindowResetLayout",
+			"category": "Developer",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer",
+			"when": "chatIsEnabled && isSessionsWindow && layoutMode",
+			"precondition": "chatIsEnabled && isSessionsWindow && layoutMode"
+		},
+		{
 			"id": "workbench.action.chat.changeAgentSessionsBackground",
 			"title": "Set Background...",
 			"titleKey": "vs/workbench/contrib/sessions/browser/chatBackgroundActions#chat.agentSessions.setBackground",
@@ -6542,6 +6764,14 @@
 			"precondition": "chatIsEnabled && isSessionsWindow && sessionsChatBackgroundAvailable && sessionsChatBackgroundImageConfigured"
 		},
 		{
+			"id": "toggle.diff.renderSideBySide",
+			"title": "Toggle Preferred Diff View",
+			"titleKey": "vs/workbench/contrib/sessionChanges/browser/changesEditorActions#togglePreferredDiffView",
+			"category": "Changes",
+			"categoryKey": "vs/workbench/contrib/sessionChanges/browser/changesEditorActions#changes",
+			"when": "isSessionsWindow && textCompareEditorActive || isSessionsWindow && activeEditor == 'multiDiffEditor' || isSessionsWindow && activeEditor == 'workbench.editor.agentSessions.sessionChanges' || chatIsEnabled && sessionChangesEditorDrawsHeader && !isSessionsWindow && activeEditor == 'workbench.editor.agentSessions.sessionChanges'"
+		},
+		{
 			"id": "sessions.chat.manageAgentSessionWorktrees",
 			"title": "Open Worktree Cleanup",
 			"titleKey": "vs/workbench/contrib/sessions/browser/sessionInputBanners/sessionWorktreeCleanup.contribution#manageAgentSessionStorage",
@@ -6558,6 +6788,42 @@
 			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
 			"when": "chatIsEnabled && config.chat.agentSessions.sessionStorageCleanupSuggestion.enabled",
 			"precondition": "chatIsEnabled && config.chat.agentSessions.sessionStorageCleanupSuggestion.enabled"
+		},
+		{
+			"id": "workbench.action.chat.showChatIn.chatPanel",
+			"title": "Show Chat in Chat Panel",
+			"titleKey": "vs/workbench/contrib/sessions/browser/chatView/chatViewShowChatInActions#chat.showChatIn.chatPanel.command",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "chatIsEnabled && chatPartEnabled && config.chat.agent.enabled && !chatSetupDisabledInWorkspace && !chatSetupHidden && remoteName == '' && productQualityType != 'stable'",
+			"precondition": "chatIsEnabled && chatPartEnabled && config.chat.agent.enabled && !chatSetupDisabledInWorkspace && !chatSetupHidden && remoteName == '' && productQualityType != 'stable'"
+		},
+		{
+			"id": "workbench.action.chat.showChatIn.chatArea",
+			"title": "Show Chat in Chat Area",
+			"titleKey": "vs/workbench/contrib/sessions/browser/chatView/chatViewShowChatInActions#chat.showChatIn.chatArea.command",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "chatIsEnabled && chatPartEnabled && config.chat.agent.enabled && !chatSetupDisabledInWorkspace && !chatSetupHidden && remoteName == '' && config.chat.viewSessions.orientation != 'stacked' && productQualityType != 'stable'",
+			"precondition": "chatIsEnabled && chatPartEnabled && config.chat.agent.enabled && !chatSetupDisabledInWorkspace && !chatSetupHidden && remoteName == '' && config.chat.viewSessions.orientation != 'stacked' && productQualityType != 'stable'"
+		},
+		{
+			"id": "workbench.action.chat.showChatIn.editorArea",
+			"title": "Show Chat in Editor Area",
+			"titleKey": "vs/workbench/contrib/sessions/browser/chatView/chatViewShowChatInActions#chat.showChatIn.editorArea.command",
+			"category": "Chat",
+			"categoryKey": "vs/workbench/contrib/chat/browser/actions/chatActions#chat.category",
+			"when": "chatIsEnabled && chatPartEnabled && config.chat.agent.enabled && !chatSetupDisabledInWorkspace && !chatSetupHidden && remoteName == '' && productQualityType != 'stable'",
+			"precondition": "chatIsEnabled && chatPartEnabled && config.chat.agent.enabled && !chatSetupDisabledInWorkspace && !chatSetupHidden && remoteName == '' && productQualityType != 'stable'"
+		},
+		{
+			"id": "sessions.ports.forward",
+			"title": "Forward a Port...",
+			"titleKey": "vs/workbench/contrib/sessions/browser/sessionPorts/sessionPorts.contribution#sessionPorts.forward",
+			"category": "Agents",
+			"categoryKey": "vs/workbench/contrib/sessions/common/categories#agents",
+			"when": "chatIsEnabled && sessionHasPorts",
+			"precondition": "chatIsEnabled && sessionHasPorts"
 		},
 		{
 			"id": "interactive.input.focus",
@@ -7698,6 +7964,64 @@
 			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer",
 			"when": "inMultiDiffEditor || activeEditor == 'multiDiffEditor'",
 			"precondition": "inMultiDiffEditor || activeEditor == 'multiDiffEditor'"
+		},
+		{
+			"id": "workbench.action.switchLayout",
+			"title": "Switch Layout...",
+			"titleKey": "vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#switchLayout",
+			"category": "View",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#view",
+			"when": "config.workbench.namedLayouts.enabled",
+			"precondition": "config.workbench.namedLayouts.enabled"
+		},
+		{
+			"id": "workbench.action.switchToDefaultLayout",
+			"title": "Switch to Default Layout",
+			"titleKey": "vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#switchToDefaultLayout",
+			"category": "View",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#view",
+			"when": "config.workbench.namedLayouts.enabled && activeNamedLayout != 'default'",
+			"precondition": "config.workbench.namedLayouts.enabled && activeNamedLayout != 'default'"
+		},
+		{
+			"id": "workbench.action.newLayout",
+			"title": "New Layout...",
+			"titleKey": "vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#newLayout",
+			"category": "View",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#view",
+			"description": "Creates a named layout from the current layout of the window and makes it the active layout.",
+			"descriptionKey": "vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#newLayout.description",
+			"when": "config.workbench.namedLayouts.enabled",
+			"precondition": "config.workbench.namedLayouts.enabled"
+		},
+		{
+			"id": "workbench.action.saveLayout",
+			"title": "Save Layout",
+			"titleKey": "vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#saveLayout",
+			"category": "View",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#view",
+			"description": "Saves the changes of the active layout right away. They are also saved periodically, and when the window switches to another layout or closes.",
+			"descriptionKey": "vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#saveLayout.description",
+			"when": "config.workbench.namedLayouts.enabled && activeNamedLayout != 'default'",
+			"precondition": "config.workbench.namedLayouts.enabled && activeNamedLayout != 'default'"
+		},
+		{
+			"id": "workbench.action.renameLayout",
+			"title": "Rename Layout...",
+			"titleKey": "vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#renameLayout",
+			"category": "View",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#view",
+			"when": "config.workbench.namedLayouts.enabled && hasNamedLayouts",
+			"precondition": "config.workbench.namedLayouts.enabled && hasNamedLayouts"
+		},
+		{
+			"id": "workbench.action.deleteLayout",
+			"title": "Delete Layout...",
+			"titleKey": "vs/workbench/contrib/namedLayouts/browser/namedLayouts.contribution#deleteLayout",
+			"category": "View",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#view",
+			"when": "config.workbench.namedLayouts.enabled && hasNamedLayouts",
+			"precondition": "config.workbench.namedLayouts.enabled && hasNamedLayouts"
 		},
 		{
 			"id": "editor.action.nextCommentedRangeAction",
@@ -9387,6 +9711,13 @@
 			"titleKey": "vs/workbench/contrib/meteredConnection/browser/meteredConnection.contribution#configureMeteredConnection"
 		},
 		{
+			"id": "workbench.action.showAiToolUsageProfile",
+			"title": "Show AI Tool Usage Profile",
+			"titleKey": "vs/workbench/contrib/aiToolUsage/browser/aiToolUsage.contribution#showAiToolUsageProfile",
+			"category": "Developer",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer"
+		},
+		{
 			"id": "workbench.action.zoomIn",
 			"title": "Zoom In",
 			"titleKey": "vs/workbench/electron-browser/actions/windowActions#zoomIn",
@@ -10463,6 +10794,14 @@
 			"precondition": "viewContainer.workbench.view.remote.enabled"
 		},
 		{
+			"id": "workbench.view.sessionPorts.focus",
+			"title": "Focus on Agent Ports View",
+			"category": "Agent Ports",
+			"categoryKey": "vs/workbench/contrib/sessions/browser/sessionPorts/editorWindowSessionPorts.contribution#editorSessionPorts.containerTitle",
+			"description": "Focus on Agent Ports View",
+			"when": "chatIsEnabled && sessionHasPorts"
+		},
+		{
 			"id": "workbench.panel.testResults.view.focus",
 			"title": "Focus on Test Results View",
 			"category": "Test Results",
@@ -10611,7 +10950,7 @@
 			"titleKey": "vs/workbench/contrib/preferences/browser/preferences.contribution#openWorkspaceSettings",
 			"category": "Preferences",
 			"categoryKey": "vs/platform/action/common/actionCommonCategories#preferences",
-			"when": "workbenchState != 'empty'"
+			"when": "hasWorkspaceSettings"
 		},
 		{
 			"id": "workbench.action.openAccessibilitySettings",
@@ -10627,7 +10966,7 @@
 			"titleKey": "vs/workbench/contrib/preferences/browser/preferences.contribution#openWorkspaceSettingsFile",
 			"category": "Preferences",
 			"categoryKey": "vs/platform/action/common/actionCommonCategories#preferences",
-			"when": "workbenchState != 'empty'"
+			"when": "hasWorkspaceSettings"
 		},
 		{
 			"id": "workbench.action.openFolderSettings",
@@ -10732,8 +11071,8 @@
 			"id": "editor.action.defineKeybinding",
 			"title": "Define Keybinding",
 			"titleKey": "vs/workbench/contrib/preferences/browser/preferences.contribution#defineKeybinding.start",
-			"when": "resource == 'vscode-userdata:/var/folders/mn/xzbdlcgd5y98plnlr81z4hy40000gn/T/ref-commands-aGVFdj/User/keybindings.json'",
-			"precondition": "resource == 'vscode-userdata:/var/folders/mn/xzbdlcgd5y98plnlr81z4hy40000gn/T/ref-commands-aGVFdj/User/keybindings.json'"
+			"when": "resource == 'vscode-userdata:/var/folders/mn/xzbdlcgd5y98plnlr81z4hy40000gn/T/ref-commands-aMClRs/User/keybindings.json'",
+			"precondition": "resource == 'vscode-userdata:/var/folders/mn/xzbdlcgd5y98plnlr81z4hy40000gn/T/ref-commands-aMClRs/User/keybindings.json'"
 		},
 		{
 			"id": "workbench.action.chat.archiveAllAgentSessions",
@@ -10918,6 +11257,80 @@
 			"category": "Explorer",
 			"categoryKey": "vs/workbench/contrib/files/browser/explorerViewlet#explore",
 			"description": "Focus on No Folder Opened View"
+		},
+		{
+			"id": "workbench.view.extension.references-view",
+			"title": "Show References",
+			"titleKey": "vs/workbench/services/views/browser/viewsService#show view",
+			"category": "View",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#view",
+			"when": "viewContainer.workbench.view.extension.references-view.enabled",
+			"precondition": "viewContainer.workbench.view.extension.references-view.enabled"
+		},
+		{
+			"id": "jsBrowserBreakpoints.focus",
+			"title": "Focus on Browser Options View",
+			"titleKey": "vs/workbench/services/views/browser/viewsService#focus view",
+			"category": "Run and Debug",
+			"categoryKey": "vs/workbench/contrib/debug/browser/debug.contribution#run and debug",
+			"description": "Focus on Browser Options View",
+			"descriptionKey": "vs/workbench/services/views/browser/viewsService#focus view",
+			"when": "debugType == 'pwa-chrome' || debugType == 'pwa-editor-browser' || debugType == 'pwa-msedge'"
+		},
+		{
+			"id": "jsExcludedCallers.focus",
+			"title": "Focus on Excluded Callers View",
+			"titleKey": "vs/workbench/services/views/browser/viewsService#focus view",
+			"category": "Run and Debug",
+			"categoryKey": "vs/workbench/contrib/debug/browser/debug.contribution#run and debug",
+			"description": "Focus on Excluded Callers View",
+			"descriptionKey": "vs/workbench/services/views/browser/viewsService#focus view",
+			"when": "jsDebugHasExcludedCallers && debugType == 'node-terminal' || jsDebugHasExcludedCallers && debugType == 'pwa-chrome' || jsDebugHasExcludedCallers && debugType == 'pwa-editor-browser' || jsDebugHasExcludedCallers && debugType == 'pwa-extensionHost' || jsDebugHasExcludedCallers && debugType == 'pwa-msedge' || jsDebugHasExcludedCallers && debugType == 'pwa-node'"
+		},
+		{
+			"id": "jsDebugNetworkTree.focus",
+			"title": "Focus on Network View",
+			"titleKey": "vs/workbench/services/views/browser/viewsService#focus view",
+			"category": "Run and Debug",
+			"categoryKey": "vs/workbench/contrib/debug/browser/debug.contribution#run and debug",
+			"description": "Focus on Network View",
+			"descriptionKey": "vs/workbench/services/views/browser/viewsService#focus view",
+			"when": "jsDebugNetworkAvailable"
+		},
+		{
+			"id": "npm.focus",
+			"title": "Focus on NPM Scripts View",
+			"titleKey": "vs/workbench/services/views/browser/viewsService#focus view",
+			"category": "Explorer",
+			"categoryKey": "vs/workbench/contrib/files/browser/explorerViewlet#explore",
+			"description": "Focus on NPM Scripts View",
+			"descriptionKey": "vs/workbench/services/views/browser/viewsService#focus view",
+			"when": "npm:showScriptExplorer"
+		},
+		{
+			"id": "references-view.tree.focus",
+			"title": "Focus on Reference Search Results View",
+			"titleKey": "vs/workbench/services/views/browser/viewsService#focus view",
+			"category": "References",
+			"description": "Focus on Reference Search Results View",
+			"descriptionKey": "vs/workbench/services/views/browser/viewsService#focus view",
+			"when": "reference-list.isActive"
+		},
+		{
+			"id": "workbench.action.openRemoteSettings",
+			"title": "Open Remote Settings (vscode-remote)",
+			"titleKey": "vs/workbench/contrib/preferences/browser/preferences.contribution#openRemoteSettings",
+			"category": "Preferences",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#preferences",
+			"when": "remoteName != ''"
+		},
+		{
+			"id": "workbench.action.openRemoteSettingsFile",
+			"title": "Open Remote Settings (JSON) (vscode-remote)",
+			"titleKey": "vs/workbench/contrib/preferences/browser/preferences.contribution#openRemoteSettingsJSON",
+			"category": "Preferences",
+			"categoryKey": "vs/platform/action/common/actionCommonCategories#preferences",
+			"when": "remoteName != ''"
 		},
 		{
 			"id": "workbench.action.terminal.newWithProfile",
@@ -11506,80 +11919,6 @@
 			"categoryKey": "vs/platform/action/common/actionCommonCategories#developer"
 		},
 		{
-			"id": "workbench.view.extension.references-view",
-			"title": "Show References",
-			"titleKey": "vs/workbench/services/views/browser/viewsService#show view",
-			"category": "View",
-			"categoryKey": "vs/platform/action/common/actionCommonCategories#view",
-			"when": "viewContainer.workbench.view.extension.references-view.enabled",
-			"precondition": "viewContainer.workbench.view.extension.references-view.enabled"
-		},
-		{
-			"id": "jsBrowserBreakpoints.focus",
-			"title": "Focus on Browser Options View",
-			"titleKey": "vs/workbench/services/views/browser/viewsService#focus view",
-			"category": "Run and Debug",
-			"categoryKey": "vs/workbench/contrib/debug/browser/debug.contribution#run and debug",
-			"description": "Focus on Browser Options View",
-			"descriptionKey": "vs/workbench/services/views/browser/viewsService#focus view",
-			"when": "debugType == 'pwa-chrome' || debugType == 'pwa-editor-browser' || debugType == 'pwa-msedge'"
-		},
-		{
-			"id": "jsExcludedCallers.focus",
-			"title": "Focus on Excluded Callers View",
-			"titleKey": "vs/workbench/services/views/browser/viewsService#focus view",
-			"category": "Run and Debug",
-			"categoryKey": "vs/workbench/contrib/debug/browser/debug.contribution#run and debug",
-			"description": "Focus on Excluded Callers View",
-			"descriptionKey": "vs/workbench/services/views/browser/viewsService#focus view",
-			"when": "jsDebugHasExcludedCallers && debugType == 'node-terminal' || jsDebugHasExcludedCallers && debugType == 'pwa-chrome' || jsDebugHasExcludedCallers && debugType == 'pwa-editor-browser' || jsDebugHasExcludedCallers && debugType == 'pwa-extensionHost' || jsDebugHasExcludedCallers && debugType == 'pwa-msedge' || jsDebugHasExcludedCallers && debugType == 'pwa-node'"
-		},
-		{
-			"id": "jsDebugNetworkTree.focus",
-			"title": "Focus on Network View",
-			"titleKey": "vs/workbench/services/views/browser/viewsService#focus view",
-			"category": "Run and Debug",
-			"categoryKey": "vs/workbench/contrib/debug/browser/debug.contribution#run and debug",
-			"description": "Focus on Network View",
-			"descriptionKey": "vs/workbench/services/views/browser/viewsService#focus view",
-			"when": "jsDebugNetworkAvailable"
-		},
-		{
-			"id": "npm.focus",
-			"title": "Focus on NPM Scripts View",
-			"titleKey": "vs/workbench/services/views/browser/viewsService#focus view",
-			"category": "Explorer",
-			"categoryKey": "vs/workbench/contrib/files/browser/explorerViewlet#explore",
-			"description": "Focus on NPM Scripts View",
-			"descriptionKey": "vs/workbench/services/views/browser/viewsService#focus view",
-			"when": "npm:showScriptExplorer"
-		},
-		{
-			"id": "references-view.tree.focus",
-			"title": "Focus on Reference Search Results View",
-			"titleKey": "vs/workbench/services/views/browser/viewsService#focus view",
-			"category": "References",
-			"description": "Focus on Reference Search Results View",
-			"descriptionKey": "vs/workbench/services/views/browser/viewsService#focus view",
-			"when": "reference-list.isActive"
-		},
-		{
-			"id": "workbench.action.openRemoteSettings",
-			"title": "Open Remote Settings (vscode-remote)",
-			"titleKey": "vs/workbench/contrib/preferences/browser/preferences.contribution#openRemoteSettings",
-			"category": "Preferences",
-			"categoryKey": "vs/platform/action/common/actionCommonCategories#preferences",
-			"when": "remoteName != ''"
-		},
-		{
-			"id": "workbench.action.openRemoteSettingsFile",
-			"title": "Open Remote Settings (JSON) (vscode-remote)",
-			"titleKey": "vs/workbench/contrib/preferences/browser/preferences.contribution#openRemoteSettingsJSON",
-			"category": "Preferences",
-			"categoryKey": "vs/platform/action/common/actionCommonCategories#preferences",
-			"when": "remoteName != ''"
-		},
-		{
 			"id": "workbench.action.output.addCompoundLog",
 			"title": "Add Compound Log...",
 			"titleKey": "vs/workbench/contrib/output/browser/output.contribution#addCompoundLog",
@@ -11689,14 +12028,6 @@
 			"categoryKey": "vs/workbench/contrib/authentication/browser/actions/manageDynamicAuthenticationProvidersAction#authenticationCategory"
 		},
 		{
-			"id": "workbench.editSessions.actions.resetAuth",
-			"title": "Turn off Cloud Changes...",
-			"titleKey": "vs/workbench/contrib/editSessions/browser/editSessionsStorageService#reset auth.v3",
-			"category": "Cloud Changes",
-			"categoryKey": "vs/workbench/contrib/editSessions/common/editSessions#cloud changes",
-			"precondition": "editSessionsSignedIn"
-		},
-		{
 			"id": "workbench.extensions.action.openExtensionsFolder",
 			"title": "Open Extensions Folder",
 			"titleKey": "vs/workbench/contrib/extensions/electron-browser/extensionsActions#openExtensionsFolder",
@@ -11723,6 +12054,14 @@
 			"titleKey": "vs/workbench/contrib/issue/electron-browser/issue.contribution#reportPerformanceIssue",
 			"category": "Help",
 			"categoryKey": "vs/platform/action/common/actionCommonCategories#help"
+		},
+		{
+			"id": "workbench.editSessions.actions.resetAuth",
+			"title": "Turn off Cloud Changes...",
+			"titleKey": "vs/workbench/contrib/editSessions/browser/editSessionsStorageService#reset auth.v3",
+			"category": "Cloud Changes",
+			"categoryKey": "vs/workbench/contrib/editSessions/common/editSessions#cloud changes",
+			"precondition": "editSessionsSignedIn"
 		},
 		{
 			"id": "workbench.extensions.installMissingDependencies",
@@ -11875,6 +12214,8 @@
 		"workbench.view.scm",
 		"workbench.view.search",
 		"workbench.view.search.focus",
+		"workbench.view.sessionPorts.focus",
+		"workbench.view.sessionPorts.open",
 		"workbench.view.testCoverage.focus",
 		"workbench.view.testCoverage.open",
 		"workbench.view.testing.focus",
@@ -11964,6 +12305,7 @@
 		"breadcrumbs.focus",
 		"breadcrumbs.focusAndSelect",
 		"chat.configureToolSets",
+		"chat.nextActionPrediction.openSettings",
 		"chat.pet.changeColor",
 		"chat.pet.developer.resetAchievements",
 		"chat.pet.developer.resetSize",
@@ -12113,6 +12455,14 @@
 		"selectAllSearchEditorMatches",
 		"sessions.chat.disableSessionStorageCleanupSuggestions",
 		"sessions.chat.manageAgentSessionWorktrees",
+		"sessions.groups.new",
+		"sessions.inbox.editPriorities",
+		"sessions.inbox.hidePrioritiesHint",
+		"sessions.ports.forward",
+		"sessions.workspaces.edit",
+		"sessions.workspaces.new",
+		"sessions.workspaces.openInEditor",
+		"sessions.workspaces.remove",
 		"settings.action.clearSearchResults",
 		"settings.action.focusLevelUp",
 		"settings.action.focusTOC",
@@ -12273,6 +12623,9 @@
 		"workbench.action.chat.openask",
 		"workbench.action.chat.openedit",
 		"workbench.action.chat.pickAppWindowScreenshot",
+		"workbench.action.chat.planAwareness.focusMoment",
+		"workbench.action.chat.planAwareness.preview",
+		"workbench.action.chat.planAwareness.useCopilotFromCustomization",
 		"workbench.action.chat.previousCodeBlock",
 		"workbench.action.chat.previousFileTree",
 		"workbench.action.chat.previousQuestion",
@@ -12281,6 +12634,7 @@
 		"workbench.action.chat.quickVoiceChat",
 		"workbench.action.chat.redoEdit",
 		"workbench.action.chat.redoEdit2",
+		"workbench.action.chat.resetConnectorSuggestions",
 		"workbench.action.chat.resetCopilotHarnessIntroduction",
 		"workbench.action.chat.resetDismissedTips",
 		"workbench.action.chat.resetGrowthSession",
@@ -12292,6 +12646,9 @@
 		"workbench.action.chat.run.prompt",
 		"workbench.action.chat.runInTerminal",
 		"workbench.action.chat.selectSpeechToTextMicrophone",
+		"workbench.action.chat.showChatIn.chatArea",
+		"workbench.action.chat.showChatIn.chatPanel",
+		"workbench.action.chat.showChatIn.editorArea",
 		"workbench.action.chat.showContextUsage",
 		"workbench.action.chat.showExtensionsUsingCopilot",
 		"workbench.action.chat.showSpeechToTextIntroduction",
@@ -12322,6 +12679,15 @@
 		"workbench.action.chat.voiceInputMode.simulate.walkthrough.clickToggle",
 		"workbench.action.chat.voiceInputMode.simulate.walkthrough.handsFree",
 		"workbench.action.chat.voiceInputMode.simulate.walkthrough.keyboardHold",
+		"workbench.action.chatWindow.resetLayout",
+		"workbench.action.chatWindow.showChatOnly",
+		"workbench.action.chatWindow.showEditorAboveChat",
+		"workbench.action.chatWindow.showEditorOnly",
+		"workbench.action.chatWindow.showSideBySide",
+		"workbench.action.chatWindow.toggleArrangement",
+		"workbench.action.chatWindow.toggleChat",
+		"workbench.action.chatWindow.toggleConversation",
+		"workbench.action.chatWindow.toggleEditor",
 		"workbench.action.clearCommandHistory",
 		"workbench.action.clearEditorHistory",
 		"workbench.action.clearEditorHistoryWithoutConfirm",
@@ -12352,6 +12718,7 @@
 		"workbench.action.decreaseViewHeight",
 		"workbench.action.decreaseViewSize",
 		"workbench.action.decreaseViewWidth",
+		"workbench.action.deleteLayout",
 		"workbench.action.duplicateActiveEditorGroupDown",
 		"workbench.action.duplicateActiveEditorGroupLeft",
 		"workbench.action.duplicateActiveEditorGroupRight",
@@ -12495,6 +12862,7 @@
 		"workbench.action.newGroupBelow",
 		"workbench.action.newGroupLeft",
 		"workbench.action.newGroupRight",
+		"workbench.action.newLayout",
 		"workbench.action.newWindow",
 		"workbench.action.nextAuxiliaryBarView",
 		"workbench.action.nextEditor",
@@ -12561,6 +12929,7 @@
 		"workbench.action.removeDynamicAuthenticationProviders",
 		"workbench.action.removeLargeStorageDatabaseEntries",
 		"workbench.action.removeRootFolder",
+		"workbench.action.renameLayout",
 		"workbench.action.reopenClosedEditor",
 		"workbench.action.reopenTextEditor",
 		"workbench.action.replaceInFiles",
@@ -12572,6 +12941,7 @@
 		"workbench.action.restoreEditorsToMainWindow",
 		"workbench.action.revealUserDataFolder",
 		"workbench.action.revertAndCloseActiveEditor",
+		"workbench.action.saveLayout",
 		"workbench.action.saveWorkspaceAs",
 		"workbench.action.selectIconTheme",
 		"workbench.action.selectProductIconTheme",
@@ -12579,6 +12949,7 @@
 		"workbench.action.setLogLevel",
 		"workbench.action.showAboutDialog",
 		"workbench.action.showAgentSessionsQuickAccess",
+		"workbench.action.showAiToolUsageProfile",
 		"workbench.action.showAllEditors",
 		"workbench.action.showAllEditorsByMostRecentlyUsed",
 		"workbench.action.showAllSymbols",
@@ -12619,6 +12990,8 @@
 		"workbench.action.startTrackDisposables",
 		"workbench.action.stopTracing",
 		"workbench.action.stopTrackDisposables",
+		"workbench.action.switchLayout",
+		"workbench.action.switchToDefaultLayout",
 		"workbench.action.switchToMainWindow",
 		"workbench.action.switchWindow",
 		"workbench.action.syncAccountPolicy",
@@ -12850,6 +13223,7 @@
 		"workbench.panel.markers",
 		"workbench.panel.output",
 		"workbench.panel.repl",
+		"workbench.panel.sessionPortsContainer",
 		"workbench.panel.testResults",
 		"workbench.view.debug",
 		"workbench.view.explorer",
@@ -12885,6 +13259,7 @@
 		"workbench.scm.history",
 		"workbench.scm.repositories",
 		"workbench.view.search",
+		"workbench.view.sessionPorts",
 		"workbench.view.testCoverage",
 		"workbench.view.testing",
 		"workbench.view.voiceTranscripts",
@@ -12919,6 +13294,314 @@
 		"~remote.forwardedPorts"
 	],
 	"nlsKeys": {
+		"DebugCallStackContext": {
+			"Pause": "vs/workbench/contrib/debug/browser/debugCommands#pauseDebug",
+			"Continue": "vs/workbench/contrib/debug/browser/debugCommands#continueDebug",
+			"Step Over": "vs/workbench/contrib/debug/browser/debugCommands#stepOverDebug",
+			"Step Into": "vs/workbench/contrib/debug/browser/debugCommands#stepIntoDebug",
+			"Step Out": "vs/workbench/contrib/debug/browser/debugCommands#stepOutDebug",
+			"Restart": "vs/workbench/contrib/debug/browser/debugCommands#restartDebug",
+			"Stop": "vs/workbench/contrib/debug/browser/debugCommands#stop",
+			"Disconnect": "vs/workbench/contrib/debug/browser/debugCommands#disconnect",
+			"Open Disassembly View": "vs/workbench/contrib/debug/browser/debugEditorActions#openDisassemblyView",
+			"Disconnect and Suspend": "vs/workbench/contrib/debug/browser/debugCommands#disconnectSuspend",
+			"Terminate Thread": "vs/workbench/contrib/debug/browser/debug.contribution#terminateThread",
+			"Restart Frame": "vs/workbench/contrib/debug/browser/debug.contribution#restartFrame",
+			"Copy Call Stack": "vs/workbench/contrib/debug/browser/debug.contribution#copyStackTrace"
+		},
+		"DebugConsoleContext": {
+			"Debug Console: Focus Find": "vs/workbench/contrib/debug/browser/repl#repl.action.find",
+			"Clear Console": "vs/workbench/contrib/debug/browser/repl#clearRepl",
+			"Collapse All": "vs/workbench/contrib/debug/browser/repl#collapse",
+			"Paste": "vs/workbench/contrib/debug/browser/repl#paste",
+			"Copy All": "vs/workbench/contrib/debug/browser/repl#copyAll",
+			"Copy": "vs/workbench/contrib/debug/browser/repl#copy"
+		},
+		"DebugVariablesContext": {
+			"View Binary Data": "vs/workbench/contrib/debug/browser/debug.contribution#viewMemory",
+			"Set Value": "vs/workbench/contrib/debug/browser/debug.contribution#setValue",
+			"Copy Value": "vs/workbench/contrib/debug/browser/debugCommands#copyValue",
+			"Copy as Expression": "vs/workbench/contrib/debug/browser/debugCommands#copyAsExpression",
+			"Add to Watch": "vs/workbench/contrib/debug/browser/debugCommands#addToWatchExpressions",
+			"Break on Value Read": "vs/workbench/contrib/debug/browser/debug.contribution#breakWhenValueIsRead",
+			"Break on Value Change": "vs/workbench/contrib/debug/browser/debug.contribution#breakWhenValueChanges",
+			"Break on Value Access": "vs/workbench/contrib/debug/browser/debug.contribution#breakWhenValueIsAccessed"
+		},
+		"NotebookVariablesContext": {
+			"Copy Value": "vs/workbench/contrib/notebook/browser/contrib/notebookVariables/notebookVariableCommands#copyWorkspaceVariableValue"
+		},
+		"DebugHoverContext": {
+			"View Binary Data": "vs/workbench/contrib/debug/browser/debug.contribution#viewMemory",
+			"Copy Value": "vs/workbench/contrib/debug/browser/debugCommands#copyValue",
+			"Copy as Expression": "vs/workbench/contrib/debug/browser/debugCommands#copyAsExpression",
+			"Add to Watch": "vs/workbench/contrib/debug/browser/debugCommands#addToWatchExpressions",
+			"Break on Value Read": "vs/workbench/contrib/debug/browser/debug.contribution#breakWhenValueIsRead",
+			"Break on Value Change": "vs/workbench/contrib/debug/browser/debug.contribution#breakWhenValueChanges",
+			"Break on Value Access": "vs/workbench/contrib/debug/browser/debug.contribution#breakWhenValueIsAccessed"
+		},
+		"DebugWatchContext": {
+			"Copy Expression": "vs/workbench/contrib/debug/browser/watchExpressionsView#copyWatchExpression",
+			"Copy All": "vs/workbench/contrib/debug/browser/watchExpressionsView#copyAllWatchExpressions",
+			"Add Expression": "vs/workbench/contrib/debug/browser/watchExpressionsView#addWatchExpression",
+			"Edit Expression": "vs/workbench/contrib/debug/browser/debug.contribution#editWatchExpression",
+			"Set Value": "vs/workbench/contrib/debug/browser/debug.contribution#setValue",
+			"Copy Value": "vs/workbench/contrib/debug/browser/debug.contribution#copyValue",
+			"Copy as Expression": "vs/workbench/contrib/debug/browser/debugCommands#copyAsExpression",
+			"View Binary Data": "vs/workbench/contrib/debug/browser/debug.contribution#viewMemory",
+			"Remove Expression": "vs/workbench/contrib/debug/browser/debug.contribution#removeWatchExpression",
+			"Remove All Expressions": "vs/workbench/contrib/debug/browser/watchExpressionsView#removeAllWatchExpressions",
+			"Break on Value Read": "vs/workbench/contrib/debug/browser/debug.contribution#breakWhenValueIsRead",
+			"Break on Value Change": "vs/workbench/contrib/debug/browser/debug.contribution#breakWhenValueChanges",
+			"Break on Value Access": "vs/workbench/contrib/debug/browser/debug.contribution#breakWhenValueIsAccessed"
+		},
+		"DebugToolBar": {
+			"Continue": "vs/workbench/contrib/debug/browser/debugCommands#continueDebug",
+			"Pause": "vs/workbench/contrib/debug/browser/debugCommands#pauseDebug",
+			"Stop": "vs/workbench/contrib/debug/browser/debugCommands#stop",
+			"Disconnect": "vs/workbench/contrib/debug/browser/debugCommands#disconnect",
+			"Step Over": "vs/workbench/contrib/debug/browser/debugCommands#stepOverDebug",
+			"Step Into": "vs/workbench/contrib/debug/browser/debugCommands#stepIntoDebug",
+			"Step Out": "vs/workbench/contrib/debug/browser/debugCommands#stepOutDebug",
+			"Restart": "vs/workbench/contrib/debug/browser/debugCommands#restartDebug",
+			"Step Back": "vs/workbench/contrib/debug/browser/debugToolBar#stepBackDebug",
+			"Reverse": "vs/workbench/contrib/debug/browser/debugToolBar#reverseContinue",
+			"Focus Session": "vs/workbench/contrib/debug/browser/debugCommands#focusSession"
+		},
+		"DebugToolBarStop": {
+			"Disconnect": "vs/workbench/contrib/debug/browser/debugCommands#disconnect",
+			"Stop": "vs/workbench/contrib/debug/browser/debugCommands#stop",
+			"Disconnect and Suspend": "vs/workbench/contrib/debug/browser/debugCommands#disconnectSuspend"
+		},
+		"DebugCallStackToolbar": {
+			"Open File": "vs/workbench/contrib/debug/browser/callStackWidget#goToFile"
+		},
+		"EditorContext": {
+			"Cut": "vs/editor/contrib/clipboard/browser/clipboard#actions.clipboard.cutLabel",
+			"Copy": "vs/editor/contrib/clipboard/browser/clipboard#actions.clipboard.copyLabel",
+			"Copy As": "vs/editor/contrib/clipboard/browser/clipboard#copy as",
+			"Share": "vs/editor/contrib/clipboard/browser/clipboard#share",
+			"Paste": "vs/editor/contrib/clipboard/browser/clipboard#actions.clipboard.pasteLabel",
+			"Refactor...": "vs/editor/contrib/codeAction/browser/codeActionCommands#refactor.label",
+			"Source Action...": "vs/editor/contrib/codeAction/browser/codeActionCommands#source.label",
+			"Peek": "vs/editor/contrib/gotoSymbol/browser/goToCommands#peek.submenu",
+			"Go to &&Definition": "vs/editor/contrib/gotoSymbol/browser/goToCommands#miGotoDefinition",
+			"Go to Definition": "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToDecl.label",
+			"Go to &&Declaration": "vs/editor/contrib/gotoSymbol/browser/goToCommands#miGotoDeclaration",
+			"Go to Declaration": "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToDeclaration.label",
+			"Go to &&Type Definition": "vs/editor/contrib/gotoSymbol/browser/goToCommands#miGotoTypeDefinition",
+			"Go to Type Definition": "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToTypeDefinition.label",
+			"Go to &&Implementations": "vs/editor/contrib/gotoSymbol/browser/goToCommands#miGotoImplementation",
+			"Go to Implementations": "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.goToImplementation.label",
+			"Go to &&References": "vs/editor/contrib/gotoSymbol/browser/goToCommands#miGotoReference",
+			"Go to References": "vs/editor/contrib/gotoSymbol/browser/goToCommands#goToReferences.label",
+			"Format Document": "vs/editor/contrib/format/browser/formatActions#formatDocument.label",
+			"Format Selection": "vs/editor/contrib/format/browser/formatActions#formatSelection.label",
+			"Rename Symbol": "vs/editor/contrib/rename/browser/rename#rename.label",
+			"Change All Occurrences": "vs/editor/contrib/multicursor/browser/multicursor#changeAll.label",
+			"Format Document With...": "vs/workbench/contrib/format/browser/formatActionsMultiple#formatDocument.label.multiple",
+			"Format Selection With...": "vs/workbench/contrib/format/browser/formatActionsMultiple#formatSelection.label.multiple",
+			"Command Palette...": "vs/workbench/contrib/quickaccess/browser/quickAccess.contribution#commandPalette",
+			"Open Disassembly View": "vs/workbench/contrib/debug/browser/debugEditorActions#openDisassemblyView",
+			"Add to Watch": "vs/workbench/contrib/debug/browser/debugEditorActions#addToWatch",
+			"Clear Output": "vs/workbench/contrib/output/browser/output.contribution#clearOutput.label"
+		},
+		"EditorContextPeek": {
+			"Peek Definition": "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.previewDecl.label",
+			"Peek Declaration": "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.peekDecl.label",
+			"Peek Type Definition": "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.peekTypeDefinition.label",
+			"Peek Implementations": "vs/editor/contrib/gotoSymbol/browser/goToCommands#actions.peekImplementation.label",
+			"Peek References": "vs/editor/contrib/gotoSymbol/browser/goToCommands#references.action.label",
+			"Peek Call Hierarchy": "vs/workbench/contrib/callHierarchy/browser/callHierarchy.contribution#title",
+			"Peek Type Hierarchy": "vs/workbench/contrib/typeHierarchy/browser/typeHierarchy.contribution#title"
+		},
+		"EditorTitle": {
+			"Unmaximize Group": "vs/workbench/browser/parts/editor/editor.contribution#unmaximizeGroup",
+			"Diff View": "vs/workbench/browser/parts/editor/editor.contribution#diffView",
+			"Show Opened Editors": "vs/workbench/browser/parts/editor/editor.contribution#showOpenedEditors",
+			"Close All": "vs/workbench/browser/parts/editor/editor.contribution#closeAll",
+			"Close Saved": "vs/workbench/browser/parts/editor/editor.contribution#closeAllSaved",
+			"Enable Preview Editors": "vs/workbench/browser/parts/editor/editor.contribution#togglePreviewMode",
+			"Maximize Group": "vs/workbench/browser/parts/editor/editor.contribution#maximizeGroup",
+			"Lock Group": "vs/workbench/browser/parts/editor/editor.contribution#lockEditorGroup",
+			"Configure Editors": "vs/workbench/browser/parts/editor/editor.contribution#configureEditors",
+			"Close": "vs/workbench/browser/parts/editor/editor.contribution#close",
+			"Unpin": "vs/workbench/browser/parts/editor/editor.contribution#unpin",
+			"Disable wrapping for this file": "vs/workbench/contrib/codeEditor/browser/toggleWordWrap#unwrapMinified",
+			"Enable wrapping for this file": "vs/workbench/contrib/codeEditor/browser/toggleWordWrap#wrapMinified",
+			"Customize Notebook...": "vs/workbench/contrib/notebook/browser/controller/layoutActions#customizeNotebook",
+			"Use your changes and overwrite file contents": "vs/workbench/contrib/files/browser/fileActions.contribution#acceptLocalChanges",
+			"Discard your changes and revert to file contents": "vs/workbench/contrib/files/browser/fileActions.contribution#revertLocalChanges",
+			"Open File": "vs/workbench/contrib/mergeEditor/browser/commands/commands#openfile",
+			"Files View & Position": "vs/workbench/contrib/multiDiffEditor/browser/actions#filesViewAndPosition",
+			"Resize All Diffs Together": "vs/workbench/contrib/multiDiffEditor/browser/actions#resizeAllDiffsTogether",
+			"Toggle Inline Coverage": "vs/workbench/contrib/testing/browser/codeCoverageDecorations#coverage.toggleInline",
+			"Hide Inline Coverage": "vs/workbench/contrib/testing/browser/codeCoverageDecorations#coverage.hideInline",
+			"Show Test Coverage Toolbar": "vs/workbench/contrib/testing/browser/codeCoverageDecorations#testing.toggleToolbarTitle",
+			"Filter Coverage to Test": "vs/workbench/contrib/testing/browser/codeCoverageDecorations#testing.filterActionLabel",
+			"Go to Next Uncovered Line": "vs/workbench/contrib/testing/browser/codeCoverageDecorations#testing.goToNextMissedLine",
+			"Go to Previous Uncovered Line": "vs/workbench/contrib/testing/browser/codeCoverageDecorations#testing.goToPreviousMissedLine",
+			"Run or Debug...": "vs/workbench/contrib/debug/browser/debug.contribution#run",
+			"New Terminal": "vs/workbench/contrib/terminal/common/terminalStrings#terminal.new",
+			"Split Terminal": "vs/workbench/contrib/terminal/common/terminalStrings#splitTerminal",
+			"Restore Contents": "vs/workbench/contrib/localHistory/browser/localHistoryCommands#localHistory.restore"
+		},
+		"EditorTitleContext": {
+			"Close": "vs/workbench/browser/parts/editor/editor.contribution#close",
+			"Close Others": "vs/workbench/browser/parts/editor/editor.contribution#closeOthers",
+			"Close to the Right": "vs/workbench/browser/parts/editor/editor.contribution#closeRight",
+			"Close Saved": "vs/workbench/browser/parts/editor/editor.contribution#closeAllSaved",
+			"Close All": "vs/workbench/browser/parts/editor/editor.contribution#closeAll",
+			"Reopen Editor With...": "vs/workbench/browser/parts/editor/editor.contribution#reopenWith",
+			"Keep Open": "vs/workbench/browser/parts/editor/editor.contribution#keepOpen",
+			"Pin": "vs/workbench/browser/parts/editor/editor.contribution#pin",
+			"Unpin": "vs/workbench/browser/parts/editor/editor.contribution#unpin",
+			"Split Right": "vs/workbench/browser/parts/editor/editor.contribution#splitRight",
+			"Split Down": "vs/workbench/browser/parts/editor/editor.contribution#splitDown",
+			"Split & Move": "vs/workbench/browser/parts/editor/editor.contribution#splitAndMoveEditor",
+			"Move into New Window": "vs/workbench/browser/parts/editor/editor.contribution#moveToNewWindow",
+			"Copy into New Window": "vs/workbench/browser/parts/editor/editor.contribution#copyToNewWindow",
+			"Share": "vs/workbench/browser/parts/editor/editor.contribution#share",
+			"Copy Breadcrumbs Path": "vs/workbench/browser/parts/editor/breadcrumbsControl#cmd.copyPath",
+			"Save": "vs/workbench/contrib/files/browser/fileConstants#save",
+			"Save As...": "vs/workbench/contrib/files/browser/fileConstants#saveAs",
+			"Copy Path": "vs/workbench/contrib/files/browser/fileActions.contribution#copyPath",
+			"Copy Relative Path": "vs/workbench/contrib/files/browser/fileActions.contribution#copyRelativePath",
+			"Reveal in Explorer View": "vs/workbench/contrib/files/browser/fileActions.contribution#revealInSideBar",
+			"Compare Selected": "vs/workbench/contrib/files/browser/fileActions.contribution#compareSelected",
+			"Copy Link": "vs/workbench/contrib/chat/browser/actions/chatCopyActions#chat.copySessionLink",
+			"Move Terminal into Panel": "vs/workbench/contrib/terminal/common/terminalStrings#workbench.action.terminal.moveToTerminalPanel",
+			"Rename...": "vs/workbench/contrib/terminal/common/terminalStrings#workbench.action.terminal.rename",
+			"Change Color...": "vs/workbench/contrib/terminal/common/terminalStrings#workbench.action.terminal.changeColor",
+			"Change Icon...": "vs/workbench/contrib/terminal/common/terminalStrings#workbench.action.terminal.changeIcon",
+			"Toggle Size to Content Width": "vs/workbench/contrib/terminal/common/terminalStrings#workbench.action.terminal.sizeToContentWidthInstance",
+			"Reveal in Finder": "vs/workbench/contrib/files/electron-browser/fileActions.contribution#revealInMac"
+		},
+		"EmptyEditorGroupContext": {
+			"Split Up": "vs/workbench/browser/parts/editor/editor.contribution#splitUp",
+			"Split Down": "vs/workbench/browser/parts/editor/editor.contribution#splitDown",
+			"Split Left": "vs/workbench/browser/parts/editor/editor.contribution#splitLeft",
+			"Split Right": "vs/workbench/browser/parts/editor/editor.contribution#splitRight",
+			"New Window": "vs/workbench/browser/parts/editor/editor.contribution#newWindow",
+			"Lock Group": "vs/workbench/browser/parts/editor/editor.contribution#toggleLockGroup",
+			"Close": "vs/workbench/browser/parts/editor/editor.contribution#close",
+			"New Text File": "vs/workbench/contrib/files/browser/fileActions.contribution#newFile",
+			"Open File...": "vs/workbench/contrib/files/browser/fileActions.contribution#openFile",
+			"New Terminal": "vs/workbench/contrib/terminal/common/terminalStrings#terminal.new"
+		},
+		"EditorTabsBarContext": {
+			"Split Up": "vs/workbench/browser/parts/editor/editor.contribution#splitUp",
+			"Split Down": "vs/workbench/browser/parts/editor/editor.contribution#splitDown",
+			"Split Left": "vs/workbench/browser/parts/editor/editor.contribution#splitLeft",
+			"Split Right": "vs/workbench/browser/parts/editor/editor.contribution#splitRight",
+			"Move into New Window": "vs/workbench/browser/parts/editor/editor.contribution#moveEditorGroupToNewWindow",
+			"Copy into New Window": "vs/workbench/browser/parts/editor/editor.contribution#copyEditorGroupToNewWindow",
+			"Tab Bar": "vs/workbench/browser/parts/editor/editor.contribution#tabBar",
+			"Editor Actions Position": "vs/workbench/browser/parts/editor/editor.contribution#editorActionsPosition",
+			"Configure Tabs": "vs/workbench/browser/parts/editor/editor.contribution#configureTabs",
+			"New Text File": "vs/workbench/contrib/files/browser/fileActions.contribution#newFile",
+			"Open File...": "vs/workbench/contrib/files/browser/fileActions.contribution#openFile",
+			"New Terminal": "vs/workbench/contrib/terminal/common/terminalStrings#terminal.new"
+		},
+		"EditorTabsBarShowTabsSubmenu": {
+			"Multiple Tabs": "vs/workbench/browser/parts/editor/editor.contribution#multipleTabs",
+			"Single Tab": "vs/workbench/browser/parts/editor/editor.contribution#singleTab",
+			"Hidden": "vs/workbench/browser/parts/editor/editor.contribution#hideTabs"
+		},
+		"EditorTabsBarAddTab": {
+			"New Untitled Text File": "vs/workbench/contrib/files/browser/newTabButtonActions#newTabButton.untitledFile",
+			"New Markdown Document": "vs/workbench/contrib/files/browser/newTabButtonActions#newTabButton.markdown"
+		},
+		"EditorTabsBarShowTabsZenModeSubmenu": {
+			"Multiple Tabs": "vs/workbench/browser/parts/editor/editor.contribution#multipleTabs",
+			"Single Tab": "vs/workbench/browser/parts/editor/editor.contribution#singleTab",
+			"Hidden": "vs/workbench/browser/parts/editor/editor.contribution#hideTabs"
+		},
+		"EditorActionsPositionSubmenu": {
+			"Tab Bar": "vs/workbench/browser/parts/editor/editor.contribution#tabBar",
+			"Title Bar": "vs/workbench/browser/parts/editor/editor.contribution#titleBar",
+			"Hidden": "vs/workbench/browser/parts/editor/editor.contribution#hidden"
+		},
+		"DiffEditorViewSubmenu": {
+			"Inline": "vs/workbench/browser/parts/editor/editor.contribution#diffView.inline",
+			"Side by Side": "vs/workbench/browser/parts/editor/editor.contribution#diffView.sideBySide",
+			"Automatic (Currently Side by Side)": "vs/workbench/browser/parts/editor/editor.contribution#diffView.automaticSideBySide",
+			"Automatic (Currently Inline)": "vs/workbench/browser/parts/editor/editor.contribution#diffView.automaticInline"
+		},
+		"EditorSplitMoveSubmenu": {
+			"Split Up": "vs/workbench/browser/parts/editor/editor.contribution#splitUp",
+			"Split Down": "vs/workbench/browser/parts/editor/editor.contribution#splitDown",
+			"Split Left": "vs/workbench/browser/parts/editor/editor.contribution#splitLeft",
+			"Split Right": "vs/workbench/browser/parts/editor/editor.contribution#splitRight",
+			"Move Above": "vs/workbench/browser/parts/editor/editor.contribution#moveAbove",
+			"Move Below": "vs/workbench/browser/parts/editor/editor.contribution#moveBelow",
+			"Move Left": "vs/workbench/browser/parts/editor/editor.contribution#moveLeft",
+			"Move Right": "vs/workbench/browser/parts/editor/editor.contribution#moveRight"
+		},
+		"ExplorerContext": {
+			"Share": "vs/editor/contrib/clipboard/browser/clipboard#share",
+			"New File...": "vs/workbench/contrib/files/browser/fileActions#newFile",
+			"New Folder...": "vs/workbench/contrib/files/browser/fileActions#newFolder",
+			"Open to the Side": "vs/workbench/contrib/files/browser/fileActions.contribution#openToSide",
+			"Open With...": "vs/workbench/contrib/files/browser/fileActions.contribution#explorerOpenWith",
+			"Compare with Selected": "vs/workbench/contrib/files/browser/fileActions.contribution#compareWithSelected",
+			"Select for Compare": "vs/workbench/contrib/files/browser/fileActions.contribution#compareSource",
+			"Compare Selected": "vs/workbench/contrib/files/browser/fileActions.contribution#compareSelected",
+			"Cut": "vs/workbench/contrib/files/browser/fileActions.contribution#cut",
+			"Copy": "vs/workbench/contrib/files/browser/fileActions#copyFile",
+			"Paste": "vs/workbench/contrib/files/browser/fileActions#pasteFile",
+			"Copy Path": "vs/workbench/contrib/files/browser/fileActions.contribution#copyPath",
+			"Copy Relative Path": "vs/workbench/contrib/files/browser/fileActions.contribution#copyRelativePath",
+			"Add Folder to Workspace...": "vs/workbench/browser/actions/workspaceCommands#addFolderToWorkspace",
+			"Remove Folder from Workspace": "vs/workbench/contrib/files/browser/fileConstants#removeFolderFromWorkspace",
+			"Rename...": "vs/workbench/contrib/files/browser/fileActions#rename",
+			"Delete": "vs/workbench/contrib/files/browser/fileActions#delete",
+			"Delete Permanently": "vs/workbench/contrib/files/browser/fileActions.contribution#deleteFile",
+			"Open in Images Preview": "vs/workbench/contrib/imageCarousel/browser/imageCarousel.contribution#openImagesInCarousel",
+			"Find in Folder...": "vs/workbench/contrib/search/browser/searchActionsFind#findInFolder",
+			"Open Timeline": "vs/workbench/contrib/timeline/browser/timeline.contribution#files.openTimeline",
+			"Reveal in Finder": "vs/workbench/contrib/files/electron-browser/fileActions.contribution#revealInMac",
+			"Open Folder Settings": "vs/workbench/contrib/preferences/browser/preferences.contribution#openFolderSettings",
+			"Open in External Terminal": "vs/workbench/contrib/externalTerminal/browser/externalTerminal.contribution#scopedConsoleAction.external",
+			"Open in Integrated Terminal": "vs/workbench/contrib/externalTerminal/browser/externalTerminal.contribution#scopedConsoleAction.Integrated"
+		},
+		"ExtensionContext": {
+			"Copy": "vs/workbench/contrib/extensions/browser/extensionsCopyActions#workbench.extensions.action.copyExtension",
+			"Copy Extension ID": "vs/workbench/contrib/extensions/browser/extensionsCopyActions#workbench.extensions.action.copyExtensionId",
+			"Copy Link": "vs/workbench/contrib/extensions/browser/extensionsCopyActions#workbench.extensions.action.copyLink",
+			"Set Color Theme": "vs/workbench/contrib/extensions/browser/extensionsActions#workbench.extensions.action.setColorTheme",
+			"Set File Icon Theme": "vs/workbench/contrib/extensions/browser/extensionsActions#workbench.extensions.action.setFileIconTheme",
+			"Set Product Icon Theme": "vs/workbench/contrib/extensions/browser/extensionsActions#workbench.extensions.action.setProductIconTheme",
+			"Switch to Pre-Release Version": "vs/workbench/contrib/extensions/browser/extensions.contribution#enablePreRleaseLabel",
+			"Switch to Release Version": "vs/workbench/contrib/extensions/browser/extensions.contribution#disablePreRleaseLabel",
+			"Install": "vs/workbench/contrib/extensions/browser/extensions.contribution#install",
+			"Install Specific Version...": "vs/workbench/contrib/extensions/browser/extensionsActions#install another version",
+			"Settings": "vs/workbench/contrib/extensions/browser/extensions.contribution#workbench.extensions.action.configure",
+			"Download VSIX": "vs/workbench/contrib/extensions/browser/extensions.contribution#download VSIX",
+			"Download Pre-Release VSIX": "vs/workbench/contrib/extensions/browser/extensions.contribution#download pre-release",
+			"Download Specific Version VSIX...": "vs/workbench/contrib/extensions/browser/extensions.contribution#download specific version",
+			"Keyboard Shortcuts": "vs/workbench/contrib/extensions/browser/extensions.contribution#workbench.extensions.action.configureKeybindings",
+			"Apply Extension to all Profiles": "vs/workbench/contrib/extensions/browser/extensions.contribution#workbench.extensions.action.toggleApplyToAllProfiles",
+			"Ignore Recommendation": "vs/workbench/contrib/extensions/browser/extensions.contribution#workbench.extensions.action.ignoreRecommendation",
+			"Undo Ignored Recommendation": "vs/workbench/contrib/extensions/browser/extensions.contribution#workbench.extensions.action.undoIgnoredRecommendation",
+			"Add to Workspace Recommendations": "vs/workbench/contrib/extensions/browser/extensions.contribution#workbench.extensions.action.addExtensionToWorkspaceRecommendations",
+			"Remove from Workspace Recommendations": "vs/workbench/contrib/extensions/browser/extensions.contribution#workbench.extensions.action.removeExtensionFromWorkspaceRecommendations"
+		},
+		"GlobalActivity": {
+			"Command Palette...": "vs/workbench/contrib/quickaccess/browser/quickAccess.contribution#commandPalette",
+			"Layout Density": "vs/workbench/contrib/modernUI/browser/modernUI.contribution#layoutDensity",
+			"Configure Snippets": "vs/workbench/contrib/snippets/browser/commands/configureSnippets#openSnippet.label",
+			"Themes": "vs/workbench/contrib/themes/browser/themes.contribution#themes",
+			"&&Settings": "vs/workbench/contrib/preferences/browser/preferences.contribution#miOpenSettings",
+			"Settings": "vs/workbench/contrib/preferences/browser/preferences.contribution#settings",
+			"Extensions": "vs/workbench/contrib/extensions/browser/extensions.contribution#showExtensions",
+			"Tasks": "vs/workbench/contrib/tasks/browser/task.contribution#tasks",
+			"Check for Updates...": "vs/workbench/contrib/update/browser/update#checkForUpdates",
+			"Checking for Updates...": "vs/workbench/contrib/update/browser/update#checkingForUpdates2",
+			"Download Update (1)": "vs/workbench/contrib/update/browser/update#download update_1",
+			"Downloading Update...": "vs/workbench/contrib/update/browser/update#DownloadingUpdate",
+			"Install Update... (1)": "vs/workbench/contrib/update/browser/update#installUpdate...",
+			"Restart to Update (1)": "vs/workbench/contrib/update/browser/update#restartToUpdate"
+		},
 		"MenubarAppearanceMenu": {
 			"&&Toggle Editor Sticky Scroll": "vs/editor/contrib/stickyScroll/browser/stickyScrollActions#mitoggleStickyScroll",
 			"Toggle Editor Sticky Scroll": "vs/editor/contrib/stickyScroll/browser/stickyScrollActions#toggleEditorStickyScroll",
@@ -13121,6 +13804,24 @@
 			"&&Edit Breakpoint": "vs/workbench/contrib/debug/browser/debugEditorActions#miEditBreakpoint",
 			"Inline Breakp&&oint": "vs/workbench/contrib/debug/browser/debug.contribution#miInlineBreakpoint"
 		},
+		"PanelAlignmentMenu": {
+			"Left": "vs/workbench/browser/parts/panel/panelActions#alignPanelLeftShort",
+			"Right": "vs/workbench/browser/parts/panel/panelActions#alignPanelRightShort",
+			"Center": "vs/workbench/browser/parts/panel/panelActions#alignPanelCenterShort",
+			"Justify": "vs/workbench/browser/parts/panel/panelActions#alignPanelJustifyShort"
+		},
+		"PanelPositionMenu": {
+			"Top": "vs/workbench/browser/parts/panel/panelActions#positionPanelTopShort",
+			"Left": "vs/workbench/browser/parts/panel/panelActions#positionPanelLeftShort",
+			"Right": "vs/workbench/browser/parts/panel/panelActions#positionPanelRightShort",
+			"Bottom": "vs/workbench/browser/parts/panel/panelActions#positionPanelBottomShort"
+		},
+		"ActivityBarPositionMenu": {
+			"&&Default": "vs/workbench/browser/parts/activitybar/activitybarPart#miDefaultActivityBar",
+			"&&Top": "vs/workbench/browser/parts/activitybar/activitybarPart#miTopActivityBar",
+			"&&Bottom": "vs/workbench/browser/parts/activitybar/activitybarPart#miBottomActivityBar",
+			"&&Hidden": "vs/workbench/browser/parts/activitybar/activitybarPart#miHideActivityBar"
+		},
 		"MenubarPreferencesMenu": {
 			"Configure Snippets": "vs/workbench/contrib/snippets/browser/commands/configureSnippets#openSnippet.label",
 			"&&Themes": "vs/workbench/contrib/themes/browser/themes.contribution#miSelectTheme",
@@ -13225,6 +13926,266 @@
 			"&&Problems": "vs/workbench/contrib/markers/browser/markers.contribution#miMarker",
 			"&&Output": "vs/workbench/contrib/output/browser/output.contribution#miToggleOutput",
 			"&&Terminal": "vs/workbench/contrib/terminal/browser/terminal.contribution#miToggleIntegratedTerminal"
+		},
+		"OpenEditorsContext": {
+			"Open to the Side": "vs/workbench/contrib/files/browser/fileActions.contribution#openToSide",
+			"Reopen Editor With...": "vs/workbench/contrib/files/browser/fileActions.contribution#reopenWith",
+			"Copy Path": "vs/workbench/contrib/files/browser/fileActions.contribution#copyPath",
+			"Copy Relative Path": "vs/workbench/contrib/files/browser/fileActions.contribution#copyRelativePath",
+			"Save": "vs/workbench/contrib/files/browser/fileConstants#save",
+			"Revert File": "vs/workbench/contrib/files/browser/fileActions.contribution#revert",
+			"Save All": "vs/workbench/contrib/files/browser/fileActions.contribution#saveAll",
+			"Compare with Saved": "vs/workbench/contrib/files/browser/fileActions.contribution#compareWithSaved",
+			"Compare with Selected": "vs/workbench/contrib/files/browser/fileActions.contribution#compareWithSelected",
+			"Select for Compare": "vs/workbench/contrib/files/browser/fileActions.contribution#compareSource",
+			"Compare Selected": "vs/workbench/contrib/files/browser/fileActions.contribution#compareSelected",
+			"Close": "vs/workbench/contrib/files/browser/fileActions.contribution#close",
+			"Close Others": "vs/workbench/contrib/files/browser/fileActions.contribution#closeOthers",
+			"Close Saved": "vs/workbench/contrib/files/browser/fileActions.contribution#closeSaved",
+			"Close All": "vs/workbench/contrib/files/browser/fileActions.contribution#closeAll",
+			"Reveal in Finder": "vs/workbench/contrib/files/electron-browser/fileActions.contribution#revealInMac"
+		},
+		"ScmSourceControl": {
+			"Open in External Terminal": "vs/workbench/contrib/scm/browser/scm.contribution#open in external terminal",
+			"Open in Integrated Terminal": "vs/workbench/contrib/scm/browser/scm.contribution#open in integrated terminal"
+		},
+		"ScmSourceControlTitle": {
+			"Sort by Discovery Time": "vs/workbench/contrib/scm/browser/scmViewPane#repositorySortByDiscoveryTime",
+			"Sort by Name": "vs/workbench/contrib/scm/browser/scmViewPane#repositorySortByName",
+			"Sort by Path": "vs/workbench/contrib/scm/browser/scmViewPane#repositorySortByPath",
+			"Select Single Repository": "vs/workbench/contrib/scm/browser/scmViewPane#repositorySingleSelectionMode",
+			"Select Multiple Repositories": "vs/workbench/contrib/scm/browser/scmViewPane#repositoryMultiSelectionMode"
+		},
+		"ScmHistoryTitle": {
+			"History Item Reference Picker": "vs/workbench/contrib/scm/browser/scmHistoryViewPane#referencePicker",
+			"Go to Current History Item": "vs/workbench/contrib/scm/browser/scmHistoryViewPane#goToCurrentHistoryItem",
+			"Refresh": "vs/workbench/contrib/scm/browser/scmHistoryViewPane#refreshGraph",
+			"View as List": "vs/workbench/contrib/scm/browser/scmHistoryViewPane#setListViewMode",
+			"View as Tree": "vs/workbench/contrib/scm/browser/scmHistoryViewPane#setTreeViewMode"
+		},
+		"ScmHistoryItemContext": {
+			"Open Changes": "vs/workbench/contrib/scm/browser/scmHistoryViewPane#openChanges"
+		},
+		"ScmHistoryItemChangeContext": {
+			"Open File": "vs/workbench/contrib/scm/browser/scmHistoryViewPane#openFile"
+		},
+		"ScmTitle": {
+			"View & Sort": "vs/workbench/contrib/scm/browser/scmViewPane#sortAction",
+			"View as List": "vs/workbench/contrib/scm/browser/scmViewPane#setListViewMode",
+			"View as Tree": "vs/workbench/contrib/scm/browser/scmViewPane#setTreeViewMode",
+			"Collapse All Repositories": "vs/workbench/contrib/scm/browser/scmViewPane#collapse all",
+			"Expand All Repositories": "vs/workbench/contrib/scm/browser/scmViewPane#expand all"
+		},
+		"SearchContext": {
+			"Copy": "vs/workbench/contrib/search/browser/searchActionsCopy#copyMatchLabel",
+			"Copy Path": "vs/workbench/contrib/search/browser/searchActionsCopy#copyPathLabel",
+			"Copy All": "vs/workbench/contrib/search/browser/searchActionsCopy#copyAllLabel",
+			"Restrict Search to Folder": "vs/workbench/contrib/search/browser/searchActionsFind#restrictResultsToFolder",
+			"Expand Recursively": "vs/workbench/contrib/search/browser/searchActionsFind#search.expandRecursively",
+			"Exclude Folder from Search": "vs/workbench/contrib/search/browser/searchActionsFind#excludeFolderFromSearch",
+			"Exclude File Type from Search": "vs/workbench/contrib/search/browser/searchActionsFind#excludeFileTypeFromSearch",
+			"Include File Type from Search": "vs/workbench/contrib/search/browser/searchActionsFind#includeFileTypeInSearch",
+			"Reveal in Explorer View": "vs/workbench/contrib/search/browser/searchActionsFind#revealInSideBar",
+			"Dismiss": "vs/workbench/contrib/search/browser/searchActionsRemoveReplace#RemoveAction.label",
+			"Replace": "vs/workbench/contrib/search/browser/searchActionsRemoveReplace#match.replace.label",
+			"Replace All": "vs/workbench/contrib/search/browser/searchActionsRemoveReplace#file.replaceAll.label"
+		},
+		"StickyScrollContext": {
+			"Sticky Scroll": "vs/editor/contrib/stickyScroll/browser/stickyScrollActions#stickyScroll",
+			"Breadcrumbs": "vs/workbench/browser/parts/editor/breadcrumbsControl#cmd.toggle2",
+			"Show Test Coverage Toolbar": "vs/workbench/contrib/testing/browser/codeCoverageDecorations#testing.toggleToolbarTitle"
+		},
+		"TestCallStack": {
+			"Rerun Test": "vs/workbench/contrib/testing/browser/testResultsView/testResultsViewContent#testing.callStack.run",
+			"Debug Test": "vs/workbench/contrib/testing/browser/testResultsView/testResultsViewContent#testing.callStack.debug"
+		},
+		"TitleBar": {
+			"Toggle Notifications": "vs/workbench/browser/parts/notifications/notificationsCommands#toggleNotifications"
+		},
+		"TitleBarContext": {
+			"Command Center": "vs/workbench/browser/parts/titlebar/titlebarActions#toggle.commandCenter",
+			"Navigation Controls": "vs/workbench/browser/parts/titlebar/titlebarActions#toggle.navigation",
+			"Layout Controls": "vs/workbench/browser/parts/titlebar/titlebarActions#toggle.layout",
+			"Editor Actions": "vs/workbench/browser/parts/titlebar/titlebarActions#toggle.editorActions",
+			"Share": "vs/workbench/contrib/share/browser/shareService#toggle.share"
+		},
+		"TitleBarTitleContext": {
+			"Command Center": "vs/workbench/browser/parts/titlebar/titlebarActions#toggle.commandCenter",
+			"Navigation Controls": "vs/workbench/browser/parts/titlebar/titlebarActions#toggle.navigation",
+			"Layout Controls": "vs/workbench/browser/parts/titlebar/titlebarActions#toggle.layout",
+			"Editor Actions": "vs/workbench/browser/parts/titlebar/titlebarActions#toggle.editorActions",
+			"Share": "vs/workbench/contrib/share/browser/shareService#toggle.share"
+		},
+		"ViewContainerTitle": {
+			"Start Debugging": "vs/workbench/contrib/debug/browser/debugCommands#startDebug",
+			"Open 'launch.json'": "vs/workbench/contrib/debug/browser/debugCommands#openLaunchJson",
+			"Start Additional Session": "vs/workbench/contrib/debug/browser/debugViewlet#startAdditionalSession",
+			"Continue": "vs/workbench/contrib/debug/browser/debugCommands#continueDebug",
+			"Pause": "vs/workbench/contrib/debug/browser/debugCommands#pauseDebug",
+			"Stop": "vs/workbench/contrib/debug/browser/debugCommands#stop",
+			"Disconnect": "vs/workbench/contrib/debug/browser/debugCommands#disconnect",
+			"Step Over": "vs/workbench/contrib/debug/browser/debugCommands#stepOverDebug",
+			"Step Into": "vs/workbench/contrib/debug/browser/debugCommands#stepIntoDebug",
+			"Step Out": "vs/workbench/contrib/debug/browser/debugCommands#stepOutDebug",
+			"Restart": "vs/workbench/contrib/debug/browser/debugCommands#restartDebug",
+			"Step Back": "vs/workbench/contrib/debug/browser/debugToolBar#stepBackDebug",
+			"Reverse": "vs/workbench/contrib/debug/browser/debugToolBar#reverseContinue",
+			"Focus Session": "vs/workbench/contrib/debug/browser/debugCommands#focusSession",
+			"Refresh": "vs/workbench/contrib/extensions/browser/extensions.contribution#refreshExtension"
+		},
+		"InteractiveCellDelete": {
+			"Delete Cell": "vs/workbench/contrib/notebook/browser/controller/editActions#notebookActions.deleteCell"
+		},
+		"NotebookToolbar": {
+			"Breadcrumbs": "vs/workbench/browser/parts/editor/breadcrumbsControl#cmd.toggle2",
+			"Line Numbers": "vs/workbench/contrib/notebook/browser/view/cellParts/cellEditorOptions#notebook.showLineNumbers",
+			"Customize Notebook Layout": "vs/workbench/contrib/notebook/browser/controller/layoutActions#workbench.notebook.layout.configure.label"
+		},
+		"NotebookCellTitle": {
+			"Insert Cell": "vs/workbench/contrib/notebook/browser/controller/coreActions#notebookMenu.insertCell",
+			"Share": "vs/workbench/contrib/notebook/browser/controller/coreActions#miShare",
+			"Show Cell Line Numbers": "vs/workbench/contrib/notebook/browser/view/cellParts/cellEditorOptions#notebook.cell.toggleLineNumbers.title",
+			"Execute Above Cells": "vs/workbench/contrib/notebook/browser/controller/executeActions#notebookActions.executeAbove",
+			"Execute Cell and Below": "vs/workbench/contrib/notebook/browser/controller/executeActions#notebookActions.executeBelow",
+			"Run Cells In Section": "vs/workbench/contrib/notebook/browser/controller/sectionActions#runCellsInSection",
+			"Edit Cell": "vs/workbench/contrib/notebook/browser/controller/editActions#notebookActions.editCell",
+			"Stop Editing Cell": "vs/workbench/contrib/notebook/browser/controller/editActions#notebookActions.quitEdit",
+			"Clear Cell Outputs": "vs/workbench/contrib/notebook/browser/controller/editActions#clearCellOutputs",
+			"Copy Cell": "vs/workbench/contrib/notebook/browser/contrib/clipboard/notebookClipboard#notebookActions.copy",
+			"Cut Cell": "vs/workbench/contrib/notebook/browser/contrib/clipboard/notebookClipboard#notebookActions.cut",
+			"Paste Cell": "vs/workbench/contrib/notebook/browser/contrib/clipboard/notebookClipboard#notebookActions.paste",
+			"Toggle Cell Toolbar Position": "vs/workbench/contrib/notebook/browser/contrib/layout/layoutActions#notebook.toggleCellToolbarPosition",
+			"Move Cell Up": "vs/workbench/contrib/notebook/browser/contrib/cellCommands/cellCommands#notebookActions.moveCellUp",
+			"Move Cell Down": "vs/workbench/contrib/notebook/browser/contrib/cellCommands/cellCommands#notebookActions.moveCellDown",
+			"Copy Cell Down": "vs/workbench/contrib/notebook/browser/contrib/cellCommands/cellCommands#notebookActions.copyCellDown",
+			"Split Cell": "vs/workbench/contrib/notebook/browser/contrib/cellCommands/cellCommands#notebookActions.splitCell",
+			"Join With Previous Cell": "vs/workbench/contrib/notebook/browser/contrib/cellCommands/cellCommands#notebookActions.joinCellAbove",
+			"Join With Next Cell": "vs/workbench/contrib/notebook/browser/contrib/cellCommands/cellCommands#notebookActions.joinCellBelow",
+			"Join Selected Cells": "vs/workbench/contrib/notebook/browser/contrib/cellCommands/cellCommands#notebookActions.joinSelectedCells",
+			"Change Cell to Code": "vs/workbench/contrib/notebook/browser/contrib/cellCommands/cellCommands#notebookActions.changeCellToCode",
+			"Change Cell to Markdown": "vs/workbench/contrib/notebook/browser/contrib/cellCommands/cellCommands#notebookActions.changeCellToMarkdown"
+		},
+		"NotebookCellDelete": {
+			"Delete Cell": "vs/workbench/contrib/notebook/browser/controller/editActions#notebookActions.deleteCell"
+		},
+		"NotebookCellInsert": {
+			"Insert Code Cell Above": "vs/workbench/contrib/notebook/browser/controller/insertCellActions#notebookActions.insertCodeCellAbove",
+			"Insert Code Cell Below": "vs/workbench/contrib/notebook/browser/controller/insertCellActions#notebookActions.insertCodeCellBelow",
+			"Insert Markdown Cell Above": "vs/workbench/contrib/notebook/browser/controller/insertCellActions#notebookActions.insertMarkdownCellAbove",
+			"Insert Markdown Cell Below": "vs/workbench/contrib/notebook/browser/controller/insertCellActions#notebookActions.insertMarkdownCellBelow"
+		},
+		"NotebookCellExecute": {
+			"Execute Above Cells": "vs/workbench/contrib/notebook/browser/controller/executeActions#notebookActions.executeAbove",
+			"Execute Cell and Below": "vs/workbench/contrib/notebook/browser/controller/executeActions#notebookActions.executeBelow"
+		},
+		"NotebookOutputToolbar": {
+			"Show Empty Outputs": "vs/workbench/contrib/notebook/browser/controller/cellOutputActions#notebookActions.showAllOutput",
+			"Copy Cell Output": "vs/workbench/contrib/notebook/browser/controller/cellOutputActions#notebookActions.copyOutput",
+			"Save Image": "vs/workbench/contrib/notebook/browser/controller/cellOutputActions#notebookActions.saveOutputImage",
+			"Open in Output Preview": "vs/workbench/contrib/notebook/browser/controller/cellOutputActions#notebookActions.openOutputInNotebookOutputEditor",
+			"Clear Cell Outputs": "vs/workbench/contrib/notebook/browser/controller/editActions#clearCellOutputs",
+			"Add Cell Output to Chat": "vs/workbench/contrib/notebook/browser/controller/chat/notebook.chat.contribution#notebookActions.addOutputToChat"
+		},
+		"NotebookEditorLayoutConfigure": {
+			"Customize Notebook Layout": "vs/workbench/contrib/notebook/browser/controller/layoutActions#workbench.notebook.layout.configure.label",
+			"Line Numbers": "vs/workbench/contrib/notebook/browser/controller/layoutActions#notebook.showLineNumbers",
+			"Toggle Cell Toolbar Position": "vs/workbench/contrib/notebook/browser/controller/layoutActions#notebook.toggleCellToolbarPosition",
+			"Breadcrumbs": "vs/workbench/contrib/notebook/browser/controller/layoutActions#cmd.toggle2"
+		},
+		"TerminalInstanceContext": {
+			"Kill Terminal": "vs/workbench/contrib/terminal/common/terminalStrings#killTerminal",
+			"Copy": "vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.copySelection.short",
+			"Copy as HTML": "vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.copySelectionAsHtml",
+			"Paste": "vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.paste.short",
+			"Clear": "vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.clear",
+			"Toggle Size to Content Width": "vs/workbench/contrib/terminal/common/terminalStrings#workbench.action.terminal.sizeToContentWidthInstance",
+			"Select All": "vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.selectAll"
+		},
+		"TerminalEditorInstanceContext": {
+			"Split Terminal": "vs/workbench/contrib/terminal/common/terminalStrings#splitTerminal",
+			"New Terminal": "vs/workbench/contrib/terminal/common/terminalStrings#terminal.new",
+			"Kill Terminal": "vs/workbench/contrib/terminal/common/terminalStrings#killTerminal",
+			"Copy": "vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.copySelection.short",
+			"Copy as HTML": "vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.copySelectionAsHtml",
+			"Paste": "vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.paste.short",
+			"Clear": "vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.clear",
+			"Select All": "vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.selectAll",
+			"Toggle Size to Content Width": "vs/workbench/contrib/terminal/common/terminalStrings#workbench.action.terminal.sizeToContentWidthInstance"
+		},
+		"TerminalTabContext": {
+			"Split Terminal": "vs/workbench/contrib/terminal/common/terminalStrings#splitTerminal",
+			"Move Terminal into Editor Area": "vs/workbench/contrib/terminal/common/terminalStrings#moveToEditor",
+			"Move Terminal into New Window": "vs/workbench/contrib/terminal/common/terminalStrings#moveIntoNewWindow",
+			"Rename...": "vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.renameInstance",
+			"Change Icon...": "vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.changeIcon",
+			"Change Color...": "vs/workbench/contrib/terminal/browser/terminalMenus#workbench.action.terminal.changeColor",
+			"Toggle Size to Content Width": "vs/workbench/contrib/terminal/common/terminalStrings#workbench.action.terminal.sizeToContentWidthInstance",
+			"Kill Terminal": "vs/workbench/contrib/terminal/common/terminalStrings#killTerminal"
+		},
+		"TerminalStickyScrollContext": {
+			"Sticky Scroll": "vs/workbench/contrib/terminalContrib/stickyScroll/browser/terminal.stickyScroll.contribution#stickyScroll"
+		},
+		"WebviewContext": {
+			"Cut": "vs/workbench/contrib/webview/browser/webview.contribution#cut",
+			"Copy": "vs/workbench/contrib/webview/browser/webview.contribution#copy",
+			"Paste": "vs/workbench/contrib/webview/browser/webview.contribution#paste"
+		},
+		"NewFile": {
+			"Text File": "vs/workbench/contrib/welcomeViews/common/newFile.contribution#miNewFile2"
+		},
+		"MergeInputResultToolbar": {
+			"Reset Result": "vs/workbench/contrib/mergeEditor/browser/commands/commands#mergeEditor.resetResultToBaseAndAutoMerge"
+		},
+		"InlineSuggestionToolbar": {
+			"Accept Word": "vs/editor/contrib/inlineCompletions/browser/controller/commands#acceptWord",
+			"Accept Line": "vs/editor/contrib/inlineCompletions/browser/controller/commands#acceptLine",
+			"Accept": "vs/editor/contrib/inlineCompletions/browser/controller/commands#accept",
+			"Always Show Toolbar": "vs/editor/contrib/inlineCompletions/browser/controller/commands#action.inlineSuggest.alwaysShowToolbar"
+		},
+		"SuggestWidgetStatusBar": {
+			"Insert": "vs/editor/contrib/suggest/browser/suggestController#accept.insert",
+			"Replace": "vs/editor/contrib/suggest/browser/suggestController#accept.replace",
+			"Select": "vs/editor/contrib/suggest/browser/suggestController#focus.suggestion",
+			"Show Less": "vs/editor/contrib/suggest/browser/suggestController#detail.more",
+			"Show More": "vs/editor/contrib/suggest/browser/suggestController#detail.less"
+		},
+		"MultiDiffEditorFilesViewAndPosition": {
+			"View as Tree": "vs/workbench/contrib/multiDiffEditor/browser/actions#viewFileListAsTree",
+			"View as List": "vs/workbench/contrib/multiDiffEditor/browser/actions#viewFileListAsList",
+			"Left": "vs/workbench/contrib/multiDiffEditor/browser/actions#positionFileListLeft",
+			"Right": "vs/workbench/contrib/multiDiffEditor/browser/actions#positionFileListRight"
+		},
+		"MultiDiffEditorFileListToggle": {
+			"Toggle Files": "vs/workbench/contrib/multiDiffEditor/browser/actions#toggleFileList",
+			"View as Tree": "vs/workbench/contrib/multiDiffEditor/browser/actions#viewFileListAsTree",
+			"View as List": "vs/workbench/contrib/multiDiffEditor/browser/actions#viewFileListAsList",
+			"Left": "vs/workbench/contrib/multiDiffEditor/browser/actions#positionFileListLeft",
+			"Right": "vs/workbench/contrib/multiDiffEditor/browser/actions#positionFileListRight"
+		},
+		"ScmViewSort": {
+			"Repositories": "vs/workbench/contrib/scm/browser/scmViewPane#repositories",
+			"View as List": "vs/workbench/contrib/scm/browser/scmViewPane#setListViewMode",
+			"View as Tree": "vs/workbench/contrib/scm/browser/scmViewPane#setTreeViewMode",
+			"Sort Changes by Name": "vs/workbench/contrib/scm/browser/scmViewPane#sortChangesByName",
+			"Sort Changes by Path": "vs/workbench/contrib/scm/browser/scmViewPane#sortChangesByPath",
+			"Sort Changes by Status": "vs/workbench/contrib/scm/browser/scmViewPane#sortChangesByStatus",
+			"Show Structural Diff": "vs/workbench/contrib/scm/browser/scmViewPane#showStructuralDiff"
+		},
+		"ScmRepositories": {
+			"Sort by Discovery Time": "vs/workbench/contrib/scm/browser/scmViewPane#repositorySortByDiscoveryTime",
+			"Sort by Name": "vs/workbench/contrib/scm/browser/scmViewPane#repositorySortByName",
+			"Sort by Path": "vs/workbench/contrib/scm/browser/scmViewPane#repositorySortByPath",
+			"Select Single Repository": "vs/workbench/contrib/scm/browser/scmViewPane#repositorySingleSelectionMode",
+			"Select Multiple Repositories": "vs/workbench/contrib/scm/browser/scmViewPane#repositoryMultiSelectionMode"
+		},
+		"LayoutDensityMenu": {
+			"Default": "vs/workbench/browser/actions/layoutDensityActions#layoutDensityDefault",
+			"Compact": "vs/workbench/browser/actions/layoutDensityActions#layoutDensityCompact"
+		},
+		"ThemesSubMenu": {
+			"Color Theme": "vs/workbench/contrib/themes/browser/themes.contribution#selectTheme.label",
+			"File Icon Theme": "vs/workbench/contrib/themes/browser/themes.contribution#themes.selectIconTheme.label",
+			"Product Icon Theme": "vs/workbench/contrib/themes/browser/themes.contribution#themes.selectProductIconTheme.label"
 		},
 		"workbench.panel.chat": {
 			"Chat": "vs/workbench/contrib/chat/browser/chatParticipant.contribution#chat.viewContainer.label"
@@ -13407,6 +14368,12 @@
 		},
 		"workbench.view.remote": {
 			"Remote Explorer": "vs/workbench/contrib/remote/browser/remote#remote.explorer"
+		},
+		"workbench.panel.sessionPortsContainer": {
+			"Agent Ports": "vs/workbench/contrib/sessions/browser/sessionPorts/editorWindowSessionPorts.contribution#editorSessionPorts.containerTitle"
+		},
+		"workbench.view.sessionPorts": {
+			"Agent Ports": "vs/workbench/contrib/sessions/browser/sessionPorts/editorWindowSessionPorts.contribution#editorSessionPorts.viewName"
 		},
 		"workbench.panel.testResults": {
 			"Test Results": "vs/workbench/contrib/testing/browser/testing.contribution#testResultsPanelName"

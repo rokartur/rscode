@@ -1,5 +1,5 @@
 //! The fixture extensions of `port/fixtures/zed-extension`, built once per test process by
-//! `port/tools/build-zed-fixtures`, and a host that records what the extension asked of it.
+//! `port/tools/build/build-zed-fixtures`, and a host that records what the extension asked of it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,13 +16,13 @@ pub fn fixture(name: &str) -> PathBuf {
     let packages = BUILT.get_or_init(|| {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let status = std::process::Command::new("bash")
-            .arg(root.join("port/tools/build-zed-fixtures"))
+            .arg(root.join("port/tools/build/build-zed-fixtures"))
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("RUSTFLAGS")
             .stdout(std::process::Stdio::null())
             .status()
-            .expect("running port/tools/build-zed-fixtures");
-        assert!(status.success(), "port/tools/build-zed-fixtures failed");
+            .expect("running port/tools/build/build-zed-fixtures");
+        assert!(status.success(), "port/tools/build/build-zed-fixtures failed");
         root.join("native/target/zed-fixtures")
     });
     packages.join(name)

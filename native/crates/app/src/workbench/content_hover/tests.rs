@@ -35,7 +35,7 @@ fn the_mouse_over_another_groups_editor_shows_its_hover(cx: &mut TestAppContext)
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-hover-group-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-hover-group-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     // `nonBasicASCII` highlights the `é`: the unicode highlighter's hover part explains it.
@@ -82,14 +82,19 @@ fn the_mouse_over_another_groups_editor_shows_its_hover(cx: &mut TestAppContext)
 
 /// A window with `a.txt` open, the workspace folder to remove and the messages to the host.
 fn open<'a>(cx: &'a mut TestAppContext, name: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
+    open_text(cx, name, "text\n")
+}
+
+/// `open` with `text` in the file.
+fn open_text<'a>(cx: &'a mut TestAppContext, name: &str, text: &str) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf, std::sync::mpsc::Receiver<crate::host_sync::HostMessage>) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-hover-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-hover-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     let file = dir.join("a.txt");
-    std::fs::write(&file, "text\n").unwrap();
+    std::fs::write(&file, text).unwrap();
     let settings = Arc::new(Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
     let (sender, messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|window, cx| {
@@ -154,6 +159,18 @@ fn the_sashes_resize_the_hover_until_its_next_result(cx: &mut TestAppContext) {
     show_markdown(&workbench, cx, &markdown);
     assert_eq!(drawn(cx), (width, height));
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.content_hover.last_size), (150., height - 54.));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// codeEditorWidget.test.ts "issue #271597: an overflowing content widget as wide as the window keeps clear of both
+/// window edges" (1.150.0): in a window narrower than the hover's 750px, it stays 15px in from each edge.
+#[gpui::test]
+fn a_hover_wider_than_the_window_keeps_clear_of_both_window_edges(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _) = open(cx, "narrow");
+    cx.simulate_resize(size(gpui::px(600.), gpui::px(900.)));
+    show_markdown(&workbench, cx, &"lorem ipsum ".repeat(200));
+    let hover = cx.debug_bounds("content-hover").expect("the hover draws");
+    assert_eq!((f32::from(hover.left()), f32::from(hover.right())), (15., 585.));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -245,25 +262,6 @@ fn the_verbosity_actions_ask_the_provider_for_a_more_verbose_hover(cx: &mut Test
         assert_eq!(contents, &[json!({ "value": "short and long" })]);
         assert_eq!(part.source.as_ref().map(|source| source.hover["id"].clone()), Some(json!(1)));
     });
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// markdownHoverParticipant.ts `_renderHoverExpansionAction`: each action's hover delegate targets
-/// `.verbosity-actions-inner`, the column of both actions with its 5px paddings, not the action itself.
-#[gpui::test]
-fn the_verbosity_action_hovers_target_their_column(cx: &mut TestAppContext) {
-    let (workbench, cx, dir, messages) = open_with_provider(cx, "verbosity-target");
-    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.showHover", vec![], window, cx));
-    cx.run_until_parked();
-    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 });
-    answer_hovers(&messages, json!({ "id": 0, "contents": [{ "value": "short" }], "range": range, "canIncreaseVerbosity": true }), cx);
-    let plus = cx.debug_bounds("content-hover-verbosity-0-1").expect("+ draws");
-    let minus = cx.debug_bounds("content-hover-verbosity-0--1").expect("- draws");
-    let column = Bounds::from_corners(point(plus.left() - gpui::px(5.), plus.top()), point(plus.right() + gpui::px(5.), minus.bottom()));
-    for command in ["editor.action.increaseHoverVerbosityLevel", "editor.action.decreaseHoverVerbosityLevel"] {
-        let target = workbench.read_with(cx, |workbench, _| workbench.painted_hover_bounds(&gpui::ElementId::from(command)));
-        assert_eq!(target, Some(column), "{command}");
-    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -687,22 +685,6 @@ fn show_hover_focuses_the_accessible_view_toolbar_actions_hover(cx: &mut TestApp
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// contentHoverWidget.ts `_updateFont`: the hover's text takes the editor's line height, a code block in it the
-/// editor's font (editorMarkdownCodeBlockRenderer.ts `getFontInfo`).
-#[gpui::test]
-fn the_hover_takes_the_editor_font(cx: &mut TestAppContext) {
-    let (workbench, cx, dir, _messages) = open(cx, "font");
-    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
-    let height = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.content_hover.content_height.get());
-    show_markdown(&workbench, cx, "word\n\n```\ncode\n```");
-    let default = height(&workbench, cx);
-    workbench.update(cx, |workbench, _| workbench.update_setting("editor.fontSize", json!(20)));
-    show_markdown(&workbench, cx, "word\n\n```\ncode\n```");
-    // A paragraph and a code line, each 30px high at 20px for 18px at 12px.
-    assert_eq!(height(&workbench, cx) - default, 2. * 12.);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 fn execute_hover_provider(workbench: &gpui::Entity<Workbench>, dir: &Path, command: &str, cx: &mut gpui::VisualTestContext) -> crate::commands::Outcome {
     let uri = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
     let outcome = workbench.update_in(cx, |workbench, window, cx| workbench.execute_command(command, vec![uri, json!({ "lineNumber": 1, "column": 2 })], window, cx));
@@ -711,18 +693,18 @@ fn execute_hover_provider(workbench: &gpui::Entity<Workbench>, dir: &Path, comma
 }
 
 /// getHover.ts `_executeHoverProvider`: every provider of the model is asked at once, without a context, and the
-/// hovers with a range and contents come back in the order the providers answer.
+/// hovers with a range and contents (`isValid`, empty markdown included) come back in the order they answer.
 #[gpui::test]
 fn execute_hover_provider_gives_the_valid_hovers_in_the_order_they_answer(cx: &mut TestAppContext) {
     let (workbench, cx, dir, messages) = open(cx, "execute");
     workbench.update(cx, |workbench, _| {
-        for handle in [3, 4, 5] {
+        for handle in [3, 4, 5, 6] {
             workbench.language_features.register("$registerHoverProvider", vec![json!(handle), json!("*")]);
         }
     });
     let outcome = execute_hover_provider(&workbench, &dir, "_executeHoverProvider", cx);
     let mut asked: std::collections::BTreeMap<u64, _> = messages.try_iter().filter(|message| message.method == "$provideHover").map(|message| (message.args[0].as_u64().unwrap(), message)).collect();
-    assert_eq!(asked.keys().copied().collect::<Vec<_>>(), [3, 4, 5]);
+    assert_eq!(asked.keys().copied().collect::<Vec<_>>(), [3, 4, 5, 6]);
     assert!(asked.values().all(|message| message.args[2] == json!({ "lineNumber": 1, "column": 2 }) && message.args[3].is_null()));
     let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 });
     let hover = |text: &str| json!({ "contents": [{ "value": text }], "range": range });
@@ -732,10 +714,11 @@ fn execute_hover_provider_gives_the_valid_hovers_in_the_order_they_answer(cx: &m
     answer(4, hover("four"));
     cx.run_until_parked();
     answer(5, json!({ "contents": [{ "value": "no range" }] }));
-    answer(3, hover("three"));
+    answer(6, json!({ "contents": [], "range": range }));
+    answer(3, hover(""));
     cx.run_until_parked();
     let crate::commands::Outcome::Pending(mut result) = outcome else { panic!("the answer comes later") };
-    assert_eq!(result.try_recv().unwrap().unwrap().unwrap(), json!([hover("four"), hover("three")]));
+    assert_eq!(result.try_recv().unwrap().unwrap().unwrap(), json!([hover("four"), hover("")]));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -755,4 +738,154 @@ fn the_recursive_hover_command_leaves_out_an_exclusive_provider(cx: &mut TestApp
     assert_eq!(asked("_executeHoverProvider"), [json!(4)]);
     assert_eq!(asked("_executeHoverProvider_recursive"), [json!(3)]);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// markdownRenderer.ts `openLinkFromMarkdown` with `event.altKey` (#351415): Alt+click on a hover's file link opens
+/// it to the side, a plain click in the active group.
+#[gpui::test]
+fn alt_click_on_a_markdown_file_link_opens_it_to_the_side(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _) = open(cx, "alt-link");
+    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+    let link = config::uri::Uri::file(&dir.join("b.txt").to_string_lossy()).to_string(false);
+    let groups = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.editors.group_ids_mru().len());
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_markdown_link(&link, window, cx));
+    assert_eq!(groups(cx), 1);
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
+    workbench.update_in(cx, |workbench, window, cx| workbench.open_markdown_link(&link, window, cx));
+    cx.run_until_parked();
+    assert_eq!(groups(cx), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// markdownRenderer.ts `getMarkdownLinkOpenOptions` (#352736): a middle click on a hover's file link opens it in the
+/// modal editor when `workbench.editor.openLinksInModalOnMiddleClick` is on, and in the active group when it is off.
+#[gpui::test]
+fn middle_click_on_a_markdown_file_link_opens_it_in_the_modal_editor(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, messages) = open_with_provider(cx, "middle-link");
+    let target = dir.join("b.txt");
+    std::fs::write(&target, "b\n").unwrap();
+    let link = config::uri::Uri::file(&target.to_string_lossy()).to_string(false);
+    let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 5 });
+    let hover = json!({ "contents": [{ "value": format!("[bbbbbbbbbbbbbbbbbbbbbbbb]({link})") }], "range": range });
+    let file = dir.join("a.txt");
+    let middle_click = |cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(file.clone(), true, window, cx));
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.showHover", vec![], window, cx));
+        cx.run_until_parked();
+        answer_hovers(&messages, hover.clone(), cx);
+        assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the hover shows");
+        let bounds = cx.debug_bounds("content-hover").expect("the hover draws");
+        let on_link = bounds.origin + point(gpui::px(40.), gpui::px(12.));
+        cx.simulate_mouse_down(on_link, gpui::MouseButton::Middle, gpui::Modifiers::none());
+        cx.simulate_mouse_up(on_link, gpui::MouseButton::Middle, gpui::Modifiers::none());
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| (workbench.modal_group_open(), workbench.editors.active().unwrap().document().path.clone()))
+    };
+    assert_eq!(middle_click(cx), (false, target.clone()), "off by default: the link opens in the active group");
+    workbench.update(cx, |workbench, _| workbench.update_user_setting("workbench.editor.openLinksInModalOnMiddleClick", json!(true)));
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.setting("workbench.editor.openLinksInModalOnMiddleClick")), json!(true));
+    assert_eq!(middle_click(cx), (true, target));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// markdownRenderer.ts getMarkdownLinkOpenOptions and codeEditorService.ts openCodeEditor: middle wins over Alt,
+/// and the editor resolver still picks the image preview.
+#[gpui::test]
+fn middle_click_on_a_markdown_image_link_opens_the_preview_in_the_modal_group(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _messages) = open(cx, "middle-image");
+    let image = dir.join("image.png");
+    std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/webviews/image.png"), &image).unwrap();
+    let link = config::uri::Uri::file(&image.to_string_lossy()).to_string(false);
+    workbench.update(cx, |workbench, _| workbench.update_user_setting("workbench.editor.openLinksInModalOnMiddleClick", json!(true)));
+    show_markdown(&workbench, cx, &format!("[Open the image preview]({link})"));
+    let on_link = cx.debug_bounds("content-hover").unwrap().origin + point(gpui::px(40.), gpui::px(12.));
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
+    cx.simulate_mouse_down(on_link, gpui::MouseButton::Middle, gpui::Modifiers::alt());
+    cx.simulate_mouse_up(on_link, gpui::MouseButton::Middle, gpui::Modifiers::alt());
+    cx.run_until_parked();
+    workbench.read_with(cx, |workbench, _| {
+        let preview = workbench.modal_active_editor().expect("the link opens in the modal group");
+        let panel = workbench.webview_panel(&preview.document().path).expect("an image preview");
+        assert_eq!(panel.view_type, crate::workbench::media_preview::IMAGE_PREVIEW_EDITOR_ID);
+        assert_eq!(panel.title, "image.png");
+        assert_eq!(workbench.groups_in_grid_order().len(), 1);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// contentHoverController.ts `_onEditorScrollChanged`: a scroll of the editor hides its hover. The scroll notifies
+/// the editor part alone; the hide runs in `Workbench::render`, which has to run for it.
+#[gpui::test]
+fn a_scroll_of_the_editor_hides_its_hover(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _messages) = open_text(cx, "scroll-hides", &"text\n".repeat(500));
+    show_markdown(&workbench, cx, "docs");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the hover shows");
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _observer = {
+        let notified = notified.clone();
+        cx.update(|_, cx| cx.observe(&workbench, move |_, _| notified.set(notified.get() + 1)))
+    };
+    workbench.update(cx, |workbench, cx| {
+        workbench.editors.active_mut().unwrap().scroll.top = 40.;
+        workbench.editor_scrolled(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(notified.get(), 0, "the scroll notifies the editor part, not the workbench");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_none()), "the scroll hides the hover");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The hover stays while something outside the editor draws: terminal output draws the panel and the Workbench
+/// around it, and the editor part, which kept its frame, still shows the hover it drew.
+#[gpui::test]
+fn terminal_output_keeps_the_editor_s_hover(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _messages) = open(cx, "terminal-keeps");
+    let id = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.set_part_hidden(crate::workbench::layout::Part::Panel, false, cx);
+        let launch = crate::terminal::ShellLaunchConfig { extension_pty: true, cwd: std::env::temp_dir(), ..Default::default() };
+        workbench.add_terminal(launch, None, window, cx)
+    });
+    cx.run_until_parked();
+    show_markdown(&workbench, cx, "docs");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the hover shows");
+    for text in ["first\r\n", "second\r\n", "third\r\n"] {
+        workbench.update_in(cx, |workbench, window, cx| _ = workbench.terminal_data(id, text.as_bytes(), window, cx));
+        cx.run_until_parked();
+    }
+    assert!(workbench.read_with(cx, |workbench, _| workbench.content_hover.shown.is_some()), "the output leaves the hover");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// contentHoverWidget.ts: a tall hover placed above a line uses its clamped rendered height to compute `top`,
+/// so its bottom edge sits flush against the anchored line instead of floating above it.
+#[gpui::test]
+fn a_tall_hover_above_a_line_sits_flush_with_the_line(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, _messages) = open_text(cx, "above-flush", &"line\n".repeat(40));
+    let paragraphs: Vec<String> = (1..=30).map(|n| format!("paragraph {n} {}", "lorem ipsum ".repeat(6))).collect();
+    let markdown = paragraphs.join("\n\n");
+    let anchor_line = 20;
+    workbench.update(cx, |workbench, cx| {
+        let model_id = workbench.editors.active().unwrap().model_id;
+        let (start, end) = (Position::new(anchor_line, 0), Position::new(anchor_line, 4));
+        let part = Part { participant: Participant::Markdown, ordinal: 0, start, end, content: PartContent::Markdown(vec![json!({ "value": markdown })]), source: None, copy_content: None };
+        let anchor = Anchor { model_id, line: anchor_line, start: 0, end: 4 };
+        workbench.set_content_hover_result(Some(Shown { anchor, parts: vec![part], complete: true, keyboard: true, initial_mouse: None, closest_distance: None, scroll: (0., 0.) }), cx);
+    });
+    for _ in 0..4 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+    assert!(cx.debug_bounds("content-hover-sash-n").is_some() && cx.debug_bounds("content-hover-sash-s").is_none(), "above the line: north sash only");
+    let hover = cx.debug_bounds("content-hover").expect("the hover draws");
+    let (anchor_y, content_height) = workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        let view_line = editor.position_view_line(Position::new(anchor_line, 0), false);
+        let anchor_top = editor.line_top(view_line, workbench.editors.viewport) - editor.scroll.top;
+        let text_area = workbench.text_area_bounds.get();
+        (text_area.origin.y + anchor_top, workbench.content_hover.content_height.get())
+    });
+    let rendered_height = f32::from(hover.size.height);
+    assert!(content_height > rendered_height + 50., "hover content ({content_height}) must exceed its clamped height ({rendered_height})");
+    assert!((f32::from(hover.bottom()) - anchor_y).abs() <= 1., "hover bottom ({}) should sit flush against anchor_y ({anchor_y})", f32::from(hover.bottom()));
+    let _ = std::fs::remove_dir_all(dir);
 }

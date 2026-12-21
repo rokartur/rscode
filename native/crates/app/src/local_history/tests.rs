@@ -53,7 +53,7 @@ fn entries_past_the_limit_are_deleted_oldest_first() {
     let limits = Limits { merge_window: 0., max_entries: 2 };
     let ids: Vec<String> = (0..3).map(|index| add_entry(&home, "file:///notes.txt", &file, None, None, index * 1000, &limits).unwrap().id).collect();
     let folder = entries_folder(&home, "file:///notes.txt");
-    let kept: Vec<String> = read_entries(&folder, &file).unwrap().into_iter().map(|entry| entry.id).collect();
+    let kept: Vec<String> = read_entries(&folder).unwrap().into_iter().map(|entry| entry.id).collect();
     assert_eq!(kept, ids[1..]);
     assert!(!folder.join(&ids[0]).exists());
     std::fs::remove_dir_all(dir).unwrap();
@@ -83,13 +83,28 @@ fn excluded_large_or_disabled_files_are_not_tracked() {
 
 #[test]
 fn entry_files_missing_from_the_listing_still_count() {
-    let (home, file, dir) = setup("unlisted");
+    let (home, _, dir) = setup("unlisted");
     let folder = entries_folder(&home, "file:///notes.txt");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("AbC1.txt"), "old").unwrap();
     std::fs::write(folder.join("other.md"), "not an entry").unwrap();
-    let entries = read_entries(&folder, &file).unwrap();
+    let entries = read_entries(&folder).unwrap();
     assert_eq!(entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), ["AbC1.txt"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// workingCopyHistoryService.test.ts "renaming a file extension preserves readable revisions after restart" (1.150.0).
+#[test]
+fn renaming_a_file_extension_keeps_its_entries() {
+    let (home, file, dir) = setup("extension");
+    let original = add_entry(&home, &uri_string("file", &file), &file, Some("original"), None, 1_000, &limits()).unwrap();
+    std::fs::write(&file, "updated").unwrap();
+    let renamed = dir.join("notes.md");
+    std::fs::rename(&file, &renamed).unwrap();
+    move_entries(&home, &file, &renamed, 50_000, |_| Some(limits())).unwrap();
+    let folder = entries_folder(&home, &uri_string("file", &renamed));
+    let entries: Vec<_> = read_entries(&folder).unwrap().into_iter().map(|entry| (entry.source, std::fs::read_to_string(folder.join(entry.id)).unwrap())).collect();
+    assert_eq!(entries, [(original.source, "one".to_owned()), (Some("renamed.source".to_owned()), "updated".to_owned())]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -104,7 +119,7 @@ fn entries_follow_a_renamed_file_and_a_moved_folder() {
     assert_eq!(moved, [renamed.clone()]);
     assert!(!entries_folder(&home, &resource).exists());
     let folder = entries_folder(&home, &uri_string("file", &renamed));
-    let entries = read_entries(&folder, &renamed).unwrap();
+    let entries = read_entries(&folder).unwrap();
     assert_eq!(entries[0].id, saved.id);
     assert_eq!(entries[1].source.as_deref(), Some("renamed.source"));
     assert_eq!(entries[1].source_description.as_deref(), Some(&*crate::quick_input::path_label(&file, None)));
@@ -114,7 +129,7 @@ fn entries_follow_a_renamed_file_and_a_moved_folder() {
     let in_sub = sub.join("renamed.txt");
     std::fs::rename(&renamed, &in_sub).unwrap();
     move_entries(&home, &renamed, &in_sub, 60_000, |_| Some(limits())).unwrap();
-    let entries = read_entries(&entries_folder(&home, &uri_string("file", &in_sub)), &in_sub).unwrap();
+    let entries = read_entries(&entries_folder(&home, &uri_string("file", &in_sub))).unwrap();
     assert_eq!(entries.last().unwrap().source.as_deref(), Some("moved.source"));
     // A moved folder takes the entries of the files under it.
     std::fs::rename(&sub, &other).unwrap();
@@ -122,7 +137,7 @@ fn entries_follow_a_renamed_file_and_a_moved_folder() {
     let moved = move_entries(&home, &sub, &other, 90_000, |_| Some(limits())).unwrap();
     let in_other = other.join("renamed.txt");
     assert_eq!(moved, [in_other.clone()]);
-    assert_eq!(read_entries(&entries_folder(&home, &uri_string("file", &in_other)), &in_other).unwrap().len(), 4);
+    assert_eq!(read_entries(&entries_folder(&home, &uri_string("file", &in_other))).unwrap().len(), 4);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -147,10 +162,39 @@ fn all_files_lists_the_files_with_entries_until_all_are_removed() {
 }
 
 #[test]
-fn date_labels_read_as_the_english_intl_format() {
-    use chrono::{Offset, TimeZone};
-    // 2025-11-05 13:04 UTC, shifted so it reads 13:04 in the local time zone.
-    let utc = 1_762_347_840_000_i64;
-    let offset = chrono::Local.timestamp_millis_opt(utc).unwrap().offset().fix().local_minus_utc();
-    assert_eq!(date_label(utc - offset as i64 * 1000), "November 5, 2025 at 1:04 PM");
+fn local_history_localizes_registered_sources_only() {
+    let _pack = crate::nls::test_pack::set(serde_json::json!({
+        "vs/workbench/services/workingCopy/common/workingCopyHistoryService": { "default.source": "Zapisano plik" },
+        "vs/workbench/contrib/localHistory/browser/localHistoryCommands": { "localHistoryRestore.source": "Przywrócono plik" }
+    }));
+    assert_eq!(source_label(None), "Zapisano plik");
+    assert_eq!(source_label(Some("localHistoryRestore.source")), "Przywrócono plik");
+    assert_eq!(source_label(Some("File Saved")), "File Saved");
+    assert_eq!(source_label(Some("renamed.source")), "File Renamed");
+}
+
+#[test]
+fn local_history_dates_follow_the_display_language() {
+    use chrono::TimeZone;
+    let date = chrono::Local.with_ymd_and_hms(2024, 1, 2, 15, 4, 59).unwrap();
+    for (language, expected) in [
+        ("en", "January 2, 2024 at 3:04 PM"),
+        ("en-GB", "2 January 2024 at 15:04"),
+        ("de", "2. Januar 2024 um 15:04"),
+        ("fr", "2 janvier 2024 à 15:04"),
+        ("ja", "2024年1月2日 15:04"),
+        ("th", "2 มกราคม 2567 เวลา 15:04"),
+        ("invalid_locale", "January 2, 2024 at 3:04 PM"),
+    ] {
+        assert_eq!(format_date_with(date_formatter(language).as_ref(), date.timestamp_millis()), expected, "{language}");
+    }
+}
+
+#[test]
+fn only_command_dates_replace_slashes() {
+    use chrono::TimeZone;
+    let date = chrono::Local.with_ymd_and_hms(2024, 1, 2, 15, 4, 0).unwrap();
+    let text = format_date_with(date_formatter("az").as_ref(), date.timestamp_millis());
+    assert_eq!(text, "2 yanvar 2024/15:04");
+    assert_eq!(command_date_label(text), "2 yanvar 2024-15:04");
 }

@@ -21,6 +21,11 @@ fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (PathBuf, gpui::E
         std::fs::write(dir.join(file), "one\ntwo\nthree").unwrap();
     }
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
+    // Closing the last window saves the windows state on Linux and Windows (lifecycle.rs `save_windows_state`), which reads AppState.
+    cx.update(|cx| {
+        let shared_storage = std::sync::Arc::new(std::sync::Mutex::new(storage::Storage::in_memory()));
+        cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: dir.join("user-data"), app_root: app_root.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
+    });
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
     (dir, workbench, cx)
 }
@@ -111,6 +116,20 @@ fn the_command_line_sorts_folders_files_and_the_wait_marker() {
 
     let added = command_line(&["-a", "folder"], &dir);
     assert_eq!((added.workspaces, added.folders_to_add), (Vec::new(), vec![dir.join("folder")]));
+
+    let removed = command_line(&["--remove", "folder"], &dir);
+    assert_eq!((removed.workspaces, removed.folders_to_add, removed.folders_to_remove), (Vec::new(), Vec::new(), vec![dir.join("folder")]));
+
+    // No window to remove from (first start, or the last one closed): the folders open as workspaces, none are removed.
+    let mut first_start = command_line(&["--remove", "folder"], &dir);
+    first_start.without_window();
+    assert_eq!((first_start.workspaces, first_start.folders_to_remove), (vec![dir.join("folder")], Vec::new()));
+
+    // `--remove --folder-uri` leaves the window's folder; with no window it opens like a plain `--folder-uri`.
+    let mut by_uri = command_line(&["--remove", "--folder-uri", "vscode-vfs://github/a/b"], &dir);
+    assert_eq!((by_uri.folder_uris.len(), by_uri.folder_uris_to_remove.len()), (0, 1));
+    by_uri.without_window();
+    assert_eq!((by_uri.folder_uris.len(), by_uri.folder_uris_to_remove.len()), (1, 0));
 
     let diffed = command_line(&["-d", "a.txt", "b.txt"], &dir);
     assert_eq!((diffed.files.diff, diffed.files.open), (vec![dir.join("a.txt"), dir.join("b.txt")], Vec::new()));
@@ -284,7 +303,7 @@ fn a_command_line_path_is_sanitized() {
 /// `doResolveFilePath` sanitizes a command line path before the disk check, so a file to create has its sanitized path.
 #[test]
 fn a_command_line_file_to_create_is_sanitized() {
-    let cwd = std::env::temp_dir().join(format!("vsrustium-cli-create-{}", std::process::id()));
+    let cwd = std::env::temp_dir().join(format!("rscode-cli-create-{}", std::process::id()));
     let paths = ["new/../n.txt", "n.txt/"].map(|arg| command_line(&[arg], &cwd).files.open[0].path.clone().into_os_string());
     assert_eq!(paths, [cwd.join("n.txt").into_os_string(), cwd.join("n.txt").into_os_string()]);
 }

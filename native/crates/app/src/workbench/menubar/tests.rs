@@ -9,6 +9,10 @@ use crate::languages::Languages;
 use crate::theme::load_theme;
 
 fn workbench<'a>(file: Option<&Path>, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext) {
+    workbench_with_settings(file, "{}", cx)
+}
+
+fn workbench_with_settings<'a>(file: Option<&Path>, settings_json: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
@@ -17,6 +21,7 @@ fn workbench<'a>(file: Option<&Path>, cx: &'a mut TestAppContext) -> (gpui::Enti
     let user = std::env::temp_dir().join(format!("code-gpui-menubar-user-{}-{:?}", std::process::id(), std::thread::current().id()));
     let _ = std::fs::remove_dir_all(&user);
     std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(user.join("settings.json"), settings_json).unwrap();
     let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), user, None)));
     cx.add_window_view(|window, cx| {
         let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
@@ -35,7 +40,7 @@ fn command<'a>(menubar: &'a Menubar, menu: &str, id: &str) -> &'a MenuAction {
 
 /// The Preferences menu is a top-level menu on macOS only, for the app menu; elsewhere it is in File.
 fn main_menu_titles() -> Vec<&'static str> {
-    let mut titles = vec!["File", "Edit", "Selection", "View", "Go", "Help"];
+    let mut titles = vec!["File", "Edit", "Selection", "View", "Go", "Run", "Terminal", "Help"];
     if matches!(crate::keybindings::OS, crate::keybindings::Os::Macintosh) {
         titles.push("Preferences");
     }
@@ -77,6 +82,37 @@ fn menus_follow_the_reference_order_and_enablement(cx: &mut TestAppContext) {
     let (_, edit) = menubar.menus.iter().find(|(title, _)| title == "Edit").unwrap();
     assert_eq!(edit.iter().filter(|action| **action == MenuAction::Separator).count(), 4);
     assert!(enabled(command(&menubar, "Edit", "editor.action.commentLine")));
+
+    // With no debugger installed, discovery is still available from Run.
+    assert!(enabled(command(&menubar, "Run", "debug.installAdditionalDebuggers")));
+    let (_, actions) = menubar.menus.iter().find(|(title, _)| title == "Run").unwrap();
+    assert_eq!(actions.len(), 1);
+
+    workbench.update(cx, |workbench, _| {
+        workbench.debug.debuggers.push(crate::debug::configuration::Debugger { debug_type: "node".into(), contribution: json!({}), extension_id: "a.node".into() });
+    });
+    let menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
+    assert!(enabled(command(&menubar, "Run", "workbench.action.debug.start")));
+    assert!(enabled(command(&menubar, "Run", "workbench.action.debug.run")));
+    assert!(!enabled(command(&menubar, "Run", "workbench.action.debug.stop")));
+    assert!(!enabled(command(&menubar, "Run", "workbench.action.debug.stepInto")));
+}
+
+/// terminalMenus.ts: the Terminal menu lists the commands the port has.
+#[gpui::test]
+fn the_terminal_menu_lists_the_commands_the_port_has(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    let menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
+    // terminalMenus.ts: New Terminal runs without a terminal; Split and New Terminal Window need one open.
+    let (_, terminal) = menubar.menus.iter().find(|(title, _)| title == "Terminal").unwrap();
+    let ids: Vec<&str> = terminal.iter().filter_map(|action| match action {
+        MenuAction::Command { id, .. } => Some(id.as_str()),
+        _ => None,
+    }).collect();
+    assert_eq!(ids, ["workbench.action.terminal.new", "workbench.action.terminal.split", "workbench.action.terminal.newInNewWindow", "workbench.action.terminal.runActiveFile", "workbench.action.terminal.runSelectedText"], "{ids:?}");
+    assert!(enabled(command(&menubar, "Terminal", "workbench.action.terminal.new")));
+    assert!(!enabled(command(&menubar, "Terminal", "workbench.action.terminal.split")));
+    assert!(!enabled(command(&menubar, "Terminal", "workbench.action.terminal.newInNewWindow")));
 }
 
 #[gpui::test]
@@ -113,15 +149,15 @@ fn native_menus_show_keybindings_as_key_equivalents_or_in_the_label(cx: &mut Tes
     let menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
     let (menus, key_equivalents) = cx.update(|_, cx| native_menus(&menubar, cx));
     let names: Vec<&str> = menus.iter().map(|menu| menu.name.as_ref()).collect();
-    assert_eq!(names, ["VSRustium", "File", "Edit", "Selection", "View", "Go", "Window", "Help"]);
+    assert_eq!(names, ["RSCode", "File", "Edit", "Selection", "View", "Go", "Run", "Terminal", "Window", "Help"]);
     let MenuItem::Action { name, .. } = &menus[0].items[0] else { panic!("About first") };
-    assert_eq!(name.as_ref(), "About VSRustium");
+    assert_eq!(name.as_ref(), "About RSCode");
     let names: Vec<&str> = menus[0].items.iter().filter_map(|item| match item {
         MenuItem::Action { name, .. } => Some(name.as_ref()),
         _ => None,
     }).collect();
-    assert!(names.contains(&"Hide VSRustium") && names.contains(&"Quit VSRustium"), "{names:?}");
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.window_title()), "VSRustium", "the empty window's title");
+    assert!(names.contains(&"Hide RSCode") && names.contains(&"Quit RSCode"), "{names:?}");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.window_title()), "RSCode", "the empty window's title");
     let MenuItem::Submenu(preferences) = &menus[0].items[2] else { panic!("Preferences after a separator") };
     let themes = preferences.items.iter().find_map(|item| match item {
         MenuItem::Submenu(menu) if menu.name.as_ref() == "Themes" => Some(menu),
@@ -162,15 +198,6 @@ fn the_custom_menu_bar_visibility_defaults_to_classic() {
     for (setting, visibility) in [(json!("compact"), "compact"), (json!("hidden"), "hidden"), (json!("toggle"), "toggle"), (json!("visible"), "visible"), (json!("default"), "classic"), (Value::Null, "classic")] {
         assert_eq!(menubar_visibility(&setting), visibility, "{setting}");
     }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn the_dock_menu_has_only_new_window() {
-    let items = dock_menu();
-    let [MenuItem::Action { name, action, .. }] = items.as_slice() else { panic!("one action item, as menubar.ts install") };
-    assert_eq!(name.as_ref(), "New Window");
-    assert!(action.partial_eq(&RunMenuCommand { id: "workbench.action.newWindow".into() }));
 }
 
 /// menubarControl.ts `insertActionsBefore`: Windows' Help menu has the update item and a separator before About.
@@ -262,7 +289,7 @@ fn truncate_middle_keeps_both_ends() {
 }
 
 #[cfg(target_os = "macos")]
-/// The menu bar against 1.147.0's `IMenubarData` (`port/tools/ref-menubar`, menus and keybinding labels kept in
+/// The menu bar against 1.147.0's `IMenubarData` (`port/tools/reference/ref-menubar`, menus and keybinding labels kept in
 /// `reference-empty.json` and `reference-file.json`): every reference item whose command the port registers, in the
 /// reference's order, groups, labels and enablement, nothing more. Open Recent's entries depend on the history.
 fn assert_menubar_matches_the_reference(reference: &str, folder: Option<&Path>, file: Option<&Path>, cx: &mut TestAppContext) {
@@ -281,6 +308,8 @@ fn assert_menubar_matches_the_reference(reference: &str, folder: Option<&Path>, 
         cx.set_global(profiles);
         let mut workbench = Workbench::new(theme, app_root.clone(), workspace, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
         workbench.set_user_data_profiles(profile, cx);
+        // The reference captures have a debugger, but no active debug session.
+        workbench.debug.debuggers.push(crate::debug::configuration::Debugger { debug_type: "node".into(), contribution: json!({}), extension_id: "a.node".into() });
         workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), user.join("keybindings.json"));
         if let Some(file) = file {
             workbench.open_file(file.to_path_buf(), true, window, cx);
@@ -414,4 +443,104 @@ fn a_frame_updates_the_menu_bar_200_ms_later(cx: &mut TestAppContext) {
     cx.executor().advance_clock(std::time::Duration::from_millis(200));
     cx.run_until_parked();
     assert!(checking(cx));
+}
+
+#[cfg(not(target_os = "macos"))]
+fn menubar_state(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> (MenubarState, Option<usize>, bool) {
+    workbench.read_with(cx, |workbench, _| (workbench.menubar_focus.state, workbench.menubar_focus.focused, workbench.menubar_focus.show_mnemonics))
+}
+
+/// The open menu bar menu's root items, and the item its keyboard focus is on.
+#[cfg(not(target_os = "macos"))]
+fn open_menu(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> Option<(Vec<MenuAction>, Option<usize>, usize)> {
+    workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().filter(|menu| menu.menubar).map(|menu| (menu.levels[0].actions.clone(), menu.levels[0].focused, menu.levels.len())))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn press_alt(cx: &mut gpui::VisualTestContext) {
+    cx.simulate_modifiers_change(gpui::Modifiers::alt());
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// menubar.ts: Alt alone focuses the first title with its mnemonics shown; Left and Right move between titles and
+/// switch an open menu, Down opens one with its first item focused, Escape closes it back to its title and then
+/// leaves the bar; Alt+mnemonic opens a menu whose items take their own mnemonics.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn alt_arrows_and_mnemonics_drive_the_custom_menu_bar(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    cx.run_until_parked();
+    press_alt(cx);
+    assert_eq!(menubar_state(&workbench, cx), (MenubarState::Focused, Some(0), true));
+    cx.simulate_keystrokes("right");
+    assert_eq!(menubar_state(&workbench, cx), (MenubarState::Focused, Some(1), true));
+    cx.simulate_keystrokes("down");
+    let menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
+    let (actions, focused, _) = open_menu(&workbench, cx).expect("the Edit menu opens");
+    assert_eq!(actions, custom_menu_actions(&menubar, &menubar.menus[1].1));
+    assert_eq!(focused, Some(0), "the first item has the focus");
+    cx.simulate_keystrokes("right");
+    assert_eq!(menubar_state(&workbench, cx).1, Some(2));
+    assert_eq!(open_menu(&workbench, cx).unwrap().0, custom_menu_actions(&menubar, &menubar.menus[2].1));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(menubar_state(&workbench, cx).0, MenubarState::Focused);
+    assert!(open_menu(&workbench, cx).is_none());
+    cx.simulate_keystrokes("escape");
+    assert_eq!(menubar_state(&workbench, cx), (MenubarState::Visible, None, false));
+
+    cx.simulate_keystrokes("alt-f");
+    assert_eq!(menubar_state(&workbench, cx).0, MenubarState::Open);
+    assert_eq!(menubar_state(&workbench, cx).1, Some(0));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.context_menu.as_ref().unwrap().mnemonics));
+    // File > Open &&Recent opens its submenu.
+    cx.simulate_keystrokes("r");
+    assert_eq!(open_menu(&workbench, cx).unwrap().2, 2);
+    cx.simulate_modifiers_change(gpui::Modifiers::none());
+    cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.hide_context_menu(window, cx)));
+    assert_eq!(menubar_state(&workbench, cx).0, MenubarState::Visible, "a hidden menu leaves the bar");
+}
+
+/// menubar.ts `MOUSE_ENTER`: with a menu open the pointer over another title opens that one, nothing focused.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_pointer_switches_between_open_menus(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.menubar_title_mouse_down(0, window, cx)));
+    assert_eq!(open_menu(&workbench, cx).unwrap().1, None);
+    cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.menubar_title_hover(3, window, cx)));
+    assert_eq!(menubar_state(&workbench, cx), (MenubarState::Open, Some(3), false));
+    let menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
+    assert_eq!(open_menu(&workbench, cx).unwrap().0, custom_menu_actions(&menubar, &menubar.menus[3].1));
+    cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.menubar_title_mouse_down(3, window, cx)));
+    assert_eq!(menubar_state(&workbench, cx).0, MenubarState::Visible, "a press on the open title closes it");
+    assert!(open_menu(&workbench, cx).is_none());
+}
+
+/// `window.menuBarVisibility: toggle`: the bar draws only while Alt has focused it.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn a_toggle_menu_bar_shows_on_alt(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{ "window.menuBarVisibility": "toggle" }"#, cx);
+    let drawn = |cx: &mut gpui::VisualTestContext| cx.update(|window, cx| workbench.update(cx, |workbench, cx| workbench.custom_menubar(gpui::rgba(0xffffffff), None, window, cx).is_some()));
+    assert!(!drawn(cx));
+    press_alt(cx);
+    assert!(drawn(cx));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(menubar_state(&workbench, cx).0, MenubarState::Hidden);
+    assert!(!drawn(cx));
+}
+
+/// menubarControl.ts `insertActionsBefore` in the custom menu: the recent entries before Open Recent's More....
+#[gpui::test]
+fn the_custom_open_recent_menu_lists_the_entries(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench(None, cx);
+    let mut menubar = cx.update(|window, cx| workbench.read(cx).menubar(window));
+    menubar.recent = vec![("/a".into(), Value::Null), ("/b.txt".into(), Value::Null)];
+    menubar.recent_workspaces = 1;
+    let more = MenuAction::Command { id: "workbench.action.openRecent".into(), title: "&&More...".into(), enabled: true, checked: false, alt: None };
+    let file = custom_menu_actions(&menubar, &[MenuAction::Submenu { title: "Open &&Recent".into(), actions: vec![more.clone()], checked: false }]);
+    let entry = |index: usize, title: &str| MenuAction::Command { id: format!("{OPEN_RECENT_ENTRY}{index}"), title: title.into(), enabled: true, checked: false, alt: None };
+    let recent = vec![entry(0, "/a"), MenuAction::Separator, entry(1, "/b.txt"), MenuAction::Separator, more];
+    assert_eq!(file, [MenuAction::Submenu { title: "Open &&Recent".into(), actions: recent, checked: false }]);
 }

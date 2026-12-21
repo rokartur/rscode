@@ -1,5 +1,6 @@
-//! The line diff of `editor/common/diff` (VS Code 1.147.0): `DefaultLinesDiffComputer` ("advanced") with its
-//! sequence algorithms, heuristics and moved-line detection. Columns count chars where upstream counts UTF-16 units.
+//! The line diff of `editor/common/diff` (VS Code 1.151.0): `ExternalLinesDiffComputer` (the package) and
+//! `DefaultLinesDiffComputer` ("advanced") share their sequence algorithms, heuristics and moved-line detection.
+//! Columns count chars where upstream counts UTF-16 units.
 
 #![forbid(unsafe_code)]
 
@@ -14,7 +15,7 @@ mod string_diff;
 mod tests;
 
 pub use algorithms::Timeout;
-pub use computer::{compute_diff, verify_lines_diff, DiffOptions, LinesDiff, MovedText, Validity};
+pub use computer::{compute_diff, verify_lines_diff, DiffAlgorithm, DiffOptions, LinesDiff, MovedText, Validity};
 pub use string_diff::string_diff;
 
 use std::fmt;
@@ -131,7 +132,7 @@ impl Range {
         Range::from_positions(Position { line: start_line, column: start_column }, Position { line: end_line, column: end_column })
     }
 
-    fn from_positions(a: Position, b: Position) -> Self {
+    pub fn from_positions(a: Position, b: Position) -> Self {
         if b < a { Range { start: b, end: a } } else { Range { start: a, end: b } }
     }
 

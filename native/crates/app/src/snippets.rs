@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use crate::editor::{Indentation, TextDocument, expand_snippet, utf16_column};
-use crate::filters::is_pattern_in_word;
 use crate::languages::Languages;
 use crate::suggest::{INSERT_AS_SNIPPET, KIND_SNIPPET};
 use crate::theme::strip_jsonc;
@@ -167,9 +166,9 @@ impl SnippetFile {
         };
         let source = match extension {
             Some((label, _)) => label.to_owned(),
-            None if self.source == SnippetSource::Workspace => "Workspace Snippet".to_owned(),
-            None if self.is_global_snippets => "Global User Snippet".to_owned(),
-            None => "User Snippet".to_owned(),
+            None if self.source == SnippetSource::Workspace => crate::nls::localize_key(Some("vs/workbench/contrib/snippets/browser/snippetsFile#source.workspaceSnippetGlobal"), "Workspace Snippet").into_owned(),
+            None if self.is_global_snippets => crate::nls::localize_key(Some("vs/workbench/contrib/snippets/browser/snippetsFile#source.userSnippetGlobal"), "Global User Snippet").into_owned(),
+            None => crate::nls::localize_key(Some("vs/workbench/contrib/snippets/browser/snippetsFile#source.userSnippet"), "User Snippet").into_owned(),
         };
         let snippet_identifier = match extension {
             Some((_, root)) => format!("{}/{name}", self.location.strip_prefix(root).map_or("undefined".into(), |relative| relative.to_string_lossy())),
@@ -288,25 +287,21 @@ fn to_valid_snippet(extension_name: &str, extension_root: &Path, snippet: &Value
     let shown = |value: Option<&Value>| value.map_or("undefined".to_owned(), |value| value.as_str().map_or_else(|| value.to_string(), String::from));
     let path = snippet.get("path").and_then(Value::as_str).filter(|path| !path.trim().is_empty());
     let Some(path) = path else {
-        return Err(format!("Expected string in `contributes.{extension_name}.path`. Provided value: {}", shown(snippet.get("path"))));
+        return Err(crate::nls::localize_args("vs/workbench/contrib/snippets/browser/snippetsService#invalid.path.0", "Expected string in `contributes.{0}.path`. Provided value: {1}", &[extension_name, &shown(snippet.get("path"))]));
     };
     let language = snippet.get("language").and_then(Value::as_str).filter(|language| !language.trim().is_empty());
     let global = path.ends_with(".code-snippets") || snippet[exthost::zed_manifest::GLOBAL_SNIPPETS_KEY] == true;
     if language.is_none() && !global {
-        return Err(format!("When omitting the language, the value of `contributes.{extension_name}.path` must be a `.code-snippets`-file. Provided value: {path}"));
+        return Err(crate::nls::localize_args("vs/workbench/contrib/snippets/browser/snippetsService#invalid.language.0", "When omitting the language, the value of `contributes.{0}.path` must be a `.code-snippets`-file. Provided value: {1}", &[extension_name, path]));
     }
     if let Some(language) = language
         && !is_registered_language(language)
     {
-        return Err(format!("Unknown language in `contributes.{extension_name}.language`. Provided value: {language}"));
+        return Err(crate::nls::localize_args("vs/workbench/contrib/snippets/browser/snippetsService#invalid.language", "Unknown language in `contributes.{0}.language`. Provided value: {1}", &[extension_name, language]));
     }
     let location = crate::extension_point_messages::join_path(extension_root, path);
     if !location.starts_with(extension_root) {
-        return Err(format!(
-            "Expected `contributes.{extension_name}.path` ({}) to be included inside extension's folder ({}). This might make the extension non-portable.",
-            crate::extension_point_messages::uri_path(&location),
-            crate::extension_point_messages::uri_path(extension_root)
-        ));
+        return Err(crate::nls::localize_args("vs/workbench/contrib/snippets/browser/snippetsService#invalid.path.1", "Expected `contributes.{0}.path` ({1}) to be included inside extension's folder ({2}). This might make the extension non-portable.", &[extension_name, &crate::extension_point_messages::uri_path(&location), &crate::extension_point_messages::uri_path(extension_root)]));
     }
     let language = snippet.get("language").and_then(Value::as_str).filter(|language| !language.is_empty()).map(String::from);
     Ok((language, location))
@@ -346,7 +341,7 @@ pub fn snippet_completions(document: &TextDocument, languages: &Languages, line:
     let line_text = &document.lines[line];
     let line_low = lower_chars(line_text);
     let word = document.word_at(languages, line, column).unwrap_or(column..column);
-    let anchors = snippet_positions(document, languages, line, word.clone(), &line_low[..word.end]);
+    let word_end = word.end.min(line_low.len());
     let trigger_low = trigger_character.map(lower_chars).unwrap_or_default();
 
     let mut remaining: Vec<usize> = Vec::new();
@@ -355,18 +350,27 @@ pub fn snippet_completions(document: &TextDocument, languages: &Languages, line:
             remaining.push(index);
         }
     }
+    // Each snippet's first matching column; none when a trigger character rules it out.
+    let mut first_match = word_end;
+    let mut matching_columns = HashMap::new();
+    for &index in &remaining {
+        let prefix_low = lower_chars(&snippets[index].prefix);
+        if trigger_character.is_some() && !prefix_low.starts_with(&trigger_low) {
+            continue;
+        }
+        let first = first_matching_column(&line_low, word_end, &prefix_low);
+        first_match = first_match.min(first);
+        matching_columns.insert(index, first);
+    }
+    let anchors = if matching_columns.is_empty() { Vec::new() } else { anchors::snippet_positions(document, languages, line, word, first_match) };
+
     let mut suggestions = Vec::new();
     remaining.retain(|&index| {
         let snippet = snippets[index];
+        let Some(&first) = matching_columns.get(&index) else { return true };
         let prefix_low = lower_chars(&snippet.prefix);
-        if trigger_character.is_some() && !prefix_low.starts_with(&trigger_low) {
-            return true;
-        }
-        let candidate = anchors.iter().find(|(_, anchor_low)| {
-            let whitespace_only_for_whitespace = !starts_with_whitespace(anchor_low) || starts_with_whitespace(&prefix_low);
-            whitespace_only_for_whitespace && is_pattern_in_word(anchor_low, 0, anchor_low.len(), &prefix_low, 0, prefix_low.len(), &mut vec![0; anchor_low.len()])
-        });
-        let Some(&(start, _)) = candidate else { return true };
+        let candidate = anchors.iter().find(|&&anchor| anchor >= first && (anchor >= word_end || !line_low[anchor].is_whitespace() || starts_with_whitespace(&prefix_low)));
+        let Some(&start) = candidate else { return true };
 
         let prefix_rest_len = prefix_low.len() - (column - start);
         // `compareSubstring` reads past the line's end as NaN, which never differs.
@@ -445,26 +449,19 @@ pub(crate) fn escaped_code_block_fence(code: &str, language: &str) -> String {
     format!("{fence}{language}\n{code}\n{fence}")
 }
 
-/// `_computeSnippetPositions`: every word start before the cursor's word, the char after each word, every other
-/// char, then the cursor's word; each with the lowercased line from there to the end of the cursor's word.
-fn snippet_positions<'a>(document: &TextDocument, languages: &Languages, line: usize, word: std::ops::Range<usize>, line_with_word_low: &'a [char]) -> Vec<(usize, &'a [char])> {
-    let tail = |start: usize| &line_with_word_low[start.min(line_with_word_low.len())..];
-    let mut result = Vec::new();
-    let mut column = 0;
-    while column < word.start {
-        result.push((column, tail(column)));
-        match document.word_at(languages, line, column) {
-            Some(found) => {
-                result.push((found.end, tail(found.end)));
-                column = found.end + 1;
-            }
-            None => column += 1,
+/// `firstMatchingColumn`: every suffix of `text` up to `end` starting here or later is a subsequence of the snippet
+/// prefix.
+fn first_matching_column(text: &[char], end: usize, prefix: &[char]) -> usize {
+    let mut column = end;
+    for &c in prefix.iter().rev() {
+        if column == 0 {
+            break;
+        }
+        if text[column - 1] == c {
+            column -= 1;
         }
     }
-    if !word.is_empty() || result.is_empty() {
-        result.push((word.start, tail(word.start)));
-    }
-    result
+    column
 }
 
 /// `toLowerCase` per char, one char each so indices stay those of the line.
@@ -476,5 +473,6 @@ fn starts_with_whitespace(text: &[char]) -> bool {
     text.first().is_some_and(|c| c.is_whitespace())
 }
 
+mod anchors;
 #[cfg(test)]
 mod tests;

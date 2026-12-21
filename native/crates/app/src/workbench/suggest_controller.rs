@@ -57,6 +57,11 @@ pub(super) struct Suggest {
     /// The accepted items whose additional edits wait for `resolveCompletionItem`, with `typeListener`'s state.
     pending_additional_edits: Vec<PendingAdditionalEdits>,
     next_pending_id: u64,
+    /// `_closedWithoutMatch`: the line and the line content before the text nothing matched anymore.
+    closed_without_match: Option<(usize, String)>,
+    /// `_requestedProviders` (empty for all of them) and `_showedItems`: only a request that is no retrigger resets them.
+    requested_providers: Vec<u64>,
+    showed_items: bool,
 }
 
 struct PendingAdditionalEdits {
@@ -160,6 +165,7 @@ impl Workbench {
     /// `cancel`: the request and the timer stop, the session ends, the widget hides unless it retriggers.
     pub(super) fn cancel_suggest(&mut self, retrigger: bool, cx: &mut Context<Self>) {
         self.suggest.quick_suggest = None;
+        self.suggest.closed_without_match = None;
         self.suggest.wait_for_inline = None;
         if self.suggest.session.take().is_some() {
             self.suggest.request = None;
@@ -196,7 +202,7 @@ impl Workbench {
         }
         let composing = self.marked_text.is_some();
         if content_changed && !composing && self.suggest.session.is_some() {
-            self.refilter_suggest(cx);
+            self.refilter_suggest(true, cx);
         }
         if composing {
             return;
@@ -210,10 +216,49 @@ impl Workbench {
             let contains = previous.start() <= selection.start() && selection.end() <= previous.end();
             if previous_model == model_id && (contains || previous.end() <= selection.head) {
                 self.trigger_quick_suggest(cx);
+            } else if source == "deleteLeft" {
+                self.reopen_after_delete(cx);
             }
         } else if self.suggest.session.is_some() && !content_changed {
-            self.refilter_suggest(cx);
+            self.refilter_suggest(false, cx);
+        } else if !content_changed {
+            self.suggest.closed_without_match = None;
         }
+    }
+
+    /// `_reopenAfterDelete`: with `editor.suggest.reopenOnDelete`, Backspace inside the text nothing matched asks the
+    /// providers the closed suggestions came from again.
+    fn reopen_after_delete(&mut self, cx: &mut Context<Self>) {
+        let Some((line, prefix)) = self.suggest.closed_without_match.take() else { return };
+        let Some(editor) = self.editors.active() else { return };
+        if self.suggest_setting(editor, "editor.suggest.reopenOnDelete") != Value::Bool(true) {
+            return;
+        }
+        let context = Self::line_context(editor, &self.languages);
+        let Some(text) = context.leading_line_content.strip_prefix(prefix.as_str()) else { return };
+        // Deleted all of that text, or typed past it.
+        if context.line != line || text.is_empty() || text.contains(char::is_whitespace) {
+            return;
+        }
+        if context.leading_word.is_empty() {
+            self.reopen_on_trigger_character(&context, cx);
+        } else if self.can_show_quick_suggest() {
+            let provider_filter = self.suggest.requested_providers.clone();
+            self.trigger_suggest(TriggerOptions { retrigger: true, provider_filter, ..TriggerOptions::new(true) }, cx);
+        }
+    }
+
+    /// `_reopenOnTriggerCharacter`: with `editor.suggest.reopenOnDelete`, the trigger character before the cursor
+    /// triggers as typing it does; false when it does not.
+    fn reopen_on_trigger_character(&mut self, context: &Context_, cx: &mut Context<Self>) -> bool {
+        let Some(editor) = self.editors.active() else { return false };
+        self.suggest_setting(editor, "editor.suggest.reopenOnDelete") == Value::Bool(true) && self.can_show_suggest_on_trigger_characters() && self.trigger_on_last_character(&context.leading_line_content, cx)
+    }
+
+    /// `canShowSuggestOnTriggerCharacters`, read as `canShowQuickSuggest`.
+    fn can_show_suggest_on_trigger_characters(&self) -> bool {
+        let Some(editor) = self.editors.active() else { return false };
+        self.suggest_setting(editor, "editor.suggestOnTriggerCharacters") != Value::Bool(false) && self.active_editor_readonly().is_none() && self.can_show_quick_suggest()
     }
 
     /// `_doTriggerQuickSuggest`: after `editor.quickSuggestionsDelay`, a word at the cursor in a token kind
@@ -330,25 +375,36 @@ impl Workbench {
 
     /// The `onDidType` listener: a provider's trigger character just typed starts (or restarts) an automatic session.
     pub(super) fn suggest_typed(&mut self, cx: &mut Context<Self>) {
-        let Some(editor) = self.editors.active() else { return };
-        // `canShowSuggestOnTriggerCharacters` reads as `canShowQuickSuggest`.
-        if self.suggest_setting(editor, "editor.suggestOnTriggerCharacters") == Value::Bool(false) || self.active_editor_readonly().is_some() || self.should_auto_trigger() || !self.can_show_quick_suggest() {
+        if !self.can_show_suggest_on_trigger_characters() || self.should_auto_trigger() {
             return;
         }
+        let editor = self.editors.active().expect("can_show_suggest_on_trigger_characters checked it");
         let head = editor.selection().head;
-        let Some(last) = editor.document().lines[head.line].chars().take(head.column).last() else { return };
+        let text: String = editor.document().lines[head.line].chars().take(head.column).collect();
+        self.trigger_on_last_character(&text, cx);
+    }
+
+    /// `_triggerOnLastCharacter`: the providers of the text's last character trigger as typing it does; false when it
+    /// is no trigger character.
+    fn trigger_on_last_character(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(last) = text.chars().last() else { return false };
         let last = last.to_string();
+        let Some(editor) = self.editors.active() else { return false };
         let uri = editor.document().uri();
         let language = editor.document().language_id.clone();
         let candidate = Candidate { uri: &uri, language: &language };
         let supports: Vec<u64> = self.language_features.ordered("$registerCompletionsProvider", &candidate).into_iter().filter(|registration| registration.trigger_characters.contains(&last)).map(|registration| registration.handle).collect();
         if supports.is_empty() {
-            return;
+            return false;
         }
         let model = self.suggest.session.as_ref().and_then(|session| session.model.as_ref());
         let reuse = model.map(|model| model.provider_items().into_iter().filter(|(provider, _)| !supports.contains(provider)).collect()).unwrap_or_default();
+        if model.is_some() && !self.suggest.requested_providers.is_empty() {
+            self.suggest.requested_providers.extend(supports.iter().filter(|provider| !self.suggest.requested_providers.contains(provider)).copied().collect::<Vec<_>>());
+        }
         let options = TriggerOptions { trigger_kind: TRIGGER_CHARACTER, trigger_character: Some(last), retrigger: model.is_some(), provider_filter: supports, reuse, ..TriggerOptions::new(true) };
         self.trigger_suggest(options, cx);
+        true
     }
 
     /// The `typeListener` of `_insertSuggestion`'s async branch: the first typing after the accept starts a new undo
@@ -397,6 +453,10 @@ impl Workbench {
         let model_id = editor.model_id;
         let line_suffix = editor.document().lines[context.line].chars().count() - context.column;
         self.cancel_suggest(options.retrigger, cx);
+        if !options.retrigger {
+            self.suggest.requested_providers = options.provider_filter.clone();
+            self.suggest.showed_items = false;
+        }
         let auto = options.auto;
         self.suggest.session = Some(Session { model_id, options: options.clone(), context: context.clone(), model: None, line_suffix });
         self.show_suggest_triggered(auto, cx);
@@ -526,22 +586,22 @@ impl Workbench {
         let session = self.suggest.session.as_mut().expect("checked above");
         let line_context = LineContext { leading_line_content: context.leading_line_content.clone(), character_count_delta: context.column as isize - session.context.column as isize };
         session.model = Some(CompletionModel::new(items, session.context.column, line_context, filter_graceful, snippet_sort, fuzzy_options, word_distance));
-        self.suggest_new_context(context, cx);
+        self.suggest_new_context(context, false, cx);
     }
 
     /// `_refilterCompletionItems`.
-    fn refilter_suggest(&mut self, cx: &mut Context<Self>) {
+    fn refilter_suggest(&mut self, content_changed: bool, cx: &mut Context<Self>) {
         let Some(editor) = self.editors.active() else { return };
         let context = Self::line_context(editor, &self.languages);
         if let Some(session) = self.suggest.session.as_mut() {
             session.options.refilter = true;
         }
-        self.suggest_new_context(context, cx);
+        self.suggest_new_context(context, content_changed, cx);
     }
 
     /// `_onNewContext`: the session follows the cursor on its line, retriggers for a new word or incomplete results,
     /// refilters otherwise, and ends when nothing is left to show.
-    fn suggest_new_context(&mut self, context: Context_, cx: &mut Context<Self>) {
+    fn suggest_new_context(&mut self, context: Context_, content_changed: bool, cx: &mut Context<Self>) {
         let Some(session) = self.suggest.session.as_ref() else { return };
         let leading_whitespace = |text: &str| text.chars().take_while(|c| *c == ' ' || *c == '\t').count();
         if context.line != session.context.line || leading_whitespace(&context.leading_line_content) != leading_whitespace(&session.context.leading_line_content) {
@@ -550,9 +610,11 @@ impl Workbench {
         }
         let auto = session.options.auto;
         if context.column < session.context.column {
-            match context.leading_word.is_empty() {
-                false => self.trigger_suggest(TriggerOptions { retrigger: true, ..TriggerOptions::new(auto) }, cx),
-                true => self.cancel_suggest(false, cx),
+            // Deleted back to a trigger character: it triggers as typing it does.
+            if !context.leading_word.is_empty() {
+                self.trigger_suggest(TriggerOptions { retrigger: true, ..TriggerOptions::new(auto) }, cx);
+            } else if !content_changed || !self.reopen_on_trigger_character(&context, cx) {
+                self.cancel_suggest(false, cx);
             }
             return;
         }
@@ -583,6 +645,12 @@ impl Workbench {
             }
             if auto {
                 self.cancel_suggest(false, cx);
+                let editor = self.editors.active().expect("a session runs in it");
+                if self.suggest.showed_items && self.suggest_setting(editor, "editor.suggest.reopenOnDelete") == Value::Bool(true) {
+                    // The text nothing matched and the whitespace typed after it, for Backspace.
+                    let prefix = context.leading_line_content.trim_end().trim_end_matches(|c: char| !c.is_whitespace());
+                    self.suggest.closed_without_match = Some((context.line, prefix.to_owned()));
+                }
                 return;
             }
             model.set_line_context(old_line_context);
@@ -591,6 +659,9 @@ impl Workbench {
                 self.cancel_suggest(false, cx);
                 return;
             }
+        }
+        if !model.items().is_empty() {
+            self.suggest.showed_items = true;
         }
         self.suggest_did_suggest(frozen, cx);
     }

@@ -18,6 +18,7 @@ use crate::contextkey::{Context, Expr, implies};
 use key_codes::{KEY_CODES, SCAN_CODES};
 use scan_codes::SCAN_CODE_INFO;
 
+use crate::keyboard_mapper::windows::WindowsKeyboardMapper;
 use crate::keyboard_mapper::{self, KeyboardMapper, ScanCodeChord};
 
 /// platform.ts `OperatingSystem`: which default table, `contributes.keybindings` key and labels apply.
@@ -26,6 +27,20 @@ pub enum Os {
     Macintosh,
     Windows,
     Linux,
+}
+
+/// The modifier `ctrlCmd` names on `os`: Cmd on macOS, Ctrl elsewhere. GPUI's `platform` is the Super or Windows key there.
+pub fn ctrl_cmd(os: Os, modifiers: gpui::Modifiers) -> bool {
+    match os {
+        Os::Macintosh => modifiers.platform,
+        Os::Windows | Os::Linux => modifiers.control,
+    }
+}
+
+/// The key `ctrl_cmd` answers to on this build's OS, held alone.
+#[cfg(test)]
+pub fn ctrl_cmd_key() -> gpui::Modifiers {
+    if OS == Os::Macintosh { gpui::Modifiers::command() } else { gpui::Modifiers::control() }
 }
 
 /// platform.ts `OS`: this build's, Linux for every OS that is neither macOS nor Windows.
@@ -85,13 +100,19 @@ impl Chord {
         let key = match key.as_str() {
             "control" => "ctrl".to_string(),
             "platform" => "meta".to_string(),
+            // GPUI on Linux names the numpad operators after their keysym without `KP_`; VS Code's labels are numpad_*.
+            "add" | "subtract" | "multiply" | "divide" | "decimal" | "separator" => format!("numpad_{key}"),
             _ => key,
         };
         Chord { ctrl: modifiers.control, shift, alt: modifiers.alt, meta: modifiers.platform, key: key_from_user_settings(&key), scan_code: None }
     }
 
     fn identity(&self) -> ([bool; 4], Option<usize>, usize) {
-        ([self.ctrl, self.shift, self.alt, self.meta], self.scan_code, if self.scan_code.is_some() { 0 } else { self.key })
+        (self.modifiers(), self.scan_code, if self.scan_code.is_some() { 0 } else { self.key })
+    }
+
+    pub(crate) fn modifiers(&self) -> [bool; 4] {
+        [self.ctrl, self.shift, self.alt, self.meta]
     }
 
     /// `isModifierKey`: such a chord cannot be dispatched in the keydown phase.
@@ -104,14 +125,24 @@ impl Chord {
         (self.ctrl && key == "Ctrl") || (self.shift && key == "Shift") || (self.alt && key == "Alt") || (self.meta && key == "Meta")
     }
 
-    /// The chord as the current layout types it (`resolveKeybinding`'s first result), when a mapper is installed: the
-    /// macOS and Linux one; Windows has no windowsKeyboardMapper yet, so its labels are the US layout's.
+    /// The chord as the current layout types it (`resolveKeybinding`'s first result), when the macOS and Linux mapper
+    /// is installed.
     fn mapped(&self, os: Os) -> Option<(std::sync::Arc<KeyboardMapper>, ScanCodeChord)> {
         if os == Os::Windows {
             return None;
         }
         let mapper = keyboard_mapper::current()?;
         let chord = mapper.resolve_chord(self).into_iter().next()?;
+        Some((mapper, chord))
+    }
+
+    /// The key code chord of this chord on the Windows layout's mapper, when it is installed and has the key.
+    fn windows_mapped(&self, os: Os) -> Option<(std::sync::Arc<WindowsKeyboardMapper>, Chord)> {
+        if os != Os::Windows {
+            return None;
+        }
+        let mapper = keyboard_mapper::current_windows()?;
+        let chord = mapper.resolve_chord(self)?;
         Some((mapper, chord))
     }
 
@@ -123,6 +154,9 @@ impl Chord {
     pub fn label_in(&self, os: Os) -> String {
         if let Some(label) = self.mapped(os).and_then(|(mapper, chord)| mapper.label(&[chord])) {
             return label;
+        }
+        if let Some((mapper, chord)) = self.windows_mapped(os) {
+            return mapper.label(&[chord]);
         }
         let key = match KEY_CODES[self.key].0 {
             _ if self.is_duplicate_modifier_case() => "",
@@ -168,6 +202,9 @@ impl Chord {
         if let Some(label) = self.mapped(os).and_then(|(mapper, chord)| mapper.aria_label(&[chord])) {
             return label;
         }
+        if let Some((mapper, chord)) = self.windows_mapped(os) {
+            return mapper.aria_label(&[chord]);
+        }
         let key = if self.is_duplicate_modifier_case() { "" } else { KEY_CODES[self.key].0 };
         self.with_modifiers(aria_modifier_labels(os), "+", key)
     }
@@ -177,6 +214,9 @@ impl Chord {
         let modifierless = |chord: ScanCodeChord| ScanCodeChord { ctrl: false, shift: false, alt: false, meta: false, ..chord };
         if let Some(label) = self.mapped(OS).and_then(|(mapper, chord)| mapper.aria_label(&[modifierless(chord)])) {
             return label;
+        }
+        if let Some((mapper, chord)) = self.windows_mapped(OS) {
+            return mapper.key_label(chord.key).to_string();
         }
         KEY_CODES[self.key].0.to_string()
     }
@@ -190,6 +230,9 @@ impl Chord {
         if let Some(label) = self.mapped(os).and_then(|(mapper, chord)| mapper.user_settings_label(&[chord])) {
             return label;
         }
+        if let Some((mapper, chord)) = self.windows_mapped(os) {
+            return mapper.user_settings_label(&[chord]);
+        }
         let key = if self.is_duplicate_modifier_case() { String::new() } else { KEY_CODES[self.key].1.to_lowercase() };
         self.with_modifiers(user_settings_modifier_labels(os), "+", &key)
     }
@@ -202,12 +245,42 @@ impl Chord {
         Some(self.with_modifiers(["ctrl", "shift", "alt", "cmd"], "-", &KEY_CODES[self.key].1.to_lowercase()))
     }
 
+    /// menubarControl.ts `getElectronMenuAccelerator` as the native menu's key equivalent: a key whose key code
+    /// depends on the macOS layout is the character it types there (`cmd-+` for `cmd+=` on Portuguese).
+    pub fn menu_keystroke(&self) -> Option<String> {
+        match keyboard_mapper::current() {
+            Some(mapper) => self.menu_keystroke_in(&mapper),
+            None => self.gpui_keystroke(),
+        }
+    }
+
+    fn menu_keystroke_in(&self, mapper: &KeyboardMapper) -> Option<String> {
+        let chord = mapper.resolve_chord(self).into_iter().next()?;
+        if !mapper.is_layout_dependent(chord.scan_code) {
+            return self.gpui_keystroke();
+        }
+        let key = match mapper.electron_key_label_of_unstable_scan_code(&chord)?.as_str() {
+            "Plus" => "+".to_string(),
+            "Space" => "space".to_string(),
+            character => character.to_string(),
+        };
+        Some(with_modifiers(chord.modifiers(), ["ctrl", "shift", "alt", "cmd"], "-", &key))
+    }
+
     /// `getDispatchChords` of one chord: the scan code dispatch string of the layout's keyboard mapper, else
-    /// `USLayoutResolvedKeybinding`'s `ctrl+shift+alt+meta+<KeyCode>`; none for a lone modifier.
+    /// `USLayoutResolvedKeybinding`'s `ctrl+shift+alt+meta+<KeyCode>` (also Windows', of the key code the layout
+    /// resolves); none for a lone modifier.
     pub fn dispatch(&self) -> Option<String> {
         if let Some(mapper) = keyboard_mapper::current() {
             return mapper.resolve_chord(self).first().and_then(|chord| mapper.dispatch(chord));
         }
+        if let Some(mapper) = keyboard_mapper::current_windows() {
+            return mapper.resolve_chord(self)?.key_code_dispatch();
+        }
+        self.key_code_dispatch()
+    }
+
+    fn key_code_dispatch(&self) -> Option<String> {
         if self.is_modifier_key() {
             return None;
         }
@@ -220,7 +293,11 @@ impl Chord {
         if let Some(mapper) = keyboard_mapper::current() {
             return mapper.resolve_chord(self).first().and_then(|chord| mapper.single_modifier_dispatch(chord));
         }
-        match (KEY_CODES[self.key].0, self.ctrl, self.shift, self.alt, self.meta) {
+        let chord = match keyboard_mapper::current_windows() {
+            Some(mapper) => mapper.resolve_chord(self)?,
+            None => *self,
+        };
+        match (KEY_CODES[chord.key].0, chord.ctrl, chord.shift, chord.alt, chord.meta) {
             ("Ctrl", _, false, false, false) => Some("ctrl"),
             ("Shift", false, _, false, false) => Some("shift"),
             ("Alt", false, false, _, false) => Some("alt"),
@@ -316,7 +393,13 @@ fn parse_chord(input: &str) -> (Option<Chord>, String) {
     if let Some(scan_code) = key.strip_prefix('[').and_then(|key| key.strip_suffix(']')) {
         let key = SCAN_CODES.iter().find(|(name, _)| *name == scan_code).map(|(_, key)| *key);
         let scan_code = SCAN_CODE_INFO.iter().position(|(name, _)| name.to_lowercase() == scan_code);
-        return (key.map(|key| Chord { key, scan_code, ..chord }), remains);
+        // keybindingParser.ts: any scan code makes a `ScanCodeChord`, those with no US key code too (IntlRo, IntlYen).
+        let chord = match (key, scan_code) {
+            (key, Some(scan_code)) => Some(Chord { key: key.unwrap_or(0), scan_code: Some(scan_code), ..chord }),
+            (Some(key), None) => Some(Chord { key, scan_code: None, ..chord }),
+            (None, None) => None,
+        };
+        return (chord, remains);
     }
     chord.key = key_from_user_settings(&key);
     (Some(chord), remains)
@@ -347,7 +430,11 @@ pub fn electron_accelerator_in(os: Os, chords: &[Chord]) -> Option<String> {
     if os != Os::Windows && let Some(mapper) = keyboard_mapper::current() {
         return mapper.resolve_keybinding(chords).first().and_then(|first| mapper.electron_accelerator(first));
     }
-    let [chord] = chords else { return None };
+    let resolved = match keyboard_mapper::current_windows() {
+        Some(mapper) if os == Os::Windows => mapper.resolve_keybinding(chords)?,
+        _ => chords.to_vec(),
+    };
+    let [chord] = resolved.as_slice() else { return None };
     if chord.is_duplicate_modifier_case() {
         return None;
     }
@@ -371,9 +458,73 @@ const NUMPAD_0: usize = 98;
 const NUMPAD_DIVIDE: usize = 113;
 
 /// The scan code of the key's US position, as `SCAN_CODES` names it (`keya`, `arrowup`).
-#[cfg_attr(windows, expect(dead_code, reason = "shortcut: unused until the Windows system-wide keybindings land, port/ledger.md M24 row app/src/system_wide_keybindings.rs:13"))]
+#[cfg_attr(windows, expect(dead_code, reason = "Windows registers system-wide keys by virtual key, windows_virtual_key"))]
 pub fn us_scan_code(key: usize) -> Option<&'static str> {
     SCAN_CODES.iter().find(|(_, scan_key)| *scan_key == key).map(|(name, _)| *name)
+}
+
+/// The Windows virtual key Electron's accelerator parser gives the key (keyCodes.ts `EVENT_KEY_CODE_MAP`, Chromium's
+/// `KeyboardCode`); none for the numpad keys, which have no accelerator.
+#[cfg(windows)]
+pub fn windows_virtual_key(key: usize) -> Option<u16> {
+    let name = KEY_CODES.get(key)?.0;
+    if let [byte @ (b'0'..=b'9' | b'A'..=b'Z')] = name.as_bytes() {
+        return Some(u16::from(*byte));
+    }
+    if let Some(number) = name.strip_prefix('F').and_then(|number| number.parse::<u16>().ok()) {
+        return (1..=24).contains(&number).then_some(0x6F + number);
+    }
+    Some(match name {
+        "Backspace" => 0x08,
+        "Tab" => 0x09,
+        "Clear" => 0x0C,
+        "Enter" => 0x0D,
+        "PauseBreak" => 0x13,
+        "CapsLock" => 0x14,
+        "Escape" => 0x1B,
+        "Space" => 0x20,
+        "PageUp" => 0x21,
+        "PageDown" => 0x22,
+        "End" => 0x23,
+        "Home" => 0x24,
+        "LeftArrow" => 0x25,
+        "UpArrow" => 0x26,
+        "RightArrow" => 0x27,
+        "DownArrow" => 0x28,
+        "Insert" => 0x2D,
+        "Del" => 0x2E,
+        "ContextMenu" => 0x5D,
+        "NumLock" => 0x90,
+        "ScrollLock" => 0x91,
+        "BrowserBack" => 0xA6,
+        "BrowserForward" => 0xA7,
+        "BrowserSearch" => 0xAA,
+        "BrowserHome" => 0xAC,
+        "AudioVolumeMute" => 0xAD,
+        "AudioVolumeDown" => 0xAE,
+        "AudioVolumeUp" => 0xAF,
+        "MediaTrackNext" => 0xB0,
+        "MediaTrackPrevious" => 0xB1,
+        "MediaStop" => 0xB2,
+        "MediaPlayPause" => 0xB3,
+        "LaunchMail" => 0xB4,
+        "LaunchMediaPlayer" => 0xB5,
+        "LaunchApp2" => 0xB7,
+        ";" => 0xBA,
+        "=" => 0xBB,
+        "," => 0xBC,
+        "-" => 0xBD,
+        "." => 0xBE,
+        "/" => 0xBF,
+        "`" => 0xC0,
+        "[" => 0xDB,
+        "\\" => 0xDC,
+        "]" => 0xDD,
+        "'" => 0xDE,
+        "OEM_8" => 0xDF,
+        "OEM_102" => 0xE2,
+        _ => return None,
+    })
 }
 
 /// `ResolvedKeybindingItem`. An empty `command` unbinds the key; a leading `-` removes a default keybinding.
@@ -387,6 +538,8 @@ pub struct Item {
     pub command: String,
     pub args: Option<Value>,
     pub when: Option<Expr>,
+    /// resolvedKeybindingItem.ts: only workbench defaults can register a repeat condition.
+    pub repeat: Option<&'static Expr>,
     pub is_default: bool,
     /// The extension that contributed a default keybinding (`extensionId`).
     pub extension: Option<ExtensionSource>,
@@ -418,7 +571,7 @@ impl Item {
         let bubble = command.starts_with('^');
         let command = command.strip_prefix('^').unwrap_or(command).to_string();
         let chords = dispatchable(&keybinding);
-        Item { keybinding, chords, bubble, command, args, when, is_default, extension: None, system_wide: false, source_key: None, when_text: None }
+        Item { keybinding, chords, bubble, command, args, when, repeat: None, is_default, extension: None, system_wide: false, source_key: None, when_text: None }
     }
 
     /// keybindingResolver.ts `printSourceExplanation`.
@@ -454,9 +607,10 @@ impl Resolver {
     /// the layout (`_resolveKeybindingItems`); a rule the layout cannot type keeps its command without keys.
     pub fn new(defaults: Vec<Item>, overrides: Vec<Item>) -> Resolver {
         let rules: Vec<Item> = defaults.into_iter().chain(overrides).collect();
-        let rules = match keyboard_mapper::current() {
-            Some(mapper) => rules.into_iter().flat_map(|rule| resolve_item(&mapper, rule)).collect(),
-            None => rules,
+        let rules = match (keyboard_mapper::current(), keyboard_mapper::current_windows()) {
+            (Some(mapper), _) => rules.into_iter().flat_map(|rule| resolve_item(&mapper, rule)).collect(),
+            (None, Some(mapper)) => rules.into_iter().map(|rule| resolve_windows_item(&mapper, rule)).collect(),
+            (None, None) => rules,
         };
         let keybindings = Resolver::handle_removals(rules);
         let dispatch = keybindings.iter().map(|item| dispatch_chords(&item.chords)).collect();
@@ -580,24 +734,42 @@ impl Resolver {
         }
     }
 
+    #[cfg(test)]
     pub fn resolve(&self, context: &dyn Context, current_chords: &[Chord], keypress: Chord) -> Resolution {
-        self.resolve_logged(context, current_chords, keypress, &mut Vec::new())
+        self.resolve_logged(context, current_chords, keypress, None, &mut Vec::new()).0
     }
 
-    /// `resolve`, pushing the lines of Keyboard Shortcuts Troubleshooting to `log`.
-    pub fn resolve_logged(&self, context: &dyn Context, current_chords: &[Chord], keypress: Chord, log: &mut Vec<String>) -> Resolution {
-        let Some(pressed) = current_chords.iter().chain([&keypress]).map(Chord::dispatch).collect::<Option<Vec<String>>>() else {
-            return Resolution::NoMatchingKb;
+    /// abstractKeybindingService.ts `_resolve`: the winning rule matters even for a chord prefix. A user's or an
+    /// extension's binding wins over a repeat. Resolve the saved prefix anew in the current context.
+    pub fn resolve_logged(&self, context: &dyn Context, current_chords: &[Chord], keypress: Chord, repeat: Option<&[Chord]>, log: &mut Vec<String>) -> (Resolution, Option<&Item>) {
+        let resolve = |prefix: &[Chord], log: &mut Vec<String>| {
+            let Some(pressed) = prefix.iter().chain([&keypress]).map(Chord::dispatch).collect::<Option<Vec<String>>>() else {
+                return (Resolution::NoMatchingKb, None);
+            };
+            self.resolve_item(context, &pressed, log)
         };
-        self.resolve_dispatch(context, &pressed, log)
+        let result = resolve(current_chords, log);
+        if let Some(prefix) = repeat
+            && result.1.is_none_or(|item| item.is_default && item.extension.is_none())
+        {
+            let repeated = resolve(prefix, log);
+            if matches!(repeated.0, Resolution::KbFound { .. }) && repeated.1.and_then(|item| item.repeat).is_some_and(|expr| expr.evaluate(context)) {
+                return repeated;
+            }
+        }
+        result
+    }
+
+    pub fn resolve_dispatch(&self, context: &dyn Context, pressed: &[String], log: &mut Vec<String>) -> Resolution {
+        self.resolve_item(context, pressed, log).0
     }
 
     /// keybindingResolver.ts `resolve` of the dispatch strings pressed so far, the last one included.
-    pub fn resolve_dispatch(&self, context: &dyn Context, pressed: &[String], log: &mut Vec<String>) -> Resolution {
+    fn resolve_item(&self, context: &dyn Context, pressed: &[String], log: &mut Vec<String>) -> (Resolution, Option<&Item>) {
         log.push(format!("| Resolving {}", pressed.join(",")));
         let Some(candidates) = self.map.get(&pressed[0]) else {
             log.push("\\ No keybinding entries.".into());
-            return Resolution::NoMatchingKb;
+            return (Resolution::NoMatchingKb, None);
         };
         let candidates: Vec<usize> = candidates
             .iter()
@@ -610,17 +782,17 @@ impl Resolver {
         let entries = candidates.len();
         let Some(index) = candidates.into_iter().rev().find(|&index| self.keybindings[index].when.as_ref().is_none_or(|when| when.evaluate(context))) else {
             log.push(format!("\\ From {entries} keybinding entries, no when clauses matched the context."));
-            return Resolution::NoMatchingKb;
+            return (Resolution::NoMatchingKb, None);
         };
         let item = &self.keybindings[index];
         let explanation = format!("when: {}, source: {}", item.when.as_ref().map_or("no when condition".into(), Expr::serialize), item.source_explanation());
         let chord_count = self.dispatch[index].len();
         if pressed.len() < chord_count {
             log.push(format!("\\ From {entries} keybinding entries, awaiting {} more chord(s), {explanation}.", chord_count - pressed.len()));
-            return Resolution::MoreChordsNeeded;
+            return (Resolution::MoreChordsNeeded, Some(item));
         }
         log.push(format!("\\ From {entries} keybinding entries, matched {}, {explanation}.", item.command));
-        Resolution::KbFound { command: item.command.clone(), args: item.args.clone(), bubble: item.bubble }
+        (Resolution::KbFound { command: item.command.clone(), args: item.args.clone(), bubble: item.bubble }, Some(item))
     }
 }
 
@@ -654,9 +826,10 @@ pub fn dump_resolve_keybinding_debug_info(defaults: &[Item], overrides: &[Item])
 fn print_resolved_keybindings(output: &mut Vec<String>, input: &str, keybinding: &[Chord]) {
     let pad = |text: &str| format!("{text:>35}");
     let first_row = format!("{} => ", pad(input));
-    let resolved: Vec<String> = match keyboard_mapper::current() {
-        Some(mapper) => mapper.resolve_keybinding(keybinding).iter().map(|chords| chords.iter().map(|chord| mapper.dispatch(chord).unwrap_or("[null]".into())).collect::<Vec<_>>().join(" ")).collect(),
-        None => vec![keybinding.iter().map(|chord| chord.dispatch().unwrap_or("[null]".into())).collect::<Vec<_>>().join(" ")],
+    let resolved: Vec<String> = match (keyboard_mapper::current(), keyboard_mapper::current_windows()) {
+        (Some(mapper), _) => mapper.resolve_keybinding(keybinding).iter().map(|chords| chords.iter().map(|chord| mapper.dispatch(chord).unwrap_or("[null]".into())).collect::<Vec<_>>().join(" ")).collect(),
+        (None, Some(mapper)) => mapper.resolve_keybinding(keybinding).into_iter().map(|chords| chords.iter().map(|chord| chord.dispatch().unwrap_or("[null]".into())).collect::<Vec<_>>().join(" ")).collect(),
+        (None, None) => vec![keybinding.iter().map(|chord| chord.dispatch().unwrap_or("[null]".into())).collect::<Vec<_>>().join(" ")],
     };
     if resolved.is_empty() {
         output.push(format!("{first_row}{}", pad("[NO BINDING]")));
@@ -678,6 +851,18 @@ fn dispatch_chords(chords: &[Chord]) -> Vec<String> {
 fn dispatchable(keybinding: &[Chord]) -> Vec<Chord> {
     let lone_modifiers = || keybinding.iter().all(|chord| chord.single_modifier_dispatch().is_some());
     if keybinding.iter().any(Chord::is_modifier_key) && !lone_modifiers() { Vec::new() } else { keybinding.to_vec() }
+}
+
+/// `_resolveKeybindingItems` on Windows: the rule's chords as the layout's key codes, a rule the layout cannot type
+/// without keys.
+fn resolve_windows_item(mapper: &WindowsKeyboardMapper, rule: Item) -> Item {
+    if rule.keybinding.is_empty() {
+        return rule;
+    }
+    match mapper.resolve_keybinding(&rule.keybinding) {
+        Some(keybinding) => Item { chords: dispatchable(&keybinding), keybinding, ..rule },
+        None => Item { keybinding: Vec::new(), chords: Vec::new(), ..rule },
+    }
 }
 
 /// One rule per scan code keybinding of `rule`'s keys on the mapper's layout; the chords keep their key code for
@@ -719,13 +904,13 @@ pub fn user_settings_fuzzy_equals(a: &str, b: &str) -> bool {
 /// preferences.contribution.ts gives `editor.action.defineKeybinding` the condition
 /// `resource == <the profile's keybindings.json>`; the reference's exports froze the exporting profile's temp file in
 /// it, so the port puts its own user keybindings.json URI in its place.
-pub fn with_keybindings_resource(when: Option<Expr>, resource: &str) -> Option<Expr> {
-    const FILE: &str = "/User/keybindings.json'";
-    let serialized = when?.serialize();
-    let Some(start) = serialized.find("'vscode-userdata:") else { return Expr::deserialize(&serialized) };
-    let Some(length) = serialized[start..].find(FILE) else { return Expr::deserialize(&serialized) };
-    let end = start + length + FILE.len();
-    Expr::deserialize(&format!("{}'{resource}'{}", &serialized[..start], &serialized[end..]))
+pub fn with_keybindings_resource(when: &mut Option<Expr>, resource: &str) -> bool {
+    let Some(Expr::Equals(key, Value::String(uri))) = when else { return false };
+    if key != "resource" || !uri.starts_with("vscode-userdata:") || !uri.ends_with("/User/keybindings.json") || uri == resource {
+        return false;
+    }
+    resource.clone_into(uri);
+    true
 }
 
 /// One `{ key, command, when, args }` rule of keybindings.json or the default table.
@@ -735,11 +920,19 @@ fn rule_item(rule: &Value, key: &str, is_default: bool) -> Option<Item> {
     let system_wide = rule.get("systemWide") == Some(&Value::Bool(true));
     let source_key = (!is_default).then(|| key.to_string());
     let when_text = rule.get("when").and_then(Value::as_str).filter(|_| is_default).map(str::to_string);
-    Some(Item { system_wide, source_key, when_text, ..Item::new(parse_keybinding(key), command, rule.get("args").cloned(), when, is_default) })
+    // editorActions.ts registers ChordRepeatContext on these eight defaults. The keybindings export omits it.
+    static GROUP_REPEAT: std::sync::LazyLock<Expr> = std::sync::LazyLock::new(|| {
+        Expr::deserialize("(!inputFocus || textInputFocus) && !terminalFocus && !inChatQuestionCarousel && !suggestWidgetVisible && !inlineSuggestionVisible && !parameterHintsVisible").unwrap()
+    });
+    let repeat = (is_default && matches!(command,
+        "workbench.action.focusLeftGroup" | "workbench.action.focusRightGroup" | "workbench.action.focusAboveGroup" | "workbench.action.focusBelowGroup" |
+        "workbench.action.moveActiveEditorGroupLeft" | "workbench.action.moveActiveEditorGroupRight" | "workbench.action.moveActiveEditorGroupUp" | "workbench.action.moveActiveEditorGroupDown"
+    )).then(|| &*GROUP_REPEAT);
+    Some(Item { system_wide, source_key, when_text, repeat, ..Item::new(parse_keybinding(key), command, rule.get("args").cloned(), when, is_default) })
 }
 
 /// The workbench's default keybindings on `os`: the reference's own `--export-default-keybindings` output without the
-/// built-in extensions' rows, which come from `contributes.keybindings` here (port/tools/default-keybindings). Rows
+/// built-in extensions' rows, which come from `contributes.keybindings` here (port/tools/generate/default-keybindings). Rows
 /// without a weight sort below every extension rule (weights under 300); the rest carry their `KeybindingWeight`.
 fn default_table(os: Os) -> &'static str {
     match os {
@@ -749,10 +942,40 @@ fn default_table(os: Os) -> &'static str {
     }
 }
 
+#[derive(Clone)]
 struct Weighted {
     weight: u64,
     order: usize,
     item: Item,
+}
+
+fn base_default_keybindings(os: Os) -> &'static (Vec<Item>, Vec<Weighted>) {
+    static MAC: std::sync::LazyLock<(Vec<Item>, Vec<Weighted>)> = std::sync::LazyLock::new(|| parse_default_table(Os::Macintosh));
+    static LINUX: std::sync::LazyLock<(Vec<Item>, Vec<Weighted>)> = std::sync::LazyLock::new(|| parse_default_table(Os::Linux));
+    static WIN: std::sync::LazyLock<(Vec<Item>, Vec<Weighted>)> = std::sync::LazyLock::new(|| parse_default_table(Os::Windows));
+    match os {
+        Os::Macintosh => &MAC,
+        Os::Linux => &LINUX,
+        Os::Windows => &WIN,
+    }
+}
+
+fn parse_default_table(os: Os) -> (Vec<Item>, Vec<Weighted>) {
+    let rows: Vec<Value> = serde_json::from_str(default_table(os)).expect("the bundled default keybindings are JSON");
+    let mut items = Vec::new();
+    let mut weighted = Vec::new();
+    for row in &rows {
+        // windowActions.ts binds these to window-wide scaling, which GPUI cannot apply.
+        if matches!(row["command"].as_str(), Some("workbench.action.zoomIn" | "workbench.action.zoomOut" | "workbench.action.zoomReset")) {
+            continue;
+        }
+        let item = rule_item(row, row["key"].as_str().expect("every default row has a key"), true).expect("every default row has a command");
+        match row.get("weight").and_then(Value::as_u64) {
+            None => items.push(item),
+            Some(weight) => weighted.push(Weighted { weight, order: weighted.len(), item }),
+        }
+    }
+    (items, weighted)
 }
 
 pub fn default_keybindings(extensions: &[ScannedExtension]) -> Vec<Item> {
@@ -762,16 +985,23 @@ pub fn default_keybindings(extensions: &[ScannedExtension]) -> Vec<Item> {
 /// `KeybindingsRegistry.getDefaultKeybindings()` plus the extensions' `contributes.keybindings` on `os`, sorted as
 /// upstream's `sorter`: by weight, then command, then registration order.
 pub fn default_keybindings_in(os: Os, extensions: &[ScannedExtension]) -> Vec<Item> {
-    let rows: Vec<Value> = serde_json::from_str(default_table(os)).expect("the bundled default keybindings are JSON");
-    let mut items = Vec::new();
-    let mut weighted = Vec::new();
-    for row in &rows {
-        let item = rule_item(row, row["key"].as_str().expect("every default row has a key"), true).expect("every default row has a command");
-        match row.get("weight").and_then(Value::as_u64) {
-            None => items.push(item),
-            Some(weight) => weighted.push(Weighted { weight, order: weighted.len(), item }),
-        }
+    if extensions.is_empty() {
+        static MAC: std::sync::LazyLock<Vec<Item>> = std::sync::LazyLock::new(|| build_default_keybindings(Os::Macintosh, &[]));
+        static LINUX: std::sync::LazyLock<Vec<Item>> = std::sync::LazyLock::new(|| build_default_keybindings(Os::Linux, &[]));
+        static WIN: std::sync::LazyLock<Vec<Item>> = std::sync::LazyLock::new(|| build_default_keybindings(Os::Windows, &[]));
+        return match os {
+            Os::Macintosh => MAC.clone(),
+            Os::Linux => LINUX.clone(),
+            Os::Windows => WIN.clone(),
+        };
     }
+    build_default_keybindings(os, extensions)
+}
+
+fn build_default_keybindings(os: Os, extensions: &[ScannedExtension]) -> Vec<Item> {
+    let (base_items, base_weighted) = base_default_keybindings(os);
+    let mut items = base_items.clone();
+    let mut weighted = base_weighted.clone();
     let enablements = command_enablements(extensions);
     for extension in extensions {
         weighted.extend(extension_keybindings(os, extension, &enablements).into_iter().map(|(weight, item)| Weighted { weight, order: 0, item }));
@@ -812,7 +1042,7 @@ fn extension_keybindings(os: Os, extension: &ScannedExtension, enablements: &Has
     let mut items = Vec::new();
     for (index, rule) in rules.into_iter().enumerate() {
         if let Some(reject) = contributed_keybinding_reject(rule) {
-            crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Error, format!("Invalid `contributes.keybindings`: {reject}"));
+            crate::perf::extension_point_message(&extension.id, crate::notifications::Severity::Error, crate::nls::localize_args("vs/workbench/services/keybinding/browser/keybindingService#invalid.keybindings", "Invalid `contributes.{0}`: {1}", &["keybindings", &reject]));
             continue;
         }
         let platform = rule.get(platform_key).and_then(Value::as_str).filter(|key| !key.is_empty());
@@ -832,13 +1062,13 @@ fn extension_keybindings(os: Os, extension: &ScannedExtension, enablements: &Has
 /// keybindingService.ts `isValidContributedKeyBinding`: why the rule is rejected.
 fn contributed_keybinding_reject(rule: &Value) -> Option<String> {
     if !crate::contextkey::truthy(Some(rule)) {
-        return Some("expected non-empty value.".into());
+        return Some(crate::nls::localize_key(Some("vs/workbench/services/keybinding/browser/keybindingService#nonempty"), "expected non-empty value.").into_owned());
     }
     if !rule["command"].is_string() {
-        return Some("property `command` is mandatory and must be of type `string`".into());
+        return Some(crate::nls::localize_args("vs/workbench/services/keybinding/browser/keybindingService#requirestring", "property `{0}` is mandatory and must be of type `string`", &["command"]));
     }
     let wrong = ["key", "when", "mac", "linux", "win"].into_iter().find(|key| crate::contextkey::truthy(rule.get(key)) && !rule[key].is_string())?;
-    Some(format!("property `{wrong}` can be omitted or must be of type `string`"))
+    Some(crate::nls::localize_args("vs/workbench/services/keybinding/browser/keybindingService#optstring", "property `{0}` can be omitted or must be of type `string`", &[wrong]))
 }
 
 /// The `enablement` of every contributed command, the precondition `MenuRegistry.getCommand` gives.

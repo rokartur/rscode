@@ -1,8 +1,6 @@
 //! The tree-sitter token store: a 2-3 tree of token leaves over document offsets, each leaf with the quality
 //! of its token. Ported from tokenStore.ts.
 
-use std::fmt::Write;
-
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum TokenQuality {
     None = 0,
@@ -33,17 +31,19 @@ pub struct LeafNode {
 
 #[derive(Clone, Debug)]
 pub struct ListNode {
-    height: usize,
     length: usize,
+    // Children inline behind one box: 64 bytes a list, where a `Vec` of them cost 48 inline plus 144 on the heap.
+    slots: [Node; 3],
+    len: u8,
+    height: u8,
     /// The lowest quality of the leaves below, so a search for tokens to refresh skips settled subtrees.
     min_quality: TokenQuality,
-    children: Vec<Node>,
 }
 
 #[derive(Clone, Debug)]
 pub enum Node {
     Leaf(LeafNode),
-    List(ListNode),
+    List(Box<ListNode>),
 }
 
 impl Node {
@@ -65,7 +65,7 @@ impl Node {
     pub fn height(&self) -> usize {
         match self {
             Node::Leaf(_) => 0,
-            Node::List(list) => list.height,
+            Node::List(list) => usize::from(list.height),
         }
     }
 
@@ -77,13 +77,15 @@ impl Node {
         }
     }
 
+    #[cfg(test)]
     pub fn children(&self) -> &[Node] {
         match self {
             Node::Leaf(_) => &[],
-            Node::List(list) => &list.children,
+            Node::List(list) => list.children(),
         }
     }
 
+    #[cfg(test)]
     pub fn as_leaf(&self) -> Option<&LeafNode> {
         match self {
             Node::Leaf(leaf) => Some(leaf),
@@ -92,13 +94,32 @@ impl Node {
     }
 }
 
+const EMPTY_SLOT: Node = Node::Leaf(LeafNode {
+    length: 0,
+    token: 0,
+    token_quality: TokenQuality::None,
+});
+
 impl ListNode {
+    fn children(&self) -> &[Node] {
+        &self.slots[..usize::from(self.len)]
+    }
+
+    fn children_mut(&mut self) -> &mut [Node] {
+        &mut self.slots[..usize::from(self.len)]
+    }
+
+    fn into_children(self) -> impl DoubleEndedIterator<Item = Node> {
+        self.slots.into_iter().take(usize::from(self.len))
+    }
+
     fn new(height: usize) -> Self {
         ListNode {
-            height,
             length: 0,
+            slots: [EMPTY_SLOT; 3],
+            len: 0,
+            height: u8::try_from(height).expect("a 2-3 tree of usize leaves is under 255 levels"),
             min_quality: TokenQuality::Accurate,
-            children: Vec::with_capacity(3),
         }
     }
 
@@ -106,11 +127,11 @@ impl ListNode {
         let mut list = ListNode::new(node1.height() + 1);
         list.append_child(node1);
         list.append_child(node2);
-        Node::List(list)
+        Node::List(Box::new(list))
     }
 
     fn can_append_child(&self) -> bool {
-        self.children.len() < 3
+        self.len < 3
     }
 
     fn append_child(&mut self, node: Node) {
@@ -120,36 +141,42 @@ impl ListNode {
         );
         self.length += node.length();
         self.min_quality = self.min_quality.min(node.min_quality());
-        self.children.push(node);
+        self.slots[usize::from(self.len)] = node;
+        self.len += 1;
     }
 
     fn unappend_child(&mut self) -> Node {
-        let child = self.children.pop().expect("a list node has children");
+        self.len -= 1;
+        let child = std::mem::replace(&mut self.slots[usize::from(self.len)], EMPTY_SLOT);
         self.update_summary();
         child
     }
 
     fn prepend_child(&mut self, node: Node) {
         assert!(
-            self.children.len() < 3,
+            self.can_append_child(),
             "Cannot prepend more than 3 children in a ListNode"
         );
         self.length += node.length();
         self.min_quality = self.min_quality.min(node.min_quality());
-        self.children.insert(0, node);
+        self.slots[..=usize::from(self.len)].rotate_right(1);
+        self.slots[0] = node;
+        self.len += 1;
     }
 
     fn unprepend_child(&mut self) -> Node {
-        let child = self.children.remove(0);
+        let child = std::mem::replace(&mut self.slots[0], EMPTY_SLOT);
+        self.slots[..usize::from(self.len)].rotate_left(1);
+        self.len -= 1;
         self.update_summary();
         child
     }
 
     /// The length and lowest quality of the children, after one of them changed.
     fn update_summary(&mut self) {
-        self.length = self.children.iter().map(Node::length).sum();
+        self.length = self.children().iter().map(Node::length).sum();
         self.min_quality = self
-            .children
+            .children()
             .iter()
             .map(Node::min_quality)
             .min()
@@ -169,18 +196,18 @@ fn append_at_height(node: &mut Node, node_to_append: Node) -> Option<Node> {
         return Some(node_to_append);
     }
     let Node::List(parent) = node else {
-        panic!("unexpected");
+        panic!("a node taller than the one to append is a list");
     };
     let overflow = append_at_height(
         parent
-            .children
+            .children_mut()
             .last_mut()
             .expect("a list node has children"),
         node_to_append,
     );
     parent.update_summary();
     let overflow = overflow?;
-    if parent.children.len() >= 3 {
+    if !parent.can_append_child() {
         Some(ListNode::create(parent.unappend_child(), overflow))
     } else {
         parent.append_child(overflow);
@@ -200,12 +227,12 @@ fn prepend_at_height(node: &mut Node, node_to_prepend: Node) -> Option<Node> {
         return Some(node_to_prepend);
     }
     let Node::List(parent) = node else {
-        panic!("unexpected");
+        panic!("a node taller than the one to prepend is a list");
     };
-    let overflow = prepend_at_height(&mut parent.children[0], node_to_prepend);
+    let overflow = prepend_at_height(&mut parent.children_mut()[0], node_to_prepend);
     parent.update_summary();
     let overflow = overflow?;
-    if parent.children.len() >= 3 {
+    if !parent.can_append_child() {
         Some(ListNode::create(overflow, parent.unprepend_child()))
     } else {
         parent.prepend_child(overflow);
@@ -223,6 +250,24 @@ fn concat(node1: Node, node2: Node) -> Node {
     }
 }
 
+/// One level up: lists of 3 nodes, the last two lists of 2 where 3 would leave one node alone.
+fn group_into_lists(nodes: Vec<Node>) -> Vec<Node> {
+    let height = nodes[0].height() + 1;
+    let mut remaining = nodes.len();
+    let mut lists = Vec::with_capacity(remaining.div_ceil(3));
+    let mut nodes = nodes.into_iter();
+    while remaining > 0 {
+        let size = if remaining == 2 || remaining == 4 { 2 } else { 3 };
+        let mut list = ListNode::new(height);
+        for node in nodes.by_ref().take(size) {
+            list.append_child(node);
+        }
+        lists.push(Node::List(Box::new(list)));
+        remaining -= size;
+    }
+    lists
+}
+
 #[derive(Clone, Debug)]
 pub struct TokenStore {
     root: Node,
@@ -237,6 +282,7 @@ impl TokenStore {
         }
     }
 
+    #[cfg(test)]
     pub fn root(&self) -> &Node {
         &self.root
     }
@@ -255,17 +301,19 @@ impl TokenStore {
     }
 
     fn create_from_updates(&self, tokens: &[TokenUpdate], token_quality: TokenQuality) -> Node {
-        let Some(first) = tokens.first() else {
+        if tokens.is_empty() {
             return Self::empty_root(self.text_length);
-        };
-        let mut new_root = Node::leaf(first.length, first.token, token_quality);
-        for token in &tokens[1..] {
-            new_root = append(
-                new_root,
-                Node::leaf(token.length, token.token, token_quality),
-            );
         }
-        new_root
+        // Lists of 3 from the bottom up, where upstream appends leaf by leaf and leaves lists of 2: half the lists
+        // (about 258k fewer on a 52k-line file).
+        let mut level: Vec<Node> = tokens
+            .iter()
+            .map(|token| Node::leaf(token.length, token.token, token_quality))
+            .collect();
+        while level.len() > 1 {
+            level = group_into_lists(level);
+        }
+        level.pop().expect("one root remains")
     }
 
     pub fn update(&mut self, length: usize, tokens: &[TokenUpdate], token_quality: TokenQuality) {
@@ -331,7 +379,7 @@ impl TokenStore {
 
             if let Node::List(list) = node {
                 let mut child_offset = current_offset + list.length;
-                for child in list.children.into_iter().rev() {
+                for child in list.into_children().rev() {
                     child_offset -= child.length();
                     stack.push((child, child_offset));
                 }
@@ -368,7 +416,7 @@ impl TokenStore {
             }
             if let Node::List(list) = node {
                 let mut child_offset = offset + list.length;
-                for child in list.children.iter().rev() {
+                for child in list.children().iter().rev() {
                     child_offset -= child.length();
                     stack.push((child, child_offset));
                 }
@@ -391,7 +439,7 @@ impl TokenStore {
             Node::Leaf(leaf) => visitor(leaf),
             Node::List(list) => {
                 let mut child_offset = offset;
-                for child in &mut list.children {
+                for child in list.children_mut() {
                     let length = child.length();
                     Self::for_each_leaf_in_range_mut(
                         child,
@@ -487,23 +535,6 @@ impl TokenStore {
         has_any
     }
 
-    pub fn range_needs_refresh(
-        &self,
-        start_offset_inclusive: usize,
-        end_offset_exclusive: usize,
-    ) -> bool {
-        let mut needs_refresh = false;
-        self.traverse_in_order_in_range(start_offset_inclusive, end_offset_exclusive, |node, _| {
-            if let Node::Leaf(leaf) = node
-                && leaf.token_quality != TokenQuality::Accurate
-            {
-                needs_refresh = true;
-            }
-            needs_refresh
-        });
-        needs_refresh
-    }
-
     /// The ranges of the leaves that are not accurate, neighbors merged; subtrees whose leaves all are accurate
     /// are not visited.
     pub fn get_needs_refresh(&self) -> Vec<OffsetRange> {
@@ -526,7 +557,7 @@ impl TokenStore {
                 },
                 Node::List(list) => {
                     let mut child_offset = offset + list.length;
-                    for child in list.children.iter().rev() {
+                    for child in list.children().iter().rev() {
                         child_offset -= child.length();
                         stack.push((child, child_offset));
                     }
@@ -536,33 +567,6 @@ impl TokenStore {
         result
     }
 
-    pub fn deep_copy(&self) -> TokenStore {
-        self.clone()
-    }
-
-    pub fn print_tree(&self) -> String {
-        let mut result = String::new();
-        let mut stack: Vec<(&Node, usize)> = vec![(&self.root, 0)];
-        while let Some((node, depth)) = stack.pop() {
-            let indent = "  ".repeat(depth);
-            match node {
-                Node::Leaf(leaf) => {
-                    let _ = writeln!(
-                        result,
-                        "{indent}Leaf(length: {}, token: {}, refresh: {})",
-                        leaf.length, leaf.token, leaf.token_quality as u8
-                    );
-                }
-                Node::List(list) => {
-                    let _ = writeln!(result, "{indent}List(length: {})", list.length);
-                    for child in list.children.iter().rev() {
-                        stack.push((child, depth + 1));
-                    }
-                }
-            }
-        }
-        result
-    }
 }
 
 #[cfg(test)]

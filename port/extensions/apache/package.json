@@ -3,7 +3,7 @@
 	"displayName": "Apache Configuration",
 	"description": "Syntax highlighting, directive completions and hovers for Apache HTTP Server configuration files.",
 	"version": "1.0.0",
-	"publisher": "vsrustium",
+	"publisher": "rscode",
 	"license": "MIT",
 	"engines": {
 		"vscode": "^1.148.0"

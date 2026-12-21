@@ -9,7 +9,7 @@ use super::{EditorMetrics, LineNumbers, Workbench};
 use crate::editor::Reveal;
 use crate::workbench::model_events::Cursor;
 use crate::commands::Outcome;
-use crate::editor::{OpenEditor, PeekOwner, Position, Selection, VERTICAL_SCROLLBAR_WIDTH, VerticalReveal, Viewport, column_x};
+use crate::editor::{OpenEditor, PeekOwner, Position, Selection, VerticalReveal, Viewport};
 use crate::menus::{MenuAction, MenuId};
 use crate::workbench::hover::HoverOptions;
 
@@ -29,6 +29,20 @@ pub(in crate::workbench) struct PeekWidget {
     diff: diff::LinesDiff,
     /// The embedded editor's view zones of deleted lines, with the index of their change in `diff`.
     deleted_zones: Vec<(u32, usize)>,
+}
+
+/// quickDiffWidget.ts renderTitle picks the plural from all changes and counts only this provider.
+fn quick_diff_detail(label: Option<&str>, position: usize, count: usize, plural: bool) -> String {
+    use crate::nls::localize_args;
+
+    let position = position.to_string();
+    let count = count.to_string();
+    match (label, plural) {
+        (Some(label), true) => localize_args("vs/workbench/contrib/scm/browser/quickDiffWidget#changes", "{0} - {1} of {2} changes", &[label, &position, &count]),
+        (Some(label), false) => localize_args("vs/workbench/contrib/scm/browser/quickDiffWidget#change", "{0} - {1} of {2} change", &[label, &position, &count]),
+        (None, true) => localize_args("vs/workbench/contrib/scm/browser/quickDiffWidget#multiChanges", "{0} of {1} changes", &[&position, &count]),
+        (None, false) => localize_args("vs/workbench/contrib/scm/browser/quickDiffWidget#multiChange", "{0} of {1} change", &[&position, &count]),
+    }
 }
 
 /// quickDiff.ts `getChangeHeight`.
@@ -272,7 +286,8 @@ impl Workbench {
         deleted_zones
     }
 
-    /// `revealChange`: the embedded editor centers the lines around the change, in a peek `height` high.
+    /// `revealChange`: the embedded editor centers the lines around the change, in a peek `height` high, and puts its
+    /// cursor on the change's first line so that focusing it keeps the change in view.
     fn reveal_quick_diff_change(&mut self, change: &QuickDiffChange, height: f32) {
         let Some(embedded) = self.editors.peek_editor(PeekOwner::QuickDiff).map(|editor| editor.model_id) else { return };
         let body_height = height - 2. * ARROW_HEIGHT - 2. * FRAME_WIDTH - self.peek_head_height() - 1.;
@@ -287,6 +302,7 @@ impl Workbench {
         };
         let line = |line: usize| Position::new(line.clamp(1, last) - 1, 0);
         peek.editor.reveal_range(line(start), line(end), VerticalReveal::Center, viewport);
+        peek.editor.set_selections(vec![Selection::caret(line(change.start))]);
     }
 
     /// The embedded diff editor recomputes its diff after an edit that leaves the quick diff's changes as they were.
@@ -422,9 +438,9 @@ impl Workbench {
             ChangeKind::Modify => "editorGutter.modifiedBackground",
         });
         let anchor = zone.anchor?;
-        let line = &editor.document().lines[anchor.line];
-        let arrow_column = anchor.column.max(1).min(line.chars().count().max(1));
-        let arrow_x = metrics.content_left() + column_x(line, arrow_column, editor.document().indentation.tab_size) * metrics.char_width - editor.scroll.left;
+        let line_len = editor.document().lines[anchor.line].chars().count();
+        let arrow_column = anchor.column.max(1).min(line_len.max(1));
+        let arrow_x = metrics.content_left() + editor.column_x_of(anchor.line, arrow_column) * metrics.char_width - editor.scroll.left;
         let arrow = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
@@ -446,14 +462,19 @@ impl Workbench {
         .h(px(ARROW_HEIGHT));
         let container_height = zone.height - 2. * ARROW_HEIGHT - 2. * FRAME_WIDTH;
         // `renderTitle`: the position among the provider's changes; the label when no picker shows it.
-        let provider_changes: Vec<usize> = (0..changes.len()).filter(|&at| changes[at].provider == widget.provider).collect();
-        let provider_index = provider_changes.iter().position(|&at| at == widget.index).unwrap_or(0) + 1;
-        let noun = if changes.len() > 1 { "changes" } else { "change" };
+        let mut count = 0;
+        let mut position = 1;
+        for (index, item) in changes.iter().enumerate() {
+            if item.provider == widget.provider {
+                count += 1;
+                if index == widget.index {
+                    position = count;
+                }
+            }
+        }
         let pickable = self.quick_diffs_containing(editor, change);
-        let detail = match pickable.len() > 1 {
-            false => format!("{} - {provider_index} of {} {noun}", entry.quick_diffs[widget.provider].label, provider_changes.len()),
-            true => format!("{provider_index} of {} {noun}", provider_changes.len()),
-        };
+        let label = (pickable.len() <= 1).then(|| entry.quick_diffs[widget.provider].label.as_str());
+        let detail = quick_diff_detail(label, position, count, changes.len() > 1);
         let picker = (pickable.len() > 1).then(|| self.quick_diff_picker(&entry.quick_diffs[widget.provider].label, pickable, widget.provider, cx));
         let title = div()
             .ml(px(20.))
@@ -494,7 +515,7 @@ impl Workbench {
             .absolute()
             .left_0()
             .top(px(top))
-            .w(px(metrics.content_left() + viewport.width - VERTICAL_SCROLLBAR_WIDTH))
+            .w(px(metrics.content_left() + viewport.width - viewport.vertical_scrollbar_width))
             .h(px(zone.height))
             .cursor_default()
             .occlude()
@@ -627,15 +648,16 @@ impl Workbench {
             .relative()
             .overflow_hidden()
             .font_family(metrics.font_family)
+            .font_weight(metrics.font_weight)
             .text_size(px(metrics.font_size))
             .line_height(px(line_height))
             .children(rows)
     }
 }
 
-/// The embedded diff editor's options: `ignoreTrimWhitespace` false, the advanced algorithm.
+/// quickDiffWidget.ts fixes `ignoreTrimWhitespace` to false and `diffAlgorithm` to advanced-wasm.
 fn inline_diff(original: &OpenEditor, modified: &OpenEditor) -> diff::LinesDiff {
-    let options = diff::DiffOptions { ignore_trim_whitespace: false, max_computation_time_ms: 5000, compute_moves: false, extend_to_subwords: false };
+    let options = diff::DiffOptions { max_computation_time_ms: 5000, ..Default::default() };
     diff::compute_diff(&original.document().lines, &modified.document().lines, options)
 }
 
@@ -643,6 +665,21 @@ fn inline_diff(original: &OpenEditor, modified: &OpenEditor) -> diff::LinesDiff 
 mod tests {
     use super::super::quick_diff::{QuickDiff, QuickDiffKind};
     use super::*;
+
+    #[test]
+    fn localized_quick_diff_detail_reorders_provider_and_preserves_fallback() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/scm/browser/quickDiffWidget": {
+                "changes": "Zmiany {1} z {2} ({0})",
+                "change": "Zmiana {1} z {2} ({0})",
+                "multiChanges": "Zmiany {0} z {1}"
+            }
+        }));
+        assert_eq!(quick_diff_detail(Some("Git {1}"), 2, 3, true), "Zmiany 2 z 3 (Git {1})");
+        assert_eq!(quick_diff_detail(Some("Git"), 1, 1, false), "Zmiana 1 z 1 (Git)");
+        assert_eq!(quick_diff_detail(None, 1, 1, true), "Zmiany 1 z 1");
+        assert_eq!(quick_diff_detail(None, 1, 1, false), "1 of 1 change");
+    }
 
     #[test]
     fn quick_diff_peek_finds_closest_changes_as_quick_diff_model() {
@@ -676,7 +713,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("code-gpui-quick-diff-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.canonicalize().unwrap().join("a.txt");
+        let file = if cfg!(windows) { dir.join("a.txt") } else { dir.canonicalize().unwrap().join("a.txt") };
         std::fs::write(&file, text).unwrap();
         let (sender, _receiver) = std::sync::mpsc::channel();
         let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
@@ -754,7 +791,13 @@ mod tests {
             embedded.model_id
         });
         run("toggleQuickDiffWidgetFocus", cx);
-        assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id), embedded);
+        // #351216: the embedded editor's cursor waits on the change.
+        let focused = workbench.read_with(cx, |workbench, _| {
+            let editor = workbench.editors.active().unwrap();
+            (editor.model_id, editor.selection().head)
+        });
+        assert_eq!(focused, (embedded, Position::new(1, 0)));
+        run("cursorTop", cx);
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("type", vec![json!({ "text": "x" })], window, cx)));
         cx.run_until_parked();
         workbench.read_with(cx, |workbench, _| {
@@ -765,6 +808,31 @@ mod tests {
         assert_ne!(workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().model_id), embedded);
         run("closeQuickDiff", cx);
         assert!(workbench.read_with(cx, |workbench, _| workbench.editors.peek_editor(PeekOwner::QuickDiff).is_none()));
+    }
+
+    /// #349944: quickDiffWidget.ts `_fillBody` no longer pins `verticalScrollbarSize` to 14, the embedded diff editor
+    /// reads `editor.scrollbar.verticalScrollbarSize` and `horizontalScrollbarSize` as the editor it is shown in.
+    #[gpui::test]
+    fn the_quick_diff_peek_reads_the_scrollbar_sizes(cx: &mut gpui::TestAppContext) {
+        let originals = [("", "one\ntwo\nthree", QuickDiffKind::Primary, "git.quickDiffProvider")];
+        let (workbench, cx) = quick_diff_window(cx, "scrollbar-sizes", "one\nTWO\nthree", &originals);
+        workbench.update_in(cx, |workbench, window, cx| {
+            let mut settings = workbench.settings.lock().unwrap();
+            settings.update_value_derived("editor.scrollbar.verticalScrollbarSize", Some(&json!(30))).unwrap();
+            settings.update_value_derived("editor.scrollbar.horizontalScrollbarSize", Some(&json!(20))).unwrap();
+            drop(settings);
+            drop(workbench.execute_command("editor.action.dirtydiff.next", Vec::new(), window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let (outer, embedded) = workbench.read_with(cx, |workbench, _| {
+            let embedded = workbench.editors.peek_editor(PeekOwner::QuickDiff).expect("the peek is open").model_id;
+            (workbench.editors.viewport, workbench.code_editor_viewport(embedded))
+        });
+        assert_eq!((outer.vertical_scrollbar_width, outer.horizontal_scrollbar_height), (30., 20.));
+        assert_eq!((embedded.vertical_scrollbar_width, embedded.horizontal_scrollbar_height), (30., 20.));
+        assert_ne!(embedded.width, outer.width, "the embedded editor was laid out in the peek");
     }
 
     /// zoneWidget.ts `ZoneWidget.dispose` removes the zone from its own editor: the peek closed after its editor moved

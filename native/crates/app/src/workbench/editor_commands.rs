@@ -2,7 +2,7 @@
 //! linesOperations.ts, clipboard.ts, multicursor.ts, folding.ts), so keybindings and
 //! `vscode.commands.executeCommand` run them.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use config::configuration::Overrides;
@@ -27,10 +27,10 @@ const EDITOR_COMMANDS: [(&str, EditorCommand); 33] = [
     ("cursorLeftSelect", |editor| { editor.move_horizontally(false, true); None }),
     ("cursorRight", |editor| { editor.move_horizontally(true, false); None }),
     ("cursorRightSelect", |editor| { editor.move_horizontally(true, true); None }),
-    ("cursorUp", |editor| { editor.move_vertically(false, false); None }),
-    ("cursorUpSelect", |editor| { editor.move_vertically(false, true); None }),
-    ("cursorDown", |editor| { editor.move_vertically(true, false); None }),
-    ("cursorDownSelect", |editor| { editor.move_vertically(true, true); None }),
+    ("cursorUp", |editor| { editor.move_vertically(false, false, 1); None }),
+    ("cursorUpSelect", |editor| { editor.move_vertically(false, true, 1); None }),
+    ("cursorDown", |editor| { editor.move_vertically(true, false, 1); None }),
+    ("cursorDownSelect", |editor| { editor.move_vertically(true, true, 1); None }),
     ("cursorHome", |editor| { editor.move_to_line_edge(false, false); None }),
     ("cursorHomeSelect", |editor| { editor.move_to_line_edge(false, true); None }),
     ("cursorEnd", |editor| { editor.move_to_line_edge(true, false); None }),
@@ -102,6 +102,32 @@ impl Workbench {
             workbench.run_with_auto_closing(OpenEditor::delete_left, cx)
         });
         self.register_word_commands();
+        // coreCommands.ts `CursorLineStart`/`CursorLineEnd` (macOS Ctrl+A/Ctrl+E) and their `Select` forms.
+        let line_edges = [("cursorLineStart", false, false), ("cursorLineStartSelect", false, true), ("cursorLineEnd", true, false), ("cursorLineEndSelect", true, true)];
+        for (id, end, select) in line_edges {
+            self.commands.register(id, move |workbench, _, _, cx| workbench.run_on_active_editor(|editor| { editor.move_to_model_line_edge(end, select); None }, cx));
+        }
+        // coreCommands.ts `ScrollLineUp`/`ScrollLineDown` (Ctrl+Up/Down) and `ScrollPageUp`/`ScrollPageDown`
+        // (Alt+PageUp/PageDown): `EditorScroll` by wrapped lines or pages, the cursors where they are (`revealCursor`
+        // false), smoothly with `editor.smoothScrolling`.
+        let scrolls = [("scrollLineUp", -1., false), ("scrollLineDown", 1., false), ("scrollPageUp", -1., true), ("scrollPageDown", 1., true)];
+        for (id, sign, page) in scrolls {
+            self.commands.register(id, move |workbench, _, _, cx| {
+                if workbench.editors.active().is_none() {
+                    return Outcome::done();
+                }
+                let viewport = workbench.editors.viewport;
+                let lines = if page { viewport.page_size() as f32 } else { 1. };
+                let delta = sign * lines * viewport.line_height;
+                if workbench.scroll_smoothly(cx, |editor, viewport| {
+                    editor.set_scroll(editor.scroll.top + delta, editor.scroll.left, viewport);
+                }) {
+                    workbench.editor_scrolled(cx);
+                }
+                cx.notify();
+                Outcome::done()
+            });
+        }
         for (id, command) in INDENTING_EDITOR_COMMANDS {
             self.commands.register(id, move |workbench, _, _, cx| {
                 if workbench.edit_blocked(false, cx) {
@@ -125,28 +151,35 @@ impl Workbench {
                         None => workbench.run_on_active_editor(command, cx),
                     }
                 }
-                // The implementations' priorities: DOM input 1000, explorer 110, custom editor and notebook 105.
+                // The implementations' priorities: DOM input 1000, explorer 110, custom editor and notebook 105, webview 100.
                 false => workbench
                     .input_text_command(id, window, cx)
                     .or_else(|| workbench.explorer_undo(id, window, cx))
                     .or_else(|| workbench.custom_text_editor_undo(id, command, window, cx))
                     .or_else(|| workbench.notebook_undo(id, window, cx))
-                    .unwrap_or(Outcome::done()),
+                    .unwrap_or_else(|| {
+                        workbench.run_in_webview(if id == "editor.action.selectAll" { "selectAll" } else { id }, &[]);
+                        Outcome::done()
+                    }),
             });
         }
-        self.commands.register("type", |workbench, args, window, cx| {
-            let Some(text) = args.first().and_then(|args| args["text"].as_str()).map(str::to_owned) else { return Outcome::done() };
-            if !workbench.editor_focus.is_focused(window) || workbench.edit_blocked(true, cx) {
-                return Outcome::done();
-            }
-            workbench.suggest_will_type(&text, window, cx);
-            let overtype = workbench.overtype;
-            let outcome = workbench.run_indenting(|editor, auto| editor.type_keyboard(&text, auto, overtype), cx);
-            workbench.suggest_typed(cx);
-            workbench.parameter_hints_typed(&text, cx);
-            workbench.format_on_type(&text, cx);
-            outcome
-        });
+        // coreCommands.ts `registerOverwritableCommand`: an extension that registers `type`, as VSCodeVim does, types
+        // through `default:type`.
+        for id in ["type", "default:type"] {
+            self.commands.register(id, |workbench, args, window, cx| {
+                let Some(text) = args.first().and_then(|args| args["text"].as_str()).map(str::to_owned) else { return Outcome::done() };
+                if !workbench.editor_focus.is_focused(window) || workbench.edit_blocked(true, cx) {
+                    return Outcome::done();
+                }
+                workbench.suggest_will_type(&text, window, cx);
+                let overtype = workbench.overtype;
+                let outcome = workbench.run_indenting(|editor, auto| editor.type_keyboard(&text, auto, overtype), cx);
+                workbench.suggest_typed(cx);
+                workbench.parameter_hints_typed(&text, cx);
+                workbench.format_on_type(&text, cx);
+                outcome
+            });
+        }
         for &id in commands::IDS {
             // multicursor.ts FocusNextCursor/FocusPreviousCursor do nothing in a read-only editor.
             let writes = matches!(id, "editor.action.focusNextCursor" | "editor.action.focusPreviousCursor");
@@ -210,21 +243,23 @@ impl Workbench {
             if let Some(editor) = workbench.editors.active_mut() {
                 editor.set_selection_anchor();
                 let position = editor.selection().head;
-                workbench.aria_alert(&format!("Anchor set at {}:{}", position.line + 1, position.column + 1));
+                workbench.aria_alert(&crate::nls::localize_args("vs/editor/contrib/anchorSelect/browser/anchorSelect#anchorSet", "Anchor set at {0}:{1}", &[&(position.line + 1).to_string(), &(position.column + 1).to_string()]));
                 cx.notify();
             }
             Outcome::done()
         });
-        let anchor_moves: [(&str, fn(&mut OpenEditor)); 2] = [
-            ("editor.action.goToSelectionAnchor", OpenEditor::go_to_selection_anchor),
-            ("editor.action.selectFromAnchorToCursor", OpenEditor::select_from_anchor_to_cursor),
+        // anchorSelect.ts: `setPosition` then `revealPositionInCenterIfOutsideViewport` (1.150.0, #350427), and
+        // `setSelection`, which does not reveal; the host hears of it as an API move.
+        let anchor_moves: [(&str, fn(&mut OpenEditor), bool); 2] = [
+            ("editor.action.goToSelectionAnchor", OpenEditor::go_to_selection_anchor, true),
+            ("editor.action.selectFromAnchorToCursor", OpenEditor::select_from_anchor_to_cursor, false),
         ];
-        for (id, command) in anchor_moves {
-            // `setPosition` and `setSelection` of the API: the host hears of it, the view does not reveal it.
+        for (id, command, reveals) in anchor_moves {
             self.commands.register(id, move |workbench, _, _, cx| {
                 let Some(editor) = workbench.editors.active_mut().filter(|editor| editor.selection_anchor.is_some()) else { return Outcome::done() };
                 command(editor);
-                workbench.cursor_position_changed(Cursor { moved: true, source: "api", reveal: Reveal::Nothing }, cx);
+                let reveal = if reveals { Reveal::CenterIfOutside(editor.selection().head) } else { Reveal::Nothing };
+                workbench.cursor_position_changed(Cursor { moved: true, source: "api", reveal }, cx);
                 cx.notify();
                 Outcome::done()
             });
@@ -301,13 +336,13 @@ impl Workbench {
         self.commands.register("cursorUndo", |workbench, _, _, cx| workbench.run_cursor_undo(false, cx));
         self.commands.register("cursorRedo", |workbench, _, _, cx| workbench.run_cursor_undo(true, cx));
         self.commands.register("editor.action.clipboardCopyAction", |workbench, args, window, cx| {
-            if workbench.run_in_context_menu_webview("copy", &args) {
+            if workbench.run_in_webview("copy", &args) {
                 return Outcome::done();
             }
             workbench.copy_to_clipboard(false, window, cx)
         });
         self.commands.register("editor.action.clipboardCutAction", |workbench, args, window, cx| {
-            if workbench.run_in_context_menu_webview("cut", &args) {
+            if workbench.run_in_webview("cut", &args) {
                 return Outcome::done();
             }
             workbench.copy_to_clipboard(true, window, cx)
@@ -339,11 +374,11 @@ impl Workbench {
         });
         // textMateTokenizationFeature.contribution.ts, which vscode-colorize-perf-tests times.
         self.commands.register("_workbench.colorizeTextMateTokens", |workbench, args, _, _| {
-            let path = args.first().and_then(|uri| uri["path"].as_str()).map(PathBuf::from);
-            let text = path.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
-            let (Some(path), Some(text)) = (path, text) else {
-                let resource = args.first().and_then(|uri| uri["path"].as_str()).map_or("undefined".into(), |path| crate::editor::uri_string("file", Path::new(path)));
-                return Outcome::error(format!("Cannot resolve text model for resource {resource}"));
+            let Some(path) = args.first().filter(|uri| uri["path"].is_string()).map(|uri| PathBuf::from(crate::uri::json_fs_path(uri))) else {
+                return Outcome::error("Cannot resolve text model for resource undefined");
+            };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                return Outcome::error(format!("Cannot resolve text model for resource {}", crate::editor::uri_string("file", &path)));
             };
             let lines: Vec<&str> = text.split("\r\n").flat_map(|line| line.split(['\r', '\n'])).collect();
             let language = workbench.languages.language_of(&path, lines[0]);
@@ -373,7 +408,7 @@ impl Workbench {
             let language = workbench.languages.language_of(&path, content.split(['\r', '\n']).next().unwrap_or_default()).to_string();
             let themes = crate::theme::default_themes(&workbench.extensions);
             let settings = workbench.settings.lock().unwrap();
-            match crate::syntax::tree_sitter::capture_syntax_tokens(&workbench.languages, &settings, &path, &language, &content, &themes) {
+            match crate::syntax::tree_sitter::capture_syntax_tokens(workbench.languages.tree_sitter_grammar(&language, &settings), &content, &themes) {
                 Ok(tokens) => Outcome::Ready(Ok(Value::Array(tokens))),
                 Err(error) => Outcome::error(error),
             }
@@ -399,7 +434,7 @@ impl Workbench {
             Outcome::done()
         });
         self.commands.register("editor.action.clipboardPasteAction", |workbench, args, window, cx| {
-            if workbench.run_in_context_menu_webview("paste", &args) {
+            if workbench.run_in_webview("paste", &args) {
                 return Outcome::done();
             }
             if !workbench.editor_focus.is_focused(window) {
@@ -496,7 +531,7 @@ impl Workbench {
         self.prepare_document_paste(&mut metadata, cx);
         cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(copied.text, metadata));
         if let Some(html) = html {
-            crate::clipboard::write_html(&html);
+            crate::clipboard::write_html(&html, cx);
         }
     }
 
@@ -644,7 +679,7 @@ impl Workbench {
         let moved = self.editors.active().is_some_and(|editor| editor.selections != selections_before);
         self.marked_text = None;
         let source = change.as_ref().map_or("keyboard", |change| edit_source(&change.reason));
-        self.model_content_changed(change, Cursor { moved, source, reveal: Reveal::All }, cx);
+        self.editor_content_changed(change, Cursor { moved, source, reveal: Reveal::All }, cx);
         Outcome::Ready(Ok(Value::Null))
     }
 

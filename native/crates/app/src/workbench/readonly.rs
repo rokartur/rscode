@@ -18,7 +18,7 @@ mod tests;
 /// Why a file is read-only (`READONLY_MESSAGES`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Readonly {
-    /// A file system provider with the `Readonly` capability: `vscode` (settingsFilesystemProvider.ts) and the local history's.
+    /// A file system provider with the `Readonly` capability: `vscode` (settingsFilesystemProvider.ts), the local history's and an extension's.
     Provider,
     Session,
     Configured,
@@ -33,27 +33,37 @@ const TOGGLE: &str = "workbench.action.files.toggleActiveEditorReadonlyInSession
 impl Readonly {
     /// The `readOnlyMessage` markdown, its `command:` links as parts.
     pub fn message(self) -> Vec<MessagePart> {
-        match self {
-            Readonly::Provider => vec![MessagePart::text("Editor is read-only because the file system of the file is read-only.")],
-            Readonly::Session => vec![
-                MessagePart::text("Editor is read-only because the file was set read-only in this session. "),
-                MessagePart::link("Click here", SET_WRITEABLE, vec![]),
-                MessagePart::text(" to set writeable."),
-            ],
-            Readonly::Configured => vec![
-                MessagePart::text("Editor is read-only because the file was set read-only via settings. "),
-                MessagePart::link("Click here", "workbench.action.openSettings", vec![json!("files.readonly")]),
-                MessagePart::text(" to configure or "),
-                MessagePart::link("toggle for this session", TOGGLE, vec![]),
-                MessagePart::text("."),
-            ],
-            Readonly::Locked => vec![
-                MessagePart::text("Editor is read-only because of file permissions. "),
-                MessagePart::link("Click here", SET_WRITEABLE, vec![]),
-                MessagePart::text(" to set writeable anyway."),
-            ],
-            Readonly::Editor => vec![MessagePart::text("Cannot edit in read-only editor")],
-        }
+        use crate::notifications::{Node, parse_linked_text};
+
+        let message = match self {
+            Readonly::Provider => return vec![MessagePart::text(crate::nls::localize_key(Some("vs/workbench/services/filesConfiguration/common/filesConfigurationService#providerReadonly"), "Editor is read-only because the file system of the file is read-only."))],
+            Readonly::Editor => return vec![MessagePart::text(crate::nls::localize_key(Some("vs/editor/contrib/readOnlyMessage/browser/contribution#editor.readonly"), "Cannot edit in read-only editor"))],
+            Readonly::Session => crate::nls::localize_key(
+                Some("vs/workbench/services/filesConfiguration/common/filesConfigurationService#sessionReadonly"),
+                "Editor is read-only because the file was set read-only in this session. [Click here](command:{0}) to set writeable.",
+            ),
+            Readonly::Configured => crate::nls::localize_key(
+                Some("vs/workbench/services/filesConfiguration/common/filesConfigurationService#configuredReadonly"),
+                "Editor is read-only because the file was set read-only via settings. [Click here](command:{0}) to configure or [toggle for this session](command:{1}).",
+            ),
+            Readonly::Locked => crate::nls::localize_key(
+                Some("vs/workbench/services/filesConfiguration/common/filesConfigurationService#fileLocked"),
+                "Editor is read-only because of file permissions. [Click here](command:{0}) to set writeable anyway.",
+            ),
+        };
+        // The pack may reorder links. Only the original command placeholders carry actions.
+        parse_linked_text(&message)
+            .into_iter()
+            .map(|node| match node {
+                Node::Text(text) => MessagePart::text(text),
+                Node::Link { label, href, .. } => match (self, href.as_str()) {
+                    (Readonly::Session | Readonly::Locked, "command:{0}") => MessagePart::link(label, SET_WRITEABLE, vec![]),
+                    (Readonly::Configured, "command:{0}") => MessagePart::link(label, "workbench.action.openSettings", vec![json!("files.readonly")]),
+                    (Readonly::Configured, "command:{1}") => MessagePart::link(label, TOGGLE, vec![]),
+                    _ => MessagePart::text(label),
+                },
+            })
+            .collect()
     }
 }
 
@@ -89,6 +99,7 @@ impl Workbench {
         let resource = (editor.document().scheme.clone(), editor.document().path.clone());
         let state = state.unwrap_or_else(|| Some(self.readonly(&resource.0, &resource.1).is_none()));
         if apply_readonly(&mut self.readonly_overrides, resource, state) {
+            self.send_readonly_states();
             cx.notify();
         }
         Outcome::done()
@@ -108,7 +119,7 @@ impl Workbench {
         if scheme == crate::notebook::CELL_SCHEME && self.is_composite_history_cell(path) {
             return Some(Readonly::Editor);
         }
-        if scheme == "vscode" || scheme == super::local_history_actions::LOCAL_HISTORY_SCHEME || scheme == super::perf_view::PERF_SCHEME {
+        if scheme == "vscode" || scheme == super::local_history_actions::LOCAL_HISTORY_SCHEME || scheme == super::perf_view::PERF_SCHEME || self.file_system_providers.get(scheme) == Some(&true) {
             return Some(Readonly::Provider);
         }
         if let Some(&readonly) = self.readonly_overrides.get(&(scheme.to_owned(), path.to_path_buf())) {
@@ -128,6 +139,22 @@ impl Workbench {
         (scheme == "file" && self.setting("files.readonlyFromPermissions") == Value::Bool(true) && locked()).then_some(Readonly::Locked)
     }
 
+    /// mainThreadDocuments.ts `isDocumentReadonly`: the file's read-only state, not the editor's (`Readonly::Editor`).
+    pub(super) fn document_readonly(&self, editor: &crate::editor::OpenEditor) -> bool {
+        self.readonly(&editor.document().scheme, &editor.document().path).is_some_and(|readonly| readonly != Readonly::Editor)
+    }
+
+    /// mainThreadDocuments.ts `_updateReadonlyState` on `onDidChangeReadonly`.
+    pub(crate) fn send_readonly_states(&mut self) {
+        let readonly = self.readonly_documents(|host, editor| host.has_document(editor));
+        self.host.send_readonly_states(&self.editors, &|editor| readonly.contains(&editor.document().uri_string()));
+    }
+
+    /// The URI strings of the editors' documents that `include` picks and that are read-only.
+    pub(super) fn readonly_documents(&self, include: impl Fn(&crate::host_sync::HostSync, &crate::editor::OpenEditor) -> bool) -> std::collections::HashSet<String> {
+        self.editors.all_editors().filter(|editor| include(&self.host, editor) && self.document_readonly(editor)).map(|editor| editor.document().uri_string()).collect()
+    }
+
     pub(super) fn active_editor_readonly(&self) -> Option<Readonly> {
         // diffEditorOptions.ts `originalEditable` defaults to false: the original editor is read-only.
         if self.editors.active_diff().is_some_and(|diff| diff.original_focused) {
@@ -140,6 +167,10 @@ impl Workbench {
         let editor = self.editors.active()?;
         // callStackWidget.ts `editorOptions`: `readOnly: true`.
         if self.call_stack_frame(editor).is_some() {
+            return Some(Readonly::Editor);
+        }
+        // commentReply.ts `setFormBusy`: `readOnly` while an action of the reply's form runs.
+        if editor.document().scheme == super::comments::INPUT_SCHEME && self.comments.forms.iter().any(|form| form.busy.is_some() && editor.document().path == form.path) {
             return Some(Readonly::Editor);
         }
         self.readonly(&editor.document().scheme, &editor.document().path)

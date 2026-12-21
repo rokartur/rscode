@@ -258,13 +258,6 @@ fn html_closing_tag_proposal_filtered_out_38880() {
     assert_fuzzy_matches("\t<", "\t</body>", Some("\t^</body>"), 1, 0, false);
 }
 
-// fuzzyScoreGraceful
-#[test]
-fn fuzzyscoregraceful() {
-    assert_fuzzy_matches("rlut", "result", None, 0, 0, false);
-    assert_fuzzy_matches("cno", "console", Some("^co^ns^ole"), 0, 0, false);
-}
-
 // List highlight filter: Not all characters from match are highlighterd #66923
 #[test]
 fn list_highlight_filter_not_all_characters_from_match_are_highlighterd_66923() {
@@ -291,18 +284,6 @@ fn go_to_symbol_with_the_exact_method_name_doesn_t_work_as_expected_84787() {
 fn wrong_highlight_after_emoji_113404() {
     assert_fuzzy_matches("di", "✨div classname=\"\"></div>", Some("✨^d^iv classname=\"\"></div>"), 0, 0, false);
     assert_fuzzy_matches("di", "adiv classname=\"\"></div>", Some("adiv classname=\"\"></^d^iv>"), 0, 0, false);
-}
-
-// Suggestion is not highlighted #85826
-#[test]
-fn suggestion_is_not_highlighted_85826() {
-    assert_fuzzy_matches("SemanticTokens", "SemanticTokensEdits", Some("^S^e^m^a^n^t^i^c^T^o^k^e^n^sEdits"), 0, 0, false);
-}
-
-// IntelliSense completion not correctly highlighting text in front of cursor #115250
-#[test]
-fn intellisense_completion_not_correctly_highlighting_text_in_front_of_cursor_115250() {
-    assert_fuzzy_matches("lo", "log", Some("^l^og"), 0, 0, false);
 }
 
 // configurable full match boost

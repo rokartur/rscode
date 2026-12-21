@@ -236,6 +236,23 @@ fn the_bridge_reads_the_zed_extensions_again_once_the_window_knows_them(cx: &mut
     assert_eq!(run(&workbench, cx, "_zed.debugAdapters", Value::Null).unwrap(), json!([]), "the bridge asks after the window knows the extensions");
 }
 
+#[gpui::test]
+fn remapping_a_language_drops_the_old_zed_instance(cx: &mut TestAppContext) {
+    let (_fixture, workbench, cx) = workbench_with_fixture("remap", cx);
+    workbench.update(cx, |workbench, _| {
+        let mut previous = workbench.extensions.clone();
+        Arc::make_mut(&mut previous[0].description)["contributes"]["languages"] = json!([{ "id": "toml", "zedName": "TOML" }]);
+        let settings = workbench.settings.clone();
+        workbench.zed_code.target(&settings, &previous[0]).unwrap();
+        workbench.zed_code.retain_running(&previous, &previous);
+        assert_eq!(workbench.zed_code.instances.len(), 1);
+        let mut remapped = previous.clone();
+        Arc::make_mut(&mut remapped[0].description)["contributes"]["languages"][0]["id"] = json!("another-toml");
+        workbench.zed_code.retain_running(&previous, &remapped);
+        assert!(workbench.zed_code.instances.is_empty());
+    });
+}
+
 /// A language server that logs what it receives as JSON lines to `$FAKE_SERVER_LOG`, each with the root it was
 /// started for, asks for three configuration sections once initialized and answers a hover over `package`.
 const FAKE_SERVER: &str = r#"
@@ -328,7 +345,7 @@ fn alive(pid: &str) -> bool {
 /// resolves to the adapter's request and runs over the bridge's relay to its TCP adapter, which stops with the
 /// session, the processes it started too.
 #[gpui::test]
-#[ignore = "starts the extension host and a language server: bun port/tools/build-exthost, then port/tools/cargo-test -p app --ignored the_bridge"]
+#[ignore = "starts the extension host and a language server: bun port/tools/build/build-exthost, then port/tools/checks/cargo-test -p app --ignored the_bridge"]
 fn the_bridge_starts_a_zed_server_with_the_extension_s_options_and_configuration(cx: &mut TestAppContext) {
     use exthost::main_thread_configuration::{MainThreadConfiguration, changed_args};
     use exthost::rpc::Arg;
@@ -360,7 +377,7 @@ fn the_bridge_starts_a_zed_server_with_the_extension_s_options_and_configuration
     let user_data = fixture.dir.join("host-data");
     let workspace = config::workspace::Workspace::folder(folder.clone());
     let paths = SessionPaths { app_root: Path::new(env!("VSCODE_SRC")), user_data: &user_data, workspace: Some(&workspace) };
-    let init = init_data(&paths, &extensions, "1.148.0");
+    let init = init_data(&paths, &extensions, "1.151.0");
     let entry = checkout.join("out-exthost/bootstrap-exthost.js");
     let host = ExtensionHost::start(HostOptions { runtime: Runtime::Bun, entry: &entry, extra_env: vec![], extra_args: vec![], inbox: Default::default() }, &init).unwrap();
     let mut session = Session::new(host);
@@ -527,6 +544,7 @@ fn the_bridge_starts_a_zed_server_with_the_extension_s_options_and_configuration
         }
         let response = adapter_messages.borrow()[0].clone();
         assert_eq!((response["command"].clone(), response["request_seq"].clone(), response["success"].clone()), (json!("initialize"), json!(1), json!(true)));
+        #[cfg(target_os = "linux")]
         let pids = std::fs::read_to_string(fixture.dir.join("adapter.js.pids")).unwrap();
         call(&mut session, cx, "$stopDASession", vec![Arg::Json(json!(1))]);
         #[cfg(target_os = "linux")]

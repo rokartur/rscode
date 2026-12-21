@@ -25,6 +25,41 @@ fn answer_colors(receiver: &Receiver<HostMessage>, after: Duration, cx: &mut Vis
     asked
 }
 
+/// colorDetector.ts (1.150.0, #350197): the color decorations are `NeverGrowsWhenTypingAtEdges` with
+/// `collapseOnReplaceEdit`, so text typed at a color's start goes before its box, and the box of a deleted color stays
+/// collapsed after the text typed where it was.
+#[gpui::test]
+fn text_typed_at_a_color_goes_before_its_box(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-color-typing-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "#ff0000\n#00ff00\n#0000ff").unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (workbench, cx) = cx.add_window_view(|window, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.open_file(dir.join("a.txt"), true, window, cx);
+        workbench
+    });
+    let positions = workbench.update(cx, |workbench, _| {
+        let model_id = workbench.editors.active().unwrap().model_id;
+        let color = |line| ColorData { start: Position::new(line, 0), end: Position::new(line, 7), color: [1., 0., 0., 1.], handle: None };
+        workbench.color_detector.editors.entry(model_id).or_default();
+        workbench.update_color_decorators(model_id, vec![color(0), color(1), color(2)]);
+        let editor = workbench.editors.code_editor_mut(model_id).unwrap();
+        editor.set_selections(vec![crate::editor::Selection::caret(Position::new(0, 0))]);
+        editor.type_text("x");
+        editor.set_selections(vec![crate::editor::Selection { anchor: Position::new(1, 0), head: Position::new(2, 7) }]);
+        editor.type_text("");
+        editor.set_selections(vec![crate::editor::Selection::caret(Position::new(1, 0))]);
+        editor.type_text("some text");
+        [0, 1].map(|line| editor.injected_text_on(line).iter().map(|injection| injection.position).collect::<Vec<_>>())
+    });
+    assert_eq!(positions, [vec![Position::new(0, 1)], vec![Position::new(1, 9), Position::new(1, 9)]]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// 'Document Colors' debounce: after six answers of 3000ms an edit computes the colors again after 3000ms, not after
 /// `RECOMPUTE_TIME`.
 #[gpui::test]

@@ -1,15 +1,9 @@
-<p align="center">
-  <img src="port/assets/icon.png" alt="" width="128" height="128">
-</p>
-
-<h1 align="center">VSRustium</h1>
+<h1 align="center">
+  <img src="port/assets/readme-banner.png" alt="RSCode — Visual Studio Code, rebuilt in Rust" width="100%">
+</h1>
 
 <p align="center">
-  Visual Studio Code, rebuilt in Rust
-</p>
-
-<p align="center">
-  <a href="https://github.com/rokartur/vsrustium/releases/latest"><b>Download</b></a>
+  <a href="#download"><b>Download</b></a>
   &nbsp;·&nbsp;
   <a href="#benchmark">Benchmark</a>
   &nbsp;·&nbsp;
@@ -17,73 +11,90 @@
   &nbsp;·&nbsp;
   <a href="#translation">Translation</a>
   &nbsp;·&nbsp;
+  <a href="#cost"><b>Cost</b></a>
+  &nbsp;·&nbsp;
   <a href="#build">Build</a>
+  &nbsp;·&nbsp;
+  <a href="#sponsor-rscode"><b>Sponsor RSCode</b></a>
 </p>
 
-![VSRustium with the VS Code source open, dark theme](port/assets/screenshot.png)
-
-VS Code 1.148.0 rebuilt as a native app in Rust on [GPUI](https://www.gpui.rs). The workbench, editor and services are Rust; extensions run unchanged in VS Code's own extension host, on Bun. Same look, keyboard, mouse, settings and extension API, checked part by part against the upstream source. Not a fork: this repository holds the port only, and VS Code is a plain checkout of its release tag that the build reads and never edits.
-
-Extensions come from Open VSX and from Zed Extensions, side by side in one Extensions view, and more stores can be added. Zed's extensions install as first-party ones: their languages, tree-sitter grammars, themes, icon themes, snippets, language servers and debug adapters work as VS Code extensions do. VS Code's tree-sitter highlighting is ported too, with a choice of grammar per language.
-
-Builds for macOS and Linux; Windows is in progress.
+<p align="center">
+  Use your VS Code settings, shortcuts and extensions on macOS, Linux and Windows.
+</p>
 
 ## Benchmark
 
-Opening the VS Code 1.148.0 source (21,627 files) with warm caches, median of 5 runs:
+[Compare RSCode with VS Code and Zed in the latest release notes](https://github.com/rokartur/rscode/releases/latest).
 
-| | VSRustium | VS Code 1.148.0 | Zed 1.30.2 |
-|---|---|---|---|
-| Window with the folder | **0.66 s** | 0.67 s | - |
-| Ready (CPU settled) | **2.9 s** | 5.1 s | - |
-| Peak memory (footprint, all processes) | 488 MiB | 1042 MiB | **378 MiB** |
-| Peak memory (RSS, all processes) | 755 MiB | 1753 MiB | **560 MiB** |
-| Memory at 90 s (footprint, all processes) | **223 MiB** | 584 MiB | 225 MiB |
-| CPU time until ready | **2.4 s** | 7.8 s | - |
-| Idle CPU, 60 to 90 s after launch | 0.5 % of a core | **0.2 %** of a core | - |
-| Quit | **0.13 s** | 0.23 s | - |
+![RSCode editing its own Rust source in the Dark Modern theme](port/assets/readme-editor.png)
 
-Release builds of both with default settings and the same built-in extensions, AI features off in VS Code (VSRustium leaves them out), on a Mac Studio (M1 Max, 32 GB, macOS 27). Both are measured from outside the same way: [`port/tools/bench`](port/tools/bench) runs it, and [port/results/benchmark.md](port/results/benchmark.md) has the method, the raw samples and the command. Zed's column comes from a later run of the same tool with all three apps, AI features, updates and telemetry off in Zed, where VSRustium measured 489, 752 and 222 MiB; its times wait for a run on a quiet machine (`port/notes.md`, "Benchmarks").
+## Sponsor RSCode
+
+Does your team use RSCode or build extensions for VS Code? [Sponsor RSCode on GitHub](https://github.com/sponsors/rokartur) to help test extensions, catch performance regressions and ship releases for macOS, Linux and Windows.
+
+GitHub recorded over 27,000 downloads of [RSCode 1.151.0.4 packages](https://github.com/rokartur/rscode/releases/tag/v1.151.0.4), including updates. You can follow the work in the [compatibility ledger](port/ledger.md) and [release notes](https://github.com/rokartur/rscode/releases/latest).
+
+[Compare monthly sponsorships](https://rscode.app/sponsors/) · [Individual ($10)](https://github.com/sponsors/rokartur/sponsorships?tier_id=186546) supports testing and packaging. [Team ($100)](https://github.com/sponsors/rokartur/sponsorships?tier_id=700038) includes a linked team name here. [Company ($500)](https://github.com/sponsors/rokartur/sponsorships?tier_id=700039) includes a linked logo here.
+
+[Contact me on LinkedIn](https://linkedin.com/in/rokartur/en) to discuss a sponsorship or share your company URL and logo.
 
 ## Coverage
 
 <!-- coverage:start -->
-**515 of 557 items done (92%).** 440 of the 440 parts of VS Code 1.148.0 the port covers match upstream 1:1. 42 work items are still open: 7 for Linux, 35 for Windows. 154 more parts are left out on purpose. A part is one upstream folder: a feature, a service or a built-in extension; a work item is one row of a milestone's work (Linux, Windows, the uplift). Both are counted from the port's ledger, [port/ledger.md](port/ledger.md) and [port/ledger/](port/ledger).
+![659 of 683 items done. 419 of the 442 parts of VS Code 1.151.0 the port covers match upstream 1:1.](port/assets/coverage.svg)
 
-```mermaid
-%%{init: {"theme": "base", "themeVariables": {"pie1": "#2da44e", "pie2": "#d4a72c", "pie3": "#cf222e", "pie4": "#8c959f", "pieStrokeColor": "#ffffff", "pieOuterStrokeColor": "#ffffff", "pieSectionTextColor": "#ffffff", "pieLegendTextColor": "#8c959f", "pieTitleTextColor": "#8c959f"}}}%%
-pie showData
-    "Matches VS Code 1:1" : 440
-    "Works, with open gaps" : 0
-    "Work items still open" : 42
-    "Left out on purpose" : 154
-```
+The [ledger](port/ledger.md) tracks 442 parts and 241 milestone tasks. 1 work item is still open: 1 for Windows. A part matches VS Code 1:1 when upstream tests or a named check against VS Code pass. The count excludes 156 parts left out by design.
 
-<details><summary>By area</summary>
+<details><summary>23 parts with open gaps · Area and milestone details</summary>
 
-| What | Matches 1:1 | With gaps | Left out | Done |
-|---|---:|---:|---:|---|
-| Platform services: files, configuration, keybindings, windows, updates | 69 | 0 | 43 | `████████████████████` 100% |
-| Workbench features: debug, Git, terminal, search, settings, extensions view | 72 | 0 | 33 | `████████████████████` 100% |
-| Workbench services: editors, views, layout, themes, storage | 67 | 0 | 29 | `████████████████████` 100% |
-| Built-in extensions: languages, themes, Git, Markdown, npm | 89 | 0 | 6 | `████████████████████` 100% |
-| Extension API: the calls extensions make into the editor | 59 | 0 | 31 | `████████████████████` 100% |
-| Editor features: find, folding, suggest, hover, multi-cursor | 57 | 0 | 3 | `████████████████████` 100% |
-| Window parts: title bar, activity bar, side bar, panel, status bar | 12 | 0 | 2 | `████████████████████` 100% |
-| Extension host: runs unmodified VS Code extensions | 7 | 0 | 0 | `████████████████████` 100% |
-| Base library | 0 | 0 | 5 | all left out |
-| Whole-app checks: look, memory, no telemetry, Open VSX gallery | 5 | 0 | 0 | `████████████████████` 100% |
-| Text editor core: model, view, cursor | 2 | 0 | 2 | `████████████████████` 100% |
-| Port-only features: settings import from VS Code | 1 | 0 | 0 | `████████████████████` 100% |
-| **All** | **440** | **0** | **154** | `████████████████████` 100% |
+Each part counts once, even when several issues describe its gaps.
 
-"Matches 1:1" means upstream's tests or a named check against VS Code pass. No part works with open gaps.
+- `workbench/contrib/webview` · 9 gaps · [#595](https://github.com/rokartur/rscode/issues/595), [#444](https://github.com/rokartur/rscode/issues/444), [#414](https://github.com/rokartur/rscode/issues/414), [#402](https://github.com/rokartur/rscode/issues/402), [#864](https://github.com/rokartur/rscode/issues/864), [#366](https://github.com/rokartur/rscode/issues/366)
+- `editor/browser` · 5 gaps · [#526](https://github.com/rokartur/rscode/issues/526), [#477](https://github.com/rokartur/rscode/issues/477), [#455](https://github.com/rokartur/rscode/issues/455), [#421](https://github.com/rokartur/rscode/issues/421), [#420](https://github.com/rokartur/rscode/issues/420)
+- `workbench/parts/editor` · 3 gaps · [#601](https://github.com/rokartur/rscode/issues/601)
+- `workbench/contrib/codeEditor` · 2 gaps · [#370](https://github.com/rokartur/rscode/issues/370), [#326](https://github.com/rokartur/rscode/issues/326)
+- `workbench/contrib/scm` · 2 gaps
+- `workbench/contrib/terminal` · 2 gaps · [#897](https://github.com/rokartur/rscode/issues/897)
+- `workbench/parts/titlebar` · 2 gaps · [#282](https://github.com/rokartur/rscode/issues/282), [#564](https://github.com/rokartur/rscode/issues/564)
+- `workbench/services/views` · 2 gaps · [#464](https://github.com/rokartur/rscode/issues/464), [#634](https://github.com/rokartur/rscode/issues/634)
+- `extension/typescript-language-features` · 1 gap · [#422](https://github.com/rokartur/rscode/issues/422)
+- `mainthread/MainThreadTextEditors` · 1 gap · [#601](https://github.com/rokartur/rscode/issues/601)
+- `mainthread/MainThreadTreeViews` · 1 gap · [#241](https://github.com/rokartur/rscode/issues/241)
+- `platform/dialogs` · 1 gap · [#394](https://github.com/rokartur/rscode/issues/394)
+- `platform/environment` · 1 gap · [#352](https://github.com/rokartur/rscode/issues/352)
+- `platform/files` · 1 gap · [#301](https://github.com/rokartur/rscode/issues/301)
+- `platform/window` · 1 gap · [#393](https://github.com/rokartur/rscode/issues/393)
+- `seam/bun-runtime` · 1 gap · [#226](https://github.com/rokartur/rscode/issues/226)
+- `workbench/contrib/markers` · 1 gap · [#451](https://github.com/rokartur/rscode/issues/451)
+- `workbench/contrib/testing` · 1 gap · [#466](https://github.com/rokartur/rscode/issues/466)
+- `workbench/parts/views` · 1 gap · [#452](https://github.com/rokartur/rscode/issues/452)
+- `workbench/services/contextmenu` · 1 gap · [#716](https://github.com/rokartur/rscode/issues/716)
+- `workbench/services/history` · 1 gap · [#173](https://github.com/rokartur/rscode/issues/173)
+- `workbench/services/storage` · 1 gap · [#240](https://github.com/rokartur/rscode/issues/240)
+- `workbench/services/textfile` · 1 gap · [#719](https://github.com/rokartur/rscode/issues/719)
 
-| Milestone work | Done | Open | Progress |
-|---|---:|---:|---|
-| M24 Windows | 1 | 35 | `░░░░░░░░░░░░░░░░░░░░` 2% |
-| M23 Linux | 20 | 7 | `██████████████░░░░░░` 74% |
-| M21 uplift | 54 | 0 | `████████████████████` 100% |
+**Parts by area**
+
+- Built-in extensions: languages, themes, Git, Markdown, npm · 89 verified, 1 with gaps, 6 left out
+- Workbench features: debug, Git, terminal, search, settings, extensions view · 67 verified, 6 with gaps, 34 left out
+- Platform services: files, configuration, keybindings, windows, updates · 65 verified, 4 with gaps, 43 left out
+- Workbench services: editors, views, layout, themes, storage · 62 verified, 5 with gaps, 30 left out
+- Extension API: the calls extensions make into the editor · 57 verified, 2 with gaps, 31 left out
+- Editor features: find, folding, suggest, hover, multi-cursor · 57 verified, 0 with gaps, 3 left out
+- Window parts: title bar, activity bar, side bar, panel, status bar · 9 verified, 3 with gaps, 2 left out
+- Extension host: runs unmodified VS Code extensions · 6 verified, 1 with gaps, 0 left out
+- Whole-app checks: look, memory, no telemetry, Open VSX gallery · 5 verified, 0 with gaps, 0 left out
+- Text editor core: model, view, cursor · 1 verified, 1 with gaps, 2 left out
+- Port-only features: settings import from VS Code · 1 verified, 0 with gaps, 0 left out
+- Base library · 0 verified, 0 with gaps, 5 left out
+
+**Milestone tasks**
+
+- M24 Windows · 36 of 37 done
+- M23 Linux · 39 of 39 done
+- M21 uplift · 54 of 54 done
+- M29 uplift · 72 of 72 done
+- M33 uplift · 39 of 39 done
 
 </details>
 <!-- coverage:end -->
@@ -93,67 +104,169 @@ Left out on purpose: AI features, Microsoft services, telemetry, remote and tunn
 ## Translation
 
 <!-- translation:start -->
-**1500 of 3114 UI strings of the port go through the display language (48%).** The port takes its translations from the language packs of the 13 languages VS Code 1.150.0 ships, the latest on Open VSX. The rest of the UI shows English in every language. A UI string is a string the port shows that equals one of upstream's `localize` messages.
+![RSCode checks the language pack at 7233 of 7739 detected UI sites.](port/assets/translation.svg)
 
-| Language | Pack | Translated |
-|---|---|---|
-| 中文(繁體) (zh-tw) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| 中文(简体) (zh-cn) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| 日本語 (ja) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| 한국어 (ko) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| Deutsch (de) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| français (fr) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| español (es) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| русский (ru) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| italiano (it) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| português (Brasil) (pt-br) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| Türkçe (tr) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| čeština (cs) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
-| polski (pl) | 1.148.0 | `█████████░░░░░░░░░░░` 48% |
+A command in the palette and the same command in a menu count separately. Of 5623 distinct English messages, 5439 have at least one lookup. A pack entry can keep the English wording.
+
+<details><summary>Language packs and counting method</summary>
+
+The [offline inventory](port/tools/translation/readme-translation.ts) compares the core UI with VS Code 1.151.0. It skips extension text and parts marked removed or inapplicable. It flags 506 possible missing lookups and excludes 2158 unmatched strings pending review. Run `bun port/tools/translation/readme-translation.ts --inventory` to see each use.
+
+- 中文(繁體) (`zh-tw`, v1.148.0) · 7141 of 7233 sites
+- 中文(简体) (`zh-cn`, v1.148.0) · 7141 of 7233 sites
+- 日本語 (`ja`, v1.148.0) · 7141 of 7233 sites
+- 한국어 (`ko`, v1.148.0) · 7141 of 7233 sites
+- Deutsch (`de`, v1.148.0) · 7141 of 7233 sites
+- français (`fr`, v1.148.0) · 7141 of 7233 sites
+- español (`es`, v1.148.0) · 7141 of 7233 sites
+- русский (`ru`, v1.148.0) · 7141 of 7233 sites
+- italiano (`it`, v1.148.0) · 7141 of 7233 sites
+- português (Brasil) (`pt-br`, v1.148.0) · 7141 of 7233 sites
+- Türkçe (`tr`, v1.148.0) · 7141 of 7233 sites
+- čeština (`cs`, v1.148.0) · 7141 of 7233 sites
+- polski (`pl`, v1.148.0) · 7141 of 7233 sites
+- Bahasa Indonesia (`id`, v1.0.0) · 7233 of 7233 sites
+- norsk bokmål (`nb`, v1.0.0) · 7233 of 7233 sites
+- Tiếng Việt (`vi`, v1.0.0) · 7233 of 7233 sites
+
+</details>
 <!-- translation:end -->
 
 ## Cost
 
-The port was written by AI agents in 573 sessions, coordinators and their subagents, from 2026-11-23 to 2026-12-04: 130,005 model calls, 16.9 billion tokens.
+The estimate uses [OpenRouter token prices](https://openrouter.ai/api/v1/models) for calls logged by Claude Code, Codex and Antigravity. It excludes subscriptions. Some days have incomplete logs, and early figures are rounded.
 
-| Model | Calls | Input | Cache read | Cache write | Output | Cost |
-|---|---:|---:|---:|---:|---:|---:|
-| Claude Opus 5.5 | 123,610 | 0.25 M | 15,381 M | 993 M | 61.8 M | $9,282 |
-| Claude Mythos 5.2 | 1,538 | 0.0033 M | 130.6 M | 9.0 M | 1.5 M | $176 |
-| Claude Fable 5.2 | 227 | 0.0005 M | 49.7 M | 2.4 M | 0.2 M | $42 |
-| Claude Haiku 5.5 | 3,063 | 85.2 M | 0 | 0 | 8.1 M | $20 |
-| GPT-6 Luna | 1,567 | 5.4 M | 126.1 M | 0 | 0.7 M | $2 |
-| **All** | **130,005** | **91 M** | **15,688 M** | **1,005 M** | **72.1 M** | **$9,522** |
-
-Counted from the agent session logs, each call once; cost at OpenRouter list prices per token type, long-prompt tiers included; Claude Mythos 5.2 has no OpenRouter price and is priced as Claude Fable 5.2. Prompt caching does most of the saving: the 15.7 billion cache-read tokens cost $3,114, at full input price they would cost $63,000.
+![Estimated cost of $11,251 across 159,058 calls in 2,349 sessions. Claude Opus 5.5 accounted for about 90%. Cache reads cost $3,973 versus $80,427 at full input prices.](port/assets/cost.svg)
 
 ## Download
 
-[Releases](https://github.com/rokartur/vsrustium/releases):
+**[Download the latest release](https://github.com/rokartur/rscode/releases/latest)** · [All releases and Insiders](https://github.com/rokartur/rscode/releases)
 
-- macOS: `darwin-arm64` for Apple silicon, `darwin-x64` for Intel. Signed, notarized, updates itself.
-- Linux: `linux-x64` and `linux-arm64` archives (`.tar.gz`) and AppImages (`.AppImage`), glibc 2.39 or newer: Ubuntu 24.04, Debian 13. A preview: webviews in X11 sessions only (WebKitGTK 4.1), no self-update, the rest in the "M23 Linux" rows of [port/ledger.md](port/ledger.md).
-- Nix: [flake.nix](flake.nix) packages the Linux archives and moves to each release once that release builds ([update-flake.yml](.github/workflows/update-flake.yml)). Run it with `nix run github:rokartur/vsrustium`, or install `packages.<system>.default` from a NixOS or Home Manager configuration.
+> [!WARNING]
+> Only download RSCode from [GitHub Releases](https://github.com/rokartur/rscode/releases) or [rscode.app](https://rscode.app). Avoid `rscode.dev` and `rscode.org`. Neither domain is affiliated with this project.
+
+### Install from the terminal
+
+The [interactive installer](site/install.py) detects your operating system and CPU (x64 or ARM64). It requires curl and Python 3.10+.
+
+**macOS and Linux**
+
+```sh
+curl -fsSL https://rscode.app/install | python3 -I -
+```
+
+On Linux, the installer supports APT on Debian 13+ and Ubuntu 24.04+, DNF on Fedora, and AppImage without Nix.
+
+**Windows PowerShell**
+
+```powershell
+curl.exe -fsSL https://rscode.app/install | py -3 -I -
+```
+
+The installer shows download progress and checks direct downloads against the SHA-256 digest on GitHub Releases. Set `NO_COLOR=1` to disable terminal colors.
+
+| System | Installation |
+| --- | --- |
+| macOS | Uses Homebrew when available. Otherwise, verifies the app signature and moves RSCode into Applications. |
+| Windows | Checks WinGet for the exact package, then tries Scoop. If neither is available, saves User Setup in Downloads for you to run. |
+| Linux | Uses APT on Debian 13+ and Ubuntu 24.04+, DNF on Fedora and Nix on NixOS. On other distributions, choose AppImage, DEB, RPM, Flatpak, Snap or Nix. |
+
+<details>
+<summary>Install directly with a package manager</summary>
+
+**macOS · [Homebrew](https://formulae.brew.sh/cask/rscode)**
+
+```sh
+brew install --cask rscode
+```
+
+**Windows · [Scoop](https://scoop.sh/)**
+
+```powershell
+scoop bucket add extras
+scoop install extras/rscode
+```
+
+**Linux · Run with [Nix](flake.nix)**
+
+```sh
+nix run github:rokartur/rscode
+```
+
+</details>
+
+<details>
+<summary><b>Linux</b> · Manual installation and other packages</summary>
+
+Download the package for your architecture. In the download directory, run the matching command with your filename in place of the x64 example. Both installers resolve dependencies and add `rscode` to your PATH.
+
+**Debian 13 / Ubuntu 24.04 or newer**
+
+```sh
+sudo apt install ./RSCode-1.151.0.1-linux-x64.deb
+```
+
+**Fedora**
+
+```sh
+sudo dnf install ./RSCode-1.151.0.1-linux-x64.rpm
+```
+
+For AppImage and `.tar.gz`, install WebKitGTK 4.1, GTK 3 and OpenSSL 3 first.
+
+```sh
+# Debian / Ubuntu
+sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0t64 libssl3t64
+```
+
+```sh
+# Fedora
+sudo dnf install webkit2gtk4.1 gtk3 'libssl.so.3()(64bit)'
+```
+
+Linux webviews require X11. The preview has no built-in updater. See [Flatpak and Snap installation](docs/packaging.md#flatpak-and-snap-previews) or use `packages.<system>.default` from the [flake](flake.nix) with NixOS or Home Manager.
+
+</details>
+
+<details>
+<summary><b>Windows and macOS</b> · Updates and signature checks</summary>
+
+The macOS app and Windows User Setup update automatically. User Setup also adds `rscode` to your PATH. The portable Windows ZIP links to the latest download.
+
+The Windows release workflow signs the installer and `rscode.exe` in both packages. Earlier builds are unsigned. SmartScreen may warn about a new release. [Verify a Windows download](SECURITY.md#verify-a-windows-download).
+
+</details>
 
 ## Build
+
+RSCode implements the VS Code 1.151.0 workbench, editor and services in Rust with [GPUI](https://www.gpui.rs). Extensions run unchanged in VS Code’s extension host on Bun. The default gallery is Open VSX, and you can add other galleries as stores.
+
+This repository contains the port. The build reads the original VS Code source from a separate checkout.
 
 Rust (stable) with [cargo-gc](https://cargo-gc.leostera.dev) 0.2.0, [Bun](https://bun.sh) 1.4.5, Node.js 24 and [Zig](https://ziglang.org) 0.17 (it builds the terminal's libghostty-vt):
 
 ```sh
-git clone --branch 1.148.0 --depth 1 https://github.com/microsoft/vscode upstream
-(cd upstream && npx -y pnpm@12.16.0 install && npx -y pnpm@12.16.0 run compile)
+git clone --branch 1.151.0 --depth 1 https://github.com/microsoft/vscode upstream
+(cd upstream && npx -y pnpm@12.26.0 install && npx -y pnpm@12.26.0 run compile)
 cargo install cargo-gc --version 0.2.0 --locked
-bun port/tools/build-exthost
+bun port/tools/build/build-exthost
 (cd native && cargo gc build --release -p app)
-native/target/release/vsrustium
+native/target/release/rscode
 ```
 
 [CI](.github/workflows/ci.yml) runs the ledger, README coverage and license checks, and `cargo test --workspace` on macOS arm64 and Linux x64 and arm64, on every push to main and pull request. Windows runs by hand in [windows.yml](.github/workflows/windows.yml) while it is paused.
 
-`port/tools/package-app` (macOS) and `port/tools/package-linux` make the release app. How the work is tracked and checked: [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: [SECURITY.md](SECURITY.md). Community rules: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+`port/tools/macos/package-app` (macOS) and `port/tools/linux/package-linux` make the release app. How the work is tracked and checked: [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: [SECURITY.md](SECURITY.md). Community rules: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## License
 
 [Apache-2.0](LICENSE.txt): the port by Artur Rok, derived from VS Code by Microsoft, whose MIT notice [NOTICE.txt](NOTICE.txt) keeps. Third-party notices: VS Code's `ThirdPartyNotices.txt` in `upstream/`, which the packaged app ships with the licenses of the packages it adds.
 
 <sub>Not affiliated with Microsoft. Visual Studio Code is a trademark of Microsoft.</sub>
+
+<a href="https://www.star-history.com/?repos=rokartur%2Frscode&amp;type=date&amp;legend=top-left">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=rokartur/rscode&amp;type=date&amp;legend=top-left&amp;theme=dark">
+    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=rokartur/rscode&amp;type=date&amp;legend=top-left">
+  </picture>
+</a>

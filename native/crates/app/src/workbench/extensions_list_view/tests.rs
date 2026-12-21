@@ -132,7 +132,7 @@ fn the_manage_menu_installs_a_version_and_toggles_an_ignored_recommendation(cx: 
     let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = load_theme(&[themes], "Dark Modern").unwrap();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
-    let gallery = exthost::stores::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), is_signed: true, detail_link: "https://open-vsx.org/extension/pub/ext".into(), ..Default::default() };
+    let gallery = exthost::stores::GalleryExtension { id: "pub.ext".into(), uuid: "uuid-pub.ext".into(), is_signed: true, detail_link: "https://open-vsx.org/extension/pub/ext".into(), store: "open-vsx".into(), ..Default::default() };
     let extension = Extension { local: None, gallery: Some(gallery), state: ExtensionState::Uninstalled, enablement: EnablementState::EnabledGlobally, running: false, restart_required: false };
     let ids = |extension: &Extension, cx: &mut gpui::VisualTestContext| {
         let actions = workbench.update_in(cx, |workbench, window, _| workbench.manage_extension_actions(extension, false, window));
@@ -197,7 +197,7 @@ fn an_activated_extensions_row_shows_its_activation_time(cx: &mut TestAppContext
 fn the_manage_menu_auto_updates_a_publisher_and_toggles_a_workspace_recommendation(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-workspace-recommendation-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-workspace-recommendation-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let folder = config::workspace::Workspace::folder(dir.clone());
@@ -239,10 +239,37 @@ fn the_manage_menu_auto_updates_a_publisher_and_toggles_a_workspace_recommendati
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A store that signs nothing (Zed's) never asks for Install Anyway; an unsigned extension of a signing gallery does.
+/// An unsigned extension asks for Install Anyway only in a store whose `verify` signs its repository.
 #[test]
 fn only_a_signing_store_offers_install_anyway() {
-    let unsigned = |store_kind| exthost::stores::GalleryExtension { is_signed: false, store_kind, ..exthost::stores::GalleryExtension::default() };
-    assert!(!super::needs_install_anyway(&unsigned(exthost::stores::StoreKind::Zed)));
-    assert!(super::needs_install_anyway(&unsigned(exthost::stores::StoreKind::VsCode)));
+    let signing = exthost::stores::test_support::vscode_store("signing", "https://signing.example");
+    let unverified = exthost::stores::Store { verify: exthost::stores::Verify::None, ..exthost::stores::test_support::vscode_store("unverified", "https://unverified.example") };
+    let stores = exthost::stores::Stores::new(vec![signing, unverified], &crate::VERSION);
+    let unsigned = |store: &str| exthost::stores::GalleryExtension { is_signed: false, store: store.into(), ..exthost::stores::GalleryExtension::default() };
+    assert!(super::needs_install_anyway(&stores, &unsigned("signing")));
+    assert!(!super::needs_install_anyway(&stores, &unsigned("unverified")));
+}
+
+#[gpui::test]
+fn update_buttons_keep_the_extension_id_and_version(cx: &mut TestAppContext) {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/extensions/browser/extensionsActions": {"update": "Aktualizuj", "update to": "Zainstaluj wersję {0}"}
+    }));
+    let root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx));
+    let extension = Extension {
+        local: Some(ScannedExtension { id: "test.pack".into(), location: root, description: json!({"version": "1.0.0"}).into() }),
+        gallery: Some(exthost::stores::GalleryExtension { id: "test.pack".into(), version: "2.0.0".into(), ..Default::default() }),
+        state: ExtensionState::Installed,
+        enablement: EnablementState::EnabledGlobally,
+        running: true,
+        restart_required: false,
+    };
+    for (editor, expected) in [(false, "Aktualizuj"), (true, "Zainstaluj wersję 2.0.0")] {
+        let buttons = workbench.read_with(cx, |workbench, _| workbench.extension_buttons(&extension, editor));
+        assert_eq!(buttons[0].command, "extensions.update");
+        assert_eq!(buttons[0].args, [json!("test.pack")]);
+        assert_eq!(buttons[0].label, expected);
+    }
 }

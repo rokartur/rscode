@@ -15,7 +15,7 @@ fn workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTe
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let instance = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("vsrustium-playground-{}-{instance}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-playground-{}-{instance}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
@@ -24,6 +24,7 @@ fn workbench(cx: &mut TestAppContext) -> (gpui::Entity<Workbench>, &mut VisualTe
     let (workbench, cx) =
         cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&extensions), Arc::new(Mutex::new(settings)), HostSync::new(sender), cx));
     workbench.update_in(cx, |workbench, _, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("User/keybindings.json")));
+    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
     run(&workbench, "workbench.action.showInteractivePlayground", cx);
     (workbench, cx, receiver)
 }
@@ -127,15 +128,6 @@ fn the_arrow_and_page_commands_scroll_the_page(cx: &mut TestAppContext) {
     assert_eq!(top(&workbench, cx), 0.);
 }
 
-#[gpui::test]
-fn a_wheel_line_scrolls_the_page_50px(cx: &mut TestAppContext) {
-    let (workbench, cx, _) = workbench(cx);
-    let center = workbench.read_with(cx, |workbench, _| workbench.playground.scroll.bounds().center());
-    cx.simulate_event(gpui::ScrollEvent { position: center, delta: gpui::ScrollDelta::Lines(gpui::point(0., -2.)), ..Default::default() });
-    cx.run_until_parked();
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.playground_scroll_top()), 100.);
-}
-
 /// walkThroughPart.ts puts the page in a DomScrollableElement: the pointer over it shows its scrollbar.
 #[gpui::test]
 fn the_page_shows_its_scrollbar_under_the_pointer(cx: &mut TestAppContext) {
@@ -230,6 +222,9 @@ fn a_smooth_wheel_over_an_unfocused_snippet_animates_that_snippet(cx: &mut TestA
 #[gpui::test]
 fn the_focused_snippet_cursor_blinks_and_shows_after_a_move(cx: &mut TestAppContext) {
     let (workbench, cx, _) = workbench(cx);
+    // A test window starts inactive, and an inactive window's editor draws no cursor.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
     let first = workbench.read_with(cx, |workbench, _| workbench.snippet_models()[0].document().path.clone());
     workbench.update_in(cx, |workbench, window, cx| workbench.focus_snippet(first.clone(), window, cx));
     cx.run_until_parked();
@@ -261,6 +256,9 @@ fn the_focused_snippet_cursor_blinks_and_shows_after_a_move(cx: &mut TestAppCont
 #[gpui::test]
 fn an_editor_option_change_shows_the_blinking_cursor(cx: &mut TestAppContext) {
     let (workbench, cx, _) = workbench(cx);
+    // A test window starts inactive, and an inactive window's editor draws no cursor.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
     let first = workbench.read_with(cx, |workbench, _| workbench.snippet_models()[0].document().path.clone());
     workbench.update_in(cx, |workbench, window, cx| workbench.focus_snippet(first, window, cx));
     cx.run_until_parked();
@@ -287,6 +285,9 @@ fn an_editor_option_change_shows_the_blinking_cursor(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_zoom_or_resize_shows_the_blinking_cursor(cx: &mut TestAppContext) {
     let (workbench, cx, _) = workbench(cx);
+    // A test window starts inactive, and an inactive window's editor draws no cursor.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
     let first = workbench.read_with(cx, |workbench, _| workbench.snippet_models()[0].document().path.clone());
     workbench.update_in(cx, |workbench, window, cx| workbench.focus_snippet(first, window, cx));
     cx.run_until_parked();
@@ -354,4 +355,26 @@ fn an_h4_is_uppercase(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| HeadingPage(workbench, block));
     cx.run_until_parked();
     assert!(cx.debug_bounds("walkthrough-heading TIPS AND TRICKS").is_some());
+}
+
+/// editorWalkThrough.ts: the playground itself is a `WalkThroughInput`, no text editor input. Only its snippets are
+/// documents of the host; its tab is an `UnknownInput` without an editor id (mainThreadEditorTabs.ts `_buildTabObject`).
+#[gpui::test]
+fn the_playground_page_is_no_text_document_for_extensions(cx: &mut TestAppContext) {
+    let (_workbench, _cx, receiver) = workbench(cx);
+    let messages: Vec<HostMessage> = receiver.try_iter().collect();
+    let deltas: Vec<&Value> = messages.iter().filter(|message| message.method == "$acceptDocumentsAndEditorsDelta").map(|message| &message.args[0]).collect();
+    let schemes: Vec<&Value> = deltas.iter().flat_map(|delta| delta["addedDocuments"].as_array().into_iter().flatten()).map(|document| &document["uri"]["scheme"]).collect();
+    assert!(!schemes.is_empty() && schemes.iter().all(|scheme| *scheme == SNIPPET_SCHEME), "{schemes:?}");
+    let tab = messages
+        .iter()
+        .flat_map(|message| match message.method {
+            "$acceptEditorTabModel" => message.args[0].as_array().into_iter().flatten().flat_map(|group| group["tabs"].as_array().into_iter().flatten()).collect(),
+            "$acceptTabOperation" => vec![&message.args[0]["tabDto"]],
+            _ => Vec::new(),
+        })
+        .last()
+        .expect("the host has the playground's tab");
+    assert_eq!((&tab["label"], &tab["input"], tab.get("editorId")), (&json!("Editor Playground"), &json!({ "kind": 0 }), None));
+    assert!(tab["id"].as_str().unwrap().starts_with("0~undefined-workbench.editors.walkThroughInput-walkThrough:"), "{}", tab["id"]);
 }

@@ -29,8 +29,9 @@ pub fn list_processes(root_pid: u32, total_memory: f64) -> Result<ProcessItem, S
     process_tree(&String::from_utf8_lossy(&output.stdout), root_pid, total_memory).ok_or_else(|| format!("Root process {root_pid} not found"))
 }
 
-/// ps.ts on Windows (@vscode/windows-process-tree): the tree under `root_pid` from a process snapshot.
-// shortcut: no CPU load, memory or command line yet; port/ledger.md M24 row app/src/workbench/process_explorer.rs:295.
+/// ps.ts on Windows (@vscode/windows-process-tree): the tree under `root_pid` from a process snapshot, then each
+/// process's command line (its `\\?\` prefix cut, `cleanUNCPrefix`), working set in bytes and CPU load since the
+/// last call (`getProcessCpuUsage`), 0 on the first.
 #[cfg(windows)]
 pub fn list_processes(root_pid: u32, _total_memory: f64) -> Result<ProcessItem, String> {
     let mut items: Vec<ProcessItem> = windows::snapshot()?
@@ -39,7 +40,47 @@ pub fn list_processes(root_pid: u32, _total_memory: f64) -> Result<ProcessItem, 
         .collect();
     let root = items.iter().position(|item| item.pid == root_pid).ok_or_else(|| format!("Root process {root_pid} not found"))?;
     let root = items.swap_remove(root);
-    Ok(attach_children(root, &mut items))
+    let mut tree = attach_children(root, &mut items);
+    let mut samples = windows::CPU_SAMPLES.lock().unwrap();
+    let system_time = windows::system_time();
+    let mut process_times = std::collections::HashMap::new();
+    fill_details(&mut tree, system_time.saturating_sub(samples.0), &samples.1, &mut process_times);
+    *samples = (system_time, process_times);
+    Ok(tree)
+}
+
+#[cfg(windows)]
+fn fill_details(item: &mut ProcessItem, system_delta: u64, previous: &std::collections::HashMap<u32, u64>, times: &mut std::collections::HashMap<u32, u64>) {
+    if let Some(details) = windows::details(item.pid) {
+        if !details.command_line.is_empty() {
+            item.cmd = clean_unc_prefix(&details.command_line);
+            item.name = find_name(&item.cmd);
+        }
+        item.mem = details.working_set as f64;
+        if let Some(before) = previous.get(&item.pid)
+            && system_delta > 0
+        {
+            item.load = details.cpu_time.saturating_sub(*before) as f64 / system_delta as f64 * 100.;
+        }
+        times.insert(item.pid, details.cpu_time);
+    }
+    for child in &mut item.children {
+        fill_details(child, system_delta, previous, times);
+    }
+}
+
+/// ps.ts `cleanUNCPrefix`.
+#[cfg(any(windows, test))]
+fn clean_unc_prefix(value: &str) -> String {
+    for prefix in [r"\\?\", r"\??\"] {
+        if let Some(rest) = value.strip_prefix(prefix) {
+            return rest.to_owned();
+        }
+        if let Some(rest) = value.strip_prefix('"').and_then(|value| value.strip_prefix(prefix)) {
+            return format!("\"{rest}");
+        }
+    }
+    value.to_owned()
 }
 
 /// The pids whose parent is `pid`.
@@ -52,11 +93,112 @@ pub fn child_pids(pid: u32) -> Option<Vec<u32>> {
 #[cfg(windows)]
 pub use windows::kill;
 
+/// windowsShellHelper.ts `getShellName`: the innermost shell under `root_pid`, or the first process in it that is
+/// not a shell; none when the root is gone.
+#[cfg(windows)]
+pub fn shell_name(root_pid: u32) -> Option<String> {
+    let processes = windows::snapshot().ok()?;
+    let mut node = processes.iter().find(|(pid, _, _)| *pid == root_pid)?;
+    let children = |pid: u32| processes.iter().filter(move |(_, ppid, _)| *ppid == pid);
+    loop {
+        let (pid, _, name) = node;
+        if name == "node.exe"
+            && let Some(executable) = windows::details(*pid).and_then(|details| node_agent_cli(&details.command_line))
+        {
+            return Some(executable.to_owned());
+        }
+        if !is_shell_executable(name) || children(*pid).next().is_none() {
+            return Some(name.clone());
+        }
+        // A child whose own first child is conhost.exe is a console host's, passed over.
+        let favourite = children(*pid).find(|(child, _, _)| children(*child).next().is_none_or(|(_, _, grandchild)| grandchild != "conhost.exe"));
+        match favourite {
+            Some(child) => node = child,
+            None => return Some(name.clone()),
+        }
+    }
+}
+
+/// `SHELL_EXECUTABLES`; a python matching `SHELL_EXECUTABLE_REGEXES` is not in it, so it is a program here too.
+#[cfg(windows)]
+fn is_shell_executable(name: &str) -> bool {
+    const SHELLS: [&str; 16] = [
+        "cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "git-cmd.exe", "wsl.exe", "ubuntu.exe", "ubuntu1804.exe", "kali.exe", "debian.exe", "opensuse-42.exe",
+        "sles-12.exe", "julia.exe", "nu.exe", "node.exe", "xonsh.exe",
+    ];
+    SHELLS.contains(&name)
+}
+
+/// `NODE_AGENT_CLI_PATTERNS`: an npm-installed agent CLI is a `node.exe` whose command line holds its package folder.
+#[cfg(any(windows, test))]
+fn node_agent_cli(command_line: &str) -> Option<&'static str> {
+    let command_line = command_line.to_lowercase().replace('/', "\\");
+    let agents = [("\\claude-code\\", "claude.exe"), ("\\codex\\", "codex.exe"), ("\\command-code\\", "commandcode.exe"), ("\\copilot\\", "copilot.exe"), ("\\gemini-cli\\", "gemini.exe")];
+    agents.into_iter().find(|(folder, _)| command_line.contains(folder)).map(|(_, executable)| executable)
+}
+
 #[cfg(windows)]
 mod windows {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+
+    use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessCommandLineInformation};
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE, UNICODE_STRING};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    use windows_sys::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, GetSystemTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess};
+
+    /// The system's busy time and each listed process's CPU time at the last `list_processes`, in 100 ns units.
+    pub static CPU_SAMPLES: LazyLock<Mutex<(u64, HashMap<u32, u64>)>> = LazyLock::new(Mutex::default);
+
+    pub struct Details {
+        pub command_line: String,
+        pub working_set: usize,
+        pub cpu_time: u64,
+    }
+
+    fn ticks(time: FILETIME) -> u64 {
+        u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime)
+    }
+
+    /// Kernel and user time of every CPU, idle included, as `GetSystemTimes` counts it.
+    pub fn system_time() -> u64 {
+        let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+        // SAFETY: three FILETIMEs alive for the call.
+        if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
+            return 0;
+        }
+        ticks(kernel) + ticks(user)
+    }
+
+    /// The command line, working set and CPU time of `pid`; none for a process this user cannot open.
+    pub fn details(pid: u32) -> Option<Details> {
+        // SAFETY: the handle is closed once below; every buffer is alive and of the size passed for its call.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            let mut length = 0u32;
+            NtQueryInformationProcess(process, ProcessCommandLineInformation, std::ptr::null_mut(), 0, &mut length);
+            // u64 words keep the UNICODE_STRING at the start aligned.
+            let mut buffer = vec![0u64; (length as usize).div_ceil(8)];
+            let command_line = match NtQueryInformationProcess(process, ProcessCommandLineInformation, buffer.as_mut_ptr().cast(), length, &mut length) {
+                0 if length as usize >= size_of::<UNICODE_STRING>() => {
+                    let text = &*buffer.as_ptr().cast::<UNICODE_STRING>();
+                    String::from_utf16_lossy(std::slice::from_raw_parts(text.Buffer, usize::from(text.Length) / 2))
+                }
+                _ => String::new(),
+            };
+            let mut memory: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+            memory.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            let working_set = if GetProcessMemoryInfo(process, &mut memory, memory.cb) != 0 { memory.WorkingSetSize } else { 0 };
+            let (mut creation, mut exit, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+            let cpu_time = if GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) != 0 { ticks(kernel) + ticks(user) } else { 0 };
+            CloseHandle(process);
+            Some(Details { command_line, working_set, cpu_time })
+        }
+    }
 
     /// Every process as (pid, parent pid, executable name).
     pub fn snapshot() -> Result<Vec<(u32, u32, String)>, String> {
@@ -159,9 +301,17 @@ pub fn find_name(cmd: &str) -> String {
 mod tests {
     use super::*;
 
+    /// windowsShellHelper.ts `NODE_AGENT_CLI_PATTERNS`: the package folder in node's command line, either separator.
+    #[test]
+    fn a_node_agent_cli_is_named_by_its_package_folder() {
+        assert_eq!(node_agent_cli(r#""C:\Program Files\nodejs\node.exe" C:\Users\a\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js"#), Some("claude.exe"));
+        assert_eq!(node_agent_cli("node /usr/lib/node_modules/@google/gemini-cli/dist/index.js"), Some("gemini.exe"));
+        assert_eq!(node_agent_cli(r"node C:\work\server.js"), None);
+    }
+
     #[test]
     fn the_tree_keeps_the_descendants_of_the_root_sorted_by_pid() {
-        let stdout = "  1     0   0.0  0.1 /sbin/launchd\n 100     1  12.5  1.0 /Applications/VSRustium.app/Contents/MacOS/vsrustium\n 300   100   3.0  0.5 bun out-exthost/bootstrap-exthost.js --type=extensionHost\n 200   100   0.0  0.2 /bin/zsh -l\n 400   300   0.0  0.1 node /x/server.js\n 500     1   0.0  0.1 /usr/bin/other\n";
+        let stdout = "  1     0   0.0  0.1 /sbin/launchd\n 100     1  12.5  1.0 /Applications/RSCode.app/Contents/MacOS/rscode\n 300   100   3.0  0.5 bun out-exthost/bootstrap-exthost.js --type=extensionHost\n 200   100   0.0  0.2 /bin/zsh -l\n 400   300   0.0  0.1 node /x/server.js\n 500     1   0.0  0.1 /usr/bin/other\n";
         let root = process_tree(stdout, 100, 1000.).unwrap();
         assert_eq!((root.pid, root.load, root.mem), (100, 12.5, 10.));
         let children: Vec<(u32, &str)> = root.children.iter().map(|child| (child.pid, child.name.as_str())).collect();
@@ -173,7 +323,16 @@ mod tests {
     #[test]
     fn ps_finds_this_process() {
         let root = list_processes(std::process::id(), 1000.).unwrap();
-        assert!(root.cmd.contains("vsrustium"), "{}", root.cmd);
+        assert!(root.cmd.contains("rscode"), "{}", root.cmd);
+        #[cfg(windows)]
+        assert!(root.mem > 0., "the working set");
+    }
+
+    #[test]
+    fn unc_prefixes_leave_the_command_line() {
+        assert_eq!(clean_unc_prefix(r"\\?\C:\app\rscode.exe --x"), r"C:\app\rscode.exe --x");
+        assert_eq!(clean_unc_prefix(r#""\??\C:\a b\x.exe" --y"#), r#""C:\a b\x.exe" --y"#);
+        assert_eq!(clean_unc_prefix(r"C:\x.exe"), r"C:\x.exe");
     }
 
     #[test]

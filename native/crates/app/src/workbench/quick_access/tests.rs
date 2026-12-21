@@ -246,14 +246,9 @@ fn the_view_picker_groups_views_by_container_and_opens_the_pick(cx: &mut TestApp
     });
     cx.run_until_parked();
 
-    // viewQuickAccess.ts `OpenViewPickerAction`: Ctrl+Q, no key on Linux (Ctrl+Q quits there).
-    let linux = crate::keybindings::OS == crate::keybindings::Os::Linux;
-    if linux {
-        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.quickOpenView", Vec::new(), window, cx)));
-        cx.run_until_parked();
-    } else {
-        cx.simulate_keystrokes("ctrl-q");
-    }
+    // viewQuickAccess.ts `OpenViewPickerAction` (Open View): the picker with its input box.
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.openView", Vec::new(), window, cx)));
+    cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().unwrap().placeholder.clone()).as_deref(), Some("Type the name of a view, output channel or terminal to open."));
     assert_eq!(workbench.read_with(cx, labels), [
         "--Side Bar--Explorer",
@@ -289,8 +284,9 @@ fn the_view_picker_groups_views_by_container_and_opens_the_pick(cx: &mut TestApp
     cx.run_until_parked();
     assert_eq!(workbench.read_with(cx, |workbench, _| (workbench.quick_inputs.current().is_none(), workbench.is_view_visible("workbench.panel.markers.view"))), (true, true), "the pick opens its view");
 
-    // `quickNavigateConfiguration`: Ctrl+Q again moves to the next pick, releasing Ctrl opens it.
-    if linux {
+    // `quickNavigateConfiguration`: Ctrl+Q again moves to the next pick, releasing Ctrl opens it; no key on Linux
+    // (Ctrl+Q quits there).
+    if crate::keybindings::OS == crate::keybindings::Os::Linux {
         return;
     }
     cx.simulate_modifiers_change(gpui::Modifiers::control());
@@ -420,4 +416,58 @@ fn removing_a_recently_used_pick_keeps_the_others() {
     input.remove_item(0);
     assert_eq!(input.order.iter().map(|row| input.rows[*row].item.label.as_str()).collect::<Vec<_>>(), ["b", "c"]);
     assert_eq!(input.active_handles(), [1]);
+}
+
+/// rscode#287: extensions.contribution.ts sets `hasGallery` and `hasLocalServer` on the workbench's context, so the
+/// Command Palette lists the Extensions commands gated on them, such as Check for Extension Updates.
+#[gpui::test]
+fn command_palette_lists_the_extensions_commands_gated_on_the_gallery(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-palette-gallery-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        workbench.quick_access.menu = command_palette::menu(&[]);
+        workbench
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-p"));
+    cx.simulate_input("check for extension updates");
+    assert_eq!(workbench.read_with(cx, labels), ["Extensions: Check for Extension Updates"]);
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-p"));
+    cx.simulate_input("show featured extensions");
+    assert_eq!(workbench.read_with(cx, labels), ["Extensions: Show Featured Extensions"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// viewQuickAccess.ts `QuickAccessViewPickerAction` (Ctrl+Q; no key on Linux, where Ctrl+Q quits) shows the view
+/// picker quick navigating, `ItemActivation.FIRST` and without its input box (quickAccess.ts `hideInput`), as
+/// Ctrl+Tab's editor picker does; Open View keeps the input box.
+#[gpui::test]
+fn quick_open_view_shows_the_view_picker_without_its_input_box(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = load_theme(&[themes], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-quick-open-view-{}", std::process::id()));
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), crate::default_settings(), HostSync::new(std::sync::mpsc::channel().0), cx);
+        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
+        workbench
+    });
+    cx.run_until_parked();
+    let picker = |workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext| {
+        workbench.read_with(cx, |workbench, _| workbench.quick_inputs.current().map(|input| (input.focused.map(|row| input.rows[row].item.label.clone()).unwrap_or_default(), input.hide_input)))
+    };
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.quickOpenView", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    assert_eq!(picker(&workbench, cx), Some(("Explorer".into(), true)), "the first view active, no input box");
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("workbench.action.closeQuickOpen", Vec::new(), window, cx));
+        drop(workbench.execute_command("workbench.action.openView", Vec::new(), window, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(picker(&workbench, cx).map(|(_, hidden)| hidden), Some(false), "Open View shows the input box");
 }

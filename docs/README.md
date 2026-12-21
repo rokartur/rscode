@@ -1,6 +1,6 @@
 # Documents
 
-[ARCHITECTURE.md](../ARCHITECTURE.md) is the map of the whole project. Read it first. Each file here goes one level deeper into one area, in the same style: what is where, why, the invariants, and what not to do. A file cites code as a path plus a symbol. If a cited path or symbol is gone, `bun port/tools/docs-check.ts` fails.
+[ARCHITECTURE.md](../ARCHITECTURE.md) is the map of the whole project. Read it first. Each file here goes one level deeper into one area, in the same style: what is where, why, the invariants, and what not to do. A file cites code as a path plus a symbol. If a cited path or symbol is gone, `bun port/tools/ci/docs-check.ts` fails.
 
 The state of the work, per upstream folder, is not here. It is in `port/ledger.md` and `port/ledger/`, with the decisions and measurements in `port/notes.md`. The words the port uses for its own parts are in [GLOSSARY.md](../GLOSSARY.md).
 
@@ -11,14 +11,12 @@ Find the row of the code you are about to change and read its file before the fi
 | The change touches | Read |
 |---|---|
 | A step that is the same in every area: start a task, close a gap, add a command, answer a host call, ship | [recipes.md](recipes.md) |
+| Team roles, delegation, independent checks or handoffs | [Agent orchestration](../.agents/README.md) |
 | `app/src/workbench.rs`, `app/src/workbench`: layout, parts, views, editor groups, keys, commands, context keys, menus, lists | [workbench.md](workbench.md) |
 | `app/src/editor.rs`, `app/src/editor`, `app/src/syntax.rs`, `textmate`, `diff`: the model, cursors, edits, tokens, the editor view | [editor.md](editor.md) |
-| `treesitter`, `app/src/syntax/tree_sitter.rs`, `app/src/languages/grammars.rs`: tree-sitter grammars, parse trees, injections, tree-sitter tokens, Zed's capture names, the backend in the app, the grammar choice | [tree-sitter.md](tree-sitter.md) |
+| `treesitter`, `app/src/syntax/tree_sitter.rs`, `app/src/languages/grammars.rs`: tree-sitter grammars, parse trees, tree-sitter tokens, the backend in the app, the grammar choice | [tree-sitter.md](tree-sitter.md) |
 | `exthost/src`, `app/src/host_sync.rs`, `app/src/main_thread_commands.rs`, `port/patches`: the host process, the protocol, a `MainThread*` method | [extension-host.md](extension-host.md) |
-| `exthost/src/extension_management.rs`, `exthost/src/stores/`, `exthost/src/scan.rs`, `exthost/src/targz.rs`, `exthost/src/zed_manifest.rs`: scan, install, stores, signatures, built-ins | [extensions.md](extensions.md) |
-| `exthost/src/zed_manifest/contributes.rs`, `app/src/zed_theme.rs`, `app/src/syntax/outline.rs`: what a Zed package contributes, its languages, themes, icon themes, snippets, settings, debuggers and outline | [zed-extensions.md](zed-extensions.md) |
-| `zed_extensions`, `app/src/workbench/zed_code.rs`, `port/fixtures/zed-extension`: a Zed extension's wasm, its host functions, its work directory, the `_zed.*` commands | [zed-extensions.md](zed-extensions.md) |
-| `port/extensions/zed-support`: the language clients and debug adapters of Zed extensions in the extension host | [zed-extensions.md](zed-extensions.md) |
+| `exthost/src/extension_management.rs`, `exthost/src/stores/`, `exthost/src/scan.rs`, `app/src/workbench/manage_stores.rs`: scan, install, stores, signatures, built-ins | [extensions.md](extensions.md) |
 | `app/src/terminal.rs`, `app/src/terminal`, `ghostty_vt`: the pty, the screen, shell integration | [terminal.md](terminal.md) |
 | `app/src/webview.rs`, `app/src/webview`: the native web view, its messages and resources | [webviews.md](webviews.md) |
 | `files`, `search`, `app/src/explorer.rs`: disk access, watchers, globs, ripgrep | [files-and-search.md](files-and-search.md) |
@@ -31,7 +29,7 @@ Find the row of the code you are about to change and read its file before the fi
 | `unsafe` code, FFI, a raw pointer, a `Send` or `Sync` impl | [memory-safety.md](memory-safety.md) |
 | A `render`, `key_context`, a list row, tokenization, startup | [performance.md](performance.md) |
 | A new view, a role or label, focus, an announcement, a High Contrast color | [accessibility.md](accessibility.md) |
-| `port/tools/package-app`, `app/src/update.rs`, `port/product.json`, `.github/workflows`: packages, signing, the update feed | [packaging.md](packaging.md) |
+| `port/tools/macos/package-app`, `app/src/update.rs`, `port/product.json`, `.github/workflows`: packages, signing, the update feed | [packaging.md](packaging.md) |
 | Any test, a comparison with the reference, CI | [testing.md](testing.md) |
 
 ## Reuse before adding
@@ -40,6 +38,7 @@ Before you write a helper, look for its home here. Each row is the one place the
 
 | Need | Home |
 |---|---|
+| README progress charts | `port/tools/lib/readme-chart.ts::writeChart` |
 | Theme color by upstream's key | `app/src/workbench.rs::color`, with a fallback `app/src/workbench.rs::foreground_or` |
 | Mix, fade or parse a color, or tell a light one (`Color.isLighter`) | `app/src/theme.rs::color_mix`, `app/src/theme.rs::parse_hex`, `app/src/theme.rs::is_lighter` |
 | Codicon or product icon | `app/src/workbench.rs::icon`, with its own style `app/src/workbench.rs::styled_icon` |
@@ -65,21 +64,21 @@ Before you write a helper, look for its home here. Each row is the one place the
 | Message dialog | `app/src/dialog.rs::show_message_box` |
 | File open or save dialog | `app/src/workbench/file_dialogs.rs::show_open_dialog`, `app/src/workbench/file_dialogs.rs::show_save_dialog` |
 | Open an editor | `app/src/workbench.rs::open_file` |
+| Whether a window is full screen, or toggle it | `app/src/full_screen.rs::is_full_screen`, `app/src/full_screen.rs::toggle_full_screen`. Use GPUI's `Window::is_fullscreen` only for native full screen, as in the unattended display check |
 | Open a link or a URI | `app/src/workbench/opener.rs::open_link` |
 | Status bar entry | `app/src/workbench/status_entries.rs::status_bar_entry` |
 | Read or write a setting | `app/src/workbench/explorer_actions.rs::setting`, `app/src/workbench/explorer_actions.rs::update_setting` ([settings-and-storage.md](settings-and-storage.md)) |
 | Stored UI state | `storage/src/lib.rs::Storage`, under upstream's key and scope |
 | Localized string | `app/src/nls.rs::localize_in` |
 | Call the extension host | `app/src/host_sync.rs::HostSync` ([extension-host.md](extension-host.md)) |
+| Start a background worker with no console children | `exthost/src/lib.rs::BackgroundJob::spawn_leaf` ([platform.md](platform.md)) |
+| Search, look up or download an extension | `exthost/src/stores/mod.rs::Stores`, never one store's client ([extensions.md](extensions.md), "Stores") |
 | Edit text and tell the host | `app/src/editor/edit.rs::execute_edits`, then `app/src/workbench/model_events.rs::model_content_changed` |
 | Screen reader announcement, sound signal | `app/src/workbench/accessibility.rs::aria_alert`, `app/src/workbench/accessibility.rs::aria_status`, `app/src/workbench/accessibility.rs::play_signal` |
 | File operation with upstream's checks and errors | `files/src/lib.rs::FileSystem` ([files-and-search.md](files-and-search.md)) |
 | Watch a path | `files/src/watcher.rs::Watcher`, its errors to `app/src/workbench/workspace_watcher.rs::watch_errors` |
 | Glob | `files/src/glob.rs::parse` |
 | Write an archive entry beneath a folder, no symbolic link leading out | `exthost/src/inside.rs::folder`, `exthost/src/inside.rs::file` |
-| Unpack a gzip tar or a zip, every entry checked before the first write | `exthost/src/targz.rs::Package`, `exthost/src/zip.rs::Archive` |
-| A path the user or an extension names, kept inside a folder with its links resolved | `zed_extensions/src/work_dir.rs::confined_path` |
-| Search, look up or download an extension in the enabled stores | `exthost/src/stores/mod.rs::Stores`, the window's in `Workbench::stores` ([extensions.md](extensions.md), "Stores") |
 | Parse JSONC, or edit it and keep the comments | `config/src/json.rs::parse`, `config/src/json_edit.rs::set_property` |
 | URI | `config/src/uri.rs::Uri` |
 | Path label relative to the workspace | `app/src/quick_input.rs::path_label` |
@@ -98,9 +97,10 @@ A model knows the stock library. The port uses a fork, a pin or only a part of i
 | Bun | The extension host runs on Bun 1.4.5, not Node. Each difference is a patch in `port/patches`, gated on `process.versions.bun`. `--node` is the control. | [extension-host.md](extension-host.md); `port/notes.md`, "Bun (1.4.5) as the extension host runtime" |
 | libghostty-vt | The terminal screen, from a fork of libghostty-rs pinned by commit in `native/crates/ghostty_vt/Cargo.toml`. It needs Zig 0.17 to build. Its key encoder is not used. | [terminal.md](terminal.md) |
 | Web views | No wry. Each OS has its own: WKWebView, WebKitGTK, WebView2. | [webviews.md](webviews.md) |
-| Oniguruma | TextMate grammars run on `onig`, not on the `regex` crate: the grammars need its syntax. | [editor.md](editor.md) |
-| tree-sitter | Grammars are wasm modules, not native libraries: the `tree-sitter` crate runs them on wasmtime (feature `wasm`), one engine for every grammar and one store per parser. VS Code's queries name TextMate scopes directly, so their capture names are the scopes; a Zed query's capture names resolve to TextMate scopes by the dotted-prefix rule of Zed and Helix (`function.method.call` falls back to `function.method`'s scope), so VS Code's themes color both. | [tree-sitter.md](tree-sitter.md) |
-| wasmtime | Two engines, each made on first use with its compiled modules cached under `<user data>/CachedData`: the grammars' through tree-sitter's C API, and Zed extensions' (`zed_extensions`) with the component model, WASI 0.2 and epoch interruption, which an engine applies to all its stores and the grammars' stores never set a deadline for. | [zed-extensions.md](zed-extensions.md), "The wasm host" |
+| Oniguruma | TextMate grammars run on `onig`, not on the `regex` crate: the grammars need its syntax. `onig` is a copy in `native/vendor/onig` where a search error, such as the backtracking retry limit, reads as no match instead of a panic. | [editor.md](editor.md); `native/vendor/README.md` |
+| khronos-egl | wgpu's GL backend loads EGL through `khronos-egl` 6.0.0, a copy in `native/vendor/khronos-egl`: a failed EGL call that sets no error, as NVIDIA's driver can, fails the GL backend instead of panicking, so the window renders on Vulkan. | `native/vendor/README.md`; `port/notes.md`, "Milestone 23: Linux build" |
+| notify | File watching runs on `notify` 9.0.0, a copy in `native/vendor/notify`: on macOS a failed `FSEventStreamCreate` fails the watch instead of freeing the stream context twice. | [files-and-search.md](files-and-search.md); `native/vendor/README.md` |
+| tree-sitter | Grammars are wasm modules, not native libraries: the `tree-sitter` crate runs them on wasmtime (feature `wasm`), one engine for every grammar and one store per parser, the parsers pooled. VS Code's queries name TextMate scopes directly, so their capture names are the scopes the themes match. | [tree-sitter.md](tree-sitter.md) |
 | SQLite | `rusqlite`, reading and writing upstream's `state.vscdb` format. | [settings-and-storage.md](settings-and-storage.md) |
 
 ## Write a document
@@ -114,4 +114,4 @@ A model knows the stock library. The port uses a fork, a pin or only a part of i
 - One paragraph per source line. Short sentences. 50 to 110 lines for an area.
 - An area document ends with `## Check a change`: the narrowest commands that fail on a mistake in the area.
 - A new document gets a row in "Change touches, read". A new shared helper gets a row in "Reuse before adding".
-- Then run `bun port/tools/docs-check.ts`.
+- Then run `bun port/tools/ci/docs-check.ts`.

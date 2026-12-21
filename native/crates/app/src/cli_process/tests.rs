@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 
 use exthost::scan::{ScannedExtension, scan_extension};
-use exthost::stores::test_support::{closed_url, serve_zed, zed_package, zed_row};
 
 struct Fixture {
     root: PathBuf,
@@ -74,15 +73,38 @@ fn signature_verification_follows_the_user_setting() {
     assert!(verify(&settings), "a value that is not a boolean keeps it on");
 }
 
+/// cliProcessMain.ts reads the settings and the policies: the user's stores add to the product's, the
+/// `ExtensionStores` policy replaces and locks them, `ExtensionGalleryServiceUrl` names the one store.
+#[test]
+fn the_command_line_reads_the_stores_of_the_settings_and_the_policies() {
+    let registry = config::registry::Registry::core();
+    let ids = |stores: &exthost::stores::Stores| stores.all().iter().map(|store| store.id.clone()).collect::<Vec<_>>();
+    let settings = serde_json::json!({ "extensions.stores": [{ "id": "mine", "type": "vscode", "url": "https://mine.example" }] });
+    let no_policy = config::model::ConfigurationModel::default();
+    let stores = super::stores_of(&settings, &registry, &no_policy);
+    assert_eq!((ids(&stores), stores.lock()), (vec!["open-vsx".to_owned(), "mine".to_owned()], None));
+
+    let mut policy = config::model::ConfigurationModel::default();
+    policy.set_value("extensions.stores", serde_json::json!([{ "id": "company", "type": "vscode", "url": "https://company.example" }]));
+    let stores = super::stores_of(&settings, &registry, &policy);
+    assert_eq!((ids(&stores), stores.lock()), (vec!["company".to_owned()], Some(exthost::stores::Lock::Policy)));
+
+    let mut policy = config::model::ConfigurationModel::default();
+    policy.set_value("extensions.gallery.serviceUrl", "https://gallery.company.example".into());
+    let stores = super::stores_of(&settings, &registry, &policy);
+    assert_eq!((ids(&stores), stores.lock()), (vec!["gallery-company-example".to_owned()], Some(exthost::stores::Lock::ServiceUrl)));
+}
+
 /// `zed.<id>` installs from the zed stores, a bare `publisher.name` asks only the vscode stores, and the list,
 /// update and uninstall commands take Zed extensions as any other.
 #[test]
 fn zed_extensions_install_update_and_uninstall_from_the_command_line() {
+    use exthost::stores::test_support::{serve_zed, zed_package, zed_row};
     let fixture = Fixture::new("zed");
     let rows = vec![zed_row("toml", "1.0.0", &["grammars"], Some("0.7.0")), zed_row("toml", "1.1.0", &["grammars"], Some("0.7.0"))];
     let packages = vec![(("toml".into(), "1.0.0".into()), zed_package("toml", "1.0.0")), (("toml".into(), "1.1.0".into()), zed_package("toml", "1.1.0"))];
     let (zed, requests) = serve_zed(rows, packages);
-    let stores = serde_json::json!([{ "name": "Open VSX", "type": "vscode", "url": closed_url() }, { "name": "Zed", "type": "zed", "url": zed }]);
+    let stores = serde_json::json!([{ "id": "open-vsx", "enabled": false }, { "id": "test-zed", "verify": "none", "name": "Zed", "type": "zed", "url": zed }]);
     std::fs::create_dir_all(fixture.root.join("User")).unwrap();
     std::fs::write(fixture.root.join("User/settings.json"), serde_json::json!({ "extensions.stores": stores }).to_string()).unwrap();
 
@@ -96,7 +118,7 @@ fn zed_extensions_install_update_and_uninstall_from_the_command_line() {
     assert!(fixture.run(&["--install-extension", "zed-industries.toml"], &[]).is_err());
     assert!(requests.lock().unwrap().iter().all(|request| !request.contains("zed-industries")), "a bare id never reaches a zed store");
 
-    let disabled = serde_json::json!([{ "name": "Open VSX", "type": "vscode", "url": closed_url() }, { "enabled": false, "name": "Zed", "type": "zed", "url": zed }]);
+    let disabled = serde_json::json!([{ "id": "open-vsx", "enabled": false }, { "enabled": false, "id": "test-zed", "verify": "none", "name": "Zed", "type": "zed", "url": zed }]);
     std::fs::write(fixture.root.join("User/settings.json"), serde_json::json!({ "extensions.stores": disabled }).to_string()).unwrap();
     let refused = fixture.run(&["--install-extension", "zed.toml", "--force"], &[]).unwrap_err();
     assert_eq!(refused.to_string(), "Failed Installing Extensions: zed.toml", "the refusal itself goes to stderr");

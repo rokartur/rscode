@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, ClickEvent, Context, FocusHandle, FontWeight, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Render, Role,
-    ScrollHandle, Size, Subscription, Task, TextRun, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowKind, WindowOptions, div, point, prelude::*, px, rgba, size,
+    ScrollHandle, SharedString, Size, Subscription, Task, TextRun, TitlebarOptions, WeakEntity, Window, WindowBounds, WindowKind, WindowOptions, div, point, prelude::*, px, rgba, size,
 };
 #[cfg(target_os = "macos")]
 use objc2_foundation::NSProcessInfo;
@@ -17,6 +17,7 @@ use storage::Storage;
 use super::Workbench;
 use super::context_menu::{LayoutAnchorPosition, layout2d};
 use crate::commands::Outcome;
+use crate::nls::localize_key;
 use crate::ps::{self, ProcessItem};
 
 /// `OpenProcessExplorer.STATE_KEY` in StorageScope.APPLICATION.
@@ -48,20 +49,23 @@ const MENU_ITEM_RADIUS: f32 = 6.;
 /// contextMenuHandler.ts `runOnceToEnableMouseUp`.
 const MENU_MOUSE_UP_DELAY: Duration = Duration::from_millis(100);
 
-type MenuItem = Option<(MenuCommand, &'static str)>;
-
-/// `onTreeContextMenu`'s actions; `None` is the separator. Debug follows for a process `isDebuggable` accepts.
-const MENU_ITEMS: [MenuItem; 5] =
-    [Some((MenuCommand::Kill, "Kill Process")), Some((MenuCommand::ForceKill, "Force Kill Process")), None, Some((MenuCommand::Copy, "Copy")), Some((MenuCommand::CopyAll, "Copy All"))];
+type MenuItem = Option<(MenuCommand, SharedString)>;
 
 /// processExplorerControl.ts `DEBUG_FLAGS_PATTERN` and `DEBUG_PORT_PATTERN`.
 static DEBUG_FLAGS_PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\s--inspect(?:-brk|port)?=(?<port>\d+)?").unwrap());
 static DEBUG_PORT_PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\s--inspect-port=(?<port>\d+)").unwrap());
 
+/// onTreeContextMenu adds Debug for a debuggable process. None separates groups.
 fn menu_items(cmd: &str) -> Vec<MenuItem> {
-    let mut items = MENU_ITEMS.to_vec();
+    let mut items = vec![
+        Some((MenuCommand::Kill, localize_key(Some("vs/workbench/contrib/processExplorer/browser/processExplorerControl#killProcess"), "Kill Process").into())),
+        Some((MenuCommand::ForceKill, localize_key(Some("vs/workbench/contrib/processExplorer/browser/processExplorerControl#forceKillProcess"), "Force Kill Process").into())),
+        None,
+        Some((MenuCommand::Copy, localize_key(Some("vs/workbench/contrib/processExplorer/browser/processExplorerControl#copy"), "Copy").into())),
+        Some((MenuCommand::CopyAll, localize_key(Some("vs/workbench/contrib/processExplorer/browser/processExplorerControl#copyAll"), "Copy All").into())),
+    ];
     if is_debuggable(cmd) {
-        items.extend([None, Some((MenuCommand::Debug, "Debug"))]);
+        items.extend([None, Some((MenuCommand::Debug, localize_key(Some("vs/workbench/contrib/processExplorer/browser/processExplorerControl#debug"), "Debug").into()))]);
     }
     items
 }
@@ -111,13 +115,14 @@ fn open_process_explorer(workbench: WeakEntity<Workbench>, storage: Arc<Mutex<St
     };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions { title: Some("Process Explorer".into()), appears_transparent: false, traffic_light_position: None }),
+        titlebar: Some(TitlebarOptions { title: Some(localize_key(Some("vs/workbench/contrib/processExplorer/browser/processExplorerEditorInput#processExplorerInputName"), "Process Explorer").into()), appears_transparent: false, traffic_light_position: None }),
         // `alwaysOnTop`: an NSPanel at the floating window level.
         kind: WindowKind::Floating,
-        app_id: crate::product::linux_desktop_name(),
+        app_id: crate::app_icon::window_app_id(),
+        icon: crate::app_icon::window_icon(),
         ..Default::default()
     };
-    let opened = cx.open_window(options, |window, cx| {
+    let opened = cx.open_window_sync(options, |window, cx| {
         let closing_storage = storage.clone();
         window.on_window_should_close(cx, move |window, _| {
             save_window_state(&closing_storage, window);
@@ -171,7 +176,12 @@ struct Row {
 /// The tree's visible rows: the header, then, while it is expanded, the processes under the root.
 fn visible_rows(root: Option<&ProcessItem>, application_name: &str, collapsed: &HashSet<RowId>) -> Vec<Row> {
     let expanded = !collapsed.contains(&RowId::Header);
-    let cells = ["Process Name", "CPU (%)", "Memory (MB)", "PID"].map(String::from);
+    let cells = [
+        localize_key(Some("vs/workbench/contrib/processExplorer/browser/processExplorerControl#processName"), "Process Name").into_owned(),
+        localize_key(Some("vs/workbench/contrib/processExplorer/browser/processExplorerControl#processCpu"), "CPU (%)").into_owned(),
+        localize_key(Some("vs/workbench/contrib/processExplorer/browser/processExplorerControl#processMemory"), "Memory (MB)").into_owned(),
+        localize_key(Some("vs/workbench/contrib/processExplorer/browser/processExplorerControl#processPid"), "PID").into_owned(),
+    ];
     let mut rows = vec![Row { id: RowId::Header, ancestors: Vec::new(), depth: 1, has_children: true, expanded, aria_label: None, cells, cmd: String::new() }];
     if let (true, Some(root)) = (expanded, root) {
         // `ProcessExplorerModel.update` names the local root after the product.
@@ -284,6 +294,7 @@ pub struct ProcessExplorer {
     workbench: WeakEntity<Workbench>,
     storage: Arc<Mutex<Storage>>,
     application_name: String,
+    tree_label: SharedString,
     root: Option<ProcessItem>,
     collapsed: HashSet<RowId>,
     selection: Vec<RowId>,
@@ -308,7 +319,7 @@ impl ProcessExplorer {
         #[cfg(target_os = "linux")]
         // SAFETY: sysconf takes a name constant; no pointers pass.
         let total_memory = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) as f64 * libc::sysconf(libc::_SC_PAGESIZE) as f64 };
-        // ps::list_processes on Windows reads no memory yet.
+        // ps::list_processes reads each process's working set in bytes on Windows.
         #[cfg(target_os = "windows")]
         let total_memory = 0.;
         // `update`: `ps` runs off the main thread, the next run 1 s after the last one ended.
@@ -324,6 +335,7 @@ impl ProcessExplorer {
         Self {
             workbench,
             storage,
+            tree_label: localize_key(Some("vs/workbench/contrib/processExplorer/browser/processExplorerControl#processExplorer"), "Process Explorer").into(),
             application_name: crate::product::get("applicationName").as_str().unwrap_or_default().to_owned(),
             root: None,
             collapsed: HashSet::new(),
@@ -367,7 +379,7 @@ impl ProcessExplorer {
         }
     }
 
-    /// The list's mouse controller: Cmd toggles a row in the selection, Shift selects from the anchor.
+    /// The list's mouse controller: Cmd (Ctrl off macOS) toggles a row in the selection, Shift selects from the anchor.
     fn click_row(&mut self, id: RowId, modifiers: Modifiers) {
         self.focused = Some(id);
         if modifiers.shift {
@@ -375,7 +387,7 @@ impl ProcessExplorer {
             return;
         }
         self.anchor = Some(id);
-        if !modifiers.platform {
+        if !super::explorer_actions::list_multi_select(modifiers) {
             self.selection = vec![id];
             return;
         }
@@ -411,7 +423,7 @@ impl ProcessExplorer {
         let plain = !keystroke.modifiers.modified();
         let only = |modifiers: Modifiers| keystroke.modifiers == modifiers;
         let shift = Modifiers { shift: true, ..Default::default() };
-        let command = Modifiers { platform: true, ..Default::default() };
+        let command = super::explorer_actions::list_multi_select_key();
         let rows = self.rows();
         let last = rows.len() - 1;
         let focused = self.focused.and_then(|id| rows.iter().position(|row| row.id == id));
@@ -529,7 +541,7 @@ impl ProcessExplorer {
             return;
         }
         menu.keyboard_navigation = true;
-        let items = menu.items.clone();
+        let items = &menu.items;
         let step = |start: usize, forward: bool| {
             let mut index = start;
             loop {
@@ -547,7 +559,7 @@ impl ProcessExplorer {
             "end" | "pagedown" => menu.focused = Some(step(0, false)),
             "escape" => return self.hide_menu(window, cx),
             "enter" | "space" => {
-                let Some((command, _)) = menu.focused.and_then(|index| items[index]) else { return };
+                let Some(command) = menu.focused.and_then(|index| items[index].as_ref().map(|(command, _)| *command)) else { return };
                 return self.run_menu_command(command, window, cx);
             }
             _ => return,
@@ -662,7 +674,7 @@ impl ProcessExplorer {
         let theme = &workbench.theme;
         let high_contrast = theme.kind.is_high_contrast();
         let border = theme.color("menu.border").or(theme.color("editorWidget.border"));
-        let items: Vec<AnyElement> = menu.items.iter().enumerate().map(|(index, item)| self.render_menu_item(menu, index, *item, workbench, cx)).collect();
+        let items: Vec<AnyElement> = menu.items.iter().enumerate().map(|(index, item)| self.render_menu_item(menu, index, item.clone(), workbench, cx)).collect();
         let panel = div()
             .id("process-explorer-menu")
             .track_focus(&menu.focus)
@@ -686,7 +698,7 @@ impl ProcessExplorer {
         Some(div().absolute().inset_0().child(block).child(panel).into_any_element())
     }
 
-    fn render_menu_item(&self, menu: &ProcessMenu, index: usize, item: Option<(MenuCommand, &'static str)>, workbench: &Workbench, cx: &Context<Self>) -> AnyElement {
+    fn render_menu_item(&self, menu: &ProcessMenu, index: usize, item: MenuItem, workbench: &Workbench, cx: &Context<Self>) -> AnyElement {
         let Some((command, title)) = item else {
             return div().my(px(5.)).border_b_1().border_color(workbench.color("menu.separatorBackground")).into_any_element();
         };
@@ -745,7 +757,7 @@ impl Render for ProcessExplorer {
         let tree = div()
             .id("process-explorer")
             .role(Role::Tree)
-            .aria_label("Process Explorer")
+            .aria_label(self.tree_label.clone())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|explorer, event: &KeyDownEvent, window, cx| explorer.tree_key_down(event, window, cx)))
             .on_hover(cx.listener(|explorer, hovered: &bool, _, cx| {
@@ -766,7 +778,7 @@ fn menu_width(items: &[MenuItem], window: &Window) -> f32 {
     let font = window.text_style().font();
     let widest = items.iter().flatten().map(|(_, title)| {
         let run = TextRun { len: title.len(), font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-        f32::from(window.text_system().shape_line((*title).into(), px(MENU_FONT_SIZE), &[run], None).width)
+        f32::from(window.text_system().shape_line(title.clone(), px(MENU_FONT_SIZE), &[run], None).width)
     });
     let content = widest.fold(0., f32::max) + 4. * MENU_LABEL_PADDING + 2. * MENU_ITEM_MARGIN;
     content.max(MENU_MIN_WIDTH) + 2.
@@ -787,7 +799,7 @@ mod tests {
 
     fn tree() -> ProcessItem {
         let host = process(300, "/x/bun /app/out-exthost/bootstrap-exthost.js --skipWorkspaceStorageLock", 3., 10. * BYTES_PER_MB, vec![process(400, "node /x/server.js", 0., 0., vec![])]);
-        process(100, "/Applications/VSRustium.app/Contents/MacOS/vsrustium", 12.5, 150.4 * BYTES_PER_MB, vec![process(200, "/bin/zsh -l", 0., 0., vec![]), host])
+        process(100, "/Applications/RSCode.app/Contents/MacOS/rscode", 12.5, 150.4 * BYTES_PER_MB, vec![process(200, "/bin/zsh -l", 0., 0., vec![]), host])
     }
 
     fn ids(rows: &[Row]) -> Vec<RowId> {
@@ -795,8 +807,25 @@ mod tests {
     }
 
     #[test]
+    fn localized_process_labels_preserve_process_data() {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/processExplorer/browser/processExplorerControl": {
+                "processName": "Nazwa", "processPid": "Id", "debug": "Debuguj"
+            }
+        }));
+        let rows = visible_rows(Some(&tree()), "rscode", &HashSet::new());
+        assert_eq!(rows[0].cells, ["Nazwa", "CPU (%)", "Memory (MB)", "Id"]);
+        assert_eq!(rows[1].cells, ["rscode", "13", "150", "100"]);
+        let items = menu_items("node app.js");
+        let (command, label) = items.last().unwrap().as_ref().unwrap();
+        assert_eq!(*command, MenuCommand::Debug);
+        assert_eq!(label.as_str(), "Debuguj");
+        assert_eq!(attach_config(7, "node app.js")["name"], "process 7");
+    }
+
+    #[test]
     fn a_node_process_gets_debug_which_attaches_by_its_inspect_port_or_its_pid() {
-        let last = |cmd: &str| menu_items(cmd).last().copied().flatten().map(|(command, _)| command);
+        let last = |cmd: &str| menu_items(cmd).into_iter().next_back().flatten().map(|(command, _)| command);
         assert_eq!(last("/bin/zsh -l"), Some(MenuCommand::CopyAll));
         assert_eq!(last("/usr/bin/python3 --inspect=0"), Some(MenuCommand::CopyAll));
         assert_eq!(last("/usr/local/bin/node server.js"), Some(MenuCommand::Debug));
@@ -808,29 +837,29 @@ mod tests {
     #[test]
     fn rows_follow_the_tree_and_hide_collapsed_children() {
         let root = tree();
-        let rows = visible_rows(Some(&root), "vsrustium", &HashSet::new());
+        let rows = visible_rows(Some(&root), "rscode", &HashSet::new());
         assert_eq!(ids(&rows), [RowId::Header, RowId::Process(100), RowId::Process(200), RowId::Process(300), RowId::Process(400)]);
         let names: Vec<&str> = rows.iter().map(|row| row.cells[0].as_str()).collect();
-        assert_eq!(names, ["Process Name", "vsrustium", "/bin/zsh -l", "extension-host [1]", "node /x/server.js"]);
+        assert_eq!(names, ["Process Name", "rscode", "/bin/zsh -l", "extension-host [1]", "node /x/server.js"]);
         assert_eq!(rows[3].aria_label.as_deref(), Some("electron-nodejs (bootstrap-exthost.js)"));
         assert_eq!(rows.iter().map(|row| row.depth).collect::<Vec<_>>(), [1, 2, 3, 3, 4]);
         assert_eq!(rows[4].ancestors, [RowId::Header, RowId::Process(100), RowId::Process(300)]);
         assert!(rows[3].has_children && !rows[2].has_children);
 
         let collapsed = HashSet::from([RowId::Process(300)]);
-        let rows = visible_rows(Some(&root), "vsrustium", &collapsed);
+        let rows = visible_rows(Some(&root), "rscode", &collapsed);
         assert_eq!(ids(&rows), [RowId::Header, RowId::Process(100), RowId::Process(200), RowId::Process(300)]);
         assert!(!rows[3].expanded);
-        assert_eq!(ids(&visible_rows(Some(&root), "vsrustium", &HashSet::from([RowId::Header]))), [RowId::Header]);
-        assert_eq!(ids(&visible_rows(None, "vsrustium", &HashSet::new())), [RowId::Header]);
+        assert_eq!(ids(&visible_rows(Some(&root), "rscode", &HashSet::from([RowId::Header]))), [RowId::Header]);
+        assert_eq!(ids(&visible_rows(None, "rscode", &HashSet::new())), [RowId::Header]);
     }
 
     #[test]
     fn copy_writes_each_cell_on_its_own_line() {
-        let rows = visible_rows(Some(&tree()), "vsrustium", &HashSet::new());
+        let rows = visible_rows(Some(&tree()), "rscode", &HashSet::new());
         assert_eq!(copy_text(&rows, &[300, 999, 200]), "extension-host [1]\n3\n10\n300\n/bin/zsh -l\n0\n0\n200");
         let all = copy_all_text(&rows);
-        assert!(all.starts_with("Process Name\nCPU (%)\nMemory (MB)\nPID\nvsrustium\n13\n150\n100\n"), "{all}");
+        assert!(all.starts_with("Process Name\nCPU (%)\nMemory (MB)\nPID\nrscode\n13\n150\n100\n"), "{all}");
         assert!(all.ends_with("node /x/server.js\n0\n0\n400"), "{all}");
     }
 
@@ -844,7 +873,7 @@ mod tests {
 
     #[test]
     fn active_guides_light_the_parent_or_the_expanded_node() {
-        let rows = visible_rows(Some(&tree()), "vsrustium", &HashSet::new());
+        let rows = visible_rows(Some(&tree()), "rscode", &HashSet::new());
         assert_eq!(active_guide_nodes(&rows, &[RowId::Process(400)]), HashSet::from([RowId::Process(300)]));
         assert_eq!(active_guide_nodes(&rows, &[RowId::Process(300)]), HashSet::from([RowId::Process(300)]));
         assert_eq!(active_guide_nodes(&rows, &[RowId::Process(200)]), HashSet::from([RowId::Process(100)]));

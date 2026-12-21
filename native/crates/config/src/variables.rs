@@ -9,6 +9,11 @@ mod tests;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 
+/// base/common/path.ts `sep` of the host: `\\` on Windows, `/` elsewhere.
+pub const PATH_SEPARATOR: &str = if cfg!(windows) { "\\" } else { "/" };
+/// base/common/path.ts `delimiter` of the host: `;` on Windows, `:` elsewhere.
+pub const PATH_LIST_SEPARATOR: &str = if cfg!(windows) { ";" } else { ":" };
+
 /// `IConfigurationVariable`: `id` is the whole `${...}`, `inner` what the braces hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Variable {
@@ -45,7 +50,8 @@ pub fn parse_configuration_variable(value: &str, start: usize) -> Option<(Variab
     }
     let id = value[start..=end].to_string();
     let inner = value[start + 2..end].to_string();
-    let (name, arg) = match inner.split_once(':') {
+    // `${:}` is the shorthand for `${pathListSeparator}`, so its colon is the name, not a separator.
+    let (name, arg) = match inner.split_once(':').filter(|_| inner != ":") {
         Some((name, arg)) => (name.to_string(), Some(arg.to_string())),
         None => (inner.clone(), None),
     };
@@ -336,7 +342,8 @@ pub fn evaluate(variable: &Variable, folder: Option<&str>, context: &Context, en
         "fileDirnameBasename" => basename(dirname(&file_path("fileDirnameBasename")?)).to_string(),
         "execPath" => context.exec_path.clone().unwrap_or_else(|| id.clone()),
         "execInstallFolder" => context.app_root.clone().unwrap_or_else(|| id.clone()),
-        "pathSeparator" | "/" => "/".to_string(),
+        "pathSeparator" | "/" => PATH_SEPARATOR.to_string(),
+        "pathListSeparator" | ":" => PATH_LIST_SEPARATOR.to_string(),
         _ => id.clone(),
     };
     Ok(Some(value))
@@ -370,22 +377,45 @@ pub fn js_string(value: &Value) -> String {
         Value::String(text) => text.clone(),
         Value::Null => "null".into(),
         Value::Bool(value) => value.to_string(),
-        Value::Number(number) => number.to_string(),
+        Value::Number(number) => js_number(number.as_f64().expect("JSON numbers are finite")),
         Value::Array(items) => items.iter().map(|item| if item.is_null() { String::new() } else { js_string(item) }).collect::<Vec<_>>().join(","),
         Value::Object(_) => "[object Object]".into(),
     }
 }
 
+/// JavaScript's `String(number)`, which `${config:...}` goes through upstream: `2.0` is `2`, `-0` is `0`, and numbers from 1e21 and below 1e-6 use exponent notation.
+pub fn js_number(number: f64) -> String {
+    if number.is_infinite() {
+        return if number < 0. { "-Infinity".into() } else { "Infinity".into() };
+    }
+    if number == 0. {
+        return "0".into();
+    }
+    if number.abs() >= 1e21 || number.abs() < 1e-6 {
+        let formatted = format!("{number:e}");
+        return match formatted.split_once('e') {
+            Some((mantissa, exponent)) if !exponent.starts_with('-') => format!("{mantissa}e+{exponent}"),
+            _ => formatted,
+        };
+    }
+    number.to_string()
+}
+
+/// base/common/path.ts is `win32` on Windows, which also splits at `\`.
+fn is_separator(character: char) -> bool {
+    character == '/' || (cfg!(windows) && character == '\\')
+}
+
 /// Node's `path.posix.basename`.
 fn basename(path: &str) -> &str {
-    let trimmed = path.trim_end_matches('/');
-    trimmed.rsplit('/').next().unwrap_or_default()
+    let trimmed = path.trim_end_matches(is_separator);
+    trimmed.rsplit(is_separator).next().unwrap_or_default()
 }
 
 /// Node's `path.posix.dirname`.
 fn dirname(path: &str) -> &str {
-    let trimmed = path.trim_end_matches('/');
-    match trimmed.rfind('/') {
+    let trimmed = path.trim_end_matches(is_separator);
+    match trimmed.rfind(is_separator) {
         Some(0) => "/",
         Some(index) => &trimmed[..index],
         None if path.starts_with('/') => "/",
@@ -402,12 +432,13 @@ fn extname(path: &str) -> &str {
     }
 }
 
-/// Node's `path.posix.relative` for absolute paths.
+/// Node's `path.posix.relative` for absolute paths; `win32.relative` on Windows ignores case.
 fn relative(from: &str, to: &str) -> String {
-    let from: Vec<&str> = from.split('/').filter(|part| !part.is_empty()).collect();
-    let to: Vec<&str> = to.split('/').filter(|part| !part.is_empty()).collect();
-    let common = from.iter().zip(&to).take_while(|(from, to)| from == to).count();
+    let from: Vec<&str> = from.split(is_separator).filter(|part| !part.is_empty()).collect();
+    let to: Vec<&str> = to.split(is_separator).filter(|part| !part.is_empty()).collect();
+    let same = |(from, to): &(&&str, &&str)| if cfg!(windows) { from.eq_ignore_ascii_case(to) } else { from == to };
+    let common = from.iter().zip(&to).take_while(same).count();
     let mut parts = vec![".."; from.len() - common];
     parts.extend(&to[common..]);
-    parts.join("/")
+    parts.join(std::path::MAIN_SEPARATOR_STR)
 }

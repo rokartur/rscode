@@ -3,6 +3,8 @@
 
 use tree_sitter::Point;
 
+use crate::tokens::ContentChange;
+
 /// One version of a document. The tree reads it on whatever thread parses, so an implementation is an immutable
 /// snapshot, not the live model.
 pub trait TextSource {
@@ -70,12 +72,24 @@ impl TextBuffer {
         }
     }
 
-    pub fn from_lines(lines: &[&str], eol: &str) -> Self {
-        TextBuffer::new(lines.join(eol))
-    }
-
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// `ContentChange` applied to the text, as mirrorTextModel.ts `_acceptDeleteRange` and `_acceptInsertText` do:
+    /// the line starts after the change move, the ones inside it are replaced.
+    pub fn apply(&mut self, change: &ContentChange) {
+        let start = change.range_offset;
+        let end = start + change.range_length;
+        self.text.replace_range(start..end, &change.text);
+        let first = self.line_starts.partition_point(|&line_start| line_start <= start);
+        let last = self.line_starts.partition_point(|&line_start| line_start <= end);
+        let inserted = change.text.match_indices('\n').map(|(index, _)| start + index + 1);
+        let inserted_count = change.text.matches('\n').count();
+        self.line_starts.splice(first..last, inserted);
+        for line_start in &mut self.line_starts[first + inserted_count..] {
+            *line_start = *line_start + change.text.len() - change.range_length;
+        }
     }
 
     fn line_end(&self, row: usize) -> usize {
@@ -111,7 +125,7 @@ impl TextSource for TextBuffer {
 
     fn offset_at(&self, position: Point) -> usize {
         let row = position.row.min(self.line_starts.len() - 1);
-        (self.line_starts[row] + position.column).min(self.text.len())
+        (self.line_starts[row] + position.column).min(self.line_end(row))
     }
 
     fn position_at(&self, offset: usize) -> Point {

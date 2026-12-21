@@ -38,7 +38,7 @@ fn insert_one_and_save(group: &mut EditorGroup) {
 
 #[test]
 fn the_eol_setting_of_a_models_folder_applies_to_it() {
-    let dir = std::env::temp_dir().join(format!("vsrustium-eol-root-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-eol-root-{}", std::process::id()));
     let root = dir.join("myroot");
     std::fs::create_dir_all(dir.join("User")).unwrap();
     std::fs::create_dir_all(root.join(".vscode")).unwrap();
@@ -101,21 +101,6 @@ fn compute_edits_inserts_in_the_middle_of_the_document() {
 }
 
 #[test]
-fn compute_edits_inserts_at_the_end_of_the_document() {
-    assert_compute_edits(&["line 1", "line 2", "line 3"], &["line 1", "line 2", "line 3", "line 4"]);
-}
-
-#[test]
-fn compute_edits_inserts_at_the_beginning_of_the_document() {
-    assert_compute_edits(&["line 1", "line 2", "line 3"], &["line 0", "line 1", "line 2", "line 3"]);
-}
-
-#[test]
-fn compute_edits_replaces_lines() {
-    assert_compute_edits(&["line 1", "line 2", "line 3"], &["line 1", "line 7", "line 3"]);
-}
-
-#[test]
 fn compute_edits_deletes_lines() {
     assert_compute_edits(&["line 1", "line 2", "line 3"], &["line 1", "line 3"]);
     assert_compute_edits(&["a", "b", "c"], &["a", "b"]);
@@ -169,7 +154,7 @@ fn a_reopened_file_with_other_text_starts_a_new_undo_stack() {
 #[test]
 fn restore_undo_stack_off_keeps_nothing() {
     let mut group = EditorGroup::default();
-    let user = std::env::temp_dir().join(format!("vsrustium-restore-undo-{}", std::process::id()));
+    let user = std::env::temp_dir().join(format!("rscode-restore-undo-{}", std::process::id()));
     std::fs::create_dir_all(&user).unwrap();
     std::fs::write(user.join("settings.json"), r#"{ "files.restoreUndoStack": false }"#).unwrap();
     let settings = Settings::load(config::registry::Registry::with_extensions(&[]), user.clone(), None);

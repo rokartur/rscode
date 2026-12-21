@@ -14,6 +14,11 @@ fn search_path(path: &str, patterns: &[&str]) -> SearchPathPattern {
     SearchPathPattern { search_path: PathBuf::from(path), pattern: (!patterns.is_empty()).then(|| expression(patterns).unwrap()) }
 }
 
+/// queryBuilder.test.ts `fixPath`: an absolute path of the platform, on drive `c:` on Windows.
+fn fix_path(path: &str) -> String {
+    if cfg!(windows) { format!("c:{}", path.replace('/', "\\")) } else { path.to_owned() }
+}
+
 const ROOT_1: &str = "/foo/root1";
 
 fn single_root() -> Vec<WorkspaceFolder<'static>> {
@@ -59,14 +64,14 @@ fn absolute_includes() {
     assert_parses(
         &single_root(),
         vec![
-            ("/foo/bar", paths(vec![search_path("/foo/bar", &[])])),
-            ("/foo/bar,a", SearchPathsInfo { search_paths: vec![search_path("/foo/bar", &[])], pattern: expression(&a.iter().map(String::as_str).collect::<Vec<_>>()) }),
-            ("/foo/bar,/1/2", paths(vec![search_path("/foo/bar", &[]), search_path("/1/2", &[])])),
-            ("/foo/bar,/foo/../foo/bar/fooar/..", paths(vec![search_path("/foo/bar", &[])])),
-            ("/foo/bar/**/*.ts", paths(vec![search_path("/foo/bar", &["**/*.ts", "**/*.ts/**"])])),
-            ("/foo/bar/*a/b/c", paths(vec![search_path("/foo/bar", &["*a/b/c", "*a/b/c/**"])])),
-            ("/*a/b/c", paths(vec![search_path("/", &["*a/b/c", "*a/b/c/**"])])),
-            ("/foo/{b,c}ar", paths(vec![search_path("/foo", &["{b,c}ar", "{b,c}ar/**"])])),
+            (&fix_path("/foo/bar"), paths(vec![search_path(&fix_path("/foo/bar"), &[])])),
+            (&format!("{},a", fix_path("/foo/bar")), SearchPathsInfo { search_paths: vec![search_path(&fix_path("/foo/bar"), &[])], pattern: expression(&a.iter().map(String::as_str).collect::<Vec<_>>()) }),
+            (&format!("{},{}", fix_path("/foo/bar"), fix_path("/1/2")), paths(vec![search_path(&fix_path("/foo/bar"), &[]), search_path(&fix_path("/1/2"), &[])])),
+            (&format!("{},{}", fix_path("/foo/bar"), fix_path("/foo/../foo/bar/fooar/..")), paths(vec![search_path(&fix_path("/foo/bar"), &[])])),
+            (&fix_path("/foo/bar/**/*.ts"), paths(vec![search_path(&fix_path("/foo/bar"), &["**/*.ts", "**/*.ts/**"])])),
+            (&fix_path("/foo/bar/*a/b/c"), paths(vec![search_path(&fix_path("/foo/bar"), &["*a/b/c", "*a/b/c/**"])])),
+            (&fix_path("/*a/b/c"), paths(vec![search_path(&fix_path("/"), &["*a/b/c", "*a/b/c/**"])])),
+            (&fix_path("/foo/{b,c}ar"), paths(vec![search_path(&fix_path("/foo"), &["{b,c}ar", "{b,c}ar/**"])])),
         ],
     );
 }
@@ -79,7 +84,7 @@ fn relative_includes_with_a_single_root_folder() {
             ("./a", paths(vec![search_path(ROOT_1, &["a", "a/**"])])),
             ("./a/", paths(vec![search_path(ROOT_1, &["a", "a/**"])])),
             ("./a/*b/c", paths(vec![search_path(ROOT_1, &["a/*b/c", "a/*b/c/**"])])),
-            ("./a/*b/c, /project/foo", paths(vec![search_path(ROOT_1, &["a/*b/c", "a/*b/c/**"]), search_path("/project/foo", &[])])),
+            (&format!("./a/*b/c, {}", fix_path("/project/foo")), paths(vec![search_path(ROOT_1, &["a/*b/c", "a/*b/c/**"]), search_path(&fix_path("/project/foo"), &[])])),
             ("./a/b/,./c/d", paths(vec![search_path(ROOT_1, &["a/b", "a/b/**", "c/d", "c/d/**"])])),
             ("../", paths(vec![search_path("/foo", &[])])),
             ("..", paths(vec![search_path("/foo", &[])])),
@@ -145,6 +150,7 @@ fn relative_includes_with_ambiguous_root_folders() {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "skipped on Windows as in queryBuilder.test.ts")]
 fn includes_with_tilde() {
     let a = global("a");
     assert_parses(
@@ -250,6 +256,27 @@ fn open_editor_outside_the_folders_passes_include_and_exclude() {
     assert!(!included("", "*.ts", "/elsewhere/a.ts"));
     assert!(included("./src", "", "/r/src/a.ts"));
     assert!(!included("./src", "", "/elsewhere/src/a.ts"));
+}
+
+/// search.test.ts (1.150.0 #351568) 'folder excludes apply to open files and their ancestors without crossing roots or
+/// overriding exceptions' and 'returns booleans for a global include outside the workspace'.
+#[test]
+fn folder_excludes_apply_to_open_files_and_their_ancestors() {
+    let exclude = serde_json::json!({ "**/node_modules/**": true, "out": true, "!out/keep": true });
+    let folder_query = crate::query::FolderQuery { folder: PathBuf::from("/workspace"), exclude_pattern: exclude.as_object().cloned(), ..Default::default() };
+    let query = |ignore_glob_case| crate::query::Query { folder_queries: vec![folder_query.clone()], ignore_glob_case, ..Default::default() };
+    let files = ["node_modules/App.JS", "Node_Modules/App.JS", "out/nested/app.js", "src/out/app.js", "out/keep/app.js"];
+    let results = |ignore_glob_case| {
+        let query = query(ignore_glob_case);
+        files.iter().filter(|file| crate::query::path_included_in_query(&query, &Path::new("/workspace").join(file))).copied().collect::<Vec<_>>()
+    };
+    assert_eq!(results(false), ["Node_Modules/App.JS", "src/out/app.js", "out/keep/app.js"]);
+    assert_eq!(results(true), ["src/out/app.js", "out/keep/app.js"]);
+    assert!(crate::query::path_included_in_query(&query(false), Path::new("/other/workspace/node_modules/App.JS")));
+
+    let include = serde_json::json!({ "**/*.ts": true });
+    let query = crate::query::Query { folder_queries: vec![folder_query], include_pattern: include.as_object().cloned(), ..Default::default() };
+    assert_eq!(["a.ts", "b.js"].map(|file| crate::query::path_included_in_query(&query, &Path::new("/outside").join(file))), [true, false]);
 }
 
 #[test]

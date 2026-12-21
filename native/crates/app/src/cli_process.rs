@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::bail;
 use exthost::extension_management::{UserExtensions, gallery_extension_id};
 use exthost::extension_validator::semver_version;
-use exthost::stores::{Operation, STORE_KEY, Stores};
+use exthost::stores::{Operation, Stores};
 use exthost::scan::ScannedExtension;
 
 use crate::argv::{ParsedArgs, Value};
@@ -23,7 +23,7 @@ pub fn handles(args: &ParsedArgs) -> bool {
 
 /// `system` is what `getInstalled` adds to the user extensions: the built-ins.
 pub fn run(args: &ParsedArgs, user_data: &Path, working_dir: &Path, system: &[ScannedExtension], out: &mut dyn Write) -> anyhow::Result<()> {
-    let extensions_folder = args.string("extensions-dir").map_or_else(|| user_data.join("extensions"), PathBuf::from);
+    let extensions_folder = args.non_empty_string("extensions-dir").map_or_else(|| crate::portable::extensions_folder(user_data), PathBuf::from);
     let profiles = UserDataProfilesService::load(user_data, &extensions_folder).profiles;
     let profile = match args.string("profile") {
         Some(name) => match profiles.profiles().into_iter().find(|profile| profile.name == name) {
@@ -32,12 +32,7 @@ pub fn run(args: &ParsedArgs, user_data: &Path, working_dir: &Path, system: &[Sc
         },
         None => profiles.default_profile().clone(),
     };
-    let user = UserExtensions {
-        extensions_file: profile.extensions_resource,
-        global_storage: Some(user_data.join("User/globalStorage")),
-        profiles_home: Some(profiles.profiles_home.clone()),
-        ..UserExtensions::new(extensions_folder, &crate::VERSION)
-    };
+    let user = UserExtensions { global_storage: Some(user_data.join("User/globalStorage")), extensions_file: profile.extensions_resource, profiles_home: Some(profiles.profiles_home.clone()), ..UserExtensions::new(extensions_folder, &crate::VERSION) };
     let list = |id: &str| match args.values.get(id) {
         Some(Value::List(values)) => values.clone(),
         _ => Vec::new(),
@@ -80,11 +75,25 @@ fn verify_signature(settings: &serde_json::Value) -> bool {
     settings.get("extensions.verifySignature").and_then(serde_json::Value::as_bool).unwrap_or(true)
 }
 
-/// The registry of `extensions.stores`, else of its default.
+/// The stores of the default profile's settings, the setting's default and the policies, as cliProcessMain.ts reads
+/// them through its policy service.
 fn stores(settings: &serde_json::Value) -> Stores {
-    let setting = settings.get(exthost::stores::SETTING).cloned();
-    let value = setting.or_else(|| config::registry::Registry::core().property(exthost::stores::SETTING).map(|property| property.schema["default"].clone())).unwrap_or_default();
-    Stores::from_setting(&value, &crate::VERSION).0
+    let registry = config::registry::Registry::core();
+    let policy = config::policy::policy_model(&registry, &crate::policy::read_native_policies(&registry, crate::policy::BUNDLE_IDENTIFIER));
+    stores_of(settings, &registry, &policy)
+}
+
+fn stores_of(settings: &serde_json::Value, registry: &config::registry::Registry, policy: &config::model::ConfigurationModel) -> Stores {
+    let product = registry.property(exthost::stores::SETTING).map(|property| &property.schema["default"]);
+    let policy_stores = policy.get_value(Some(exthost::stores::SETTING));
+    let policy_url = policy.get_value(Some(exthost::stores::SERVICE_URL_SETTING));
+    let non_empty = |url: &str| !url.trim().is_empty();
+    let service_url = match policy_url.as_ref().and_then(serde_json::Value::as_str).filter(|url| non_empty(url)) {
+        Some(url) => Some((url, true)),
+        None => settings.get(exthost::stores::SERVICE_URL_SETTING).and_then(serde_json::Value::as_str).filter(|url| non_empty(url)).map(|url| (url, false)),
+    };
+    let store_settings = exthost::stores::StoreSettings { product, user: settings.get(exthost::stores::SETTING), policy: policy_stores.as_ref(), service_url };
+    Stores::from_settings(&store_settings, &crate::VERSION).0
 }
 
 fn list_extensions(user: &UserExtensions, show_versions: bool, category: Option<&str>, out: &mut dyn Write) -> anyhow::Result<()> {
@@ -218,9 +227,10 @@ impl Installer<'_> {
     /// `updateExtensions`: the store extensions with a newer compatible version in their store; a failed update is
     /// logged.
     fn update_extensions(&self, out: &mut dyn Write) -> anyhow::Result<()> {
-        let installed: Vec<ScannedExtension> = self.user.scan()?.into_iter().filter(|extension| extension.description["uuid"].is_string() || extension.description[STORE_KEY].is_string()).collect();
+        let installed: Vec<ScannedExtension> = self.user.scan()?.into_iter().filter(|extension| extension.description["uuid"].is_string() || extension.description[exthost::stores::STORE_KEY].is_string()).collect();
+        let queries: Vec<_> = installed.iter().map(exthost::stores::update_query).collect();
         let mut updates = Vec::new();
-        for latest in self.stores.updates(&installed)? {
+        for latest in self.stores.updates(&queries)? {
             let old = installed.iter().find(|extension| extension.id.eq_ignore_ascii_case(&latest.id));
             if old.is_some_and(|old| semver_version(&latest.version) > semver_version(version(old))) {
                 updates.push(latest);

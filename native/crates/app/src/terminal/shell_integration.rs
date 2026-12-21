@@ -65,6 +65,8 @@ pub struct ShellIntegration {
     /// Where the open sequence began in the current chunk; 0 when it began in an earlier one.
     sequence_start: usize,
     pub has_command_detection: bool,
+    /// `ShellIntegrationStatus.VSCode`: a VS Code (`633`) sequence came.
+    pub vscode: bool,
     /// The partial command (`PartialTerminalCommand`).
     prompt_start: Option<BufferPoint>,
     command_start: Option<BufferPoint>,
@@ -129,7 +131,12 @@ impl ShellIntegration {
     pub fn handle(&mut self, payload: &str, cursor: BufferPoint) -> Vec<ShellEvent> {
         let (ps, pt) = payload.split_once(';').unwrap_or((payload, ""));
         match ps {
-            "633" => self.handle_vscode(pt, cursor),
+            "633" => {
+                // shellIntegrationAddon.ts `_handleVSCodeSequence`: the status turns `VSCode` whether or not the
+                // sequence was handled.
+                self.vscode = true;
+                self.handle_vscode(pt, cursor)
+            }
             "133" => self.handle_final_term(pt, cursor),
             "1337" => match pt.split(';').next().unwrap_or_default().split_once('=') {
                 // The iTerm2 protocol has no nonce and no escapes.
@@ -359,6 +366,17 @@ mod tests {
         events
     }
 
+    /// shellIntegrationAddon.ts `ShellIntegrationStatus`: any VS Code (`633`) sequence makes the status `VSCode`; the
+    /// FinalTerm (`133`) protocol alone does not.
+    #[test]
+    fn a_vs_code_sequence_turns_the_status_to_vs_code() {
+        let mut integration = ShellIntegration::new("n".into());
+        run(&mut integration, "\x1b]133;A\x07$ ");
+        assert!(!integration.vscode);
+        run(&mut integration, "\x1b]633;P;Cwd=/tmp\x07");
+        assert!(integration.vscode);
+    }
+
     #[test]
     fn sequences_are_found_across_chunks_with_both_terminators() {
         let mut integration = ShellIntegration::new("n".into());
@@ -389,6 +407,22 @@ mod tests {
         assert_eq!(run(&mut integration, "\x1b]633;P;Cwd=/a\\x3bb\x07"), vec![ShellEvent::Cwd("/a;b".into())]);
         assert_eq!(run(&mut integration, "\x1b]1337;CurrentDir='/c'\x07"), vec![ShellEvent::Cwd("/c".into())]);
         assert_eq!(run(&mut integration, "\x1b]7;file://host/d%20e\x07"), vec![ShellEvent::Cwd("/d e".into())]);
+    }
+
+    /// terminalTaskSystem.test.ts `preserves task working directories in shell integration`.
+    #[test]
+    fn task_working_directories_survive_shell_integration() {
+        let mut integration = ShellIntegration::new(String::new());
+        let unc = r"\\wsl.localhost\Ubuntu\home\project";
+        let mut detected = Vec::new();
+        for cwd in [unc, "/workspace/task;directory"] {
+            let events = run(&mut integration, &crate::terminal::task_initial_text(std::path::Path::new(cwd), None, None));
+            detected.extend(events.into_iter().filter_map(|event| match event {
+                ShellEvent::Cwd(cwd) => Some(cwd),
+                _ => None,
+            }));
+        }
+        assert_eq!(detected, [unc, "/workspace/task;directory"]);
     }
 
     #[test]

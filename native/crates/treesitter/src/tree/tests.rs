@@ -1,14 +1,13 @@
-use std::collections::HashMap;
 use std::sync::atomic::AtomicUsize;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tree_sitter::{Language, Point};
 
 use super::*;
 use crate::engine::load_language;
-use crate::grammar::{CaptureNames, GrammarOptions};
+use crate::grammar::GrammarOptions;
 use crate::token_store::TokenUpdate;
 use crate::tokens::{range_tokens_as_updates, tokens_with_metadata};
 
@@ -17,10 +16,6 @@ const VSCODE_WASM: &str = concat!(
     "/node_modules/@vscode/tree-sitter-wasm/wasm"
 );
 const VSCODE_QUERIES: &str = concat!(env!("VSCODE_SRC"), "/src/vs/editor/common/languages");
-const ZED_TOML: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../../port/fixtures/zed-toml"
-);
 
 fn read(path: String) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
@@ -39,18 +34,13 @@ fn vscode_language(name: &str) -> Language {
 }
 
 fn vscode_grammar(name: &str, encoded_language_id: u32) -> Arc<Grammar> {
-    let injections =
-        std::fs::read_to_string(format!("{VSCODE_QUERIES}/injections/{name}.scm")).ok();
     let highlights = read_string(format!("{VSCODE_QUERIES}/highlights/{name}.scm"));
     Arc::new(
         Grammar::new(GrammarOptions {
             language_id: name,
             encoded_language_id,
-            base_scope: None,
             language: vscode_language(name),
             highlights: &highlights,
-            injections: injections.as_deref(),
-            capture_names: CaptureNames::Scopes,
         })
         .expect("queries compile"),
     )
@@ -63,46 +53,22 @@ fn typescript() -> Arc<Grammar> {
         .clone()
 }
 
-fn regex() -> Arc<Grammar> {
+fn ini() -> Arc<Grammar> {
     static GRAMMAR: OnceLock<Arc<Grammar>> = OnceLock::new();
-    GRAMMAR.get_or_init(|| vscode_grammar("regex", 2)).clone()
+    GRAMMAR.get_or_init(|| vscode_grammar("ini", 3)).clone()
 }
 
-fn toml() -> Arc<Grammar> {
-    let language =
-        load_language("toml", &read(format!("{ZED_TOML}/toml.wasm"))).expect("grammar loads");
-    let highlights = read_string(format!("{ZED_TOML}/highlights.scm"));
-    let injections = read_string(format!("{ZED_TOML}/injections.scm"));
-    Arc::new(
-        Grammar::new(GrammarOptions {
-            language_id: "toml",
-            encoded_language_id: 3,
-            base_scope: Some("source.toml"),
-            language,
-            highlights: &highlights,
-            injections: Some(&injections),
-            capture_names: CaptureNames::Zed,
-        })
-        .expect("queries compile"),
-    )
-}
-
-struct Languages(HashMap<&'static str, Arc<Grammar>>);
-
-impl InjectionResolver for Languages {
-    fn resolve(&self, name: &str) -> Option<Arc<Grammar>> {
-        self.0.get(name.to_ascii_lowercase().as_str()).cloned()
-    }
-}
-
-fn parsed(
-    grammar: Arc<Grammar>,
-    text: &TextBuffer,
-    resolver: Option<Arc<dyn InjectionResolver>>,
-) -> TreeSitterTree {
-    let tree = TreeSitterTree::new(grammar, None, 1, resolver).expect("parser");
-    tree.parse(text, 1).expect("first parse");
+fn parsed(grammar: Arc<Grammar>, text: &TextBuffer) -> TreeSitterTree {
+    let tree = TreeSitterTree::new(grammar, 1).expect("parser");
+    update(&tree, text, 1);
     tree
+}
+
+/// The update of a parse that no newer version stopped.
+fn update(tree: &TreeSitterTree, text: &dyn TextSource, version_id: u64) -> TreeParseUpdate {
+    tree.parse(text, version_id)
+        .expect("the parse succeeds")
+        .expect("no newer version")
 }
 
 fn sexp(tree: &TreeSitterTree) -> String {
@@ -149,7 +115,7 @@ fn tokens_content_size(tokens: &[TokenUpdate]) -> usize {
 
 fn assert_tokens(content: &str, end: (usize, usize), expected: usize) {
     let text = TextBuffer::new(content);
-    let tree = parsed(typescript(), &text, None);
+    let tree = parsed(typescript(), &text);
     let tokens = get_tokens_in_range(
         &tree,
         &text,
@@ -162,25 +128,9 @@ fn assert_tokens(content: &str, end: (usize, usize), expected: usize) {
     assert_eq!(tokens_content_size(&tokens), content.len());
 }
 
-fn delete_lines(
-    text: &TextBuffer,
-    start_row: usize,
-    end_row: usize,
-) -> (TextBuffer, ContentChange) {
-    let range = TextRange::new(Point::new(start_row, 0), Point::new(end_row, 0));
-    let range_offset = text.offset_at(range.start);
-    let range_length = text.offset_at(range.end) - range_offset;
-    let mut content = text.text().to_owned();
-    content.replace_range(range_offset..range_offset + range_length, "");
-    (
-        TextBuffer::new(content),
-        ContentChange {
-            range,
-            range_offset,
-            range_length,
-            text: String::new(),
-        },
-    )
+/// Line `row` with its line break removed.
+fn delete_line(text: &TextBuffer, row: usize) -> (TextBuffer, ContentChange) {
+    replace(text, text.offset_at(Point::new(row, 0)), text.line_length(row) + 1, "")
 }
 
 fn replace(
@@ -211,25 +161,20 @@ fn grammars_load() {
     for name in ["css", "ini", "regex", "typescript"] {
         let language = vscode_language(name);
         assert!(language.node_kind_count() > 0, "{name}");
-        let mut parser = create_parser().expect("parser");
-        parser.set_language(&language).expect("language");
+        let mut parser = take_parser(&language).expect("parser");
         assert!(parser.parse("a", None).is_some(), "{name}");
+        release_parser(parser);
     }
-    let tree = parsed(toml(), &TextBuffer::new("[a]\nb = 1\n"), None);
-    assert_eq!(
-        tree.parsed().expect("tree").tree().root_node().kind(),
-        "document"
-    );
 }
 
 #[test]
 fn language_outlives_the_store_that_loaded_it() {
     let language = vscode_language("ini");
     for _ in 0..2 {
-        let mut parser = create_parser().expect("parser");
-        parser.set_language(&language).expect("language");
+        let mut parser = take_parser(&language).expect("parser");
         let tree = parser.parse("[section]\nkey=value\n", None).expect("tree");
         assert!(!tree.root_node().has_error());
+        release_parser(parser);
     }
 }
 
@@ -239,54 +184,56 @@ fn tree_and_grammar_cross_threads() {
     assert_send_sync::<TreeSitterTree>();
     assert_send_sync::<Grammar>();
     let text = TextBuffer::new("let x = 1;");
-    let tree = Arc::new(TreeSitterTree::new(typescript(), None, 1, None).expect("parser"));
+    let tree = Arc::new(TreeSitterTree::new(typescript(), 1).expect("parser"));
     let parse = std::thread::spawn({
         let tree = tree.clone();
-        move || tree.parse(&text, 1)
+        move || update(&tree, &text, 1)
     });
-    assert_eq!(parse.join().expect("thread").expect("update").version_id, 1);
+    assert_eq!(parse.join().expect("thread").version_id, 1);
 }
 
 #[test]
 fn three_changes_come_back_to_back() {
     let v1 = TextBuffer::new("/**\n**/\nclass x {\n}\n\n\n\n\nclass y {\n}");
-    let tree = parsed(typescript(), &v1, None);
-    let (v2, change2) = delete_lines(&v1, 6, 7);
-    tree.handle_content_change(&[change2], 2, None);
-    let (v3, change3) = delete_lines(&v2, 5, 6);
-    tree.handle_content_change(&[change3], 3, None);
-    let (v4, change4) = delete_lines(&v3, 4, 5);
-    tree.handle_content_change(&[change4], 4, None);
-    assert!(tree.parse(&v2, 2).is_none());
-    let change = tree.parse(&v4, 4).expect("update");
+    let tree = parsed(typescript(), &v1);
+    let (v2, change2) = delete_line(&v1, 6);
+    tree.handle_content_change(&[change2], 2);
+    let (v3, change3) = delete_line(&v2, 5);
+    tree.handle_content_change(&[change3], 3);
+    let (v4, change4) = delete_line(&v3, 4);
+    tree.handle_content_change(&[change4], 4);
+    assert!(tree.parse(&v2, 2).expect("no failure").is_none());
+    let change = update(&tree, &v4, 4);
     assert_eq!(change.version_id, 4);
     assert_eq!(change.ranges.len(), 1);
+    // Upstream asserts 0 to 32, the whole document: the port keeps the gap between the two classes (port/notes.md,
+    // "Changed ranges over the whole tree").
     assert_eq!(change.ranges[0].new_range_start_offset, 19);
     assert_eq!(change.ranges[0].new_range_end_offset, 21);
     assert_eq!(change.ranges[0].new_range.start.row, 3);
     assert_eq!(change.ranges[0].new_range.end.row, 5);
-    assert_eq!(sexp(&tree), sexp(&parsed(typescript(), &v4, None)));
+    assert_eq!(sexp(&tree), sexp(&parsed(typescript(), &v4)));
 }
 
 #[test]
 fn a_parse_of_an_older_version_returns_nothing() {
     let v1 = TextBuffer::new("let a = 1;");
-    let tree = parsed(typescript(), &v1, None);
+    let tree = parsed(typescript(), &v1);
     let (v2, change) = replace(&v1, 8, 1, "22");
-    tree.handle_content_change(&[change], 2, None);
-    assert!(tree.parse(&v1, 1).is_none());
+    tree.handle_content_change(&[change], 2);
+    assert!(tree.parse(&v1, 1).expect("no failure").is_none());
     assert_eq!(tree.parsed().expect("tree").version_id(), 1);
-    assert_eq!(tree.parse(&v2, 2).expect("update").version_id, 2);
-    assert_eq!(sexp(&tree), sexp(&parsed(typescript(), &v2, None)));
+    assert_eq!(update(&tree, &v2, 2).version_id, 2);
+    assert_eq!(sexp(&tree), sexp(&parsed(typescript(), &v2)));
 }
 
 #[test]
 fn an_edit_changes_only_its_statement() {
     let v1 = TextBuffer::new("let a = 1;\nlet b = 2;\nlet c = 3;\n");
-    let tree = parsed(typescript(), &v1, None);
+    let tree = parsed(typescript(), &v1);
     let (v2, change) = replace(&v1, 19, 1, "42");
-    tree.handle_content_change(&[change], 2, None);
-    let update = tree.parse(&v2, 2).expect("update");
+    tree.handle_content_change(&[change], 2);
+    let update = update(&tree, &v2, 2);
     assert!(
         update
             .ranges
@@ -295,6 +242,19 @@ fn an_edit_changes_only_its_statement() {
         "{:?}",
         update.ranges
     );
+}
+
+/// `(?<` then `=` under an error root: regex.scm's look-behind pattern spans the two, both children of the root.
+#[test]
+fn a_change_under_an_error_root_is_the_whole_document() {
+    let v1 = TextBuffer::new("(?<");
+    let tree = parsed(vscode_grammar("regex", 4), &v1);
+    let (v2, change) = replace(&v1, 3, 0, "=");
+    tree.handle_content_change(&[change], 2);
+    let update = update(&tree, &v2, 2);
+    let ranges: Vec<_> =
+        update.ranges.iter().map(|range| (range.new_range_start_offset, range.new_range_end_offset)).collect();
+    assert_eq!(ranges, [(0, 4)]);
 }
 
 #[test]
@@ -401,11 +361,10 @@ fn many_nested_scopes() {
 #[test]
 fn viewport_guess_tokenizes_content_after_its_context() {
     let text = TextBuffer::new("class A {\n\tm() {\n\t\treturn 1;\n\t}\n}\n");
-    let tree = TreeSitterTree::new(typescript(), None, 1, None).expect("parser");
+    let tree = TreeSitterTree::new(typescript(), 1).expect("parser");
     let guessed = tree
         .force_parse_and_tokenize_content(&text, 2, "\t\treturn 1;")
         .expect("tokens");
-    assert_eq!(guessed.prefix_length, "class A {\n\tm() {\n".len() - 1);
     assert_eq!(
         guessed.tokens.last().expect("token").end_offset,
         "\t\treturn 1;".len()
@@ -418,130 +377,6 @@ fn viewport_guess_tokenizes_content_after_its_context() {
         "{:?}",
         guessed.tokens
     );
-}
-
-#[test]
-fn injected_regex_tokens_carry_the_regex_language() {
-    let content = "const r = /a+/g;";
-    let text = TextBuffer::new(content);
-    let resolver: Arc<dyn InjectionResolver> =
-        Arc::new(Languages(HashMap::from([("regex", regex())])));
-    let tree = parsed(typescript(), &text, Some(resolver));
-    let tokens = tree
-        .parsed()
-        .expect("tree")
-        .tokenize(
-            &text,
-            TextRange::new(Point::new(0, 0), end_of(&text)),
-            0,
-            text.len(),
-        )
-        .expect("tokens");
-    let regex_start = content.find('/').expect("regex");
-    let inside: Vec<_> = tokens
-        .iter()
-        .filter(|token| {
-            token.end_offset > regex_start + 1
-                && token.end_offset <= content.rfind('/').expect("regex")
-        })
-        .collect();
-    assert!(!inside.is_empty(), "{tokens:?}");
-    assert!(
-        inside
-            .iter()
-            .all(|token| token.scopes.iter().any(|scope| &**scope == "source.regex")),
-        "{tokens:?}"
-    );
-    assert!(
-        inside.iter().all(|token| token.encoded_language_id == 2),
-        "{tokens:?}"
-    );
-
-    let (edited, change) = replace(&text, regex_start + 1, 2, "b*c");
-    tree.handle_content_change(&[change], 2, None);
-    tree.parse(&edited, 2).expect("update");
-    let captures = tree
-        .parsed()
-        .expect("tree")
-        .captures(&edited, TextRange::new(Point::new(0, 0), end_of(&edited)));
-    assert!(
-        captures
-            .iter()
-            .any(|capture| capture.encoded_language_id == 2 && capture.start_index > regex_start),
-        "{captures:?}"
-    );
-}
-
-#[test]
-fn unresolved_injections_are_skipped() {
-    let text = TextBuffer::new("# note\nkey = 1\n");
-    let resolver: Arc<dyn InjectionResolver> = Arc::new(Languages(HashMap::new()));
-    let tree = parsed(toml(), &text, Some(resolver));
-    let captures = tree
-        .parsed()
-        .expect("tree")
-        .captures(&text, TextRange::new(Point::new(0, 0), end_of(&text)));
-    assert!(
-        captures
-            .iter()
-            .all(|capture| capture.encoded_language_id == 3)
-    );
-    assert!(captures.iter().any(|capture| &*capture.name == "comment"));
-}
-
-#[test]
-fn zed_captures_take_textmate_scopes() {
-    let content = "[table]\nkey = \"value\\n\"\n";
-    let text = TextBuffer::new(content);
-    let tree = parsed(toml(), &text, None);
-    let captures = tree
-        .parsed()
-        .expect("tree")
-        .captures(&text, TextRange::new(Point::new(0, 0), end_of(&text)));
-    let scope_of = |capture_name: &str| {
-        captures
-            .iter()
-            .find(|capture| &*capture.capture_name == capture_name)
-            .map(|capture| capture.name.to_string())
-    };
-    assert_eq!(
-        scope_of("property").as_deref(),
-        Some("variable.other.property")
-    );
-    assert_eq!(scope_of("string").as_deref(), Some("string"));
-    assert_eq!(
-        scope_of("string.escape").as_deref(),
-        Some("constant.character.escape")
-    );
-    assert_eq!(scope_of("operator").as_deref(), Some("keyword.operator"));
-    let bracket = captures
-        .iter()
-        .find(|capture| capture.start_index == 0)
-        .expect("bracket");
-    assert_eq!(
-        (&*bracket.name, bracket.bracket_indices.as_slice()),
-        ("punctuation.section", [0].as_slice())
-    );
-
-    let tokens = tree
-        .parsed()
-        .expect("tree")
-        .tokenize(
-            &text,
-            TextRange::new(Point::new(0, 0), end_of(&text)),
-            0,
-            text.len(),
-        )
-        .expect("tokens");
-    assert_eq!(
-        tokens[0]
-            .scopes
-            .iter()
-            .map(|scope| &**scope)
-            .collect::<Vec<_>>(),
-        ["source.toml", "punctuation.section"]
-    );
-    assert_eq!(tokens[0].bracket.as_deref(), Some([0].as_slice()));
 }
 
 struct LineChunks {
@@ -602,7 +437,7 @@ fn an_edit_stops_a_running_parse() {
     ));
     let v1 = TextBuffer::new(text_model.repeat(4));
     let (v2, change) = replace(&v1, 0, 0, "// edited\n");
-    let tree = Arc::new(TreeSitterTree::new(typescript(), None, 1, None).expect("parser"));
+    let tree = Arc::new(TreeSitterTree::new(typescript(), 1).expect("parser"));
     let (started_sender, started) = channel();
     let (edited, edited_receiver) = channel();
     let source = LineChunks {
@@ -613,16 +448,16 @@ fn an_edit_stops_a_running_parse() {
     let parse = std::thread::spawn({
         let tree = tree.clone();
         move || {
-            let update = tree.parse(&source, 1);
+            let update = tree.parse(&source, 1).expect("no failure");
             (update, source.furthest_read.into_inner(), Instant::now())
         }
     });
     started.recv().expect("parse starts");
-    tree.handle_content_change(&[change], 2, None);
+    tree.handle_content_change(&[change], 2);
     let edited_at = Instant::now();
     edited.send(()).expect("parse waits");
-    let (update, furthest_read, returned_at) = parse.join().expect("thread");
-    assert!(update.is_none());
+    let (stopped, furthest_read, returned_at) = parse.join().expect("thread");
+    assert!(stopped.is_none());
     assert!(
         furthest_read < v1.len() / 64,
         "read up to {furthest_read} of {}",
@@ -635,263 +470,17 @@ fn an_edit_stops_a_running_parse() {
     );
     assert!(tree.parsed().is_none());
 
-    let update = tree.parse(&v2, 2).expect("update");
+    let update = update(&tree, &v2, 2);
     assert_eq!(update.version_id, 2);
     assert_eq!(update.tree.version_id(), 2);
     assert_eq!(update.ranges[0].new_range_end_offset, v2.len());
     assert!(!update.tree.tree().root_node().has_error());
 }
 
-struct EditingResolver {
-    languages: HashMap<&'static str, Arc<Grammar>>,
-    edit: Mutex<Option<(Weak<TreeSitterTree>, ContentChange, u64)>>,
-}
-
-impl InjectionResolver for EditingResolver {
-    fn resolve(&self, name: &str) -> Option<Arc<Grammar>> {
-        if let Some((tree, change, version_id)) = lock(&self.edit).take() {
-            tree.upgrade()
-                .expect("tree")
-                .handle_content_change(&[change], version_id, None);
-        }
-        self.languages.get(name).cloned()
-    }
-}
-
-#[test]
-fn an_edit_during_the_injection_parse_drops_the_whole_parse() {
-    let v1 = TextBuffer::new("const r = /a+/g;\nconst s = 1;\n");
-    let resolver = Arc::new(EditingResolver {
-        languages: HashMap::from([("regex", regex())]),
-        edit: Mutex::new(None),
-    });
-    let tree = Arc::new(
-        TreeSitterTree::new(typescript(), None, 1, Some(resolver.clone())).expect("parser"),
-    );
-    tree.parse(&v1, 1).expect("first parse");
-    let (v2, change2) = replace(&v1, 11, 2, "b*c");
-    let (v3, change3) = replace(&v2, 28, 1, "42");
-    tree.handle_content_change(&[change2], 2, None);
-    *lock(&resolver.edit) = Some((Arc::downgrade(&tree), change3, 3));
-    assert!(tree.parse(&v2, 2).is_none());
-    let kept = tree.parsed().expect("tree");
-    assert_eq!(kept.version_id(), 1);
-    assert_eq!(kept.injection_layers.len(), 1);
-    assert_eq!(kept.injection_layers[0].ranges[0].end_byte, 15);
-
-    let update = tree.parse(&v3, 3).expect("update");
-    assert!(
-        update
-            .ranges
-            .iter()
-            .any(|range| range.new_range_start_offset <= 11 && range.new_range_end_offset >= 14),
-        "{:?}",
-        update.ranges
-    );
-    assert!(
-        update
-            .ranges
-            .iter()
-            .any(|range| range.new_range.start.row <= 1 && range.new_range.end.row >= 1),
-        "{:?}",
-        update.ranges
-    );
-    let fresh = parsed(typescript(), &v3, Some(resolver));
-    assert_eq!(sexp(&tree), sexp(&fresh));
-    let layer_sexps = |tree: &TreeSitterTree| {
-        tree.parsed()
-            .expect("tree")
-            .injection_layers
-            .iter()
-            .map(|layer| (layer.ranges.clone(), layer.tree.root_node().to_sexp()))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(layer_sexps(&tree), layer_sexps(&fresh));
-}
-
-struct Installable(Mutex<HashMap<&'static str, Arc<Grammar>>>);
-
-impl InjectionResolver for Installable {
-    fn resolve(&self, name: &str) -> Option<Arc<Grammar>> {
-        lock(&self.0).get(name).cloned()
-    }
-}
-
-#[test]
-fn an_installed_language_joins_the_tree_of_the_same_version() {
-    let text = TextBuffer::new("const r = /a+/g;");
-    let resolver = Arc::new(Installable(Mutex::new(HashMap::new())));
-    let tree = parsed(typescript(), &text, Some(resolver.clone()));
-    assert!(tree.parsed().expect("tree").injection_layers.is_empty());
-    lock(&resolver.0).insert("regex", regex());
-    assert!(tree.reparse_injections(&text, 2).is_none());
-    assert_eq!(
-        tree.parsed().expect("tree").unresolved_injections(),
-        ["regex"]
-    );
-    let update = tree.reparse_injections(&text, 1).expect("update");
-    assert!(update.tree.unresolved_injections().is_empty());
-    assert_eq!(update.version_id, 1);
-    assert_eq!(update.ranges.len(), 1);
-    assert_eq!(
-        (
-            update.ranges[0].new_range_start_offset,
-            update.ranges[0].new_range_end_offset
-        ),
-        (0, text.len())
-    );
-    let captures = update.tree.captures(&text, whole(&text));
-    assert!(
-        captures
-            .iter()
-            .any(|capture| capture.encoded_language_id == 2),
-        "{captures:?}"
-    );
-    assert!(Arc::ptr_eq(&update.tree, &tree.parsed().expect("tree")));
-}
-
-fn typescript_with_injections(injections: &str) -> Arc<Grammar> {
-    let highlights = read_string(format!("{VSCODE_QUERIES}/highlights/typescript.scm"));
-    Arc::new(
-        Grammar::new(GrammarOptions {
-            language_id: "typescript",
-            encoded_language_id: 1,
-            base_scope: None,
-            language: vscode_language("typescript"),
-            highlights: &highlights,
-            injections: Some(injections),
-            capture_names: CaptureNames::Scopes,
-        })
-        .expect("queries compile"),
-    )
-}
-
-#[test]
-fn matches_of_one_host_share_a_layer() {
-    let text = TextBuffer::new("const s = `a+${x}b*`;\nconst t = `c`;\n");
-    let layers = |injections: &str| {
-        let resolver: Arc<dyn InjectionResolver> =
-            Arc::new(Languages(HashMap::from([("regex", regex())])));
-        let tree = parsed(
-            typescript_with_injections(injections),
-            &text,
-            Some(resolver),
-        );
-        let mut layers: Vec<Vec<(usize, usize)>> = tree
-            .parsed()
-            .expect("tree")
-            .injection_layers
-            .iter()
-            .map(|layer| {
-                layer
-                    .ranges
-                    .iter()
-                    .map(|range| (range.start_byte, range.end_byte))
-                    .collect()
-            })
-            .collect();
-        layers.sort();
-        layers
-    };
-    assert_eq!(
-        layers(
-            "((template_string (string_fragment) @injection.content) @injection.host \
-             (#set! injection.language \"regex\"))"
-        ),
-        [vec![(11, 13), (17, 19)], vec![(33, 34)]]
-    );
-    assert_eq!(
-        layers(
-            "((template_string (string_fragment) @injection.content) \
-             (#set! injection.language \"regex\"))"
-        ),
-        [vec![(11, 13)], vec![(17, 19)], vec![(33, 34)]]
-    );
-}
-
-/// An edit looks for injections only where the host changed: the layers elsewhere stay as they were, and after
-/// every edit the layers are those a fresh parse of the text finds, whether an edit adds a region, removes one,
-/// changes what names one or grows a combined layer.
-#[test]
-fn injections_after_edits_are_those_of_a_fresh_parse() {
-    let injections = "((regex) @injection.content (#set! injection.language \"regex\"))\n\
-        ((template_string (string_fragment) @injection.content) @injection.host \
-         (#set! injection.language \"regex\"))\n\
-        ((comment) @injection.content (#set! injection.language \"regex\") (#set! injection.combined))\n\
-        (call_expression function: (identifier) @_name (#eq? @_name \"css\") \
-         arguments: (arguments (string (string_fragment) @injection.content)) (#set! injection.language \"regex\"))";
-    let grammar = typescript_with_injections(injections);
-    let counting = Arc::new(Counting(
-        Languages(HashMap::from([("regex", regex())])),
-        AtomicUsize::new(0),
-    ));
-    let resolver: Arc<dyn InjectionResolver> = counting.clone();
-    let layers = |tree: &TreeSitterTree| {
-        tree.parsed()
-            .expect("tree")
-            .injection_layers
-            .iter()
-            .map(|layer| {
-                (
-                    layer.depth,
-                    layer.ranges.clone(),
-                    layer.tree.root_node().to_sexp(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    let mut text = TextBuffer::new(
-        "const a = /a+/g;\n// x\nconst s = `b*${y}c`;\ncss('d+');\nconst b = /e/;\n// z\n",
-    );
-    let tree =
-        TreeSitterTree::new(grammar.clone(), None, 1, Some(resolver.clone())).expect("parser");
-    tree.parse(&text, 1).expect("first parse");
-    let edits: [(&str, &str); 8] = [
-        ("const a = /a+", "const a = /a+b"),
-        ("// x", "// xy"),
-        ("/a+b/g", "'a+b'"),
-        ("css(", "cs("),
-        ("cs(", "css("),
-        ("${y}", "${y}f"),
-        ("// z", "/* q */ // z"),
-        ("const b", "const bb"),
-    ];
-    for (version, (find, insert)) in (2..).zip(edits) {
-        let offset = text.text().find(find).expect("the text to edit");
-        let (edited, change) = replace(&text, offset, find.len(), insert);
-        tree.handle_content_change(&[change], version, None);
-        counting.1.store(0, Ordering::Relaxed);
-        tree.parse(&edited, version).expect("update");
-        if version == 2 {
-            assert_eq!(
-                counting.1.load(Ordering::Relaxed),
-                1,
-                "only the edited region's injection is looked for again"
-            );
-        }
-        let fresh = parsed(grammar.clone(), &edited, Some(resolver.clone()));
-        assert_eq!(
-            layers(&tree),
-            layers(&fresh),
-            "after {find:?} -> {insert:?}"
-        );
-        text = edited;
-    }
-}
-
-struct Counting(Languages, AtomicUsize);
-
-impl InjectionResolver for Counting {
-    fn resolve(&self, name: &str) -> Option<Arc<Grammar>> {
-        self.1.fetch_add(1, Ordering::Relaxed);
-        self.0.resolve(name)
-    }
-}
-
 #[test]
 fn guesses_and_queries_never_wait_for_a_parse() {
     let text = TextBuffer::new("class A {\n\tm() {\n\t\treturn 1;\n\t}\n}\n");
-    let tree = Arc::new(parsed(typescript(), &text, None));
+    let tree = Arc::new(parsed(typescript(), &text));
     let running_parse = lock(&tree.state);
     let (done, finished) = channel();
     std::thread::spawn({
@@ -915,11 +504,12 @@ fn guesses_and_queries_never_wait_for_a_parse() {
     drop(running_parse);
 }
 
-fn cargo_lock(packages: usize) -> String {
-    let mut text = String::from("version = 4\n\n");
-    for index in 0..packages {
+/// An INI file of `sections` sections of 7 lines each, as flat as a large TOML file's tables.
+fn ini_file(sections: usize) -> String {
+    let mut text = String::new();
+    for index in 0..sections {
         text.push_str(&format!(
-            "[[package]]\nname = \"crate{index}\"\nversion = \"0.{index}.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{index:064x}\"\ndependencies = [\n \"libc\",\n \"rand_core 0.6.4\",\n]\n\n"
+            "[section{index}]\nname = crate{index}\nversion = 0.{index}.0\nsource = registry+https://github.com/rust-lang/crates.io-index\nchecksum = {index:064x}\ndependencies = libc, rand_core\n\n"
         ));
     }
     text
@@ -937,13 +527,13 @@ fn row_tokens(tree: &ParsedTree, text: &TextBuffer, row: usize) -> Vec<(usize, V
 }
 
 #[test]
-fn keystrokes_at_a_line_start_in_a_large_toml_document_retokenize_only_their_table() {
-    const PACKAGE_LINES: usize = 10;
-    let mut text = TextBuffer::new(cargo_lock(2048));
-    let tree = parsed(toml(), &text, None);
-    let header = 2 + 1024 * PACKAGE_LINES;
+fn keystrokes_at_a_line_start_in_a_large_ini_document_retokenize_only_their_section() {
+    const SECTION_LINES: usize = 7;
+    let mut text = TextBuffer::new(ini_file(2048));
+    let tree = parsed(ini(), &text);
+    let header = 1024 * SECTION_LINES;
     let mut version = 1;
-    for row in [header, header + 1, header + 4, header + 6] {
+    for row in [header, header + 1, header + 3, header + 5] {
         for keystroke in 0..4 {
             let offset = text.offset_at(Point::new(row, 0));
             let (next, change) = if keystroke % 2 == 0 {
@@ -954,12 +544,12 @@ fn keystrokes_at_a_line_start_in_a_large_toml_document_retokenize_only_their_tab
             let before = tree.parsed().expect("tree");
             let previous = std::mem::replace(&mut text, next);
             version += 1;
-            tree.handle_content_change(&[change], version, None);
-            let update = tree.parse(&text, version).expect("update");
+            tree.handle_content_change(&[change], version);
+            let update = update(&tree, &text, version);
             assert!(
                 update.ranges.iter().all(|range| {
-                    range.new_range.start.row >= header - PACKAGE_LINES
-                        && range.new_range.end.row <= header + PACKAGE_LINES
+                    range.new_range.start.row >= header - SECTION_LINES
+                        && range.new_range.end.row <= header + SECTION_LINES
                 }),
                 "keystroke {keystroke} at row {row}: {:?}",
                 update.ranges
@@ -971,7 +561,7 @@ fn keystrokes_at_a_line_start_in_a_large_toml_document_retokenize_only_their_tab
                     .any(|range| range.new_range.start.row <= row && range.new_range.end.row >= row)
             };
             for unreported in
-                (row - 2 * PACKAGE_LINES..row + 2 * PACKAGE_LINES).filter(|&row| !reported(row))
+                (row - 2 * SECTION_LINES..row + 2 * SECTION_LINES).filter(|&row| !reported(row))
             {
                 assert_eq!(
                     row_tokens(&before, &previous, unreported),

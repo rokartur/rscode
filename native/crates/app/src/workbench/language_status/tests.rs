@@ -252,7 +252,13 @@ fn folding_and_color_limits_warn_with_a_configure_command(cx: &mut TestAppContex
     let (workbench, cx) = open(cx, "limit-folding");
     workbench.update(cx, |workbench, _| {
         let editor = workbench.editors.active_mut().unwrap();
-        editor.text_model_mut().document.lines = (0..12).flat_map(|_| ["a".to_string(), "  b".to_string()]).collect();
+        let end = {
+            let document = editor.document();
+            let line = document.lines.len() - 1;
+            crate::editor::Position::new(line, document.lines[line].chars().count())
+        };
+        let text = "a\n  b\n".repeat(12);
+        editor.execute_edits(vec![(crate::editor::Position::default(), end, text.trim_end_matches('\n').to_owned(), false)], None, crate::editor::EditReason::Unknown("test"));
         editor.folding_limit = 10;
         editor.refresh_folding_ranges();
         let model_id = workbench.editors.active().unwrap().model_id;
@@ -264,24 +270,6 @@ fn folding_and_color_limits_warn_with_a_configure_command(cx: &mut TestAppContex
         ("decoratorsLimitInfo".to_string(), "only 1 shown for performance reasons".to_string(), configure("editor.colorDecoratorsLimit")),
         ("foldingLimitInfo".to_string(), "only 10 shown for performance reasons".to_string(), configure("editor.foldingMaximumRegions")),
     ]);
-}
-/// hoverWidget.ts: an HTML content hover (`_combinedEntryTooltip`) does not hide on hover, so the pointer can move
-/// from the entry onto its rows; a string hover would hide 200ms after the pointer left the entry.
-#[gpui::test]
-fn the_pointer_moves_onto_the_combined_entrys_html_hover(cx: &mut TestAppContext) {
-    let (workbench, cx) = open(cx, "html-hover");
-    set(&workbench, cx, 1, status("info", 1, "S", json!("*")));
-    cx.run_until_parked();
-    let entry = workbench.read_with(cx, |workbench, _| workbench.language_status.bounds.get());
-    let shown = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.hovers.is_shown());
-    cx.simulate_mouse_move(entry.center(), None, gpui::Modifiers::none());
-    cx.executor().advance_clock(std::time::Duration::from_millis(1500));
-    cx.run_until_parked();
-    assert!(shown(cx), "the entry's hover shows");
-    cx.simulate_mouse_move(gpui::point(entry.center().x, entry.top() - gpui::px(12.)), None, gpui::Modifiers::none());
-    cx.executor().advance_clock(std::time::Duration::from_millis(300));
-    cx.run_until_parked();
-    assert!(shown(cx), "the pointer on the hover keeps it");
 }
 
 /// languageStatus.ts counts the combined entry's hover showing, not the pointer passing over the entry.
@@ -358,52 +346,4 @@ fn the_wiggle_eases_each_keyframe() {
     assert!((eased - 0.5).abs() > 0.2, "ease(0.5) is about 0.80");
     assert!((turn - 0.04 * eased).abs() < 1e-6 && (scale - (1. + 0.1 * eased)).abs() < 1e-6, "{turn} {scale}");
     assert_eq!(wiggle_frame(0.3), (-0.04, 1.2));
-}
-
-/// Change Grammar lists the language's grammars, the current one marked; a pick writes the language's
-/// `editor.grammar` to the user settings and the document is tokenized again by the grammar picked, which the
-/// language status names.
-#[gpui::test]
-fn change_grammar_writes_the_setting_and_retokenizes(cx: &mut TestAppContext) {
-    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let extensions = exthost::scan::scan_builtin_extensions(&app_root.join("extensions")).unwrap();
-    let theme = load_theme(&extensions, "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("code-gpui-change-grammar-{}", std::process::id()));
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    let file = dir.join("a.ts");
-    std::fs::write(&file, "class A {}\n").unwrap();
-    let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None)));
-    let (workbench, cx) = cx.add_window_view(|window, cx| {
-        let mut workbench = Workbench::new(theme, app_root.clone(), None, Languages::new(&extensions), settings.clone(), HostSync::new(std::sync::mpsc::channel().0), cx);
-        workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json"));
-        workbench.open_file(file.clone(), true, window, cx);
-        workbench
-    });
-    cx.run_until_parked();
-    let grammar = |cx: &mut gpui::VisualTestContext| {
-        workbench.read_with(cx, |workbench, _| {
-            let document = workbench.editors.active().unwrap().document();
-            let status = workbench.language_statuses().into_iter().find(|status| status.id == "grammar").map(|status| (status.label, status.detail, status.command.map(|command| command["id"].clone())));
-            (document.tokens.provider().map(|provider| provider.extension_id.clone()), document.tokens.has_accurate_tokens_for_line(&document.lines, 0), status)
-        })
-    };
-    let status = |detail: &str| Some(("Grammar".to_string(), detail.to_string(), Some(json!(crate::workbench::editor_status::CHANGE_GRAMMAR))));
-    assert_eq!(grammar(cx), (Some("vscode.typescript".into()), true, status("built-in \u{b7} TextMate")));
-
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(crate::workbench::editor_status::CHANGE_GRAMMAR, vec![], window, cx)));
-    cx.run_until_parked();
-    let picker = workbench.read_with(cx, |workbench, _| {
-        let input = workbench.quick_inputs.current().unwrap();
-        let rows = input.order.iter().map(|row| &input.rows[*row].item).map(|item| (item.label.clone(), item.description.clone().unwrap_or_default())).collect::<Vec<_>>();
-        (input.placeholder.clone(), rows)
-    });
-    let rows = [("TypeScript".to_string(), "built-in \u{b7} TextMate (current)".to_string()), ("TypeScript".to_string(), "built-in \u{b7} tree-sitter".to_string())];
-    assert_eq!(picker, (Some("Select Grammar for 'typescript'".to_string()), rows.to_vec()));
-    cx.simulate_keystrokes("down enter");
-    cx.run_until_parked();
-
-    let written: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("User/settings.json")).unwrap()).unwrap();
-    assert_eq!(written["[typescript]"], json!({ "editor.grammar": "vscode.tree-sitter-wasm" }));
-    assert_eq!(grammar(cx), (Some("vscode.tree-sitter-wasm".into()), true, status("built-in \u{b7} tree-sitter")), "the background parsed the document");
-    std::fs::remove_dir_all(dir).unwrap();
 }

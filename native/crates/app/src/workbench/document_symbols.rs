@@ -1,9 +1,8 @@
 //! outlineModel.ts `OutlineModelService` and documentSymbols.ts: the document symbols of a model from every
-//! `DocumentSymbolProvider`, cached per model version, and the `_executeDocumentSymbolProvider` API command. The port
-//! adds one provider of its own: the outline query of a document's tree-sitter grammar (`crate::syntax::outline`).
+//! `DocumentSymbolProvider`, cached per model version, and the `_executeDocumentSymbolProvider` API command.
 
-use std::sync::Arc;
-
+use futures::FutureExt;
+use futures::future::Shared;
 use gpui::{AppContext, Context, Task};
 use serde_json::{Value, json};
 
@@ -13,14 +12,21 @@ use crate::language_features::Candidate;
 use crate::outline_model::{DocumentSymbol, OutlineModel, Range};
 
 pub(super) const REGISTER: &str = "$registerDocumentSymbolProvider";
-/// The tree-sitter outline: a provider of each document whose grammar is a tree-sitter one with an outline query.
-pub(super) const TREE_SITTER_OUTLINE_PROVIDER: u64 = u64::MAX - 6;
+
+/// The outline of one model version, shared by every caller while the providers answer and after.
+pub(super) type PendingOutline = Shared<Task<Option<OutlineModel>>>;
 
 /// `LRUCache<string, CacheEntry>(15, 0.7)`: the model id, the version and the provider handles the outline was
-/// computed for, and the outline, the last used last.
+/// asked for, and its `promiseCnt`-shared outline, the last used last.
 #[derive(Default)]
 pub(super) struct DocumentSymbols {
-    cache: Vec<(u32, u32, Vec<u64>, OutlineModel)>,
+    cache: Vec<(u32, u32, Vec<u64>, PendingOutline)>,
+}
+
+impl DocumentSymbols {
+    pub(super) fn invalidate(&mut self, model: u32) {
+        self.cache.retain(|(id, ..)| *id != model);
+    }
 }
 
 const CACHE_LIMIT: usize = 15;
@@ -28,10 +34,6 @@ const CACHE_LIMIT: usize = 15;
 const CACHE_TRIM: usize = 11;
 
 impl Workbench {
-    pub(super) fn register_tree_sitter_outline_provider(&mut self) {
-        self.language_features.register(REGISTER, vec![json!(TREE_SITTER_OUTLINE_PROVIDER), json!({ "language": "*" }), Value::Null]);
-    }
-
     pub(super) fn register_document_symbol_commands(&mut self) {
         self.commands.register("_executeDocumentSymbolProvider", |workbench, args, _, cx| {
             let Some((scheme, path)) = args.first().and_then(|uri| super::host_requests::uri_parts(uri).ok()) else { return Outcome::error("Illegal argument") };
@@ -51,98 +53,70 @@ impl Workbench {
 
     /// `documentSymbolProvider.has(model)`.
     pub(super) fn has_document_symbol_provider(&self, model_id: u32) -> bool {
-        self.editors.editor_by_id(model_id).is_some_and(|editor| !self.document_symbol_providers(editor).is_empty())
+        let Some(editor) = self.editors.editor_by_id(model_id) else { return false };
+        let uri = editor.document().uri();
+        editor.document().tokens.outline_grammar().is_some() || !self.language_features.ordered(REGISTER, &Candidate { uri: &uri, language: &editor.document().language_id }).is_empty()
     }
 
-    /// The document symbol providers of a model in score order, each handle with its display name; the tree-sitter
-    /// outline only while the model's grammar has an outline query.
-    pub(super) fn document_symbol_providers(&self, editor: &crate::editor::OpenEditor) -> Vec<(u64, Option<String>)> {
-        let document = editor.document();
-        let uri = document.uri();
-        let outline_grammar = tree_sitter_outline_grammar(&document.tokens).is_some();
-        self.language_features
-            .ordered(REGISTER, &Candidate { uri: &uri, language: &document.language_id })
-            .into_iter()
-            .filter(|registration| registration.handle != TREE_SITTER_OUTLINE_PROVIDER || outline_grammar)
-            .map(|registration| match registration.handle {
-                TREE_SITTER_OUTLINE_PROVIDER => (registration.handle, document.tokens.provider().map(|provider| provider.provider_label())),
-                _ => (registration.handle, registration.display_name.clone()),
-            })
-            .collect()
-    }
-
-    /// The symbols of the tree-sitter outline, computed on the background executor from the tree of the model's
-    /// version over the text it was parsed from; none once the model moved on.
-    pub(super) fn tree_sitter_document_symbols(&self, editor: &crate::editor::OpenEditor, cx: &mut Context<Self>) -> Task<Vec<DocumentSymbol>> {
-        let document = editor.document();
-        let (Some(grammar), Some(tree_text)) = (tree_sitter_outline_grammar(&document.tokens), document.tokens.tree_text()) else { return Task::ready(Vec::new()) };
-        cx.background_spawn(async move {
-            let Some(query) = grammar.outline() else { return Vec::new() };
-            tree_text.read(|parsed, text| crate::syntax::outline::document_symbols(&query, parsed.tree(), text.text())).await.unwrap_or_default()
-        })
-    }
-
-    /// `OutlineModelService.getOrCreate`: the cached model of this version, else every provider asked in score order
-    /// (a failing one gives no symbols), grouped by provider under its display name. `None` for a closed model.
-    pub(super) fn outline_model(&mut self, model_id: u32, cx: &mut Context<Self>) -> Task<Option<OutlineModel>> {
-        let Some(editor) = self.editors.editor_by_id(model_id).or_else(|| self.editors.all_tabs().find(|editor| editor.model_id == model_id)) else { return Task::ready(None) };
+    /// `OutlineModelService.getOrCreate`: the cached or pending model of this version, else every provider asked in
+    /// score order (a failing one gives no symbols), grouped by provider under its display name; sticky scroll, the
+    /// outline and Go to Symbol share one request per version (1.150.0, #350711). `None` for a closed model.
+    pub(super) fn outline_model(&mut self, model_id: u32, cx: &mut Context<Self>) -> PendingOutline {
+        let Some(editor) = self.editors.editor_by_id(model_id).or_else(|| self.editors.all_tabs().find(|editor| editor.model_id == model_id)) else { return Task::ready(None).shared() };
         let version = editor.text_model().version_id;
         let uri = editor.document().uri();
-        let registrations = self.document_symbol_providers(editor);
+        let candidate = Candidate { uri: &uri, language: &editor.document().language_id };
+        let registrations = self.language_features.ordered(REGISTER, &candidate);
         // outlineModel.ts `getOrCreate`: a provider registered or gone since makes the cached outline stale.
-        let providers: Vec<u64> = registrations.iter().map(|(handle, _)| *handle).collect();
+        let grammar = editor.document().tokens.outline_grammar();
+        let mut providers: Vec<u64> = registrations.iter().map(|registration| registration.handle).collect();
+        // Keep the native provider local. A wildcard host registration would advertise symbols on every model.
+        if grammar.is_some() {
+            providers.push(u64::MAX - 6);
+        }
         if let Some(index) = self.document_symbols.cache.iter().position(|(id, cached, handles, _)| *id == model_id && *cached == version && *handles == providers) {
             let entry = self.document_symbols.cache.remove(index);
             let outline = entry.3.clone();
             self.document_symbols.cache.push(entry);
-            return Task::ready(Some(outline));
+            return outline;
         }
         let mut calls = Vec::new();
-        for (handle, display_name) in registrations {
-            let label = display_name.unwrap_or_else(|| "Unknown Outline Provider".to_owned());
-            let call = match handle {
-                TREE_SITTER_OUTLINE_PROVIDER => SymbolCall::TreeSitter(self.tree_sitter_document_symbols(editor, cx)),
-                _ => SymbolCall::Host(self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentSymbols", vec![json!(handle), uri.clone()])),
-            };
-            calls.push((label, call));
+        for registration in registrations {
+            let label = registration.display_name.clone().unwrap_or_else(|| "Unknown Outline Provider".to_owned());
+            calls.push((label, self.host.call_cancellable("ExtHostLanguageFeatures", "$provideDocumentSymbols", vec![json!(registration.handle), uri.clone()])));
         }
-        cx.spawn(async move |workbench, cx| {
-            let mut answers = Vec::new();
-            for (label, call) in calls {
-                let symbols = match call {
-                    SymbolCall::TreeSitter(task) => task.await,
-                    SymbolCall::Host(call) => match call.await {
+        let native = grammar.and_then(|grammar| {
+            let label = grammar.zed.as_ref()?.extension_id.clone();
+            let tree = editor.document().tokens.tree_text()?;
+            let symbols = cx.background_spawn(async move {
+                let Some(query) = grammar.outline() else { return Vec::new() };
+                tree.read(|parsed, mirror| crate::syntax::outline::document_symbols(query, parsed.tree(), mirror.text.text())).await.unwrap_or_default()
+            });
+            Some((label, symbols))
+        });
+        let outline = cx
+            .spawn(async move |_, _| {
+                let mut answers = Vec::new();
+                for (label, call) in calls {
+                    let symbols = match call.await {
                         Ok(Ok(Value::Array(symbols))) => symbols.iter().filter_map(DocumentSymbol::from_dto).collect(),
                         _ => Vec::new(),
-                    },
-                };
-                answers.push((label, symbols));
-            }
-            let outline = OutlineModel::new(answers);
-            let _ = workbench.update(cx, |workbench, _| {
-                let cache = &mut workbench.document_symbols.cache;
-                cache.retain(|(id, ..)| *id != model_id);
-                cache.push((model_id, version, providers, outline.clone()));
-                if cache.len() > CACHE_LIMIT {
-                    cache.drain(..cache.len() - CACHE_TRIM);
+                    };
+                    answers.push((label, symbols));
                 }
-            });
-            Some(outline)
-        })
-    }
-}
-
-/// One provider's answer to come.
-pub(super) enum SymbolCall {
-    Host(futures::channel::oneshot::Receiver<Result<Value, Value>>),
-    TreeSitter(Task<Vec<DocumentSymbol>>),
-}
-
-/// The tree-sitter grammar of the tokenization when it has an outline query.
-fn tree_sitter_outline_grammar(tokens: &crate::syntax::Tokenization) -> Option<Arc<crate::languages::TreeSitterGrammar>> {
-    match &tokens.provider()?.kind {
-        crate::languages::GrammarKind::TreeSitter(grammar) if grammar.registration.outline.is_some() && !grammar.failed() => Some(grammar.clone()),
-        _ => None,
+                if let Some((label, symbols)) = native {
+                    answers.push((label, symbols.await));
+                }
+                Some(OutlineModel::new(answers))
+            })
+            .shared();
+        let cache = &mut self.document_symbols.cache;
+        cache.retain(|(id, ..)| *id != model_id);
+        cache.push((model_id, version, providers, outline.clone()));
+        if cache.len() > CACHE_LIMIT {
+            cache.drain(..cache.len() - CACHE_TRIM);
+        }
+        outline
     }
 }
 
@@ -151,7 +125,7 @@ fn range_dto(range: Range) -> Value {
 }
 
 /// `languages.DocumentSymbol` as the API command answers it.
-pub(super) fn symbol_dto(symbol: &DocumentSymbol) -> Value {
+fn symbol_dto(symbol: &DocumentSymbol) -> Value {
     let mut dto = json!({
         "name": symbol.name,
         "detail": symbol.detail,

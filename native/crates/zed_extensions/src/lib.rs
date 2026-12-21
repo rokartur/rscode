@@ -1,6 +1,6 @@
 //! Zed extensions' code: each `extension.wasm` runs in wasmtime against Zed's extension API (the WIT files in
 //! `wit/`, every version Zed hosts), one instance per extension on a thread of its own, with the host functions
-//! written for the port (docs/zed-extensions.md "The wasm host").
+//! written for the port (docs/extensions.md "Zed extensions").
 
 #![forbid(unsafe_code)]
 

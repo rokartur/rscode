@@ -1,6 +1,7 @@
 //! workbench/services/dialogs: simpleFileDialog.ts, the quick pick file dialog that `files.simpleDialog.enable` shows
-//! in place of the native panel. Paths are POSIX strings, as the `file` URIs upstream holds; a folder keeps its
-//! trailing slash. The file system is read synchronously, so no update is ever pending (`updatingPromise`).
+//! in place of the native panel. Paths are the paths of the `file` URIs upstream holds (`/c:/a` on Windows), POSIX
+//! strings; a folder keeps its trailing slash. The input box shows them as `pathFromUri` does, with `\` on Windows.
+//! The file system is read synchronously, so no update is ever pending (`updatingPromise`).
 
 use std::path::PathBuf;
 
@@ -73,6 +74,8 @@ pub struct SimpleFileDialogPrompt {
     path: String,
     create: bool,
     is_resolving: bool,
+    /// simpleFileDialog.ts: what was typed in the prompt, with its selection, kept for the file picker.
+    edited: Option<(String, (usize, usize))>,
 }
 
 impl Workbench {
@@ -95,13 +98,13 @@ impl Workbench {
 
     /// `getOptions` and `pickResource`.
     fn show_simple_file_dialog(&mut self, dialog: FileDialog, save: bool, reply: oneshot::Sender<Vec<PathBuf>>, window: &mut Window, cx: &mut Context<Self>) {
-        let user_home = self.preferred_home().to_string_lossy().into_owned();
-        let true_home = std::env::var("HOME").unwrap_or_else(|_| user_home.clone());
-        let default = dialog.default_path.as_ref().map_or(user_home, |path| path.to_string_lossy().into_owned());
+        let user_home = remote_uri_from(&self.preferred_home().to_string_lossy());
+        let true_home = std::env::var("HOME").map_or_else(|_| user_home.clone(), |home| remote_uri_from(&home));
+        let default = dialog.default_path.as_ref().map_or(user_home, |path| remote_uri_from(&path.to_string_lossy()));
         let mut home_dir = default.clone();
         let ext = extname(&home_dir);
         let mut trailing = None;
-        if !std::fs::metadata(&default).is_ok_and(|stat| stat.is_dir()) {
+        if !std::fs::metadata(fs_path(&default)).is_ok_and(|stat| stat.is_dir()) {
             home_dir = dirname(&default);
             trailing = Some(basename(&default));
         }
@@ -133,13 +136,14 @@ impl Workbench {
             reply: Some(reply),
         };
         let mut pick = QuickInput::new(0, Kind::QuickPick);
-        pick.can_select_many = !save && dialog.multiple;
+        // A selectable folder row toggles in a multi-select pick instead of navigating, so folder pickers stay single-select.
+        pick.can_select_many = !save && dialog.multiple && !state.allow_folders;
         pick.match_on_label = false;
         pick.sort_by_label = false;
         pick.ignore_focus_out = true;
         pick.placeholder = Some(match pick.can_select_many {
-            true => "Folder path (use Space to select items)".into(),
-            false => "Folder path".into(),
+            true => crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.multiSelectPlaceholder"), "Folder path (use Space to select items)").into(),
+            false => crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.placeholder"), "Folder path").into(),
         });
         pick.ok = Some(true);
         pick.ok_label = dialog.button_label;
@@ -211,7 +215,7 @@ impl Workbench {
         if let Some(Owner::SimpleFileDialog(state)) = self.quick_inputs.owner_mut(id)
             && let Some(reply) = state.reply.take()
         {
-            let _ = reply.send(paths.iter().map(|path| PathBuf::from(remove_trailing_separator(&add_trailing_separator(path)))).collect());
+            let _ = reply.send(paths.iter().map(|path| fs_path(&remove_trailing_separator(&add_trailing_separator(path)))).collect());
         }
         self.hide_quick_input_by_id(id, window, cx);
         self.quick_inputs.remove(id);
@@ -223,11 +227,14 @@ impl Workbench {
         prompt.title = Some(message);
         prompt.ignore_focus_out = true;
         prompt.ok = Some(true);
-        prompt.custom_label = Some("Cancel".into());
+        prompt.custom_label = Some(crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.cancel"), "Cancel").into());
         prompt.custom_secondary = true;
         prompt.set_value(path_from(&path, false));
+        // The caret starts after the path, so a typed character continues it.
+        let end = prompt.input_box.len();
+        prompt.set_value_selection(Some((end, end)));
         prompt.events.clear();
-        let id = self.quick_inputs.add(prompt, Owner::SimpleFileDialogPrompt(SimpleFileDialogPrompt { dialog, path, create, is_resolving: false }));
+        let id = self.quick_inputs.add(prompt, Owner::SimpleFileDialogPrompt(SimpleFileDialogPrompt { dialog, path, create, is_resolving: false, edited: None }));
         self.show_quick_input(id, window, cx);
         self.flush_quick_input_events(window, cx);
     }
@@ -243,31 +250,47 @@ impl Workbench {
                 if !create {
                     return self.resolve_simple_file_dialog(dialog, vec![path], window, cx);
                 }
-                match std::fs::create_dir_all(&path) {
+                match std::fs::create_dir_all(fs_path(&path)) {
                     Ok(()) => self.resolve_simple_file_dialog(dialog, vec![path], window, cx),
                     Err(error) => {
                         if let Some(pick) = self.quick_inputs.get_mut(dialog) {
-                            pick.validation_message = Some(format!("Could not create folder: {error}"));
+                            pick.validation_message = Some(crate::nls::localize_args(
+                                "vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.createFolderFailed",
+                                "Could not create folder: {0}",
+                                &[&error.to_string()],
+                            ));
                         }
-                        self.show_simple_file_dialog_again(dialog, window, cx);
+                        self.show_simple_file_dialog_again(dialog, None, window, cx);
                     }
                 }
             }
             Event::Hide => {
-                let (dialog, resolving) = (prompt.dialog, prompt.is_resolving);
+                let (dialog, resolving, edited) = (prompt.dialog, prompt.is_resolving, prompt.edited.clone());
                 self.quick_inputs.remove(id);
                 if !resolving {
-                    self.show_simple_file_dialog_again(dialog, window, cx);
+                    self.show_simple_file_dialog_again(dialog, edited, window, cx);
                 }
             }
-            Event::ChangeValue(_) | Event::Custom => self.hide_quick_input_by_id(id, window, cx),
+            Event::ChangeValue(_) => {
+                // Typing continues in the file picker, at the caret the prompt had (simpleFileDialog.ts `onDidChangeValue`).
+                let edited = self.quick_inputs.get(id).map(|pick| {
+                    let range = pick.input_box.selected_range();
+                    (pick.input_box.value.clone(), (range.start, range.end))
+                });
+                if let Some(Owner::SimpleFileDialogPrompt(prompt)) = self.quick_inputs.owner_mut(id) {
+                    prompt.edited = edited;
+                }
+                self.hide_quick_input_by_id(id, window, cx);
+            }
+            Event::Custom => self.hide_quick_input_by_id(id, window, cx),
             _ => {}
         }
         cx.notify();
     }
 
     /// The prompt answered no: the file pick shows again with its items, and the accept is over.
-    fn show_simple_file_dialog_again(&mut self, dialog: i64, window: &mut Window, cx: &mut Context<Self>) {
+    /// `edited` is the path typed in the prompt, which the picker continues.
+    fn show_simple_file_dialog_again(&mut self, dialog: i64, edited: Option<(String, (usize, usize))>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Owner::SimpleFileDialog(state)) = self.quick_inputs.owner_mut(dialog) else { return };
         state.hidden = false;
         state.is_resolving -= 1;
@@ -277,16 +300,24 @@ impl Workbench {
         if let Some(pick) = self.quick_inputs.get_mut(dialog) {
             let items = pick.items().to_vec();
             pick.set_items(items);
+            if let Some((value, _)) = &edited {
+                pick.set_value(value.clone());
+            }
         }
         self.flush_quick_input_events(window, cx);
+        if let Some((_, selection)) = edited
+            && let Some(pick) = self.quick_inputs.get_mut(dialog)
+        {
+            pick.set_value_selection(Some(selection));
+        }
     }
 }
 
 impl SimpleFileDialog {
     fn dot_files_button(&self) -> Button {
         let (codicon, tooltip) = match self.show_dot_files {
-            true => ("eye", "Hide dot files"),
-            false => ("eye-closed", "Show dot files"),
+            true => ("eye", crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.hideDotFiles"), "Hide dot files")),
+            false => ("eye-closed", crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.showDotFiles"), "Show dot files")),
         };
         Button { handle: DOT_FILES_BUTTON, codicon: Some(codicon.into()), tooltip: Some(tooltip.into()), always_visible: true, ..Button::default() }
     }
@@ -480,13 +511,16 @@ impl SimpleFileDialog {
         let new_folder_is_parent = is_equal_or_parent_ignore_case(&self.current_folder, &dirname(value_uri));
         let new_folder_is_unrelated = !new_folder_is_parent && !new_folder_is_sub_folder;
         if (!new_folder_is_old_folder && (ends_with_slash(value) || new_folder_is_parent || new_folder_is_unrelated)) || reset {
-            let is_directory = std::fs::metadata(value_uri).is_ok_and(|stat| stat.is_dir());
+            let is_directory = std::fs::metadata(fs_path(value_uri)).is_ok_and(|stat| stat.is_dir());
             if is_directory && basename(value_uri) != "." && ends_with_slash(value) {
                 let folder = if ends_with_slash(value_uri) { value_uri.to_owned() } else { add_trailing_separator(value_uri) };
                 return updated(self.update_items(pick, &folder, false, None));
             } else if ends_with_slash(value) {
                 // A stat for every typed character is slow; more typing after a bad path is compared against it.
-                pick.validation_message = Some("The path does not exist. Use ~ to go to your home directory.".into());
+                pick.validation_message = Some(
+                    crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.badPath"), "The path does not exist. Use ~ to go to your home directory.")
+                        .into(),
+                );
                 self.bad_path = Some(value.to_owned());
                 return UpdateResult::InvalidPath;
             }
@@ -496,7 +530,7 @@ impl SimpleFileDialog {
             let is_drive = value.len() == 2 && value.as_bytes()[0].is_ascii_alphabetic() && value.as_bytes()[1] == b':';
             if !equals_ignore_case(&current_folder_without_sep, &input_uri_dirname_without_sep)
                 && (!is_drive || !equals_ignore_case(&prefix(&path_from(&self.current_folder, false), char_len(value)), value))
-                && std::fs::metadata(&input_uri_dirname).is_ok_and(|stat| stat.is_dir())
+                && std::fs::metadata(fs_path(&input_uri_dirname)).is_ok_and(|stat| stat.is_dir())
             {
                 self.bad_path = None;
                 let folder = if ends_with_slash(&input_uri_dirname) { input_uri_dirname } else { add_trailing_separator(&input_uri_dirname) };
@@ -626,32 +660,64 @@ impl SimpleFileDialog {
 
     fn validate(&self, pick: &mut QuickInput, uri: Option<&str>) -> Validation {
         let Some(uri) = uri else {
-            pick.validation_message = Some("Please enter a valid path.".into());
+            pick.validation_message = Some(crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.invalidPath"), "Please enter a valid path.").into());
             return Validation::Invalid;
         };
-        let stat_dirname = std::fs::metadata(dirname(uri)).ok();
-        let stat = std::fs::metadata(uri).ok();
+        let stat_dirname = std::fs::metadata(fs_path(&dirname(uri))).ok();
+        let stat = std::fs::metadata(fs_path(uri)).ok();
         let invalid = |pick: &mut QuickInput, message: &str| {
             pick.validation_message = Some(message.into());
             Validation::Invalid
         };
         if self.requires_trailing {
             return match (stat, stat_dirname) {
-                (Some(stat), _) if stat.is_dir() => invalid(pick, "The folder already exists. Please use a new file name."),
-                (Some(_), _) => Validation::Prompt { message: format!("{} already exists. Are you sure you want to overwrite it?", basename(uri)), create: false },
-                _ if !crate::file_actions::is_valid_basename(&basename(uri)) => invalid(pick, "Please enter a valid file name."),
-                (None, None) => Validation::Prompt { message: format!("The folder {} does not exist. Would you like to create it?", basename(&dirname(uri))), create: false },
-                (None, Some(parent)) if !parent.is_dir() => invalid(pick, "Please enter a path that exists."),
+                (Some(stat), _) if stat.is_dir() => invalid(
+                    pick,
+                    &crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateFolder"), "The folder already exists. Please use a new file name."),
+                ),
+                (Some(_), _) => Validation::Prompt {
+                    message: crate::nls::localize_args(
+                        "vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateExisting",
+                        "{0} already exists. Are you sure you want to overwrite it?",
+                        &[&basename(uri)],
+                    ),
+                    create: false,
+                },
+                _ if !crate::file_actions::is_valid_basename(&basename(uri)) => {
+                    invalid(pick, &crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateBadFilename"), "Please enter a valid file name."))
+                }
+                (None, None) => Validation::Prompt {
+                    message: crate::nls::localize_args(
+                        "vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateCreateDirectory",
+                        "The folder {0} does not exist. Would you like to create it?",
+                        &[&basename(&dirname(uri))],
+                    ),
+                    create: false,
+                },
+                (None, Some(parent)) if !parent.is_dir() => {
+                    invalid(pick, &crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateNonexistentDir"), "Please enter a path that exists."))
+                }
                 (None, Some(_)) => Validation::Valid,
             };
         }
         match stat {
-            None if self.allow_folders && !self.allow_files && can_create_folder(uri) => {
-                Validation::Prompt { message: format!("The folder {} does not exist. Would you like to create it?", basename(uri)), create: true }
+            None if self.allow_folders && !self.allow_files && can_create_folder(uri) => Validation::Prompt {
+                message: crate::nls::localize_args(
+                    "vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateCreateDirectoryOpen",
+                    "The folder {0} does not exist. Would you like to create it?",
+                    &[&basename(uri)],
+                ),
+                create: true,
+            },
+            None => {
+                invalid(pick, &crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateNonexistentDir"), "Please enter a path that exists."))
             }
-            None => invalid(pick, "Please enter a path that exists."),
-            Some(stat) if stat.is_dir() && !self.allow_folders => invalid(pick, "Please select a file."),
-            Some(stat) if !stat.is_dir() && !self.allow_files => invalid(pick, "Please select a folder."),
+            Some(stat) if stat.is_dir() && !self.allow_folders => {
+                invalid(pick, &crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateFileOnly"), "Please select a file."))
+            }
+            Some(stat) if !stat.is_dir() && !self.allow_files => {
+                invalid(pick, &crate::nls::localize_key(Some("vs/workbench/services/dialogs/browser/simpleFileDialog#remoteFileDialog.validateFolderOnly"), "Please select a folder."))
+            }
             Some(_) => Validation::Valid,
         }
     }
@@ -665,7 +731,7 @@ impl SimpleFileDialog {
         let is_save = trailing.is_some();
         let mut new_folder = new_folder.to_owned();
         let mut result = false;
-        if std::fs::metadata(&new_folder).is_ok_and(|stat| !stat.is_dir()) {
+        if std::fs::metadata(fs_path(&new_folder)).is_ok_and(|stat| !stat.is_dir()) {
             trailing = Some(basename(&new_folder));
             new_folder = dirname(&new_folder);
             result = true;
@@ -699,13 +765,13 @@ impl SimpleFileDialog {
     /// `createItems`: `..` first, then the folders, then the files the filters let through.
     fn create_items(&self, current_folder: &str) -> Vec<FileItem> {
         let mut items = Vec::new();
-        for entry in std::fs::read_dir(current_folder).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(fs_path(current_folder)).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !self.show_dot_files && name.starts_with('.') {
                 continue;
             }
             let full_path = join_path(current_folder, &name);
-            if std::fs::metadata(&full_path).is_ok_and(|stat| stat.is_dir()) {
+            if std::fs::metadata(fs_path(&full_path)).is_ok_and(|stat| stat.is_dir()) {
                 items.push(FileItem { label: name, path: add_trailing_separator(&full_path), is_folder: true, pickable: self.allow_folders });
             } else if self.allow_files && self.filter_file(&full_path) {
                 items.push(FileItem { label: name, path: full_path, is_folder: false, pickable: true });
@@ -713,7 +779,7 @@ impl SimpleFileDialog {
         }
         items.sort_by(|one, two| two.is_folder.cmp(&one.is_folder).then_with(|| locale_compare(&trim_trailing_slash(&one.label), &trim_trailing_slash(&two.label))));
         let parent = dirname(current_folder);
-        if parent != current_folder && std::fs::exists(&parent).unwrap_or(false) {
+        if parent != current_folder && std::fs::exists(fs_path(&parent)).unwrap_or(false) {
             items.insert(0, FileItem { label: "..".into(), path: add_trailing_separator(&parent), is_folder: true, pickable: false });
         }
         items
@@ -726,7 +792,7 @@ impl SimpleFileDialog {
 
 fn quick_pick_item(handle: i64, item: &FileItem) -> Item {
     // `..` has no icon classes.
-    let file_icon = (item.label != "..").then(|| PathBuf::from(&item.path));
+    let file_icon = (item.label != "..").then(|| fs_path(&item.path));
     Item { handle, label: item.label.clone(), pickable: item.pickable, file_icon, folder_icon: item.is_folder, ..Item::default() }
 }
 
@@ -749,7 +815,7 @@ fn can_create_folder(uri: &str) -> bool {
         if parent == candidate {
             return false;
         }
-        match std::fs::metadata(&parent) {
+        match std::fs::metadata(fs_path(&parent)) {
             Ok(stat) => return stat.is_dir(),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => candidate = parent,
             Err(_) => return false,
@@ -790,13 +856,24 @@ fn trim_trailing_slash(path: &str) -> String {
     }
 }
 
-/// `pathFromUri`.
+/// `pathFromUri`: on Windows the `fsPath` with its drive letter upper case and `\` separators.
 fn path_from(path: &str, end_with_separator: bool) -> String {
-    let mut result = path.replace('\n', "").replace('\\', "/");
+    let (mut result, separator) = match cfg!(windows) {
+        true => (crate::quick_input::normalize_drive_letter(&config::uri::fs_path("file", "", path)).replace('\n', "").replace('/', "\\"), '\\'),
+        false => (path.replace('\n', "").replace('\\', "/"), '/'),
+    };
     if end_with_separator && !ends_with_slash(&result) {
-        result.push('/');
+        result.push(separator);
     }
     result
+}
+
+/// Where the file system finds a dialog path; the path itself off Windows.
+fn fs_path(path: &str) -> PathBuf {
+    match cfg!(windows) {
+        true => PathBuf::from(path_from(path, false)),
+        false => PathBuf::from(path),
+    }
 }
 
 fn path_append(uri: &str, additional: &str) -> String {
@@ -818,14 +895,20 @@ fn remote_uri_from(path: &str) -> String {
     if path.starts_with('/') { path } else { format!("/{path}") }
 }
 
-/// `resources.dirname`: POSIX `dirname`, the trailing slash ignored.
+/// `resources.dirname`: POSIX `dirname`, the trailing slash ignored; on Windows a drive's root (`/c:/`) is its own.
 fn dirname(path: &str) -> String {
     let trimmed = path.trim_end_matches('/');
     if trimmed.is_empty() {
         return if path.starts_with('/') { "/".into() } else { ".".into() };
     }
+    let bytes = trimmed.as_bytes();
+    let drive = cfg!(windows) && bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':';
+    if drive && trimmed.len() == 3 {
+        return format!("{trimmed}/");
+    }
     match trimmed.rfind('/') {
         Some(0) => "/".into(),
+        Some(3) if drive => trimmed[..4].to_owned(),
         Some(index) => trimmed[..index].trim_end_matches('/').to_owned(),
         None => ".".into(),
     }
@@ -883,7 +966,8 @@ fn normalize(path: &str) -> String {
         }
     }
     let mut result = format!("/{}", segments.join("/"));
-    if path.ends_with('/') && !segments.is_empty() {
+    let drive_only = cfg!(windows) && segments.len() == 1 && segments[0].len() == 2 && segments[0].ends_with(':');
+    if (path.ends_with('/') && !segments.is_empty()) || drive_only {
         result.push('/');
     }
     result

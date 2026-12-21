@@ -34,7 +34,7 @@ impl Workbench {
                 }
             }
             let name = resource.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            workbench.compare_resources(saved, resource, Some(format!("{name} (in file) \u{2194} {name}")), window, cx);
+            workbench.compare_resources(saved, resource, Some(crate::nls::localize_args("vs/workbench/contrib/files/browser/fileCommands#modifiedLabel", "{0} (in file) ↔ {1}", &[&name, &name])), window, cx);
             Outcome::done()
         });
         self.commands.register("selectForCompare", |workbench, args, window, cx| {
@@ -73,7 +73,7 @@ impl Workbench {
                 return Outcome::Ready(Err(error));
             }
             let name = active.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            workbench.compare_resources(clipboard, active, Some(format!("Clipboard \u{2194} {name}")), window, cx);
+            workbench.compare_resources(clipboard, active, Some(crate::nls::localize_args("vs/workbench/contrib/files/browser/fileActions#clipboardComparisonLabel", "Clipboard ↔ {0}", &[&name])), window, cx);
             Outcome::done()
         });
         self.commands.register("workbench.files.action.compareNewUntitledTextFiles", |workbench, _, window, cx| {
@@ -100,9 +100,9 @@ impl Workbench {
     /// files.ts `getResourceForCommand`: the command's resource, else the focused Explorer row, else the active
     /// editor's.
     pub(super) fn resource_for_command(&self, args: &[Value], window: &Window) -> Option<Side> {
-        if let Some(path) = args.first().and_then(|uri| uri["path"].as_str()) {
-            let scheme = args[0]["scheme"].as_str().unwrap_or("file");
-            return Some(Side { scheme: scheme.into(), path: PathBuf::from(path) });
+        if let Some(uri) = args.first().filter(|uri| uri["path"].is_string()) {
+            let scheme = uri["scheme"].as_str().unwrap_or("file");
+            return Some(Side { scheme: scheme.into(), path: PathBuf::from(crate::uri::json_fs_path(uri)) });
         }
         if self.explorer.focus.is_focused(window)
             && let Some(focused) = self.folder.as_ref().and_then(|tree| tree.focused.clone())

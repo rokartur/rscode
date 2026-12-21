@@ -35,7 +35,7 @@ pub fn draws_window_frame(window: &Window) -> bool {
 /// The edges that resize a window the workbench draws the frame of, over the rest of the window's root. An edge tiled
 /// against the screen or another window, and every edge of a maximized or full screen window, does not resize.
 pub fn resize_edges(window: &Window) -> Option<Div> {
-    if !cfg!(target_os = "linux") || window.is_fullscreen() || window.is_maximized() {
+    if !cfg!(target_os = "linux") || crate::full_screen::is_full_screen(window) || window.is_maximized() {
         return None;
     }
     let Decorations::Client { tiling } = window.window_decorations() else { return None };
@@ -112,6 +112,44 @@ pub fn drag_region(bar: Div, press: &TitleBarPress) -> Div {
         }
         _ => press.set(Some((window.window_handle(), event.position))),
     })
+}
+
+impl super::Workbench {
+    /// window.ts `hasNativeMenu` off macOS (`hasNativeContextMenu`): the menu of a `native` title bar, unless
+    /// `window.menuStyle` is `custom`. The port draws it as a row under the desktop's title bar (`native_menu_bar`).
+    pub(super) fn has_native_menu(&self) -> bool {
+        cfg!(target_os = "linux") && self.native_title_bar && self.setting("window.menuStyle") != "custom"
+    }
+
+    /// layoutService.ts `shouldShowCustomTitleBar` for the main window, without the menu bar's Alt toggle.
+    pub(super) fn shows_custom_title_bar(&self, window: &Window) -> bool {
+        let fullscreen = crate::full_screen::is_full_screen(window);
+        let native_title_bar = cfg!(target_os = "linux") && self.native_title_bar;
+        match self.setting("window.customTitleBarVisibility").as_str() {
+            Some("never") if native_title_bar => return false,
+            Some("windowed") if fullscreen => return false,
+            _ => {}
+        }
+        if !self.is_title_bar_empty() {
+            return true;
+        }
+        if native_title_bar && self.has_native_menu() {
+            return false;
+        }
+        if !fullscreen {
+            return true;
+        }
+        cfg!(not(target_os = "macos")) && super::menubar::menubar_visibility(&self.setting("window.menuBarVisibility")) == "visible"
+    }
+
+    /// layoutService.ts `isTitleBarEmpty` for the main window.
+    fn is_title_bar_empty(&self) -> bool {
+        let activity_bar = self.setting("workbench.activityBar.location");
+        let editor_actions = self.setting("workbench.editor.editorActionsLocation");
+        let compact_menu = activity_bar == "hidden" && super::menubar::menubar_visibility(&self.setting("window.menuBarVisibility")) == "compact";
+        let editor_actions_on_top = editor_actions == "titleBar" || (editor_actions == "default" && self.setting("workbench.editor.showTabs") == "none");
+        !(self.setting("window.commandCenter") == true || activity_bar == "top" || activity_bar == "bottom" || compact_menu || editor_actions_on_top || self.setting("workbench.layoutControl.enabled") == true)
+    }
 }
 
 /// GPUI reports a decorations mode change (X11 `request_decorations`, a Wayland xdg-decoration configure) as an

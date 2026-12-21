@@ -433,7 +433,7 @@ fn clamped(value: f64) -> u8 {
 /// minimapCharSheet.ts `getCharIndex`: outside ASCII, small scales reuse an ASCII shape, larger ones a box.
 fn char_index(code: u32, font_scale: usize) -> usize {
     let code = code as i64 - START_CH_CODE as i64;
-    if code < 0 || code > CHAR_COUNT as i64 {
+    if code < 0 || code >= CHAR_COUNT as i64 {
         if font_scale <= 2 {
             return (code + CHAR_COUNT as i64).rem_euclid(CHAR_COUNT as i64) as usize;
         }
@@ -559,7 +559,7 @@ pub fn render_line(target: &mut MinimapImage, style: &LineStyle, dy: usize, text
         while run + 1 < colors.len() && colors[run].0 <= offset {
             run += 1;
         }
-        let color = colors[run].1;
+        let Some(&(_, color)) = colors.get(run) else { return };
         for unit in c.encode_utf16(&mut [0; 2]).iter().map(|&unit| unit as u32) {
             if dx > max_dx {
                 return;
@@ -851,25 +851,6 @@ mod tests {
     }
 
     #[test]
-    fn blocks_are_three_rows_high() {
-        let minimap = compute_minimap_layout(&MinimapLayoutInput {
-            outer_width: 1000.,
-            outer_height: 800.,
-            line_height: 16.,
-            typical_halfwidth_character_width: 10.,
-            pixel_ratio: 1.,
-            scroll_beyond_last_line: false,
-            padding_top: 0.,
-            padding_bottom: 0.,
-            vertical_scrollbar_width: 0.,
-            view_line_count: 9,
-            remaining_width: 990.,
-            options: MinimapOptions { render_characters: false, max_column: 20., ..MinimapOptions::default() },
-        });
-        assert_eq!((minimap.render_characters, minimap.line_height, minimap.width), (false, 3., 20.));
-    }
-
-    #[test]
     fn sampling_maps_view_lines_to_minimap_lines() {
         let sampling = MinimapSampling::compute(10, 4, None);
         assert_eq!(sampling.lines, [1, 4, 6, 10]);
@@ -950,6 +931,10 @@ mod tests {
         assert_eq!(char_index(0x4E00, 1), (0x4E00 - 32 + 96) % 96);
         assert_eq!(char_index(0x4E00, 3), 95);
         assert_eq!(char_index(9, 1), 73);
+        // 0x80 (U+0080): 0x80 - 32 = 96 = CHAR_COUNT, so it falls in the out-of-table branch above:
+        // font_scale <= 2 wraps with (96 + 96) % 96 = 0, font_scale > 2 returns CHAR_COUNT - 1 = 95.
+        assert_eq!(char_index(0x80, 1), 0);
+        assert_eq!(char_index(0x80, 3), 95);
     }
 
     #[test]

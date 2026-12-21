@@ -2,9 +2,9 @@ id = "fixture"
 name = "Fixture"
 version = "0.1.0"
 schema_version = 1
-authors = ["VSRustium"]
+authors = ["RSCode"]
 description = "A Zed extension that calls every host function the port answers."
-repository = "https://github.com/rokartur/vsrustium"
+repository = "https://github.com/rokartur/rscode"
 
 [language_servers.fixture-ls]
 name = "Fixture Server"

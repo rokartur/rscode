@@ -3,9 +3,10 @@
 //! workspaceCommands.ts `vscode.openFolder` and `vscode.newWindow` for extensions.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use config::workspace::UNTITLED_WORKSPACE_NAME;
-use gpui::{Context, PromptLevel, Window};
+use gpui::{Context, PromptLevel, Task, Window};
 use serde_json::Value;
 
 use super::Workbench;
@@ -19,6 +20,19 @@ use crate::file_dialog::FileDialog;
 use crate::main_thread_quick_open::Owner;
 use crate::quick_input::{Button, Entry, Event, Item, Kind, QuickInput, path_label};
 use crate::recently_opened::{self, Kind as RecentKind};
+
+/// `ThrottledDelayer<void>(800)` of `macOSRecentDocumentsUpdater`.
+const DOCK_DOCUMENTS_DELAY: Duration = Duration::from_millis(800);
+
+/// The app's one pending update of the Dock's recent documents, and the documents it last gave AppKit (`None` until
+/// the first update, which always clears what an earlier run left).
+#[derive(Default)]
+struct DockDocuments {
+    update: Option<Task<()>>,
+    sent: Option<Vec<(PathBuf, bool)>>,
+}
+
+impl gpui::Global for DockDocuments {}
 
 /// `IWindowOpenable`: a folder or `.code-workspace` file opens as the window's workspace, anything else as a file.
 #[derive(Clone, Debug, PartialEq)]
@@ -166,7 +180,7 @@ impl Workbench {
         self.commands.register("workbench.action.files.newFile", |workbench, args, window, cx| {
             let name = args.first().and_then(|args| args["fileName"].as_str()).unwrap_or("Untitled.txt");
             let default_path = Some(workbench.default_file_path().join(name));
-            let picked = workbench.show_save_dialog(FileDialog { title: Some("Create File".into()), button_label: Some("Create File".into()), default_path, ..FileDialog::default() }, cx);
+            let picked = workbench.show_save_dialog(FileDialog { title: Some(crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/fileCommands#newFileCommand.saveLabel"), "Create File").into_owned()), button_label: Some(crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/fileCommands#newFileCommand.saveLabel"), "Create File").into_owned()), default_path, ..FileDialog::default() }, cx);
             cx.spawn_in(window, async move |workbench, cx| {
                 let Ok(Some(file)) = picked.await else { return };
                 let _ = workbench.update_in(cx, |workbench, window, cx| match std::fs::write(&file, "") {
@@ -181,7 +195,7 @@ impl Workbench {
         self.commands.register("workbench.action.files.showOpenedFileInNewWindow", |workbench, _, window, cx| {
             let file = workbench.editors.active().filter(|editor| editor.document().scheme == "file").map(|editor| editor.document().path.clone());
             let Some(file) = file else {
-                let _ = dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, "The active editor must contain an openable resource.", None, &["OK"], None, cx);
+                let _ = dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Critical, &crate::nls::localize_key(Some("vs/workbench/contrib/files/browser/fileActions#openFileToShowInNewWindow.unsupportedschema"), "The active editor must contain an openable resource."), None, &[&crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#okButton"), "&&OK")], None, cx);
                 return Outcome::done();
             };
             super::host::open_new_window(Some(file), cx);
@@ -235,8 +249,8 @@ impl Workbench {
         let mut workspaces = Vec::new();
         for openable in openables {
             if !openable.path().exists() {
-                let detail = format!("The path '{}' does not exist on this computer.", path_label(openable.path(), None));
-                let _ = dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Info, "Path does not exist", Some(&detail), &["OK"], None, cx);
+                let detail = crate::nls::localize_args("vs/platform/windows/electron-main/windowsMainService#pathNotExistDetail", "The path '{0}' does not exist on this computer.", &[&path_label(openable.path(), None)]);
+                let _ = dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Info, &crate::nls::localize_key(Some("vs/platform/windows/electron-main/windowsMainService#pathNotExistTitle"), "Path does not exist"), Some(&detail), &[&crate::nls::localize_key(Some("vs/platform/windows/electron-main/windowsMainService#ok"), "&&OK")], None, cx);
                 continue;
             }
             opened = true;
@@ -287,12 +301,12 @@ impl Workbench {
     fn confirm_unc_host(&self, mut openables: Vec<Openable>, refused: usize, at: Option<(u32, u32)>, config: OpenConfig, window: &mut Window, cx: &mut Context<Self>) {
         let path = openables[refused].path().to_path_buf();
         let host = files::unc::unc_host(&path.to_string_lossy().replace('/', "\\")).unwrap_or_default().to_owned();
-        let message = format!("The host '{host}' was not found in the list of allowed hosts. Do you want to allow it anyway?");
-        let detail = format!("The path '{}' uses a host that is not allowed. Unless you trust the host, you should press 'Cancel'", path_label(&path, None));
-        let checkbox = format!("Permanently allow host '{host}'");
+        let message = crate::nls::localize_args("vs/platform/windows/electron-main/windowsMainService#confirmOpenMessage", "The host '{0}' was not found in the list of allowed hosts. Do you want to allow it anyway?", &[&host]);
+        let detail = crate::nls::localize_args("vs/platform/windows/electron-main/windowsMainService#confirmOpenDetail", "The path '{0}' uses a host that is not allowed. Unless you trust the host, you should press 'Cancel'", &[&path_label(&path, None)]);
+        let checkbox = crate::nls::localize_args("vs/platform/windows/electron-main/windowsMainService#doNotAskAgain", "Permanently allow host '{0}'", &[&host]);
         cx.spawn_in(window, async move |workbench, cx| {
             loop {
-                let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Warning, &message, Some(&detail), &["Allow", "Learn More", "Cancel"], Some(&checkbox), cx)) else { return };
+                let Ok(answer) = workbench.update_in(cx, |_, window, cx| dialog::show_message_box(window, crate::dialog::InTests::Show, PromptLevel::Warning, &message, Some(&detail), &[&crate::nls::localize_key(Some("vs/platform/windows/electron-main/windowsMainService#allow"), "&&Allow"), &crate::nls::localize_key(Some("vs/platform/windows/electron-main/windowsMainService#learnMore"), "&&Learn More"), &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")], Some(&checkbox), cx)) else { return };
                 let Ok((button, permanently)) = answer.await else { return };
                 match button {
                     0 => {
@@ -337,8 +351,8 @@ impl Workbench {
         let recent = recently_opened::load(&mut self.shared_storage.lock().unwrap());
         let current = self.workspace_location();
         let has_workspaces = recent.workspaces.iter().any(|entry| recently_opened::kind(entry) == Some(RecentKind::Workspace));
-        let folders_label = if has_workspaces { "folders & workspaces" } else { "folders" };
-        let mut entries = vec![Entry::Separator(Some(folders_label.into()))];
+        let folders_label = if has_workspaces { crate::nls::localize_key(Some("vs/workbench/browser/actions/windowActions#workspacesAndFolders"), "folders & workspaces").into_owned() } else { crate::nls::localize_key(Some("vs/workbench/browser/actions/windowActions#folders"), "folders").into_owned() };
+        let mut entries = vec![Entry::Separator(Some(folders_label))];
         let mut picks = Vec::new();
         // Entries of other schemes (remote) are left out: the port opens `file` paths only.
         for entry in recent.workspaces.into_iter().filter(|entry| recently_opened::path(entry).is_some()) {
@@ -346,14 +360,16 @@ impl Workbench {
             picks.push(entry);
         }
         let workspace_picks = picks.len();
-        entries.push(Entry::Separator(Some("files".into())));
+        entries.push(Entry::Separator(Some(crate::nls::localize_key(Some("vs/workbench/browser/actions/windowActions#files"), "files").into_owned())));
         for entry in recent.files.into_iter().filter(|entry| recently_opened::path(entry).is_some()) {
             entries.push(Entry::Item(recent_pick(&entry, picks.len() as i64, current.as_deref())));
             picks.push(entry);
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
-        input.placeholder = Some("Select to open (hold Cmd-key to force new window or Option-key for same window)".into());
+        input.placeholder = Some(crate::nls::localize_key(Some("vs/workbench/browser/actions/windowActions#openRecentPlaceholderMac"), "Select to open (hold Cmd-key to force new window or Option-key for same window)").into_owned());
         input.match_on_description = true;
+        // windowActions.ts `BaseOpenRecentAction`: `contextKey: inRecentFilesPicker`, whose Ctrl+R moves on.
+        input.context_key = Some("inRecentFilesPicker");
         input.set_items(entries);
         let first_is_current = workspace_picks > 0 && recently_opened::path(&picks[0]) == current;
         if picks.len() > usize::from(first_is_current) {
@@ -395,7 +411,7 @@ impl Workbench {
 
     /// `ClearRecentFilesAction`: after the confirmation, the global list and the editor history are cleared.
     fn clear_recently_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, "Do you want to clear all recently opened files and workspaces?", Some("This action is irreversible!"), &["Clear", "Cancel"], None, cx);
+        let answer = dialog::show_message_box(window, crate::dialog::InTests::Confirm, PromptLevel::Warning, &crate::nls::localize_key(Some("vs/platform/workspaces/electron-main/workspacesHistoryMainService#confirmClearRecentsMessage"), "Do you want to clear all recently opened files and workspaces?"), Some(&crate::nls::localize_key(Some("vs/platform/workspaces/electron-main/workspacesHistoryMainService#confirmClearDetail"), "This action is irreversible!")), &[&crate::nls::localize_key(Some("vs/platform/workspaces/electron-main/workspacesHistoryMainService#clearButtonLabel"), "&&Clear"), &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")], None, cx);
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok((0, _)) = answer.await else { return };
             let _ = workbench.update_in(cx, |workbench, window, cx| {
@@ -411,6 +427,32 @@ impl Workbench {
     pub(super) fn recently_opened_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recently_opened = recently_opened::load(&mut self.shared_storage.lock().unwrap());
         self.update_menubar(window, cx);
+        self.update_dock_documents(cx);
+    }
+
+    /// `macOSRecentDocumentsUpdater`: the Dock's recent documents follow the list 800 ms after its last change, from
+    /// whichever window changed it. The disk is read off the main thread, and AppKit hears only of a changed list.
+    fn update_dock_documents(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let storage = self.shared_storage.clone();
+        let update = cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(DOCK_DOCUMENTS_DELAY).await;
+            let documents = cx.background_executor().spawn(async move {
+                let recent = recently_opened::load(&mut storage.lock().unwrap());
+                recently_opened::dock_documents(&recent, |path| std::fs::metadata(path).ok().map(|metadata| metadata.is_dir()))
+            }).await;
+            cx.update(|cx| {
+                let dock = cx.default_global::<DockDocuments>();
+                if dock.sent.as_ref() != Some(&documents) {
+                    recently_opened::set_dock_documents(&documents);
+                    dock.sent = Some(documents);
+                }
+            });
+        });
+        // A new change cancels the waiting update, as `ThrottledDelayer.trigger` does.
+        cx.default_global::<DockDocuments>().update = Some(update);
     }
 
     /// menubarControl.ts `onDidChangeWindowFocus`: other windows (processes) change the list, so it is read again
@@ -445,13 +487,13 @@ fn recent_pick(entry: &Value, handle: i64, current: Option<&Path>) -> Item {
         Some(kind) if Some(path.as_path()) == current => Some(Button {
             handle: 0,
             codicon: Some("window-active".into()),
-            tooltip: Some(if kind == RecentKind::Workspace { "Workspace Opened in Active Window" } else { "Folder Opened in Active Window" }.into()),
+            tooltip: Some(if kind == RecentKind::Workspace { crate::nls::localize_key(Some("vs/workbench/browser/actions/windowActions#activeOpenedRecentlyOpenedWorkspace"), "Workspace Opened in Active Window").into_owned() } else { crate::nls::localize_key(Some("vs/workbench/browser/actions/windowActions#activeOpenedRecentlyOpenedFolder"), "Folder Opened in Active Window").into_owned() }),
             always_visible: true,
             ..Button::default()
         }),
         Some(_) => None,
     };
-    let button = button.unwrap_or_else(|| Button { handle: 0, codicon: Some("close".into()), tooltip: Some("Remove from Recently Opened".into()), ..Button::default() });
+    let button = button.unwrap_or_else(|| Button { handle: 0, codicon: Some("close".into()), tooltip: Some(crate::nls::localize_key(Some("vs/workbench/browser/actions/windowActions#remove"), "Remove from Recently Opened").into_owned()), ..Button::default() });
     Item {
         handle,
         label: name,

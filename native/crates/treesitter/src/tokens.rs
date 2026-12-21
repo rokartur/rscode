@@ -1,12 +1,14 @@
 //! From captures to tokens, and the token bookkeeping of one model: the parts of treeSitterTokenizationImpl.ts
 //! that need no theme and no text model. Offsets are UTF-8 bytes of the document.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use tree_sitter::Point;
 
 use crate::text::TextSource;
 use crate::token_store::{OffsetRange, TokenQuality, TokenStore, TokenUpdate};
+use crate::tree::merge_regions;
 
 /// `TREESITTER_BASE_SCOPES`: the scope of text no capture covers, per language id.
 pub const TREESITTER_BASE_SCOPES: [(&str, &str); 4] = [
@@ -84,10 +86,8 @@ pub struct ContentChange {
 /// `QueryCapture`: one capture of a highlights query.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QueryCapture {
-    /// The scope the theme matches: the capture name of a VS Code query, the mapped scope of a Zed one.
+    /// The scope the theme matches: the capture name, as VS Code's queries write scopes.
     pub name: Arc<str>,
-    /// The capture name as the query writes it.
-    pub capture_name: Arc<str>,
     pub start_index: usize,
     pub end_index: usize,
     pub start_position: Point,
@@ -102,7 +102,7 @@ pub struct QueryCapture {
 pub struct EndOffsetAndScopes {
     pub end_offset: usize,
     pub scopes: Vec<Arc<str>>,
-    pub bracket: Option<Vec<usize>>,
+    pub bracket: Vec<usize>,
     pub encoded_language_id: u32,
 }
 
@@ -128,22 +128,16 @@ pub fn bracket_indices(capture_name: &str, text: &[u8]) -> Vec<usize> {
 struct Token {
     end_offset: isize,
     scopes: Vec<Arc<str>>,
-    bracket: Option<Vec<isize>>,
+    bracket: Vec<isize>,
     encoded_language_id: u32,
 }
 
-fn brackets(capture: &QueryCapture, start_offset: isize) -> Option<Vec<isize>> {
-    (!capture.bracket_indices.is_empty()).then(|| {
-        capture
-            .bracket_indices
-            .iter()
-            .map(|&index| start_offset + index as isize)
-            .collect()
-    })
-}
-
-fn has_brackets(bracket: &Option<Vec<isize>>) -> bool {
-    bracket.as_ref().is_some_and(|bracket| !bracket.is_empty())
+fn brackets(capture: &QueryCapture, start_offset: isize) -> Vec<isize> {
+    capture
+        .bracket_indices
+        .iter()
+        .map(|&index| start_offset + index as isize)
+        .collect()
 }
 
 /// `_createTokensFromCaptures`: the tokens of `[range_start_offset, range_end_offset)` from its captures in
@@ -166,7 +160,7 @@ pub fn create_tokens_from_captures(
             vec![EndOffsetAndScopes {
                 end_offset: range_length.max(0) as usize,
                 scopes: Vec::new(),
-                bracket: None,
+                bracket: Vec::new(),
                 encoded_language_id,
             }]
         });
@@ -175,214 +169,170 @@ pub fn create_tokens_from_captures(
     let empty_token = || Token {
         end_offset: 0,
         scopes: vec![base_scope.clone()],
-        bracket: None,
+        bracket: Vec::new(),
         encoded_language_id,
     };
-    let mut end_offsets_and_scopes: Vec<Token> =
-        (0..captures.len()).map(|_| empty_token()).collect();
+    let mut tokens: Vec<Token> = (0..captures.len()).map(|_| empty_token()).collect();
     let mut token_index: usize = 0;
-
-    let add_current_token_to_array =
-        |end_offsets_and_scopes: &mut Vec<Token>,
-         token_index: &mut usize,
-         capture: &QueryCapture,
-         start_offset: isize,
-         end_offset: isize,
-         position: Option<usize>| {
-            if let Some(mut position) = position {
-                let old_scopes = end_offsets_and_scopes[position].scopes.clone();
-                let mut old_bracket = end_offsets_and_scopes[position].bracket.clone();
-                let prev_end_offset = if position > 0 {
-                    end_offsets_and_scopes[position - 1].end_offset
-                } else {
-                    0
-                };
-                if prev_end_offset != start_offset {
-                    let mut pre_insert_bracket = None;
-                    if let Some(bracket) =
-                        old_bracket.as_ref().filter(|bracket| !bracket.is_empty())
-                    {
-                        let pre: Vec<isize> = bracket
-                            .iter()
-                            .copied()
-                            .filter(|&offset| offset < start_offset)
-                            .collect();
-                        let post: Vec<isize> = bracket
-                            .iter()
-                            .copied()
-                            .filter(|&offset| offset > end_offset)
-                            .collect();
-                        pre_insert_bracket = (!pre.is_empty()).then_some(pre);
-                        old_bracket = (!post.is_empty()).then_some(post);
-                    }
-                    end_offsets_and_scopes.insert(
-                        position,
-                        Token {
-                            end_offset: start_offset,
-                            scopes: old_scopes.clone(),
-                            bracket: pre_insert_bracket,
-                            encoded_language_id: capture.encoded_language_id,
-                        },
-                    );
-                    position += 1;
-                    end_offsets_and_scopes.push(empty_token());
-                    *token_index += 1;
-                }
-                let mut scopes = old_scopes;
-                scopes.push(capture.name.clone());
-                end_offsets_and_scopes.insert(
-                    position,
-                    Token {
-                        end_offset,
-                        scopes,
-                        bracket: brackets(capture, start_offset),
-                        encoded_language_id: capture.encoded_language_id,
-                    },
-                );
-                end_offsets_and_scopes[*token_index].bracket = old_bracket;
-            } else {
-                end_offsets_and_scopes[*token_index] = Token {
-                    end_offset,
-                    scopes: vec![base_scope.clone(), capture.name.clone()],
-                    bracket: brackets(capture, start_offset),
-                    encoded_language_id: capture.encoded_language_id,
-                };
-            }
-            *token_index += 1;
-        };
 
     for (capture_index, capture) in captures.iter().enumerate() {
         let node_start = capture.start_index as isize;
         let node_end = capture.end_index as isize;
-        let token_end_index = if node_end < range_end_offset {
-            if node_end < range_start_offset {
-                range_start_offset
-            } else {
-                node_end
-            }
-        } else {
-            range_end_offset
-        };
-        let token_start_index = if node_start < range_start_offset {
-            range_start_offset
-        } else {
-            node_start
-        };
+        let token_end_index = if node_end >= range_end_offset { range_end_offset } else { node_end.max(range_start_offset) };
+        let token_start_index = node_start.max(range_start_offset);
 
         let end_offset = token_end_index - range_start_offset;
 
         let current_token_length = token_end_index - token_start_index;
         let previous_end_offset = if capture_index > 0 {
-            end_offsets_and_scopes[token_index.saturating_sub(1)].end_offset
+            tokens[token_index.saturating_sub(1)].end_offset
         } else {
             token_start_index - range_start_offset - 1
         };
         let start_offset = end_offset - current_token_length;
         if previous_end_offset >= 0 && previous_end_offset < start_offset {
-            end_offsets_and_scopes[token_index] = Token {
+            tokens[token_index] = Token {
                 end_offset: start_offset,
                 scopes: vec![base_scope.clone()],
-                bracket: None,
+                bracket: Vec::new(),
                 encoded_language_id,
             };
             token_index += 1;
-            end_offsets_and_scopes.push(empty_token());
+            tokens.push(empty_token());
         }
 
         if current_token_length < 0 {
             continue;
         }
 
-        if previous_end_offset >= end_offset {
-            let mut within_token_index = token_index as isize - 1;
-            let mut previous_token_end_offset =
-                end_offsets_and_scopes[within_token_index as usize].end_offset;
-            let mut previous_token_start_offset = if within_token_index >= 2 {
-                end_offsets_and_scopes[within_token_index as usize - 1].end_offset
+        if previous_end_offset < end_offset {
+            add_current_token(&mut tokens, &mut token_index, capture, start_offset, end_offset, None, &empty_token, base_scope);
+            continue;
+        }
+        let mut within_token_index = token_index as isize - 1;
+        let mut previous_token_end_offset = tokens[within_token_index as usize].end_offset;
+        let mut previous_token_start_offset = if within_token_index >= 2 {
+            tokens[within_token_index as usize - 1].end_offset
+        } else {
+            0
+        };
+        loop {
+            if previous_token_start_offset + current_token_length == previous_token_end_offset {
+                if previous_token_start_offset == start_offset {
+                    let within = &mut tokens[within_token_index as usize];
+                    within.scopes.push(capture.name.clone());
+                    if within.bracket.is_empty() {
+                        within.bracket = brackets(capture, start_offset);
+                    }
+                }
+            } else if previous_token_start_offset <= start_offset {
+                add_current_token(&mut tokens, &mut token_index, capture, start_offset, end_offset, Some(within_token_index as usize), &empty_token, base_scope);
+                break;
+            }
+            within_token_index -= 1;
+            previous_token_start_offset = if within_token_index >= 1 {
+                tokens[within_token_index as usize - 1].end_offset
             } else {
                 0
             };
-            loop {
-                if previous_token_start_offset + current_token_length == previous_token_end_offset {
-                    if previous_token_start_offset == start_offset {
-                        let within = &mut end_offsets_and_scopes[within_token_index as usize];
-                        within.scopes.push(capture.name.clone());
-                        if !has_brackets(&within.bracket) {
-                            within.bracket = brackets(capture, start_offset);
-                        }
-                    }
-                } else if previous_token_start_offset <= start_offset {
-                    add_current_token_to_array(
-                        &mut end_offsets_and_scopes,
-                        &mut token_index,
-                        capture,
-                        start_offset,
-                        end_offset,
-                        Some(within_token_index as usize),
-                    );
-                    break;
-                }
-                within_token_index -= 1;
-                previous_token_start_offset = if within_token_index >= 1 {
-                    end_offsets_and_scopes[within_token_index as usize - 1].end_offset
-                } else {
-                    0
-                };
-                previous_token_end_offset = if within_token_index >= 0 {
-                    end_offsets_and_scopes[within_token_index as usize].end_offset
-                } else {
-                    0
-                };
-                if previous_token_end_offset <= start_offset {
-                    break;
-                }
+            previous_token_end_offset = if within_token_index >= 0 {
+                tokens[within_token_index as usize].end_offset
+            } else {
+                0
+            };
+            if previous_token_end_offset <= start_offset {
+                break;
             }
-        } else {
-            add_current_token_to_array(
-                &mut end_offsets_and_scopes,
-                &mut token_index,
-                capture,
-                start_offset,
-                end_offset,
-                None,
-            );
         }
     }
 
-    let last_end_offset = end_offsets_and_scopes[token_index.saturating_sub(1)].end_offset;
-    if last_end_offset < range_length && range_length - last_end_offset > 0 {
-        end_offsets_and_scopes.push(empty_token());
-        let scopes = std::mem::take(&mut end_offsets_and_scopes[token_index].scopes);
-        end_offsets_and_scopes[token_index] = Token {
+    let last_end_offset = tokens[token_index.saturating_sub(1)].end_offset;
+    if last_end_offset < range_length {
+        tokens.push(empty_token());
+        let scopes = std::mem::take(&mut tokens[token_index].scopes);
+        tokens[token_index] = Token {
             end_offset: range_length,
             scopes,
-            bracket: None,
+            bracket: Vec::new(),
             encoded_language_id,
         };
     }
-    if let Some(end) = end_offsets_and_scopes
+    if let Some(end) = tokens
         .iter()
         .enumerate()
         .position(|(index, token)| token.end_offset == 0 && index != 0)
     {
-        end_offsets_and_scopes.truncate(end);
+        tokens.truncate(end);
     }
     Some(
-        end_offsets_and_scopes
+        tokens
             .into_iter()
             .map(|token| EndOffsetAndScopes {
                 end_offset: token.end_offset.max(0) as usize,
                 scopes: token.scopes,
-                bracket: token.bracket.map(|bracket| {
-                    bracket
-                        .into_iter()
-                        .map(|offset| offset.max(0) as usize)
-                        .collect()
-                }),
+                bracket: token.bracket.into_iter().map(|offset| offset.max(0) as usize).collect(),
                 encoded_language_id: token.encoded_language_id,
             })
             .collect(),
     )
+}
+
+/// `addCurrentTokenToArray` of `_createTokensFromCaptures`: the capture's token at `position`, splitting the token
+/// it lies in, else at the next index.
+fn add_current_token(
+    tokens: &mut Vec<Token>,
+    token_index: &mut usize,
+    capture: &QueryCapture,
+    start_offset: isize,
+    end_offset: isize,
+    position: Option<usize>,
+    empty_token: &dyn Fn() -> Token,
+    base_scope: &Arc<str>,
+) {
+    let Some(mut position) = position else {
+        tokens[*token_index] = Token {
+            end_offset,
+            scopes: vec![base_scope.clone(), capture.name.clone()],
+            bracket: brackets(capture, start_offset),
+            encoded_language_id: capture.encoded_language_id,
+        };
+        *token_index += 1;
+        return;
+    };
+    let old_scopes = tokens[position].scopes.clone();
+    let mut old_bracket = tokens[position].bracket.clone();
+    let prev_end_offset = if position > 0 { tokens[position - 1].end_offset } else { 0 };
+    if prev_end_offset != start_offset {
+        let pre_insert_bracket: Vec<isize> = old_bracket.iter().copied().filter(|&offset| offset < start_offset).collect();
+        if !old_bracket.is_empty() {
+            old_bracket.retain(|&offset| offset > end_offset);
+        }
+        tokens.insert(
+            position,
+            Token {
+                end_offset: start_offset,
+                scopes: old_scopes.clone(),
+                bracket: pre_insert_bracket,
+                encoded_language_id: capture.encoded_language_id,
+            },
+        );
+        position += 1;
+        tokens.push(empty_token());
+        *token_index += 1;
+    }
+    let mut scopes = old_scopes;
+    scopes.push(capture.name.clone());
+    tokens.insert(
+        position,
+        Token {
+            end_offset,
+            scopes,
+            bracket: brackets(capture, start_offset),
+            encoded_language_id: capture.encoded_language_id,
+        },
+    );
+    tokens[*token_index].bracket = old_bracket;
+    *token_index += 1;
 }
 
 /// The metadata half of `_tokenizeCapturesWithMetadata`: `find_metadata(scopes, encoded language id, has
@@ -395,14 +345,7 @@ pub fn tokens_with_metadata(
         .iter()
         .map(|token| EndOffsetToken {
             end_offset: token.end_offset,
-            metadata: find_metadata(
-                &token.scopes,
-                token.encoded_language_id,
-                token
-                    .bracket
-                    .as_ref()
-                    .is_some_and(|bracket| !bracket.is_empty()),
-            ),
+            metadata: find_metadata(&token.scopes, token.encoded_language_id, !token.bracket.is_empty()),
         })
         .collect()
 }
@@ -441,14 +384,6 @@ pub fn range_tokens_as_updates(
     updates
 }
 
-/// `_endOffsetTokensToUint32Array`: end offset and metadata, two numbers per token.
-pub fn end_offset_tokens_to_array(tokens: &[EndOffsetToken]) -> Vec<u32> {
-    tokens
-        .iter()
-        .flat_map(|token| [token.end_offset as u32, token.metadata])
-        .collect()
-}
-
 /// `getLineFirstNonWhitespaceColumn`: the 1-based column of the first character that is not a space or a tab,
 /// 0 for a blank line.
 fn first_non_whitespace_column(line: &str) -> usize {
@@ -477,50 +412,6 @@ pub fn find_likely_relevant_lines(text: &dyn TextSource, row: usize) -> Vec<Stri
     }
     likely_relevant_lines.reverse();
     likely_relevant_lines
-}
-
-/// The per-line split of `_guessTokensForLinesContent`: tokens over `lines` joined by an `eol_length` line
-/// break, as end offset and metadata pairs per line.
-pub fn split_tokens_by_line(
-    tokens: &[EndOffsetToken],
-    lines: &[&str],
-    eol_length: usize,
-) -> Vec<Vec<u32>> {
-    let mut tokens_by_line = Vec::with_capacity(lines.len());
-    let mut tokens_index = 0;
-    let mut token_start_offset = 0;
-    let mut line_start_offset = 0;
-    for line in lines {
-        let mut tokens_for_line = Vec::new();
-        let mut move_to_next_line = false;
-        let mut j = tokens_index;
-        while !move_to_next_line && j < tokens.len() {
-            let token = tokens[j];
-            let line_adjusted_end_offset = token.end_offset as isize - line_start_offset as isize;
-            let line_adjusted_start_offset =
-                token_start_offset as isize - line_start_offset as isize;
-            if line_adjusted_end_offset <= line.len() as isize {
-                tokens_for_line.push(EndOffsetToken {
-                    end_offset: line_adjusted_end_offset.max(0) as usize,
-                    metadata: token.metadata,
-                });
-                tokens_index += 1;
-            } else if line_adjusted_start_offset < line.len() as isize {
-                tokens_for_line.push(EndOffsetToken {
-                    end_offset: line.len(),
-                    metadata: token.metadata,
-                });
-                move_to_next_line = true;
-            } else {
-                move_to_next_line = true;
-            }
-            token_start_offset = token.end_offset;
-            j += 1;
-        }
-        tokens_by_line.push(end_offset_tokens_to_array(&tokens_for_line));
-        line_start_offset += line.len() + eol_length;
-    }
-    tokens_by_line
 }
 
 /// The chunking of `_handleTreeUpdate`: changed ranges cut into pieces of at most `CHUNK_SIZE_LINES` lines,
@@ -620,6 +511,9 @@ pub struct TokensUpdate {
 #[derive(Clone, Debug)]
 pub struct TreeSitterTokens {
     token_store: TokenStore,
+    /// The ranges marked for refresh that no update has replaced since, sorted and apart. Their tokens count as
+    /// `TokenQuality::None` whatever the store holds, where upstream writes that on each leaf of the range.
+    stale: Vec<Range<usize>>,
     accurate_version: u64,
     guess_version: u64,
 }
@@ -638,21 +532,10 @@ impl TreeSitterTokens {
         );
         TreeSitterTokens {
             token_store,
+            stale: Vec::new(),
             accurate_version: version_id,
             guess_version: version_id,
         }
-    }
-
-    pub fn token_store(&self) -> &TokenStore {
-        &self.token_store
-    }
-
-    pub fn accurate_version(&self) -> u64 {
-        self.accurate_version
-    }
-
-    pub fn guess_version(&self) -> u64 {
-        self.guess_version
     }
 
     /// `handleContentChanged`: an insert grows the token before it, a delete removes the deleted tokens, both
@@ -666,40 +549,37 @@ impl TreeSitterTokens {
         self.guess_version = version_id;
         self.token_store.set_text_length(text_length);
         for change in changes {
-            let text_length = change.text.len();
-            if text_length > change.range_length {
-                let offset = if change.range_offset > 0 {
-                    change.range_offset - 1
-                } else {
-                    change.range_offset
-                };
+            let inserted_length = change.text.len();
+            if inserted_length > change.range_length {
+                let offset = change.range_offset.saturating_sub(1);
                 let old_token = self.token_store.get_token_at(offset);
                 let new_token = match old_token {
                     Some(old_token) => {
                         self.token_store.mark_for_refresh(
                             offset,
-                            change.range_offset + text_length.max(change.range_length),
+                            change.range_offset + inserted_length.max(change.range_length),
                         );
                         TokenUpdate {
                             start_offset_inclusive: old_token.start_offset_inclusive,
-                            length: old_token.length + text_length - change.range_length,
+                            length: old_token.length + inserted_length - change.range_length,
                             token: old_token.token,
                         }
                     }
                     None => TokenUpdate {
                         start_offset_inclusive: offset,
-                        length: text_length,
+                        length: inserted_length,
                         token: 0,
                     },
                 };
-                self.token_store.update(
+                self.update_store(
                     old_token.map_or(0, |token| token.length),
                     &[new_token],
                     TokenQuality::EditGuess,
                 );
-            } else if text_length < change.range_length {
-                self.token_store
-                    .delete(change.range_length - text_length, change.range_offset);
+            } else if inserted_length < change.range_length {
+                let deleted = change.range_length - inserted_length;
+                self.replace_stale(change.range_offset, deleted, 0);
+                self.token_store.delete(deleted, change.range_offset);
             }
         }
     }
@@ -719,22 +599,49 @@ impl TreeSitterTokens {
                 }
                 _ => update.old_range_length.unwrap_or(0),
             };
-            self.token_store
-                .update(old_range_length, &update.new_tokens, token_quality);
+            self.update_store(old_range_length, &update.new_tokens, token_quality);
         }
     }
 
+    /// `TokenStore::update`, whose tokens are of their own quality and so leave the stale ranges.
+    fn update_store(&mut self, length: usize, tokens: &[TokenUpdate], token_quality: TokenQuality) {
+        if let (Some(first), Some(last)) = (tokens.first(), tokens.last()) {
+            let start = first.start_offset_inclusive;
+            self.replace_stale(start, length, last.start_offset_inclusive + last.length - start);
+        }
+        self.token_store.update(length, tokens, token_quality);
+    }
+
+    /// The stale ranges after the `removed` bytes at `offset` became `inserted` bytes that are not stale.
+    fn replace_stale(&mut self, offset: usize, removed: usize, inserted: usize) {
+        let end = offset + removed;
+        let mut stale = Vec::with_capacity(self.stale.len() + 1);
+        for range in std::mem::take(&mut self.stale) {
+            if range.start < offset {
+                stale.push(range.start..range.end.min(offset));
+            }
+            if range.end > end {
+                stale.push(range.start.max(end) - removed + inserted..range.end - removed + inserted);
+            }
+        }
+        self.stale = stale;
+    }
+
+    /// `_markForRefresh`. The range joins a short list instead of a walk over its leaves on the thread that draws
+    /// (port/notes.md "Tree-sitter core"); an empty one marks the leaf around it, as upstream.
     pub fn mark_for_refresh(&mut self, start_offset: usize, end_offset: usize) {
-        self.token_store.mark_for_refresh(start_offset, end_offset);
+        if start_offset == end_offset {
+            return self.token_store.mark_for_refresh(start_offset, end_offset);
+        }
+        self.stale.push(start_offset..end_offset);
+        self.stale = merge_regions(std::mem::take(&mut self.stale));
     }
 
     /// `hasTokens`: without a range, or with every guess resolved, always; else whether the range is accurate.
     pub fn has_tokens(&self, accurate_for_range: Option<(usize, usize)>) -> bool {
         match accurate_for_range {
             Some((start_offset, end_offset)) if self.guess_version != self.accurate_version => {
-                !self
-                    .token_store
-                    .range_needs_refresh(start_offset, end_offset)
+                self.range_has_tokens(start_offset, end_offset, TokenQuality::Accurate)
             }
             _ => true,
         }
@@ -747,8 +654,11 @@ impl TreeSitterTokens {
         end_offset: usize,
         minimum_token_quality: TokenQuality,
     ) -> bool {
-        self.token_store
-            .range_has_tokens(start_offset, end_offset, minimum_token_quality)
+        let stale = |range: &Range<usize>| range.start < end_offset && range.end > start_offset;
+        (minimum_token_quality == TokenQuality::None || !self.stale.iter().any(stale))
+            && self
+                .token_store
+                .range_has_tokens(start_offset, end_offset, minimum_token_quality)
     }
 
     /// `getTokens`: the tokens of the line between the offsets as end offset in the line and metadata pairs.
@@ -766,7 +676,18 @@ impl TreeSitterTokens {
     }
 
     pub fn get_needs_refresh(&self) -> Vec<OffsetRange> {
-        self.token_store.get_needs_refresh()
+        let inaccurate = self.token_store.get_needs_refresh();
+        if self.stale.is_empty() {
+            return inaccurate;
+        }
+        let inaccurate = inaccurate.iter().map(|range| range.start_offset..range.end_offset);
+        merge_regions(inaccurate.chain(self.stale.iter().cloned()).collect())
+            .into_iter()
+            .map(|range| OffsetRange {
+                start_offset: range.start,
+                end_offset: range.end,
+            })
+            .collect()
     }
 }
 

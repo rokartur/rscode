@@ -29,7 +29,7 @@ const STATUS_INFO: u8 = 1;
 const STATUS_WARNING: u8 = 2;
 const STATUS_ERROR: u8 = 3;
 
-fn task_status(severity: u8, icon: &'static str, tooltip: &'static str) -> TerminalStatus {
+fn task_status(severity: u8, icon: &'static str, tooltip: std::borrow::Cow<'static, str>) -> TerminalStatus {
     TerminalStatus { id: TASK_STATUS, severity, icon: Some(icon), tooltip: Some(tooltip) }
 }
 
@@ -47,7 +47,7 @@ const PANEL_NEW: u64 = 3;
 /// or it closes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum WaitOnExit {
-    Message(&'static str),
+    Message { key: &'static str, english: &'static str },
     Wait,
     Close,
 }
@@ -58,10 +58,10 @@ fn wait_on_exit(presentation: &Value, is_background: bool) -> WaitOnExit {
     let reveal = presentation["reveal"].as_u64().unwrap_or(REVEAL_ALWAYS);
     if close != Some(true) && (reveal != REVEAL_NEVER || !is_background || close == Some(false)) {
         if presentation["panel"].as_u64() == Some(PANEL_NEW) {
-            return WaitOnExit::Message("Press any key to close the terminal.");
+            return WaitOnExit::Message { key: "vs/workbench/contrib/tasks/browser/terminalTaskSystem#closeTerminal", english: "Press any key to close the terminal." };
         }
         if presentation["showReuseMessage"] != false {
-            return WaitOnExit::Message("Terminal will be reused by tasks, press any key to close it.");
+            return WaitOnExit::Message { key: "vs/workbench/contrib/tasks/browser/terminalTaskSystem#reuseTerminal", english: "Terminal will be reused by tasks, press any key to close it." };
         }
         return WaitOnExit::Wait;
     }
@@ -98,6 +98,9 @@ pub struct TaskService {
     /// debugTaskRunner.ts `inactivePromise` by task id: told `false` when the task goes inactive, `true` when its
     /// process ends without an exit code; dropped when it ends with one.
     inactive_waiters: HashMap<String, Vec<oneshot::Sender<bool>>>,
+    /// mainThreadTask.ts `_requestedExecutions`: the executions `$executeTask` asked for whose run has not settled, by
+    /// task id; true once `$terminateTask` asked to end one before it was active.
+    requested: HashMap<String, bool>,
 }
 
 /// `ITerminalData`: the `presentation.group` the terminal was created for and the `waitOnExit` of its last task.
@@ -210,14 +213,15 @@ impl Workbench {
         self.tasks.active.iter().map(|active| active.task.clone()).collect()
     }
 
-    /// abstractTaskService.ts `_vetoRemoveFolders`: the running tasks of `folders`.
+    /// abstractTaskService.ts `_vetoRemoveFolders`: the running tasks of `folders` (`resources.isEqual`, path case kept
+    /// on every platform).
     fn running_tasks_in_folders(&self, folders: &[PathBuf]) -> Vec<Task> {
-        let in_folders = |task: &Task| task.workspace_folder.as_ref().is_some_and(|root| folders.iter().any(|folder| super::workspace_editing::same_path(folder, root)));
+        let in_folders = |task: &Task| task.workspace_folder.as_ref().is_some_and(|root| folders.contains(root));
         self.running_tasks().into_iter().filter(in_folders).collect()
     }
 
     pub(super) fn task_remove_folders_vetoes(&self, folders: &[PathBuf]) -> Vec<String> {
-        self.running_tasks_in_folders(folders).iter().map(|task| format!("The task '{}' is running.", task.label)).collect()
+        self.running_tasks_in_folders(folders).iter().map(|task| crate::nls::localize_args("vs/workbench/contrib/tasks/browser/abstractTaskService#taskRunningRemovingFolder", "The task '{0}' is running.", &[&task.label])).collect()
     }
 
     pub(super) fn terminate_tasks_in_folders(&mut self, folders: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
@@ -267,16 +271,22 @@ impl Workbench {
                     let id = value["id"].as_str().unwrap_or_default().to_owned();
                     let task_type = value["type"].as_str().map(str::to_owned);
                     let fetched = self.fetch_tasks(task_type, cx);
+                    // Tracked before the task is found, since a termination can arrive meanwhile.
+                    if execute {
+                        self.tasks.requested.insert(id.clone(), false);
+                    }
                     let (reply, receiver) = oneshot::channel();
                     cx.spawn_in(window, async move |workbench, cx| {
                         let tasks = fetched.await.unwrap_or_default();
                         let Some(task) = tasks.into_iter().find(|task| task.id == id) else {
+                            let _ = workbench.update(cx, |workbench, _| workbench.tasks.requested.remove(&id));
                             let _ = reply.send(Err(crate::commands::error_value("Task not found")));
                             return;
                         };
                         let _ = reply.send(Ok(json!({ "id": id, "task": task.to_dto() })));
-                        if execute {
-                            let _ = workbench.update_in(cx, |workbench, window, cx| drop(workbench.run_task(task, window, cx)));
+                        if execute && let Ok(ran) = workbench.update_in(cx, |workbench, window, cx| workbench.run_task(task, window, cx)) {
+                            let _ = ran.await;
+                            let _ = workbench.update(cx, |workbench, _| workbench.tasks.requested.remove(&id));
                         }
                     })
                     .detach();
@@ -286,7 +296,14 @@ impl Workbench {
                 let result = json!({ "id": task.id, "task": task.to_dto() });
                 self.tasks.known.insert(task.id.clone(), task.clone());
                 if execute {
-                    drop(self.run_task(task, window, cx));
+                    let id = task.id.clone();
+                    self.tasks.requested.insert(id.clone(), false);
+                    let ran = self.run_task(task, window, cx);
+                    cx.spawn(async move |workbench, cx| {
+                        let _ = ran.await;
+                        let _ = workbench.update(cx, |workbench, _| workbench.tasks.requested.remove(&id));
+                    })
+                    .detach();
                 }
                 Outcome::Ready(Ok(result))
             }
@@ -300,7 +317,14 @@ impl Workbench {
             "$terminateTask" => {
                 let id = arg(0).as_str().unwrap_or_default().to_owned();
                 let Some(terminal) = self.tasks.active.iter().find(|active| active.task.id == id).map(|active| active.terminal) else {
-                    return Outcome::error("Task to terminate not found");
+                    // A task that has not started yet stops as soon as its terminal is attached.
+                    return match self.tasks.requested.get_mut(&id) {
+                        Some(terminate) => {
+                            *terminate = true;
+                            Outcome::done()
+                        }
+                        None => Outcome::error("Task to terminate not found"),
+                    };
                 };
                 self.kill_terminal(terminal, window, cx);
                 Outcome::done()
@@ -329,8 +353,11 @@ impl Workbench {
         self.tasks.definitions.iter().filter(|definition| enabled(&definition.when)).map(|definition| definition.task_type.clone()).collect()
     }
 
-    pub(super) fn task_context(&self, context: &mut HashMap<String, Value>) {
+    pub(super) fn task_context(&self, context: &mut crate::contextkey::KeyContext) {
         context.insert("taskCommandsRegistered".into(), Value::Bool(self.tasks.commands_registered));
+        // tasks.ts `TASK_RUNNING_STATE`: taskService.ts sets it from `isActiveSync`, which asks whether any active
+        // task holds a terminal; the port's active tasks all run in one.
+        context.insert("taskRunning".into(), Value::Bool(!self.tasks.active.is_empty()));
         for (key, supported) in ["customExecutionSupported", "shellExecutionSupported", "processExecutionSupported"].into_iter().zip(self.tasks.supported_executions) {
             if let Some(supported) = supported {
                 context.insert(key.into(), Value::Bool(supported));
@@ -394,15 +421,25 @@ impl Workbench {
     }
 
 
-    /// tasks.json of each folder through the configuration service (`.vscode/` and `.vsrustium/`), then
+    /// tasks.json of each folder through the configuration service (`.vscode/` and `.rscode/`), then
+    /// `_computeWorkspaceFileTasks`: the workspace file under its first folder, then
     /// `_computeUserTasks`: the profile's tasks.json in the first folder, or the user home in an empty window.
     pub(super) fn configured_tasks(&mut self) -> Vec<Task> {
+        let workspace_file = self.workspace().and_then(|workspace| workspace.file.clone());
         let folders: Vec<PathBuf> = self.workspace().map(|workspace| workspace.folders.iter().filter_map(|folder| folder.local_path()).map(Path::to_path_buf).collect()).unwrap_or_default();
         let mut tasks = Vec::new();
         for folder in &folders {
             let inspected = self.settings.lock().unwrap().configuration.inspect("tasks", &config::configuration::Overrides { resource: Some(folder), override_identifier: None });
-            let Some(config) = inspected.workspace_folder.value.or(inspected.workspace.value) else { continue };
+            // In a multi-root workspace, read only each folder's own tasks.json here and parse workspace-file tasks once below.
+            let config = if workspace_file.is_some() { inspected.workspace_folder.value } else { inspected.workspace_folder.value.or(inspected.workspace.value) };
+            let Some(config) = config else { continue };
             tasks.extend(self.parse_configured_tasks(&config, folder, folder.clone()));
+        }
+        if let Some(workspace_file) = workspace_file {
+            let workspace_config = self.settings.lock().unwrap().configuration.inspect("tasks", &Default::default()).workspace.value;
+            if let (Some(config), Some(folder)) = (workspace_config, folders.first()) {
+                tasks.extend(self.parse_configured_tasks(&config, folder, workspace_file));
+            }
         }
         let user_folder = folders.first().cloned().or_else(std::env::home_dir);
         let user_config = self.settings.lock().unwrap().configuration.inspect("tasks", &Default::default()).user_local.value;
@@ -526,7 +563,7 @@ impl Workbench {
         // `resolveVariablesFromSet`: the command, args and options of a shell or process task.
         let execution = match custom {
             true => execution,
-            false => match self.resolve_variables(&execution, task.workspace_folder.clone()) {
+            false => match self.resolve_variables(&execution, self.task_folder(&task)) {
                 Ok(resolved) => resolved,
                 Err(message) => {
                     self.notify_error(message);
@@ -539,7 +576,7 @@ impl Workbench {
             true => {
                 let launch = ShellLaunchConfig { name: Some(task.name.clone()), extension_pty: true, is_feature_terminal: true, cwd: self.terminal_initial_cwd(), ..Default::default() };
                 // A custom execution's `initialText` is the message alone, written with `writeln`.
-                let echo = (task.presentation["echo"] != false).then(|| format!("{}\r\n", format_message_for_terminal(&format!("Executing task: {}", task.label))));
+                let echo = (task.presentation["echo"] != false).then(|| format!("{}\r\n", format_message_for_terminal(&crate::nls::localize_args("vs/workbench/contrib/tasks/browser/terminalTaskSystem#task.executing", "Executing task: {0}", &[&task.label]))));
                 (launch, echo.unwrap_or_default())
             }
             false => self.task_launch_config(&task, &execution),
@@ -594,7 +631,7 @@ impl Workbench {
         }
         let execution_dto = json!({ "id": task.id, "task": task.to_dto() });
         // `resolvedDefinition`: the definition with its variables resolved, as the custom execution callback sees it.
-        let resolved_definition = self.resolve_variables(&task.definition, task.workspace_folder.clone()).unwrap_or_else(|_| task.definition.clone());
+        let resolved_definition = self.resolve_variables(&task.definition, self.task_folder(&task)).unwrap_or_else(|_| task.definition.clone());
         self.host.send("ExtHostTask", "$onDidStartTask", vec![execution_dto.clone(), json!(terminal), resolved_definition, json!(start_id)]);
         let pid = self.terminal_view.instance(terminal).and_then(|instance| instance.pid);
         if let Some(pid) = pid {
@@ -616,6 +653,11 @@ impl Workbench {
             instance.add_status(TerminalStatus { id: TASK_STATUS, severity: STATUS_INFO, icon: None, tooltip: None });
         }
         self.task_status_active(terminal, has_collector);
+        // terminalTaskSystem.ts `_attachTerminal`: a termination requested before the terminal was attached.
+        let id = &self.tasks.active.last().expect("pushed above").task.id;
+        if self.tasks.requested.get(id) == Some(&true) {
+            self.kill_terminal(terminal, window, cx);
+        }
     }
 
     /// `_handleInstancePolicy`: the task's terminal shows, then the newest or oldest instance restarts, nothing
@@ -629,7 +671,7 @@ impl Workbench {
             Some("terminateNewest") => self.restart_task_instance(task, newest, window, cx),
             Some("terminateOldest") => self.restart_task_instance(task, terminals[0], window, cx),
             Some("silent") => {}
-            Some("warn") => self.notify_warning("The instance limit for this task has been reached."),
+            Some("warn") => self.notify_warning(crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/abstractTaskService#TaskSystem.InstancePolicy.warn"), "The instance limit for this task has been reached.")),
             _ => self.show_instance_picker(task, terminals, window, cx),
         }
     }
@@ -640,6 +682,11 @@ impl Workbench {
         drop(self.run_task(task.clone(), window, cx));
     }
 
+    /// terminalTaskSystem.ts `_executeCommand`: the task's folder, else `folders[0]` of any scheme.
+    fn task_folder(&self, task: &Task) -> Option<PathBuf> {
+        task.workspace_folder.clone().or_else(|| Some(self.workspace()?.folders.first()?.fs_path().to_path_buf()))
+    }
+
     /// What `configurationResolverService.resolveAsync` reads: the folders, `folder` for `${workspaceFolder}`, the
     /// active editor's file and cursor.
     pub(super) fn variable_context(&self, folder: Option<PathBuf>) -> crate::variables::VariableContext {
@@ -647,9 +694,7 @@ impl Workbench {
         let active = self.editors.active().filter(|editor| editor.document().scheme == "file");
         let cursor = active.map(|editor| editor.selections[0].head);
         crate::variables::VariableContext {
-            // terminal.sendSequence.contribution.ts `getLastActiveWorkspaceRoot(Schemas.file)`: the default folder is a
-            // `file` folder; a folder of another scheme is not the local directory at its path.
-            folder: folder.or_else(|| self.workspace()?.folders.iter().find_map(|folder| folder.local_path().map(Path::to_path_buf))),
+            folder,
             folders,
             file: active.map(|editor| editor.document().path.clone()),
             line_number: cursor.map(|position| position.line as u32 + 1),
@@ -702,8 +747,9 @@ impl Workbench {
             // `needsFolderQualification`: a .code-workspace names the folder.
             let folder = self.workspace().filter(|workspace| workspace.file.is_some()).and(task.workspace_folder.as_deref()).and_then(Path::file_name);
             match folder {
-                Some(folder) => format!("Executing task in folder {}: {echo}", folder.to_string_lossy()),
-                None => format!("Executing task: {echo}"),
+                Some(folder) => crate::nls::localize_args("vs/workbench/contrib/tasks/browser/terminalTaskSystem#task.executingInFolder", "Executing task in folder {0}: {1}", &[&folder.to_string_lossy(), &echo]),
+                None if command_line_info.is_some() => crate::nls::localize_args("vs/workbench/contrib/tasks/browser/terminalTaskSystem#task.executing.shellIntegration", "Executing task: {0}", &[&echo]),
+                None => crate::nls::localize_args("vs/workbench/contrib/tasks/browser/terminalTaskSystem#task.executing.shell-integration", "Executing task: {0}", &[&echo]),
             }
         });
         let initial_text = crate::terminal::task_initial_text(&cwd, message.as_deref(), command_line_info.as_deref());
@@ -722,7 +768,7 @@ impl Workbench {
 
     /// The task's problem matchers by name or inline, `None` without any.
     fn task_collector(&self, task: &Task) -> Option<ProblemCollector> {
-        let folder = task.workspace_folder.as_ref().map(|folder| folder.to_string_lossy().into_owned());
+        let folder = self.task_folder(task).map(|folder| folder.to_string_lossy().into_owned());
         let mut matchers = Vec::new();
         for reference in &task.problem_matchers {
             let matcher = match reference {
@@ -735,7 +781,7 @@ impl Workbench {
                 }
             };
             let Some(mut matcher) = matcher else {
-                self.log_task_error(&format!("Problem matcher {reference} can't be resolved. The matcher will be ignored"));
+                self.log_task_error(&crate::nls::localize_args("vs/workbench/contrib/tasks/browser/terminalTaskSystem#unknownProblemMatcher", "Problem matcher {0} can't be resolved. The matcher will be ignored", &[&reference.to_string()]));
                 continue;
             };
             if let (Some(prefix), Some(folder)) = (&matcher.file_prefix, &folder) {
@@ -744,6 +790,11 @@ impl Workbench {
             matchers.push(matcher);
         }
         (!matchers.is_empty()).then(|| ProblemCollector::new(matchers, &WorkbenchMarkers(self)))
+    }
+
+    /// Whether terminal `terminal` runs a task, whose output its problem matchers read.
+    pub(super) fn runs_task(&self, terminal: u32) -> bool {
+        self.tasks.active.iter().any(|active| active.terminal == terminal)
     }
 
     /// Task terminal output for its problem collector.
@@ -789,7 +840,7 @@ impl Workbench {
         instance.remove_status(TASK_STATUS);
         if has_collector || single_run {
             // terminalStatusList.ts `_applyAnimationSetting`: without animation the spinner is a play icon.
-            instance.add_status(task_status(STATUS_INFO, if animate { "loading~spin" } else { "play" }, "Task is running"));
+            instance.add_status(task_status(STATUS_INFO, if animate { "loading~spin" } else { "play" }, crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskTerminalStatus#taskTerminalStatus.active"), "Task is running")));
         }
     }
 
@@ -798,10 +849,10 @@ impl Workbench {
         let Some(instance) = self.terminal_view.instance_mut(terminal) else { return };
         instance.remove_status(TASK_STATUS);
         let status = match collector.max_severity {
-            _ if collector.number_of_matches == 0 => task_status(STATUS_INFO, "check", "Task succeeded and waiting..."),
-            Some(SEVERITY_ERROR) => task_status(STATUS_ERROR, "error", "Task has errors and is waiting..."),
-            Some(SEVERITY_WARNING) => task_status(STATUS_WARNING, "warning", "Task has warnings and is waiting..."),
-            Some(SEVERITY_INFO) => task_status(STATUS_INFO, "info", "Task has infos and is waiting..."),
+            _ if collector.number_of_matches == 0 => task_status(STATUS_INFO, "check", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskTerminalStatus#taskTerminalStatus.succeededInactive"), "Task succeeded and waiting...")),
+            Some(SEVERITY_ERROR) => task_status(STATUS_ERROR, "error", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskTerminalStatus#taskTerminalStatus.errorsInactive"), "Task has errors and is waiting...")),
+            Some(SEVERITY_WARNING) => task_status(STATUS_WARNING, "warning", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskTerminalStatus#taskTerminalStatus.warningsInactive"), "Task has warnings and is waiting...")),
+            Some(SEVERITY_INFO) => task_status(STATUS_INFO, "info", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskTerminalStatus#taskTerminalStatus.infosInactive"), "Task has infos and is waiting...")),
             _ => return,
         };
         instance.add_status(status);
@@ -816,11 +867,11 @@ impl Workbench {
                 instance.statuses.clear();
                 return;
             }
-            (Some(0), None | Some(..SEVERITY_WARNING)) => task_status(STATUS_INFO, "check", "Task succeeded"),
-            (Some(code), _) if code != 0 => task_status(STATUS_ERROR, "error", "Task has errors"),
-            (_, Some(SEVERITY_ERROR)) => task_status(STATUS_ERROR, "error", "Task has errors"),
-            (_, Some(SEVERITY_WARNING)) => task_status(STATUS_WARNING, "warning", "Task has warnings"),
-            (_, Some(SEVERITY_INFO)) => task_status(STATUS_INFO, "info", "Task has infos"),
+            (Some(0), None | Some(..SEVERITY_WARNING)) => task_status(STATUS_INFO, "check", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskTerminalStatus#taskTerminalStatus.succeeded"), "Task succeeded")),
+            (Some(code), _) if code != 0 => task_status(STATUS_ERROR, "error", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskTerminalStatus#taskTerminalStatus.errors"), "Task has errors")),
+            (_, Some(SEVERITY_ERROR)) => task_status(STATUS_ERROR, "error", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskTerminalStatus#taskTerminalStatus.errors"), "Task has errors")),
+            (_, Some(SEVERITY_WARNING)) => task_status(STATUS_WARNING, "warning", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskTerminalStatus#taskTerminalStatus.warnings"), "Task has warnings")),
+            (_, Some(SEVERITY_INFO)) => task_status(STATUS_INFO, "info", crate::nls::localize_key(Some("vs/workbench/contrib/tasks/browser/taskTerminalStatus#taskTerminalStatus.infos"), "Task has infos")),
             _ => return,
         };
         instance.add_status(status);
@@ -1027,9 +1078,9 @@ mod tests {
 
     #[test]
     fn wait_on_exit_follows_get_wait_on_exit_value() {
-        let reuse = WaitOnExit::Message("Terminal will be reused by tasks, press any key to close it.");
+        let reuse = WaitOnExit::Message { key: "vs/workbench/contrib/tasks/browser/terminalTaskSystem#reuseTerminal", english: "Terminal will be reused by tasks, press any key to close it." };
         assert_eq!(wait_on_exit(&Value::Null, false), reuse);
-        assert_eq!(wait_on_exit(&json!({ "panel": PANEL_NEW }), false), WaitOnExit::Message("Press any key to close the terminal."));
+        assert_eq!(wait_on_exit(&json!({ "panel": PANEL_NEW }), false), WaitOnExit::Message { key: "vs/workbench/contrib/tasks/browser/terminalTaskSystem#closeTerminal", english: "Press any key to close the terminal." });
         assert_eq!(wait_on_exit(&json!({ "showReuseMessage": false }), false), WaitOnExit::Wait);
         assert_eq!(wait_on_exit(&json!({ "close": true }), false), WaitOnExit::Close);
         assert_eq!(wait_on_exit(&json!({ "reveal": REVEAL_NEVER }), true), WaitOnExit::Wait);
@@ -1071,6 +1122,68 @@ mod tests {
         assert!(text.1.starts_with("Error: there is no registered task type 'missing'."), "{}", text.1);
     }
 
+    /// terminalTaskSystem.test.ts `stops a task whose terminate was requested before its terminal was attached` with
+    /// mainThreadTask.ts `_requestedExecutions`: a `$terminateTask` that arrives while the task is looked up stops it
+    /// once it starts.
+    #[gpui::test]
+    fn a_task_terminated_before_it_started_stops_when_it_starts(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let (sender, host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
+        let request = |method: &str, args: Vec<Value>| exthost::session::ForwardedRequest { req: 1, proxy: "MainThreadTask", method: method.into(), args };
+        let terminated = workbench.update_in(cx, |workbench, window, cx| {
+            workbench.tasks.matchers = crate::tasks::problem_matcher::Registry::new(&[]);
+            workbench.tasks.providers.push((1, "gulp".into()));
+            drop(workbench.handle_task_request(request("$executeTask", vec![json!({ "id": "gulp-build", "workspaceFolder": {}, "type": "gulp" })]), window, cx));
+            match workbench.handle_task_request(request("$terminateTask", vec![json!("gulp-build")]), window, cx) {
+                Outcome::Ready(result) => result,
+                Outcome::Pending(_) => panic!("answered at once"),
+            }
+        });
+        assert_eq!(terminated, Ok(Value::Null));
+        let dto = json!({ "_id": "gulp-build", "name": "build", "definition": { "type": "gulp", "task": "build" }, "source": { "label": "gulp" }, "execution": { "customExecution": "customExecution" }, "problemMatchers": [] });
+        let mut started = false;
+        for _ in 0..4 {
+            cx.run_until_parked();
+            for message in host.try_iter() {
+                match message.method {
+                    "$provideTasks" => drop(message.reply.unwrap().send(Ok(json!({ "tasks": [dto.clone()] })))),
+                    "$onDidStartTask" => started = true,
+                    _ => {}
+                }
+            }
+        }
+        assert!(started, "the task started");
+        assert!(workbench.read_with(cx, |workbench, _| workbench.running_tasks().is_empty() && workbench.tasks.requested.is_empty()));
+    }
+
+    /// terminalTaskSystem.ts `_executeCommand` resolves the matchers' `${workspaceFolder}` (`_collectMatcherVariables`)
+    /// of a task without a folder against `folders[0]`, as its command.
+    #[gpui::test]
+    fn a_task_without_a_folder_resolves_its_matchers_file_prefix_against_the_first_folder(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("rscode-folderless-matcher-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let workspace = config::workspace::Workspace { file: None, folders: vec![config::workspace::WorkspaceFolder::file(dir.clone(), "folder".into())], transient: false };
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let resources = workbench.update(cx, |workbench, _| {
+            workbench.tasks = TaskService::new(&[]);
+            let task = Task { id: "m".into(), label: "m".into(), problem_matchers: vec![json!("$gulp-tsc")], ..Task::default() };
+            let mut collector = workbench.task_collector(&task).unwrap();
+            let mut changes = Vec::new();
+            collector.process_line("src/a.ts(1,2): 1 broken", &WorkbenchMarkers(workbench), &mut changes);
+            collector.done(&WorkbenchMarkers(workbench), &mut changes);
+            changes.into_iter().filter_map(|change| match change {
+                MarkerChange::Set { resource, .. } => Some(resource),
+                MarkerChange::Remove { .. } => None,
+            }).collect::<Vec<_>>()
+        });
+        assert_eq!(resources, [dir.join("src/a.ts")]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// problemCollectors.ts `openModels` follows `modelService.onModelAdded`: a file shown only in another group is
     /// open for `applyTo: openDocuments`.
     #[gpui::test]
@@ -1090,7 +1203,7 @@ mod tests {
         use config::workspace::Workspace;
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("vsrustium-remove-folder-veto-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rscode-remove-folder-veto-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for folder in ["User", "a", "b"] {
             std::fs::create_dir_all(dir.join(folder)).unwrap();
@@ -1138,6 +1251,47 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// abstractTaskService.ts `_vetoRemoveFolders` (`resources.isEqual`) and debugService.ts (`extUri.isEqual`) keep
+    /// path case on Linux: removing `Folder` asks about its task only, and leaves the task and the debug session of
+    /// `folder` running.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn removing_a_folder_vetoes_on_the_work_in_that_path_case_only(cx: &mut gpui::TestAppContext) {
+        use config::workspace::Workspace;
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("rscode-remove-folder-two-case-veto-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for folder in ["User", "Folder", "folder"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        let file = dir.join("w.code-workspace");
+        std::fs::write(&file, r#"{ "folders": [{ "path": "Folder" }, { "path": "folder" }] }"#).unwrap();
+        let workspace = Workspace::open(file);
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), Some(workspace.clone()))));
+        let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+        let running = |id: &str, folder: &str| ActiveTask { task: Task { id: id.into(), label: id.into(), workspace_folder: Some(dir.join(folder)), ..Task::default() }, key: id.into(), terminal: 99, start_id: None, collector: None, waiters: Vec::new(), busy: true, started: true };
+        workbench.update(cx, |workbench, _| {
+            workbench.settings.lock().unwrap().update_value("window.dialogStyle", Some(&json!("custom")), config::service::Target::User, None, &[]).unwrap();
+            workbench.tasks.active.extend([running("build", "Folder"), running("watch", "folder")]);
+            let folder_uri = exthost::scan::file_uri(&dir.join("folder"));
+            workbench.debug.sessions.push(crate::debug::session::Session::new("s".into(), 1, json!({ "name": "Launch", "type": "node", "request": "attach" }), json!({}), Some(folder_uri), json!({})));
+        });
+        workbench.update_in(cx, |workbench, window, cx| workbench.update_workspace_folders(0, 1, Vec::new(), false, window, cx)).unwrap();
+        cx.run_until_parked();
+        workbench.update(cx, |workbench, cx| {
+            let dialog = &workbench.dialogs[0].dialog;
+            assert_eq!((dialog.message.as_str(), dialog.detail.as_deref()), ("Remove the folder 'Folder'?", Some("The task 'build' is running.\n\nRemoving stops them.")));
+            workbench.close_custom_dialog(0, cx);
+        });
+        cx.run_until_parked();
+        let folders = workbench.read_with(cx, |workbench, _| workbench.workspace().unwrap().folders.iter().map(|folder| folder.name.clone()).collect::<Vec<_>>());
+        assert_eq!(folders, ["folder"]);
+        assert!(workbench.read_with(cx, |workbench, _| workbench.running_tasks().iter().any(|task| task.label == "watch")), "the task of `folder` is not terminated");
+        assert!(workbench.read_with(cx, |workbench, _| workbench.debug.sessions.iter().any(|session| session.id == "s")), "the debug session of `folder` is not stopped");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// abstractWorkspaceEditingService.ts `updateFolders` takes the folders to delete (`foldersToDelete`) before it
     /// awaits the confirmation: a folder an extension inserts meanwhile does not shift which folder goes.
     #[gpui::test]
@@ -1145,7 +1299,7 @@ mod tests {
         use config::workspace::Workspace;
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-        let dir = std::env::temp_dir().join(format!("vsrustium-remove-folder-meanwhile-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rscode-remove-folder-meanwhile-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         for folder in ["User", "a", "b", "n"] {
             std::fs::create_dir_all(dir.join(folder)).unwrap();
@@ -1184,14 +1338,63 @@ mod tests {
         workbench.update_in(cx, |workbench, window, _| {
             let before = workbench.key_context(window);
             assert_eq!(before.get("taskCommandsRegistered"), Some(&Value::Bool(false)));
+            // tasks.ts `TASK_RUNNING_STATE`, which enables the Terminal menu's Manage items.
+            assert_eq!(before.get("taskRunning"), Some(&Value::Bool(false)));
             assert_eq!(resolver.resolve(&before, &[], chord), crate::keybindings::Resolution::NoMatchingKb);
             workbench.start_tasks();
             let after = workbench.key_context(window);
             assert_eq!(after.get("taskCommandsRegistered"), Some(&Value::Bool(true)));
+            workbench.tasks.active.push(ActiveTask { task: Task { id: "build".into(), label: "build".into(), ..Task::default() }, key: "build".into(), terminal: 1, start_id: None, collector: None, waiters: Vec::new(), busy: true, started: true });
+            assert_eq!(workbench.key_context(window).get("taskRunning"), Some(&Value::Bool(true)));
             assert_eq!(
                 resolver.resolve(&after, &[], chord),
                 crate::keybindings::Resolution::KbFound { command: "workbench.action.tasks.build".into(), args: None, bubble: false }
             );
         });
+    }
+
+    #[gpui::test]
+    fn multi_root_workspace_tasks_are_not_duplicated_per_folder(cx: &mut gpui::TestAppContext) {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let theme = crate::theme::load_theme(&[exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+        let dir = std::env::temp_dir().join(format!("code-gpui-multi-root-tasks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder_a = dir.join("a");
+        let folder_b = dir.join("b");
+        std::fs::create_dir_all(folder_a.join(".vscode")).unwrap();
+        std::fs::create_dir_all(&folder_b).unwrap();
+        std::fs::create_dir_all(dir.join("c")).unwrap();
+        std::fs::write(
+            folder_a.join(".vscode/tasks.json"),
+            r#"{ "version": "2.0.0", "tasks": [{ "label": "folder-a-task", "type": "shell", "command": "echo a" }] }"#,
+        )
+        .unwrap();
+        let workspace_file = dir.join("test.code-workspace");
+        std::fs::write(
+            &workspace_file,
+            r#"{
+                "folders": [{ "path": "a" }, { "path": "b" }, { "path": "c" }],
+                "tasks": {
+                    "version": "2.0.0",
+                    "tasks": [{ "label": "workspace-task", "type": "shell", "command": "echo ws" }]
+                }
+            }"#,
+        )
+        .unwrap();
+        let workspace = config::workspace::Workspace::open(workspace_file);
+        let settings = std::sync::Arc::new(std::sync::Mutex::new(config::service::Settings::load(
+            config::registry::Registry::with_extensions(&[]),
+            dir.join("User"),
+            Some(workspace.clone()),
+        )));
+        let (sender, _host) = std::sync::mpsc::channel();
+        let (workbench, cx) = cx.add_window_view(|_, cx| {
+            Workbench::new(theme, app_root.clone(), Some(workspace), crate::languages::Languages::new(&[]), settings, crate::host_sync::HostSync::new(sender), cx)
+        });
+        let labels: Vec<String> = workbench.update(cx, |workbench, _| {
+            workbench.configured_tasks().into_iter().map(|task| task.label).collect()
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(labels, vec!["folder-a-task", "workspace-task"]);
     }
 }

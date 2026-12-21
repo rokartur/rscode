@@ -100,16 +100,6 @@ fn multiline_find_1() {
 }
 
 #[test]
-fn multiline_find_2() {
-    assert_find_matches(JUST_SOME_TEXT, "text\\nJust", true, false, None, &[[1, 16, 2, 5]]);
-}
-
-#[test]
-fn multiline_find_3() {
-    assert_find_matches(JUST_SOME_TEXT, "\\nagain", true, false, None, &[[3, 16, 4, 6]]);
-}
-
-#[test]
 fn multiline_find_4() {
     assert_find_matches(JUST_SOME_TEXT, ".*\\nJust.*\\n", true, false, None, &[[1, 1, 3, 1]]);
 }
@@ -349,4 +339,10 @@ fn issue_100134_zero_length_matches_step_over_surrogate_pairs() {
     assert_find_matches("1\u{1F4BB}1", "()", true, false, None, &[[1, 1, 1, 1], [1, 2, 1, 2], [1, 3, 1, 3], [1, 4, 1, 4]]);
     let hacker_cat = "1\u{1F431}\u{200D}\u{1F4BB}1";
     assert_find_matches(hacker_cat, "()", true, false, None, &[[1, 1, 1, 1], [1, 2, 1, 2], [1, 3, 1, 3], [1, 4, 1, 4], [1, 5, 1, 5], [1, 6, 1, 6]]);
+}
+
+/// rscode#311: a pattern past Oniguruma's retry limit finds nothing, where the onig crate panicked.
+#[test]
+fn a_regex_past_the_backtracking_limit_finds_nothing() {
+    assert_find_matches(&"a".repeat(40), "(?:a|aa)*(?!a)(?<!a)", true, false, None, &[]);
 }

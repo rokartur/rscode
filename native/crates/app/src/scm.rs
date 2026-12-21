@@ -12,8 +12,6 @@ pub struct Provider {
     pub label: String,
     /// `parentHandle`: the repository this one nests under (`parentId`).
     pub parent: Option<u64>,
-    /// `isHidden`: a repository the views leave out.
-    pub hidden: bool,
     /// `iconPath` when it is a `ThemeIcon`: its codicon id.
     pub icon: Option<String>,
     /// `rootUri` as `UriComponents`.
@@ -65,6 +63,15 @@ pub struct Group {
     pub hide_when_empty: bool,
     pub context_value: Option<String>,
     pub resources: Vec<Resource>,
+    /// Names the current `resources`: it is new for each group and after each change to them, and never repeats, so a
+    /// view can reuse what it derived from the resources while it stays the same.
+    pub revision: u64,
+}
+
+/// A `Group::revision` no other group or state of one has had.
+fn next_revision() -> u64 {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
 /// `SCMRawResource`.
@@ -153,8 +160,6 @@ pub enum ScmChange {
     None,
     /// A source control was added: the host learns of the selection and of an input value set before.
     Registered(u64),
-    /// `$setSourceControlsHidden`: the source controls whose `isHidden` changed, in the order of the changes.
-    HiddenChanged(Vec<(u64, bool)>),
     Changed,
 }
 
@@ -172,30 +177,27 @@ impl Scm {
         let handle = args.first().and_then(Value::as_u64).unwrap_or_default();
         let text = |index: usize| args.get(index).and_then(Value::as_str).unwrap_or_default().to_string();
         if method == "$registerSourceControl" {
-            // `$registerSourceControl(handle, parentHandle, id, label, rootUri, iconPath, isHidden, inputBoxDocumentUri)`.
+            // `$registerSourceControl(handle, parentHandle, id, label, rootUri, iconPath, inputBoxDocumentUri)`.
             let icon = args.get(5).and_then(|icon| icon["id"].as_str()).map(str::to_string);
-            let hidden = args.get(6) == Some(&Value::Bool(true));
             let parent = args.get(1).and_then(Value::as_u64);
-            self.providers.push(Provider { handle, id: text(2), label: text(3), parent, hidden, icon, root_uri: args.get(4).cloned().unwrap_or(Value::Null), ..Default::default() });
+            self.providers.push(Provider { handle, id: text(2), label: text(3), parent, icon, root_uri: args.get(4).cloned().unwrap_or(Value::Null), ..Default::default() });
             return ScmChange::Registered(handle);
-        }
-        if method == "$setSourceControlsHidden" {
-            // Each handle registered before (the calls arrive in order); an unknown one was unregistered since.
-            let mut changed = Vec::new();
-            for change in args.first().and_then(Value::as_array).into_iter().flatten() {
-                let (Some(handle), Some(hidden)) = (change[0].as_u64(), change[1].as_bool()) else { continue };
-                if let Some(provider) = self.provider_mut(handle).filter(|provider| provider.hidden != hidden) {
-                    provider.hidden = hidden;
-                    changed.push((handle, hidden));
-                }
-            }
-            return ScmChange::HiddenChanged(changed);
         }
         if method == "$unregisterSourceControl" {
             self.providers.retain(|provider| provider.handle != handle);
             return ScmChange::Changed;
         }
         let Some(provider) = self.provider_mut(handle) else { return ScmChange::None };
+        // The arms below index args[1]/args[2]; a short call from an extension must not panic, so pad to the arity
+        // they assume, which leaves a missing argument as null the way upstream reads undefined (#816).
+        let mut padded;
+        let args: &[Value] = if args.len() >= 3 {
+            args
+        } else {
+            padded = args.to_vec();
+            padded.resize(3, Value::Null);
+            &padded
+        };
         match method {
             "$updateSourceControl" => update_features(provider, &args[1]),
             "$registerGroups" => {
@@ -207,6 +209,7 @@ impl Scm {
                         hide_when_empty: group[3]["hideWhenEmpty"] == true,
                         context_value: group[3]["contextValue"].as_str().map(str::to_string),
                         resources: Vec::new(),
+                        revision: next_revision(),
                     });
                 }
                 splice_resource_states(provider, &args[2]);
@@ -290,6 +293,7 @@ fn splice_resource_states(provider: &mut Provider, splices: &Value) {
             let resources = splice[2].as_array().into_iter().flatten().map(resource);
             group.resources.splice(start..start + delete, resources);
         }
+        group.revision = next_revision();
     }
 }
 
@@ -339,5 +343,17 @@ mod tests {
         assert!(scm.provider(0).unwrap().groups[1].resources.is_empty());
         scm.apply("$unregisterSourceControl", &[json!(0)]);
         assert!(scm.providers.is_empty());
+    }
+
+    #[test]
+    fn short_calls_do_not_panic_after_a_provider_is_registered() {
+        // Once a provider is registered, the match arms index args[1]/args[2]. A buggy or hostile extension can send
+        // any of these with just the handle; a missing argument must read as null, not abort the window (#816).
+        let mut scm = Scm::default();
+        scm.apply("$registerSourceControl", &[json!(0), json!(null), json!("git"), json!("Git"), json!({ "scheme": "file", "path": "/r" })]);
+        for method in ["$updateSourceControl", "$registerGroups", "$updateGroup", "$updateGroupLabel", "$unregisterGroup", "$spliceResourceStates", "$setInputBoxValue", "$setInputBoxEnablement", "$showValidationMessage"] {
+            scm.apply(method, &[json!(0)]);
+        }
+        assert!(scm.provider(0).is_some());
     }
 }

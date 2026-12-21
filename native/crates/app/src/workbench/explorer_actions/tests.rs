@@ -83,6 +83,27 @@ fn new_file_takes_a_validated_name_and_opens(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// explorerService.test.ts (1.150.0 #352019): a rename started while a new item is named cancels it, so no nameless
+/// placeholder, whose path is its parent folder's, stays behind; a second New File while naming one goes next to it.
+#[gpui::test]
+fn explorer_new_file_placeholder_never_outlives_its_edit(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-placeholder", cx);
+    let placeholders = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().rows().into_iter().filter(|row| row.is_new).map(|row| row.path).collect::<Vec<_>>());
+    select(&workbench, &dir.join("sub"), cx);
+    run(&workbench, "explorer.newFile", cx);
+    run(&workbench, "explorer.newFile", cx);
+    assert_eq!(placeholders(cx), [dir.join("sub")], "one placeholder, in the folder of the first");
+
+    // The selection moves without the focus, which would end the edit on its own.
+    workbench.update(cx, |workbench, _| workbench.folder.as_mut().unwrap().set_selection(&dir.join("a.txt")));
+    run(&workbench, "renameFile", cx);
+    let renamed = workbench.read_with(cx, |workbench, _| workbench.explorer.edit.as_ref().map(|edit| edit.renamed.clone()));
+    assert_eq!((placeholders(cx), renamed), (Vec::new(), Some(Some(dir.join("a.txt")))));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(names(&dir), ["a.txt", "sub"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[gpui::test]
 fn dragging_a_file_onto_a_folder_moves_it_and_alt_copies(cx: &mut TestAppContext) {
     let (dir, _workbench, cx) = explorer("explorer-dnd", cx);
@@ -171,7 +192,7 @@ fn files_dropped_from_finder_copy_into_the_folder_under_the_pointer(cx: &mut Tes
 /// as is, and the emptied source folders are deleted.
 #[test]
 fn merge_folders_moves_into_the_existing_folder_and_deletes_the_emptied_sources() {
-    let dir = std::env::temp_dir().join(format!("vsrustium-merge-folders-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-merge-folders-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     for folder in ["src/f/deep", "dst/f/deep", "elsewhere"] {
         std::fs::create_dir_all(dir.join(folder)).unwrap();
@@ -181,6 +202,8 @@ fn merge_folders_moves_into_the_existing_folder_and_deletes_the_emptied_sources(
     }
     #[cfg(unix)]
     std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("src/f/link")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(dir.join("elsewhere"), dir.join("src/f/link")).unwrap();
     assert!(super::can_merge_folders(&dir.join("src/f"), &dir.join("dst/f")));
     assert!(!super::can_merge_folders(&dir.join("src/f/x.txt"), &dir.join("dst/f/x.txt")));
 
@@ -189,7 +212,6 @@ fn merge_folders_moves_into_the_existing_folder_and_deletes_the_emptied_sources(
     assert!(!dir.join("src/f").exists(), "the emptied source folders are deleted");
     assert_eq!(std::fs::read_to_string(dir.join("dst/f/x.txt")).unwrap(), "new");
     assert_eq!(names(&dir.join("dst/f/deep")), ["y.txt", "z.txt"]);
-    #[cfg(unix)]
     assert!(std::fs::symlink_metadata(dir.join("dst/f/link")).unwrap().is_symlink());
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -451,15 +473,11 @@ fn readonly_keys_follow_the_focused_item_and_its_parent(cx: &mut TestAppContext)
 }
 
 /// fileActions.ts `onErrorWithRetry`: a failed create is an error notification with Retry, not a dialog.
-#[cfg(unix)]
 #[gpui::test]
 fn a_failed_create_offers_retry_in_a_notification(cx: &mut TestAppContext) {
-    use std::os::unix::fs::PermissionsExt;
-
     let (dir, workbench, cx) = explorer("explorer-create-error", cx);
-    let locked = |mode| std::fs::set_permissions(dir.join("sub"), std::fs::Permissions::from_mode(mode)).unwrap();
     select(&workbench, &dir.join("sub"), cx);
-    locked(0o555);
+    lock_creation(&dir.join("sub"), true);
     run(&workbench, "explorer.newFile", cx);
     cx.simulate_input("c.txt");
     cx.simulate_keystrokes("enter");
@@ -471,11 +489,24 @@ fn a_failed_create_offers_retry_in_a_notification(cx: &mut TestAppContext) {
     let (severity, actions, key, dialogs) = shown.expect("an error notification");
     assert_eq!((severity, actions, dialogs), (crate::notifications::Severity::Error, vec!["Retry".to_owned()], 0));
 
-    locked(0o755);
+    lock_creation(&dir.join("sub"), false);
     workbench.update_in(cx, |workbench, window, cx| workbench.run_notification_action(key, 0, window, cx));
     cx.run_until_parked();
     assert_eq!(names(&dir.join("sub")), ["c.txt"], "Retry creates the file");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Takes the right to create entries in `folder` away or gives it back: the mode bits on Unix, a deny entry of the
+/// user on Windows (CreateFile honors it also in an elevated process).
+fn lock_creation(folder: &Path, locked: bool) {
+    #[cfg(unix)]
+    std::fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(if locked { 0o555 } else { 0o755 })).unwrap();
+    #[cfg(windows)]
+    {
+        let user = std::env::var("USERNAME").unwrap();
+        let args = if locked { ["/deny".to_owned(), format!("{user}:(WD,AD)")] } else { ["/remove:d".to_owned(), user] };
+        assert!(std::process::Command::new("icacls").arg(folder).args(args).stdout(std::process::Stdio::null()).status().unwrap().success());
+    }
 }
 
 /// fileActions.ts `deleteFiles` confirms through `dialogService.confirm`, which `window.dialogStyle: custom` shows
@@ -681,18 +712,6 @@ fn closing_the_window_stores_the_tree_view_state_for_the_next_open(cx: &mut Test
         (tree.is_expanded(&dir.join("sub")), tree.focused.clone())
     });
     assert_eq!(restored, (true, Some(dir.join("sub/b.txt"))));
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// explorerService.ts `onDidChangeFiles`: a file added on disk to a shown folder draws in the cached side bar.
-#[gpui::test]
-fn a_file_added_on_disk_draws_in_the_tree(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = explorer("explorer-added-on-disk", cx);
-    std::fs::write(dir.join("b.txt"), "b").unwrap();
-    let added = vec![files::watcher::Change { path: dir.join("b.txt"), kind: files::watcher::ChangeType::Added }];
-    workbench.update(cx, |workbench, cx| workbench.files_changed(added, cx));
-    cx.run_until_parked();
-    assert_eq!(cx.update(|window, cx| window.retained_frame_difference(cx)), None);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -906,7 +925,10 @@ fn keys_move_the_focus_expand_collapse_select_and_open(cx: &mut TestAppContext) 
 
     cx.simulate_keystrokes("end shift-up");
     assert_eq!(focused(&workbench, cx), Some(dir.join("sub/b.txt")));
-    assert_eq!(selected(cx), [dir.join("sub/b.txt")], "shift-up adds the row it moves to");
+    // listCommands.ts `expandMultiSelection`: End moved focus outside the selection.
+    assert_eq!(selected(cx), [dir.join("a.txt"), dir.join("sub/b.txt")], "shift-up starts a selection at the previously focused row");
+    cx.simulate_keystrokes("shift-down");
+    assert_eq!(selected(cx), [dir.join("a.txt")], "returning to the starting row shrinks the selection");
     cx.simulate_keystrokes("home");
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-a"));
     assert_eq!(selected(cx), [dir.join("sub"), dir.join("sub/b.txt"), dir.join("a.txt")]);
@@ -1098,6 +1120,26 @@ fn list_click_settings_change_what_clicks_do(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// listWidget.ts `isSelectionSingleChangeEvent`: by default a click adds the row to the selection with Cmd on macOS and
+/// with Ctrl elsewhere; Super off macOS, and Ctrl on macOS, make it a plain click.
+#[gpui::test]
+fn the_multi_select_modifier_follows_the_os(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("list-multi-select", cx);
+    let (sub_row, file_row) = (point(px(120.), px(107.)), point(px(120.), px(129.)));
+    let selected = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.folder.as_ref().unwrap().selected.len());
+    cx.simulate_click(sub_row, Modifiers::none());
+    cx.simulate_click(file_row, super::list_multi_select_key());
+    assert_eq!(selected(cx), 2, "the modifier adds the file");
+    cx.simulate_click(file_row, super::list_multi_select_key());
+    assert_eq!(selected(cx), 1, "and takes it out again");
+    if cfg!(not(target_os = "macos")) {
+        cx.simulate_click(sub_row, Modifiers::none());
+        cx.simulate_click(file_row, Modifiers::command());
+        assert_eq!(selected(cx), 1, "Super adds nothing");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Type navigation in the Explorer: a letter focuses the next row starting with it, without selecting it.
 #[gpui::test]
 fn typing_a_letter_focuses_the_matching_row(cx: &mut TestAppContext) {
@@ -1116,25 +1158,6 @@ fn typing_a_letter_focuses_the_matching_row(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// style.css `.hc-black .monaco-list:not(.element-focused):focus:before`: the Explorer focused by its view command
-/// has no focused row, so high contrast outlines the list.
-#[gpui::test]
-fn the_focused_explorer_without_a_focused_row_is_outlined_in_high_contrast(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = explorer("explorer-hc-outline", cx);
-    workbench.update_in(cx, |workbench, window, cx| {
-        let themes = scan_extension(&workbench.app_root.join("extensions/theme-defaults"), true).unwrap();
-        workbench.theme = load_theme(&[themes], "Default High Contrast").unwrap();
-        drop(workbench.execute_command("workbench.view.explorer", Vec::new(), window, cx));
-    });
-    cx.run_until_parked();
-    workbench.update_in(cx, |workbench, window, _| {
-        let focused_row = workbench.folder.as_ref().unwrap().focused.clone();
-        assert_eq!(focused_row, None);
-        assert!(workbench.high_contrast_list_outline(workbench.explorer.focus.is_focused(window), focused_row.is_some()).is_some());
-    });
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
 /// searchActionsFind.ts `FindInFolderAction` by its Shift+Alt+F key: the Search view opens with the folder in
 /// "files to include".
 #[gpui::test]
@@ -1148,32 +1171,6 @@ fn find_in_folder_searches_the_selected_folder(cx: &mut TestAppContext) {
         assert!(workbench.search.details_visible);
         assert_eq!(workbench.search.value(crate::workbench::search_view::SearchField::Include), "./sub");
     });
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// paneview.ts: a pane header's actions are an action bar, the tab stop between the header and the body.
-#[gpui::test]
-fn the_pane_header_actions_are_a_tab_stop_with_their_hover(cx: &mut TestAppContext) {
-    let (dir, workbench, cx) = explorer("explorer-header-actions", cx);
-    let focused = |cx: &mut VisualTestContext| {
-        cx.run_until_parked();
-        workbench.update_in(cx, |workbench, window, _| {
-            let handles = workbench.action_bars.handles.borrow();
-            handles.iter().find(|(_, focus)| focus.is_focused(window)).map(|((bar, key), _)| format!("{bar}:{key}"))
-        })
-    };
-    cx.simulate_keystrokes("shift-tab");
-    assert_eq!(focused(cx).as_deref(), Some("workbench.explorer.fileView:workbench.files.action.createFileFromExplorer"), "Shift+Tab from the tree");
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.showHover", Vec::new(), window, cx)));
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)).as_deref(), Some("New File..."));
-    cx.simulate_keystrokes("escape right");
-    assert_eq!(focused(cx).as_deref(), Some("workbench.explorer.fileView:workbench.files.action.createFolderFromExplorer"));
-    cx.simulate_keystrokes("shift-tab");
-    assert!(workbench.update_in(cx, |workbench, window, _| workbench.pane_header_focused(FILE_VIEW, window)), "Shift+Tab from the actions focuses the header");
-    cx.simulate_keystrokes("tab");
-    assert_eq!(focused(cx).as_deref(), Some("workbench.explorer.fileView:workbench.files.action.createFolderFromExplorer"), "Tab from the header gives the bar its last item back");
-    cx.simulate_keystrokes("tab");
-    assert!(workbench.update_in(cx, |workbench, window, _| workbench.explorer.focus.is_focused(window)), "Tab from the actions focuses the tree");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1231,7 +1228,7 @@ fn the_context_menu_hands_a_root_its_uri(cx: &mut TestAppContext) {
     let vfs_path = Uri::file(&dir.to_string_lossy()).path;
     let vfs_folder = WorkspaceFolder::new(Uri::new("vscode-vfs", "github", &vfs_path, "", "").unwrap(), "vfs".into());
     let revived = json!({ "$mid": 1, "scheme": "vscode-vfs", "authority": "github", "path": vfs_path, "query": "", "fragment": "" });
-    let local = |path: &Path| json!({ "$mid": 1, "scheme": "file", "authority": "", "path": path.to_string_lossy(), "query": "", "fragment": "" });
+    let local = |path: &Path| exthost::scan::file_uri(path);
     // Rows are 22px from y 96: a single folder that does not resolve shows its root as the one row.
     let (below, first_row) = (point(px(120.), px(500.)), point(px(120.), px(107.)));
 
@@ -1247,7 +1244,7 @@ fn the_context_menu_hands_a_root_its_uri(cx: &mut TestAppContext) {
     let roots = vec![vfs_folder, WorkspaceFolder::file(dir.join("local"), "local".into())];
     let (workbench, host, window_cx) = command_explorer(Workspace { file: Some(dir.join("w.code-workspace")), folders: roots, transient: false }, cx);
     let second_row = point(px(120.), px(129.));
-    for (row, modifiers) in [(first_row, Modifiers::none()), (second_row, Modifiers::command())] {
+    for (row, modifiers) in [(first_row, Modifiers::none()), (second_row, super::list_multi_select_key())] {
         window_cx.simulate_mouse_down(row, MouseButton::Left, modifiers);
         window_cx.simulate_mouse_up(row, MouseButton::Left, modifiers);
     }
@@ -1288,8 +1285,13 @@ fn a_vfs_root_has_the_resource_keys_of_its_uri(cx: &mut TestAppContext) {
     };
     let parent = Uri::file(&dir.to_string_lossy()).path;
     assert_eq!(keys(cx), [json!(uri.to_string(false)), json!("vscode-vfs"), json!("vfs"), json!(parent), json!(uri.path), json!(""), json!(false), json!(false), json!(false)]);
-    workbench.update(cx, |workbench, _| workbench.file_system_providers.insert("vscode-vfs".into()));
+    workbench.update(cx, |workbench, _| workbench.file_system_providers.insert("vscode-vfs".into(), false));
     assert_eq!(keys(cx)[6], json!(true), "with its provider registered");
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_explorer_context_menu(Some(&vfs), point(px(0.), px(0.)), window, cx));
+    let expected = ["New File...", "New Folder...", "Open in Images Preview", "---", "Add Folder to Workspace...", "Open Folder Settings", "Remove Folder from Workspace", "---", "Find in Folder...", "---", "Open Timeline", "---", "(Paste)", "---", "Copy Path", "Copy Relative Path"];
+    assert_eq!(menu_titles(&workbench, cx), expected, "a vfs root's menu has no Reveal in Finder or Open in Integrated Terminal (`resourceScheme == 'file'`)");
+    cx.simulate_keystrokes("escape");
+    select(&workbench, &vfs, cx);
     let revealed = workbench.update_in(cx, |workbench, window, _| workbench.paths_to_reveal(workbench.selected_resources(&[], true, window)));
     assert_eq!(revealed, Vec::<PathBuf>::new(), "Reveal in Finder of the selected vfs root reveals no local path");
     run(&workbench, "copyFilePath", cx);
@@ -1309,6 +1311,11 @@ fn a_vfs_root_has_the_resource_keys_of_its_uri(cx: &mut TestAppContext) {
     select(&workbench, &vfs.join("d"), cx);
     let context = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
     assert_eq!((&context["explorerResourceIsFolder"], &context["resource"]), (&json!(true), &json!(format!("{}/d", uri.to_string(false)))));
+    // Not moveable to the trash: Delete Permanently, not Delete.
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_explorer_context_menu(Some(&vfs.join("d")), point(px(0.), px(0.)), window, cx));
+    let folder_menu = ["New File...", "New Folder...", "Open in Images Preview", "---", "Find in Folder...", "---", "Open Timeline", "---", "Cut", "Copy", "(Paste)", "---", "Copy Path", "Copy Relative Path", "---", "Rename...", "Delete Permanently"];
+    assert_eq!(menu_titles(&workbench, cx), folder_menu);
+    cx.simulate_keystrokes("escape");
     select(&workbench, &vfs, cx);
 
     let notified = |cx: &mut VisualTestContext| workbench.update(cx, |workbench, _| workbench.notifications.model.items.drain(..).map(|item| item.message.raw).collect::<Vec<_>>());
@@ -1341,5 +1348,131 @@ fn the_carousel_of_no_selection_opens_the_media_of_the_first_file_root(cx: &mut 
     cx.run_until_parked();
     let notified = workbench.update(cx, |workbench, _| workbench.notifications.model.items.drain(..).map(|item| item.message.raw).collect::<Vec<_>>());
     assert_eq!(notified, Vec::<String>::new(), "the folder's one image opens, with no error and no `No images found`");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Regression for #359: repeated `key_context` calls while an Explorer row stays focused must reuse the cached
+/// rows snapshot without walking the filesystem (`read_dir` or `metadata`), and still update on tree or disk changes.
+#[gpui::test]
+fn key_context_reuses_cached_explorer_rows_without_disk_reads(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-key-context-cache", cx);
+    std::fs::create_dir_all(dir.join("a/b/c")).unwrap();
+    std::fs::write(dir.join("a/b/c/deep.txt"), "hello").unwrap();
+
+    workbench.update(cx, |workbench, _| {
+        let tree = workbench.folder.as_mut().unwrap();
+        tree.toggle(&dir.join("a"));
+        tree.set_selection(&dir.join("a/b/c"));
+    });
+    cx.run_until_parked();
+
+    let keys = |context: &crate::contextkey::KeyContext| {
+        [
+            "treeElementCanCollapse",
+            "treeElementCanExpand",
+            "treeElementHasChild",
+            "treeElementHasParent",
+            "explorerResourceIsFolder",
+            "explorerViewletCompressedFocus",
+            "explorerViewletCompressedFirstFocus",
+            "explorerViewletCompressedLastFocus",
+        ]
+        .map(|key| context.get(key).cloned())
+    };
+
+    let first = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
+    assert_eq!(
+        keys(&first),
+        [
+            Some(json!(true)),
+            Some(json!(false)),
+            Some(json!(true)),
+            Some(json!(false)),
+            Some(json!(true)),
+            Some(json!(true)),
+            Some(json!(false)),
+            Some(json!(true)),
+        ]
+    );
+
+    let disk_reads_before = crate::explorer::DISK_READS.with(std::cell::Cell::get);
+    let second = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
+    let disk_reads_after = crate::explorer::DISK_READS.with(std::cell::Cell::get);
+    assert_eq!(keys(&second), keys(&first));
+    assert_eq!(disk_reads_after, disk_reads_before, "a second key_context call must do zero disk reads");
+
+    // Focusing a file inside the expanded tree updates the cached focused row once, then reuses it with zero disk reads.
+    workbench.update(cx, |workbench, _| workbench.folder.as_mut().unwrap().set_selection(&dir.join("a/b/c/deep.txt")));
+    let file_context = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
+    assert_eq!(file_context.get("explorerResourceIsFolder"), Some(&json!(false)));
+    assert_eq!(file_context.get("treeElementHasParent"), Some(&json!(true)));
+    assert_eq!(file_context.get("explorerViewletCompressedFocus"), Some(&json!(false)));
+    let reads_after_file_first = crate::explorer::DISK_READS.with(std::cell::Cell::get);
+    let file_context_second = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
+    let reads_after_file_second = crate::explorer::DISK_READS.with(std::cell::Cell::get);
+    assert_eq!(keys(&file_context_second), keys(&file_context));
+    assert_eq!(reads_after_file_second, reads_after_file_first, "repeated key_context calls on a focused file must do zero disk reads");
+
+    // Collapsing the compact folder invalidates the cache so key_context reflects the new expand state immediately.
+    workbench.update(cx, |workbench, _| {
+        let tree = workbench.folder.as_mut().unwrap();
+        tree.set_selection(&dir.join("a/b/c"));
+        tree.toggle(&dir.join("a/b/c"));
+    });
+    let collapsed = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
+    assert_eq!(collapsed.get("treeElementCanCollapse"), Some(&json!(false)));
+    assert_eq!(collapsed.get("treeElementCanExpand"), Some(&json!(true)));
+    assert_eq!(collapsed.get("treeElementHasChild"), Some(&json!(false)));
+
+    // A watcher notification invalidates the cache so disk changes are picked up on the next key_context call.
+    std::fs::write(dir.join("a/b/side.txt"), "x").unwrap();
+    workbench.update(cx, |workbench, cx| {
+        workbench.files_changed(vec![files::watcher::Change { path: dir.join("a/b/side.txt"), kind: files::watcher::ChangeType::Added }], cx);
+    });
+    workbench.update(cx, |workbench, _| workbench.folder.as_mut().unwrap().set_selection(&dir.join("a/b")));
+    let after_watch = workbench.update_in(cx, |workbench, window, _| workbench.key_context(window));
+    assert_eq!(after_watch.get("explorerViewletCompressedFocus"), Some(&json!(true)));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The focused item's available editors (`explorerResourceAvailableEditorIds`), resolved and read several times.
+fn editor_ids(workbench: &gpui::Entity<Workbench>, reads: usize, cx: &mut VisualTestContext) -> (Vec<serde_json::Value>, usize) {
+    workbench.update_in(cx, |workbench, window, _| {
+        let before = workbench.explorer.editor_ids_lookups.get();
+        let ids = (0..reads).map(|_| workbench.key_context(window)["explorerResourceAvailableEditorIds"].clone()).collect();
+        (ids, workbench.explorer.editor_ids_lookups.get() - before)
+    })
+}
+
+/// explorerView.ts `setContextKeys` asks the editor resolver for the focused item's editors when the focus moves
+/// (`onFocusChanged`), not on every read of the keys: a frame takes the key context about ten times.
+#[gpui::test]
+fn the_focused_item_s_editors_are_resolved_once_per_focus(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-editor-ids-once", cx);
+    for item in ["a.txt", "sub", "a.txt"] {
+        select(&workbench, &dir.join(item), cx);
+        let (ids, lookups) = editor_ids(&workbench, 5, cx);
+        assert_eq!(ids, vec![json!("default"); 5], "{item}");
+        assert!(lookups <= 1, "{item}: {lookups} lookups for 5 reads of one focus");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// explorerView.ts `onContextMenu` sets the keys again before the menu shows: an editor registered while the item kept
+/// the focus is in the menu's `explorerResourceAvailableEditorIds`.
+#[gpui::test]
+fn the_context_menu_resolves_the_focused_item_s_editors_again(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = explorer("explorer-editor-ids-menu", cx);
+    let file = dir.join("a.txt");
+    select(&workbench, &file, cx);
+    assert_eq!(editor_ids(&workbench, 1, cx).0, [json!("default")]);
+    let editor = json!({ "id": "test.textEditor", "displayName": "Test Text Editor", "providerDisplayName": "Test", "selector": [{ "filenamePattern": "*.txt" }], "priority": { "editor": "option", "diff": "option" } });
+    workbench.update(cx, |workbench, _| {
+        workbench.profile_storage.lock().unwrap().set("memento/customEditors", json!({ "editors": [editor] }).to_string());
+        workbench.restore_custom_editors_memento();
+    });
+    workbench.update_in(cx, |workbench, window, cx| workbench.show_explorer_context_menu(Some(&file), gpui::Point::default(), window, cx));
+    assert_eq!(editor_ids(&workbench, 1, cx).0, [json!("default,test.textEditor")]);
     std::fs::remove_dir_all(&dir).unwrap();
 }

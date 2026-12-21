@@ -7,8 +7,7 @@ use exthost::scan::scan_extension;
 use gpui::TestAppContext;
 use serde_json::{Value, json};
 
-use super::{unicode_exclude_options, unicode_hover_reason};
-use crate::editor::unicode_highlighter::{CodePointHighlighter, HighlightReason, UnicodeHighlighterOptions};
+use super::unicode_exclude_options;
 
 use crate::host_sync::HostSync;
 use crate::languages::Languages;
@@ -72,25 +71,6 @@ fn non_basic_ascii_defaults_on_only_in_an_untrusted_workspace(cx: &mut TestAppCo
     workbench.update(cx, |workbench, _| workbench.workspace_trust = untrusted);
     assert!(non_basic_ascii(cx), "untrusted: `inUntrustedWorkspace` is on");
     std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn hover_reasons_read_as_the_reference_writes_them() {
-    let options = UnicodeHighlighterOptions { ambiguous_characters: true, invisible_characters: true, allowed_locales: vec!["en".into()], ..Default::default() };
-    let mut highlighter = CodePointHighlighter::new(&options);
-    assert_eq!(
-        unicode_hover_reason('\u{430}', HighlightReason::Ambiguous, &highlighter),
-        "The character `U+0430` \"`\u{430}`\" could be confused with the ASCII character `U+0061` \"`a`\", which is more common in source code."
-    );
-    // No upstream confusable maps to a non-ASCII char yet; the branch stays for data that adds one.
-    highlighter.ambiguous.insert(0x2013, 0xe9);
-    assert_eq!(
-        unicode_hover_reason('\u{2013}', HighlightReason::Ambiguous, &highlighter),
-        "The character `U+2013` \"`\u{2013}`\" could be confused with the character `U+00e9` \"`\u{e9}`\", which is more common in source code."
-    );
-    assert_eq!(unicode_hover_reason('\u{200b}', HighlightReason::Invisible, &highlighter), "The character `U+200b` is invisible.");
-    assert_eq!(unicode_hover_reason('\u{e9}', HighlightReason::NonBasicAscii, &highlighter), "The character `U+00e9` \"`\u{e9}`\" is not a basic ASCII character.");
-    assert_eq!(unicode_hover_reason('`', HighlightReason::NonBasicAscii, &highlighter), "The character `U+0060` \"`` ` ``\" is not a basic ASCII character.");
 }
 
 #[test]

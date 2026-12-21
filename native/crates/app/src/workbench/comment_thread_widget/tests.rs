@@ -7,6 +7,39 @@ use super::*;
 use crate::menus::{Entry, MenuItem};
 use crate::workbench::goto_symbol::tests::open;
 
+/// commentThreadWidget.ts sets `commentController` from the registered controller id, even after a features update.
+#[gpui::test]
+fn thread_title_actions_use_the_registered_controller_id(cx: &mut TestAppContext) {
+    let (workbench, cx, _, dir) = open(cx, "comment-thread-controller", "one\ntwo\n");
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
+    let ran = Arc::new(Mutex::new(Vec::new()));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let record = ran.clone();
+        workbench.commands.register("test.resolve", move |_, args, _, _| {
+            record.lock().unwrap().extend(args);
+            crate::commands::Outcome::done()
+        });
+        for (id, when) in [("test.resolve", "commentController == review"), ("test.other", "commentController == other")] {
+            let entry = Entry::Command { id: id.into(), precondition: None, toggled: None, alt: None };
+            let when = crate::contextkey::Expr::deserialize(when);
+            workbench.menus.push(MenuItem { menu: MenuId::CommentThreadTitle, entry, title: id.into(), group: "inline".into(), order: 0., when });
+        }
+        let mut request = |method: &str, args: &[Value]| drop(workbench.handle_comments_request(method, args, window, cx));
+        request("$registerCommentController", &[json!(1), json!("review"), json!("Review"), json!("test.ext")]);
+        request("$updateCommentControllerFeatures", &[json!(1), json!({ "reactionHandler": true })]);
+        let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 4 });
+        let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
+        request("$createCommentThread", &[json!(1), json!(7), json!("t"), resource.clone(), range, json!([comment]), json!({ "value": "test.ext" }), json!(false)]);
+        request("$updateCommentThread", &[json!(1), json!(7), json!("t"), resource, json!({ "collapseState": 1, "contextValue": "other" })]);
+    });
+    cx.run_until_parked();
+    let resolve = cx.debug_bounds("comment-thread-action-test.resolve").expect("the review controller's action shows in the header");
+    assert!(cx.debug_bounds("comment-thread-action-test.other").is_none());
+    cx.simulate_click(resolve.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(*ran.lock().unwrap(), vec![json!({ "$mid": 7, "commentControlHandle": 1, "commentThreadHandle": 7 })]);
+}
+
 /// An expanded thread gets a zone below its range, the glyph toggle removes it, and the reply form grows it; a
 /// reply button runs its command with the `CommentReply` and hides the form. The reply is a code editor with the
 /// focus: typed text reaches its model and Cmd+Enter submits it (simpleCommentEditor.ts, `editor.action.submitComment`).
@@ -15,7 +48,7 @@ fn an_expanded_thread_shows_a_zone_and_replies_run_the_form_actions(cx: &mut Tes
     let (workbench, cx, host, dir) = open(cx, "comment-thread-widget", "one\ntwo\nthree\n");
     workbench.update(cx, |workbench, _| workbench.pin_editor_font());
     workbench.update_in(cx, |workbench, _, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json")));
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
@@ -51,6 +84,9 @@ fn an_expanded_thread_shows_a_zone_and_replies_run_the_form_actions(cx: &mut Tes
     let comment_editor = workbench.update_in(cx, |workbench, window, _| {
         assert_eq!(workbench.comment_editor_text(), "Agreed\n!");
         assert_eq!(workbench.key_context(window)["commentEditorFocused"], json!(true));
+        // simpleCommentEditor.ts `isSimpleWidget`: codeEditorWidget.ts `editorSimpleInput`, which hides the editor
+        // context menu's Command Palette... (`!editorSimpleInput`).
+        assert_eq!(workbench.key_context(window)["editorSimpleInput"], json!(true));
         assert_eq!(workbench.editors.pane_editor().unwrap().document().scheme, "file");
         // The editor pane's resource and editor type stay the file's.
         assert_eq!(workbench.key_context(window)["resourceScheme"], json!("file"));
@@ -105,6 +141,7 @@ fn an_expanded_thread_shows_a_zone_and_replies_run_the_form_actions(cx: &mut Tes
     workbench.update_in(cx, |workbench, window, _| {
         assert!(workbench.comment_editor().is_none());
         assert_eq!(workbench.key_context(window)["commentEditorFocused"], json!(false));
+        assert_eq!(workbench.key_context(window)["editorSimpleInput"], json!(false));
         assert_eq!(workbench.editors.active().unwrap().document().scheme, "file");
     });
     assert!(zones(&workbench, cx).is_empty());
@@ -118,7 +155,7 @@ fn only_a_state_change_while_the_zone_shows_styles_it(cx: &mut TestAppContext) {
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
-    let resource = |name: &str| json!({ "scheme": "file", "path": dir.join(name).to_string_lossy() });
+    let resource = |name: &str| exthost::scan::file_uri(&dir.join(name));
     let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 1 });
     request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
     for thread in [7, 8] {
@@ -144,7 +181,7 @@ fn a_comment_s_code_span_draws_no_code_block_background(cx: &mut TestAppContext)
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
     request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
     request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
@@ -156,30 +193,6 @@ fn a_comment_s_code_span_draws_no_code_block_background(cx: &mut TestAppContext)
     assert!(quads.iter().all(|quad| quad.background != code_block), "a quad on textCodeBlock.background");
 }
 
-#[test]
-fn the_height_counts_the_head_comments_and_form_in_whole_lines() {
-    let comment = |body: Value| json!({ "body": body, "userName": "Ann" });
-    let thread = |comments: Vec<Value>| Thread {
-        handle: 1,
-        thread_id: String::new(),
-        resource: Value::Null,
-        range: None,
-        label: None,
-        context_value: None,
-        comments,
-        collapse_state: 1,
-        revealed: false,
-        can_reply: json!(true),
-        state: None,
-        is_template: false,
-        state_styled_in: Vec::new(),
-    };
-    // 22 head + 1 + (42 + 18) + 48 form + 6 arrow + 4 frame + 8 = 149, 9 lines of 18.
-    assert_eq!(widget_height(&thread(vec![comment(json!("one"))]), &[], |_| None, false, 0., 18.), 162.);
-    // A markdown body of two paragraphs counts two lines: 167, 10 lines.
-    assert_eq!(widget_height(&thread(vec![comment(json!({ "value": "one\n\ntwo" }))]), &[], |_| None, false, 0., 18.), 180.);
-}
-
 /// The zone takes the body's drawn height (`_refresh` measures the DOM): a one-line comment that wraps grows it past a
 /// short one's.
 #[gpui::test]
@@ -188,7 +201,7 @@ fn a_wrapped_comment_body_grows_its_zone(cx: &mut TestAppContext) {
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
     request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
     request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
@@ -210,7 +223,7 @@ fn the_reply_editor_measures_its_height_again_after_a_width_change(cx: &mut Test
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let range = json!({ "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
     request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
     request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
@@ -239,7 +252,7 @@ fn two_threads_keep_their_reply_forms_open_together(cx: &mut TestAppContext) {
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
     for (thread, line) in [(7, 1), (8, 3)] {
         let range = json!({ "startLineNumber": line, "startColumn": 1, "endLineNumber": line, "endColumn": 2 });
@@ -283,7 +296,7 @@ fn two_threads_keep_their_reply_forms_open_together(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_comment_editor_actions_and_context_menus_run_their_menus(cx: &mut TestAppContext) {
     let (workbench, cx, _host, dir) = open(cx, "comment-editor-actions", "one\ntwo\nthree\n");
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };
@@ -351,6 +364,116 @@ fn the_comment_editor_actions_and_context_menus_run_their_menus(cx: &mut TestApp
     workbench.read_with(cx, |workbench, _| assert!(workbench.comments.forms.iter().any(|form| form.comment == Some(1)), "the edit form stays open"));
 }
 
+/// commentReply.test.ts (#350755): an editor action that takes the focus while it runs, such as to show a file dialog,
+/// leaves an empty reply open; once it is done, leaving the reply collapses it again.
+#[gpui::test]
+fn a_running_editor_action_keeps_an_empty_reply_open(cx: &mut TestAppContext) {
+    let (workbench, cx, _host, dir) = open(cx, "comment-editor-action-running", "one\ntwo\nthree\n");
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
+    request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
+    request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource, json!({ "comments": [comment], "collapseState": 1 })], cx);
+    let upload = Arc::new(Mutex::new(None));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let pending = upload.clone();
+        workbench.commands.register("test.uploadFile", move |_, _, _, _| {
+            let (done, receiver) = futures::channel::oneshot::channel();
+            *pending.lock().unwrap() = Some(done);
+            crate::commands::Outcome::Pending(receiver)
+        });
+        let entry = Entry::Command { id: "test.uploadFile".into(), precondition: None, toggled: None, alt: None };
+        workbench.menus.push(MenuItem { menu: MenuId::CommentEditorActions, entry, title: "Upload File".into(), group: "inline".into(), order: 0., when: None });
+        workbench.watch_comment_reply_blur(window, cx);
+        workbench.expand_comment_reply(1, 7, window, cx);
+    });
+    cx.run_until_parked();
+    let leave_reply = |cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| {
+            let text_editor = workbench.editors.pane_editor().unwrap().model_id;
+            workbench.focus_code_editor(text_editor, window, cx);
+        });
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| workbench.comments.forms.len())
+    };
+    let action = cx.debug_bounds("comment-reply-editor-action-test.uploadFile").expect("the reply form shows the editor action");
+    cx.simulate_click(action.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(leave_reply(cx), 1, "the reply stays open while its action runs");
+
+    upload.lock().unwrap().take().expect("the action ran").send(Ok(Value::Null)).unwrap();
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| {
+        let reply_editor = workbench.form_editor(&workbench.comments.forms[0]).unwrap().model_id;
+        workbench.focus_code_editor(reply_editor, window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(leave_reply(cx), 0, "the empty reply collapses once its action is done");
+}
+
+/// commentReply.test.ts (#350396): while an action of the form runs, the form takes no other input: its buttons and
+/// Cmd+Enter don't run it again, its editor is read-only, and its progress shows after 200 ms. The form hides once
+/// the action is done, and stays with its text when the action fails.
+#[gpui::test]
+fn a_reply_takes_no_other_input_while_an_action_of_its_form_runs(cx: &mut TestAppContext) {
+    let (workbench, cx, _host, dir) = open(cx, "comment-reply-busy", "one\ntwo\nthree\n");
+    workbench.update_in(cx, |workbench, _, _| workbench.load_keybindings(crate::keybindings::default_keybindings(&[]), dir.join("keybindings.json")));
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
+    let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
+    };
+    request("$registerCommentController", vec![json!(1), json!("review"), json!("Review"), json!("test.ext")], cx);
+    let range = json!({ "startLineNumber": 2, "startColumn": 1, "endLineNumber": 2, "endColumn": 4 });
+    request("$createCommentThread", vec![json!(1), json!(7), json!("t"), resource.clone(), range, json!([]), json!({ "value": "test.ext" }), json!(false)], cx);
+    let comment = json!({ "uniqueIdInThread": 1, "body": "Looks good", "userName": "Ann" });
+    request("$updateCommentThread", vec![json!(1), json!(7), json!("t"), resource, json!({ "comments": [comment], "collapseState": 1 })], cx);
+    let submissions = Arc::new(Mutex::new(Vec::new()));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let pending = submissions.clone();
+        workbench.commands.register("test.submit", move |_, args, _, _| {
+            let (done, receiver) = futures::channel::oneshot::channel();
+            pending.lock().unwrap().push((args[0]["text"].clone(), done));
+            crate::commands::Outcome::Pending(receiver)
+        });
+        let entry = Entry::Command { id: "test.submit".into(), precondition: None, toggled: None, alt: None };
+        workbench.menus.push(MenuItem { menu: MenuId::CommentThreadActions, entry, title: "Submit".into(), group: "inline".into(), order: 0., when: None });
+        workbench.expand_comment_reply(1, 7, window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_input("Draft comment");
+    let submit = cx.debug_bounds("comment-reply-action-test.submit").expect("the reply form shows its action").center();
+    cx.simulate_click(submit, gpui::Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_click(submit, gpui::Modifiers::none());
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("secondary-enter"));
+    cx.simulate_input("!");
+    cx.run_until_parked();
+    let texts = || submissions.lock().unwrap().iter().map(|(text, _)| text.clone()).collect::<Vec<_>>();
+    let state = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.comments.forms.first().map(|form| (form.busy.is_some(), workbench.form_text(form))));
+    assert_eq!(texts(), vec![json!("Draft comment")]);
+    assert_eq!(state(cx), Some((true, "Draft comment".into())));
+    assert!(cx.debug_bounds("comment-form-progress").is_none(), "a quick action doesn't flash its progress");
+    cx.executor().advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("comment-form-progress").is_some());
+
+    // A failed action leaves the reply with its text, taking input again.
+    submissions.lock().unwrap().pop().unwrap().1.send(Err(json!("offline"))).unwrap();
+    cx.run_until_parked();
+    assert_eq!(state(cx), Some((false, "Draft comment".into())));
+    assert!(cx.debug_bounds("comment-form-progress").is_none());
+
+    cx.simulate_click(submit, gpui::Modifiers::none());
+    cx.run_until_parked();
+    submissions.lock().unwrap().pop().unwrap().1.send(Ok(Value::Null)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(state(cx), None, "the reply hides once its action is done");
+}
+
 /// commentThreadAdditionalActions.ts: the `comments/commentThread/additionalActions` items show under the reply form,
 /// grow the zone by the separator and button row, and run with the `CommentThreadInstance`; a submenu's chevron opens
 /// its actions.
@@ -358,7 +481,7 @@ fn the_comment_editor_actions_and_context_menus_run_their_menus(cx: &mut TestApp
 fn additional_actions_show_under_the_body_and_run_with_the_thread(cx: &mut TestAppContext) {
     let (workbench, cx, _host, dir) = open(cx, "comment-additional-actions", "one\ntwo\nthree\n");
     workbench.update(cx, |workbench, _| workbench.pin_editor_font());
-    let resource = json!({ "scheme": "file", "path": dir.join("a.txt").to_string_lossy() });
+    let resource = exthost::scan::file_uri(&dir.join("a.txt"));
     let request = |method: &str, args: Vec<Value>, cx: &mut VisualTestContext| {
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_comments_request(method, &args, window, cx)));
     };

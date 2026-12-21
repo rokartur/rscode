@@ -41,19 +41,25 @@ pub struct KeybindingMark {
 /// message; `None` unmarked. A layout without a key map dispatches on key codes, where every key resolves.
 pub fn key_mark(key: &str, raw_mapping: &Value) -> Option<(bool, String)> {
     let chords = keybindings::parse_keybinding(key);
-    let unproducible = Some((true, "You won't be able to produce this key combination under your current keyboard layout.".into()));
+    let unproducible = Some((true, crate::nls::localize_key(Some("vs/workbench/contrib/preferences/browser/keybindingsEditorContribution#defineKeybinding.kbLayoutErrorMessage"), "You won't be able to produce this key combination under your current keyboard layout.").into_owned()));
     if chords.is_empty() {
         return unproducible;
     }
-    let (label, user_settings_label, wysiwyg) = match keyboard_mapper::for_layout(&Value::Null, raw_mapping, false, false) {
-        Some(mapper) => {
-            let resolved = mapper.resolve_keybinding(&chords);
-            let Some(first) = resolved.first() else { return unproducible };
-            (mapper.label(first), mapper.user_settings_label(first), mapper.is_wysiwyg_keybinding(first))
+    let (label, user_settings_label, wysiwyg) = if keybindings::OS == keybindings::Os::Windows {
+        let mapper = keyboard_mapper::windows::WindowsKeyboardMapper::new(crate::keyboard_layout::current_layout_info()["name"] == "00000409", raw_mapping, false);
+        let Some(resolved) = mapper.resolve_keybinding(&chords) else { return unproducible };
+        (Some(mapper.label(&resolved)), Some(mapper.user_settings_label(&resolved)), mapper.is_wysiwyg(&resolved))
+    } else {
+        match keyboard_mapper::for_layout(&Value::Null, raw_mapping, false, false) {
+            Some(mapper) => {
+                let resolved = mapper.resolve_keybinding(&chords);
+                let Some(first) = resolved.first() else { return unproducible };
+                (mapper.label(first), mapper.user_settings_label(first), mapper.is_wysiwyg_keybinding(first))
+            }
+            None => (Some(keybindings::label(&chords)), Some(keybindings::user_settings_label(&chords)), true),
         }
-        None => (Some(keybindings::label(&chords)), Some(keybindings::user_settings_label(&chords)), true),
     };
-    let info = Some((false, format!("**{}** for your current keyboard layout.", label.clone().unwrap_or_default())));
+    let info = Some((false, crate::nls::localize_args("vs/workbench/contrib/preferences/browser/keybindingsEditorContribution#defineKeybinding.kbLayoutLocalMessage", "**{0}** for your current keyboard layout.", &[label.as_deref().unwrap_or_default()])));
     if !wysiwyg {
         // Coincidentally WYSIWYG: the key string is the label.
         if label.is_some_and(|label| label.to_lowercase() == key.to_lowercase()) {

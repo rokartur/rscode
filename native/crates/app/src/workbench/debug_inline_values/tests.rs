@@ -85,7 +85,7 @@ fn shown(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) -> Vec
 /// variables it names, in the order it names them; a continue takes them away 100ms later.
 #[gpui::test]
 fn the_focused_frame_shows_its_variables_after_the_lines_naming_them(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("vsrustium-inline-values-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-inline-values-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.js");
     std::fs::write(&file, "function f(a) {\n  let b = a + 1;\n  return b;\n}\n").unwrap();
@@ -119,7 +119,7 @@ fn the_focused_frame_shows_its_variables_after_the_lines_naming_them(cx: &mut Te
 /// instead of staying stale in the other group's editor.
 #[gpui::test]
 fn the_values_of_a_file_moved_to_another_group_are_removed(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("vsrustium-inline-values-other-group-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-inline-values-other-group-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.js");
     std::fs::write(&file, "function f(a) {\n  let b = a + 1;\n  return b;\n}\n").unwrap();
@@ -147,7 +147,7 @@ fn the_values_of_a_file_moved_to_another_group_are_removed(cx: &mut TestAppConte
 /// `debug.inlineValues: auto` asks the providers only; a variable lookup takes the value from the scopes.
 #[gpui::test]
 fn auto_shows_the_providers_values_in_column_order(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("vsrustium-inline-providers-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-inline-providers-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.js");
     std::fs::write(&file, "function f(a) {\n  let b = a + 1;\n  return b;\n}\n").unwrap();
@@ -188,7 +188,7 @@ fn auto_shows_the_providers_values_in_column_order(cx: &mut TestAppContext) {
 /// input it finds; once the view exists, a focus change expands the first cheap scope.
 #[gpui::test]
 fn the_first_scope_expands_only_once_the_variables_view_exists(cx: &mut TestAppContext) {
-    let dir = std::env::temp_dir().join(format!("vsrustium-first-scope-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-first-scope-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.js");
     std::fs::write(&file, "function f(a) {\n  return a;\n}\n").unwrap();
@@ -207,5 +207,30 @@ fn the_first_scope_expands_only_once_the_variables_view_exists(cx: &mut TestAppC
     assert_eq!(variables_requests_at_stop(cx), [json!(4)]);
     workbench.update(cx, |workbench, cx| workbench.show_view_container(crate::workbench::view_locations::EXPLORER_CONTAINER, cx));
     assert_eq!(variables_requests_at_stop(cx), [json!(4)], "a hidden view that showed once still expands");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// debugService.ts `focusStackFrame`: a focus change drops the scopes the Variables view shows, so the view draws
+/// again at once, before the new frame's scopes come back.
+#[gpui::test]
+fn a_focus_change_that_drops_the_shown_scopes_notifies_the_workbench(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("rscode-focus-drops-scopes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.js");
+    std::fs::write(&file, "function f(a) {\n  return a;\n}\n").unwrap();
+    let (workbench, host, cx) = workbench(cx, &file);
+    let focus = DebugFocus { session: Some("s".into()), thread: Some(1), frame: Some(9) };
+    workbench.update_in(cx, |workbench, window, cx| workbench.set_debug_focus(focus.clone(), Reveal::No, window, cx));
+    cx.run_until_parked();
+    respond(&workbench, &host, &[("scopes", json!({ "scopes": [{ "name": "Local", "variablesReference": 4 }] }))], cx);
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.debug.scopes.len()), 1);
+    let notified = std::rc::Rc::new(std::cell::Cell::new(0));
+    let _observer = {
+        let notified = notified.clone();
+        cx.update(|_, cx| cx.observe(&workbench, move |_, _| notified.set(notified.get() + 1)))
+    };
+    workbench.update_in(cx, |workbench, window, cx| workbench.set_debug_focus(focus, Reveal::No, window, cx));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.debug.scopes.is_empty()));
+    assert!(notified.get() > 0, "the Variables view no longer has the scopes it drew");
     std::fs::remove_dir_all(dir).unwrap();
 }

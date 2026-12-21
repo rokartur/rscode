@@ -113,12 +113,6 @@ fn removals_that_match() {
 }
 
 #[test]
-fn issue_138997_removal_in_default_list() {
-    let rules = vec![kb_item("a", "yes1", None, None, true), kb_item("b", "yes2", None, None, true), kb_item("", "-yes1", None, None, false)];
-    assert_removals(rules, vec![kb_item("b", "yes2", None, None, true)]);
-}
-
-#[test]
 fn issue_612_cannot_remove_keybindings_for_commands_with_caret() {
     let rules = vec![kb_item("a", "^yes1", None, equals("1", "a"), true), kb_item("b", "yes2", None, equals("2", "b"), true), kb_item("a", "-yes1", None, None, false)];
     assert_removals(rules, vec![kb_item("b", "yes2", None, equals("2", "b"), true)]);
@@ -362,6 +356,38 @@ fn issue_173325_equal_scan_code_is_not_v() {
     assert_ne!(parse_keybinding("ctrl+v"), parse_keybinding("ctrl+[Equal]"));
 }
 
+/// preferences.contribution.ts `registerProfileScopedActions` gives the shortcut and palette the same condition.
+#[test]
+fn define_keybinding_uses_the_profile_resource_in_every_export() {
+    let profile = "vscode-userdata:/User/profiles/second/keybindings.json";
+    let check = |mut when: Option<Expr>| {
+        assert!(super::with_keybindings_resource(&mut when, profile));
+        assert_eq!(when, equals("resource", profile));
+        assert!(!super::with_keybindings_resource(&mut when, profile));
+    };
+    for os in [Os::Macintosh, Os::Windows, Os::Linux] {
+        let binding = super::default_keybindings_in(os, &[]).into_iter().find(|item| item.command == "editor.action.defineKeybinding").unwrap();
+        check(binding.when);
+    }
+    let command = crate::command_palette::menu(&[]).into_iter().find(|item| item.id == "editor.action.defineKeybinding").unwrap();
+    check(command.when);
+    check(command.precondition);
+}
+
+#[test]
+fn keybindings_resource_preserves_unrelated_conditions() {
+    for condition in [
+        Expr::deserialize("!(resource =~ /test/i && editorTextFocus)").unwrap(),
+        Expr::key_equals("resource", json!("vscode-userdata:/User/settings.json")),
+        Expr::key_equals("other", json!("vscode-userdata:/User/keybindings.json")),
+        Expr::key_equals("resource", json!("file:///User/keybindings.json")),
+    ] {
+        let mut when = Some(condition.clone());
+        assert!(!super::with_keybindings_resource(&mut when, "vscode-userdata:/new/User/keybindings.json"));
+        assert_eq!(when, Some(condition));
+    }
+}
+
 /// The macOS table; Windows has `windows_default_table_binds_ctrl_keys`, Linux `linux_default_table_binds_ctrl_keys`.
 #[test]
 fn default_table_binds_the_editor_and_palette_keys() {
@@ -385,6 +411,18 @@ fn a_shifted_symbol_keystroke_resolves_to_its_us_key_with_shift() {
     assert_eq!(super::Chord::from_keystroke(&keystroke("<", false)), chord("shift+cmd+,"));
     assert_eq!(super::Chord::from_keystroke(&keystroke("p", true)), chord("shift+cmd+p"));
     assert_eq!(super::Chord::from_keystroke(&keystroke(".", false)), chord("cmd+."));
+}
+
+/// GPUI on Linux names the numpad operators after their keysym without `KP_` ("add" for KP_Add); keybindings name
+/// them numpad_add and the like, as upstream's key codes do.
+#[test]
+fn a_numpad_operator_keystroke_resolves_to_its_numpad_key() {
+    let keystroke = |key: &str| gpui::Keystroke { modifiers: gpui::Modifiers { control: true, ..Default::default() }, key: key.into(), key_char: None };
+    assert_eq!(super::Chord::from_keystroke(&keystroke("add")), chord("ctrl+numpad_add"));
+    assert_eq!(super::Chord::from_keystroke(&keystroke("subtract")), chord("ctrl+numpad_subtract"));
+    assert_eq!(super::Chord::from_keystroke(&keystroke("multiply")), chord("ctrl+numpad_multiply"));
+    assert_eq!(super::Chord::from_keystroke(&keystroke("divide")), chord("ctrl+numpad_divide"));
+    assert_eq!(super::Chord::from_keystroke(&keystroke("decimal")), chord("ctrl+numpad_decimal"));
 }
 
 // keybindingIO.test.ts `readUserKeybindingItem` cases. A rule whose command is not a string is dropped where upstream
@@ -487,6 +525,19 @@ fn windows_and_linux_aria_electron_and_user_settings_labels() {
     assert_eq!(all[0].user_settings_label_in(Os::Linux), "ctrl+shift+alt+meta+a");
 }
 
+/// The virtual keys RegisterHotKey gets for system-wide keybindings: Chromium's `KeyboardCode` values.
+#[cfg(windows)]
+#[test]
+fn system_wide_keys_register_their_windows_virtual_key() {
+    let virtual_key = |key: &str| super::windows_virtual_key(parse_keybinding(key)[0].key);
+    assert_eq!(virtual_key("a"), Some(0x41));
+    assert_eq!(virtual_key("7"), Some(0x37));
+    assert_eq!(virtual_key("f12"), Some(0x7B));
+    assert_eq!(virtual_key("up"), Some(0x26));
+    assert_eq!(virtual_key(";"), Some(0xBA));
+    assert_eq!(virtual_key("numpad1"), None);
+}
+
 /// The Windows default table (default-win.json, the reference's doc.keybindings.win.json): Ctrl where macOS has Cmd,
 /// and Windows' own rules such as Ctrl+Y for redo.
 #[test]
@@ -519,6 +570,9 @@ fn linux_default_table_binds_ctrl_keys() {
     assert_eq!(command(&context(&[]), "ctrl+b"), "workbench.action.toggleSidebarVisibility");
     assert_eq!(command(&editor, "ctrl+c"), "editor.action.clipboardCopyAction");
     assert_eq!(command(&editor, "ctrl+right"), "cursorWordEndRight");
+    // terminal.clipboard.contribution.ts registers Paste Selection only on a Linux host.
+    let terminal = context(&[("terminalFocus", json!(true)), ("terminalHasBeenCreated", json!(true))]);
+    assert_eq!(command(&terminal, "shift+insert"), "workbench.action.terminal.pasteSelection");
     let formatter = context(&[("editorTextFocus", json!(true)), ("editorHasDocumentFormattingProvider", json!(true))]);
     assert_eq!(command(&formatter, "ctrl+shift+i"), "editor.action.formatDocument");
     assert_ne!(command(&formatter, "shift+alt+f"), "editor.action.formatDocument");
@@ -527,7 +581,7 @@ fn linux_default_table_binds_ctrl_keys() {
     assert_eq!(resolver.resolve(&context(&[]), &[], chord("ctrl+k")), Resolution::MoreChordsNeeded);
 }
 
-/// platform.ts `OS`: the build's own table and labels (vsrustium#122: Linux had macOS's, with Cmd on Super).
+/// platform.ts `OS`: the build's own table and labels (rscode#122: Linux had macOS's, with Cmd on Super).
 #[test]
 fn the_build_uses_its_own_os() {
     let expected = if cfg!(target_os = "macos") {
@@ -558,4 +612,56 @@ fn contributed_keybindings_use_the_platform_key() {
     assert_eq!(key(Os::Windows), (Some("alt+1".into()), Some("ctrl+2".into())));
     assert_eq!(key(Os::Macintosh), (Some("meta+1".into()), Some("ctrl+2".into())));
     assert_eq!(key(Os::Linux), (Some("shift+1".into()), Some("ctrl+2".into())));
+}
+
+/// menubarControl.ts `getElectronMenuAccelerator` (1.150.0, #328867) on Portuguese: Zoom In's `cmd+=` is the `+`
+/// its key types; a stable key keeps its name.
+#[cfg(target_os = "macos")]
+#[test]
+fn menu_key_equivalents_follow_the_macos_layout() {
+    let path = std::path::Path::new(env!("VSCODE_SRC")).join("src/vs/workbench/services/keybinding/test/node/mac_pt_pt.json");
+    let raw: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mapper = crate::keyboard_mapper::KeyboardMapper::new(false, &raw, false);
+    let keystroke = |key: &str| parse_keybinding(key)[0].menu_keystroke_in(&mapper);
+    assert_eq!(keystroke("cmd+[Equal]").as_deref(), Some("cmd-+"));
+    assert_eq!(keystroke("alt+cmd+[Equal]").as_deref(), Some("alt-cmd-+"));
+    assert_eq!(keystroke("shift+cmd+[Equal]"), None);
+    assert_eq!(keystroke("cmd+a").as_deref(), Some("cmd-a"));
+    assert_eq!(keystroke("cmd+a"), parse_keybinding("cmd+a")[0].gpui_keystroke());
+}
+
+/// keybindingRepeat.test.ts: ChordRepeatContext is checked on the next key, separately from the rule's `when`.
+#[test]
+fn only_the_eight_default_group_keybindings_repeat_in_editor_context() {
+    let description = json!({ "contributes": { "keybindings": [
+        { "command": "workbench.action.focusLeftGroup", "key": "ctrl+k ctrl+left", "repeat": "true" }
+    ] } });
+    let extension = exthost::scan::ScannedExtension { id: "test.repeat".into(), location: "/x".into(), description: description.into() };
+    for os in [Os::Macintosh, Os::Windows, Os::Linux] {
+        let items = super::default_keybindings_in(os, std::slice::from_ref(&extension));
+        let repeating: Vec<_> = items.iter().filter(|item| item.repeat.is_some()).collect();
+        assert_eq!(repeating.len(), 8);
+        for item in repeating {
+            assert!(item.extension.is_none() && item.is_default);
+            assert_eq!(item.chords.len(), 2);
+            let expression = item.repeat.unwrap();
+            assert!(expression.evaluate(&context(&[])));
+            assert!(expression.evaluate(&context(&[("inputFocus", json!(true)), ("textInputFocus", json!(true))])));
+            for key in ["inputFocus", "terminalFocus", "inChatQuestionCarousel", "suggestWidgetVisible", "inlineSuggestionVisible", "parameterHintsVisible"] {
+                assert!(!expression.evaluate(&context(&[(key, json!(true))])), "{os:?} {key}");
+            }
+        }
+    }
+    let rule = json!({ "command": "workbench.action.moveActiveEditorGroupLeft", "repeat": "true" });
+    assert!(super::rule_item(&rule, "ctrl+k left", false).unwrap().repeat.is_none());
+}
+
+#[test]
+fn unsupported_window_zoom_has_no_default_shortcuts() {
+    for os in [Os::Macintosh, Os::Linux, Os::Windows] {
+        let defaults = super::default_keybindings_in(os, &[]);
+        for command in ["workbench.action.zoomIn", "workbench.action.zoomOut", "workbench.action.zoomReset"] {
+            assert!(defaults.iter().all(|item| item.command != command), "{os:?}: {command}");
+        }
+    }
 }

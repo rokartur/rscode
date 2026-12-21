@@ -59,7 +59,12 @@ impl TreeItem {
             Value::String(description) => Some(description.clone()),
             // `description: true` shows the resource's folder (treeView.ts `resourceLabel` with `hidePath: false`).
             Value::Bool(true) => {
-                let path = self.dto["resourceUri"]["path"].as_str()?;
+                let resource = &self.dto["resourceUri"];
+                let path = resource["path"].as_str()?;
+                if resource["scheme"] == "file" {
+                    let path = crate::uri::json_fs_path(resource);
+                    return Some(std::path::Path::new(&path).parent().map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default());
+                }
                 Some(path.rsplit_once('/').map(|(folder, _)| folder.to_owned()).unwrap_or_default())
             }
             _ => None,
@@ -106,6 +111,13 @@ pub struct CustomTree {
     pub drag_and_drop: Option<DragAndDrop>,
     /// Parents whose children are being fetched, so a redraw does not ask again.
     pub fetching: HashSet<Option<String>>,
+    /// treeView.ts `TreeDataSource.getChildren`: parents whose last fetch failed, left unresolved and not asked
+    /// again until a refresh or the view showing, so a redraw does not ask every frame.
+    pub fetch_failed: HashSet<Option<String>>,
+    /// treeView.ts `elementsToRefresh`: the parents a `$refresh` asked for while the view's tree was hidden, `None`
+    /// for the whole tree. They are fetched again when the tree shows, which no other event does: a tree whose roots
+    /// came back empty keeps `has_roots` false, and with it the view's welcome content, until a refresh lands.
+    pub to_refresh: Vec<Option<String>>,
 }
 
 impl CustomTree {

@@ -188,7 +188,7 @@ mod tests {
     use super::*;
 
     /// One local HTTP exchange: answers `reply` and hands back the raw request.
-    fn serve_once(reply: &'static str) -> (String, std::thread::JoinHandle<String>) {
+    pub(super) fn serve_once(reply: &'static str) -> (String, std::thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/path", listener.local_addr().unwrap());
         let handle = std::thread::spawn(move || {
@@ -257,7 +257,7 @@ mod tests {
     /// certificate the system does not trust fails the request whatever the setting.
     #[test]
     fn a_self_signed_server_certificate_fails_the_request() {
-        let dir = std::env::temp_dir().join(format!("vsrustium-request-tls-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rscode-request-tls-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let openssl = |args: &[&str]| {
             let mut command = std::process::Command::new(if cfg!(windows) { "openssl" } else { "/usr/bin/openssl" });

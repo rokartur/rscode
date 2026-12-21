@@ -128,7 +128,7 @@ mod tests {
         assert_eq!(extensions.len(), 1);
         assert_eq!((&extensions[0].description["isBuiltin"], &extensions[0].description["isUnderDevelopment"]), (&json!(true), &json!(true)));
         assert_eq!(user[0].description["isBuiltin"], json!(false));
-        assert_eq!(init["environment"]["extensionTestsLocationURI"]["path"], json!(dir.join("out").to_string_lossy()));
+        assert_eq!(init["environment"]["extensionTestsLocationURI"]["path"], crate::scan::file_uri(&dir.join("out"))["path"]);
     }
     #[test]
     fn a_built_zed_package_is_an_extension_under_development() {

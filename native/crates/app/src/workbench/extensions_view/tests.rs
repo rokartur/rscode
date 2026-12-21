@@ -2,8 +2,8 @@
 
 use super::*;
 
-fn titles(value: &str, has_installed: bool) -> Vec<&'static str> {
-    visible_views(value, has_installed, true, false).iter().map(|view| view.title).collect()
+fn titles(value: &str, has_installed: bool) -> Vec<std::borrow::Cow<'static, str>> {
+    visible_views(value, has_installed, true, false).into_iter().map(|view| view.title).collect()
 }
 
 #[test]
@@ -28,14 +28,14 @@ fn searches_pick_their_views() {
     assert_eq!(titles("@builtin", true), ["Features", "Themes", "Programming Languages"]);
     assert_eq!(titles("@builtin json", true), ["Builtin"]);
     assert_eq!(titles("@recommended", true), ["Workspace Recommendations", "Other Recommendations"]);
-    assert_eq!(visible_views("@recommended", true, false, false).iter().map(|view| view.title).collect::<Vec<_>>(), ["Other Recommendations"]);
+    assert_eq!(visible_views("@recommended", true, false, false).into_iter().map(|view| view.title).collect::<Vec<_>>(), ["Other Recommendations"]);
     assert_eq!(titles("@restartrequired", true), ["Restart Required"]);
     assert_eq!(titles("@contribute:themes", true), ["Installed"]);
 }
 
 #[test]
 fn a_virtual_workspace_adds_its_unsupported_views() {
-    let titles = |virtual_workspace: bool| visible_views("@workspaceUnsupported", true, true, virtual_workspace).iter().map(|view| view.title).collect::<Vec<_>>();
+    let titles = |virtual_workspace: bool| visible_views("@workspaceUnsupported", true, true, virtual_workspace).into_iter().map(|view| view.title).collect::<Vec<_>>();
     assert_eq!(titles(false), ["Disabled in Restricted Mode", "Limited in Restricted Mode"]);
     assert_eq!(titles(true), ["Disabled in Restricted Mode", "Limited in Restricted Mode", "Disabled in Virtual Workspaces", "Limited in Virtual Workspaces"]);
     let view = visible_views("@workspaceUnsupported:virtualPartial", true, true, true).into_iter().find(|view| view.title == "Disabled in Virtual Workspaces").unwrap();
@@ -170,12 +170,59 @@ fn apply_to_all_profiles_toggles_the_pack_and_its_members(cx: &mut gpui::TestApp
 }
 
 #[test]
-fn merged_store_pages_rank_by_install_count_only_for_that_sort_or_an_empty_query() {
-    let ranks = |value: &str| ranks_by_install_count(&gallery_options(&Query::parse(value)).1);
+fn merged_store_pages_follow_the_sort_and_install_count_for_an_empty_query() {
+    let order = |value: &str| merge_order(&gallery_options(&Query::parse(value)));
     for value in ["", "@popular", "@sort:installs", "@sort:installs toml"] {
-        assert!(ranks(value), "{value}");
+        assert_eq!(order(value), Some(exthost::stores::SortBy::InstallCount), "{value}");
     }
-    for value in ["toml", "@recentlyPublished", "@sort:rating", "@sort:name", "@sort:publishedDate", "@sort:updateDate"] {
-        assert!(!ranks(value), "{value}");
-    }
+    assert_eq!(order("toml"), None);
+    assert_eq!(order("@sort:name toml"), Some(exthost::stores::SortBy::Title));
+    assert_eq!(order("@recentlyPublished"), Some(exthost::stores::SortBy::PublishedDate));
+}
+
+/// A store's total counts rows it then drops, so the pager stops once the pages asked cover the total.
+#[test]
+fn a_store_has_more_until_its_pages_cover_its_total() {
+    let paging = |pages_loaded: usize, total: usize| StorePaging { store: "open-vsx".into(), pages_loaded, total, error: None };
+    assert!(paging(1, PAGE_SIZE + 1).has_more());
+    assert!(!paging(2, 2 * PAGE_SIZE).has_more(), "the second page was the last, however many rows it kept");
+    assert!(!StorePaging { error: Some("offline".into()), ..paging(1, 3 * PAGE_SIZE) }.has_more());
+}
+
+/// `CopyExtensionAction`: the link line names the extension's own store, and is left out when its store has no page.
+#[test]
+fn copied_extension_info_names_its_store_and_skips_a_missing_link() {
+    let mut mirror = exthost::stores::test_support::vscode_store("mirror", "https://mirror.example/gallery");
+    mirror.name = "Company Mirror".into();
+    let stores = exthost::stores::Stores::new(vec![exthost::stores::test_support::vscode_store("open-vsx", "https://open-vsx.org/vscode/gallery"), mirror], "1.148.0");
+    let gallery = GalleryExtension { id: "pub.ext".into(), name: "ext".into(), version: "1.0.0".into(), publisher_display_name: "Pub".into(), detail_link: "https://mirror.example/item?itemName=pub.ext".into(), store: "mirror".into(), ..Default::default() };
+    let extension = Extension { local: None, gallery: Some(gallery.clone()), state: ExtensionState::Uninstalled, enablement: EnablementState::EnabledGlobally, running: false, restart_required: false };
+    let last_line = |extension: &Extension| copy_text(&stores, extension).lines().last().unwrap_or_default().to_owned();
+    assert_eq!(last_line(&extension), "Company Mirror Link: https://mirror.example/item?itemName=pub.ext");
+    let linkless = Extension { gallery: Some(GalleryExtension { detail_link: String::new(), ..gallery }), ..extension };
+    assert_eq!(last_line(&linkless), "Publisher: Pub");
+    assert_eq!(gallery_link(&linkless), None, "Copy Link copies nothing for it");
+}
+
+/// extensionEnablementService.ts `_isDisabledInEnv`: `--disable-extensions` keeps every user extension out of the
+/// window and leaves the built-in ones, and `--disable-extension <id>` names one whatever its origin. Neither is
+/// written to storage, so the extensions the host starts with are the only place the flags can take effect.
+#[test]
+fn the_command_line_flags_disable_extensions_at_startup() {
+    let dir = std::env::temp_dir().join(format!("rscode-disable-in-env-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let scan = |name: &str, is_builtin: bool| {
+        let folder = dir.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let manifest = serde_json::json!({ "name": name, "publisher": "test", "version": "1.0.0", "engines": { "vscode": "*" } });
+        std::fs::write(folder.join("package.json"), manifest.to_string()).unwrap();
+        exthost::scan::scan_extension(&folder, is_builtin).unwrap()
+    };
+    let extensions = [scan("one", false), scan("two", false), scan("builtin", true)];
+    let disabled = |disabled_in_env: &[String], disable_all: bool| disabled_at_startup(&extensions, &mut storage::Storage::in_memory(), None, disabled_in_env, disable_all, &[], None, None);
+    assert!(disabled(&[], false).is_empty(), "no flag leaves every extension enabled");
+    assert_eq!(disabled(&[], true), ["test.one", "test.two"], "--disable-extensions keeps the built-in extensions");
+    assert_eq!(disabled(&["test.TWO".to_owned()], false), ["test.two"], "--disable-extension matches the id ignoring case");
+    assert_eq!(disabled(&["test.builtin".to_owned()], false), ["test.builtin"], "--disable-extension names a built-in extension too");
+    let _ = std::fs::remove_dir_all(&dir);
 }

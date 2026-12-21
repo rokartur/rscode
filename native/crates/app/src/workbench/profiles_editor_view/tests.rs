@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use gpui::TestAppContext;
 use serde_json::json;
 
-use super::{copied_template, copy_flags, name_index, profile_extension};
+use super::{copied_template, copy_flags, name_index};
 use crate::WindowRequest;
 use crate::user_data_profile::UserDataProfilesService;
 use crate::workbench::Workbench;
@@ -61,12 +61,17 @@ fn preview_opens_a_window_on_a_transient_profile_that_goes_with_it(cx: &mut Test
     assert!(previewed.is_none(), "Create after the window closed makes a new profile");
 }
 
-/// A profile exports the extensions installed from a store: by uuid, or by id alone for a Zed store's, which have none;
-/// a VSIX install is left out.
 #[test]
-fn a_profile_exports_the_extensions_of_every_store() {
-    let scanned = |id: &str, description: serde_json::Value| exthost::scan::ScannedExtension { id: id.into(), location: Default::default(), description: description.into() };
-    assert_eq!(profile_extension(&scanned("Red.Yaml", json!({ "displayName": "YAML", "uuid": "u-1" }))), Some(json!({ "identifier": { "id": "red.yaml", "uuid": "u-1" }, "displayName": "YAML" })));
-    assert_eq!(profile_extension(&scanned("zed.toml", json!({ "displayName": "TOML", "store": "Zed Extensions" }))), Some(json!({ "identifier": { "id": "zed.toml" }, "displayName": "TOML" })));
-    assert_eq!(profile_extension(&scanned("a.vsix", json!({ "displayName": "VSIX" }))), None);
+fn import_actions_translate_without_changing_the_profile_url() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/userDataProfile/browser/userDataProfilesEditor": {
+            "import from url": "Importuj z adresu URL", "import from file": "Wybierz plik..."
+        }
+    }));
+    let url = "https://example.org/Default.code-profile";
+    let items = super::import_items(url);
+    let [super::Entry::Item(from_url), super::Entry::Item(file)] = items.as_slice() else { panic!() };
+    assert_eq!(from_url.label, url);
+    assert_eq!(from_url.description.as_deref(), Some("Importuj z adresu URL"));
+    assert_eq!(file.label, "Wybierz plik...");
 }

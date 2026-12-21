@@ -6,28 +6,21 @@ use tree_sitter::{Node, Tree, TreeCursor};
 #[derive(Debug)]
 pub struct OutOfSync;
 
-pub fn goto_next_sibling(
+/// Moves both cursors with `go`: whether they moved, an error when only one did.
+fn step(
     new_cursor: &mut TreeCursor,
     old_cursor: &mut TreeCursor,
+    go: impl Fn(&mut TreeCursor) -> bool,
 ) -> Result<bool, OutOfSync> {
-    let n = new_cursor.goto_next_sibling();
-    let o = old_cursor.goto_next_sibling();
-    if n != o {
+    let moved = go(new_cursor);
+    if moved != go(old_cursor) {
         return Err(OutOfSync);
     }
-    Ok(n && o)
+    Ok(moved)
 }
 
-pub fn goto_parent(
-    new_cursor: &mut TreeCursor,
-    old_cursor: &mut TreeCursor,
-) -> Result<bool, OutOfSync> {
-    let n = new_cursor.goto_parent();
-    let o = old_cursor.goto_parent();
-    if n != o {
-        return Err(OutOfSync);
-    }
-    Ok(n && o)
+pub fn goto_parent(new_cursor: &mut TreeCursor, old_cursor: &mut TreeCursor) -> Result<bool, OutOfSync> {
+    step(new_cursor, old_cursor, |cursor| cursor.goto_parent())
 }
 
 pub fn goto_nth_child(
@@ -35,41 +28,32 @@ pub fn goto_nth_child(
     old_cursor: &mut TreeCursor,
     index: usize,
 ) -> Result<bool, OutOfSync> {
-    let n = new_cursor.goto_first_child();
-    let o = old_cursor.goto_first_child();
-    if n != o {
-        return Err(OutOfSync);
+    if !step(new_cursor, old_cursor, |cursor| cursor.goto_first_child())? {
+        return Ok(false);
     }
-    if index == 0 {
-        return Ok(n && o);
-    }
-    for _ in 1..=index {
-        let nn = new_cursor.goto_next_sibling();
-        let oo = old_cursor.goto_next_sibling();
-        if nn != oo {
-            return Err(OutOfSync);
-        }
-        if !nn || !oo {
+    for _ in 0..index {
+        if !step(new_cursor, old_cursor, |cursor| cursor.goto_next_sibling())? {
             return Ok(false);
         }
     }
-    Ok(n && o)
+    Ok(true)
 }
 
 pub fn next_sibling_or_parent_sibling(
     new_cursor: &mut TreeCursor,
     old_cursor: &mut TreeCursor,
 ) -> Result<bool, OutOfSync> {
+    // The cursor answers from its own path; `Node::next_sibling` and `Node::parent` search from the root. Only a
+    // move the new cursor made is asked of the old one, as upstream asks `currentNode` first.
     loop {
-        if new_cursor.node().next_sibling().is_some() {
-            return goto_next_sibling(new_cursor, old_cursor);
+        if new_cursor.goto_next_sibling() {
+            return if old_cursor.goto_next_sibling() { Ok(true) } else { Err(OutOfSync) };
         }
-        if new_cursor.node().parent().is_some() {
-            goto_parent(new_cursor, old_cursor)?;
-        }
-        let node = new_cursor.node();
-        if node.next_sibling().is_none() && node.parent().is_none() {
+        if !new_cursor.goto_parent() {
             return Ok(false);
+        }
+        if !old_cursor.goto_parent() {
+            return Err(OutOfSync);
         }
     }
 }

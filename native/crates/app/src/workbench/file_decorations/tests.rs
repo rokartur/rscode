@@ -32,11 +32,12 @@ fn a_badge_splits_off_its_last_character_only_where_safe() {
 fn explorer_rows_ask_each_provider_once_and_show_the_answer(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-decorations-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-decorations-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::write(dir.join("src/a.ts"), "").unwrap();
-    let dir = dir.canonicalize().unwrap();
+    // Windows canonical paths are `\\?\` verbatim ones, which no editor resource uses.
+    let dir = if cfg!(windows) { dir } else { dir.canonicalize().unwrap() };
     let (sender, receiver) = std::sync::mpsc::channel();
     let folder = Workspace::folder(dir.clone());
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, Some(folder), Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
@@ -56,16 +57,16 @@ fn explorer_rows_ask_each_provider_once_and_show_the_answer(cx: &mut TestAppCont
         assert_eq!(message.args[0], json!(7));
         let mut reply = serde_json::Map::new();
         for request in message.args[1].as_array().unwrap() {
-            let path = request["uri"]["path"].as_str().unwrap().to_owned();
+            let path = crate::uri::json_fs_path(&request["uri"]);
             if path.ends_with("src") {
                 reply.insert(request["id"].to_string(), json!([false, "Folder", "F", null]));
             }
-            asked.push(path);
+            asked.push(std::path::PathBuf::from(path));
         }
         let _ = message.reply.unwrap().send(Ok(Value::Object(reply)));
     }
     draw(cx);
-    assert_eq!(asked, vec![dir.join("src").to_string_lossy().into_owned()], "the one visible row");
+    assert_eq!(asked, vec![dir.join("src")], "the one visible row");
     draw(cx);
     assert_eq!(receiver.try_iter().filter(|message| message.method == "$provideDecorations").count(), 0, "cached");
     let letter = workbench.read_with(cx, |workbench, _| workbench.file_decoration(&dir.join("src"), true).and_then(|decoration| decoration.letter));
@@ -78,11 +79,12 @@ fn explorer_rows_ask_each_provider_once_and_show_the_answer(cx: &mut TestAppCont
 fn an_answer_redraws_the_side_bar_alone(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("vsrustium-decorations-redraw-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-decorations-redraw-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.ts"), "").unwrap();
-    let dir = dir.canonicalize().unwrap();
+    // Windows canonical paths are `\\?\` verbatim ones, which no editor resource uses.
+    let dir = if cfg!(windows) { dir } else { dir.canonicalize().unwrap() };
     let (sender, receiver) = std::sync::mpsc::channel();
     let folder = Workspace::folder(dir.clone());
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, Some(folder), Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
@@ -119,7 +121,8 @@ fn an_answer_redraws_the_side_bar_alone(cx: &mut TestAppContext) {
 fn problems_decorate_the_file_before_other_providers_and_bubble_to_its_folder(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
-    let dir = Path::new("/w");
+    let dir = std::path::PathBuf::from(crate::uri::fs_path("file", "", "/w"));
+    let file_path = dir.join("src").join("a.ts");
     let (sender, _receiver) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, None, Languages::new(&[]), crate::default_settings(), HostSync::new(sender), cx));
     let marker = |severity: u64| json!({ "severity": severity, "message": "m", "startLineNumber": 1, "startColumn": 1, "endLineNumber": 1, "endColumn": 2 });
@@ -127,17 +130,17 @@ fn problems_decorate_the_file_before_other_providers_and_bubble_to_its_folder(cx
     workbench.update(cx, |workbench, cx| {
         let mut decorations = workbench.decorations.borrow_mut();
         decorations.register(7);
-        decorations.set(7, "/w/src/a.ts", crate::decorations::DecorationData::from_reply(&json!([false, "Modified", "M", { "id": "gitDecoration.modifiedResourceForeground" }])));
+        decorations.set(7, &file_path.to_string_lossy(), crate::decorations::DecorationData::from_reply(&json!([false, "Modified", "M", { "id": "gitDecoration.modifiedResourceForeground" }])));
         drop(decorations);
         workbench.change_many_markers("ts", &json!([[uri, [marker(4), marker(8)]]]), cx);
     });
-    let file = workbench.read_with(cx, |workbench, _| workbench.file_decoration(&dir.join("src/a.ts"), false)).unwrap();
+    let file = workbench.read_with(cx, |workbench, _| workbench.file_decoration(&file_path, false)).unwrap();
     assert_eq!((file.letter.as_deref(), file.color.as_deref(), file.tooltip.as_deref()), (Some("2, M"), Some("list.errorForeground"), Some("2 problems in this file \u{2022} Modified")));
     let folder = workbench.read_with(cx, |workbench, _| workbench.file_decoration(&dir.join("src"), true)).unwrap();
     assert!(folder.bubbled);
 
     workbench.update(cx, |workbench, cx| workbench.change_many_markers("ts", &json!([[uri, [marker(1)]]]), cx));
-    let file = workbench.read_with(cx, |workbench, _| workbench.file_decoration(&dir.join("src/a.ts"), false)).unwrap();
+    let file = workbench.read_with(cx, |workbench, _| workbench.file_decoration(&file_path, false)).unwrap();
     assert_eq!(file.letter.as_deref(), Some("M"), "hints and infos do not decorate");
 }
 
@@ -146,7 +149,7 @@ fn problems_decorate_the_file_before_other_providers_and_bubble_to_its_folder(cx
 #[gpui::test]
 fn a_workspace_root_that_fails_to_resolve_is_decorated_with_its_error(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
-    let dir = std::env::temp_dir().join(format!("vsrustium-root-error-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-root-error-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("present")).unwrap();
     let file = dir.join("two.code-workspace");

@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use gpui::{AnyElement, BoxShadow, Context, InteractiveElement, IntoElement, ParentElement, Rgba, StatefulInteractiveElement, Styled, Task, Window, div, point, prelude::FluentBuilder, px, rgba};
 
 use super::Workbench;
-use crate::editor::VERTICAL_SCROLLBAR_WIDTH;
 use crate::editor::find::state::NewFindState;
 use crate::theme::ThemeKind;
 
@@ -77,7 +76,7 @@ impl Workbench {
             .id("find-options-widget")
             .absolute()
             .top(px(10.))
-            .right(px(VERTICAL_SCROLLBAR_WIDTH + minimap_width))
+            .right(px(self.editors.viewport.vertical_scrollbar_width + minimap_width))
             .flex()
             .bg(self.color("editorWidget.background"))
             .text_color(self.foreground_or("editorWidget.foreground"))

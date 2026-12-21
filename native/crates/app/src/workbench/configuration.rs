@@ -11,6 +11,7 @@ use files::watcher::Watcher;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{Context, Window};
+use serde_json::Value;
 
 use crate::editor::{Indentation, guess_indentation};
 use crate::workbench::Workbench;
@@ -139,15 +140,19 @@ impl Workbench {
         }
     }
 
-    /// The host ran its eager activations: the folders of another scheme can be read through their providers once
+    /// The host of `start` ran its eager activations: the folders of another scheme can be read through their providers once
     /// their `onFileSystem` extensions activated (fileService.ts `activateProvider`). They activate from here, since
     /// a file job on the host thread holds the workbench's answers an activation can wait on.
-    pub(crate) fn extension_host_activated(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn extension_host_activated(&mut self, start: u32, cx: &mut Context<Self>) {
         let schemes: BTreeSet<String> = self.workspace().into_iter().flat_map(|workspace| &workspace.folders).filter(|folder| folder.local_path().is_none()).map(|folder| folder.uri().scheme.clone()).collect();
         let activations: Vec<_> = schemes.iter().map(|scheme| self.host.activate_by_event(&format!("onFileSystem:{scheme}"))).collect();
         cx.spawn(async move |workbench, cx| {
             futures::future::join_all(activations).await;
             let _ = workbench.update(cx, |workbench, cx| {
+                // The activations of a host replaced or stopped by now leave `started` to the next host.
+                if !workbench.is_current_host(start) {
+                    return;
+                }
                 workbench.host.started = true;
                 workbench.read_provider_folder_settings(cx);
                 cx.notify();
@@ -203,12 +208,30 @@ impl Workbench {
         self.product_icons = crate::product_icons::settings_product_icons(&self.extensions, &self.settings.lock().unwrap());
     }
 
+    /// mainThreadConfiguration.ts: an extension's write (`main_thread_configuration::write_request`) goes through the
+    /// configuration service, which fires the workbench's listeners and tells the extension host.
+    pub(crate) fn update_configuration(&mut self, request: &Value, cx: &mut Context<Self>) -> Result<(), String> {
+        let before = self.model_creation_options();
+        let change = exthost::main_thread_configuration::write(&mut self.settings.lock().unwrap(), request)?;
+        if !change.keys.is_empty() {
+            self.configuration_changed(&change, before, cx);
+        }
+        Ok(())
+    }
+
     /// `onDidChangeConfiguration` listeners of the workbench for a change already in the settings model.
     pub(super) fn configuration_changed(&mut self, change: &Change, before: Vec<CreationOptions>, cx: &mut Context<Self>) {
         self.host.send_configuration_change(&self.settings.lock().unwrap(), change);
+        // `files.exclude`, `explorer.sortOrder`, `explorer.compactFolders`, `explorer.fileNesting.*`: the rows change.
+        if let Some(tree) = &self.folder {
+            tree.invalidate_rows();
+        }
         let theme_keys = ["workbench.colorTheme", "workbench.preferredDarkColorTheme", "workbench.preferredLightColorTheme", "workbench.preferredHighContrastColorTheme", "workbench.preferredHighContrastLightColorTheme", "window.autoDetectColorScheme", "window.autoDetectHighContrast"];
         if theme_keys.iter().any(|key| affects(change, key)) {
             self.restore_color_theme(cx);
+        }
+        if affects(change, super::named_layouts::ENABLED_SETTING) {
+            self.named_layouts_enablement_changed(cx);
         }
         if affects(change, "workbench.iconTheme") {
             self.restore_file_icon_theme();
@@ -223,9 +246,17 @@ impl Workbench {
             self.host.send_color_theme(self.theme.kind);
             self.host.send_syntax_highlighting_theme_changed();
         }
-        // webviewElement.ts restyles on `onDidChangeReducedMotion`.
-        if affects(change, crate::languages::GRAMMAR_SETTING) || affects(change, crate::languages::PREFER_TREE_SITTER) {
+        if affects(change, crate::languages::PREFER_TREE_SITTER) {
             self.refresh_tokenizations(cx);
+        }
+        // filesConfigurationService.ts `onDidChangeReadonly` on the `files.readonly*` settings.
+        if ["files.readonlyInclude", "files.readonlyExclude", "files.readonlyFromPermissions"].iter().any(|key| affects(change, key)) {
+            self.send_readonly_states();
+        }
+        // webviewElement.ts restyles on `onDidChangeReducedMotion`.
+        // multiEditorTabsControl.ts `updateOptions`: a new `labelFormat` computes the tab labels again.
+        if affects(change, "workbench.editor.labelFormat") {
+            self.editor_groups.tab_descriptions.borrow_mut().clear();
         }
         if affects(change, "workbench.editor.enablePreview") {
             self.editors.set_previews_disabled(self.setting("workbench.editor.enablePreview") == false);
@@ -245,7 +276,7 @@ impl Workbench {
         if affects(change, "window.appIcon") {
             self.sync_app_icon();
         }
-        if affects(change, exthost::stores::SETTING) {
+        if affects(change, exthost::stores::SETTING) || affects(change, exthost::stores::SERVICE_URL_SETTING) {
             self.stores_changed(cx);
         }
         if affects(change, "workbench.reduceMotion") {
@@ -303,6 +334,9 @@ impl Workbench {
         if ["http.proxy", "http.noProxy", "http.proxyAuthorization"].iter().any(|key| affects(change, key)) {
             self.apply_proxy_settings();
         }
+        if affects(change, "workbench.editor.limit") && self.ensure_editor_limit(None) {
+            self.editors_changed(cx);
+        }
         self.settings_editor_configuration_changed(cx);
         cx.notify();
     }
@@ -340,6 +374,23 @@ impl Workbench {
             };
             model.set_indentation(indentation);
         }
+    }
+
+    /// tokenizationTextModelPart.ts `_useTreeSitter` changed: each model whose `editor.experimental.preferTreeSitter`
+    /// value turned gets the other backend.
+    pub(crate) fn refresh_tokenizations(&mut self, cx: &mut Context<Self>) {
+        let settings = self.settings.lock().unwrap();
+        for editor in self.editors.all_editors() {
+            let mut model = editor.model.borrow_mut();
+            let document = &mut model.document;
+            let grammar = if document.too_large_for_tokenization { None } else { self.languages.tree_sitter_grammar(&document.language_id, &settings) };
+            if !document.tokens.uses_tree_sitter(grammar.as_ref()) {
+                self.document_symbols.invalidate(editor.model_id);
+                document.tokens = self.languages.tokenization(&document.language_id, &settings, document.too_large_for_tokenization, &document.lines);
+            }
+        }
+        drop(settings);
+        cx.notify();
     }
 }
 

@@ -41,10 +41,10 @@ index d1ca89a..7bb7bb7 100644
  		return undefined;
  	}
  
-+	// VSRustium: a Zed extension's package defines its debuggers and carries no code that could register their
-+	// factories; the built-in vsrustium.zed-support starts their adapters (port/notes.md "Zed extension bridge").
++	// RSCode: a Zed extension's package defines its debuggers and carries no code that could register their
++	// factories; the built-in rscode.zed-support starts their adapters (port/notes.md "Zed extension bridge").
 +	private bridgesZedDebugType(ed: IExtensionDescription, type: string) {
-+		return ExtensionIdentifier.equals(ed.identifier, 'vsrustium.zed-support') && this._zedDebugTypes.has(type);
++		return ExtensionIdentifier.equals(ed.identifier, 'rscode.zed-support') && this._zedDebugTypes.has(type);
 +	}
 +
  	private definesDebugType(ed: IExtensionDescription, type: string) {

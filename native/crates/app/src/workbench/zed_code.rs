@@ -1,4 +1,4 @@
-//! The code of the window's Zed extensions (`zed_extensions`, docs/zed-extensions.md "The wasm host"): an instance
+//! The code of the window's Zed extensions (`zed_extensions`, docs/extensions.md "Zed extensions"): an instance
 //! per running Zed extension with an `extension.wasm`, made by its first call, stopped when the extension stops
 //! running or another version takes its place; and the `_zed.*` commands through which the bridge extension asks for
 //! its language servers and debug adapters. No call runs on the main thread, and none in Restricted Mode.
@@ -22,7 +22,7 @@ use crate::commands::Outcome;
 
 const BRIDGE_EXTENSIONS_CHANGED: &str = "_zedSupport.extensionsChanged";
 
-pub(crate) const RESTRICTED_MODE: &str = "Zed extensions run no code in Restricted Mode. Trust the workspace to start their language servers and debug adapters.";
+pub(crate) const RESTRICTED_MODE: &str = "Trust the workspace to start Zed language servers and debug adapters.";
 
 /// `<level>` of an error line in an extension's log (log.ts `LogLevel.Error`).
 const LOG_ERROR: u8 = 5;
@@ -45,9 +45,12 @@ pub(crate) struct ZedCode {
 impl ZedCode {
     /// Stops the instances of the extensions that no longer run, or run from another folder (an update), and forgets
     /// the installation status of the servers of the extensions that no longer run.
-    fn retain_running(&mut self, running: &[ScannedExtension]) {
+    fn retain_running(&mut self, previous: &[ScannedExtension], running: &[ScannedExtension]) {
         self.instances.retain(|id, target| {
-            let keep = running.iter().any(|running| running.id == *id && running.location == target.location);
+            // The component receives the resolved language IDs only when it is created.
+            let keep = previous.iter().find(|old| old.id == *id).is_some_and(|old| {
+                running.iter().any(|new| new.id == *id && new.location == target.location && new.description["contributes"]["languages"] == old.description["contributes"]["languages"])
+            });
             if !keep {
                 target.instance.stop();
             }
@@ -447,9 +450,11 @@ impl Workbench {
     /// Stops the instances of the Zed extensions that stop running and, when the Zed extensions change, has the bridge
     /// read them again: the host's `extensions.onDidChange` fires before the window knows the extensions it answers for.
     pub(super) fn set_running_zed_extensions(&mut self, running: &[ScannedExtension]) {
-        self.zed_code.retain_running(running);
-        let zed_extensions = |extensions: &[ScannedExtension]| -> Vec<(String, PathBuf)> { extensions.iter().filter(|extension| extension.description.get(MANIFEST_KEY).is_some()).map(|extension| (extension.id.clone(), extension.location.clone())).collect() };
-        if zed_extensions(&self.extensions) != zed_extensions(running) && self.extension_commands.contains_key(BRIDGE_EXTENSIONS_CHANGED) {
+        self.zed_code.retain_running(&self.extensions, running);
+        fn zed_extensions(extensions: &[ScannedExtension]) -> impl Iterator<Item = (&str, &Path, &Value)> {
+            extensions.iter().filter(|extension| extension.description.get(MANIFEST_KEY).is_some()).map(|extension| (extension.id.as_str(), extension.location.as_path(), &extension.description["contributes"]["languages"]))
+        }
+        if self.extension_commands.contains_key(BRIDGE_EXTENSIONS_CHANGED) && zed_extensions(&self.extensions).ne(zed_extensions(running)) {
             drop(self.host.call("ExtHostCommands", "$executeContributedCommand", vec![json!(BRIDGE_EXTENSIONS_CHANGED)]));
         }
     }

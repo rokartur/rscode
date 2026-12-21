@@ -3,10 +3,10 @@
 	"displayName": "Zed Extension Support",
 	"description": "Starts the language servers and debug adapters of Zed extensions.",
 	"version": "1.0.0",
-	"publisher": "vsrustium",
+	"publisher": "rscode",
 	"license": "MIT",
 	"engines": {
-		"vscode": "^1.148.0"
+		"vscode": "^1.151.0"
 	},
 	"categories": [
 		"Other"
@@ -36,11 +36,11 @@
 	"capabilities": {
 		"untrustedWorkspaces": {
 			"supported": false,
-			"description": "Zed extensions run no code in Restricted Mode."
+			"description": "Language servers and debug adapters start only in trusted workspaces."
 		},
 		"virtualWorkspaces": false
 	},
 	"dependencies": {
-		"vscode-languageclient": "10.1.1"
+		"vscode-languageclient": "11.0.0"
 	}
 }

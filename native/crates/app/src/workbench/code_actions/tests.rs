@@ -189,12 +189,14 @@ fn the_action_widget_takes_the_keys_and_hides_on_blur(cx: &mut TestAppContext) {
     answer(&receiver, json!([edit_action("Add a", "a"), edit_action("Remove b", "b")]), cx);
     assert!(workbench.read_with(cx, |workbench, _| workbench.scrollable_drawn("action-widget-list")), "action-widget-list sits in a ScrollableElement");
     cx.simulate_keystrokes("r");
-    workbench.update_in(cx, |workbench, window, _| {
+    workbench.update_in(cx, |workbench, window, cx| {
         assert!(workbench.action_widget_visible());
         assert_eq!(workbench.action_widget_focused_action().map(|action| action["title"].clone()), Some(json!("Remove b")));
         assert_eq!(workbench.editors.active().unwrap().document().lines[0], "let x", "the key does not reach the text");
         let context = workbench.key_context(window);
         assert_eq!((&context["editorFocus"], &context["editorTextFocus"]), (&json!(true), &json!(false)));
+        _ = workbench.execute_command("editor.action.announceCursorPosition", vec![], window, cx);
+        assert_eq!(workbench.accessibility.alert.as_ref().map(|(message, _)| message.as_str()), Some("Line 1, Column 1"));
     });
     cx.simulate_keystrokes("escape");
     workbench.update_in(cx, |workbench, window, cx| {
@@ -398,7 +400,8 @@ fn an_explicit_save_applies_the_code_actions_on_save(cx: &mut TestAppContext) {
 }
 
 /// saveParticipants.ts `triggerCodeActionsCommand`: a window focus change runs the `always` source kinds once
-/// `editor.codeActions.triggerOnFocusChange` is on and `files.autoSave` is `afterDelay`.
+/// `editor.codeActions.triggerOnFocusChange` is on and `files.autoSave` is `afterDelay`, leaving out the kinds set to
+/// `false` (saveParticipant.test.ts, 1.150.0, #350988).
 #[gpui::test]
 fn a_window_focus_change_runs_the_always_code_actions_on_save(cx: &mut TestAppContext) {
     let (workbench, cx, receiver) = open("let x\n", cx);
@@ -407,7 +410,7 @@ fn a_window_focus_change_runs_the_always_code_actions_on_save(cx: &mut TestAppCo
         workbench.settings.lock().unwrap().update_value(key, Some(&value), config::service::Target::User, None, &[]).unwrap();
     };
     workbench.update(cx, |workbench, _| {
-        set(workbench, "editor.codeActionsOnSave", json!({ "source.organizeImports": "always", "source.fixAll": "explicit", "quickfix": "always" }));
+        set(workbench, "editor.codeActionsOnSave", json!({ "source.organizeImports": "always", "source.organizeImports.skipped": false, "source.fixAll": "explicit", "quickfix": "always" }));
         set(workbench, "files.autoSave", json!("afterDelay"));
     });
     cx.deactivate_window();
@@ -418,7 +421,9 @@ fn a_window_focus_change_runs_the_always_code_actions_on_save(cx: &mut TestAppCo
     cx.run_until_parked();
     let mut action = edit_action("Organize Imports", "import a;");
     action["kind"] = json!("source.organizeImports");
-    let contexts = answer(&receiver, json!([action]), cx);
+    let mut excluded = edit_action("Skipped", "skipped;");
+    excluded["kind"] = json!("source.organizeImports.skipped");
+    let contexts = answer(&receiver, json!([excluded, action]), cx);
     assert_eq!(contexts, [json!({ "only": "source.organizeImports", "trigger": AUTO })]);
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.editors.active().unwrap().document().lines[0], "import a;let x"));
     let other = test_dir().join("b.ts");
@@ -427,4 +432,43 @@ fn a_window_focus_change_runs_the_always_code_actions_on_save(cx: &mut TestAppCo
     cx.run_until_parked();
     let contexts = answer(&receiver, json!([]), cx);
     assert!(contexts.contains(&json!({ "only": "source.organizeImports", "trigger": AUTO })), "an active editor change runs them too: {contexts:?}");
+}
+
+#[gpui::test]
+fn opening_a_file_adds_the_document_before_requesting_code_actions(cx: &mut TestAppContext) {
+    let (workbench, cx, receiver) = open("let x\n", cx);
+    let target = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().uri());
+    let messages: Vec<HostMessage> = receiver.try_iter().collect();
+    let delta_index = messages
+        .iter()
+        .position(|message| {
+            message.method == "$acceptDocumentsAndEditorsDelta"
+                && message.args.first().and_then(|delta| delta["addedDocuments"].as_array()).is_some_and(|docs| {
+                    docs.iter().any(|doc| doc["uri"] == target)
+                })
+        })
+        .expect("opening a file sends addedDocuments in $acceptDocumentsAndEditorsDelta");
+    let code_actions_index = messages
+        .iter()
+        .position(|message| {
+            message.method == "$provideCodeActions" && message.args.get(1) == Some(&target)
+        })
+        .expect("opening a file with a '*' provider sends $provideCodeActions");
+    assert!(
+        delta_index < code_actions_index,
+        "expected $acceptDocumentsAndEditorsDelta ({delta_index}) before $provideCodeActions ({code_actions_index})"
+    );
+}
+
+#[test]
+fn editor_localization_code_actions_preserve_requested_kind() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/editor/contrib/codeAction/browser/codeActionCommands": {
+            "editor.action.refactor.noneMessage.kind": "Keine Refactorings für {0}",
+            "editor.action.codeAction.noneMessage.preferred": "Keine bevorzugten Codeaktionen"
+        }
+    }));
+    assert_eq!(none_message(Some(&json!({"kind":"refactor.{0}"})), false, "refactorings"), "Keine Refactorings für refactor.{0}");
+    assert_eq!(none_message(None, true, "code actions"), "Keine bevorzugten Codeaktionen");
+    assert_eq!(none_message(None, false, "source actions"), "No source actions available");
 }

@@ -1,6 +1,7 @@
 //! nativePolicyService.ts over @vscode/policy-watcher's macOS side: each policy is read with
 //! `CFPreferencesCopyAppValue(name, darwinBundleIdentifier)`, so a managed profile (or `defaults write`) sets it.
-//! On Linux, main.ts uses filePolicyService.ts on `LINUX_SYSTEM_POLICY_FILE_PATH` instead.
+//! On Linux, main.ts uses filePolicyService.ts on `LINUX_SYSTEM_POLICY_FILE_PATH` instead; on Windows the watcher
+//! reads the registry (policy/windows.rs).
 
 use config::policy::{PolicyValues, policy_configurations};
 use config::registry::Registry;
@@ -20,7 +21,7 @@ mod windows;
 pub use windows::{WATCHED_PATH, watch_policy_changes};
 
 /// product.json `darwinBundleIdentifier`.
-pub const BUNDLE_IDENTIFIER: &str = "com.rokartur.vsrustium";
+pub const BUNDLE_IDENTIFIER: &str = "com.rokartur.rscode";
 
 /// `createWatcher(productName, policyDefinitions)`'s first update: the value of every policy the registry
 /// defines, read as the type `PolicyConfiguration.toPolicyDefinitionType` gives its setting.
@@ -39,7 +40,7 @@ pub fn read_native_policies(registry: &Registry, application: &str) -> PolicyVal
         #[cfg(target_os = "macos")]
         let value = macos::read_preference(application, &name, kind);
         #[cfg(target_os = "windows")]
-        let value: Option<Value> = None;
+        let value = windows::read_policy(&name, kind);
         if let Some(value) = value {
             values.insert(name, value);
         }

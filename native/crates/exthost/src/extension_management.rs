@@ -13,11 +13,11 @@ use serde_json::{Map, Value, json};
 use config::registry::Registry;
 
 use crate::extension_validator::{is_engine_valid, semver_version, validate_extension_manifest};
+use crate::stores::{GalleryExtension, STORE_KEY, StoreKind, extension_key, is_folder_name};
 use crate::main_thread_configuration::changed_args;
 use crate::scan::{ScannedExtension, file_uri, scan_extension};
 use crate::session::Session;
 use crate::settings_file_system::{schema_changes, schema_contents};
-use crate::stores::{GalleryExtension, STORE_KEY, StoreKind, extension_key, is_folder_name};
 use crate::targz::Package;
 use crate::zed_manifest;
 use crate::zip::Archive;
@@ -110,9 +110,16 @@ impl UserExtensions {
             }
             StoreKind::Zed => {
                 let package = Package::open(&std::fs::read(package).with_context(|| format!("reading {}", package.display()))?)?;
+                package.check_extension()?;
                 let text = package.file(zed_manifest::FILE_NAME).context("extension.toml not found in the package")?;
                 let manifest = zed_manifest::description(&zed_manifest::parse(&String::from_utf8_lossy(text))?)?;
-                self.install(&manifest, Some(gallery), |temp| package.extract(temp))
+                self.install(&manifest, Some(gallery), |temp| {
+                    package.extract(temp)?;
+                    if !zed_manifest::is_package(temp) || std::fs::read(temp.join(zed_manifest::FILE_NAME))? != text {
+                        bail!("The Zed package has conflicting manifests.");
+                    }
+                    Ok(())
+                })
             }
         }
     }
@@ -132,6 +139,7 @@ impl UserExtensions {
             bail!("Unable to install extension '{id}' as it is not compatible with {} '{}'.", crate::product_name(), self.product_version);
         }
         let key = gallery.map_or_else(|| format!("{id}-{version}"), extension_key);
+        // The folder name comes from the VSIX: a `/` or `..` in `name` or `version` would reach outside the folder.
         if !is_folder_name(&key) {
             bail!("VSIX invalid: '{key}' is not a valid extension folder name.");
         }
@@ -174,7 +182,9 @@ impl UserExtensions {
                     }
                 }
                 metadata.insert("publisherDisplayName".into(), json!(gallery.publisher_display_name));
-                metadata.insert(STORE_KEY.into(), json!(gallery.store));
+                if !gallery.store.is_empty() {
+                    metadata.insert(STORE_KEY.into(), json!(gallery.store));
+                }
                 metadata.insert("targetPlatform".into(), json!(gallery.target_platform));
                 metadata.insert("updated".into(), json!(existing.is_some()));
                 metadata.insert("private".into(), json!(gallery.private));
@@ -183,9 +193,14 @@ impl UserExtensions {
                 metadata.insert("preRelease".into(), json!(gallery.is_pre_release_version || pre_release));
                 // A version marked as removed comes back as it is (`unsetIfRemoved`); else it is extracted.
                 let was_removed = self.removed()?.contains_key(&key);
-                self.unset_for_removal(&key)?;
                 let installed = existing.is_some_and(|existing| existing["version"] == version);
-                if !(was_removed || installed) || !is_extension_folder(&location) {
+                // An obsolete folder no longer has a profile recording its source. Re-extract unsigned packages.
+                let zed = gallery.store_kind == StoreKind::Zed || zed_manifest::is_package(&location);
+                if zed && location.exists() && self.entries_in_profiles().iter().any(|entry| self.entry_location(entry) == location && entry["metadata"][STORE_KEY] != gallery.store) {
+                    bail!("Cannot replace '{id}' while another store supplies this version in a profile.");
+                }
+                self.unset_for_removal(&key)?;
+                if !(was_removed && !zed || installed) || !is_extension_folder(&location) {
                     if location.exists() {
                         delete_folder(&location)?;
                     }
@@ -214,7 +229,7 @@ impl UserExtensions {
         self.write_profile(file, &profile)?;
         self.set_for_removal(&removed)?;
         let zed_package = removed.iter().any(|entry| zed_manifest::is_package(&self.entry_location(entry)));
-        if zed_package && let Some(global_storage) = &self.global_storage {
+        if zed_package && is_folder_name(id) && let Some(global_storage) = &self.global_storage {
             let listed = self.entries_in_profiles().iter().any(|entry| entry_id(entry).eq_ignore_ascii_case(id));
             if !listed {
                 let _ = std::fs::remove_dir_all(global_storage.join(id.to_lowercase()));
@@ -262,13 +277,34 @@ impl UserExtensions {
             }
         }
         let removed = self.removed()?;
+        let in_use = self.locations_in_profiles();
         for key in removed.keys() {
             let location = self.folder.join(key);
             // Only folders the installer wrote (with `installedTimestamp`) are deleted.
             let installed = scan_extension(&location, false).is_ok_and(|extension| extension.description["__metadata"]["installedTimestamp"].is_number());
             if installed && delete_folder(&location).is_ok() {
                 self.unset_for_removal(key)?;
+                continue;
             }
+            // Older versions wrote `<id>-<version>` even when the gallery folder had a platform suffix.
+            // Match the manifest as well as the prefix, and leave anything another profile still uses alone.
+            let Some((id, version)) = key.rsplit_once('-') else { continue };
+            if version.is_empty() || !version.as_bytes()[0].is_ascii_digit() { continue }
+            let candidates: Vec<PathBuf> = std::fs::read_dir(&self.folder).into_iter().flatten().flatten()
+                .map(|child| child.path())
+                .filter(|path| path.is_dir() && path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&format!("{key}-"))))
+                .filter(|path| scan_extension(path, false).is_ok_and(|extension| {
+                    extension.id.eq_ignore_ascii_case(id)
+                        && extension.description["version"].as_str() == Some(version)
+                        && extension.description["__metadata"]["installedTimestamp"].is_number()
+                }))
+                .collect();
+            if candidates.iter().any(|path| in_use.contains(path)) { continue }
+            let mut deleted = true;
+            for candidate in candidates {
+                if delete_folder(&candidate).is_err() { deleted = false; }
+            }
+            if deleted { self.unset_for_removal(key)?; }
         }
         Ok(())
     }
@@ -337,7 +373,7 @@ impl UserExtensions {
     fn entry_location(&self, entry: &Value) -> PathBuf {
         match entry["relativeLocation"].as_str() {
             Some(relative) if !relative.is_empty() => self.folder.join(relative),
-            _ => PathBuf::from(entry["location"]["path"].as_str().unwrap_or_default()),
+            _ => PathBuf::from(config::uri::json_fs_path(&entry["location"])),
         }
     }
 
@@ -432,7 +468,9 @@ impl UserExtensions {
         for entry in entries {
             let location = self.entry_location(entry);
             if location.exists() && !in_use.contains(&location) {
-                removed.insert(format!("{}-{}", entry_id(entry).to_lowercase(), entry["version"].as_str().unwrap_or_default()), json!(true));
+                let key = location.file_name().map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| format!("{}-{}", entry_id(entry).to_lowercase(), entry["version"].as_str().unwrap_or_default()));
+                removed.insert(key, json!(true));
             }
         }
         self.write_removed(&removed)

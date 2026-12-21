@@ -2,9 +2,9 @@ id = "fixture-early"
 name = "Fixture Early"
 version = "0.1.0"
 schema_version = 1
-authors = ["VSRustium"]
+authors = ["RSCode"]
 description = "A Zed extension on API 0.1.0."
-repository = "https://github.com/rokartur/vsrustium"
+repository = "https://github.com/rokartur/rscode"
 
 [language_servers.early-ls]
 name = "Early Server"

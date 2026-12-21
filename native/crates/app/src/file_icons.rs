@@ -73,6 +73,8 @@ struct IconDefinition {
     outline: Option<(String, f32)>,
     /// `iconPath`, resolved against the theme file's folder.
     image: Option<PathBuf>,
+    /// `iconMaskPath`: its alpha drawn over `image` in the label color.
+    mask: Option<PathBuf>,
     color: Option<Rgba>,
 }
 
@@ -111,8 +113,9 @@ impl FileIconTheme {
             let character = definition["fontCharacter"].as_str().and_then(font_character);
             let outline = character.zip(face.as_ref()).and_then(|(character, face)| glyph_outline(face, character));
             let image = definition["iconPath"].as_str().map(|image| folder.join(image));
+            let mask = definition["iconMaskPath"].as_str().map(|mask| folder.join(mask));
             let color = definition["fontColor"].as_str().and_then(parse_hex);
-            definitions.insert(name.clone(), IconDefinition { outline, image, color });
+            definitions.insert(name.clone(), IconDefinition { outline, image, mask, color });
         }
         Ok(FileIconTheme {
             id: id.to_string(),
@@ -149,8 +152,16 @@ impl FileIconTheme {
 
     fn icon(&self, id: &str, font_size: f32, line_height: f32, foreground: Rgba) -> Option<Div> {
         let definition = &self.definitions[id];
-        if let Some(image) = &definition.image {
-            return Some(div().relative().w(px(16.)).h(px(line_height)).flex_none().child(self.image_icon(image, line_height, foreground)));
+        let label_box = || div().relative().w(px(16.)).h(px(line_height)).flex_none();
+        // fileIconThemeData.ts: `.monaco-file-icon` shows `iconPath` with the mask's `::before` over it in `currentColor`.
+        if let Some(mask) = definition.mask.as_ref().filter(|_| !self.uses_current_color) {
+            let top = px((line_height - 16.) / 2.);
+            let image = definition.image.as_ref().map(|image| img(image.clone()).absolute().top(top).left_0().size(px(16.)));
+            let mask = svg().external_path(mask.to_string_lossy().into_owned()).absolute().top(top).left_0().size(px(16.)).text_color(foreground);
+            return Some(label_box().children(image).child(mask));
+        }
+        if let Some(image) = definition.image.as_ref().or(definition.mask.as_ref()) {
+            return Some(label_box().child(self.image_icon(image, line_height, foreground)));
         }
         let (outline, units_per_em) = definition.outline.as_ref()?;
         let glyph_size = font_size * self.font_scale;
@@ -373,6 +384,25 @@ pub(crate) fn glyph_outline(face: &ttf_parser::Face, character: char) -> Option<
 mod tests {
     use exthost::scan::scan_extension;
 
+    #[test]
+    fn a_zed_icon_theme_matches_its_suffixes_against_whole_names_and_extensions() {
+        let folder = std::env::temp_dir().join(format!("zed-icons-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("icon_themes")).unwrap();
+        std::fs::write(folder.join("extension.toml"), "id = \"icons\"\nname = \"Icons\"\nversion = \"1.0.0\"\nschema_version = 1\n").unwrap();
+        let suffixes = serde_json::json!({ ".alexrc": "alex", "CNAME": "http", "d.ts": "typescript-def", "Dockerfile": "docker", "json": "json", "package.json": "npm", "README": "readme", "ts": "typescript" });
+        let icons: serde_json::Map<String, Value> = ["alex", "default", "docker", "http", "json", "license", "npm", "readme", "typescript", "typescript-def"].into_iter().map(|key| (key.to_owned(), serde_json::json!({ "path": format!("./icons/{key}.svg") }))).collect();
+        let family = serde_json::json!({ "name": "Icons", "themes": [{ "name": "Icons", "appearance": "dark", "file_stems": { "LICENSE": "license", "README": "readme" }, "file_suffixes": suffixes, "file_icons": icons }] });
+        std::fs::write(folder.join("icon_themes/icons.json"), family.to_string()).unwrap();
+        let extension = scan_extension(&folder, false).unwrap();
+        let theme = FileIconTheme::load(&[extension], "Icons").unwrap();
+        let icon = |name: &str| theme.definition_id(&format!("/w/{}", name.to_lowercase()), "plaintext", ThemeKind::Dark).map(str::to_owned);
+        for (name, expected) in [(".alexrc", "alex"), ("a.d.ts", "typescript-def"), ("a.ts", "typescript"), ("CNAME", "http"), ("Dockerfile", "docker"), ("LICENSE", "license"), ("notes", "default"), ("package.json", "npm"), ("README", "readme"), ("tsconfig.json", "json"), ("x.package.json", "npm")] {
+            assert_eq!(icon(name), Some(expected.to_owned()), "{name}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     use super::*;
 
     fn seti() -> FileIconTheme {
@@ -425,23 +455,28 @@ mod tests {
         assert!(theme.definitions["_folder"].image.as_ref().is_some_and(|image| image.ends_with("images/folder.svg") && image.exists()));
     }
 
+    /// 1.150.0 `vscode-modern-color-icons` (#351622): color images, some with an `iconMaskPath` drawn in the label color.
     #[test]
-    fn a_zed_icon_theme_matches_its_suffixes_against_whole_names_and_extensions() {
-        let folder = std::env::temp_dir().join(format!("zed-icons-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(folder.join("icon_themes")).unwrap();
-        std::fs::write(folder.join("extension.toml"), "id = \"icons\"\nname = \"Icons\"\nversion = \"1.0.0\"\nschema_version = 1\n").unwrap();
-        let suffixes = serde_json::json!({ ".alexrc": "alex", "CNAME": "http", "d.ts": "typescript-def", "Dockerfile": "docker", "json": "json", "package.json": "npm", "README": "readme", "ts": "typescript" });
-        let icons: serde_json::Map<String, Value> = ["alex", "default", "docker", "http", "json", "license", "npm", "readme", "typescript", "typescript-def"].into_iter().map(|key| (key.to_owned(), serde_json::json!({ "path": format!("./icons/{key}.svg") }))).collect();
-        let family = serde_json::json!({ "name": "Icons", "themes": [{ "name": "Icons", "appearance": "dark", "file_stems": { "LICENSE": "license", "README": "readme" }, "file_suffixes": suffixes, "file_icons": icons }] });
-        std::fs::write(folder.join("icon_themes/icons.json"), family.to_string()).unwrap();
-        let extension = scan_extension(&folder, false).unwrap();
-        let theme = FileIconTheme::load(&[extension], "Icons").unwrap();
-        let icon = |name: &str| theme.definition_id(&format!("/w/{}", name.to_lowercase()), "plaintext", ThemeKind::Dark).map(str::to_owned);
-        for (name, expected) in [(".alexrc", "alex"), ("a.d.ts", "typescript-def"), ("a.ts", "typescript"), ("CNAME", "http"), ("Dockerfile", "docker"), ("LICENSE", "license"), ("notes", "default"), ("package.json", "npm"), ("README", "readme"), ("tsconfig.json", "json"), ("x.package.json", "npm")] {
-            assert_eq!(icon(name), Some(expected.to_owned()), "{name}");
+    fn image_themes_read_the_icon_mask_of_the_modern_color_icons() {
+        let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+        let modern = scan_extension(&app_root.join("extensions/theme-modern-icons"), true).unwrap();
+        let labels: Vec<String> = file_icon_themes(std::slice::from_ref(&modern)).into_iter().map(|theme| theme.label).collect();
+        assert!(labels.contains(&"VS Code Modern Color Icons".to_owned()), "{labels:?}");
+        let theme = FileIconTheme::load(&[modern], "vscode-modern-color-icons").unwrap();
+        assert!(!theme.uses_current_color);
+        let apple = &theme.definitions["_apple"];
+        assert!(apple.image.as_ref().is_some_and(|image| image.ends_with("images-color/apple.svg") && image.exists()));
+        assert!(apple.mask.as_ref().is_some_and(|mask| mask.ends_with("images-color-masks/apple.svg") && mask.exists()));
+        assert!(theme.definitions["_c"].mask.is_none());
+        let icon = |id: &str| theme.icon(id, 13., 22., gpui::rgba(0xffffffff));
+        assert!(icon("_apple").is_some() && icon("_c").is_some());
+        // 1.151.0 (#352486) gives the color folders a foreground mask. A checkout still on 1.150.0 has not.
+        let folder = &theme.definitions["_folder"];
+        if folder.mask.is_some() {
+            assert!(folder.mask.as_ref().is_some_and(|mask| mask.ends_with("images-color-masks/folder.svg") && mask.exists()));
+            assert!(theme.definitions["_folderOpen"].mask.as_ref().is_some_and(|mask| mask.ends_with("images-color-masks/folder-open.svg") && mask.exists()));
+            assert!(icon("_folder").is_some() && icon("_typescript").is_some() && icon("_javascript").is_some());
         }
-        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -455,7 +490,7 @@ mod tests {
         };
         let definitions = ["_json", "_app_json", "_ts", "_test_ts", "_src", "_pkg_src"]
             .into_iter()
-            .map(|id| (id.to_string(), IconDefinition { outline: None, image: None, color: None }))
+            .map(|id| (id.to_string(), IconDefinition { outline: None, image: None, mask: None, color: None }))
             .collect();
         let theme = FileIconTheme { id: String::new(), base, light: Associations::default(), high_contrast: Associations::default(), definitions, font_scale: 1.5, uses_current_color: false };
         assert_eq!(theme.definition_id("/w/package.json", "json", ThemeKind::Dark), Some("_json"));

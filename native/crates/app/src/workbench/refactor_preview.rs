@@ -7,7 +7,7 @@
 // preview is open (a text edit of a changed model still fails on its version), keyboard navigation of the tree.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use futures::channel::oneshot;
 use gpui::{AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, PromptLevel, Window, div, prelude::*, px};
@@ -53,7 +53,7 @@ impl Workbench {
         self.register_panel_view(PanelView {
             id: REFACTOR_PREVIEW_ID,
             view_id: REFACTOR_PREVIEW_ID,
-            title: "Refactor Preview",
+            title: super::tree_view::static_id(&crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/preview/bulkEdit.contribution#panel"), "Refactor Preview")),
             open: |workbench, _, cx| workbench.open_panel_view(REFACTOR_PREVIEW_ID, cx),
             render: |workbench, _, cx| workbench.refactor_preview_body(cx).into_any_element(),
             actions: |workbench, _, cx| workbench.refactor_preview_title_actions(cx).into_any_element(),
@@ -100,9 +100,9 @@ impl Workbench {
             window,
             crate::dialog::InTests::Confirm,
             PromptLevel::Info,
-            "Another refactoring is being previewed.",
-            Some("Press 'Continue' to discard the previous refactoring and continue with the current refactoring."),
-            &["Continue", "Cancel"],
+            &crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/preview/bulkEdit.contribution#overlap"), "Another refactoring is being previewed."),
+            Some(&crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/preview/bulkEdit.contribution#detail"), "Press 'Continue' to discard the previous refactoring and continue with the current refactoring.")),
+            &[&crate::menus::mnemonic_menu_label(&crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/preview/bulkEdit.contribution#continue"), "&&Continue")), &crate::nls::localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")],
             None,
             cx,
         );
@@ -124,7 +124,7 @@ impl Workbench {
 
     fn show_refactor_preview(&mut self, dto: Value, reply: oneshot::Sender<Result<Value, Value>>, cx: &mut Context<Self>) {
         let edits = dto["edits"].as_array().cloned().unwrap_or_default();
-        let exists = |uri: &Value| uri["scheme"] == "file" && uri["path"].as_str().is_some_and(|path| Path::new(path).exists());
+        let exists = |uri: &Value| uri["scheme"] == "file" && uri["path"].is_string() && Path::new(&crate::uri::json_fs_path(uri)).exists();
         let preview = Preview::new(edits, exists);
         // `setInput`: the first ten files of the tree expanded.
         self.refactor_preview.expanded = preview.files.iter().take(10).map(|file| file.key.clone()).collect();
@@ -157,7 +157,7 @@ impl Workbench {
     }
 
     /// The `refactorPreview.*` context keys.
-    pub(super) fn refactor_preview_context(&self, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn refactor_preview_context(&self, context: &mut crate::contextkey::KeyContext) {
         let preview = self.refactor_preview.preview.as_ref();
         context.insert("refactorPreview.enabled".into(), json!(preview.is_some()));
         context.insert("refactorPreview.hasCategories".into(), json!(preview.is_some_and(|preview| preview.categories.len() > 1)));
@@ -184,7 +184,7 @@ impl Workbench {
     /// The message without a preview, else the tree over the Apply and Discard buttons.
     fn refactor_preview_body(&mut self, cx: &mut Context<Self>) -> Div {
         let Some(preview) = self.refactor_preview.preview.as_ref() else {
-            return div().px(px(20.)).py(px(10.)).child("Invoke a code action, like rename, to see a preview of its changes here.");
+            return div().px(px(20.)).py(px(10.)).child(crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/preview/bulkEditPane#empty.msg"), "Invoke a code action, like rename, to see a preview of its changes here.").into_owned());
         };
         let group_by_file = self.refactor_preview_group_by_file();
         let mut rows = Vec::new();
@@ -212,7 +212,7 @@ impl Workbench {
             }
         }
         let elements: Vec<AnyElement> = rows.into_iter().enumerate().map(|(index, (row, depth))| self.refactor_preview_row(index, row, depth, cx)).collect();
-        let button = |id: &'static str, label: &'static str, primary: bool, command: &'static str| {
+        let button = |id: &'static str, label: String, primary: bool, command: &'static str| {
             let (background, hover, foreground) = match primary {
                 true => (self.color("button.background"), self.color("button.hoverBackground"), self.color("button.foreground")),
                 false => (self.color("button.secondaryBackground"), self.color("button.secondaryHoverBackground"), self.color("button.secondaryForeground")),
@@ -237,7 +237,7 @@ impl Workbench {
                 .child(label)
                 .on_click(cx.listener(move |workbench, _: &ClickEvent, window, cx| drop(workbench.execute_command(command, Vec::new(), window, cx))))
         };
-        let buttons = div().flex_none().h(px(50.)).pl(px(20.)).pt(px(10.)).flex().items_start().child(button("refactor-preview-apply", "Apply", true, "refactorPreview.apply")).child(button("refactor-preview-discard", "Discard", false, "refactorPreview.discard"));
+        let buttons = div().flex_none().h(px(50.)).pl(px(20.)).pt(px(10.)).flex().items_start().child(button("refactor-preview-apply", crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/preview/bulkEditPane#ok"), "Apply").into_owned(), true, "refactorPreview.apply")).child(button("refactor-preview-discard", crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/preview/bulkEditPane#cancel"), "Discard").into_owned(), false, "refactorPreview.discard"));
         div().flex_1().min_h_0().flex().flex_col().child(self.scrollable("refactor-preview-tree", None, div().id("refactor-preview-tree").flex().flex_col().children(elements), cx).flex_1()).child(buttons)
     }
 
@@ -304,9 +304,9 @@ impl Workbench {
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| {
                 // `MenuId.BulkEditContext`.
                 let actions = vec![
-                    MenuAction::Command { id: "refactorPreview.apply".into(), title: "Apply Refactoring".into(), enabled: workbench.refactor_preview.preview.as_ref().is_some_and(Preview::has_checked_changes), checked: false, alt: None },
-                    MenuAction::Command { id: "refactorPreview.discard".into(), title: "Discard Refactoring".into(), enabled: true, checked: false, alt: None },
-                    MenuAction::Command { id: "refactorPreview.toggleGrouping".into(), title: "Group Changes By Type".into(), enabled: workbench.refactor_preview.preview.as_ref().is_some_and(|preview| preview.categories.len() > 1), checked: !workbench.refactor_preview_group_by_file(), alt: None },
+                    MenuAction::Command { id: "refactorPreview.apply".into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/preview/bulkEdit.contribution#apply"), "Apply Refactoring").into_owned(), enabled: workbench.refactor_preview.preview.as_ref().is_some_and(Preview::has_checked_changes), checked: false, alt: None },
+                    MenuAction::Command { id: "refactorPreview.discard".into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/preview/bulkEdit.contribution#Discard"), "Discard Refactoring").into_owned(), enabled: true, checked: false, alt: None },
+                    MenuAction::Command { id: "refactorPreview.toggleGrouping".into(), title: crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/preview/bulkEdit.contribution#groupByType"), "Group Changes By Type").into_owned(), enabled: workbench.refactor_preview.preview.as_ref().is_some_and(|preview| preview.categories.len() > 1), checked: !workbench.refactor_preview_group_by_file(), alt: None },
                 ];
                 let context = workbench.key_context(window);
                 workbench.show_context_menu_actions(actions, &context, gpui::Bounds { origin: event.position, size: gpui::Size::default() }, Vec::new(), window, cx);
@@ -328,23 +328,23 @@ impl Workbench {
     /// `FileElementRenderer`: file icon and name with its folder; "old → new" with "(renaming)", "(creating)", or
     /// struck through with "(deleting)".
     fn refactor_preview_file(&self, file: &FileOperation, foreground: gpui::Rgba) -> Div {
-        let path = PathBuf::from(file.uri["path"].as_str().unwrap_or_default());
+        let path = super::host_requests::uri_parts(&file.uri).map(|(_, path)| path).unwrap_or_default();
         let workspace = self.workspace();
         let icon = self.file_icons.as_ref().and_then(|icons| icons.file_icon(&path, self.languages.language_of(&path, ""), self.theme.kind, 13., ROW_HEIGHT, foreground));
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let folder = path.parent().map(|folder| crate::quick_input::path_label(folder, workspace)).filter(|label| !label.is_empty());
         // bulkEdit.css `.details`: the same size and margin as an icon label's description.
-        let details = |text: &'static str| super::icon_label::label_description().opacity(0.7).child(text);
+        let details = |text: String| super::icon_label::label_description().opacity(0.7).child(text);
         let row = div().flex().items_center().children(icon.map(|icon| icon.mr(px(6.))));
         if file.kind & RENAME != 0 {
-            let new_path = file.new_uri.as_ref().and_then(|uri| uri["path"].as_str()).map(PathBuf::from).unwrap_or_default();
+            let new_path = file.new_uri.as_ref().and_then(|uri| super::host_requests::uri_parts(uri).ok()).map(|(_, path)| path).unwrap_or_default();
             let label = format!("{} \u{2192} {}", crate::quick_input::path_label(&path, workspace), crate::quick_input::path_label(&new_path, workspace));
-            return row.child(label).child(details("(renaming)"));
+            return row.child(label).child(details(crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/preview/bulkEditTree#detail.rename"), "(renaming)").into_owned()));
         }
         let row = row.child(div().when(file.kind & DELETE != 0, |name| name.line_through()).child(name)).children(folder.map(|folder| super::icon_label::label_description().opacity(0.7).child(folder)));
         match file.kind {
-            kind if kind & CREATE != 0 => row.child(details("(creating)")),
-            kind if kind & DELETE != 0 => row.child(details("(deleting)")),
+            kind if kind & CREATE != 0 => row.child(details(crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/preview/bulkEditTree#detail.create"), "(creating)").into_owned())),
+            kind if kind & DELETE != 0 => row.child(details(crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/preview/bulkEditTree#detail.del"), "(deleting)").into_owned())),
             _ => row,
         }
     }
@@ -354,7 +354,7 @@ impl Workbench {
     fn refactor_preview_text_edit(&self, file: &FileOperation, edit: usize) -> Div {
         let preview = self.refactor_preview.preview.as_ref().expect("rows draw with a preview");
         let text_edit = &preview.edits[edit]["textEdit"];
-        let (scheme, path) = (file.uri["scheme"].as_str().unwrap_or("file"), PathBuf::from(file.uri["path"].as_str().unwrap_or_default()));
+        let (scheme, path) = (file.uri["scheme"].as_str().unwrap_or("file"), super::host_requests::uri_parts(&file.uri).map(|(_, path)| path).unwrap_or_default());
         let lines: Vec<String> = match self.editors.model(scheme, &path) {
             Some(model) => model.document().lines.clone(),
             None => std::fs::read_to_string(&path).map(|text| text.split('\n').map(str::to_string).collect()).unwrap_or_default(),
@@ -412,7 +412,7 @@ impl Workbench {
         }
         let preview = self.refactor_preview.preview.as_ref().expect("rows draw with a preview");
         let scheme = file.uri["scheme"].as_str().unwrap_or("file").to_string();
-        let path = PathBuf::from(file.uri["path"].as_str().unwrap_or_default());
+        let path = super::host_requests::uri_parts(&file.uri).map(|(_, path)| path).unwrap_or_default();
         let original = match self.editors.model(&scheme, &path) {
             Some(model) => model.document().lines.join("\n"),
             None => std::fs::read_to_string(&path).unwrap_or_default(),
@@ -426,7 +426,7 @@ impl Workbench {
         self.set_refactor_preview_model(&path, &text, cx);
         let original = Side { scheme, path: path.clone() };
         let modified = Side { scheme: PREVIEW_SCHEME.into(), path };
-        let label = format!("{} (Refactor Preview)", original.name());
+        let label = format!("{} ({})", original.name(), crate::nls::localize_key(Some("vs/workbench/contrib/bulkEdit/browser/preview/bulkEdit.contribution#panel"), "Refactor Preview"));
         self.show_diff_editor(original, modified, Some(label), None, &json!({ "preserveFocus": true, "selection": selection }), window, cx);
     }
 

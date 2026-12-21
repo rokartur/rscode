@@ -45,8 +45,8 @@ pub fn serve_localization(method: &str, args: &[Value]) -> Result<Value, Value> 
             Ok(path.map_or(Value::Null, |path| crate::scan::file_uri(&path)))
         }
         "$fetchBundleContents" => {
-            let path = args.first().and_then(|uri| uri["path"].as_str()).unwrap_or_default();
-            std::fs::read_to_string(path).map(Value::String).map_err(|error| crate::main_thread::serialized_error(&format!("Unable to read file '{path}' ({error})")))
+            let path = args.first().map(config::uri::json_fs_path).unwrap_or_default();
+            std::fs::read_to_string(&path).map(Value::String).map_err(|error| crate::main_thread::serialized_error(&format!("Unable to read file '{path}' ({error})")))
         }
         _ => Ok(Value::Null),
     }
@@ -111,7 +111,7 @@ pub fn language_packs_from(installed: &[ScannedExtension]) -> Map<String, Value>
             md5.update(identifier["uuid"].as_str().or(identifier["id"].as_str()).unwrap_or_default());
             md5.update(extension["version"].as_str().unwrap_or_default());
         }
-        pack["hash"] = json!(format!("{:x}", md5.finalize()));
+        pack["hash"] = json!(md5.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>());
     }
     packs
 }

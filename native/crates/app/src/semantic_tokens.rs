@@ -347,6 +347,7 @@ pub fn is_semantic_coloring_enabled(setting: &Value, theme_semantic_highlighting
 }
 
 /// A TextMate theme rule as `resolveScopes` reads it, its selector compiled by `getScopeMatcher`.
+#[derive(Clone)]
 struct ScopeRule {
     rule: Value,
     matchers: Vec<ScopeMatcher>,
@@ -375,6 +376,7 @@ impl ScopeRule {
 }
 
 /// The semantic styling of a color theme: `ColorThemeData.getTokenStyle` and its inputs.
+#[derive(Clone)]
 pub struct SemanticTheme {
     registry: TokenClassificationRegistry,
     kind: ThemeKind,

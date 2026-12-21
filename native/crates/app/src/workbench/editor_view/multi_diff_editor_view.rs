@@ -6,25 +6,24 @@
 //! fills, placeholders and inline deleted lines over them. Opened by `_workbench.openMultiDiffEditor`
 //! (editorCommands.ts) and `_workbench.openScmMultiDiffEditor` (scmMultiDiffSourceResolver.ts).
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use gpui::{AnyElement, Context, Div, FontWeight, Stateful, StyledText, Window, canvas, div, prelude::*, px};
+use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, Rgba, StyledText, Window, canvas, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
-use super::diff_editor_view::{char_ranges, diagonal_fill};
+use super::diff_editor_view::{char_ranges_with, diagonal_fill};
 use super::diff_gutter::{GutterItem, HunkAction, hunk_context};
-use super::unchanged_regions_view::{BAR_BOX, PLACEHOLDER_HEIGHT, bar_cursor};
+use super::unchanged_regions_view::{BAR_BOX, bar_cursor};
 use crate::diff_editor::unchanged_regions::{RevealPreference, UnchangedDrag};
 use super::{EditorMetrics, Workbench};
 use crate::commands::Outcome;
 use crate::contextkey::Expr;
-use crate::diff_editor::{Side, ZoneSide, diff_options};
-use crate::editor::{EditReason, OpenEditor, Position, Scroll, TextDocument, Viewport, expand_tabs, split_query, uri_value};
+use crate::diff_editor::{Side, ZoneSide, diff_options, sash_left};
+use crate::editor::{EditReason, OpenEditor, Position, Scroll, TextDocument, VerticalReveal, Viewport, expand_tabs, split_query, uri_value};
 use crate::workbench::comment_thread_floating::FloatingHost;
 use crate::workbench::comment_thread_floating_layout::Span;
 use crate::menus::{Entry, MenuId};
-use crate::multi_diff_editor::{CONTENT_BOTTOM_PADDING, EMPTY_MODEL, FileDiff, FileListRow, HEADER_HEIGHT, MULTI_DIFF_EDITOR_SCHEME, MultiDiffInput, Row, sticky_header_top};
+use crate::multi_diff_editor::{EMPTY_MODEL, FileDiff, FileListRow, MULTI_DIFF_EDITOR_SCHEME, MultiDiffInput, Row, Variant, map_to_modified_document, sticky_header_top};
 use crate::workbench::hover::{HoverContent, HoverOptions};
 use crate::workbench::list_scroll::{ListId, ListScroller};
 use crate::workbench::host_requests::uri_parts;
@@ -37,6 +36,11 @@ use crate::search_model::compare_paths;
 const MULTI_DIFF_EDITOR_ID: &str = "multiDiffEditor";
 /// diffEditorItemTemplate.ts `binaryFilePlaceholderContentHeight`.
 const BINARY_PLACEHOLDER_HEIGHT: f32 = 100.;
+/// hideUnchangedRegionsFeature.ts `PlaceholderViewZone` heights: the cards variant's disclosure control
+/// (style.css `diff-hidden-lines-disclosure`, its bars `spacing.size80`) and the `noCards` one.
+const DISCLOSURE_HEIGHT: f32 = Variant::CARDS.placeholder_height;
+const DISCLOSURE_BAR: f32 = 8.;
+const NO_CARDS_PLACEHOLDER: f32 = Variant::NO_CARDS.placeholder_height;
 /// common/multiDiffEditor.ts `multiDiffEditorFileListHiddenStorageKey` (StorageScope.PROFILE).
 const FILE_LIST_HIDDEN_KEY: &str = "multiDiffEditor.fileListHidden";
 /// common/multiDiffEditor.ts `multiDiffEditorFileListViewModeStorageKey` (StorageScope.PROFILE): `tree`, else a list.
@@ -88,6 +92,11 @@ pub(in crate::workbench) struct MultiDiffSash {
     hovered: bool,
     hover: Option<gpui::Task<()>>,
     drag: Option<(f32, f32)>,
+    /// A file's split sash (diffEditorSash.ts): the file whose sash shows its hover border, the pending hover, and
+    /// the dragged one's file, the pointer's x and the sash's left at the press.
+    split_hovered: Option<usize>,
+    split_hover: Option<gpui::Task<()>>,
+    split_drag: Option<(usize, f32, f32)>,
 }
 
 /// An open layout debug log: the multi diff editor's model id, the log model's path and the state it last wrote.
@@ -120,6 +129,13 @@ impl Workbench {
             });
         }
         self.commands.register("multiDiffEditor.goToFile", |workbench, args, window, cx| workbench.go_to_multi_diff_file(args, window, cx));
+        // actions.ts `ToggleSyncSplitViewAction` (#350132).
+        self.commands.register("multiDiffEditor.toggleSyncSplitView", |workbench, _, _, cx| {
+            let synced = workbench.setting("multiDiffEditor.syncSplitView") != json!(false);
+            workbench.update_setting("multiDiffEditor.syncSplitView", json!(!synced));
+            cx.notify();
+            Outcome::done()
+        });
         // actions.ts `ToggleFileListAction` (`toggleMultiDiffEditorFileList`) and `FocusFileListAction`, which shows a hidden list.
         for (id, toggle) in [("multiDiffEditor.toggleFileList", true), ("multiDiffEditor.focusFileList", false)] {
             self.commands.register(id, move |workbench, _, window, cx| {
@@ -255,7 +271,7 @@ impl Workbench {
             return self.open_scm_history_item_multi_diff(options, window, cx);
         }
         let resources: Vec<(Value, Value, Value)> = options["resources"].as_array().into_iter().flatten().map(|resource| (resource["originalUri"].clone(), resource["modifiedUri"].clone(), Value::Null)).collect();
-        let reveal = (options["reveal"]["modifiedUri"].clone(), options["reveal"]["range"]["startLineNumber"].as_u64().map(|line| line as usize));
+        let reveal = reveal_of(&options);
         let input = match self.multi_diff_input(&options["multiDiffSourceUri"], &options["title"], resources) {
             Ok(input) => input,
             Err(error) => return Outcome::Ready(Err(error)),
@@ -340,7 +356,7 @@ impl Workbench {
             let changes: Vec<Value> = changes.as_array().cloned().unwrap_or_default();
             let resources = changes.iter().map(|change| (change["originalUri"].clone(), change["modifiedUri"].clone(), change["modifiedUri"].clone())).collect();
             let display_id = query["historyItemDisplayId"].as_str().or(query["historyItemId"].as_str()).unwrap_or_default().to_string();
-            let reveal = (options["reveal"]["modifiedUri"].clone(), options["reveal"]["range"]["startLineNumber"].as_u64().map(|line| line as usize));
+            let reveal = reveal_of(&options);
             let result = workbench.update_in(cx, |workbench, window, cx| {
                 let mut input = workbench.multi_diff_input(&options["multiDiffSourceUri"], &options["title"], resources)?;
                 for (file, change) in input.files.iter_mut().zip(&changes) {
@@ -369,8 +385,8 @@ impl Workbench {
     }
 
     /// Opens every side's model, a missing one from its content or file system provider, then shows the editor.
-    /// `reveal` is a modified URI and the line to reveal in it.
-    fn open_multi_diff_resources(&mut self, input: MultiDiffInput, reveal: (Value, Option<usize>), window: &mut Window, cx: &mut Context<Self>) -> Outcome {
+    /// `reveal` is a modified URI and the range to reveal in its file.
+    fn open_multi_diff_resources(&mut self, input: MultiDiffInput, reveal: (Value, Option<diff::Range>), window: &mut Window, cx: &mut Context<Self>) -> Outcome {
         let reveal = side_of(&reveal.0).ok().flatten().map(|side| (side, reveal.1));
         let loaded = self.load_multi_diff_models(&input.files);
         let (sender, receiver) = futures::channel::oneshot::channel();
@@ -423,9 +439,9 @@ impl Workbench {
     }
 
     /// `openEditor` of a `MultiDiffEditorInput`: an open one of the same source is activated with the new files,
-    /// else a new one opens as a preview; `reveal` makes the file of that modified side active, at the line if any
-    /// (multiDiffEditorWidgetImpl.ts `reveal`).
-    fn show_multi_diff_editor(&mut self, input: MultiDiffInput, reveal: Option<(Side, Option<usize>)>, cx: &mut Context<Self>) {
+    /// else a new one opens as a preview; `reveal` makes the file of that modified side active and reveals the range
+    /// if any (multiDiffEditor.ts `_applyOptions`: the default side, highlighted).
+    fn show_multi_diff_editor(&mut self, input: MultiDiffInput, reveal: Option<(Side, Option<diff::Range>)>, cx: &mut Context<Self>) {
         let existing = input.source.as_ref().and_then(|source| self.editors.editors.iter().position(|editor| self.editors.multi_diffs.get(&editor.model_id).is_some_and(|open| open.source.as_ref() == Some(source))));
         match existing {
             Some(index) => {
@@ -446,10 +462,12 @@ impl Workbench {
         self.marked_text = None;
         self.update_multi_diff_editor();
         let input = self.active_multi_diff_mut().expect("shown above");
-        let revealed = reveal.and_then(|(side, line)| Some((input.files.iter().position(|file| file.modified.as_ref() == Some(&side))?, line)));
-        if let Some((file, line)) = revealed {
-            input.reveal(file, line);
-            self.scroll_multi_diff_to(file, line);
+        let revealed = reveal.and_then(|(side, range)| Some((input.files.iter().position(|file| file.modified.as_ref() == Some(&side))?, range)));
+        if let Some((file, Some(range))) = revealed {
+            self.reveal_multi_diff_range(file, range, None, true, cx);
+        } else if let Some((file, None)) = revealed {
+            input.reveal(file, None);
+            self.scroll_multi_diff_to(file, None);
         } else if input.cursor.is_none()
             // multiDiffEditorWidgetImpl.ts "Initialize first change": without an active file, the first change.
             && let Some((file, _)) = input.navigate(true)
@@ -467,6 +485,7 @@ impl Workbench {
     pub(in crate::workbench) fn update_multi_diff_editor(&mut self) {
         let Some(id) = self.editors.active_tab().map(|tab| tab.model_id).filter(|id| self.editors.multi_diffs.contains_key(id)) else { return };
         let mut input = self.editors.multi_diffs.remove(&id).expect("checked above");
+        input.set_split_synced(self.setting("multiDiffEditor.syncSplitView") != json!(false));
         let options = diff_options(|key| self.setting(key));
         let count = |key: &str| self.setting(key).as_u64().unwrap_or(3) as usize;
         let (min_hidden, min_context) = (count("diffEditor.hideUnchangedRegions.minimumLineCount"), count("diffEditor.hideUnchangedRegions.contextLineCount"));
@@ -499,6 +518,7 @@ impl Workbench {
         }
         let side_by_side = self.diff_side_by_side();
         let line_height = self.multi_diff_line_height();
+        let variant = self.multi_diff_variant();
         let mut content_spans = Vec::new();
         let mut file_top = 0.;
         let focused = input.focused_editor().map(|editor| editor.model_id);
@@ -513,11 +533,11 @@ impl Workbench {
             file.clear_layout();
             let rows = self.multi_diff_rows(file, side_by_side);
             if side_by_side {
-                file.place_layout(ZoneSide::Original, &rows, line_height, PLACEHOLDER_HEIGHT);
+                file.place_layout(ZoneSide::Original, &rows, line_height, variant.placeholder_height);
             }
-            file.place_layout(ZoneSide::Modified, &rows, line_height, PLACEHOLDER_HEIGHT);
+            file.place_layout(ZoneSide::Modified, &rows, line_height, variant.placeholder_height);
             let file_height = self.multi_diff_file_height(file, side_by_side, line_height);
-            content_spans.push((file_top + HEADER_HEIGHT, file_height - HEADER_HEIGHT - CONTENT_BOTTOM_PADDING));
+            content_spans.push((file_top + variant.editor_top, file_height - variant.header_height - variant.content_bottom_padding));
             file_top += file_height;
         }
         // multiDiffEditorWidgetImpl.ts: a scroll of the focused editor (a reveal of its cursor) scrolls the list.
@@ -559,7 +579,7 @@ impl Workbench {
     }
 
     /// The context keys of an active multi diff editor: `activeEditor` and `multiDiffEditorAllCollapsed`.
-    pub(in crate::workbench) fn insert_multi_diff_editor_context(&self, context: &mut HashMap<String, Value>, window: &Window) {
+    pub(in crate::workbench) fn insert_multi_diff_editor_context(&self, context: &mut crate::contextkey::KeyContext, window: &Window) {
         let Some(input) = self.editors.active_multi_diff() else { return };
         context.insert("activeEditor".into(), json!(MULTI_DIFF_EDITOR_ID));
         context.insert("multiDiffEditorAllCollapsed".into(), json!(input.all_collapsed()));
@@ -646,7 +666,7 @@ impl Workbench {
         true
     }
 
-    fn active_multi_diff_mut(&mut self) -> Option<&mut MultiDiffInput> {
+    pub(in crate::workbench) fn active_multi_diff_mut(&mut self) -> Option<&mut MultiDiffInput> {
         let id = self.editors.active_tab()?.model_id;
         self.editors.multi_diffs.get_mut(&id)
     }
@@ -665,12 +685,82 @@ impl Workbench {
             Some(line) => {
                 let rows = self.multi_diff_rows(&input.files[index], side_by_side);
                 let row = rows.iter().position(|row| matches!(row, Row::Line { modified: Some(modified), .. } if *modified + 1 == line)).unwrap_or(0);
-                let row_top = file_top + HEADER_HEIGHT + rows_height(&rows[..row], line_height);
+                let variant = self.multi_diff_variant();
+                let row_top = file_top + variant.editor_top + rows_height(&rows[..row], line_height, variant.placeholder_height);
                 row_top - (view_height - line_height) / 2.
             }
         };
         let max = (total - view_height).max(0.);
         self.active_multi_diff_mut().expect("found above").scroll_top = target.clamp(0., max);
+    }
+
+    /// multiDiffEditorWidgetImpl.ts `reveal` of a 1-based range (#350136, #350424): the file expands and turns active,
+    /// and the list, not the file's editor, scrolls the row of the range's start to the middle, never above the file.
+    /// `side` defaults to the original document unless the file was added. Inline, an original range shows where the
+    /// modified document has it, or on its deleted row, which neither scrolls sideways nor highlights. The side's
+    /// editor scrolls the range into view sideways, and `highlight` shows it for 350ms.
+    /// The port computes a file's diff when its models open, before any reveal, so no reveal waits for a diff.
+    pub(in crate::workbench) fn reveal_multi_diff_range(&mut self, index: usize, range: diff::Range, side: Option<ZoneSide>, highlight: bool, cx: &mut Context<Self>) {
+        let side_by_side = self.diff_side_by_side();
+        let line_height = self.multi_diff_line_height();
+        let variant = self.multi_diff_variant();
+        let input = self.active_multi_diff_mut().expect("called on the active multi diff editor");
+        input.files[index].collapsed = false;
+        let caret_line = input.files[index].modified_editor.as_ref().map_or(1, |editor| editor.selection().head.line + 1);
+        input.cursor = Some((index, caret_line));
+        input.original_focused = false;
+        input.file_list_focus = None;
+        let input = self.editors.active_multi_diff().expect("found above");
+        let file = &input.files[index];
+        let (mut range, mut side, mut deleted) = (range, side.unwrap_or(if file.original.is_some() { ZoneSide::Original } else { ZoneSide::Modified }), false);
+        if side == ZoneSide::Original && !side_by_side {
+            let changes = file.diff.as_ref().map_or(&[][..], |diff| &diff.diff.changes);
+            match map_to_modified_document(range, changes) {
+                Some(modified) => (range, side) = (modified, ZoneSide::Modified),
+                None => deleted = true,
+            }
+        }
+        let rows = self.multi_diff_rows(file, side_by_side);
+        let shows_start = |row: &Row| match *row {
+            Row::Line { original, modified } => (if side == ZoneSide::Original { original } else { modified }) == Some(range.start.line - 1),
+            Row::Hidden { region, .. } => {
+                let region = &file.unchanged[region];
+                (if side == ZoneSide::Original { region.hidden_original() } else { region.hidden_modified() }).contains(range.start.line)
+            }
+            _ => false,
+        };
+        let row = rows.iter().position(shows_start).unwrap_or(0);
+        let heights: Vec<f32> = input.files.iter().map(|file| self.multi_diff_file_height(file, side_by_side, line_height)).collect();
+        let file_top: f32 = heights[..index].iter().sum();
+        let max = (heights.iter().sum::<f32>() - input.view_height.get()).max(0.);
+        let row_top = file_top + variant.editor_top + rows_height(&rows[..row], line_height, variant.placeholder_height);
+        let scroll_top = file_top.max(row_top - input.view_height.get() / 2.).clamp(0., max);
+        let focused = input.focused_editor().map(|editor| editor.model_id);
+        let viewport = file.editor(side).map(|editor| if Some(editor.model_id) == focused { self.editors.viewport } else { self.code_editor_viewport(editor.model_id) });
+        let input = self.active_multi_diff_mut().expect("found above");
+        input.scroll_top = scroll_top;
+        let (Some(editor), Some(viewport)) = (input.files[index].editor_mut(side), viewport) else { return };
+        if deleted {
+            return;
+        }
+        let document = editor.document();
+        let position = |at: diff::Position| {
+            let line = (at.line - 1).min(document.lines.len() - 1);
+            Position::new(line, (at.column - 1).min(document.lines[line].chars().count()))
+        };
+        let (start, end) = (position(range.start), position(range.end));
+        drop(document);
+        // diffEditorItemTemplate.ts `revealRangeHorizontally` renders the range first: the content is as wide as its line.
+        let width = editor.line_layout(start.line).width() * viewport.char_width;
+        editor.saw_line_width(width);
+        // The list owns the editor's vertical scroll position.
+        let top = editor.scroll.top;
+        editor.reveal_range(start, end, VerticalReveal::Simple, viewport);
+        editor.scroll.top = top;
+        let model_id = editor.model_id;
+        if highlight {
+            self.highlight_symbol_range(model_id, start, end, cx);
+        }
     }
 
     /// compressedVirtualizedScrollView.ts `_scrollableElement` of the multi diff editor of model `model`: the files'
@@ -734,6 +824,15 @@ impl Workbench {
         self.global_editor_font_info().line_height
     }
 
+    pub(in crate::workbench) fn multi_diff_variant(&self) -> Variant {
+        Variant::of(&self.setting("multiDiffEditor.experimental.variant"))
+    }
+
+    /// diffEditorItemTemplate.ts `render`: the width of a file's diff editor, the list's less the variant's insets.
+    fn multi_diff_width(&self) -> f32 {
+        self.editors.diff_part_width.get() - 2. * self.multi_diff_variant().inset
+    }
+
     /// A side's lines: an empty model without a resource, none while its model is not open.
     fn multi_diff_lines(&self, side: &Option<Side>) -> Option<SideLines<'_>> {
         match side {
@@ -749,15 +848,15 @@ impl Workbench {
         let (Some(original), Some(modified)) = (self.multi_diff_lines(&file.original), self.multi_diff_lines(&file.modified)) else { return Vec::new() };
         // commentsController.ts `isEditorInlineOriginal`: the inline original has no comments, so no zones.
         let original_zones = if side_by_side { file.own_zones(ZoneSide::Original) } else { Vec::new() };
-        file.rows(&original, modified.len(), side_by_side, &original_zones, &file.own_zones(ZoneSide::Modified))
+        file.rows(&original, modified.len(), side_by_side, self.multi_diff_variant().cards, &original_zones, &file.own_zones(ZoneSide::Modified))
     }
 
     /// diffEditorWidget.ts layout of a file's side editors: side by side the original left of the gutter and the
     /// modified after its 1px border; inline the modified after the gutter and the original line numbers, if shown.
-    /// Each is (side, left, width).
+    /// Each is (side, left in the diff editor, width).
     fn multi_diff_columns(&self, file: &FileDiff, side_by_side: bool, metrics: EditorMetrics) -> Vec<(ZoneSide, f32, f32)> {
         let (original_width, gutter_width) = self.multi_diff_split(file, side_by_side);
-        let part_width = self.editors.diff_part_width.get();
+        let part_width = self.multi_diff_width();
         let modified_left = original_width + gutter_width;
         if side_by_side {
             return vec![(ZoneSide::Original, 0., original_width), (ZoneSide::Modified, modified_left + 1., part_width - modified_left - 1.)];
@@ -776,14 +875,15 @@ impl Workbench {
 
     /// A file's header and, expanded, its diff's content height or the binary file placeholder's and the padding below.
     fn multi_diff_file_height(&self, file: &FileDiff, side_by_side: bool, line_height: f32) -> f32 {
+        let variant = self.multi_diff_variant();
         if file.collapsed {
-            return HEADER_HEIGHT;
+            return variant.header_height;
         }
         let content = match file.unloadable {
             true => BINARY_PLACEHOLDER_HEIGHT,
-            false => rows_height(&self.multi_diff_rows(file, side_by_side), line_height),
+            false => rows_height(&self.multi_diff_rows(file, side_by_side), line_height, variant.placeholder_height),
         };
-        HEADER_HEIGHT + content + CONTENT_BOTTOM_PADDING
+        variant.header_height + content + variant.content_bottom_padding
     }
 
     /// The code area of each expanded file side with comments (side by side both, inline the modified one,
@@ -793,13 +893,14 @@ impl Workbench {
         let Some(input) = self.editors.active_multi_diff() else { return Vec::new() };
         let side_by_side = self.diff_side_by_side();
         let line_height = self.multi_diff_line_height();
-        let part_width = self.editors.diff_part_width.get();
+        let part_width = self.multi_diff_width();
+        let variant = self.multi_diff_variant();
         let window_height = f32::from(window.viewport_size().height);
         let mut hosts = Vec::new();
         let mut file_top = 0.;
         for (index, file) in input.files.iter().enumerate() {
             let file_height = self.multi_diff_file_height(file, side_by_side, line_height);
-            let top = file_top + HEADER_HEIGHT;
+            let top = file_top + variant.editor_top;
             file_top += file_height;
             if file.collapsed || file.unloadable {
                 continue;
@@ -819,14 +920,15 @@ impl Workbench {
             for (side, left, width, number_lanes) in sides.into_iter().flatten() {
                 let Some(editor) = file.editor(side) else { continue };
                 let content_left = metrics.glyph_margin_width() + number_lanes * metrics.line_numbers_width + self.diff_side_decorations_width(editor, LINE_DECORATIONS_WIDTH);
-                let tops = side_line_tops(&rows, side, editor.document().lines.len(), line_height);
+                let tops = side_line_tops(&rows, side, editor.document().lines.len(), line_height, variant.placeholder_height);
                 // `getBottomForLineNumber(lineCount)`: the room is measured from the end of the last line.
                 let content_bottom = tops.iter().rev().find_map(|top| *top).map_or(0., |top| top + line_height);
-                let viewport = Viewport { width: width - content_left, height: file_height - HEADER_HEIGHT - CONTENT_BOTTOM_PADDING, char_width: metrics.char_width, line_height, top_whitespace: 0., ..self.editors.viewport };
+                // diffEditorItemTemplate.ts: `scrollBeyondLastLine: false`.
+                let viewport = Viewport { width: width - content_left, height: file_height - variant.header_height - variant.content_bottom_padding, char_width: metrics.char_width, line_height, top_whitespace: 0., scroll_beyond_last_line: false, ..self.editors.viewport };
                 let room = Span { top: input.scroll_top - top, bottom: input.scroll_top - top + input.view_height.get() };
                 // `getScrollableHeight`: the widgets reach as far below the content as the window is tall.
                 let host = FloatingHost { model_id: editor.model_id, viewport, scroll: Scroll::default(), scrollable_height: content_bottom + window_height, tops: Some(tops), room: Some(room) };
-                hosts.push(MultiDiffFloatingHost { host, file: index, side, top, left, content_left, content_bottom });
+                hosts.push(MultiDiffFloatingHost { host, file: index, side, top, left: variant.inset + left, content_left, content_bottom });
             }
         }
         hosts
@@ -854,7 +956,7 @@ impl Workbench {
     }
 
     /// The editor title's `navigation` actions whose `when` holds in `context`.
-    pub(super) fn multi_diff_title_actions(&self, context: &HashMap<String, Value>, cx: &mut Context<Self>) -> Vec<(f64, gpui::Stateful<Div>)> {
+    pub(super) fn multi_diff_title_actions(&self, context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> Vec<(f64, gpui::Stateful<Div>)> {
         let mut actions = Vec::new();
         for (command, icon, title, order, when) in TITLE_ACTIONS {
             if Expr::deserialize(when).is_some_and(|when| when.evaluate(context)) {
@@ -979,6 +1081,87 @@ impl Workbench {
         )
         .size_0()
         .into_any_element()
+    }
+
+    /// diffEditorSash.ts `DiffEditorSash` of file `index`, its left at `left` in the file's editor: a drag moves the
+    /// split, a double click gives back the default (`resetSash`). Both resize every file while
+    /// `multiDiffEditor.syncSplitView` is on (#350132).
+    fn multi_diff_split_sash(&self, index: usize, left: f32, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let size = self.sash_size();
+        let hover = self.sash_hover_size();
+        let id = gpui::SharedString::from(format!("multi-diff-split-sash-{index}"));
+        let active = self.multi_diff_sash.split_hovered == Some(index) || self.multi_diff_sash.split_drag.is_some_and(|drag| drag.0 == index);
+        div()
+            .id(id.clone())
+            .debug_selector({
+                let id = id.clone();
+                move || id.to_string()
+            })
+            .absolute()
+            .w(px(size))
+            .cursor(gpui::CursorStyle::ResizeColumn)
+            .children(self.sash_highlight(id, active, div().absolute().top_0().bottom_0().left(px((size - hover) / 2.)).w(px(hover)).rounded(px(hover / 2.))))
+            .on_hover(cx.listener(move |workbench, over: &bool, window, cx| {
+                let sash = &mut workbench.multi_diff_sash;
+                sash.split_hovered = sash.split_hovered.filter(|hovered| *hovered != index);
+                sash.split_hover = None;
+                if *over {
+                    let delay = workbench.sash_hover_delay();
+                    workbench.multi_diff_sash.split_hover = Some(cx.spawn_in(window, async move |workbench, cx| {
+                        cx.background_executor().timer(delay).await;
+                        let _ = workbench.update(cx, |workbench, cx| {
+                            workbench.multi_diff_sash.split_hovered = Some(index);
+                            cx.notify();
+                        });
+                    }));
+                }
+                cx.notify();
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |workbench, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if event.click_count == 2 {
+                        workbench.multi_diff_sash.split_drag = None;
+                        workbench.active_multi_diff_mut().expect("drawn for the active multi diff editor").resize_split(index, None);
+                    } else {
+                        workbench.multi_diff_sash.split_drag = Some((index, f32::from(event.position.x), left));
+                    }
+                    cx.notify();
+                }),
+            )
+    }
+
+    /// Follows the pointer anywhere in the window while a file's split sash drags.
+    fn multi_diff_split_sash_drag(&self, cx: &mut Context<Self>) -> AnyElement {
+        let workbench = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let moved = workbench.clone();
+                window.on_mouse_event(move |event: &gpui::MouseMoveEvent, _, _, cx| {
+                    moved.update(cx, |workbench, cx| workbench.drag_multi_diff_split_sash(f32::from(event.position.x), cx));
+                });
+                let released = workbench.clone();
+                window.on_mouse_event(move |_: &gpui::MouseUpEvent, _, _, cx| {
+                    released.update(cx, |workbench, cx| {
+                        workbench.multi_diff_sash.split_drag = None;
+                        cx.notify();
+                    });
+                });
+            },
+        )
+        .size_0()
+        .into_any_element()
+    }
+
+    /// `SashLayout.sashLeft`'s setter: the ratio is the dragged left over the width, clamped when read.
+    fn drag_multi_diff_split_sash(&mut self, x: f32, cx: &mut Context<Self>) {
+        let Some((index, start_x, start_left)) = self.multi_diff_sash.split_drag else { return };
+        let width = self.multi_diff_width();
+        let Some(input) = self.active_multi_diff_mut() else { return };
+        input.resize_split(index, Some((start_left + x - start_x) / width));
+        cx.notify();
     }
 
     fn drag_multi_diff_file_list_sash(&mut self, x: f32, left: bool, cx: &mut Context<Self>) {
@@ -1155,9 +1338,12 @@ impl Workbench {
         toolbar_context.extend(input.context_keys.iter().cloned());
         let side_by_side = self.diff_side_by_side();
         let line_height = self.multi_diff_line_height();
+        let variant = self.multi_diff_variant();
+        let inset = variant.inset;
         let (scroll_top, height) = (input.scroll_top, input.view_height.get());
         let visible = |top: f32, bottom: f32| bottom >= scroll_top && top <= scroll_top + height;
         let (mut editors, mut rows, mut placeholders, mut gutters, mut headers, mut lines) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut sashes = Vec::new();
         let focused = self.editor_focus.is_focused(window);
         let panel_border = self.color("panel.border");
         let mut file_top = 0.;
@@ -1168,40 +1354,52 @@ impl Workbench {
                 let metrics = self.multi_diff_metrics(file, window);
                 let cursor = input.cursor.filter(|cursor| cursor.0 == index).map(|cursor| cursor.1);
                 let split = self.multi_diff_split(file, side_by_side);
-                let mut top = file_top + HEADER_HEIGHT;
+                let mut top = file_top + variant.editor_top;
                 if file.unloadable && !file.collapsed {
-                    rows.push(self.multi_diff_binary_placeholder(index, file, cx).absolute().top(px(top - scroll_top)).left_0().right_0().h(px(BINARY_PLACEHOLDER_HEIGHT)));
+                    rows.push(self.multi_diff_binary_placeholder(index, file, cx).absolute().top(px(top - scroll_top)).left(px(inset)).right(px(inset)).h(px(BINARY_PLACEHOLDER_HEIGHT)));
                 }
                 if !file.unloadable && !file.collapsed {
                     // multiDiffEditorWidgetImpl.ts `render`: at most the view's height, scrolled to stay in view.
-                    let editor_height = (file_height - HEADER_HEIGHT - CONTENT_BOTTOM_PADDING).min(height);
+                    let editor_height = (file_height - variant.header_height - variant.content_bottom_padding).min(height);
+                    let editor_top = top + file.synced_scroll - scroll_top;
                     for (side, left, width) in self.multi_diff_columns(file, side_by_side, metrics) {
                         let Some(editor) = file.editor(side) else { continue };
-                        let area = div().absolute().top(px(top + file.synced_scroll - scroll_top)).left(px(left)).w(px(width)).h(px(editor_height)).flex().bg(self.color("editor.background"));
+                        let area = div().absolute().top(px(editor_top)).left(px(inset + left)).w(px(width)).h(px(editor_height)).flex().bg(self.color("editor.background"));
                         editors.push(area.children(self.code_editor_area(editor, window, cx)));
+                    }
+                    if side_by_side {
+                        sashes.push(self.multi_diff_split_sash(index, split.0 + split.1, cx).top(px(editor_top)).h(px(editor_height)).left(px(inset + split.0 + split.1 - self.sash_size() / 2.)));
                     }
                 }
                 gutters.extend(self.multi_diff_gutter(index, file, &file_rows, side_by_side, cursor, top - scroll_top, height, cx));
                 for row in file_rows {
-                    let row_height = row.height(line_height, PLACEHOLDER_HEIGHT);
+                    let row_height = row.height(line_height, variant.placeholder_height);
                     if visible(top, top + row_height) {
-                        let element = self.multi_diff_row(id, index, file, row, side_by_side, split, metrics, cx).absolute().top(px(top - scroll_top)).left_0().right_0().h(px(row_height));
+                        let element = self.multi_diff_row(id, index, file, row, side_by_side, split, metrics, cx).absolute().top(px(top - scroll_top)).left(px(inset)).right(px(inset)).h(px(row_height));
                         if matches!(row, Row::Hidden { .. }) { placeholders.push(element) } else { rows.push(element) }
                     }
                     top += row_height;
                 }
-                // style.css `multiDiffEntry::after`: a line under the file, edge to edge while its header is hovered
-                // or it is active, which also draws `::before` over the line above.
                 let active = focused && input.cursor.is_some_and(|cursor| cursor.0 == index);
-                let full = active || input.hovered_header == Some(index);
-                let inset = if full { 0. } else { 10. };
-                let line = || div().absolute().h(px(1.)).bg(panel_border);
-                lines.push(line().top(px(file_top + file_height - 1. - scroll_top)).left(px(inset)).right(px(inset)));
-                if full {
-                    lines.push(line().top(px(file_top - if index == 0 { 0. } else { 1. } - scroll_top)).left_0().right_0());
+                let header_top = sticky_header_top(file_top, file_height, scroll_top, variant.header_height);
+                // diffEditorItemTemplate.ts `render`: the header casts its shadow once the file scrolls under it.
+                let shadow = header_top > file_top || file.synced_scroll > 0.;
+                if variant.cards {
+                    if !file.collapsed {
+                        lines.push(self.multi_diff_card_body(active).top(px(file_top + variant.editor_top - scroll_top)).h(px(file_height - variant.editor_top)));
+                    }
+                } else {
+                    // style.css `multiDiffEntry::after`: a line under the file, edge to edge while its header is hovered
+                    // or it is active, which also draws `::before` over the line above.
+                    let full = active || input.hovered_header == Some(index);
+                    let line_inset = if full { 0. } else { 10. };
+                    let line = || div().absolute().h(px(1.)).bg(panel_border);
+                    lines.push(line().top(px(file_top + file_height - 1. - scroll_top)).left(px(line_inset)).right(px(line_inset)));
+                    if full {
+                        lines.push(line().top(px(file_top - if index == 0 { 0. } else { 1. } - scroll_top)).left_0().right_0());
+                    }
                 }
-                let header_top = sticky_header_top(file_top, file_height, scroll_top);
-                headers.push(self.multi_diff_header(index, file, active, &toolbar_context, cx).absolute().top(px(header_top - scroll_top)).left_0().right_0());
+                headers.push(self.multi_diff_header(index, file, active, shadow, variant, &toolbar_context, cx).absolute().top(px(header_top - scroll_top)).left_0().right_0());
             }
             file_top += file_height;
         }
@@ -1229,6 +1427,8 @@ impl Workbench {
             .children(placeholders)
             .children(gutters)
             .children(floating)
+            .children(sashes)
+            .when(self.multi_diff_sash.split_drag.is_some(), |body| body.child(self.multi_diff_split_sash_drag(cx)))
             .children(headers)
             .children(lines)
             .child(self.list_scroll_layer(ListId::MultiDiff(id), cx))
@@ -1244,20 +1444,21 @@ impl Workbench {
     }
 
     /// diffEditorWidget.ts layout of a file's diff editor without an overview ruler (`renderOverviewRuler: false`):
-    /// side by side the original left of the sash at half the width, less the gutter; inline no original. Returns the
-    /// original's width and the gutter's, which the modified editor follows.
+    /// side by side the original left of the sash at the file's split ratio, less the gutter; inline no original.
+    /// Returns the original's width and the gutter's, which the modified editor follows.
     fn multi_diff_split(&self, file: &FileDiff, side_by_side: bool) -> (f32, f32) {
         let gutter_width = self.gutter_width(&self.multi_diff_hunk_actions(file, side_by_side));
-        match side_by_side {
-            true => ((self.editors.diff_part_width.get() / 2.).floor() - gutter_width, gutter_width),
-            false => (0., gutter_width),
+        if !side_by_side {
+            return (0., gutter_width);
         }
+        let ratio = self.editors.active_multi_diff().and_then(|input| input.split_ratio_of(file));
+        (sash_left(ratio, self.multi_diff_width()) - gutter_width, gutter_width)
     }
 
     /// The hunk toolbar actions in a file's diff editor, whose scoped context keys name its sides.
     fn multi_diff_hunk_actions(&self, file: &FileDiff, side_by_side: bool) -> Vec<HunkAction> {
         let uri = |side: &Option<Side>| side.as_ref().map_or(Value::Null, |side| json!(crate::editor::uri_string(&side.scheme, &side.path)));
-        let context = HashMap::from([("isInDiffEditor".to_string(), json!(true)), ("diffEditorOriginalUri".to_string(), uri(&file.original)), ("diffEditorModifiedUri".to_string(), uri(&file.modified))]);
+        let context = crate::contextkey::KeyContext::from_iter([("isInDiffEditor".to_string(), json!(true)), ("diffEditorOriginalUri".to_string(), uri(&file.original)), ("diffEditorModifiedUri".to_string(), uri(&file.modified))]);
         self.hunk_actions(MenuId::DiffEditorHunkToolbar, file.modified.as_ref(), !side_by_side, &context)
     }
 
@@ -1270,7 +1471,8 @@ impl Workbench {
         let (Some(computed), Some(modified), true) = (&file.diff, &file.modified, gutter_width > 0. && !file.collapsed) else { return None };
         let line_height = self.multi_diff_line_height();
         let count = self.multi_diff_lines(&file.modified)?.len();
-        let tops = side_line_tops(rows, ZoneSide::Modified, count, line_height);
+        let variant = self.multi_diff_variant();
+        let tops = side_line_tops(rows, ZoneSide::Modified, count, line_height, variant.placeholder_height);
         let content_bottom = tops.iter().rev().find_map(|top| *top).map_or(0., |top| top + line_height);
         let mut items = Vec::new();
         for change in &computed.diff.changes {
@@ -1286,15 +1488,17 @@ impl Workbench {
             items.push((change.original.start, GutterItem { top, height: bottom - top, show_always, context }));
         }
         let gutter = self.gutter(format!("multi-diff-gutter-{index}").into(), &actions, items, view_top, view_height, cx);
-        Some(gutter.absolute().top(px(view_top)).left(px(original_width)).h(px(rows_height(rows, line_height))))
+        Some(gutter.absolute().top(px(view_top)).left(px(variant.inset + original_width)).h(px(rows_height(rows, line_height, variant.placeholder_height))))
     }
 
-    /// diffEditorItemTemplate.ts header in the `noCards` variant (style.css `multiDiffEditor-compact`): the collapse
-    /// chevron, the file's icon, name and folder, the status flag, the original name of a renamed file struck through,
-    /// then the `MultiDiffEditorFileToolbar` (the extensions' `navigation` items and Open File) run with the file's
-    /// resource, shown while the header is hovered or the file is `active` (the active file with focus in the editor).
-    /// A click on the header outside the chevron and the toolbar collapses the file (`headerClickToCollapse`).
-    fn multi_diff_header(&self, index: usize, file: &FileDiff, active: bool, context: &HashMap<String, Value>, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// diffEditorItemTemplate.ts header (style.css `multiDiffEditor-compact`, and `multiDiffEditor-card` in `variant`):
+    /// the collapse chevron, the file's icon, name and folder, the status flag, the original name of a renamed file
+    /// struck through, then the `MultiDiffEditorFileToolbar` (the extensions' `navigation` items and Open File) run with
+    /// the file's resource, shown while the header is hovered or the file is `active` (the active file with focus in the
+    /// editor). A click on the header outside the chevron and the toolbar collapses the file (`headerClickToCollapse`).
+    /// `shadow`: the file scrolls under its header.
+    #[allow(clippy::too_many_arguments, reason = "the file, its state and the variant it draws in")]
+    fn multi_diff_header(&self, index: usize, file: &FileDiff, active: bool, shadow: bool, variant: Variant, context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> Div {
         let foreground = self.color("foreground");
         let description = self.color("descriptionForeground");
         let chevron = if file.collapsed { "chevron-right" } else { "chevron-down" };
@@ -1335,22 +1539,15 @@ impl Workbench {
         let toolbar = resource.map(|resource| self.multi_diff_toolbar(resource, context, cx)).unwrap_or_default();
         let group = format!("multi-diff-header-{index}");
         let toolbar = div().flex_none().flex().items_center().px(px(8.)).children(toolbar).when(!active, |toolbar| toolbar.invisible().group_hover(group.clone(), |toolbar| toolbar.visible()));
-        let background = match active {
-            true => self.color("list.inactiveSelectionBackground"),
-            false => self.color("multiDiffEditor.background"),
-        };
-        div()
+        let content = div()
             .id(("multi-diff-header", index))
             .group(group)
-            .h(px(HEADER_HEIGHT))
             .flex()
             .items_center()
             .cursor_pointer()
             .text_color(foreground)
             .font_family(".SystemUIFont")
             .text_size(px(13.))
-            .bg(background)
-            .when(!active, |header| header.hover(|header| header.bg(self.color("list.hoverBackground"))).active(|header| header.bg(self.color("toolbar.activeBackground"))))
             .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
                 let Some(input) = workbench.editors.multi_diffs.get_mut(&id) else { return };
                 input.hovered_header = match *hovered {
@@ -1362,12 +1559,57 @@ impl Workbench {
             .on_click(cx.listener(move |workbench, _, _, cx| toggle(workbench, cx)))
             .child(collapse)
             .child(div().flex_1().min_w_0().flex().items_center().overflow_hidden().children(label).children(status).children(renamed))
-            .child(toolbar)
+            .child(toolbar);
+        if !variant.cards {
+            let background = match active {
+                true => self.color("list.inactiveSelectionBackground"),
+                false => self.color("multiDiffEditor.background"),
+            };
+            let content = content.h(px(variant.header_height)).bg(background);
+            return div().child(content.when(!active, |header| header.hover(|header| header.bg(self.color("list.hoverBackground"))).active(|header| header.bg(self.color("toolbar.activeBackground")))));
+        }
+        // style.css `multiDiffEditor-card`: the header content is the card's top, over the sticky header's shadow
+        // (`.header.shadow[aria-expanded='true']`) 4px taller, square and without its top border.
+        let base = self.color("sideBarSectionHeader.background");
+        let overlay = |key: &str| self.theme.color(key).map_or(base, |color| base.blend(color));
+        let background = if active { overlay("list.focusBackground") } else { base };
+        let border = if active { self.card_focus_border() } else { self.card_border() };
+        let sticky = shadow && !file.collapsed;
+        let content = content
+            .h(px(if sticky { 36. } else { 32. }))
+            .border_1()
+            .border_color(border)
+            .bg(background)
+            .when(!active, |content| content.hover(|content| content.bg(overlay("toolbar.hoverBackground"))).active(|content| content.bg(overlay("toolbar.activeBackground"))));
+        let content = match (sticky, file.collapsed) {
+            (true, _) => content.border_t_0().shadow(vec![BoxShadow { color: self.color("scrollbar.shadow").into(), offset: point(px(0.), px(6.)), blur_radius: px(6.), spread_radius: px(-6.), inset: false }]),
+            (false, true) => content.rounded(px(6.)),
+            (false, false) => content.border_b_0().rounded_t(px(6.)),
+        };
+        div().px(px(8.)).when(!sticky, |header| header.pt(px(4.))).bg(self.color("multiDiffEditor.background")).child(content)
+    }
+
+    /// style.css `multiDiffEditor-card .editorParent`: the card's sides and rounded bottom around the diff editor, in
+    /// the focus border while the file is `active` (`:focus-within`).
+    fn multi_diff_card_body(&self, active: bool) -> Div {
+        let border = if active { self.card_focus_border() } else { self.card_border() };
+        div().absolute().left(px(8.)).right(px(8.)).border_1().border_t_0().border_color(border).rounded_b(px(6.))
+    }
+
+    /// `var(--vscode-widget-border, var(--vscode-editorWidget-border, transparent))`.
+    fn card_border(&self) -> Rgba {
+        self.theme.color("widget.border").or_else(|| self.theme.color("editorWidget.border")).unwrap_or(Rgba { r: 0., g: 0., b: 0., a: 0. })
+    }
+
+    /// The card's border with the focus in it; High Contrast themes take `contrastActiveBorder` first.
+    fn card_focus_border(&self) -> Rgba {
+        let contrast = self.theme.kind.is_high_contrast().then(|| self.theme.color("contrastActiveBorder")).flatten();
+        contrast.unwrap_or_else(|| self.color("focusBorder"))
     }
 
     /// The `MultiDiffEditorFileToolbar` primary group by order: the `navigation*` items whose `when` holds, with
     /// actions.ts Open File at order 22.
-    fn multi_diff_toolbar(&self, resource: Value, context: &HashMap<String, Value>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn multi_diff_toolbar(&self, resource: Value, context: &crate::contextkey::KeyContext, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut items: Vec<(f64, AnyElement)> = vec![(22., self.multi_diff_action("multiDiffEditor.goToFile", "go-to-file", "Open File", vec![resource.clone()], cx).into_any_element())];
         let foreground = self.color("icon.foreground");
         for item in self.menus.iter().filter(|item| item.menu == MenuId::MultiDiffEditorFileToolbar && item.group.starts_with("navigation") && item.when.as_ref().is_none_or(|when| when.evaluate(context))) {
@@ -1410,7 +1652,7 @@ impl Workbench {
                 .bg(self.color("button.secondaryBackground"))
                 .text_color(self.color("button.secondaryForeground"))
                 .hover(|button| button.bg(self.color("button.secondaryHoverBackground")))
-                .child("Open Diff")
+                .child(crate::nls::localize_key(Some("vs/editor/browser/widget/multiDiffEditor/diffEditorItemTemplate#openBinaryDiff"), "Open Diff").into_owned())
                 .on_click(cx.listener(move |workbench, _, window, cx| {
                     drop(workbench.execute_command("_workbench.diff", vec![original.clone(), modified.clone(), Value::Null, json!([null, { "pinned": true }])], window, cx));
                 }))
@@ -1425,7 +1667,7 @@ impl Workbench {
             .text_size(px(13.))
             .bg(self.color("editor.background"))
             .text_color(self.color("descriptionForeground"))
-            .child("Binary file changed")
+            .child(crate::nls::localize_key(Some("vs/editor/browser/widget/multiDiffEditor/diffEditorItemTemplate#binaryFileChanged"), "Binary file changed").into_owned())
             .children(open_diff)
     }
 
@@ -1455,7 +1697,7 @@ impl Workbench {
         };
         let inline = |cell: Div| div().flex().child(div().w(px(gutter_width)).flex_none()).child(cell.flex_1().min_w_0());
         match row {
-            Row::Hidden { region, .. } => self.multi_diff_hidden(id, index, file, region, modified_metrics, cx),
+            Row::Hidden { region, .. } => self.multi_diff_hidden(id, index, file, region, modified_metrics, if side_by_side { 0. } else { gutter_width }, cx),
             Row::Zones { original: original_line, modified: modified_line, height } if side_by_side => pair(
                 self.multi_diff_zone_fill(room_after(ZoneSide::Original, original_line), height, original_metrics),
                 self.multi_diff_zone_fill(room_after(ZoneSide::Modified, modified_line), height, modified_metrics),
@@ -1488,7 +1730,7 @@ impl Workbench {
 
     /// The inline original line number column left of the modified editor (`diffEditor.hideOriginalLineNumbers: false`).
     fn multi_diff_original_number(&self, line: Option<usize>, metrics: EditorMetrics) -> Div {
-        let column = super::line_number_column(metrics.line_numbers_width).h(px(metrics.line_height)).text_size(px(metrics.font_size)).line_height(px(metrics.line_height));
+        let column = super::line_number_column(metrics.line_numbers_width).h(px(metrics.line_height)).text_size(px(metrics.font_size)).font_weight(metrics.font_weight).line_height(px(metrics.line_height));
         div().flex().child(column.bg(self.color("editor.background")).text_color(self.color("editorLineNumber.foreground")).children(line.map(|line| (line + 1).to_string())))
     }
 
@@ -1509,7 +1751,8 @@ impl Workbench {
         if let Some(change) = change {
             content = content.children(self.line_background(side));
             if let (Some(model), Some(text), false) = (model, text, change.modified.is_empty()) {
-                let ranges = char_ranges(change, side, line_number, text, model.document().indentation.tab_size, metrics.char_width, true);
+                let layout = model.model_text_layout(index);
+                let ranges = char_ranges_with(change, side, line_number, text.chars().count(), metrics.char_width, true, |column| layout.text_x_at(column));
                 content = content.children(ranges.into_iter().map(|(left, width)| self.char_background(side, left, width)));
             }
         }
@@ -1528,6 +1771,7 @@ impl Workbench {
             .flex()
             .overflow_hidden()
             .text_size(px(metrics.font_size))
+            .font_weight(metrics.font_weight)
             .line_height(px(metrics.line_height))
             .text_color(self.color("editor.foreground"))
             .bg(self.color("editor.background"))
@@ -1548,8 +1792,10 @@ impl Workbench {
     /// hideUnchangedRegionsFeature.ts `diff-hidden-lines`, as unchanged_regions_view.rs `unchanged_placeholder` draws
     /// it: the unfold icon and "{n} hidden lines" (double click) show the whole region, the bars above and below
     /// show `revealLineCount` more lines on their side or follow a drag, the breadcrumbs of the hidden range reveal
-    /// their symbol; style.css `multiDiffEditor-compact` rounds it, without a shadow.
-    fn multi_diff_hidden(&self, id: u32, index: usize, file: &FileDiff, region: usize, metrics: EditorMetrics, cx: &mut Context<Self>) -> Div {
+    /// their symbol; style.css `multiDiffEditor-compact` rounds it, without a shadow. `lead`: the inline gutter left of
+    /// the editor.
+    #[allow(clippy::too_many_arguments, reason = "the region and where its editor starts")]
+    fn multi_diff_hidden(&self, id: u32, index: usize, file: &FileDiff, region: usize, metrics: EditorMetrics, lead: f32, cx: &mut Context<Self>) -> Div {
         let content_left = metrics.glyph_margin_width() + metrics.line_numbers_width + metrics.decorations_width;
         let hidden_count = file.unchanged[region].hidden_modified().len();
         let element_id = |part: &str| gpui::SharedString::from(format!("multi-diff-hidden-{index}-{region}-{part}"));
@@ -1563,10 +1809,14 @@ impl Workbench {
         let focus = self.color("focusBorder");
         let dragged = self.editors.multi_diffs.get(&id).and_then(|input| input.unchanged_drag).filter(|(file, drag)| *file == index && drag.region == region).map(|(_, drag)| drag);
         let unchanged = file.unchanged[region];
+        let compact = self.multi_diff_variant().cards;
         let bar = |top: bool| {
-            let title = if top { "Click or drag to show more above" } else { "Click or drag to show more below" };
+            let title = if top { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.top"), "Click or drag to show more above") } else { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.bottom"), "Click or drag to show more below") };
             let group = format!("multi-diff-bar-{index}-{region}-{top}");
-            let fill = div().absolute().left_0().right_0().top(px(4.)).h(px(4.));
+            let fill = match compact {
+                true => div().absolute().inset_0(),
+                false => div().absolute().left_0().right_0().top(px(4.)).h(px(4.)),
+            };
             let fill = match dragged {
                 Some(drag) if drag.top == top => fill.bg(focus),
                 Some(_) => fill,
@@ -1579,8 +1829,13 @@ impl Workbench {
                 .absolute()
                 .left_0()
                 .right_0()
-                .top(px(if top { -6. } else { PLACEHOLDER_HEIGHT - 6. }))
-                .h(px(BAR_BOX))
+                .top(px(match (compact, top) {
+                    (true, true) => 0.,
+                    (true, false) => DISCLOSURE_HEIGHT - DISCLOSURE_BAR,
+                    (false, true) => -6.,
+                    (false, false) => NO_CARDS_PLACEHOLDER - 6.,
+                }))
+                .h(px(if compact { DISCLOSURE_BAR } else { BAR_BOX }))
                 .cursor(bar_cursor(unchanged, top))
                 .child(fill)
                 .child(self.hover_target(element_id(if top { "top-hover" } else { "bottom-hover" }), HoverContent::Text(title.into()), HoverOptions::mouse()))
@@ -1596,17 +1851,53 @@ impl Workbench {
                 )
         };
         let (top_bar, bottom_bar) = (bar(true), bar(false));
+        let mut crumbs = self.unchanged_breadcrumbs(&file.symbols, unchanged, &format!("multi-diff-breadcrumb-{index}-{region}"), move |workbench, line, cx| change(workbench, cx, &|region, _| region.show_modified_line(line, RevealPreference::FromBottom)), cx);
+        if compact {
+            // style.css `diff-hidden-lines-disclosure`: 8px bars around a 24px row that toggles the whole region,
+            // its label between two border lines, the fold icon over the line numbers.
+            if let Some(separator) = crumbs.first_mut() {
+                *separator = div().child("\u{a0}\u{b7}\u{a0}").into_any_element();
+            }
+            let revealed = unchanged.is_fully_revealed();
+            let text = if revealed { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.collapse"), "Collapse unchanged lines").into_owned() } else { crate::nls::localize_args("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#hiddenLines", "{0} hidden lines", &[&hidden_count.to_string()]) };
+            let action = if revealed { crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.collapse"), "Collapse unchanged lines").into_owned() } else { crate::nls::localize_args("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.expand", "Show {0} hidden lines", &[&hidden_count.to_string()]) };
+            let border = self.theme.color("widget.border").or_else(|| self.theme.color("contrastBorder"));
+            let line = || div().flex_1().min_w(px(12.)).h(px(1.)).when_some(border, |line, color| line.bg(color));
+            let center = div()
+                .id(element_id("toggle"))
+                .debug_selector(move || format!("multi-diff-hidden-{index}-{region}-toggle"))
+                .absolute()
+                .top(px(DISCLOSURE_BAR))
+                .left(px(10.))
+                .right(px(10.))
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .font_family(".SystemUIFont")
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .text_color(self.color("descriptionForeground"))
+                .hover(|center| center.bg(self.color("list.hoverBackground")).text_color(self.color("foreground")))
+                .child(self.hover_target(element_id("toggle-hover"), HoverContent::Text(action.into()), HoverOptions::mouse()))
+                .child(div().w(px(lead + content_left)).flex_none().relative().h_full().child(div().absolute().top_0().bottom_0().left(px(lead + metrics.glyph_margin_width() - 10.)).w(px(metrics.line_numbers_width)).flex().items_center().justify_center().child(self.icon(if revealed { "fold" } else { "unfold" }, 16., 16., self.color("descriptionForeground")))))
+                .child(div().flex_1().min_w_0().flex().items_center().child(line()).child(div().mx(px(6.)).min_w_0().flex().items_center().overflow_hidden().whitespace_nowrap().child(text).children(crumbs)).child(line()))
+                .on_click(cx.listener(move |workbench, _, _, cx| change(workbench, cx, &|region, _| if region.is_fully_revealed() { region.collapse_all() } else { region.show_all() })));
+            return div().relative().h(px(DISCLOSURE_HEIGHT)).bg(self.color("editor.background")).child(center).child(top_bar).child(bottom_bar).when(dragged.is_some(), |zone| zone.child(self.unchanged_drag_listener(Self::drag_multi_diff_bar, Self::release_multi_diff_bar, cx)));
+        }
         let unfold = div()
             .id(element_id("unfold"))
             .cursor_pointer()
             .child(self.icon("unfold", 16., 16., self.color("diffEditor.unchangedRegionForeground")))
-            .child(self.hover_target(element_id("unfold-hover"), HoverContent::Text("Show Unchanged Region".into()), HoverOptions::mouse()))
+            .child(self.hover_target(element_id("unfold-hover"), HoverContent::Text(crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#showUnchangedRegion"), "Show Unchanged Region").into_owned()), HoverOptions::mouse()))
             .on_click(cx.listener(move |workbench, _, _, cx| change(workbench, cx, &|region, _| region.show_all())));
         let label = div()
             .id(element_id("label"))
             .cursor_pointer()
-            .child(format!("{hidden_count} hidden lines"))
-            .child(self.hover_target(element_id("label-hover"), HoverContent::Text("Double click to unfold".into()), HoverOptions::mouse()))
+            .child(crate::nls::localize_args("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#hiddenLines", "{0} hidden lines", &[&hidden_count.to_string()]))
+            .child(self.hover_target(element_id("label-hover"), HoverContent::Text(crate::nls::localize_key(Some("vs/editor/browser/widget/diffEditor/features/hideUnchangedRegionsFeature#diff.hiddenLines.expandAll"), "Double click to unfold").into_owned()), HoverOptions::mouse()))
             .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, _, cx| {
                 if event.click_count() == 2 {
                     change(workbench, cx, &|region, _| region.show_all());
@@ -1624,7 +1915,7 @@ impl Workbench {
             .text_color(self.color("diffEditor.unchangedRegionForeground"))
             .rounded(px(6.))
             .child(div().w(px(content_left)).flex_none().flex().items_center().pl(px(6.)).child(unfold))
-            .child(div().flex_1().min_w_0().flex().justify_center().items_center().whitespace_nowrap().child(label).children(self.unchanged_breadcrumbs(&file.symbols, unchanged, &format!("multi-diff-breadcrumb-{index}-{region}"), move |workbench, line, cx| change(workbench, cx, &|region, _| region.show_modified_line(line, RevealPreference::FromBottom)), cx)));
+            .child(div().flex_1().min_w_0().flex().justify_center().items_center().whitespace_nowrap().child(label).children(crumbs));
         div().relative().child(center).child(top_bar).child(bottom_bar).when(dragged.is_some(), |zone| zone.child(self.unchanged_drag_listener(Self::drag_multi_diff_bar, Self::release_multi_diff_bar, cx)))
     }
 
@@ -1646,9 +1937,11 @@ impl Workbench {
         cx.notify();
     }
 
-    /// A release without movement shows `revealLineCount` more lines on the bar's side.
+    /// A release without movement shows `revealLineCount` more lines on the bar's side; in the cards variant a fully
+    /// revealed region collapses instead (`_compactControl && _isFullyRevealed`).
     fn release_multi_diff_bar(&mut self, cx: &mut Context<Self>) {
         let reveal = self.reveal_line_count();
+        let variant_cards = self.multi_diff_variant().cards;
         let Some(input) = self.active_multi_diff_mut() else { return };
         let Some((file, drag)) = input.unchanged_drag.take() else { return };
         cx.notify();
@@ -1656,6 +1949,10 @@ impl Workbench {
             return;
         }
         let mut region = input.files[file].unchanged[drag.region];
+        if variant_cards && region.is_fully_revealed() {
+            input.files[file].unchanged[drag.region].collapse_all();
+            return;
+        }
         if drag.top {
             input.files[file].unchanged[drag.region].show_more_above(reveal);
             return;
@@ -1690,7 +1987,7 @@ impl Workbench {
             let Some(model) = file.modified.as_ref().and_then(|side| self.editors.model(&side.scheme, &side.path)) else { continue };
             let version = model.text_model().version_id;
             if file.symbols_version != Some(version) {
-                requests.push((index, version, self.outline_symbols(model, cx)));
+                requests.push((index, version, self.outline_symbols(model)));
             }
         }
         for (index, version, outline) in requests {
@@ -1735,7 +2032,7 @@ fn room_after(editor: Option<&OpenEditor>, line: Option<usize>, room: f32) -> f3
 
 /// Where a side's editor draws each of its `count` lines below the file's header, None for a hidden one; inline the
 /// deleted lines are the modified editor's view zones.
-fn side_line_tops(rows: &[Row], side: ZoneSide, count: usize, line_height: f32) -> Vec<Option<f32>> {
+fn side_line_tops(rows: &[Row], side: ZoneSide, count: usize, line_height: f32, placeholder_height: f32) -> Vec<Option<f32>> {
     let mut tops = vec![None; count];
     let mut top = 0.;
     for row in rows {
@@ -1748,7 +2045,7 @@ fn side_line_tops(rows: &[Row], side: ZoneSide, count: usize, line_height: f32) 
                 tops[line] = Some(top);
             }
         }
-        top += row.height(line_height, PLACEHOLDER_HEIGHT);
+        top += row.height(line_height, placeholder_height);
     }
     tops
 }
@@ -1765,8 +2062,16 @@ pub(in crate::workbench) struct MultiDiffFloatingHost {
     content_bottom: f32,
 }
 
-fn rows_height(rows: &[Row], line_height: f32) -> f32 {
-    rows.iter().map(|row| row.height(line_height, PLACEHOLDER_HEIGHT)).sum()
+/// editorCommands.ts `_workbench.openMultiDiffEditor` `reveal`: the modified URI and the 1-based range.
+fn reveal_of(options: &Value) -> (Value, Option<diff::Range>) {
+    let range = &options["reveal"]["range"];
+    let number = |key: &str| range[key].as_u64().map(|value| value.max(1) as usize);
+    let range = (|| Some(diff::Range::new(number("startLineNumber")?, number("startColumn")?, number("endLineNumber")?, number("endColumn")?)))();
+    (options["reveal"]["modifiedUri"].clone(), range)
+}
+
+fn rows_height(rows: &[Row], line_height: f32, placeholder_height: f32) -> f32 {
+    rows.iter().map(|row| row.height(line_height, placeholder_height)).sum()
 }
 
 #[cfg(test)]

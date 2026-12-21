@@ -29,7 +29,7 @@ fn workbench_in<'a>(name: &str, cx: &'a mut TestAppContext) -> (gpui::Entity<Wor
 
 fn register(handle: u64, root: &str) -> Vec<Value> {
     let input = json!({ "scheme": "vscode-scm", "path": format!("git/scm{handle}/input") });
-    vec![json!(handle), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": root }), Value::Null, json!(false), input]
+    vec![json!(handle), Value::Null, json!("git"), json!("Git"), json!({ "scheme": "file", "path": root }), Value::Null, input]
 }
 
 fn request(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, method: &str, args: Vec<Value>) {
@@ -139,9 +139,12 @@ fn the_more_actions_menu_shows_view_and_sort(cx: &mut TestAppContext) {
         workbench.update_in(cx, |workbench, window, _| {
             let mut context = workbench.key_context(window);
             workbench.scm_view_context(&mut context);
-            let actions = super::flatten_submenus(workbench.menu_actions_outside(MenuId::ScmTitle, "navigation", &context));
-            actions.into_iter().filter_map(|action| match action {
-                MenuAction::Command { id, checked, enabled, .. } => Some((id, checked, enabled)),
+            let actions = workbench.menu_actions_outside(MenuId::ScmTitle, "navigation", &context);
+            let [MenuAction::Submenu { title, actions, .. }] = &actions[..] else { panic!("View & Sort stays a submenu: {actions:?}") };
+            assert_eq!(title, "View & Sort");
+            assert!(matches!(&actions[0], MenuAction::Submenu { title, .. } if title == "Repositories"), "{actions:?}");
+            actions.iter().filter_map(|action| match action {
+                MenuAction::Command { id, checked, enabled, .. } => Some((id.clone(), *checked, *enabled)),
                 _ => None,
             }).collect::<Vec<_>>()
         })
@@ -176,6 +179,48 @@ fn the_more_actions_menu_shows_view_and_sort(cx: &mut TestAppContext) {
     assert_eq!(context["scmViewAreAllRepositoriesCollapsed"], json!(true));
 }
 
+/// menus.ts `SCMTitleMenu.updateTitleActions`: `getActionBarActions` keeps `scm/title` submenus nested rather than
+/// flattening them into the top-level "More Actions..." menu.
+#[gpui::test]
+fn contributed_scm_title_submenus_stay_nested_in_more_actions(cx: &mut TestAppContext) {
+    use crate::menus::{Entry, MenuItem};
+    use crate::workbench::view_panes::SCM_CHANGES_VIEW;
+    let (workbench, _receiver, cx) = workbench_in("scm-title-submenus", cx);
+    request(&workbench, cx, "$registerSourceControl", register(0, "/w/repo"));
+    workbench.update_in(cx, |workbench, window, cx| {
+        let commit_submenu = MenuId::Api(100);
+        let stash_submenu = MenuId::Api(101);
+        let item = |menu, entry, title: &str, group: &str| MenuItem { menu, entry, title: title.into(), group: group.into(), order: 0., when: None };
+        workbench.menus.push(item(MenuId::ScmTitle, Entry::Submenu { submenu: commit_submenu, toggled: None }, "Commit", "2_commit"));
+        workbench.menus.push(item(commit_submenu, Entry::Command { id: "git.commit".into(), precondition: None, toggled: None, alt: None }, "Commit", ""));
+        workbench.menus.push(item(MenuId::ScmTitle, Entry::Submenu { submenu: stash_submenu, toggled: None }, "Stash", "6_stash"));
+        workbench.menus.push(item(stash_submenu, Entry::Command { id: "git.stash".into(), precondition: None, toggled: None, alt: None }, "Stash", ""));
+
+        let mut context = workbench.key_context(window);
+        workbench.scm_view_context(&mut context);
+        workbench.show_more_actions(SCM_CHANGES_VIEW, MenuId::ScmTitle, &context, gpui::point(gpui::px(10.), gpui::px(10.)), Vec::new(), window, cx);
+    });
+    workbench.read_with(cx, |workbench, _| {
+        let actions = &workbench.context_menu.as_ref().expect("the more actions menu opens").levels[0].actions;
+        let submenu_titles: Vec<&str> = actions
+            .iter()
+            .filter_map(|action| match action {
+                MenuAction::Submenu { title, .. } => Some(title.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(submenu_titles.contains(&"View & Sort"), "View & Sort stays a submenu: {actions:?}");
+        assert!(submenu_titles.contains(&"Commit"), "Commit stays a submenu: {actions:?}");
+        assert!(submenu_titles.contains(&"Stash"), "Stash stays a submenu: {actions:?}");
+        let stash = actions.iter().find_map(|action| match action {
+            MenuAction::Submenu { title, actions, .. } if title == "Stash" => Some(actions),
+            _ => None,
+        });
+        assert!(stash.is_some_and(|items| items.iter().any(|item| matches!(item, MenuAction::Command { id, .. } if id == "git.stash"))), "Stash submenu holds git.stash: {stash:?}");
+        assert!(!actions.iter().any(|action| matches!(action, MenuAction::Command { id, .. } if id == "git.stash")), "git.stash must not be flattened into the top-level menu: {actions:?}");
+    });
+}
+
 /// panecomposite.ts `getSecondaryActions`: Changes alone in Source Control (Graph hidden) puts the Views submenu and
 /// a separator before its own "..." actions.
 #[gpui::test]
@@ -205,7 +250,7 @@ fn a_merged_changes_view_shows_the_views_submenu_in_its_more_actions(cx: &mut Te
     assert_eq!(title, "Views");
     assert!(actions.iter().any(|action| matches!(action, MenuAction::Command { title, enabled: true, checked: false, .. } if title == "Graph")), "{actions:?}");
     assert!(matches!(menu[1], MenuAction::Separator));
-    assert!(matches!(&menu[2], MenuAction::Command { id, .. } if id == "workbench.scm.action.setListViewMode"), "{menu:?}");
+    assert!(matches!(&menu[2], MenuAction::Submenu { title, .. } if title == "View & Sort"), "{menu:?}");
 }
 
 /// menuEntryActionViewItem.ts `SubmenuEntryActionViewItem`: a submenu in an inline group draws its icon, which opens
@@ -427,7 +472,7 @@ fn a_changes_row_draws_its_count_and_hovers_its_path(cx: &mut TestAppContext) {
         let mut decorations = workbench.decorations.borrow_mut();
         decorations.register(9);
         let data = crate::decorations::DecorationData { weight: 0, bubble: false, tooltip: Some("Modified".into()), letter: Some("M".into()), color: None };
-        decorations.set(9, "/w/repo/a.ts", Some(data));
+        decorations.set(9, &crate::uri::fs_path("file", "", "/w/repo/a.ts"), Some(data));
         drop(decorations);
         drop(workbench.execute_command("workbench.view.scm", Vec::new(), window, cx));
         workbench.set_part_hidden(crate::workbench::layout::Part::SideBar, false, cx);
@@ -439,7 +484,8 @@ fn a_changes_row_draws_its_count_and_hovers_its_path(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(resource.center(), None, gpui::Modifiers::none());
     cx.executor().advance_clock(std::time::Duration::from_millis(1500));
     cx.run_until_parked();
-    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned)).as_deref(), Some("/w/repo/a.ts \u{2022} Modified"));
+    let shown = workbench.read_with(cx, |workbench, _| workbench.hovers.shown_text().map(str::to_owned));
+    assert_eq!(shown, Some(format!("{} \u{2022} Modified", crate::uri::fs_path("file", "", "/w/repo/a.ts"))));
 }
 
 /// scmHistoryViewPane.ts `_onContextMenu`: each `scm/historyItemRef/context` command the item's refs show is a
@@ -517,35 +563,13 @@ fn the_active_resource_has_changes_while_a_group_lists_it(cx: &mut TestAppContex
 fn git_1_148_scm_welcome_and_open_merge_editor_follow_their_context_keys() {
     use crate::workbench::views_welcome::{SCM_VIEW, view_contents, visible_contents};
     let git = exthost::scan::scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/git"), true).unwrap();
-    let context = |opening: bool| std::collections::HashMap::from([("config.git.enabled".to_string(), json!(true)), ("git.openingLocation".to_string(), json!(opening)), ("git.activeResourceHasMergeConflicts".to_string(), json!(true))]);
+    let context = |opening: bool| crate::contextkey::KeyContext::from_iter([("config.git.enabled".to_string(), json!(true)), ("git.openingLocation".to_string(), json!(opening)), ("git.activeResourceHasMergeConflicts".to_string(), json!(true))]);
     let contents = view_contents(SCM_VIEW, std::slice::from_ref(&git));
     let shown = |opening: bool| visible_contents(&contents, &context(opening)).into_iter().any(|content| content.content == "Opening the Git repository...");
     assert!(shown(true));
     assert!(!shown(false));
     let palette = git.description["contributes"]["menus"]["commandPalette"].as_array().unwrap().iter().find(|item| item["command"] == "git.openMergeEditor").unwrap();
     assert!(crate::contextkey::Expr::deserialize(palette["when"].as_str().unwrap()).unwrap().evaluate(&context(false)));
-}
-
-/// mainThreadSCM.ts `$setSourceControlsHidden` and scmViewService.ts `addRepositoryView`/`removeRepositoryView`: a
-/// repository registered hidden is left out until it shows; hiding the focused one hands the focus on.
-#[gpui::test]
-fn scm_repositories_hide_and_show_as_their_providers_say(cx: &mut TestAppContext) {
-    let (workbench, _receiver, cx) = workbench_in("scm-hidden", cx);
-    request(&workbench, cx, "$registerSourceControl", register(0, "/w/a"));
-    let mut hidden = register(1, "/w/b");
-    hidden[6] = json!(true);
-    request(&workbench, cx, "$registerSourceControl", hidden);
-    let state = |cx: &mut VisualTestContext| {
-        workbench.read_with(cx, |workbench, _| {
-            let repositories: Vec<u64> = workbench.scm_repositories().iter().map(|provider| provider.handle).collect();
-            (repositories, workbench.visible_scm_providers().iter().map(|provider| provider.handle).collect::<Vec<_>>(), workbench.scm.focused)
-        })
-    };
-    assert_eq!(state(cx), (vec![0], vec![0], Some(0)));
-    request(&workbench, cx, "$setSourceControlsHidden", vec![json!([[1, false], [0, true]])]);
-    assert_eq!(state(cx), (vec![1], vec![1], Some(1)), "one change: b shows, a hides and hands the focus on");
-    request(&workbench, cx, "$setSourceControlsHidden", vec![json!([[0, false], [7, true]])]);
-    assert_eq!(state(cx).0, [0, 1], "an unknown handle is skipped");
 }
 
 /// scmViewService.ts `compareRepositoryRootPaths`: sorted by path, a repository comes right before its nested ones.
@@ -562,19 +586,23 @@ fn scm_repositories_sorted_by_path_keep_nested_ones_after_their_parent(cx: &mut 
     assert_eq!(order, [2, 1, 0]);
 }
 
-/// scmViewPane.ts `getShowStructuralDiff`: shown by default once `scm.structuralDiff.enabled` is on.
-#[gpui::test]
-fn scm_structural_diff_shows_by_default(cx: &mut TestAppContext) {
-    let (workbench, _receiver, cx) = workbench_in("scm-structural-default", cx);
-    let shown = |cx: &mut VisualTestContext| {
-        workbench.update_in(cx, |workbench, window, _| {
-            let mut context = workbench.key_context(window);
-            workbench.scm_view_context(&mut context);
-            context["scmViewShowStructuralDiff"].clone()
-        })
-    };
-    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("scm.structuralDiff.enabled", Some(&json!(true))).unwrap());
-    assert_eq!(shown(cx), json!(true));
-    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.scm.action.toggleShowStructuralDiff", Vec::new(), window, cx)));
-    assert_eq!(shown(cx), json!(false));
+#[test]
+fn scm_menus_use_the_owning_views_keys() {
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/scm/browser/scmViewPane": {
+            "repositorySingleSelectionMode": "Wybierz jedno repozytorium",
+            "setTreeViewMode": "Drzewo zmian"
+        },
+        "vs/workbench/contrib/scm/browser/scmHistoryViewPane": { "setTreeViewMode": "Drzewo historii" },
+        "vs/workbench/contrib/scm/browser/scm.contribution": { "open in integrated terminal": "Otwórz w zintegrowanym terminalu" }
+    }));
+    let items = super::menu_items();
+    let has = |menu, title: &str| items.iter().any(|item| item.menu == menu && item.title == title);
+    for menu in [MenuId::ScmRepositories, MenuId::ScmSourceControlTitle] {
+        assert!(has(menu, "Wybierz jedno repozytorium"));
+        assert!(has(menu, "Select Multiple Repositories"));
+    }
+    assert!(has(MenuId::ScmViewSort, "Drzewo zmian"));
+    assert!(has(MenuId::ScmHistoryTitle, "Drzewo historii"));
+    assert!(has(MenuId::ScmSourceControl, "Otwórz w zintegrowanym terminalu"));
 }

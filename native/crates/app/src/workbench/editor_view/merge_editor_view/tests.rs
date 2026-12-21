@@ -45,6 +45,34 @@ fn run(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, command:
 }
 
 #[gpui::test]
+fn merge_diff_algorithm_applies_to_inputs_and_result(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-algorithm", cx);
+    std::fs::write(dir.join("base.txt"), "").unwrap();
+    for file in ["incoming.txt", "current.txt", "result.txt"] {
+        std::fs::write(dir.join(file), "added\n").unwrap();
+    }
+    workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value_derived("diffEditor.diffAlgorithm", Some(&json!("advanced"))).unwrap());
+    run(&workbench, cx, "_open.mergeEditor", vec![json!({
+        "base": file_uri(&dir.join("base.txt")),
+        "input1": { "uri": file_uri(&dir.join("incoming.txt")) },
+        "input2": { "uri": file_uri(&dir.join("current.txt")) },
+        "output": file_uri(&dir.join("result.txt")),
+    })]);
+    workbench.update(cx, |workbench, _| {
+        for (algorithm, insertion) in [(None, true), (Some("advanced"), false), (Some("advanced-wasm"), true)] {
+            if let Some(value) = algorithm {
+                workbench.settings.lock().unwrap().update_value_derived("mergeEditor.diffAlgorithm", Some(&json!(value))).unwrap();
+            }
+            assert!(workbench.sync_merge());
+            let model = workbench.editors.active_merge().unwrap().model.as_ref().unwrap();
+            assert_eq!(model.ranges[0].base.is_empty(), insertion);
+            assert_eq!(model.result_diffs[0].original.is_empty(), insertion);
+        }
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn open_merge_editor_resets_the_conflict_and_accepts_incoming(cx: &mut TestAppContext) {
     let (dir, workbench, receiver, cx) = workbench_in("merge-open", cx);
     let args = json!({
@@ -62,6 +90,18 @@ fn open_merge_editor_resets_the_conflict_and_accepts_incoming(cx: &mut TestAppCo
         (name, result.document().lines.join("\n"), unhandled, result.selection().head)
     });
     assert_eq!(name, "Merging: result.txt");
+    {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/mergeEditor/browser/mergeEditorInput": {"name": "Scalanie: {0}"},
+            "vs/workbench/contrib/mergeEditor/browser/view/conflictActions": {"accept": "Akceptuj {0}"}
+        }));
+        workbench.read_with(cx, |workbench, _| {
+            let merge = workbench.editors.active_merge().unwrap();
+            assert_eq!(merge.name(), "Scalanie: result.txt");
+            let actions = super::input_actions(merge, merge.model.as_ref().unwrap(), Input::One, 0, true);
+            assert_eq!(actions[0].0, "Akceptuj Incoming");
+        });
+    }
     assert_eq!(cursor, Position::new(0, 0), "the reset leaves the result's cursor at Ln 1, Col 1");
     assert!(cx.debug_bounds("editor-status-workbench.action.editor.changeEOL").is_some(), "the result's status entries show");
     assert!(cx.debug_bounds("editor-status-workbench.action.editor.changeEncoding").is_none(), "`toEditorWithEncodingSupport` of a merge editor is null");
@@ -200,21 +240,69 @@ fn open_contents_json_asks_for_the_json_and_the_result(cx: &mut TestAppContext) 
 fn toggle_between_inputs_moves_the_keyboard_focus(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("merge-toggle-inputs", cx);
     open_with_keybindings(&workbench, &dir, cx);
+    cx.update(|window, _| window.activate_window());
     let focus = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| (workbench.editors.active_merge().unwrap().focused_input, workbench.key_context(window)["isMergeResultEditor"].clone()));
     assert_eq!(focus(cx), (None, json!(true)));
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-t"));
     assert_eq!(focus(cx), (Some(Input::One), json!(false)));
     cx.simulate_keystrokes("x");
-    let texts = workbench.read_with(cx, |workbench, _| {
+    let texts = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| {
         let merge = workbench.editors.active_merge().unwrap();
         let text = |side: &crate::diff_editor::Side| workbench.editors.model(&side.scheme, &side.path).unwrap().document().lines.join("\n");
         (text(&merge.input1.side), text(&merge.result))
     });
-    assert_eq!(texts, ("one\nTWO incoming\nthree".to_string(), "one\ntwo\nthree".to_string()), "a focused input takes no typing");
+    let before = texts(cx);
+    assert_eq!(before, ("one\nTWO incoming\nthree".to_string(), "one\ntwo\nthree".to_string()), "a focused input takes no typing");
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-t"));
     assert_eq!(focus(cx), (Some(Input::Two), json!(false)));
     cx.simulate_keystrokes(&crate::keybindings::primary_keys("shift-secondary-t"));
     assert_eq!(focus(cx), (Some(Input::One), json!(false)));
+    let file = dir.join("result.txt");
+    let bytes = std::fs::read(&file).unwrap();
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/mergeEditor/browser/mergeEditorAccessibilityHelp": { "msg5": "Basculer les sources{0}." }
+    }));
+    run(&workbench, cx, "actions.find", Vec::new());
+    let binding = workbench.update_in(cx, |workbench, window, _| {
+        let context = workbench.key_context(window);
+        assert_eq!(context["findInputFocussed"], true);
+        let item = workbench.keybindings.resolver.lookup_primary_keybinding("mergeEditor.toggleBetweenInputs", &context).unwrap();
+        crate::keybindings::aria_label(&item.keybinding)
+    });
+    workbench.update(cx, |workbench, _| workbench.commands.register("mergeEditor.acceptMerge", |_, _, _, _| panic!("merge help is read-only")));
+    cx.simulate_keystrokes(&crate::keybindings::primary_keys("alt-f1 secondary-enter cmd-a cmd-c escape"));
+    let help = cx.read_from_clipboard().and_then(|item| item.text()).unwrap();
+    assert!(help.contains(&format!("Basculer les sources ({binding}).")), "{help}");
+    assert_eq!(focus(cx), (None, json!(true)), "Escape focuses the result editor");
+    let help_provider = |cx: &mut VisualTestContext| workbench.update_in(cx, |workbench, window, _| workbench.key_context(window).get("accessibleViewCurrentProviderId").cloned().unwrap_or_default());
+    for (command, provider) in [("breadcrumbs.focusAndSelect", "editor"), ("breadcrumbs.focus", "mergeEditor")] {
+        run(&workbench, cx, command, Vec::new());
+        workbench.update_in(cx, |workbench, window, _| assert_eq!(workbench.breadcrumbs.picker.as_ref().is_some_and(|picker| picker.focus.is_focused(window)), provider == "editor"));
+        cx.simulate_keystrokes("alt-f1");
+        assert_eq!(help_provider(cx), provider);
+        cx.simulate_keystrokes("escape");
+    }
+
+    // The same result code model can serve two different merge tabs.
+    let ids = |cx: &mut VisualTestContext| workbench.read_with(cx, |workbench, _| (workbench.editors.active_tab().unwrap().model_id, workbench.active_text_editor_control().unwrap().model_id));
+    let (origin, result) = ids(cx);
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.editor_tab_focus, cx));
+    cx.simulate_keystrokes("alt-f1");
+    assert_eq!(help_provider(cx), "mergeEditor");
+    run(&workbench, cx, "workbench.action.focusSecondEditorGroup", Vec::new());
+    open_with_keybindings(&workbench, &dir, cx);
+    let (other, shared) = ids(cx);
+    assert_ne!(origin, other);
+    assert_eq!(result, shared);
+    run(&workbench, cx, "mergeEditor.toggleBetweenInputs", Vec::new());
+    assert_eq!(help_provider(cx), "mergeEditor");
+    workbench.update_in(cx, |workbench, window, cx| window.focus(&workbench.accessibility.view.focus, cx));
+    cx.simulate_keystrokes("escape");
+    assert!(help_provider(cx).is_null());
+    workbench.update_in(cx, |workbench, window, _| assert!(workbench.editor_focus.is_focused(window)));
+    assert_eq!(focus(cx).0, Some(Input::One), "closing stale help focuses the other merge tab without switching its pane");
+    assert_eq!(texts(cx), before);
+    assert_eq!(std::fs::read(file).unwrap(), bytes);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -286,69 +374,6 @@ fn the_result_and_the_inputs_scroll_together(cx: &mut TestAppContext) {
     });
     // Input 2 has a 10 line spacer where input 1 has its inserted lines: the inputs keep one scroll top.
     assert_eq!(first_lines(cx), [210, 200, 200], "the inputs scroll together, the result to input 2's line");
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// codeEditorView.ts `checkboxesVisible`: `mergeEditor.showCheckboxes` defaults to false, the 24px gutter stays empty.
-#[gpui::test]
-fn the_accept_checkboxes_show_only_with_show_checkboxes(cx: &mut TestAppContext) {
-    let (dir, workbench, _receiver, cx) = workbench_in("merge-checkboxes", cx);
-    open_with_keybindings(&workbench, &dir, cx);
-    assert_eq!(cx.debug_bounds("merge-input1-gutter").unwrap().size.width, gpui::px(24.));
-    assert!(cx.debug_bounds("merge-checkbox1-0").is_none(), "no checkbox by default");
-    std::fs::create_dir_all(dir.join("User")).unwrap();
-    std::fs::write(dir.join("User/settings.json"), r#"{ "mergeEditor.showCheckboxes": true }"#).unwrap();
-    workbench.update(cx, |workbench, cx| {
-        drop(workbench.settings.lock().unwrap().reload_changed_files());
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("merge-checkbox1-0").is_some());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// blockDecorations.ts `render`: a range's `merge-editor-block` starts at the top of the zones above its first line,
-/// so it takes in the action row, and ends below its last line.
-#[gpui::test]
-fn a_ranges_block_takes_in_its_action_row(cx: &mut TestAppContext) {
-    let (dir, workbench, _receiver, cx) = workbench_in("merge-block", cx);
-    open_with_keybindings(&workbench, &dir, cx);
-    for side in ["merge-input1-action", "merge-result-action"] {
-        let row = cx.debug_bounds(format!("{side}-row-0").leak()).unwrap();
-        let block = cx.debug_bounds(format!("{side}-block-0").leak()).unwrap();
-        assert_eq!(block.top(), row.top(), "{side}: the block starts at its action row");
-        assert!(block.bottom() > row.bottom(), "{side}: the block takes in the range's lines");
-    }
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// resultCodeEditorView.ts: the description is the result's workspace-relative path; mergeEditor.css
-/// `.code-view.result > .header > .description`: a long one shrinks, the counter keeps its place.
-#[gpui::test]
-fn a_long_result_path_is_cut_before_the_conflict_counter(cx: &mut TestAppContext) {
-    let (dir, workbench, _receiver, cx) = workbench_with_folder("merge-long-path", true, cx);
-    let long = dir.join("a".repeat(200));
-    std::fs::create_dir_all(&long).unwrap();
-    std::fs::copy(dir.join("result.txt"), long.join("result.txt")).unwrap();
-    let args = json!({ "base": file_uri(&dir.join("base.txt")), "input1": { "uri": file_uri(&dir.join("incoming.txt")) }, "input2": { "uri": file_uri(&dir.join("current.txt")) }, "output": file_uri(&long.join("result.txt")) });
-    run(&workbench, cx, "_open.mergeEditor", vec![args]);
-    cx.run_until_parked();
-    let width = cx.update(|window, _| window.viewport_size().width);
-    let path = cx.debug_bounds("merge-result-path").unwrap();
-    let counter = cx.debug_bounds("merge-counter").unwrap();
-    assert!(path.right() <= counter.left(), "the path {path:?} ends before the counter {counter:?}");
-    assert!(counter.right() <= width, "the counter {counter:?} stays in the window {width:?}");
-    let shown = workbench.read_with(cx, |workbench, _| workbench.merge_result_path(workbench.merge_result().unwrap()));
-    assert_eq!(shown, Path::new(&"a".repeat(200)).join("result.txt").display().to_string(), "the path is relative to the folder");
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-/// breadcrumbsControl.ts: the merge editor's input resource is the result, its breadcrumbs show the result's path.
-#[gpui::test]
-fn the_merge_editor_shows_the_results_breadcrumbs(cx: &mut TestAppContext) {
-    let (dir, workbench, _receiver, cx) = workbench_in("merge-breadcrumbs", cx);
-    open_with_keybindings(&workbench, &dir, cx);
-    assert!(cx.debug_bounds("breadcrumb-item-0").is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

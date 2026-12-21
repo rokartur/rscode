@@ -5,6 +5,7 @@
 
 #[cfg(test)]
 pub(crate) mod tests;
+pub mod windows;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -15,6 +16,7 @@ use crate::keybindings::key_codes::KEY_CODES;
 use crate::keybindings::scan_codes::SCAN_CODE_INFO;
 use crate::keybindings::{Chord, OS, Os, aria_modifier_labels, electron_key, ui_modifier_labels, user_settings_modifier_labels, with_modifiers};
 use crate::keyboard_layout::KeyEvent;
+use self::windows::WindowsKeyboardMapper;
 
 /// `ScanCodeChord`: `scan_code` indexes `SCAN_CODE_INFO`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -35,7 +37,7 @@ impl ScanCodeChord {
             || (self.meta && matches!(name, "MetaLeft" | "MetaRight"))
     }
 
-    fn modifiers(&self) -> [bool; 4] {
+    pub(crate) fn modifiers(&self) -> [bool; 4] {
         [self.ctrl, self.shift, self.alt, self.meta]
     }
 }
@@ -80,12 +82,22 @@ struct KeyMapping {
     with_shift: String,
     with_alt_gr: String,
     with_shift_alt_gr: String,
+    /// `IMacKeyMapping.valueIsDeadKey` and `withAltGrIsDeadKey`, false on Linux.
+    value_is_dead_key: bool,
+    with_alt_gr_is_dead_key: bool,
 }
 
 impl KeyMapping {
     fn of(raw: &Value) -> KeyMapping {
         let text = |name: &str| raw[name].as_str().unwrap_or_default().to_string();
-        KeyMapping { value: text("value"), with_shift: text("withShift"), with_alt_gr: text("withAltGr"), with_shift_alt_gr: text("withShiftAltGr") }
+        KeyMapping {
+            value: text("value"),
+            with_shift: text("withShift"),
+            with_alt_gr: text("withAltGr"),
+            with_shift_alt_gr: text("withShiftAltGr"),
+            value_is_dead_key: raw["valueIsDeadKey"] == true,
+            with_alt_gr_is_dead_key: raw["withAltGrIsDeadKey"] == true,
+        }
     }
 }
 
@@ -101,6 +113,18 @@ pub fn install(mapper: Option<KeyboardMapper>) {
     *CURRENT.write().expect("the keyboard mapper lock is never poisoned") = mapper.map(Arc::new);
 }
 
+/// The current layout's mapper on Windows, where nativeKeyboardLayout.ts makes a `WindowsKeyboardMapper` for every
+/// layout; none with `keyboard.dispatch: keyCode`, in tests and elsewhere.
+static CURRENT_WINDOWS: RwLock<Option<Arc<WindowsKeyboardMapper>>> = RwLock::new(None);
+
+pub fn current_windows() -> Option<Arc<WindowsKeyboardMapper>> {
+    CURRENT_WINDOWS.read().expect("the keyboard mapper lock is never poisoned").clone()
+}
+
+pub fn install_windows(mapper: Option<WindowsKeyboardMapper>) {
+    *CURRENT_WINDOWS.write().expect("the keyboard mapper lock is never poisoned") = mapper.map(Arc::new);
+}
+
 /// The layout info and settings the installed mapper was made for.
 static INSTALLED_FOR: Mutex<Option<(Value, bool, bool)>> = Mutex::new(None);
 
@@ -112,7 +136,11 @@ pub fn refresh(dispatch_key_code: bool, map_alt_gr_to_ctrl_alt: bool) -> bool {
     if installed_for.as_ref() == Some(&signature) {
         return false;
     }
-    install(for_layout(&signature.0, &crate::keyboard_layout::current_raw_mapping(), dispatch_key_code, map_alt_gr_to_ctrl_alt));
+    let raw_mapping = crate::keyboard_layout::current_raw_mapping();
+    match OS {
+        Os::Windows => install_windows((!dispatch_key_code).then(|| WindowsKeyboardMapper::new(signature.0["name"] == "00000409", &raw_mapping, map_alt_gr_to_ctrl_alt))),
+        _ => install(for_layout(&signature.0, &raw_mapping, dispatch_key_code, map_alt_gr_to_ctrl_alt)),
+    }
     *installed_for = Some(signature);
     true
 }
@@ -145,11 +173,26 @@ fn is_us_standard(layout_info: &Value) -> bool {
 /// (`resolveKeyboardEvent`), standing for the key code it types first; else the key code chord of GPUI's key name.
 pub fn event_chord(keystroke: &gpui::Keystroke) -> Chord {
     let fallback = Chord::from_keystroke(keystroke);
+    #[cfg(target_os = "windows")]
+    if let Some(mapper) = current_windows() {
+        return mapper.resolve_keyboard_event(windows_event_chord(keystroke, fallback), false);
+    }
     let Some(mapper) = current() else { return fallback };
     let Some(event) = crate::keyboard_layout::current_key_event() else { return fallback };
     let chord = mapper.resolve_keyboard_event(event, Some(fallback.key), false);
     let key = mapper.key_code_of(&chord).unwrap_or(fallback.key);
     Chord { ctrl: chord.ctrl, shift: chord.shift, alt: chord.alt, meta: chord.meta, key, scan_code: Some(chord.scan_code) }
+}
+
+/// The event's key code as Electron reads it on Windows, the virtual key: GPUI names the character the key types, which
+/// `VkKeyScanEx` turns back into the key and its Shift state (GPUI drops Shift for the characters it shifts).
+#[cfg(target_os = "windows")]
+fn windows_event_chord(keystroke: &gpui::Keystroke, fallback: Chord) -> Chord {
+    let Some((vkey, shift)) = crate::keyboard_layout::virtual_key(&keystroke.key) else { return fallback };
+    match self::windows::native_key_code(vkey) {
+        0 => fallback,
+        key => Chord { key, shift: fallback.shift || shift, ..fallback },
+    }
 }
 
 pub struct KeyboardMapper {
@@ -500,14 +543,51 @@ impl KeyboardMapper {
         to_label(chords, user_settings_modifier_labels(self.os), "+", |chord| self.user_settings_key_label(chord))
     }
 
-    /// `getElectronAccelerator`: none for chords and a lone modifier.
+    /// `getElectronGlobalShortcutAccelerator`: none for chords and a lone modifier.
     pub fn electron_accelerator(&self, chords: &[ScanCodeChord]) -> Option<String> {
+        self.to_electron_accelerator(chords, |chord| self.electron_key_label(chord))
+    }
+
+    /// `getElectronMenuAccelerator`: on macOS a key with no stable key code is the character it types, which native
+    /// menus match.
+    pub fn electron_menu_accelerator(&self, chords: &[ScanCodeChord]) -> Option<String> {
+        self.to_electron_accelerator(chords, |chord| match self.is_layout_dependent(chord.scan_code) {
+            true => self.electron_key_label_of_unstable_scan_code(chord),
+            false => self.electron_key_label(chord),
+        })
+    }
+
+    /// A macOS key with no stable key code: `IMMUTABLE_CODE_TO_KEY_CODE` and `guessStableKeyCode` are both
+    /// `DependsOnKbLayout`.
+    pub fn is_layout_dependent(&self, scan_code: usize) -> bool {
+        self.os == Os::Macintosh && immutable_key_code(scan_code).is_none() && self.guess_stable_key_code(scan_code).is_none()
+    }
+
+    fn to_electron_accelerator(&self, chords: &[ScanCodeChord], key_label: impl Fn(&ScanCodeChord) -> Option<String>) -> Option<String> {
         let [chord] = chords else { return None };
         if chord.is_duplicate_modifier_case() {
             return None;
         }
         let meta = if self.os == Os::Macintosh { "Cmd" } else { "Super" };
-        to_label(chords, ["Ctrl", "Shift", "Alt", meta], "+", |chord| self.electron_key_label(chord))
+        to_label(chords, ["Ctrl", "Shift", "Alt", meta], "+", key_label)
+    }
+
+    /// `_getElectronAcceleratorLabelForUnstableScanCode`: the printable ASCII character the key types, not with
+    /// Shift (AppKit can read Shift and punctuation as another key), a dead key or an uppercase letter.
+    pub(crate) fn electron_key_label_of_unstable_scan_code(&self, chord: &ScanCodeChord) -> Option<String> {
+        let mapping = self.code_info.get(&chord.scan_code)?;
+        let [character] = mapping.value.chars().collect::<Vec<_>>()[..] else { return None };
+        if chord.shift || mapping.value_is_dead_key || (chord.alt && mapping.with_alt_gr_is_dead_key) {
+            return None;
+        }
+        if !(' '..='~').contains(&character) || character.is_ascii_uppercase() {
+            return None;
+        }
+        Some(match character {
+            ' ' => "Space".to_string(),
+            '+' => "Plus".to_string(),
+            _ => character.to_string(),
+        })
     }
 
     pub fn is_wysiwyg_keybinding(&self, chords: &[ScanCodeChord]) -> bool {
@@ -548,7 +628,7 @@ impl KeyboardMapper {
                 let out_key = produced_char(mapping, ctrl, shift, alt);
                 let ui_label = self.aria_label(&chords).map(|label| label.replacen("Control+", "Ctrl+", 1));
                 let user_settings = self.user_settings_label(&chords);
-                let electron = self.electron_accelerator(&chords);
+                let electron = self.electron_menu_accelerator(&chords);
                 let dispatch = self.dispatch(&chord);
                 let wysiwyg = if self.is_wysiwyg_keybinding(&chords) { "       " } else { "   NO  " };
                 let key_code_combos = self.lookup_scan_code_combo(combo);

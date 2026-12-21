@@ -151,6 +151,7 @@ impl WorkspaceTrust {
     /// `onDidChangeWorkspaceFolders`: `updateWorkspaceTrust` for the window's new folders and workspace file. True
     /// when the window's trust changed.
     pub fn set_workspace(&mut self, workspace: &Workspace, workspace_storage: &mut Storage, empty_window_trusted: bool) -> bool {
+        self.entries = load_entries(&self.shared.lock().unwrap());
         (self.workspace_uris, self.single_folder) = workspace_uris(Some(workspace), &self.user_data);
         self.empty_window = false;
         self.update(None, workspace_storage, empty_window_trusted)
@@ -346,7 +347,7 @@ pub fn disabled_when_untrusted(extension: &ScannedExtension, workspace: Option<&
         return false;
     }
     // `isInsideWorkspace(extension.location)` compares URIs: a local extension is inside `file` folders only.
-    if workspace.is_some_and(|workspace| workspace.folders.iter().filter_map(|folder| folder.local_path()).any(|folder| extension.location.starts_with(folder))) {
+    if workspace.is_some_and(|workspace| workspace.folders.iter().any(|folder| folder.holds_file(&extension.location))) {
         return true;
     }
     let manifest = &extension.description;
@@ -415,6 +416,10 @@ fn comparison_key(path: &Path) -> String {
         true => path.into_owned(),
         false => path.to_lowercase(),
     };
+    // A path from a `/`-separated name and one from an `fsPath` name one folder on Windows.
+    if cfg!(windows) {
+        key = key.replace('/', "\\");
+    }
     if !key.ends_with(['/', MAIN_SEPARATOR]) {
         key.push(MAIN_SEPARATOR);
     }

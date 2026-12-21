@@ -18,19 +18,22 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2, ICoreWebView2_22, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
     ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2Settings3, ICoreWebView2WebResourceRequestedEventArgs,
 };
-use webview2_com::{AddScriptToExecuteOnDocumentCreatedCompletedHandler, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, NewWindowRequestedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr};
+use webview2_com::{
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoreWebView2CustomSchemeRegistration, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
+    NavigationCompletedEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
+};
 use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, RGN_OR, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, IsChild, IsWindowVisible, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GetWindowLongW, IsChild, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use super::{BRIDGE_SCRIPT, HOST_SITE, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, https_url_parts, is_subdomain};
+use super::{BRIDGE_SCRIPT, HOST_SCHEME, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, is_subdomain, reason, webview_url_parts};
 
 /// The native view of a webview, which `place` shows.
 pub type View = Rc<Host>;
@@ -51,6 +54,9 @@ fn runtime_installed() -> bool {
     let found = unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut version) }.is_ok() && !version.is_null();
     if !version.is_null() {
         take_pwstr(version);
+    }
+    if !found {
+        eprintln!("[webview] WebView2: no WebView2 runtime is installed, webviews stay empty");
     }
     found
 }
@@ -79,10 +85,16 @@ impl Host {
         }
     }
 
+    /// The child style is independent of whether an ancestor clip is currently shown.
+    fn requested_visible(&self) -> bool {
+        // SAFETY: the HWND is owned by this live host.
+        unsafe { GetWindowLongW(self.hwnd, GWL_STYLE) & WS_VISIBLE.0 as i32 != 0 }
+    }
+
     fn set_visible(&self, visible: bool) {
         // SAFETY: as in `move_to`.
         unsafe {
-            if IsWindowVisible(self.hwnd).as_bool() == visible {
+            if self.requested_visible() == visible {
                 return;
             }
             let _ = ShowWindow(self.hwnd, if visible { SW_SHOWNA } else { SW_HIDE });
@@ -190,7 +202,7 @@ impl Drop for Native {
 fn create(host: Rc<Host>, resources: Rc<Resources>, url: String) {
     let folder = data_folder();
     let created = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |result, environment| {
-        result?;
+        result.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))?;
         let environment = environment.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
         if host.closed.get() {
             return Ok(());
@@ -198,15 +210,28 @@ fn create(host: Rc<Host>, resources: Rc<Resources>, url: String) {
         let hwnd = host.hwnd;
         let controller_environment = environment.clone();
         let made = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
-            result?;
+            result.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))?;
             let controller = controller.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
             attach(&host, &controller_environment, controller, resources, url).inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
         }));
         // SAFETY: the host window is alive: `closed` is not set.
         unsafe { environment.CreateCoreWebView2Controller(hwnd, &made) }.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
     }));
+    let scheme = CoreWebView2CustomSchemeRegistration::new(HOST_SCHEME.to_string());
+    // SAFETY: `scheme` is owned exclusively here before it is handed to `options`.
+    unsafe {
+        scheme.set_treat_as_secure(true);
+        scheme.set_has_authority_component(true);
+        scheme.set_allowed_origins(vec!["*".to_string()]);
+    }
+    let options = CoreWebView2EnvironmentOptions::default();
+    // SAFETY: `options` is owned exclusively here before it is handed to WebView2.
+    unsafe {
+        options.set_scheme_registrations(vec![Some(scheme.into())]);
+    }
+    let options: ICoreWebView2EnvironmentOptions = options.into();
     // SAFETY: the completion handler runs on this thread from GPUI's message loop.
-    if let Err(error) = unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, None::<&ICoreWebView2EnvironmentOptions>, &created) } {
+    if let Err(error) = unsafe { CreateCoreWebView2EnvironmentWithOptions(PCWSTR::null(), &folder, Some(&options), &created) } {
         eprintln!("[webview] WebView2: {error}");
     }
 }
@@ -234,8 +259,8 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
         // Chromium's own keys (Ctrl+F, Ctrl+P, F5) stay off, as in Electron's webview; editing keys still work.
         settings.cast::<ICoreWebView2Settings3>()?.SetAreBrowserAcceleratorKeysEnabled(false)?;
 
-        // A filter's `*` matches any text, `/` included: the handler checks the host itself.
-        for filter in [format!("https://*.{HOST_SITE}/*"), format!("https://*.{RESOURCE_AUTHORITY}/*")] {
+        // A filter's `*` matches any text, `/` included: the handler checks the scheme and host itself.
+        for filter in [format!("{HOST_SCHEME}://*/*"), format!("https://*.{RESOURCE_AUTHORITY}/*")] {
             // The resources load in the host page's content iframe, which only source kinds (ICoreWebView2_22) reach.
             match webview.cast::<ICoreWebView2_22>() {
                 Ok(webview) => webview.AddWebResourceRequestedFilterWithRequestSourceKinds(&HSTRING::from(filter), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL)?,
@@ -247,7 +272,7 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
         let requested_resources = resources.clone();
         webview.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| match args {
-                Some(args) => answer(&requested_environment, &requested_resources, args),
+                Some(args) => answer(&requested_environment, &requested_resources, args).inspect_err(|error| eprintln!("[webview] WebView2: {error}")),
                 None => Ok(()),
             })),
             &mut token,
@@ -258,7 +283,7 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
                 let mut source = PWSTR::null();
                 args.Source(&mut source)?;
                 // Only the host page talks to the workbench, not a site the top frame navigated to.
-                if !https_url_parts(&take_pwstr(source)).is_some_and(|(host, ..)| is_subdomain(&host, HOST_SITE)) {
+                if !webview_url_parts(&take_pwstr(source)).is_some_and(|(scheme, ..)| scheme == HOST_SCHEME) {
                     return Ok(());
                 }
                 let mut text = PWSTR::null();
@@ -281,17 +306,45 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
             &mut token,
         )?;
 
+        // A host page that fails to load posts nothing, so the workbench would wait on it without a word.
+        webview.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut success = windows::core::BOOL::default();
+                args.IsSuccess(&mut success)?;
+                if !success.as_bool() {
+                    let mut status = Default::default();
+                    args.WebErrorStatus(&mut status)?;
+                    eprintln!("[webview] WebView2: navigation failed, COREWEBVIEW2_WEB_ERROR_STATUS {}", status.0);
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
+        // A crashed or killed browser or renderer process posts nothing either.
+        webview.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = Default::default();
+                args.ProcessFailedKind(&mut kind)?;
+                eprintln!("[webview] WebView2: process failed, COREWEBVIEW2_PROCESS_FAILED_KIND {}", kind.0);
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
         let loading = webview.clone();
         let added = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |result, _| {
             result?;
-            loading.Navigate(&HSTRING::from(url))
+            loading.Navigate(&HSTRING::from(url)).inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
         }));
         webview.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(bridge_script()), &added)?;
 
         if let Some(frame) = host.frame.get() {
             fit(&controller, frame);
         }
-        controller.SetIsVisible(IsWindowVisible(host.hwnd).as_bool())?;
+        controller.SetIsVisible(host.requested_visible())?;
         *host.webview.borrow_mut() = Some(webview);
         *host.controller.borrow_mut() = Some(controller);
     }
@@ -311,36 +364,38 @@ unsafe fn answer(environment: &ICoreWebView2Environment, resources: &Resources, 
         let request = args.Request()?;
         let mut uri = PWSTR::null();
         request.Uri(&mut uri)?;
-        let Some((host, path, query)) = https_url_parts(&take_pwstr(uri)) else { return Ok(()) };
+        let Some((scheme, host, path, query)) = webview_url_parts(&take_pwstr(uri)) else { return Ok(()) };
         // Another host the filter's `*` matched gets no response and goes to the network.
-        if !is_subdomain(&host, HOST_SITE) && !is_subdomain(&host, RESOURCE_AUTHORITY) {
+        if scheme != HOST_SCHEME && (scheme != "https" || !is_subdomain(&host, RESOURCE_AUTHORITY)) {
             return Ok(());
         }
         let mut range = PWSTR::null();
         let range = request.Headers()?.GetHeader(w!("Range"), &mut range).ok().map(|()| take_pwstr(range));
         let deferral = args.GetDeferral()?;
         let environment = environment.clone();
-        resources.serve(&host, &path, &query, range, move |response| {
-            let _ = respond(&environment, &args, response);
+        resources.serve(scheme, &host, &path, &query, range, move |response| {
+            let _ = respond(&environment, &args, response).inspect_err(|error| eprintln!("[webview] WebView2: {error}"));
             let _ = deferral.Complete();
         });
         Ok(())
     }
 }
 
-/// A response without a reason phrase, as service-worker.js's `new Response(body, { status, headers })`.
+/// The response to a WebResourceRequested event. WebView2 never finishes a navigation whose response has an empty
+/// reason phrase, so it gets the status's standard one.
 fn respond(environment: &ICoreWebView2Environment, args: &ICoreWebView2WebResourceRequestedEventArgs, (status, headers, body): Response) -> windows::core::Result<()> {
-    let headers: String = headers.iter().map(|(key, value)| format!("{key}: {value}\r\n")).collect();
+    // One header per `\n`, as WebView2's samples and wry join them.
+    let headers: String = headers.iter().map(|(key, value)| format!("{key}: {value}\n")).collect();
     // SAFETY: the event's objects on WebView2's thread; the stream copies `body`.
     unsafe {
         let stream = SHCreateMemStream(Some(&body));
-        let response = environment.CreateWebResourceResponse(stream.as_ref(), status.into(), w!(""), &HSTRING::from(headers))?;
+        let response = environment.CreateWebResourceResponse(stream.as_ref(), status.into(), &HSTRING::from(reason(status)), &HSTRING::from(headers))?;
         args.SetResponse(&response)
     }
 }
 
 /// Shows `view` over `bounds`, in GPUI window coordinates.
-pub fn place(view: &View, window: &Window, bounds: Bounds<Pixels>) {
+pub fn place(view: &View, window: &Window, bounds: Bounds<Pixels>, _cx: &mut gpui::App) {
     view.move_to(physical(window, bounds));
     view.set_visible(true);
 }
@@ -388,7 +443,7 @@ impl ClipView {
 
     /// Shows the clip over `bounds` in GPUI window coordinates, its webview at `webview` (relative to the clip's
     /// origin, as `hit_rects` are).
-    pub fn place(&self, webview: &View, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>) {
+    pub fn place(&self, webview: &View, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, _cx: &mut gpui::App) {
         let frame = physical(window, bounds);
         // SAFETY: the clip window is this clip view's.
         unsafe {
@@ -435,7 +490,7 @@ fn physical(window: &Window, bounds: Bounds<Pixels>) -> RECT {
 /// A hidden child window of `parent`.
 fn child_window(parent: HWND) -> HWND {
     static REGISTER: Once = Once::new();
-    let class = w!("VSRustiumWebviewHost");
+    let class = w!("RSCodeWebviewHost");
     // SAFETY: this module's window class with DefWindowProcW; GPUI's window is alive.
     unsafe {
         let instance = GetModuleHandleW(None).expect("the executable's module").into();

@@ -275,20 +275,6 @@ fn replace_string_of_a_match_for_regular_expressions() {
 }
 
 #[test]
-fn messages() {
-    assert_eq!(result_count_message(1, 1), "1 result in 1 file");
-    assert_eq!(result_count_message(1, 2), "1 result in 2 files");
-    assert_eq!(result_count_message(3, 1), "3 results in 1 file");
-    assert_eq!(result_count_message(3, 2), "3 results in 2 files");
-    assert_eq!(replace_all_confirmation_message(1, 1, "x"), "Replace 1 occurrence across 1 file with 'x'?");
-    assert_eq!(replace_all_confirmation_message(3, 2, ""), "Replace 3 occurrences across 2 files?");
-    let long: Vec<String> = (0..12).map(|line| line.to_string()).collect();
-    assert_eq!(replace_all_confirmation_message(2, 1, &long.join("\n")), "Replace 2 occurrences across 1 file with '0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n...'?");
-    assert_eq!(after_replace_all_message(2, 1, "x"), "Replaced 2 occurrences across 1 file with 'x'.");
-    assert_eq!(after_replace_all_message(1, 3, ""), "Replaced 1 occurrence across 3 files.");
-}
-
-#[test]
 fn matches_follow_model_and_dismissed_stay_out() {
     let mut file = FileMatch { path: "/folder/file.txt".into(), folder: 0, ..FileMatch::default() };
     let lines = vec!["the ąthe".to_string(), "other the".to_string()];
@@ -321,4 +307,29 @@ fn model_context_lines() {
     assert_eq!(model_context(&[1], 1), vec![1, 3]);
     assert_eq!(model_context(&[1, 2], 1), vec![1, 4]);
     assert_eq!(model_context(&[0, 99], 1), vec![2, 99]);
+}
+
+#[test]
+fn localized_search_messages_preserve_patterns_and_replacements() {
+    {
+        let _pack = crate::nls::test_pack::set(json!({
+            "vs/workbench/contrib/search/browser/searchView": {
+                "noResultsIncludesExcludes": "Pomiń {1}, szukaj w {0}",
+                "search.file.result": "{0} wynik w {1} pliku",
+                "search.file.results": "{0} wyniki w {1} pliku",
+                "search.files.results": "Pliki: {1}, wyniki: {0}",
+                "removeAll.occurrences.files.confirmation.message": "Zamienić na {2} w {1} plikach ({0})?",
+                "replaceAll.occurrences.files.message": "Zamieniono {0} na {2}."
+            }
+        }));
+        let (message, link) = no_results_message(true, false, "src/{1}", "*.rs");
+        assert_eq!(message, "Pomiń *.rs, szukaj w src/{1}");
+        assert_eq!(link.label(), "Search again in all files");
+        assert_eq!(result_count_message(1, 1), "1 wynik w 1 pliku");
+        assert_eq!(result_count_message(3, 1), "3 wyniki w 1 pliku");
+        assert_eq!(result_count_message(3, 2), "Pliki: 2, wyniki: 3");
+        assert_eq!(replace_all_confirmation_message(3, 2, "$1 {0}"), "Zamienić na $1 {0} w 2 plikach (3)?");
+        assert_eq!(after_replace_all_message(3, 2, "$1 {0}"), "Zamieniono 3 na $1 {0}.");
+    }
+    assert_eq!(result_count_message(3, 2), "3 results in 2 files");
 }

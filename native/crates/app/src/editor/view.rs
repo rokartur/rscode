@@ -9,7 +9,7 @@ use super::Selection;
 
 /// `editor.lineHeight` for `editor.fontSize` 12 at zoom level 0 (`GOLDEN_LINE_HEIGHT_RATIO` 1.5 on macOS).
 pub const LINE_HEIGHT: f32 = 18.;
-/// `editor.scrollbar.verticalScrollbarSize` and `horizontalScrollbarSize`.
+/// The defaults of `editor.scrollbar.verticalScrollbarSize` and `horizontalScrollbarSize`.
 pub const VERTICAL_SCROLLBAR_WIDTH: f32 = 14.;
 pub const HORIZONTAL_SCROLLBAR_HEIGHT: f32 = 12.;
 /// `editor.scrollBeyondLastColumn`, in typical halfwidth characters.
@@ -36,11 +36,16 @@ pub struct Viewport {
     pub top_whitespace: f32,
     /// editorOptions.ts `stopRenderingLineAfter`, `None` for -1.
     pub stop_rendering_line_after: Option<usize>,
+    /// `layoutInfo.verticalScrollbarWidth` and `horizontalScrollbarHeight`: the editor's `editor.scrollbar` sizes.
+    pub vertical_scrollbar_width: f32,
+    pub horizontal_scrollbar_height: f32,
+    /// `editor.scrollBeyondLastLine` for this editor (with language overrides); special editors force it off.
+    pub scroll_beyond_last_line: bool,
 }
 
 impl Default for Viewport {
     fn default() -> Self {
-        Viewport { width: 0., height: 0., char_width: 0., line_height: LINE_HEIGHT, sticky_scroll_lines: 0, top_whitespace: 0., stop_rendering_line_after: None }
+        Viewport { width: 0., height: 0., char_width: 0., line_height: LINE_HEIGHT, sticky_scroll_lines: 0, top_whitespace: 0., stop_rendering_line_after: None, vertical_scrollbar_width: VERTICAL_SCROLLBAR_WIDTH, horizontal_scrollbar_height: HORIZONTAL_SCROLLBAR_HEIGHT, scroll_beyond_last_line: true }
     }
 }
 
@@ -68,12 +73,20 @@ pub enum VerticalReveal {
 }
 
 impl OpenEditor {
+    /// Whether the editor's widget sets `scrollBeyondLastLine` false whatever the setting: walkThroughPart.ts
+    /// `getEditorOptions`, simpleCommentEditor.ts, referencesWidget.ts, testResultsOutput.ts and cellEditorOptions.ts.
+    /// The one list `scroll_height` and the workbench's `scroll_beyond_last_line` (overview ruler, minimap) share.
+    pub fn forces_scroll_beyond_off(&self) -> bool {
+        self.peek_preview.is_some() || matches!(self.document().scheme.as_str(), crate::workbench::walkthrough_part::SNIPPET_SCHEME | crate::workbench::comments::INPUT_SCHEME | crate::testing::TEST_DATA_SCHEME | crate::notebook::CELL_SCHEME)
+    }
+
     /// `_getContentHeight` with `scrollBeyondLastLine`, at least the viewport.
     pub fn scroll_height(&self, viewport: Viewport) -> f32 {
         let lines = self.line_top(self.view_line_count(), viewport);
-        // walkThroughPart.ts `getEditorOptions`, simpleCommentEditor.ts, referencesWidget.ts and testResultsOutput.ts set scrollBeyondLastLine false.
-        if self.peek_preview.is_some() || matches!(self.document().scheme.as_str(), crate::workbench::walkthrough_part::SNIPPET_SCHEME | crate::workbench::comments::INPUT_SCHEME | crate::testing::TEST_DATA_SCHEME) {
-            return viewport.height.max(lines);
+        if !viewport.scroll_beyond_last_line || self.forces_scroll_beyond_off() {
+            // viewLayout.ts: without scrollBeyondLastLine, add the horizontal scrollbar when it is shown.
+            let horizontal = if self.scroll_width(viewport) > viewport.width { viewport.horizontal_scrollbar_height } else { 0. };
+            return viewport.height.max(lines + horizontal);
         }
         viewport.height.max(lines + (viewport.height - viewport.line_height).max(0.))
     }
@@ -84,7 +97,7 @@ impl OpenEditor {
         if self.word_wrap.options().is_some_and(|options| options.viewport_wrapping) {
             return viewport.width.max(self.max_line_width);
         }
-        viewport.width.max(self.max_line_width + SCROLL_BEYOND_LAST_COLUMN * viewport.char_width + VERTICAL_SCROLLBAR_WIDTH)
+        viewport.width.max(self.max_line_width + SCROLL_BEYOND_LAST_COLUMN * viewport.char_width + viewport.vertical_scrollbar_width)
     }
 
     /// `ViewLines._ensureMaxLineWidth`: the content width grows with the lines that were drawn.
@@ -135,8 +148,16 @@ impl OpenEditor {
         self.folding.view_line_count(self.document().lines.len())
     }
 
-    /// The view line a model line shows on; a hidden line shows on the line it is folded into.
+    /// decorationsOverviewRuler.ts places a decoration of model lines `start..=end` by its view range: a hidden line on
+    /// the line it is folded into, a wrapped one over its rows.
+    pub fn view_lines_of(&self, start: usize, end: usize) -> (usize, usize) {
+        (self.view_line(start), self.last_view_line(end))
+    }
+
+    /// The view line a model line shows on; a hidden line shows on the line it is folded into. A line past the end
+    /// takes the last line, as `convertModelPositionToViewPosition` validates its position first.
     pub fn view_line(&self, line: usize) -> usize {
+        let line = line.min(self.document().lines.len().saturating_sub(1));
         if self.wraps() {
             return self.wrapped_view_line(line);
         }
@@ -188,7 +209,7 @@ impl OpenEditor {
 
     /// The horizontal scrollbar: its track ends where the vertical one starts.
     pub fn horizontal_scrollbar(&self, viewport: Viewport) -> Scrollbar {
-        Scrollbar::new(VERTICAL_SCROLLBAR_WIDTH, viewport.width, self.scroll_width(viewport), self.scroll.left)
+        Scrollbar::new(viewport.vertical_scrollbar_width, viewport.width, self.scroll_width(viewport), self.scroll.left)
     }
 
     /// `revealAll` after a command or a click (cursor.ts): one cursor reveals its head; several reveal the
@@ -248,13 +269,15 @@ impl OpenEditor {
 
     /// `_computeScrollLeftToReveal` over one-line ranges: 30px of room before the box and 15px after it.
     fn reveal_columns(&mut self, ranges: &[(Position, Position)], selections: bool, viewport: Viewport) {
-        let tab_size = self.document().indentation.tab_size;
         let x = |position: Position| {
-            let text = &self.document().lines[position.line];
-            let x = match super::line_overflow(text, viewport.stop_rendering_line_after) {
+            let overflow = {
+                let document = self.document();
+                super::line_overflow(&document.lines[position.line], viewport.stop_rendering_line_after)
+            };
+            let x = match overflow {
                 // Past the cut the position is the end of the "Show more" span.
                 _ if self.wraps() => self.segment_visible_column(self.segment(self.position_view_line(position, false)), position.column) * viewport.char_width,
-                Some((limit, _, label)) if position.column > limit => super::column_x(text, limit, tab_size) * viewport.char_width + super::show_more_width(&label, viewport.char_width),
+                Some((limit, _, label)) if position.column > limit => self.column_x_of(position.line, limit) * viewport.char_width + super::show_more_width(&label, viewport.char_width),
                 _ => self.line_layout(position.line).x(position.column) * viewport.char_width,
             };
             x.round()
@@ -266,7 +289,7 @@ impl OpenEditor {
         if selections && box_end - box_start > viewport.width {
             return;
         }
-        let viewport_end = self.scroll.left + viewport.width - VERTICAL_SCROLLBAR_WIDTH;
+        let viewport_end = self.scroll.left + viewport.width - viewport.vertical_scrollbar_width;
         let left = minimum_scrolling(self.scroll.left, viewport_end, box_start, box_end, false);
         self.set_scroll(self.scroll.top, left, viewport);
     }
@@ -366,7 +389,27 @@ mod tests {
         editor(text, "\n")
     }
 
-    const VIEWPORT: Viewport = Viewport { width: 400., height: 360., char_width: 7.2, line_height: LINE_HEIGHT, sticky_scroll_lines: 5, top_whitespace: 0., stop_rendering_line_after: None };
+    /// A multi diff side hides its unchanged lines: a ruler mark on line 6 sits on the view line it shows on, not at
+    /// the height of line 6 of the whole document.
+    #[test]
+    fn a_decoration_takes_the_view_lines_it_shows_on() {
+        let mut editor = editor_with("1\n2\n3\n4\n5\n6\n7");
+        editor.folding.set_hidden_areas(vec![1..3]);
+        assert_eq!(editor.view_lines_of(5, 6), (3, 4));
+        assert_eq!(editor.view_lines_of(1, 2), (0, 0), "hidden lines sit on the line before them");
+    }
+
+    /// viewModelLines.ts `convertModelPositionToViewPosition` validates the position: a ruler mark past the last line
+    /// (rscode#1022) sits on the last line.
+    #[test]
+    fn a_decoration_past_the_last_line_takes_the_last_view_line() {
+        let mut editor = editor_with("1\n2\n3");
+        assert_eq!(editor.view_lines_of(2, 5), (2, 2));
+        editor.folding.set_hidden_areas(vec![1..3]);
+        assert_eq!(editor.view_lines_of(4, 4), (0, 0));
+    }
+
+    const VIEWPORT: Viewport = Viewport { width: 400., height: 360., char_width: 7.2, line_height: LINE_HEIGHT, sticky_scroll_lines: 5, top_whitespace: 0., stop_rendering_line_after: None, vertical_scrollbar_width: 14., horizontal_scrollbar_height: 12., scroll_beyond_last_line: true };
 
     #[test]
     fn scrolls_past_the_last_line_by_one_viewport_less_one_line() {
@@ -377,6 +420,26 @@ mod tests {
         assert_eq!(editor.visible_lines(VIEWPORT), 99..100);
         editor.set_scroll(27., 0., VIEWPORT);
         assert_eq!(editor.visible_lines(VIEWPORT), 1..22);
+    }
+
+    #[test]
+    fn with_scroll_beyond_last_line_off_stops_at_the_last_line() {
+        let mut editor = editor_with(&"x\n".repeat(99));
+        let viewport = Viewport { scroll_beyond_last_line: false, ..VIEWPORT };
+        assert_eq!(editor.scroll_height(viewport), 100. * 18.);
+        editor.set_scroll(1e9, 0., viewport);
+        assert_eq!(editor.scroll.top, 100. * 18. - 360.);
+        assert_eq!(editor.visible_lines(viewport), 80..100);
+    }
+
+    #[test]
+    fn with_scroll_beyond_last_line_off_leaves_room_for_the_horizontal_scrollbar() {
+        let mut editor = editor_with(&"x\n".repeat(99));
+        editor.saw_line_width(500.);
+        let viewport = Viewport { scroll_beyond_last_line: false, ..VIEWPORT };
+        assert_eq!(editor.scroll_height(viewport), 100. * 18. + 12.);
+        editor.set_scroll(1e9, 0., viewport);
+        assert_eq!(editor.scroll.top, 100. * 18. + 12. - 360.);
     }
 
     #[test]

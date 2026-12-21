@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use gpui::{AnyElement, ClickEvent, Context, Div, FocusHandle, MouseButton, MouseDownEvent, ScrollEvent, Stateful, Window, div, prelude::*, px};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::Workbench;
 use super::peek_view::{LayoutStorage, PeekKind, PeekLayout, UI_FONT};
@@ -128,7 +128,7 @@ impl Workbench {
     }
 
     /// `referenceSearchVisible`, and the list keys of the tree when it has the focus.
-    pub(super) fn references_peek_context(&self, window: &Window, context: &mut std::collections::HashMap<String, Value>) {
+    pub(super) fn references_peek_context(&self, window: &Window, context: &mut crate::contextkey::KeyContext) {
         context.insert("referenceSearchVisible".into(), json!(self.references_peek_visible()));
         // peekView.ts `PeekContext.inPeekEditor` and `isInEmbeddedEditor` of the preview's own context.
         if self.peek_preview_focused(window) {
@@ -255,7 +255,7 @@ impl Workbench {
             self.editors.open_model(document);
         }
         let (languages, settings) = (&self.languages, &self.settings);
-        let preview = self.editors.show_in_peek_editor(PeekOwner::References, &scheme, &path, || TextDocument::from_text("inmemory", std::path::Path::new("/model"), "no preview available", "utf8".into(), Some("plaintext"), languages, &settings.lock().unwrap())).editor.model_id;
+        let preview = self.editors.show_in_peek_editor(PeekOwner::References, &scheme, &path, || TextDocument::from_text("inmemory", std::path::Path::new("/model"), &crate::nls::localize_key(Some("vs/editor/contrib/gotoSymbol/browser/peek/referencesWidget#missingPreviewMessage"), "no preview available"), "utf8".into(), Some("plaintext"), languages, &settings.lock().unwrap())).editor.model_id;
         let viewport = Viewport { height: body_height, ..self.code_editor_viewport(preview) };
         let peek = self.editors.peek_editors.iter_mut().find(|peek| peek.owner == PeekOwner::References).expect("just shown");
         peek.viewport = viewport;
@@ -320,7 +320,7 @@ impl Workbench {
         if side_by_side {
             options["position"] = json!(super::webview_panels::SIDE_GROUP);
         }
-        let _ = self.try_show_text_document(&location.resource, &options, window, cx);
+        self.with_host_text(location.resource.clone(), window, cx, move |workbench, window, cx| drop(workbench.try_show_text_document(&location.resource, &options, window, cx)));
     }
 
     /// `_gotoReference`: the editor moves to the reference; in its own file the peek shows again there, in another
@@ -439,7 +439,7 @@ impl Workbench {
         let widget = self.references_peek.widget.as_ref().filter(|widget| widget.layout.model_id == editor.model_id)?;
         let head = self.peek_head(self.references_peek_title(widget, cx), vec![self.peek_action("close", "Close", "closeReferenceSearch", cx).into_any_element()]);
         self.peek_zone(PeekKind::References, editor, content_left, char_width, head, |preview_width, body_height, cx| match widget.model.references.is_empty() {
-            true => (self.peek_message("No results".into()), false),
+            true => (self.peek_message(crate::nls::localize_key(Some("vs/editor/contrib/gotoSymbol/browser/peek/referencesWidget#noResults"), "No results").into_owned()), false),
             false => {
                 let preview = self.peek_preview(preview_width, body_height, window, cx);
                 (div().size_full().flex().child(preview).child(self.peek_tree(widget, body_height, window, cx)).into_any_element(), true)
@@ -452,16 +452,16 @@ impl Workbench {
     fn references_peek_title(&self, widget: &PeekWidget, cx: &mut Context<Self>) -> Stateful<Div> {
         let (file_name, folder) = match widget.revealed.map(|reference| &widget.model.references[reference].location) {
             Some(location) => {
-                let path = location.resource["path"].as_str().unwrap_or_default();
-                let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+                let path = super::host_requests::uri_parts(&location.resource).map(|(_, path)| path).unwrap_or_default();
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 // referencesWidget.ts `getUriLabel(dirname(uri))`: not relative, so the whole folder.
-                (name.to_string(), self.tildify(std::path::Path::new(folder)))
+                (name, path.parent().map(|folder| self.tildify(folder)).unwrap_or_default())
             }
             None => (String::new(), String::new()),
         };
         let meta = match widget.model.references.is_empty() {
             true => String::new(),
-            false => format!("{} ({})", widget.model.title, widget.model.references.len()),
+            false => crate::nls::localize_args("vs/editor/contrib/gotoSymbol/browser/peek/referencesController#metaTitle.N", "{0} ({1})", &[&widget.model.title, &widget.model.references.len().to_string()]),
         };
         let title = div().id("references-peek-title").cursor_pointer().on_click(cx.listener(|workbench, event: &ClickEvent, window, cx| {
             let Some(reference) = workbench.focused_reference_row().or_else(|| workbench.references_peek.widget.as_ref()?.revealed) else { return };
@@ -473,17 +473,13 @@ impl Workbench {
     }
 
     /// `ILabelService.getUriLabel(dirname, { relative: true })`: the folder relative to its workspace folder.
-    pub(super) fn peek_folder_label(&self, folder: &str) -> String {
+    pub(super) fn peek_folder_label(&self, folder: &std::path::Path) -> String {
         for root in self.search_folders() {
-            let root = root.to_string_lossy();
-            if folder == root {
-                return String::new();
-            }
-            if let Some(relative) = folder.strip_prefix(&*root).and_then(|rest| rest.strip_prefix('/')) {
-                return relative.to_string();
+            if let Ok(relative) = folder.strip_prefix(&root) {
+                return relative.to_string_lossy().into_owned();
             }
         }
-        self.tildify(std::path::Path::new(folder))
+        self.tildify(folder)
     }
 
     /// The preview of the revealed reference's file with the file's references marked (`reference-decoration`).
@@ -549,8 +545,9 @@ impl Workbench {
         let (twistie, depth, content) = match row {
             TreeRow::File(group) => {
                 let file = &widget.model.groups[group];
-                let path = file.resource["path"].as_str().unwrap_or_default();
-                let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+                let path = super::host_requests::uri_parts(&file.resource).map(|(_, path)| path).unwrap_or_default();
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let folder = path.parent().unwrap_or(std::path::Path::new(""));
                 let count = file.children.len();
                 let chevron = if widget.expanded[group] { "chevron-down" } else { "chevron-right" };
                 let label = div()
@@ -561,7 +558,7 @@ impl Workbench {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_color(file_foreground)
-                    .child(div().flex_none().child(name.to_string()))
+                    .child(div().flex_none().child(name))
                     .child(super::icon_label::label_description().opacity(0.7).min_w_0().overflow_hidden().text_ellipsis().child(self.peek_folder_label(folder)));
                 let badge = div()
                     .mr(px(12.))

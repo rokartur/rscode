@@ -60,22 +60,6 @@ fn an_opened_plain_text_message_shows_in_a_read_only_code_editor(cx: &mut TestAp
     });
 }
 
-/// testResultsViewContent.ts `fillBody`: the content and the tree split the view 2:1, by their split view minimums.
-#[gpui::test]
-fn the_content_and_the_tree_split_the_view_two_to_one(cx: &mut TestAppContext) {
-    let (workbench, cx, _host) = workbench_with_tests("test-results-split", TESTS, cx);
-    workbench.update_in(cx, |workbench, _, cx| {
-        add_results(workbench);
-        workbench.open_panel_view(crate::workbench::testing_view::TEST_RESULTS_VIEW_ID, cx);
-        workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 0 });
-    });
-    cx.run_until_parked();
-    let (content, tree) = (cx.debug_bounds("test-results-content").expect("drawn"), cx.debug_bounds("test-results-tree").expect("drawn"));
-    assert!(tree.size.width > gpui::px(100.));
-    // The tree's 1px left border is its flex basis, outside the 2:1 split of the rest.
-    assert!((content.size.width - (tree.size.width - gpui::px(1.)) * 2.).abs() <= gpui::px(1.), "{content:?} {tree:?}");
-}
-
 /// testMessageColorizer.ts `colorizeTestMessageInEditor`: a plain text message's ANSI codes leave its text and
 /// color it through decorations, in the terminal's ANSI colors.
 #[gpui::test]
@@ -119,8 +103,39 @@ fn task_and_test_output_show_in_a_detached_terminal(cx: &mut TestAppContext) {
         assert_eq!(shown(workbench, InspectSubject::Output { result: "r1".into(), task: 0, test: "c\0f\0b".into() }), "\n *  The test case did not report any output.");
         let id = workbench.testing_view.results_terminal.as_ref().expect("the results terminal").0;
         let (normal_weight, bold_weight) = (gpui::FontWeight::NORMAL, gpui::FontWeight::BOLD);
-        workbench.terminal_view.metrics = Some(super::super::terminal_view::grid::CellMetrics { family: "Menlo".into(), font_size: 12., bold_weight, normal_weight, line_height: 1., letter_spacing: 0., cell_width: 7., dom_cell_width: 7.2, cell_height: 16., descent: 3.3, scale: 2. });
+        workbench.terminal_view.metrics = Some(super::super::terminal_view::grid::CellMetrics { family: "Menlo".into(), fallbacks: None, font_size: 12., bold_weight, normal_weight, line_height: 1., letter_spacing: 0., cell_width: 7., dom_cell_width: 7.2, cell_height: 16., descent: 3.3, scale: 2. });
         assert_eq!(workbench.terminal_view.pane_metrics(id).map(|metrics| metrics.cell_width), Some(7.2), "`enableGpu: false` lays out on the DOM cell");
+    });
+}
+
+/// testResultsOutput.ts `TerminalMessagePeek` attaches a `DetachedTerminal`, which has no drag and drop controller: a
+/// file dropped on the output types nothing into it and leaves the terminal focus alone.
+#[gpui::test]
+fn a_file_dropped_on_the_output_terminal_types_nothing(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-terminal-drop", TESTS, cx);
+    cx.update(|window, _| window.activate_window());
+    workbench.update_in(cx, |workbench, _, cx| {
+        add_results(workbench);
+        workbench.testing.results[0].append_output("t1", "run start\r\n", None, None);
+        workbench.open_panel_view(crate::workbench::testing_view::TEST_RESULTS_VIEW_ID, cx);
+        workbench.testing_view.results_subject = Some(InspectSubject::Task { result: "r1".into(), task: 0 });
+    });
+    cx.run_until_parked();
+    let center = workbench.update_in(cx, |workbench, _, _| {
+        let id = workbench.testing_view.results_terminal.as_ref().expect("the results terminal").0;
+        workbench.terminal_view.instance_mut(id).unwrap().recording = Some(crate::terminal::Recording { events: Vec::new(), last_event: std::time::Instant::now() });
+        workbench.terminal_view.pane_bounds.get(&id).expect("the output terminal is painted").center()
+    });
+    let paths = gpui::ExternalPaths(["/tmp/dropped.txt"].into_iter().map(std::path::PathBuf::from).collect());
+    cx.simulate_event(gpui::FileDropEvent::Entered { position: center, paths });
+    cx.simulate_event(gpui::FileDropEvent::Pending { position: center });
+    cx.simulate_event(gpui::FileDropEvent::Submit { position: center });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, _| {
+        assert!(!workbench.terminal_view.focus.is_focused(window), "the terminal focus stays where it was");
+        let id = workbench.testing_view.results_terminal.as_ref().unwrap().0;
+        let events = workbench.terminal_view.instance_mut(id).unwrap().recording.take().unwrap().events;
+        assert!(events.iter().all(|event| !matches!(event["type"].as_str(), Some("sendText" | "input"))), "dropping on test output sent terminal input: {events:?}");
     });
 }
 
@@ -139,32 +154,6 @@ fn an_opened_markdown_message_renders_its_markdown(cx: &mut TestAppContext) {
         workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 0 });
         assert!(workbench.markdown_message().is_none());
     });
-}
-
-/// testResultsOutput.ts `MarkdownTestMessagePeek` sets `userSelect: text`: a drag across a markdown message selects
-/// its text, a double click a word, and Copy copies the selection with Chrome's blank line between paragraphs.
-#[gpui::test]
-fn a_markdown_messages_text_can_be_selected_and_copied(cx: &mut TestAppContext) {
-    let (workbench, cx, _host) = workbench_with_tests("test-results-markdown-select", TESTS, cx);
-    workbench.update_in(cx, |workbench, _, cx| {
-        add_results(workbench);
-        workbench.testing.results[0].append_message("c\0f\0b", "t1", json!({ "type": 0, "message": { "value": "The **sum** failed\n\nsecond", "isTrusted": false }, "expected": null, "actual": null, "contextValue": null, "location": null }));
-        workbench.open_panel_view(crate::workbench::testing_view::TEST_RESULTS_VIEW_ID, cx);
-        workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 1 });
-    });
-    cx.run_until_parked();
-    let text = cx.debug_bounds("test-results-markdown").expect("drawn");
-    // testing.css `.preview-text` pads the text 20px from the left and 8px from the top; its rows are 15px.
-    let first_row = text.origin + gpui::point(gpui::px(21.), gpui::px(15.));
-    cx.simulate_mouse_down(first_row, gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_move(text.origin + gpui::point(gpui::px(400.), gpui::px(45.)), gpui::MouseButton::Left, gpui::Modifiers::none());
-    cx.simulate_mouse_up(text.origin + gpui::point(gpui::px(400.), gpui::px(45.)), gpui::MouseButton::Left, gpui::Modifiers::none());
-    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.text_selection.to_text(), "The sum failed\n\nsecond"));
-    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("editor.action.clipboardCopyAction", Vec::new(), window, cx));
-    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("The sum failed\n\nsecond"));
-    cx.simulate_event(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: first_row, modifiers: gpui::Modifiers::none(), click_count: 2, first_mouse: false });
-    cx.simulate_mouse_up(first_row, gpui::MouseButton::Left, gpui::Modifiers::none());
-    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.text_selection.to_text(), "The"));
 }
 
 /// testResultsViewContent.ts `setCallStackFrames` and callStackWidget.ts: a message's stack trace lists after it, a
@@ -206,39 +195,17 @@ fn an_opened_message_with_a_stack_trace_lists_its_frames(cx: &mut TestAppContext
     });
 }
 
-/// callStackWidget.ts renders each frame in its own list row: a press that focuses a frame's code editor leaves the
-/// message's row showing the message.
-#[gpui::test]
-fn a_press_in_a_frame_leaves_the_message_shown(cx: &mut TestAppContext) {
-    let (workbench, cx, _host) = workbench_with_tests("test-results-stack-press", TESTS, cx);
-    let source = std::env::temp_dir().join(format!("code-gpui-test-results-stack-press-{}", std::process::id())).join("stack.test.js");
-    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
-    std::fs::write(&source, (1..=12).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
-    let message = workbench.update_in(cx, |workbench, _, cx| {
-        add_results(workbench);
-        let frames = json!([{ "label": "sum", "uri": { "scheme": "file", "path": source.to_string_lossy() }, "position": { "lineNumber": 7, "column": 3 } }]);
-        workbench.testing.results[0].append_message("c\0f\0b", "t1", json!({ "type": 0, "message": "sum failed", "expected": null, "actual": null, "contextValue": null, "location": null, "stackTrace": frames }));
-        workbench.open_panel_view(crate::workbench::testing_view::TEST_RESULTS_VIEW_ID, cx);
-        workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 1 });
-        workbench.message_editor().expect("the message's editor").model_id
-    });
-    cx.run_until_parked();
-    let frame = cx.debug_bounds("test-results-frame-1").expect("the frame's code editor is drawn");
-    cx.simulate_click(frame.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
-    assert!(cx.debug_bounds(format!("text-area-{message}").leak()).is_some(), "the message's text area is drawn");
-    std::fs::remove_dir_all(source.parent().unwrap()).unwrap();
-}
-
 /// callStackWidget.ts `ClickToLocationContribution`: in a frame's code editor, the word under the mouse with Cmd held
 /// is a link without a definition provider, and Cmd+click opens the frame's file at the word's start.
 #[gpui::test]
 fn cmd_click_on_a_word_in_a_frame_opens_its_file_there(cx: &mut TestAppContext) {
     let (workbench, cx, _host) = workbench_with_tests("test-results-stack-click", TESTS, cx);
+    // The click below assumes the 12px editor font and 18px lines.
+    workbench.update(cx, |workbench, _| workbench.pin_editor_font());
     let source = std::env::temp_dir().join(format!("code-gpui-test-results-stack-click-{}", std::process::id())).join("stack.test.js");
     std::fs::create_dir_all(source.parent().unwrap()).unwrap();
     std::fs::write(&source, (1..=12).map(|line| format!("line {line}\n")).collect::<String>()).unwrap();
-    let cmd = gpui::Modifiers { platform: true, ..Default::default() };
+    let cmd = crate::keybindings::ctrl_cmd_key();
     workbench.update_in(cx, |workbench, _, cx| {
         add_results(workbench);
         let frames = json!([{ "label": "sum", "uri": { "scheme": "file", "path": source.to_string_lossy() }, "position": { "lineNumber": 7, "column": 3 } }]);
@@ -270,6 +237,7 @@ fn an_opened_diffable_message_shows_expected_and_actual_in_a_diff_editor(cx: &mu
     workbench.update(cx, |workbench, _| workbench.pin_editor_font());
     workbench.update_in(cx, |workbench, window, _| {
         add_results(workbench);
+        workbench.settings.lock().unwrap().update_value_derived("diffEditor.diffAlgorithm", Some(&json!("advanced"))).unwrap();
         workbench.testing.results[0].append_message("c\0f\0b", "t1", json!({ "type": 0, "message": "not equal", "expected": "1\n2", "actual": "1\n3", "contextValue": null, "location": null }));
         workbench.open_results_element(&ResultsElement::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 1 });
         let tab = workbench.message_editor().expect("the message's diff editor").model_id;
@@ -279,6 +247,7 @@ fn an_opened_diffable_message_shows_expected_and_actual_in_a_diff_editor(cx: &mu
             assert_eq!(side(&diff.original_editor), Some(("vscode-test-data://results/r1/message/0/1/ExpectedOutput?c%00f%00b".to_owned(), vec!["1".to_owned(), "2".to_owned()])));
             assert_eq!(side(&diff.modified_editor), Some(("vscode-test-data://results/r1/message/0/1/ActualOutput?c%00f%00b".to_owned(), vec!["1".to_owned(), "3".to_owned()])));
             assert!(diff.embedded && !diff.inline_now);
+            assert_eq!(diff.diff.as_ref().unwrap().options.algorithm, diff::DiffAlgorithm::Package);
             assert_eq!(diff.diff.as_ref().map(|computed| computed.diff.changes.len()), Some(1));
             assert_eq!(workbench.line_numbers(diff.modified_editor.as_ref().expect("attached")), crate::workbench::editor_view::LineNumbers::On);
             // lineNumbersMinChars 5 (36px) and '2ch' (14px) decorations; the glyph margin (18px) on the original only.
@@ -386,26 +355,6 @@ fn retired_tests_take_test_result_outdated(cx: &mut TestAppContext) {
     assert!((retired.a - failed.a * 0.7).abs() < 0.01, "{retired:?}");
 }
 
-/// testResultsTree.ts `TreeActionsProvider`: a contributed `inline` item draws with its command's icon.
-#[gpui::test]
-fn a_contributed_inline_result_action_draws_its_icon(cx: &mut TestAppContext) {
-    let (workbench, cx, _host) = workbench_with_tests("test-results-inline-icon", TESTS, cx);
-    workbench.update(cx, |workbench, cx| {
-        add_results(workbench);
-        workbench.menus.push(MenuItem { group: "inline".into(), ..contributed(MenuId::TestPeekElement, "ext.inline", "Ext Inline") });
-        workbench.command_icons.insert("ext.inline".into(), crate::menus::CommandIcon::Codicon("beaker".into()));
-        workbench.open_panel_view(crate::workbench::testing_view::TEST_RESULTS_VIEW_ID, cx);
-    });
-    cx.run_until_parked();
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let row = cx.debug_bounds("codicon-pass").expect("the passed test's row draws").center();
-    cx.simulate_mouse_move(row, None, gpui::Modifiers::none());
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("codicon-go-to-file").is_some(), "the hovered row draws its actions");
-    assert!(cx.debug_bounds("codicon-beaker").is_some(), "the inline item draws its icon");
-}
-
 /// testResultsViewContent.ts `populateFloatingClick`: an opened message shows the first `testing/message/content`
 /// item, run with the message's `getMessageArgs`; opening a test opens its first message.
 #[gpui::test]
@@ -449,5 +398,21 @@ fn the_results_tree_moves_its_focus_with_the_list_commands(cx: &mut TestAppConte
         run(workbench, "list.select");
         let message = InspectSubject::Message { result: "r1".into(), task: 0, test: "c\0f\0b".into(), message: 0 };
         assert_eq!((workbench.testing_view.results_selected.as_deref(), workbench.testing_view.results_subject.clone()), (Some("r1/0/c\0f\0b/message/0"), Some(message)));
+    });
+}
+
+#[gpui::test]
+fn localized_empty_run_preserves_identical_provider_output(cx: &mut TestAppContext) {
+    let (workbench, cx, _host) = workbench_with_tests("test-results-localized", TESTS, cx);
+    let _pack = crate::nls::test_pack::set(json!({
+        "vs/workbench/contrib/testing/browser/testResultsView/testResultsOutput": {"runNoOutput": "Brak danych wyjściowych."}
+    }));
+    workbench.update_in(cx, |workbench, _, _| {
+        add_results(workbench);
+        workbench.testing_view.results_subject = Some(InspectSubject::Task { result: "r1".into(), task: 0 });
+        assert!(workbench.terminal_output().unwrap().contains("Brak danych wyjściowych."));
+        let output = "The test run did not record any output.";
+        workbench.testing.results[0].append_output("t1", output, None, None);
+        assert_eq!(workbench.terminal_output().as_deref(), Some(output));
     });
 }

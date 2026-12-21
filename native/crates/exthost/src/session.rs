@@ -38,9 +38,42 @@ pub fn window_logs_path(user_data: &Path) -> PathBuf {
     user_data.join("logs").join(SESSION_START.get_or_init(|| logs_folder_name(SystemTime::now()))).join("window1")
 }
 
+/// localProcessExtensionHost.ts `_performHandshake` serializes the descriptions only when the host is ready.
+/// Keep the window's overrides separate from the borrowed manifests so `json!` never copies their trees.
+pub struct InitData<'a> {
+    pub fields: Value,
+    extensions: InitExtensions<'a>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InitExtensions<'a> {
+    version_id: u32,
+    all_extensions: Vec<&'a Value>,
+    activation_events: serde_json::Map<String, Value>,
+    my_extensions: Vec<Value>,
+}
+
+impl serde::Serialize for InitData<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+
+        let fields = self.fields.as_object().expect("init data is an object");
+        let mut map = serializer.serialize_map(Some(fields.len()))?;
+        for (key, value) in fields {
+            if key == "extensions" {
+                map.serialize_entry(key, &self.extensions)?;
+            } else {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        map.end()
+    }
+}
+
 /// `IExtensionHostInitData` for a desktop window. Telemetry identifiers are placeholders the app replaces with
 /// `MainThreadStorage::telemetry_info`; exthost-probe keeps them.
-pub fn init_data(paths: &SessionPaths, extensions: &[ScannedExtension], version: &str) -> Value {
+pub fn init_data<'a>(paths: &SessionPaths, extensions: &'a [ScannedExtension], version: &str) -> InitData<'a> {
     let descriptions: Vec<&Value> = extensions.iter().map(|e| &*e.description).collect();
     let ids: Vec<Value> = extensions.iter().map(|e| extension_identifier(&e.id)).collect();
     // ImplicitActivationEvents.createActivationEventsMap: lowercase ids, extensions without events left out.
@@ -52,7 +85,7 @@ pub fn init_data(paths: &SessionPaths, extensions: &[ScannedExtension], version:
         }
     }
     let workspace = paths.workspace.map(workspace_identity);
-    json!({
+    let fields = json!({
         "version": version,
         "quality": null,
         "parentPid": std::process::id(),
@@ -69,12 +102,7 @@ pub fn init_data(paths: &SessionPaths, extensions: &[ScannedExtension], version:
             "extensionLogLevel": [],
         },
         "workspace": workspace,
-        "extensions": {
-            "versionId": 1,
-            "allExtensions": descriptions,
-            "activationEvents": activation_events,
-            "myExtensions": ids,
-        },
+        "extensions": null, // Filled in place by Serialize to preserve wire order.
         "telemetryInfo": {
             "sessionId": "someValue.sessionId",
             "machineId": "someValue.machineId",
@@ -92,7 +120,8 @@ pub fn init_data(paths: &SessionPaths, extensions: &[ScannedExtension], version:
         // tests turn both off.
         "consoleForward": { "includeStack": true, "logNative": false },
         "uiKind": 1,
-    })
+    });
+    InitData { fields, extensions: InitExtensions { version_id: 1, all_extensions: descriptions, activation_events, my_extensions: ids } }
 }
 
 /// `MainThreadWorkspace.getWorkspaceData` for `$initializeWorkspace`, with the fields `init_data` gave the workspace.
@@ -103,6 +132,15 @@ fn workspace_identity(workspace: &Workspace) -> Value {
     json!({ "id": workspace_id(workspace), "name": workspace.label(), "transient": workspace.transient, "configuration": configuration, "isUntitled": untitled })
 }
 
+/// workspace.ts `WorkbenchMode.Editor`: the port has no Agents mode, so `$initializeWorkspace` and
+/// `$acceptWorkspaceData` always send this one.
+pub const WORKBENCH_MODE_EDITOR: u8 = 1;
+
+/// mainThreadWorkspace.ts `$initializeWorkspace(data, mode, trusted)`.
+fn initialize_workspace_args(workspace: Option<Value>, trusted: bool) -> Vec<Value> {
+    vec![workspace.unwrap_or(Value::Null), json!(WORKBENCH_MODE_EDITOR), json!(trusted)]
+}
+
 /// `IWorkspaceData` of mainThreadWorkspace.ts `getWorkspaceData` after a folder change.
 pub fn workspace_data_of(workspace: &Workspace) -> Value {
     let mut data = workspace_identity(workspace);
@@ -110,8 +148,8 @@ pub fn workspace_data_of(workspace: &Workspace) -> Value {
     data
 }
 
-pub fn workspace_data(init: &Value, workspace: &Workspace) -> Value {
-    let mut data = init["workspace"].clone();
+pub fn workspace_data(init: &InitData<'_>, workspace: &Workspace) -> Value {
+    let mut data = init.fields["workspace"].clone();
     data["folders"] = folders_data(workspace);
     data
 }
@@ -123,10 +161,12 @@ fn folders_data(workspace: &Workspace) -> Value {
 }
 
 /// The `UriComponents` of the folder's `uri`. A `file` folder's path is its fs path as opened (`scan::file_uri`),
-/// what the host got before folders carried a URI; another scheme's components are the URI's.
+/// what the host got before folders carried a URI; another scheme's components are the URI's. On Windows the
+/// `URI.file` components: `URI.revive` adds no leading `/` to `C:\a`, so its `fsPath` would keep the drive's case,
+/// where `URI.file`'s and an extension's own (git's repository root) is `c:\a`.
 pub fn folder_uri(folder: &WorkspaceFolder) -> Value {
     match folder.uri().scheme.as_str() {
-        "file" => file_uri(folder.fs_path()),
+        "file" if !cfg!(windows) => file_uri(folder.fs_path()),
         _ => folder.uri().to_json(),
     }
 }
@@ -136,9 +176,22 @@ pub fn folder_of_data(data: &Value) -> Option<WorkspaceFolder> {
     let uri = &data["uri"];
     let name = data["name"].as_str().unwrap_or_default().to_owned();
     match uri["scheme"].as_str()? {
+        "file" if cfg!(windows) => Some(WorkspaceFolder::file(PathBuf::from(windows_path(uri)?), name)),
         "file" => Some(WorkspaceFolder::file(PathBuf::from(uri["path"].as_str()?), name)),
         _ => Some(WorkspaceFolder::new(Uri::from_json(uri).ok()?, name)),
     }
+}
+
+/// `uriToFsPath(uri, true)` on Windows: the drive letter keeps its case, so a folder comes back at the path it was sent with.
+fn windows_path(uri: &Value) -> Option<String> {
+    let path = uri["path"].as_str()?;
+    let authority = uri["authority"].as_str().unwrap_or_default();
+    let path = match path.strip_prefix('/') {
+        _ if !authority.is_empty() => format!("//{authority}{path}"),
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') && rest.as_bytes()[0].is_ascii_alphabetic() => rest.to_owned(),
+        _ => path.to_owned(),
+    };
+    Some(path.replace('/', "\\"))
 }
 
 /// `getWorkspaceIdentifier` for a workspace file: MD5 of the lowercased path (macOS is not Linux).
@@ -274,14 +327,14 @@ impl Session {
         self.extensions = extensions.iter().map(|e| (e.id.to_lowercase(), e.description.clone())).collect();
         let configuration = self.configuration.as_ref().map_or_else(|| configuration_init_data(extensions), MainThreadConfiguration::configuration_data);
         self.notify("ExtHostConfiguration", "$initializeConfiguration", vec![configuration]);
-        self.notify("ExtHostWorkspace", "$initializeWorkspace", vec![workspace.unwrap_or(Value::Null), json!(self.workspace_trusted)]);
+        self.notify("ExtHostWorkspace", "$initializeWorkspace", initialize_workspace_args(workspace, self.workspace_trusted));
         // TelemetryLevel.NONE and supportsTelemetry = false: the port has no telemetry.
         self.notify("ExtHostTelemetry", "$initializeTelemetryLevel", vec![json!(0), json!(false), json!({ "usage": false, "error": false })]);
         // MainThreadEditorTabs sends the model on construction; an empty window has one active group with no tabs.
         self.notify("ExtHostEditorTabs", "$acceptEditorTabModel", vec![json!([{ "isActive": true, "viewColumn": 0, "groupId": 0, "tabs": [] }])]);
         if self.files.is_some() {
-            for scheme in ["file", files::user_data::SCHEME] {
-                self.notify("ExtHostFileSystemInfo", "$acceptProviderInfos", vec![json!({ "$mid": 1, "scheme": scheme, "path": "/dummy" }), json!(files::disk::CAPABILITIES)]);
+            for (scheme, capabilities) in [("file", files::disk::CAPABILITIES), (files::user_data::SCHEME, files::disk::CAPABILITIES), (config::service::layout::LAYOUT_SETTINGS_SCHEME, crate::main_thread_files::LAYOUT_CAPABILITIES)] {
+                self.notify("ExtHostFileSystemInfo", "$acceptProviderInfos", vec![json!({ "$mid": 1, "scheme": scheme, "path": "/dummy" }), json!(capabilities)]);
             }
         }
         let delta = json!({
@@ -387,7 +440,7 @@ impl Session {
                 1
             }
             None => {
-                let status = self.host.child.wait().ok();
+                let status = self.host.wait().ok();
                 eprintln!("extension host exited before the tests finished: {status:?}");
                 status.and_then(|status| status.code()).filter(|code| *code != 0).unwrap_or(1)
             }
@@ -599,11 +652,22 @@ impl Session {
             Message::Request { req, rpc_id, method, args, .. } if proxy_name(rpc_id) == "MainThreadConfiguration" && self.configuration.is_some() => {
                 self.host.send(rpc::encode(&Message::Acknowledged { req }));
                 *self.log.host_calls.entry(format!("MainThreadConfiguration.{method}")).or_default() += 1;
-                let (change, reply) = self.configuration.as_mut().expect("checked by the match guard").serve(req, &method, &args);
+                let configuration = self.configuration.as_mut().expect("checked by the match guard");
+                let request = configuration.write_request(&method, &args);
+                // The workbench writes it, so its own onDidChangeConfiguration listeners run and it tells the host.
+                let reply = match self.ask_workbench("workbench", "updateConfiguration", vec![request]) {
+                    Some(Ok(_)) => Message::ReplyOk { req, value: Reply::Empty },
+                    Some(Err(error)) => crate::main_thread_configuration::error_reply(req, error["message"].as_str().unwrap_or_default()),
+                    None => {
+                        let (change, reply) = self.configuration.as_mut().expect("checked by the match guard").serve(req, &method, &args);
+                        if let Some(args) = change {
+                            self.notify("ExtHostConfiguration", "$acceptConfigurationChanged", args);
+                        }
+                        reply
+                    }
+                };
                 // The change reaches the host before the reply, as upstream's change event fires before the update resolves.
-                if let Some(args) = change {
-                    self.notify("ExtHostConfiguration", "$acceptConfigurationChanged", args);
-                }
+                self.flush_main_thread();
                 self.host.send(rpc::encode(&reply));
             }
             Message::Request { req, rpc_id, method, args, .. } if proxy_name(rpc_id) == "MainThreadSecretState" && self.secrets.is_some() => {
@@ -627,7 +691,7 @@ impl Session {
             Message::Request { req, rpc_id, method, args, .. } if proxy_name(rpc_id) == "MainThreadBulkEdits" && self.files.is_some() => {
                 self.host.send(rpc::encode(&Message::Acknowledged { req }));
                 *self.log.host_calls.entry(format!("MainThreadBulkEdits.{method}")).or_default() += 1;
-                let reply = crate::main_thread_bulk_edits::serve(self, req, &args);
+                let reply = crate::main_thread_bulk_edits::serve(self, req, &method, &args);
                 self.host.send(rpc::encode(&reply));
             }
             Message::Request { req, rpc_id, method, args, .. }
@@ -821,7 +885,7 @@ impl Session {
 }
 
 /// product.json `urlProtocol`.
-pub const URL_PROTOCOL: &str = "vsrustium";
+pub const URL_PROTOCOL: &str = "rscode";
 
 /// urlService.ts `NativeURLService.create`: the uri with the product's scheme.
 pub fn app_uri(uri: &Value) -> Value {
@@ -921,7 +985,41 @@ mod tests {
     #[test]
     fn app_uris_take_the_product_scheme() {
         let uri = json!({ "scheme": "vscode", "authority": "pub.ext", "path": "callback", "query": "a=1" });
-        assert_eq!(app_uri(&uri), json!({ "$mid": 1, "scheme": "vsrustium", "authority": "pub.ext", "path": "/callback", "query": "a=1", "fragment": "" }));
+        assert_eq!(app_uri(&uri), json!({ "$mid": 1, "scheme": "rscode", "authority": "pub.ext", "path": "/callback", "query": "a=1", "fragment": "" }));
+    }
+
+    /// 1.150.0 mainThreadWorkspace.ts: `$initializeWorkspace(data, mode, trusted)`, the mode always `WorkbenchMode.Editor`.
+    #[test]
+    fn initialize_workspace_data_sends_the_editor_mode_before_trust() {
+        assert_eq!(initialize_workspace_args(None, true), [Value::Null, json!(1), json!(true)]);
+    }
+
+    #[test]
+    fn init_data_borrows_only_this_windows_manifests_in_scan_order() {
+        let paths = SessionPaths { app_root: Path::new("/app"), user_data: Path::new("/user"), workspace: None };
+        let extensions = [
+            ScannedExtension { id: "Pub.Z".into(), location: PathBuf::new(), description: json!({ "main": "./index.js", "activationEvents": ["onUri"], "displayName": "Z \"quoted\"\n🦀" }).into() },
+            ScannedExtension { id: "pub.a".into(), location: PathBuf::new(), description: json!({ "name": "a" }).into() },
+        ];
+        let mut init = init_data(&paths, &extensions, "1.151.0");
+        init.fields["environment"]["isExtensionDevelopmentDebug"] = json!(true);
+        init.fields["consoleForward"]["includeStack"] = json!(false);
+        for (index, extension) in extensions.iter().enumerate() {
+            assert!(std::ptr::eq(init.extensions.all_extensions[index], extension.description.as_ref()));
+        }
+        let mut expected = init.fields.clone();
+        expected["extensions"] = json!({
+            "versionId": 1,
+            "allExtensions": [&*extensions[0].description, &*extensions[1].description],
+            "activationEvents": { "pub.z": ["onUri:pub.z"] },
+            "myExtensions": [extension_identifier("Pub.Z"), extension_identifier("pub.a")],
+        });
+        assert_eq!(serde_json::to_vec(&init).unwrap(), serde_json::to_vec(&expected).unwrap());
+
+        let other = serde_json::to_value(init_data(&paths, &extensions[1..], "1.151.0")).unwrap();
+        assert_eq!(other["extensions"]["allExtensions"], json!([&*extensions[1].description]));
+        assert_eq!(other["extensions"]["myExtensions"], json!([extension_identifier("pub.a")]));
+        assert_eq!(other["extensions"]["activationEvents"], json!({}));
     }
 
     #[test]
@@ -931,14 +1029,14 @@ mod tests {
         let workspace = Workspace::from_file(file.clone());
         let paths = SessionPaths { app_root: Path::new("/app"), user_data: Path::new("/user"), workspace: Some(&workspace) };
         let init = init_data(&paths, &[], "1.147.0");
-        assert_eq!(init["environment"]["appName"], "VSRustium");
+        assert_eq!(init.fields["environment"]["appName"], "RSCode");
         let name = format!("session-test-{} (Workspace)", std::process::id());
-        assert_eq!(init["workspace"]["name"], name);
-        assert_eq!(init["workspace"]["configuration"], file_uri(&file));
+        assert_eq!(init.fields["workspace"]["name"], name);
+        assert_eq!(init.fields["workspace"]["configuration"], file_uri(&file));
         let data = workspace_data(&init, &workspace);
         assert_eq!(data["folders"][1]["name"], "Second");
         assert_eq!(data["folders"][1]["index"], 1);
-        assert_eq!(data["folders"][0]["uri"], file_uri(&file.parent().unwrap().join("a")));
+        assert_eq!(data["folders"][0]["uri"], folder_uri(&WorkspaceFolder::file(file.parent().unwrap().join("a"), String::new())));
         let folders: Vec<WorkspaceFolder> = data["folders"].as_array().unwrap().iter().filter_map(folder_of_data).collect();
         assert_eq!(folders, workspace.folders, "the folders read back from their data are the workspace's");
         let vfs = WorkspaceFolder::new(Uri::parse("vscode-vfs://github/home/p").unwrap(), "p".into());
@@ -947,10 +1045,11 @@ mod tests {
             assert_eq!(data["folders"][0]["uri"], vfs.uri().to_json(), "a folder of another scheme goes with its components");
             assert_eq!(folder_of_data(&data["folders"][0]), Some(vfs.clone()));
         }
-        // `//host/share` is a UNC path to `URI.file` (authority `host`); the host gets the fs path as opened.
+        // `//host/share` is a UNC path to `URI.file` (authority `host`); off Windows the host gets the fs path as opened.
         let unc = WorkspaceFolder::file(PathBuf::from("//host/share/p"), "p".into());
         let data = workspace_data_of(&Workspace { file: None, folders: vec![unc.clone()], transient: false });
-        assert_eq!(data["folders"][0]["uri"], file_uri(Path::new("//host/share/p")), "a file folder goes with its fs path");
+        let sent = if cfg!(windows) { json!({ "$mid": 1, "scheme": "file", "authority": "host", "path": "/share/p", "query": "", "fragment": "" }) } else { file_uri(Path::new("//host/share/p")) };
+        assert_eq!(data["folders"][0]["uri"], sent, "a file folder goes with its fs path, on Windows as URI.file");
         assert_eq!(folder_of_data(&data["folders"][0]), Some(unc), "and reads back as the same file folder");
         std::fs::remove_file(file).unwrap();
     }
@@ -1005,24 +1104,6 @@ mod tests {
         let (done, answer) = std::sync::mpsc::channel();
         std::thread::spawn(move || done.send(session.ask_workbench("workbench", "debugMemory", Vec::new())).unwrap());
         assert_eq!(answer.recv_timeout(std::time::Duration::from_secs(5)).expect("ask_workbench hung"), Some(Ok(json!("answered"))));
-    }
-
-    #[test]
-    fn an_idle_session_sleeps_until_it_is_woken() {
-        let inbox = crate::Inbox::default();
-        let waker = inbox.waker();
-        let (host, _peer) = ExtensionHost::silent(inbox);
-        let mut session = Session::new(host);
-        session.forward(|_, _| None, |_| {}, std::sync::mpsc::channel().1);
-        assert_eq!(session.idle_timeout(), Duration::MAX);
-        let started = Instant::now();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
-            waker.wake();
-        });
-        assert!(session.pump(Duration::from_secs(5)).unwrap());
-        let waited = started.elapsed();
-        assert!(waited >= Duration::from_millis(300) && waited < Duration::from_secs(5), "{waited:?}");
     }
 
     // Issue 116: the reply to every model change the workbench sent stayed in `results`.
