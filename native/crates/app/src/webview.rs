@@ -186,7 +186,11 @@ impl Webview {
 
     /// `webviewElement.ts` `_send`: posts `{ channel, args }` on the host page's port.
     pub fn send(&mut self, channel: &str, data: Value) {
-        let script = format!("globalThis.__vscodeWebviewHost.post({}, {})", json!(channel), data);
+        self.evaluate_when_ready(format!("globalThis.__vscodeWebviewHost.post({}, {})", json!(channel), data));
+    }
+
+    /// Runs `script` in the host page, or queues it until the page posts `webview-ready`.
+    fn evaluate_when_ready(&mut self, script: String) {
         match &mut self.pending {
             Some(pending) => pending.push(script),
             None => self.native.evaluate(&script),
@@ -222,7 +226,7 @@ impl Webview {
     /// `webviewElement.ts` `cut`, `copy`, `paste`, `selectAll`, `undo`, `redo`. WebKit runs its own editing commands
     /// because enabling clipboard access for `execCommand` would grant it to every page in the view.
     /// WebView2 handles paste shortcuts directly.
-    /// Paste from a menu still goes through `execCommand`, which WebView2 can reject.
+    /// Paste from a menu goes in by script (`paste`) when the clipboard holds text or an image.
     pub fn edit_command(&mut self, command: &str) {
         self.native.take_keyboard();
         #[cfg(target_os = "windows")]
@@ -231,15 +235,18 @@ impl Webview {
         self.native.edit_command(command);
     }
 
-    /// Paste of the clipboard's `text` and `image` on Windows. WebView2 keeps `execCommand('paste')` from the page, as
+    /// Paste of the clipboard's text and image on Windows. WebView2 keeps `execCommand('paste')` from the page, as
     /// Chromium does for a page without clipboard-read access, so the host page's `execCommand` pasted nothing (Ctrl+V
     /// and the context menu's Paste alike): the clipboard goes in by script, as a paste event at the focused element of
     /// the content frame carrying the text and the image as a file, and the text is inserted (`insertText`) when the page
-    /// does not cancel the event, as a browser's own paste would.
+    /// does not cancel the event, as a browser's own paste would. False, with nothing sent, when the clipboard holds
+    /// neither (files only, say).
     #[cfg(target_os = "windows")]
-    pub fn paste(&mut self, text: Option<&str>, image: Option<&gpui::Image>) {
+    pub fn paste(&mut self, clipboard: Option<&gpui::ClipboardItem>) -> bool {
+        let Some(script) = paste_script(clipboard) else { return false };
         self.native.take_keyboard();
-        self.native.evaluate(&paste_script(text, image));
+        self.evaluate_when_ready(script);
+        true
     }
 
     /// Keeps a focused `contenteditable`'s selection while a GPUI menu has the keyboard: WebKit clears it then and puts
@@ -798,14 +805,28 @@ const SAVE_SELECTION_SCRIPT: &str = r#"(() => {
   globalThis.__vscodeSelection = doc?.activeElement?.isContentEditable && selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : undefined;
 })()"#;
 
-/// `Webview::paste` in the host page: a paste event carrying `text` and `image` (as a file named `image.<extension>`),
+/// `Webview::paste` in the host page: a paste event carrying the clipboard's text entries (not its file paths) and its
+/// first image (as a file named `image.<extension>`),
 /// made in the realm of the content frame (`active-frame`, upstream's pre/index.html) and dispatched at the element with
 /// the focus there, through open shadow roots; a script-made event has no default action, so the text is inserted when
-/// the page left the event alone. A bitmap, as a Windows screenshot comes, goes as a PNG, a format pages take.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn paste_script(text: Option<&str>, image: Option<&gpui::Image>) -> String {
+/// the page left the event alone. A bitmap, as a Windows screenshot comes, goes as a PNG, a format pages take. None
+/// when there is neither text nor an image to paste.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code, reason = "only Windows pastes into a webview by script"))]
+fn paste_script(clipboard: Option<&gpui::ClipboardItem>) -> Option<String> {
     use base64::Engine;
-    let text = serde_json::to_string(&text).expect("a string serializes");
+    let entries = clipboard.map_or(&[][..], |item| item.entries());
+    let text: String = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            gpui::ClipboardEntry::String(string) => Some(string.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    let text = (!text.is_empty()).then_some(text);
+    let image = entries.iter().find_map(|entry| match entry {
+        gpui::ClipboardEntry::Image(image) => Some(image),
+        _ => None,
+    });
     let image = image.and_then(|image| {
         let (format, bytes) = match image.format {
             gpui::ImageFormat::Bmp => (gpui::ImageFormat::Png, png_from_bmp(&image.bytes)?),
@@ -814,11 +835,15 @@ fn paste_script(text: Option<&str>, image: Option<&gpui::Image>) -> String {
         let data = base64::engine::general_purpose::STANDARD.encode(bytes);
         Some(json!({ "type": format.mime_type(), "name": format!("image.{}", format.extension()), "data": data }))
     });
+    if text.is_none() && image.is_none() {
+        return None;
+    }
+    let text = serde_json::to_string(&text).expect("a string serializes");
     let image = serde_json::to_string(&image).expect("an image serializes");
-    format!(
+    Some(format!(
         r#"(() => {{
   const frame = document.getElementById('active-frame');
-  const w = frame ? frame.contentWindow : window;
+  const w = frame?.contentWindow ?? window;
   let target = w.document.activeElement || w.document.body;
   while (target.shadowRoot && target.shadowRoot.activeElement) target = target.shadowRoot.activeElement;
   const text = {text};
@@ -834,10 +859,10 @@ fn paste_script(text: Option<&str>, image: Option<&gpui::Image>) -> String {
   const pasted = target.dispatchEvent(new w.ClipboardEvent('paste', {{ clipboardData: data, bubbles: true, cancelable: true, composed: true }}));
   if (pasted && text !== null) w.document.execCommand('insertText', false, text);
 }})()"#
-    )
+    ))
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code, reason = "only Windows pastes into a webview by script"))]
 fn png_from_bmp(bytes: &[u8]) -> Option<Vec<u8>> {
     let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Bmp).ok()?;
     let mut png = Vec::new();
@@ -1013,7 +1038,7 @@ mod tests {
     /// Windows' paste by script carries the clipboard's text, escaped, and inserts it only when the page left the event.
     #[test]
     fn the_paste_script_carries_the_text_escaped() {
-        let script = paste_script(Some("a\"b\n</script>"), None);
+        let script = paste_script(Some(&gpui::ClipboardItem::new_string("a\"b\n</script>".into()))).unwrap();
         assert!(script.contains(r#"const text = "a\"b\n</script>";"#), "{script}");
         assert!(script.contains("const image = null;"), "{script}");
         assert!(script.contains("if (pasted && text !== null) w.document.execCommand('insertText', false, text);"));
@@ -1024,9 +1049,26 @@ mod tests {
     fn the_paste_script_carries_a_bitmap_as_a_png() {
         let mut bmp = Vec::new();
         image::RgbImage::new(1, 1).write_to(&mut std::io::Cursor::new(&mut bmp), image::ImageFormat::Bmp).unwrap();
-        let script = paste_script(None, Some(&gpui::Image::from_bytes(gpui::ImageFormat::Bmp, bmp)));
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Bmp, bmp);
+        let script = paste_script(Some(&gpui::ClipboardItem::new_image(&image))).unwrap();
         assert!(script.contains("const text = null;"), "{script}");
         assert!(script.contains(r#""type":"image/png","name":"image.png","data":"iVBORw0KGgo"#), "{script}");
+    }
+
+    /// Files copied in Explorer are neither text nor an image: no script, so the page's own Paste runs, rather than
+    /// their paths going in as text.
+    #[test]
+    fn the_paste_script_leaves_a_files_only_clipboard_to_the_page() {
+        let files = gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(vec![PathBuf::from("C:/shot.png")].into()));
+        assert_eq!(paste_script(Some(&gpui::ClipboardItem { entries: vec![files] })), None);
+        assert_eq!(paste_script(None), None);
+    }
+
+    /// An image that cannot be read leaves nothing to paste.
+    #[test]
+    fn the_paste_script_skips_an_unreadable_bitmap() {
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Bmp, vec![0; 4]);
+        assert_eq!(paste_script(Some(&gpui::ClipboardItem::new_image(&image))), None);
     }
 
     #[test]
