@@ -23,19 +23,28 @@ impl Workbench {
         cx.notify();
     }
 
-    /// Whether a toolbar item of `menu` is hidden. Submenus stay shown: their `MenuId.id` has no string in the port.
-    pub(super) fn is_toolbar_item_hidden(&self, state: &MenuHideState, menu: MenuId, item: &MenuItem) -> bool {
-        match &item.entry {
-            Entry::Command { id, .. } => state.is_hidden(menu, id),
-            Entry::Submenu { .. } => false,
-        }
-    }
-
-    /// The commands of `menu`'s `primary` group whose `when` holds, by order: the toolbar's toggle actions.
-    fn toolbar_commands(&self, menu: MenuId, primary: &str, context: &KeyContext) -> Vec<(String, String)> {
+    /// The items of `menu`'s `primary` group whose `when` holds, by order: a toolbar's buttons before any is hidden.
+    pub(super) fn toolbar_items(&self, menu: MenuId, primary: &str, context: &KeyContext) -> Vec<&MenuItem> {
         let mut items: Vec<&MenuItem> = self.menus.iter().filter(|item| item.menu == menu && item.group == primary && item.when.as_ref().is_none_or(|when| when.evaluate(context))).collect();
         items.sort_by(|a, b| a.order.total_cmp(&b.order).then_with(|| a.title.cmp(&b.title)));
         items
+    }
+
+    /// The buttons `inline_actions` draws: `toolbar_items` without the hidden commands of a menu that keeps them.
+    pub(super) fn shown_toolbar_items(&self, menu: MenuId, primary: &str, context: &KeyContext) -> Vec<&MenuItem> {
+        let mut items = self.toolbar_items(menu, primary, context);
+        if menu.hide_state_id().is_some() {
+            let state = self.menu_hide_state();
+            if state.is_modified(menu) {
+                items.retain(|item| !state.is_item_hidden(menu, item));
+            }
+        }
+        items
+    }
+
+    /// The commands among `toolbar_items`: the toolbar's toggle actions.
+    fn toolbar_commands(&self, menu: MenuId, primary: &str, context: &KeyContext) -> Vec<(String, String)> {
+        self.toolbar_items(menu, primary, context)
             .into_iter()
             .filter_map(|item| match &item.entry {
                 Entry::Command { id, .. } => Some((id.clone(), item.title.replace("&&", ""))),
@@ -44,11 +53,14 @@ impl Workbench {
             .collect()
     }
 
-    /// The registry for a toolbar's "..." menu: everything outside `primary`, plus the hidden `primary` commands,
-    /// which sort first as `Separator.join(extraSecondary, secondary)` puts them.
-    pub(super) fn toolbar_overflow_registry(&self, menu: MenuId, primary: &str) -> Vec<MenuItem> {
+    /// A toolbar's "..." menu: the groups outside `primary`, plus the hidden `primary` commands, which sort first as
+    /// `Separator.join(extraSecondary, secondary)` puts them. It reads the registry in place, as before any was hidden.
+    pub(super) fn toolbar_overflow_actions(&self, menu: MenuId, primary: &str, context: &KeyContext) -> Vec<MenuAction> {
         let state = self.menu_hide_state();
-        self.menus.iter().filter(|item| item.menu != menu || item.group != primary || self.is_toolbar_item_hidden(&state, menu, item)).cloned().collect()
+        if !state.is_modified(menu) {
+            return crate::menus::menu_group_actions(&self.menus, menu, context, |group| group != primary);
+        }
+        crate::menus::menu_item_actions(&self.menus, menu, context, |item| item.group != primary || state.is_item_hidden(menu, item))
     }
 
     /// toolbar.ts `contextmenu` listener: "Hide '{0}'" for the clicked command (a disabled "Hide" for an item that
@@ -65,7 +77,7 @@ impl Workbench {
         let mut actions = Vec::new();
         match clicked.and_then(|clicked| commands.iter().find(|(id, _)| id == clicked)) {
             Some((id, title)) => {
-                let command = format!("hide/{menu_key}/{id}");
+                let command = format!("_hide/{menu_key}/{id}");
                 self.register_hide_command(&command, menu, id.clone(), Some(true));
                 let label = crate::nls::localize_key(Some("vs/platform/actions/common/menuService#hide.label"), "Hide '{0}'").replace("{0}", title);
                 actions.push(MenuAction::Command { id: command, title: label, enabled: true, checked: false, alt: None });
@@ -77,12 +89,12 @@ impl Workbench {
         }
         actions.push(MenuAction::Separator);
         for (id, title) in &commands {
-            let command = format!("toggle/{menu_key}/{id}");
+            let command = format!("_toggle/{menu_key}/{id}");
             self.register_hide_command(&command, menu, id.clone(), None);
             actions.push(MenuAction::Command { id: command, title: title.clone(), enabled: true, checked: !state.is_hidden(menu, id), alt: None });
         }
         if state.is_modified(menu) {
-            let command = format!("resetThisMenu/{menu_key}");
+            let command = format!("_resetThisMenu/{menu_key}");
             if self.commands.get(&command).is_none() {
                 self.commands.register(command.clone(), move |workbench, _, _, cx| {
                     let mut state = workbench.menu_hide_state();
@@ -98,7 +110,9 @@ impl Workbench {
         self.show_context_menu_actions(actions, context, Bounds::new(position, Default::default()), args, window, cx);
     }
 
-    /// menuService.ts `createMenuHide`: `hide` sets the command hidden, `toggle` flips it.
+    /// menuService.ts `createMenuHide`: `hide` sets the command hidden, `toggle` flips it. Upstream's are plain actions
+    /// outside `CommandsRegistry`; the port's ids start with `_`, which the Keyboard Shortcuts editor and `$getCommands`
+    /// leave out.
     fn register_hide_command(&mut self, command: &str, menu: MenuId, id: String, hidden: Option<bool>) {
         if self.commands.get(command).is_some() {
             return;

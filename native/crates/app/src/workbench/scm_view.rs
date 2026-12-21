@@ -1206,9 +1206,8 @@ impl Workbench {
         toolbar = toolbar.child(self.inline_actions(menu, None, &context, vec![Self::provider_arg(provider)], foreground, cx));
         // `connectPrimaryMenu`: the actions outside the primary group are the toolbar's "...".
         let primary = if menu == MenuId::ScmTitle { "navigation" } else { "inline" };
-        let registry = self.toolbar_overflow_registry(menu, primary);
         // `connectPrimaryMenu` plus toolbar.ts: the hidden primary commands lead the "...".
-        let secondary = crate::menus::menu_group_actions(&registry, menu, &*context, |_| true);
+        let secondary = self.toolbar_overflow_actions(menu, primary, &context);
         if !secondary.is_empty() {
             let more = self.icon("toolbar-more", 22., 16., foreground);
             let args = vec![Self::provider_arg(provider)];
@@ -1638,14 +1637,7 @@ impl Workbench {
         // toolbar.ts `WorkbenchToolBar`: a toolbar whose menu keeps `menu.hiddenCommands` leaves the hidden commands out
         // and opens its hide menu on a right click.
         let hideable = menu.hide_state_id().is_some();
-        let hide_state = hideable.then(|| self.menu_hide_state());
-        let mut items: Vec<&crate::menus::MenuItem> = self
-            .menus
-            .iter()
-            .filter(|item| item.menu == menu && item.group == primary && item.when.as_ref().is_none_or(|when| when.evaluate(context)))
-            .filter(|item| hide_state.as_ref().is_none_or(|state| !self.is_toolbar_item_hidden(state, menu, item)))
-            .collect();
-        items.sort_by(|a, b| a.order.total_cmp(&b.order).then_with(|| a.title.cmp(&b.title)));
+        let items = self.shown_toolbar_items(menu, primary, context);
         let mut buttons = div().flex().items_center();
         for item in items {
             let (id, mut button) = match &item.entry {

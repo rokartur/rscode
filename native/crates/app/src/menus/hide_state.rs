@@ -10,12 +10,13 @@ pub const HIDDEN_COMMANDS_KEY: &str = "menu.hiddenCommands";
 
 impl MenuId {
     /// `MenuId.id` of the menus whose toolbars let the user hide actions; None for the others.
-    /// shortcut: only the toolbars that show `inline_actions` with a "..." menu, add a menu as its toolbar gets one.
+    /// shortcut: only the toolbars that show `inline_actions` with a "..." that lists the hidden ones, add a menu as
+    /// its toolbar gets one. `ViewTitle` waits for a view pane's own "..." (tree_view.rs and webview_views.rs show only
+    /// the container's): a hidden command would have nowhere to go. Its stored entries are kept as they are.
     pub fn hide_state_id(self) -> Option<&'static str> {
         match self {
             MenuId::ScmTitle => Some("SCMTitle"),
             MenuId::ScmSourceControlTitle => Some("SCMSourceControlTitle"),
-            MenuId::ViewTitle => Some("ViewTitle"),
             _ => None,
         }
     }
@@ -30,6 +31,10 @@ pub struct MenuHideState {
 impl MenuHideState {
     /// The stored value; `JSON.parse` failing keeps nothing hidden, as upstream's `Object.create(null)`.
     pub fn parse(raw: Option<&str>) -> Self {
+        // Every toolbar render reads it; nothing stored, or nothing hidden, costs no JSON parse.
+        if raw.is_none_or(|raw| raw.trim() == "{}") {
+            return Self::default();
+        }
         let data = raw.and_then(|raw| serde_json::from_str::<BTreeMap<String, Option<Vec<String>>>>(raw).ok()).unwrap_or_default();
         Self { data: data.into_iter().filter_map(|(menu, ids)| Some((menu, ids?))).collect() }
     }
@@ -37,6 +42,14 @@ impl MenuHideState {
     /// `isHidden`.
     pub fn is_hidden(&self, menu: MenuId, command: &str) -> bool {
         menu.hide_state_id().and_then(|id| self.data.get(id)).is_some_and(|ids| ids.iter().any(|id| id == command))
+    }
+
+    /// Whether a toolbar item of `menu` is hidden. Submenus stay shown: their `MenuId.id` has no string in the port.
+    pub fn is_item_hidden(&self, menu: MenuId, item: &super::MenuItem) -> bool {
+        match &item.entry {
+            super::Entry::Command { id, .. } => self.is_hidden(menu, id),
+            super::Entry::Submenu { .. } => false,
+        }
     }
 
     /// Whether any action of `menu` is hidden: `isModifiedFromDefault` of one of its items, which shows "Reset Menu".
@@ -79,12 +92,12 @@ mod tests {
 
     #[test]
     fn hidden_commands_read_vs_code_state() {
-        let state = MenuHideState::parse(Some(r#"{"SCMTitle":["git.refresh","git.viewHistory"],"ViewTitle":null}"#));
+        let state = MenuHideState::parse(Some(r#"{"SCMTitle":["git.refresh","git.viewHistory"],"SCMSourceControlTitle":null}"#));
         assert!(state.is_hidden(MenuId::ScmTitle, "git.refresh"));
         assert!(!state.is_hidden(MenuId::ScmTitle, "git.commit"));
-        assert!(!state.is_hidden(MenuId::ViewTitle, "git.refresh"));
+        assert!(!state.is_hidden(MenuId::ScmSourceControlTitle, "git.refresh"));
         assert!(state.is_modified(MenuId::ScmTitle));
-        assert!(!state.is_modified(MenuId::ViewTitle));
+        assert!(!state.is_modified(MenuId::ScmSourceControlTitle));
     }
 
     #[test]
@@ -105,9 +118,9 @@ mod tests {
 
     #[test]
     fn reset_clears_only_that_menu() {
-        let mut state = MenuHideState::parse(Some(r#"{"SCMTitle":["a"],"ViewTitle":["b"]}"#));
+        let mut state = MenuHideState::parse(Some(r#"{"SCMTitle":["a"],"SCMSourceControlTitle":["b"]}"#));
         state.reset(MenuId::ScmTitle);
-        assert_eq!(state.to_json(), r#"{"ViewTitle":["b"]}"#);
+        assert_eq!(state.to_json(), r#"{"SCMSourceControlTitle":["b"]}"#);
     }
 
     #[test]
@@ -116,5 +129,14 @@ mod tests {
         state.update_hidden(MenuId::MenubarFileMenu, "x", true);
         assert_eq!(state.to_json(), "{}");
         assert!(!state.is_hidden(MenuId::MenubarFileMenu, "x"));
+    }
+
+    #[test]
+    fn view_title_entries_from_vs_code_hide_nothing_and_are_kept() {
+        let mut state = MenuHideState::parse(Some(r#"{"SCMTitle":["a"],"ViewTitle":["b"]}"#));
+        assert!(!state.is_hidden(MenuId::ViewTitle, "b"));
+        assert!(!state.is_modified(MenuId::ViewTitle));
+        state.reset(MenuId::ScmTitle);
+        assert_eq!(state.to_json(), r#"{"ViewTitle":["b"]}"#);
     }
 }

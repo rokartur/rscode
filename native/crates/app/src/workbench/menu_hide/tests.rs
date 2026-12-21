@@ -49,6 +49,10 @@ fn hide_menu(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, cl
     })
 }
 
+fn shown(workbench: &Workbench) -> Vec<String> {
+    workbench.shown_toolbar_items(MenuId::ScmTitle, "navigation", &KeyContext::default()).iter().map(|item| item.title.clone()).collect()
+}
+
 fn run(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, id: &str) {
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command(id, Vec::new(), window, cx)));
 }
@@ -58,21 +62,24 @@ fn hiding_a_toolbar_command_moves_it_to_more_actions_and_reset_menu_restores_it(
     let (workbench, cx) = workbench_in("menu-hide", cx);
     workbench.update(cx, |workbench, _| add_scm_title_commands(workbench));
 
+    workbench.read_with(cx, |workbench, _| assert_eq!(shown(workbench), ["Refresh", "Commit"]));
     assert_eq!(titles(&hide_menu(&workbench, cx, Some("test.refresh"))), ["Hide 'Refresh'", "-", "Refresh [x]", "Commit [x]"]);
-    run(&workbench, cx, "hide/SCMTitle/test.refresh");
+    run(&workbench, cx, "_hide/SCMTitle/test.refresh");
 
     workbench.read_with(cx, |workbench, _| {
         assert_eq!(workbench.profile_storage.lock().unwrap().get(HIDDEN_COMMANDS_KEY), Some(r#"{"SCMTitle":["test.refresh"]}"#));
         let more = workbench.menu_actions_outside(MenuId::ScmTitle, "navigation", &KeyContext::default());
         assert_eq!(titles(&more), ["Refresh", "-", "Fetch"]);
+        assert_eq!(shown(workbench), ["Commit"], "the hidden button leaves the toolbar");
     });
 
     // The "..." cannot be hidden: a disabled "Hide", the toggles, and "Reset Menu" as one is hidden.
     assert_eq!(titles(&hide_menu(&workbench, cx, None)), ["Hide (disabled)", "-", "Refresh", "Commit [x]", "-", "Reset Menu"]);
-    run(&workbench, cx, "resetThisMenu/SCMTitle");
+    run(&workbench, cx, "_resetThisMenu/SCMTitle");
     workbench.read_with(cx, |workbench, _| {
         assert_eq!(workbench.profile_storage.lock().unwrap().get(HIDDEN_COMMANDS_KEY), Some("{}"));
         assert_eq!(titles(&workbench.menu_actions_outside(MenuId::ScmTitle, "navigation", &KeyContext::default())), ["Fetch"]);
+        assert_eq!(shown(workbench), ["Refresh", "Commit"]);
     });
 }
 
@@ -84,6 +91,6 @@ fn a_toggle_shows_a_command_hidden_in_vs_code_state_again(cx: &mut TestAppContex
         workbench.profile_storage.lock().unwrap().set(HIDDEN_COMMANDS_KEY, r#"{"SCMTitle":["test.commit"]}"#.to_string());
     });
     assert_eq!(titles(&hide_menu(&workbench, cx, Some("test.refresh")))[2..4], ["Refresh [x]", "Commit"]);
-    run(&workbench, cx, "toggle/SCMTitle/test.commit");
+    run(&workbench, cx, "_toggle/SCMTitle/test.commit");
     workbench.read_with(cx, |workbench, _| assert_eq!(workbench.profile_storage.lock().unwrap().get(HIDDEN_COMMANDS_KEY), Some("{}")));
 }

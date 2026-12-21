@@ -470,8 +470,7 @@ impl Workbench {
     /// `getMenuActions(...).filter(group => group[0] !== excluded)`.
     pub(super) fn menu_actions_outside(&self, menu: MenuId, excluded: &str, context: &crate::contextkey::KeyContext) -> Vec<MenuAction> {
         // toolbar.ts: the hidden commands of the excluded (primary) group move into "...".
-        let registry: Vec<MenuItem> = self.toolbar_overflow_registry(menu, excluded);
-        menu_actions(&registry, menu, context)
+        self.toolbar_overflow_actions(menu, excluded, context)
     }
 
     /// `MenuId.SCMSourceControl` on a repository row: its context with the `config.` and `remoteName` keys the
