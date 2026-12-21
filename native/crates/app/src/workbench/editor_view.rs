@@ -60,7 +60,7 @@ use crate::editor::folding::FoldDecoration;
 use crate::editor::whitespace::whitespace_marks;
 use crate::multi_diff_editor::MULTI_DIFF_EDITOR_SCHEME;
 use crate::theme::ThemeKind;
-use crate::workbench::editor_options::{COLUMN_SELECTION, CURSOR_STYLE, DOUBLE_CLICK_SELECTS_BLOCK, GUIDES_BRACKET_PAIRS, GUIDES_BRACKET_PAIRS_HORIZONTAL, GUIDES_HIGHLIGHT_ACTIVE_BRACKET_PAIR, GUIDES_HIGHLIGHT_ACTIVE_INDENTATION, GUIDES_INDENTATION, MOUSE_WHEEL_ZOOM, MULTI_CURSOR_MODIFIER, OVERTYPE_CURSOR_STYLE, RENDER_CONTROL_CHARACTERS, RENDER_WHITESPACE, ROUNDED_SELECTION, SCROLL_BEYOND_LAST_LINE};
+use crate::workbench::editor_options::{BRACKET_PAIR_COLORIZATION_ENABLED, COLUMN_SELECTION, CURSOR_STYLE, DOUBLE_CLICK_SELECTS_BLOCK, GUIDES_BRACKET_PAIRS, GUIDES_BRACKET_PAIRS_HORIZONTAL, GUIDES_HIGHLIGHT_ACTIVE_BRACKET_PAIR, GUIDES_HIGHLIGHT_ACTIVE_INDENTATION, GUIDES_INDENTATION, MOUSE_WHEEL_ZOOM, MULTI_CURSOR_MODIFIER, OVERTYPE_CURSOR_STYLE, RENDER_CONTROL_CHARACTERS, RENDER_WHITESPACE, ROUNDED_SELECTION, SCROLL_BEYOND_LAST_LINE};
 
 /// The editor font when neither `editor.fontFamily` nor the platform's monospace families name an installed family
 /// (`font_info.rs` `first_installed`), and of the widgets that do not read it yet.
@@ -2242,7 +2242,8 @@ impl Workbench {
     fn shape_unshaped_editor_line(&self, editor: &OpenEditor, line: usize, metrics: EditorMetrics, window: &mut Window) {
         let tab_size = editor.document().indentation.tab_size;
         let decorations = Self::decorations_on(editor, line..=line);
-        let highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, line, tab_size);
+        let bracket_colorization = self.editor_option(editor, &BRACKET_PAIR_COLORIZATION_ENABLED);
+        let highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, line, tab_size, bracket_colorization);
         let highlights = super::semantic_tokens::overlay_semantic_styles(highlights, &self.semantic_token_styles(editor, line, tab_size));
         let runs = text_decorations::overlay_text_decoration_styles(highlights, &self.text_decoration_styles(editor, &decorations, line, tab_size));
         let default_color = gpui::Hsla::from(self.color("editor.foreground"));
@@ -2305,6 +2306,7 @@ impl Workbench {
         // currentLineHighlight.ts: every cursor's line, drawn only while all selections are empty.
         let all_empty = selections.iter().all(|selection| selection.is_empty());
         let bracket_matches = self.bracket_matches(editor);
+        let bracket_colorization = self.editor_option(editor, &BRACKET_PAIR_COLORIZATION_ENABLED);
         // Past the cap there are no marks, the banner shows instead.
         let unicode = self.unicode_highlights(editor).filter(|(_, highlights)| !highlights.has_more);
         let bracket_box = (self.theme.color("editorBracketMatch.background"), self.theme.color("editorBracketMatch.border"));
@@ -2615,7 +2617,7 @@ impl Workbench {
                     let marks: Vec<_> = marks.into_iter().map(|mark| (layout.char_x(mark) * char_width, text.chars().nth(mark) == Some('\t'))).collect();
                     content = content.child(whitespace_canvas(marks, char_width, line_height, whitespace_color));
                 }
-                let mut highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, index, tab_size);
+                let mut highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, index, tab_size, bracket_colorization);
                 // bracketMatching.ts theming participant: `editorBracketMatch.foreground` over the bracket pair colors.
                 if let Some(color) = self.theme.color("editorBracketMatch.foreground") {
                     let expanded = |byte: usize| expand_tabs(&text[..byte], tab_size).len();

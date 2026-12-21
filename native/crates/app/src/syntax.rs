@@ -251,16 +251,17 @@ impl Tokenization {
         *self.brackets.borrow_mut() = None;
     }
 
-    /// The token styles of line `index` over its tab-expanded text, brackets in their pair colors
-    /// (`editor.bracketPairColorization.enabled` defaults on); none without a grammar.
-    pub fn highlights(&self, theme: &Theme, languages: &Languages, lines: &[String], index: usize, tab_size: usize) -> Vec<(Range<usize>, HighlightStyle)> {
+    /// The token styles of line `index` over its tab-expanded text, with bracket pair colors when
+    /// `bracket_colorization` is set; none without a grammar.
+    pub fn highlights(&self, theme: &Theme, languages: &Languages, lines: &[String], index: usize, tab_size: usize, bracket_colorization: bool) -> Vec<(Range<usize>, HighlightStyle)> {
         if !self.has_grammar() {
             return Vec::new();
         }
-        let brackets = self.brackets(theme, languages, lines);
+        let brackets = bracket_colorization.then(|| self.brackets(theme, languages, lines));
         self.tokenize_for_view(lines, index);
         let tokenized = self.lines.borrow();
         let highlights = token_highlights(&theme.tokens, &lines[index], &tokenized.tokens[index], tab_size);
+        let Some(brackets) = brackets else { return highlights };
         let expanded_offset = expanded_offsets(&lines[index], tab_size);
         let colors = bracket_colors(theme);
         let unexpected = theme.color("editorBracketHighlight.unexpectedBracket.foreground").map(Hsla::from);
@@ -1080,7 +1081,7 @@ mod tests {
         tokens.tokenize_viewport(&lines, 20_002, 20_060);
         assert_eq!(tokens.lines.borrow().invalid.min(), Some(0), "the lines above the view are left to the background");
         assert_eq!(scopes(&tokens, 20_002), scopes(&accurate, 20_002), "the guessed state is the class's method body");
-        assert!(tokens.highlights(&load_theme(&extensions, "Dark Modern").unwrap(), &languages, &lines, 100, 4).is_empty(), "the view reads the tokens as they are");
+        assert!(tokens.highlights(&load_theme(&extensions, "Dark Modern").unwrap(), &languages, &lines, 100, 4, true).is_empty(), "the view reads the tokens as they are");
         while tokens.tokenize_in_background(&lines, std::time::Duration::from_secs(1)) {}
         assert_eq!(tokens.lines.borrow().invalid.min(), None);
         assert_eq!(scopes(&tokens, 20_060), scopes(&accurate, 20_060));
@@ -1111,11 +1112,26 @@ mod tests {
         let theme = load_theme(&extensions, "Dark Modern").unwrap();
         let lines: Vec<String> = (0..BRACKET_TOKENIZE_LINES + 10).map(|_| "f(1);".to_owned()).collect();
         let mut tokens = Tokenization::new(languages.grammars.grammar("typescript"));
-        let colored = tokens.highlights(&theme, &languages, &lines, 0, 4);
+        let colored = tokens.highlights(&theme, &languages, &lines, 0, 4, true);
         let last = lines.len() - 1;
-        tokens.highlights(&theme, &languages, &lines, last, 4);
+        tokens.highlights(&theme, &languages, &lines, last, 4, true);
         assert!(!tokens.tokenize_in_background(&lines, Duration::from_secs(1)), "the view tokenized every line");
-        assert_eq!(tokens.highlights(&theme, &languages, &lines, last, 4), colored);
+        assert_eq!(tokens.highlights(&theme, &languages, &lines, last, 4, true), colored);
+    }
+
+    #[test]
+    fn bracket_pair_colorization_off_keeps_plain_token_colors() {
+        let extensions = exthost::scan::scan_builtin_extensions(&Path::new(env!("VSCODE_SRC")).join("extensions")).unwrap();
+        let languages = Languages::new(&extensions);
+        let theme = load_theme(&extensions, "Dark Modern").unwrap();
+        let lines = vec!["f(1);".to_owned()];
+        let tokens = Tokenization::new(languages.grammars.grammar("typescript"));
+        tokens.tokenize_to(&lines, 0);
+        let plain = tokens.token_styles(&theme, &lines, 0, 4);
+        let colored = tokens.highlights(&theme, &languages, &lines, 0, 4, true);
+        let uncolored = tokens.highlights(&theme, &languages, &lines, 0, 4, false);
+        assert_ne!(colored, plain);
+        assert_eq!(uncolored, plain);
     }
 
     #[test]
@@ -1214,7 +1230,7 @@ mod tests {
             let lines = &document.lines;
             document.tokens.tokenize_viewport(lines, line.saturating_sub(30), line + 29);
             for index in line.saturating_sub(30)..(line + 30).min(lines.len()) {
-                document.tokens.highlights(&theme, &languages, lines, index, 4);
+                document.tokens.highlights(&theme, &languages, lines, index, 4, true);
             }
             document.tokens.bracket_match(&theme, &languages, lines, (line, column));
         };
@@ -1372,7 +1388,7 @@ mod tests {
             let lines = &document.lines;
             document.tokens.tokenize_viewport(lines, line.saturating_sub(30), line + 29);
             for index in line.saturating_sub(30)..(line + 30).min(lines.len()) {
-                document.tokens.highlights(&theme, &languages, lines, index, 4);
+                document.tokens.highlights(&theme, &languages, lines, index, 4, true);
             }
             document.tokens.bracket_match(&theme, &languages, lines, (line, column));
         };
@@ -1500,7 +1516,7 @@ mod tests {
         let mut group = crate::editor::EditorGroup::default();
         group.open(document, false);
         let editor = group.active_mut().unwrap();
-        let highlights = |editor: &crate::editor::OpenEditor, index| editor.document().tokens.highlights(&theme, &languages, &editor.document().lines, index, 4);
+        let highlights = |editor: &crate::editor::OpenEditor, index| editor.document().tokens.highlights(&theme, &languages, &editor.document().lines, index, 4, true);
         let before = (highlights(editor, 0), highlights(editor, 1));
         assert!(editor.document().tokens.bracket_match(&theme, &languages, &editor.document().lines, (0, 8)).is_some());
 
@@ -1509,7 +1525,7 @@ mod tests {
         let fresh = Tokenization::new(languages.grammars.grammar("typescript"));
         let lines = editor.document().lines.clone();
         for index in 0..2 {
-            assert_eq!(highlights(editor, index), fresh.highlights(&theme, &languages, &lines, index, 4), "line {index}");
+            assert_eq!(highlights(editor, index), fresh.highlights(&theme, &languages, &lines, index, 4, true), "line {index}");
         }
         assert_ne!((highlights(editor, 0), highlights(editor, 1)), before);
         assert!(editor.document().tokens.bracket_match(&theme, &languages, &lines, (0, 11)).is_none());

@@ -1210,7 +1210,8 @@ impl Workbench {
     fn merge_base_line(&self, editor: &OpenEditor, index: usize, metrics: EditorMetrics) -> Div {
         let text = &editor.document().lines[index];
         let tab_size = editor.document().indentation.tab_size;
-        let highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, index, tab_size);
+        let bracket_colorization = self.editor_option(editor, &super::super::editor_options::BRACKET_PAIR_COLORIZATION_ENABLED);
+        let highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, index, tab_size, bracket_colorization);
         let content = div().absolute().top_0().bottom_0().right_0().left(px(metrics.content_left())).children(self.merge_base_decorations(editor, index, metrics.char_width)).child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
         div()
             .h(px(metrics.line_height))

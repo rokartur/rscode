@@ -244,3 +244,17 @@ fn ctrl_cmd_adds_a_cursor_with_the_key_of_the_os(cx: &mut TestAppContext) {
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn bracket_pair_colorization_enabled_reads_default_user_and_language_override(cx: &mut TestAppContext) {
+    assert!(validate(&BRACKET_PAIR_COLORIZATION_ENABLED, Value::Null));
+    let settings = r#"{ "editor.bracketPairColorization.enabled": false, "[plaintext]": { "editor.bracketPairColorization.enabled": true } }"#;
+    let (workbench, cx, dir) = open_plaintext(cx, "bracket-colorization", settings);
+    workbench.read_with(cx, |workbench, _| {
+        let editor = workbench.editors.active().unwrap();
+        assert_eq!(editor.document().language_id, "plaintext");
+        assert!(!workbench.global_editor_option(&BRACKET_PAIR_COLORIZATION_ENABLED));
+        assert!(workbench.editor_option(editor, &BRACKET_PAIR_COLORIZATION_ENABLED));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

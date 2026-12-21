@@ -7,7 +7,7 @@ use gpui::{BoxShadow, ClickEvent, Context, Div, FocusHandle, HighlightStyle, Mod
 use serde_json::json;
 
 use super::{DECORATIONS_WIDTH, EditorMetrics, FoldControls, Workbench};
-use crate::workbench::editor_options::{STICKY_SCROLL_ENABLED, STICKY_SCROLL_MAX_LINE_COUNT, STICKY_SCROLL_SCROLL_WITH_EDITOR};
+use crate::workbench::editor_options::{BRACKET_PAIR_COLORIZATION_ENABLED, STICKY_SCROLL_ENABLED, STICKY_SCROLL_MAX_LINE_COUNT, STICKY_SCROLL_SCROLL_WITH_EDITOR};
 use crate::workbench::model_events::Cursor;
 use crate::commands::Outcome;
 use super::super::goto_symbol::DEFINITION;
@@ -109,6 +109,7 @@ impl Workbench {
         let fold_color = self.color("editorGutter.foldingControlForeground");
         let focus_border = self.color("focusBorder");
         let tab_size = editor.document().indentation.tab_size;
+        let bracket_colorization = self.editor_option(editor, &BRACKET_PAIR_COLORIZATION_ENABLED);
         let (mut numbers, mut contents) = (Vec::new(), Vec::new());
         // The last line has z-index 0 under the others' 1, so it goes first.
         let last = lines.len() - 1;
@@ -170,7 +171,7 @@ impl Workbench {
             let text = &editor.document().lines[line - 1];
             // stickyScrollWidget.ts renders the line's first view line only.
             let wrapped_width = editor.wraps().then(|| editor.wrapped_line_width(editor.view_line(line - 1)).unwrap_or_default() * metrics.char_width);
-            let highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, line - 1, tab_size);
+            let highlights = editor.document().tokens.highlights(&self.theme, &self.languages, &editor.document().lines, line - 1, tab_size, bracket_colorization);
             let highlights = gpui::combine_highlights(highlights, self.sticky_link_styles(editor, line, tab_size));
             let span_starts = std::rc::Rc::new(editor.document().tokens.span_starts(&self.theme, &self.languages, &editor.document().lines, line - 1));
             let span_at_x = move |workbench: &Workbench, x: gpui::Pixels| {

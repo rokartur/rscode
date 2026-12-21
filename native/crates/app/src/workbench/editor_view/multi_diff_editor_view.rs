@@ -1762,7 +1762,8 @@ impl Workbench {
                 let x = (level * model.document().indentation.indent_size()) as f32 * metrics.char_width;
                 content = content.child(div().absolute().top_0().left(px(x)).w(px(1.)).h_full().bg(self.color("editorIndentGuide.background1")));
             }
-            let highlights = model.document().tokens.highlights(&self.theme, &self.languages, &model.document().lines, index, tab_size);
+            let bracket_colorization = self.editor_option(model, &super::super::editor_options::BRACKET_PAIR_COLORIZATION_ENABLED);
+            let highlights = model.document().tokens.highlights(&self.theme, &self.languages, &model.document().lines, index, tab_size, bracket_colorization);
             content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
         }
         div()
