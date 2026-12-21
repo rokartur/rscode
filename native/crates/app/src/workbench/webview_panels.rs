@@ -926,14 +926,22 @@ impl Workbench {
         true
     }
 
-    /// `run_in_webview("paste")` on Windows, with the clipboard's text (`Webview::paste_text`): WebView2 keeps the host
-    /// page's `execCommand('paste')` from reading the clipboard. Without text (an image), the page's own command runs.
+    /// `run_in_webview("paste")` on Windows, with the clipboard's text and image (`Webview::paste`): WebView2 keeps the
+    /// host page's `execCommand('paste')` from reading the clipboard. With neither, the page's own command runs.
     #[cfg(target_os = "windows")]
-    pub(super) fn paste_in_webview(&mut self, text: Option<String>, args: &[Value]) -> bool {
+    pub(super) fn paste_in_webview(&mut self, clipboard: Option<gpui::ClipboardItem>, args: &[Value]) -> bool {
         let Some(webview) = self.webview_for_edit(args) else { return false };
-        match text {
-            Some(text) => webview.paste_text(&text),
-            None => webview.edit_command("paste"),
+        let text = clipboard.as_ref().and_then(|item| item.text());
+        let image = clipboard.as_ref().and_then(|item| {
+            item.entries().iter().find_map(|entry| match entry {
+                gpui::ClipboardEntry::Image(image) => Some(image),
+                _ => None,
+            })
+        });
+        if text.is_none() && image.is_none() {
+            webview.edit_command("paste");
+        } else {
+            webview.paste(text.as_deref(), image);
         }
         true
     }

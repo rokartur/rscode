@@ -200,14 +200,15 @@ impl Webview {
         self.native.edit_command(command);
     }
 
-    /// Paste of `text`, the clipboard's, on Windows. WebView2 keeps `execCommand('paste')` from the page, as Chromium
-    /// does for a page without clipboard-read access, so the host page's `execCommand` pasted nothing (Ctrl+V and the
-    /// context menu's Paste alike): the text goes in by script, as a paste event at the focused element of the content
-    /// frame, and is inserted (`insertText`) when the page does not cancel the event, as a browser's own paste would.
+    /// Paste of the clipboard's `text` and `image` on Windows. WebView2 keeps `execCommand('paste')` from the page, as
+    /// Chromium does for a page without clipboard-read access, so the host page's `execCommand` pasted nothing (Ctrl+V
+    /// and the context menu's Paste alike): the clipboard goes in by script, as a paste event at the focused element of
+    /// the content frame carrying the text and the image as a file, and the text is inserted (`insertText`) when the page
+    /// does not cancel the event, as a browser's own paste would.
     #[cfg(target_os = "windows")]
-    pub fn paste_text(&mut self, text: &str) {
+    pub fn paste(&mut self, text: Option<&str>, image: Option<&gpui::Image>) {
         self.native.take_keyboard();
-        self.native.evaluate(&paste_text_script(text));
+        self.native.evaluate(&paste_script(text, image));
     }
 
     /// Keeps a focused `contenteditable`'s selection while a GPUI menu has the keyboard: WebKit clears it then and puts
@@ -747,12 +748,23 @@ const SAVE_SELECTION_SCRIPT: &str = r#"(() => {
   globalThis.__vscodeSelection = doc?.activeElement?.isContentEditable && selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : undefined;
 })()"#;
 
-/// `Webview::paste_text` in the host page: a paste event carrying `text`, made in the realm of the content frame
-/// (`active-frame`, upstream's pre/index.html) and dispatched at the element with the focus there, through open shadow
-/// roots; a script-made event has no default action, so the text is inserted when the page left the event alone.
+/// `Webview::paste` in the host page: a paste event carrying `text` and `image` (as a file named `image.<extension>`),
+/// made in the realm of the content frame (`active-frame`, upstream's pre/index.html) and dispatched at the element with
+/// the focus there, through open shadow roots; a script-made event has no default action, so the text is inserted when
+/// the page left the event alone. A bitmap, as a Windows screenshot comes, goes as a PNG, a format pages take.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn paste_text_script(text: &str) -> String {
-    let text = serde_json::to_string(text).expect("a string serializes");
+fn paste_script(text: Option<&str>, image: Option<&gpui::Image>) -> String {
+    use base64::Engine;
+    let text = serde_json::to_string(&text).expect("a string serializes");
+    let image = image.and_then(|image| {
+        let (format, bytes) = match image.format {
+            gpui::ImageFormat::Bmp => (gpui::ImageFormat::Png, png_from_bmp(&image.bytes)?),
+            format => (format, image.bytes.clone()),
+        };
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Some(json!({ "type": format.mime_type(), "name": format!("image.{}", format.extension()), "data": data }))
+    });
+    let image = serde_json::to_string(&image).expect("an image serializes");
     format!(
         r#"(() => {{
   const frame = document.getElementById('active-frame');
@@ -760,12 +772,27 @@ fn paste_text_script(text: &str) -> String {
   let target = w.document.activeElement || w.document.body;
   while (target.shadowRoot && target.shadowRoot.activeElement) target = target.shadowRoot.activeElement;
   const text = {text};
+  const image = {image};
   const data = new w.DataTransfer();
-  data.setData('text/plain', text);
+  if (text !== null) data.setData('text/plain', text);
+  if (image !== null) {{
+    const binary = w.atob(image.data);
+    const bytes = new w.Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+    data.items.add(new w.File([bytes], image.name, {{ type: image.type }}));
+  }}
   const pasted = target.dispatchEvent(new w.ClipboardEvent('paste', {{ clipboardData: data, bubbles: true, cancelable: true, composed: true }}));
-  if (pasted) w.document.execCommand('insertText', false, text);
+  if (pasted && text !== null) w.document.execCommand('insertText', false, text);
 }})()"#
     )
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn png_from_bmp(bytes: &[u8]) -> Option<Vec<u8>> {
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Bmp).ok()?;
+    let mut png = Vec::new();
+    image.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+    Some(png)
 }
 
 /// `Webview::restore_selection` in the host page.
@@ -936,9 +963,20 @@ mod tests {
     /// Windows' paste by script carries the clipboard's text, escaped, and inserts it only when the page left the event.
     #[test]
     fn the_paste_script_carries_the_text_escaped() {
-        let script = paste_text_script("a\"b\n</script>");
+        let script = paste_script(Some("a\"b\n</script>"), None);
         assert!(script.contains(r#"const text = "a\"b\n</script>";"#), "{script}");
-        assert!(script.contains("if (pasted) w.document.execCommand('insertText', false, text);"));
+        assert!(script.contains("const image = null;"), "{script}");
+        assert!(script.contains("if (pasted && text !== null) w.document.execCommand('insertText', false, text);"));
+    }
+
+    /// A screenshot, a bitmap on Windows' clipboard, goes to the page as a PNG file.
+    #[test]
+    fn the_paste_script_carries_a_bitmap_as_a_png() {
+        let mut bmp = Vec::new();
+        image::RgbImage::new(1, 1).write_to(&mut std::io::Cursor::new(&mut bmp), image::ImageFormat::Bmp).unwrap();
+        let script = paste_script(None, Some(&gpui::Image::from_bytes(gpui::ImageFormat::Bmp, bmp)));
+        assert!(script.contains("const text = null;"), "{script}");
+        assert!(script.contains(r#""type":"image/png","name":"image.png","data":"iVBORw0KGgo"#), "{script}");
     }
 
     #[test]
