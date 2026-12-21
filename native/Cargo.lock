@@ -312,6 +312,7 @@ dependencies = [
  "textmate",
  "treesitter",
  "ttf-parser",
+ "unicode-bidi",
  "url",
  "webkit2gtk",
  "webview2-com",

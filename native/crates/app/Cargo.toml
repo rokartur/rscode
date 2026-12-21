@@ -50,6 +50,7 @@ textmate = { path = "../textmate" }
 treesitter = { path = "../treesitter" }
 zed_extensions = { path = "../zed_extensions" }
 image = { version = "0.25", default-features = false, features = ["png"] }
+unicode-bidi = "0.3.18"
 url = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, Rgba, StyledText, Window, canvas, div, point, prelude::*, px};
+use gpui::{AnyElement, BoxShadow, Context, Div, FontWeight, Rgba, Window, canvas, div, point, prelude::*, px};
 use serde_json::{Value, json};
 
 use super::diff_editor_view::{char_ranges_with, diagonal_fill};
@@ -1763,7 +1763,7 @@ impl Workbench {
                 content = content.child(div().absolute().top_0().left(px(x)).w(px(1.)).h_full().bg(self.color("editorIndentGuide.background1")));
             }
             let highlights = model.document().tokens.highlights(&self.theme, &self.languages, &model.document().lines, index, tab_size);
-            content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(StyledText::new(expand_tabs(text, tab_size)).with_highlights(highlights)));
+            content = content.child(div().absolute().top_0().left_0().whitespace_nowrap().child(super::injected_text_view::code_text(expand_tabs(text, tab_size), highlights)));
         }
         div()
             .relative()
