@@ -4,6 +4,7 @@
 
 #[cfg(test)]
 mod tests;
+pub mod hide_state;
 
 use std::cmp::Ordering;
 use std::sync::LazyLock;
@@ -1574,8 +1575,14 @@ pub fn menu_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Context) 
 
 /// `menu_actions` of the groups `keep` takes, as `getActionBarActions` splits a toolbar's buttons from its `...`.
 pub fn menu_group_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Context, keep: impl Fn(&str) -> bool) -> Vec<MenuAction> {
+    menu_item_actions(registry, menu, context, |item| keep(&item.group))
+}
+
+/// `menu_group_actions` keeping the top-level items `keep` takes, as toolbar.ts adds a toolbar's hidden primary actions
+/// to its `...`; a submenu keeps all its items.
+pub fn menu_item_actions(registry: &[MenuItem], menu: MenuId, context: &dyn Context, keep: impl Fn(&MenuItem) -> bool) -> Vec<MenuAction> {
     let holds = |expr: &Option<Expr>| expr.as_ref().is_none_or(|expr| expr.evaluate(context));
-    let mut items: Vec<&MenuItem> = registry.iter().filter(|item| item.menu == menu && keep(&item.group) && holds(&item.when)).collect();
+    let mut items: Vec<&MenuItem> = registry.iter().filter(|item| item.menu == menu && keep(item) && holds(&item.when)).collect();
     items.sort_by(|a, b| compare_menu_items(a, b));
     let mut actions = Vec::new();
     let mut group: Option<&str> = None;

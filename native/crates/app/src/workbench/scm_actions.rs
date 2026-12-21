@@ -429,8 +429,19 @@ impl Workbench {
     /// nested.
     pub(super) fn more_actions_button(&self, id: &'static str, view: &'static str, menu: MenuId, context: crate::contextkey::KeyContext, args: Vec<Value>, foreground: Rgba, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let (click_context, click_args) = (context.clone(), args.clone());
+        let (hide_context, hide_args) = (context.clone(), args.clone());
         self.icon("ellipsis", 22., 16., foreground)
             .id(id)
+            // toolbar.ts: the "..." cannot be hidden, its context menu lists the toolbar's actions under a disabled "Hide".
+            .when(menu.hide_state_id().is_some(), |more| {
+                more.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |workbench, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        workbench.show_toolbar_hide_menu(menu, "navigation", None, &hide_context, event.position, hide_args.clone(), window, cx);
+                    }),
+                )
+            })
             .rounded(px(4.))
             .cursor_pointer()
             .hover(|icon| icon.bg(self.color("toolbar.hoverBackground")))
@@ -457,9 +468,9 @@ impl Workbench {
     }
 
     /// `getMenuActions(...).filter(group => group[0] !== excluded)`.
-    fn menu_actions_outside(&self, menu: MenuId, excluded: &str, context: &crate::contextkey::KeyContext) -> Vec<MenuAction> {
-        let registry: Vec<MenuItem> = self.menus.iter().filter(|item| item.menu != menu || item.group != excluded).cloned().collect();
-        menu_actions(&registry, menu, context)
+    pub(super) fn menu_actions_outside(&self, menu: MenuId, excluded: &str, context: &crate::contextkey::KeyContext) -> Vec<MenuAction> {
+        // toolbar.ts: the hidden commands of the excluded (primary) group move into "...".
+        self.toolbar_overflow_actions(menu, excluded, context)
     }
 
     /// `MenuId.SCMSourceControl` on a repository row: its context with the `config.` and `remoteName` keys the
