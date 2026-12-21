@@ -239,6 +239,14 @@ impl Offscreen {
             window.set_visual(Some(&visual));
         }
         window.set_app_paintable(true);
+        // An app-paintable window gets no background from GTK, so each draw starts from the pixels of the last one;
+        // the transparent page then lays its text over the text it drew before scrolling (rscode#1428). Clearing the
+        // clip (the damaged area) to transparent before WebKit paints is what GTK's own transparent windows do, and
+        // what Chromium's iframe compositor gives upstream for free.
+        window.connect_draw(|_, context| {
+            clear_clip(context);
+            glib::Propagation::Proceed
+        });
         window.add(&web);
         let view = Rc::new(Offscreen { web, window, state: RefCell::new(OffscreenState { zoom: 1., ..Default::default() }), order: RefCell::default() });
         view.follow_press_reports();
@@ -858,6 +866,15 @@ fn on_press(window: &mut Window, hitboxes: Rc<Vec<Hitbox>>, press: impl Fn(&Mous
 #[cfg(test)]
 mod press_tests;
 
+/// Clears what `context` may paint, its clip, to transparent: the start of each draw of the offscreen window
+/// (`Offscreen::new`), so a frame keeps none of the last one's pixels where the page is transparent.
+fn clear_clip(context: &gtk::cairo::Context) {
+    context.save().ok();
+    context.set_operator(gtk::cairo::Operator::Clear);
+    context.paint().ok();
+    context.restore().ok();
+}
+
 /// `region` (device pixels) of `surface` as straight-alpha BGRA rows into `out`, and their stride, when `surface` is an
 /// ARGB32 image surface holding all of `region`: its rows are copied straight out, without the paint, the surface and
 /// the copy a cairo readback costs per upload. Else none, for `Offscreen::read` to paint it.
@@ -1341,7 +1358,34 @@ mod tests {
     use gpui::{Modifiers, MouseButton};
     use gtk::gdk;
 
-    use super::{GdkPointer, OffscreenState, Pointer, ProxyAuth, authorize_proxy_client, gdk_pointer, is_own_connection, proxy_credentials, read_image, unpremultiply_bgra};
+    use super::{GdkPointer, OffscreenState, Pointer, ProxyAuth, authorize_proxy_client, clear_clip, gdk_pointer, is_own_connection, proxy_credentials, read_image, unpremultiply_bgra};
+
+    /// rscode#1428: the README of an extension piled each scroll's text over the last one's, because the offscreen
+    /// window's surface kept every earlier frame. A draw clears its clip to transparent and nothing outside it.
+    #[test]
+    fn a_draw_clears_last_frames_pixels_inside_its_clip_only() {
+        let mut image = gtk::cairo::ImageSurface::create(gtk::cairo::Format::ARgb32, 4, 2).unwrap();
+        {
+            let context = gtk::cairo::Context::new(&image).unwrap();
+            context.set_source_rgba(1., 0., 0., 1.);
+            context.paint().unwrap();
+            context.rectangle(0., 0., 2., 2.);
+            context.clip();
+            clear_clip(&context);
+            // Paint after the clear still lands: the context is left as it was.
+            context.set_source_rgba(0., 0., 1., 0.5);
+            context.rectangle(0., 0., 1., 1.);
+            context.fill().unwrap();
+        }
+        image.flush();
+        let stride = image.stride() as usize;
+        let data = image.data().unwrap();
+        let pixel = |x: usize, y: usize| <[u8; 4]>::try_from(&data[y * stride + x * 4..][..4]).unwrap();
+        assert_eq!(pixel(0, 0), [128, 0, 0, 128], "painted over the cleared clip with the source operator restored");
+        assert_eq!(pixel(1, 1), [0, 0, 0, 0], "last frame's pixel inside the clip");
+        assert_eq!(pixel(2, 0), [0, 0, 255, 255], "pixel outside the clip");
+        assert_eq!(pixel(3, 1), [0, 0, 255, 255]);
+    }
 
     #[test]
     fn unpremultiply_matches_the_division_for_every_alpha_and_channel() {
