@@ -76,11 +76,13 @@ fn init_gtk() -> bool {
 /// `wayland-0`), so message boxes can be transient for GPUI's window (`gpui_x_window`). On GNOME's Wayland, X11
 /// (Xwayland) comes first: Mutter cancels the selection of a client without the keyboard, and GTK then drops the
 /// contents `clipboard::sync` gave it before WebKit pastes them (rscode#864). Other compositors keep GDK's choice:
-/// wlroots refuses an X client the selection unless an X window has the focus, and GPUI's is a Wayland one.
+/// wlroots refuses an X client the selection unless an X window has the focus, and GPUI's is a Wayland one. Phosh and
+/// Budgie name GNOME too (`Phosh:GNOME`, `Budgie:GNOME`) but run on wlroots compositors.
 fn gdk_backends(compositor: &str, desktop: &str) -> Option<&'static str> {
+    let named = |name: &str| desktop.split(':').any(|entry| entry.eq_ignore_ascii_case(name));
     match compositor {
         "X11" => Some("x11"),
-        "Wayland" if desktop.split(':').any(|name| name.eq_ignore_ascii_case("GNOME")) => Some("x11,wayland"),
+        "Wayland" if named("GNOME") && !named("Phosh") && !named("Budgie") => Some("x11,wayland"),
         _ => None,
     }
 }
@@ -1422,7 +1424,7 @@ mod tests {
         assert_eq!(super::gdk_backends("X11", "KDE"), Some("x11"));
         assert_eq!(super::gdk_backends("Wayland", "GNOME"), Some("x11,wayland"));
         assert_eq!(super::gdk_backends("Wayland", "ubuntu:GNOME"), Some("x11,wayland"));
-        for desktop in ["KDE", "sway", ""] {
+        for desktop in ["KDE", "sway", "Phosh:GNOME", "Budgie:GNOME", ""] {
             assert_eq!(super::gdk_backends("Wayland", desktop), None);
         }
         assert_eq!(super::gdk_backends("headless", "GNOME"), None);
