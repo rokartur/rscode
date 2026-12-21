@@ -180,6 +180,8 @@ pub struct Grid {
     dragged: Option<usize>,
     /// `window.density.layout: compact` (layoutService.ts `isModernUICompact`): the cards meet without gaps.
     compact: bool,
+    /// `workbench.experimental.modernUI`: the floating card layout; without it the parts meet flush.
+    modern_ui: bool,
 }
 
 impl Grid {
@@ -253,7 +255,7 @@ impl Grid {
         }
         let (children, views) = row.into_iter().unzip();
         let root = Branch { split: SplitView::with_priorities(width, views), children };
-        let mut grid = Grid { root, arrangement, width, height, surroundings: Surroundings::default(), dragged: None, compact: false };
+        let mut grid = Grid { root, arrangement, width, height, surroundings: Surroundings::default(), dragged: None, compact: false, modern_ui: true };
         grid.refresh();
         grid
     }
@@ -274,6 +276,14 @@ impl Grid {
     pub fn set_compact(&mut self, compact: bool) {
         if self.compact != compact {
             self.compact = compact;
+            self.refresh();
+        }
+    }
+
+    /// `workbench.experimental.modernUI`: false lays the parts out flush, as the classic workbench does.
+    pub fn set_modern_ui(&mut self, modern_ui: bool) {
+        if self.modern_ui != modern_ui {
+            self.modern_ui = modern_ui;
             self.refresh();
         }
     }
@@ -339,7 +349,8 @@ impl Grid {
     /// meet without a gap, so the sash is splitview's own, centered on the boundary.
     pub fn sashes(&self) -> Vec<(Sash, SashState, [f32; 4])> {
         let mut sashes = Vec::new();
-        self.root.sashes(true, [0., 0., self.width, self.height], self.compact, &mut 0, &mut sashes);
+        let flush = !self.modern_ui || self.compact;
+        self.root.sashes(true, [0., 0., self.width, self.height], flush, &mut 0, &mut sashes);
         sashes
     }
 
@@ -396,6 +407,9 @@ impl Grid {
 
     /// activitybarPart.ts `floatingHorizontalGutter`: a right rail with no side bar before it adds the gap it needs.
     fn activity_bar_width(&self) -> f32 {
+        if !self.modern_ui {
+            return ACTIVITY_BAR_WIDTH;
+        }
         if self.compact {
             return COMPACT_ACTIVITY_BAR_WIDTH;
         }

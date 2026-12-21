@@ -148,6 +148,12 @@ impl QuickInputs {
 }
 
 impl Workbench {
+    /// quickInput.css `.quick-input-widget`: `cornerRadius.xLarge` (12px) in the base stylesheet,
+    /// modernUI roundedCorners.css `cornerRadius.large` (8px).
+    fn quick_input_radius(&self) -> f32 {
+        if self.modern_ui() { RADIUS } else { 12. }
+    }
+
     /// `QuickInputController.show`: the widget shows the input, hiding the one it showed before.
     pub fn show_quick_input(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         let inputs = &mut self.quick_inputs;
@@ -445,9 +451,9 @@ impl Workbench {
             .flex()
             .flex_col()
             // cornerRadius.large under Modern UI (roundedCorners.css).
-            .rounded(px(RADIUS))
+            .rounded(px(self.quick_input_radius()))
             .when(!frosted, |widget| widget.bg(self.color("quickInput.background")))
-            .when(frosted, |widget| widget.child(self.frosted_glass("quickInput.background", RADIUS)))
+            .when(frosted, |widget| widget.child(self.frosted_glass("quickInput.background", self.quick_input_radius())))
             .when(interactive, |widget| widget.child(self.quick_input_drag_tracker(cx)))
             .text_color(self.foreground_or("quickInput.foreground"))
             .when_some(self.theme.color("widget.border"), |widget, border| widget.border_1().border_color(border))
@@ -658,7 +664,7 @@ impl Workbench {
             .relative()
             .flex()
             .items_center()
-            .rounded_t(px(RADIUS))
+            .rounded_t(px(self.quick_input_radius()))
             .pt(px(2.))
             .bg(self.color("quickInputTitle.background"))
             .cursor_grab()
@@ -700,7 +706,7 @@ impl Workbench {
             .role(gpui::Role::Button)
             .when_some(tooltip, |item, text| item.aria_label(text.clone()).relative().child(self.hover_target(("quick-input-button-hover", handle as u64), HoverContent::Text(text), HoverOptions::quick_input())))
             .cursor_pointer()
-            .rounded(px(4.))
+            .rounded(px(self.action_radius()))
             .when(toggle == Some(true), |button| {
                 button.bg(self.color("inputOption.activeBackground")).border_1().border_color(self.color("inputOption.activeBorder"))
             })
@@ -805,21 +811,24 @@ impl Workbench {
         };
         let border = validation.or(focused.then(|| self.theme.color("focusBorder")).flatten()).or(self.theme.color("input.border"));
         let input_buttons: Vec<&Button> = input.buttons.iter().filter(|button| button.location == Some(3)).collect();
+        let modern = self.modern_ui();
         let count = input.can_select_many.then(|| {
-            div()
+            let badge = div()
                 .flex_none()
                 // .quick-input-count inherits the header's grab cursor.
                 .cursor_grab()
-                .mr(px(4.))
-                .px(px(4.))
-                .py(px(2.))
+                .mr(px(4.));
+            if modern {
                 // modernUI roundedCorners.css and fontRamp.css: a round badge in the 10px label ramp.
-                .rounded_full()
-                .text_size(px(10.))
-                .bg(self.color("badge.background"))
-                .text_color(self.color("badge.foreground"))
-                .when_some(self.theme.color("contrastBorder"), |badge, border| badge.border_1().border_color(border))
-                .child(crate::nls::localize_args("vs/platform/quickinput/browser/quickInputController#quickInput.countSelected", "{0} Selected", &[&input.checked_count().to_string()]))
+                badge.px(px(4.)).py(px(2.)).rounded_full().text_size(px(10.))
+            } else {
+                // quickInput.css `.quick-input-count .monaco-count-badge`: 2px 4px padding, 2px corners, 11px text.
+                badge.px(px(4.)).py(px(2.)).rounded(px(2.)).text_size(px(11.))
+            }
+            .bg(self.color("badge.background"))
+            .text_color(self.color("badge.foreground"))
+            .when_some(self.theme.color("contrastBorder"), |badge, border| badge.border_1().border_color(border))
+            .child(crate::nls::localize_args("vs/platform/quickinput/browser/quickInputController#quickInput.countSelected", "{0} Selected", &[&input.checked_count().to_string()]))
         });
         div()
             .flex_1()
@@ -828,7 +837,7 @@ impl Workbench {
             .h(px(25.))
             .flex()
             .items_center()
-            .rounded(px(4.))
+            .rounded(px(self.action_radius()))
             .border_1()
             .border_color(border.unwrap_or(rgba(0x00000000)))
             .bg(self.color("input.background"))
@@ -1041,9 +1050,11 @@ impl Workbench {
         // quickInput.ts `update`: with the input box hidden the list has the DOM focus, and quickInput.css outlines
         // its focused row 1px solid list.focusOutline, inside the row.
         let list_focused = input.hide_input && self.quick_inputs.focus.is_focused(window);
+        // modernUI roundedCorners.css gives list rows 4px; quickInput.css uses 3px.
+        let row_radius = if self.modern_ui() { 4. } else { 3. };
         let outline = match list_focused {
-            true => self.theme.color("list.focusOutline").filter(|_| focused).map(|color| div().absolute().inset_0().rounded(px(4.)).border_1().border_color(color)),
-            false => self.theme.color("contrastActiveBorder").filter(|_| focused).map(|color| div().absolute().inset_0().rounded(px(4.)).border_1().border_dashed().border_color(color)),
+            true => self.theme.color("list.focusOutline").filter(|_| focused).map(|color| div().absolute().inset_0().rounded(px(row_radius)).border_1().border_color(color)),
+            false => self.theme.color("contrastActiveBorder").filter(|_| focused).map(|color| div().absolute().inset_0().rounded(px(row_radius)).border_1().border_dashed().border_color(color)),
         };
         let header = row.header.clone();
         // quickInputList.ts `focusInsideSeparator`: the separator's buttons also show while an item of its section is active or under the pointer.
@@ -1056,7 +1067,7 @@ impl Workbench {
             .h(px(item_height(row)))
             // modernUI roundedCorners.css: list rows 4px, over quickInput.css's 3px.
             .cursor_pointer()
-            .rounded(px(4.))
+            .rounded(px(row_radius))
             .when_some(background, |row, background| row.bg(background))
             .when_some(foreground, |row, color| row.text_color(color))
             .child(entry)

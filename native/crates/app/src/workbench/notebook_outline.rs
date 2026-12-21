@@ -65,7 +65,7 @@ impl Workbench {
                 .items_center()
                 .cursor_pointer()
                 .mx(px(self.pane_row_inset()))
-                .rounded(px(4.))
+                .rounded(px(self.list_row_radius()))
                 .pl(px(11. + indent * row.depth as f32))
                 .when(!is_selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
                 .when(is_selected, |row| row.bg(selection).when_some(selection_foreground, |row, color| row.text_color(color)))

@@ -274,7 +274,7 @@ impl Workbench {
             .items_center()
             .mx(px(self.pane_row_inset()))
             .pl(px(4. + 8. * depth as f32))
-            .rounded(px(4.))
+            .rounded(px(self.list_row_radius()))
             .cursor_pointer()
             .whitespace_nowrap()
             .hover(|row| row.bg(self.color("list.hoverBackground")))

@@ -1017,7 +1017,7 @@ impl Workbench {
             // list.css rows: inset from the pane's edges with rounded corners, as the Explorer's; the tree has `hide-arrows`
             // (views.css: no twistie width), the indent measured against the reference with ui-pair.
             .mx(px(self.pane_row_inset()))
-            .rounded(px(4.))
+            .rounded(px(self.list_row_radius()))
             .pl(px(INDENT))
             .pr(px(12.))
             .flex()
@@ -1026,7 +1026,7 @@ impl Workbench {
             // list.css: a selected row keeps its selection background under the pointer.
             .when(!selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
             .when(selected, |row| row.bg(selection).when_some(selection_foreground, |row, foreground| row.text_color(foreground)))
-            .when_some(focus_outline, |row, outline| row.child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(outline)))
+            .when_some(focus_outline, |row, outline| row.child(div().absolute().inset_0().rounded(px(self.list_row_radius())).border_1().border_color(outline)))
     }
 }
 

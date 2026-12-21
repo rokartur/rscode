@@ -93,6 +93,8 @@ pub struct PaneView {
     split: SplitView,
     /// `Orientation.HORIZONTAL`: the panes side by side, sized by width.
     horizontal: bool,
+    /// `--pane-header-size`: 28px under Modern UI, paneview.ts's 22px otherwise.
+    header_size: f32,
 }
 
 /// The descriptors' `weight`, 20 where they set none.
@@ -116,10 +118,10 @@ fn default_body_limits(horizontal: bool) -> (f32, f32) {
 }
 
 /// paneview.ts `minimumSize` and `maximumSize`: the header and, while expanded, the body's limits.
-fn size_limits(expanded: bool, (minimum, maximum): (f32, f32)) -> (f32, f32) {
+fn size_limits(header_size: f32, expanded: bool, (minimum, maximum): (f32, f32)) -> (f32, f32) {
     match expanded {
-        true => (HEADER_SIZE + minimum, HEADER_SIZE + maximum),
-        false => (HEADER_SIZE, HEADER_SIZE),
+        true => (header_size + minimum, header_size + maximum),
+        false => (header_size, header_size),
     }
 }
 
@@ -127,8 +129,13 @@ impl PaneView {
     /// `addPanes` at their minimum sizes, the first layout, then `restoreViewSizes` (`restore_sizes`). The pane view's
     /// height and its bottom gap are the container's.
     pub fn new(height: f32, bottom_gap: f32, panes: &[(&'static str, bool, Option<f32>)], horizontal: bool) -> Self {
+        Self::with_header_size(height, bottom_gap, panes, horizontal, HEADER_SIZE)
+    }
+
+    /// `PaneView` with the workbench's pane header size (22px classic, 28px Modern UI).
+    pub fn with_header_size(height: f32, bottom_gap: f32, panes: &[(&'static str, bool, Option<f32>)], horizontal: bool, header_size: f32) -> Self {
         let views = panes.iter().map(|&(_, expanded, _)| {
-            let (minimum, maximum) = size_limits(expanded, default_body_limits(horizontal));
+            let (minimum, maximum) = size_limits(header_size, expanded, default_body_limits(horizontal));
             View::new(minimum, minimum, maximum)
         });
         let mut split = SplitView::new(height, views.collect());
@@ -140,6 +147,7 @@ impl PaneView {
             body_limits: vec![default_body_limits(horizontal); panes.len()],
             split,
             horizontal,
+            header_size,
         };
         let sizes: Vec<_> = panes.iter().map(|&(_, _, size)| size).collect();
         pane_view.restore_sizes(height + bottom_gap, &sizes);
@@ -190,7 +198,7 @@ impl PaneView {
             return false;
         }
         self.expanded[index] = expanded;
-        let (minimum, maximum) = size_limits(expanded, self.body_limits[index]);
+        let (minimum, maximum) = size_limits(self.header_size, expanded, self.body_limits[index]);
         self.split.set_limits(index, minimum, maximum);
         let current = self.split.sizes()[index];
         let size = if expanded { self.expanded_sizes[index].unwrap_or(current) } else { current };
@@ -219,7 +227,7 @@ impl PaneView {
             return;
         }
         self.body_limits[index] = (minimum, maximum);
-        let (pane_minimum, pane_maximum) = size_limits(self.expanded[index], (minimum, maximum));
+        let (pane_minimum, pane_maximum) = size_limits(self.header_size, self.expanded[index], (minimum, maximum));
         self.split.set_limits(index, pane_minimum, pane_maximum);
         self.split.resize_view(index, self.split.sizes()[index]);
         self.remember_expanded_sizes();
@@ -310,21 +318,27 @@ pub(super) struct DraggedPane {
     width: f32,
     background: Rgba,
     foreground: Rgba,
+    header_size: f32,
+    classic: bool,
 }
 
 impl Render for DraggedPane {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .w(px(self.width))
-            .h(px(HEADER_SIZE))
-            .pl(px(4.))
+            .h(px(self.header_size))
+            .when(!self.classic, |pane| pane.pl(px(4.)).rounded(px(4.)))
             .flex()
             .items_center()
-            .rounded(px(4.))
             .bg(self.background)
             .text_color(self.foreground)
             .child(div().size(px(16.)).mx(px(2.)).flex().items_center().justify_center().child(svg().external_path(self.chevron.clone()).size(px(16.)).text_color(self.foreground)))
-            .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(self.title.clone()))
+            .child(
+                div()
+                    .text_size(px(if self.classic { 11. } else { 12. }))
+                    .font_weight(if self.classic { FontWeight::BOLD } else { FontWeight::SEMIBOLD })
+                    .child(self.title.clone()),
+            )
     }
 }
 
@@ -351,6 +365,9 @@ impl Workbench {
 
     /// viewPaneContainer.ts `layout`: only a panel keeps a gap below its last pane; side bars use their full height.
     fn pane_view_bottom_gap(&self, container: PaneContainer) -> f32 {
+        if !self.modern_ui() {
+            return 0.;
+        }
         match self.container_location(container.container_id()) {
             super::layout::Part::Panel if self.compact_density() => COMPACT_BOTTOM_GAP,
             super::layout::Part::Panel => BOTTOM_GAP,
@@ -361,8 +378,9 @@ impl Workbench {
     /// The containers' pane views at the side bar's height less the card's borders, the composite title and the
     /// compact activity bar.
     pub(super) fn layout_view_panes(&mut self, side_bar_height: f32, cx: &mut Context<Self>) {
-        let compact = if self.compact_activity_bar_location().is_some() { 32. } else { 0. };
-        let height = side_bar_height - 2. - 32. - compact;
+        let compact = if self.compact_activity_bar_location().is_some() { self.part_title_height() } else { 0. };
+        let borders = if self.modern_ui() { 2. } else { 0. };
+        let height = side_bar_height - borders - self.part_title_height() - compact;
         self.layout_container_panes(height, cx);
     }
 
@@ -471,6 +489,7 @@ impl Workbench {
         let order = |id: &str| global_state.iter().find(|view| view["id"] == id).and_then(|view| view["order"].as_f64());
         descriptors.sort_by(|a, b| order(a.0).unwrap_or(f64::MAX).total_cmp(&order(b.0).unwrap_or(f64::MAX)));
         let bottom_gap = self.pane_view_bottom_gap(container);
+        let header_size = self.pane_header_size();
         let panes = self.panes_mut(container);
         panes.stored_sizes.clear();
         let mut pane_states = Vec::new();
@@ -482,7 +501,7 @@ impl Workbench {
             }
             pane_states.push((id, !state["collapsed"].as_bool().unwrap_or(collapsed_by_default), size));
         }
-        panes.view = Some(PaneView::new(height, bottom_gap, &pane_states, horizontal));
+        panes.view = Some(PaneView::with_header_size(height, bottom_gap, &pane_states, horizontal, header_size));
         true
     }
 
@@ -841,10 +860,18 @@ impl Workbench {
         let actions = actions.filter(|_| expanded && (show_actions || self.pane_hovered(container, id, window)));
         let has_actions = actions.is_some();
         let foreground = self.foreground_or("sideBarSectionHeader.foreground");
-        // modernUI paneHeaders.css: in the panel the header takes the panel's background and separator colors.
+        let modern = self.modern_ui();
+        let header_size = self.pane_header_size();
+        // modernUI paneHeaders.css: in the panel the header takes the panel's background and separator colors;
+        // without Modern UI the header keeps its section header background.
         let in_panel = self.container_location(container.container_id()) == super::layout::Part::Panel;
-        // paneHeaders.css: a side bar's headers keep the theme's sideBar.background under a modernSideBar.background.
-        let background = self.theme.color(if in_panel { "panel.background" } else { "sideBar.background" }).unwrap_or(gpui::transparent_black().into());
+        let background = if modern {
+            self.theme.color(if in_panel { "panel.background" } else { "sideBar.background" })
+        } else {
+            self.theme.color(if in_panel { "panelSectionHeader.background" } else { "sideBarSectionHeader.background" })
+                .or_else(|| self.theme.color(if in_panel { "panel.background" } else { "sideBar.background" }))
+        }
+        .unwrap_or(gpui::transparent_black().into());
         let horizontal = self.panes(container).view.as_ref().is_some_and(PaneView::is_horizontal);
         // paneview.ts `style`: side by side the border is the pane's left one, not the header's top one.
         let border = match in_panel {
@@ -860,9 +887,11 @@ impl Workbench {
             title: title.to_string(),
             chevron: self.app_root.join("node_modules/@vscode/codicons/src/icons").join(format!("{chevron}.svg")).to_string_lossy().into_owned(),
             // The side bar part less the card's borders and the header's margins.
-            width: self.part_grid.grid.as_ref().map_or(0., |grid| grid.size(super::layout::Part::SideBar)) - 10.,
+            width: self.part_grid.grid.as_ref().map_or(0., |grid| grid.size(super::layout::Part::SideBar)) - if modern { 10. } else { 0. },
             background,
             foreground,
+            header_size,
+            classic: !modern,
         };
         // paneview.css: a strip narrower than the header and its margins shrinks the header, as a flex item.
         div().flex_none().when(column, |header| header.h_full().flex().flex_shrink(1.).min_w_0()).child(
@@ -871,41 +900,48 @@ impl Workbench {
                 .debug_selector(move || format!("pane-header-{id}"))
                 .track_focus(focus)
                 .relative()
-                .h(px(HEADER_SIZE))
-                .when(column, |header| header.h_full().w(px(HEADER_SIZE)).min_w_0().flex_col().pt(px(2.)))
+                .h(px(header_size))
+                .when(column, |header| header.h_full().w(px(header_size)).min_w_0().flex_col().pt(px(2.)))
                 // paneview.css: .pane-header is cursor: pointer.
                 .cursor_pointer()
-                .mx(px(4.))
-                .pl(px(4.))
+                .when(modern, |header| header.mx(px(4.)).pl(px(4.)).rounded(px(4.)).hover(|header| header.bg(self.color("list.hoverBackground"))))
                 .flex()
                 .items_center()
-                .rounded(px(4.))
                 .bg(background)
-                .hover(|header| header.bg(self.color("list.hoverBackground")))
                 .text_color(foreground)
-                .when_some(border, |header, border| header.child(div().absolute().top_0().left(px(4.)).right(px(4.)).h(px(1.)).bg(border)))
+                .when_some(border, |header, border| {
+                    let inset = if modern { 4. } else { 0. };
+                    header.child(div().absolute().top_0().left(px(inset)).right(px(inset)).h(px(1.)).bg(border))
+                })
                 // paneviewlet.css: the view's progress bar 20px into its pane, over the header's bottom.
                 .children(self.scoped_progress_bar(id).map(|bar| bar.bottom_0()))
                 .child(self.icon(chevron, 16., 16., foreground).mx(px(2.)).when(column, |chevron| chevron.flex_none().mb(px(2.))))
                 // paneviewlet.css `.pane.horizontal:not(.expanded)`: the view's `containerIcon` under the chevron, no title.
                 .when(column, |header| header.child(self.icon(self.view_container_icon(id), 16., 16., foreground).flex_none().mt(px(4.)).debug_selector(move || format!("pane-icon-{id}"))))
                 // paneviewlet.css: the title ellipsizes to make room for the actions ("Gr..." beside Graph's).
-                .when(!column, |header| header.child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(self.view_header_text(&title, id == FILE_VIEW))))
+                .when(!column, |header| {
+                    let title = div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(self.view_header_text(&title, id == FILE_VIEW && modern));
+                    header.child(if modern {
+                        title.text_size(px(12.)).font_weight(FontWeight::SEMIBOLD)
+                    } else {
+                        title.text_size(px(11.)).font_weight(FontWeight::BOLD)
+                    })
+                })
                 // paneviewlet.css `.pane-header .description`: 10px after the title, normal weight, only while expanded.
                 .when(id == OPEN_EDITORS_VIEW, |header| header.children(self.open_editors_dirty_badge(cx)))
                 .when(id == BREAKPOINTS_VIEW, |header| header.children(self.breakpoints_hint()))
                 .children(description.filter(|_| expanded).map(|description| {
-                    div().ml(px(10.)).text_size(px(12.)).text_color(self.color("panelTitle.inactiveForeground")).overflow_hidden().whitespace_nowrap().child(description)
+                    div().ml(px(10.)).text_size(px(if modern { 12. } else { 11. })).text_color(self.color("panelTitle.inactiveForeground")).overflow_hidden().whitespace_nowrap().child(description)
                 }))
                 .when(id == SCM_HISTORY_VIEW, |header| header.children(self.scm_graph_outdated_badge()))
                 .children(actions.map(|actions| {
-                    let bar = div().flex_none().ml_auto().mr(px(4.)).debug_selector(move || format!("pane-actions-{id}")).child(actions);
+                    let bar = div().flex_none().ml_auto().mr(px(if modern { 4. } else { 8. })).debug_selector(move || format!("pane-actions-{id}")).child(actions);
                     self.action_bar(id, false, bar, cx)
                 }))
                 // extensionsViews.ts `renderHeader`: the count badge after the actions, at the right end.
                 .when(container == PaneContainer::Extensions, |header| header.children(self.extensions_view_badge(id).map(|badge| badge.when(!has_actions, |badge| badge.ml_auto()))))
                 .when(id == FILE_VIEW, |header| header.child(self.explorer_title_actions(window, cx)))
-                .when(focused && self.panes(container).pointer_focused != Some(id), |header| header.child(div().absolute().inset(px(1.)).rounded(px(3.)).border_1().border_color(self.color("focusBorder"))))
+                .when(focused && self.panes(container).pointer_focused != Some(id), |header| header.child(div().absolute().inset(px(1.)).rounded(px(if modern { 3. } else { 0. })).border_1().border_color(self.color("focusBorder"))))
                 .on_click(cx.listener(move |workbench, event: &gpui::ClickEvent, window, cx| {
                     let panes = workbench.panes_mut(container);
                     panes.pointer_focused = (!event.is_keyboard()).then_some(id);

@@ -174,9 +174,9 @@ impl Workbench {
             .h(px(ROW_HEIGHT))
             .flex_none()
             .flex()
-            // The modern list's rows sit in from the view's edges, their cells keep the header's widths.
+            // The list's rows sit in from the view's edges, their cells keep the header's widths.
             .mx(px(self.pane_row_inset()))
-            .rounded(px(4.))
+            .rounded(px(self.list_row_radius()))
             .overflow_hidden()
             .cursor_pointer()
             .hover(|row| row.bg(self.color("list.hoverBackground")))

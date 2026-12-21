@@ -569,11 +569,11 @@ impl Workbench {
             .flex()
             .items_center()
             .relative()
-            .rounded(px(4.))
+            .rounded(px(self.list_row_radius()))
             .cursor_pointer()
             .when(!selected, |row| row.hover(move |row| row.bg(hover)))
             .when(selected, |row| row.bg(selection))
-            .when_some(focus_outline, |row, outline| row.child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(outline)))
+            .when_some(focus_outline, |row, outline| row.child(div().absolute().inset_0().rounded(px(self.list_row_radius())).border_1().border_color(outline)))
             .child(match expandable {
                 true => self.icon(if expanded { "chevron-down" } else { "chevron-right" }, 16., 16., twistie_color),
                 false => div().w(px(16.)).flex_none(),

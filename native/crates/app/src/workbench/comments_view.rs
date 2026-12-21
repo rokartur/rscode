@@ -481,7 +481,7 @@ impl Workbench {
             .flex()
             .items_center()
             .mx(px(self.pane_row_inset()))
-            .rounded(px(4.))
+            .rounded(px(self.list_row_radius()))
             .pl(px(11.))
             .cursor_pointer();
         self.list_row_selection(row, selected, selected, tree_focused)
@@ -549,7 +549,7 @@ impl Workbench {
                 .child(div().flex_none().pr(px(5.)).opacity(0.8).child("\u{b7}"))
                 .children(timestamp(last, now).map(|time| div().text_size(px(11.7)).opacity(0.8).child(time)))
         });
-        let row = div().id(row_id.clone()).group(row_id).flex_none().mx(px(self.pane_row_inset())).rounded(px(4.)).pl(px(38.)).cursor_pointer();
+        let row = div().id(row_id.clone()).group(row_id).flex_none().mx(px(self.pane_row_inset())).rounded(px(self.list_row_radius())).pl(px(38.)).cursor_pointer();
         self.list_row_selection(row, selected, selected, tree_focused)
             .child(first_line)
             .children(replies)

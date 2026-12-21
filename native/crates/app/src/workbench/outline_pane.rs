@@ -324,14 +324,14 @@ impl Workbench {
             .items_center()
             .cursor_pointer()
             .mx(px(self.pane_row_inset()))
-            .rounded(px(4.))
+            .rounded(px(self.list_row_radius()))
             // monaco-tl-twistie: 3px row inset and 8px base indent, then the indent per level. Its box is 16px and 6px
             // padding-right, drawn translateX(3px), so the contents start 3px after the drawn chevron.
             .pl(px(11. + indent * row.depth as f32))
             .when(!selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
             .when(selected, |row| row.bg(selection).when_some(selection_foreground, |row, color| row.text_color(color)))
             .when_some(focus_background, |row, color| row.bg(color))
-            .when_some(focus_outline, |row, color| row.child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(color)))
+            .when_some(focus_outline, |row, color| row.child(div().absolute().inset_0().rounded(px(self.list_row_radius())).border_1().border_color(color)))
             .child(twistie)
             .child(content.debug_selector(move || format!("outline-row-contents-{index}")).ml(px(3.)).flex_1().min_w_0().flex().items_center())
             .on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.outline_row_clicked(&clicked, event.click_count() > 1, window, cx)))

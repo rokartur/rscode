@@ -1061,21 +1061,40 @@ impl Workbench {
             Some(count) => format!("{name} ({count})"),
             None => name.to_string(),
         };
+        let modern = self.modern_ui();
         let tab = |id: &'static str, title: String, checked: bool| {
-            let (background, foreground) = match checked {
-                true => (Some(self.color("modernTab.activeBackground")), self.foreground_or("modernTab.activeForeground")),
-                false => (None, self.color("foreground")),
-            };
+            if modern {
+                let (background, foreground) = match checked {
+                    true => (Some(self.color("modernTab.activeBackground")), self.foreground_or("modernTab.activeForeground")),
+                    false => (None, self.color("foreground")),
+                };
+                return div()
+                    .id(id)
+                    .mr(px(4.))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(foreground)
+                    .when_some(background, |tab, background| tab.bg(background))
+                    .when(!checked, |tab| tab.opacity(0.9).cursor_pointer().hover(|tab| tab.opacity(1.).bg(self.color("modernTab.hoverBackground"))))
+                    .child(title);
+            }
+            // settingsEditor2.css `.settings-tabs-widget .action-label`: square bottom-border tabs, 7px top and 6.5px
+            // bottom padding, 8px sides, 13px text; the checked one underlines in `settings.headerForeground`.
+            let underline = if checked { self.color("settings.headerForeground") } else { gpui::transparent_black().into() };
             div()
                 .id(id)
                 .mr(px(4.))
                 .px(px(8.))
-                .py(px(2.))
-                .rounded(px(4.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(foreground)
-                .when_some(background, |tab, background| tab.bg(background))
-                .when(!checked, |tab| tab.opacity(0.9).cursor_pointer().hover(|tab| tab.opacity(1.).bg(self.color("modernTab.hoverBackground"))))
+                .pt(px(7.))
+                .pb(px(6.5))
+                .border_b_1()
+                .border_color(underline)
+                .text_size(px(13.))
+                .text_color(if checked { self.color("settings.headerForeground") } else { self.color("foreground") })
+                .when(!checked, |tab| tab.opacity(0.9).cursor_pointer().hover(|tab| tab.opacity(1.)))
+                .when(checked, |tab| tab.opacity(1.))
                 .child(title)
         };
         div()
@@ -1382,7 +1401,7 @@ impl Workbench {
             .pt(px(11.))
             .px(px(13.))
             .pb(px(if is_bool || is_list { 25. } else { 17. }))
-            .rounded(px(6.))
+            .rounded(px(if self.modern_ui() { 6. } else { 0. }))
             .border_1()
             .border_color(if focused { self.color("settings.focusedRowBorder") } else { transparent() })
             .when(focused, |contents| contents.bg(self.color("settings.focusedRowBackground")))

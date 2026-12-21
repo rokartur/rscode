@@ -2738,6 +2738,7 @@ impl Workbench {
                     _ => "├",
                 };
                 let active = Some(id) == active_id;
+                let modern = self.modern_ui();
                 let row = div()
                     .id(("terminal-tab", id as usize))
                     .relative()
@@ -2747,14 +2748,14 @@ impl Workbench {
                     .flex()
                     .items_center()
                     .mx(px(self.pane_row_inset()))
-                    .rounded(px(4.))
+                    .when(modern, |row| row.rounded(px(4.)))
                     .text_size(px(13.))
                     .cursor_pointer()
                     .text_color(foreground)
                     .when(active, |row| row.bg(self.color("list.inactiveSelectionBackground")).text_color(self.foreground_or("list.inactiveSelectionForeground")))
                     .when(!active, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
-                    // `.is-active::before`, cut by the row's rounded corners.
-                    .when(active, |row| row.child(div().absolute().inset_0().rounded(px(4.)).border_l_1().border_color(self.color("terminal.tab.activeBorder"))))
+                    // `.is-active::before`, cut by the row's rounded corners under Modern UI.
+                    .when(active, |row| row.child(div().absolute().inset_0().when(modern, |line| line.rounded(px(4.))).border_l_1().border_color(self.color("terminal.tab.activeBorder"))))
                     // terminalTabsList.ts labels the tab `${prefix}$(icon) title`, one line of text: spaces, not a gap, around the icon.
                     .when(!prefix.is_empty(), |row| row.child(div().debug_selector(|| "terminal-tab-prefix".into()).flex_none().whitespace_nowrap().child(format!("{prefix} "))))
                     .map(|row| {
@@ -2768,7 +2769,7 @@ impl Workbench {
                         }
                         let description = self.terminal_description(instance);
                         // modernUI tabs.css: a .terminal-tabs-entry with text is padded 8px, not terminal.css's 10px.
-                        row.px(px(8.))
+                        row.px(px(if modern { 8. } else { 10. }))
                             .child(self.terminal_instance_icon(instance, foreground).debug_selector(|| "terminal-tab-icon".into()))
                             .child(
                                 // iconlabel.css `.label-description`: margin-left .5em, opacity .7, font-size .9em.

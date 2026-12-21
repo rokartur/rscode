@@ -25,8 +25,6 @@ pub(super) const OVERFLOW_ITEM: &str = "additionalComposites.action";
 /// paneCompositePart.ts `ACTIVE_PANEL_SETTINGS_KEY` of the panel and of the secondary side bar, in workspace storage.
 const ACTIVE_PANEL_KEY: &str = "workbench.panelpart.activepanelid";
 const ACTIVE_AUXILIARY_BAR_KEY: &str = "workbench.auxiliarybar.activepanelid";
-/// The composite title's height (`--vscode-workbench-titleHeight` of a pane composite part).
-const TITLE_HEIGHT: f32 = 32.;
 /// connectedPaneTabs.css `.action-item.icon`: `spacing-size360`.
 pub(super) const ICON_TAB_WIDTH: f32 = 36.;
 /// views.css `.viewpane-filter-container` `max-width` in a panel title.
@@ -121,6 +119,8 @@ pub(super) struct DraggedComposite {
     pub icon: Option<super::view_containers::IconSvg>,
     pub foreground: Rgba,
     pub background: Rgba,
+    pub(super) title_height: f32,
+    pub(super) classic: bool,
 }
 
 impl Render for DraggedComposite {
@@ -128,7 +128,17 @@ impl Render for DraggedComposite {
         if let Some(icon) = &self.icon {
             return div().debug_selector(|| "dragged-composite-icon".into()).size(px(36.)).flex().items_center().justify_center().opacity(0.8).child(icon.mask().size(px(24.)).text_color(self.foreground));
         }
-        div().h(px(TITLE_HEIGHT)).px(px(16.)).flex().items_center().text_size(px(13.)).text_color(self.foreground).bg(self.background).opacity(0.8).child(self.label.clone())
+        div()
+            .h(px(self.title_height))
+            .px(px(if self.classic { 10. } else { 16. }))
+            .flex()
+            .items_center()
+            .text_size(px(if self.classic { 11. } else { 13. }))
+            .font_weight(if self.classic { gpui::FontWeight::NORMAL } else { gpui::FontWeight::NORMAL })
+            .text_color(self.foreground)
+            .bg(self.background)
+            .opacity(0.8)
+            .child(self.label.clone())
     }
 }
 
@@ -572,11 +582,17 @@ impl Workbench {
 
     /// The header or footer composite bar: the side bar's compact activity bar strip with the part's icon tabs.
     fn icon_composite_strip(&self, part: Part, tabs: Vec<AnyElement>, footer: bool, cx: &mut Context<Self>) -> Div {
-        let line = div().absolute().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border(part));
+        let height = self.part_title_height();
+        let border = if self.modern_ui() {
+            self.connected_pane_tab_border(part)
+        } else {
+            self.theme.color("sideBarActivityBarTop.border").or_else(|| self.theme.color("sideBarSectionHeader.border")).unwrap_or(gpui::transparent_black().into())
+        };
+        let line = div().absolute().left_0().right_0().h(px(1.)).bg(border);
         let line = if footer { line.top_0() } else { line.bottom_0() };
         let strip = div()
             .relative()
-            .h(px(TITLE_HEIGHT))
+            .h(px(height))
             .flex_none()
             .flex()
             .bg(self.tab_strip_background())
@@ -590,22 +606,27 @@ impl Workbench {
     /// colored as the activity bar on top (`activityBarTop.*`).
     fn icon_composite_tab(&self, tab: &CompositeTab, active: bool, first: bool, footer: bool, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = tab.id;
+        let height = self.part_title_height();
+        let modern = self.modern_ui();
         let color = if active { self.color("activityBarTop.foreground") } else { self.color("activityBarTop.inactiveForeground") };
-        let hover_color = if active { color } else { self.foreground_or("modernTab.hoverForeground") };
+        let hover_color = if active { color } else { self.foreground_or(if modern { "modernTab.hoverForeground" } else { "activityBarTop.foreground" }) };
         let hover_group = SharedString::from(super::ACTIVITY_ITEM_GROUP);
-        let dragged = DraggedComposite { id, label: tab.title.into(), icon: Some(self.compact_activity_drag_icon(id)), foreground: color, background: self.color("sideBar.background") };
+        let dragged = DraggedComposite { id, label: tab.title.into(), icon: Some(self.compact_activity_drag_icon(id)), foreground: color, background: self.color("sideBar.background"), title_height: height, classic: !modern };
         div()
             .id(id)
             .debug_selector(move || id.to_owned())
             .relative()
-            .h(px(TITLE_HEIGHT))
-            .w(px(ICON_TAB_WIDTH))
+            .h(px(height))
+            .w(px(if modern { ICON_TAB_WIDTH } else { 42. }))
             .flex_none()
             .cursor_pointer()
             .group(hover_group.clone())
-            .when(active, |item| item.child(self.connected_pane_tab_fill(first, footer, Part::AuxiliaryBar)))
-            .when(!active, |item| item.child(self.inactive_pane_tab_hover(&hover_group, true)))
-            .child(self.compact_activity_icon(id, color, hover_color).h(px(TITLE_HEIGHT)))
+            .when(active, |item| match modern {
+                true => item.child(self.connected_pane_tab_fill(first, footer, Part::AuxiliaryBar)),
+                false => item.bg(self.color("activityBarTop.activeBackground")),
+            })
+            .when(!active && modern, |item| item.child(self.inactive_pane_tab_hover(&hover_group, true)))
+            .child(self.compact_activity_icon(id, color, hover_color).h(px(height)))
             .child(self.panel_tab_hover(tab, window))
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .on_click(cx.listener(move |workbench, _, window, cx| match workbench.panel.views.iter().find(|view| view.id == id) {
@@ -618,15 +639,24 @@ impl Workbench {
     /// bar's, and the title actions.
     fn icon_bar_title(&self, part: Part, label: Option<String>, view_actions: Option<(&'static str, AnyElement)>, actions: Vec<GlobalAction>, drop_feedback: bool, cx: &mut Context<Self>) -> Div {
         let background = if drop_feedback { self.color("editorGroup.dropBackground") } else { self.color("sideBar.background") };
+        let modern = self.modern_ui();
+        let height = self.part_title_height();
         let (view_actions, global_actions) = self.pane_composite_actions(part, view_actions, actions, cx);
-        let label = label.map(|label| div().min_w_0().truncate().pl(px(8.)).line_height(px(TITLE_HEIGHT)).text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(label));
+        let label = label.map(|label| {
+            let label = div().min_w_0().truncate().pl(px(if modern { 8. } else { 12. })).line_height(px(height)).text_color(self.foreground_or("sideBarTitle.foreground")).child(label);
+            if modern {
+                label.text_size(px(12.)).font_weight(gpui::FontWeight::SEMIBOLD)
+            } else {
+                label.text_size(px(11.)).font_weight(gpui::FontWeight::NORMAL)
+            }
+        });
         div()
             .relative()
-            .h(px(TITLE_HEIGHT))
+            .h(px(height))
             .flex_none()
             .flex()
             .items_center()
-            .px(px(4.))
+            .px(px(if modern { 4. } else { 8. }))
             .bg(background)
             .debug_selector(|| "pane-composite-title".into())
             .children(label)
@@ -687,6 +717,9 @@ impl Workbench {
 
     fn pane_composite_card(&self, part: Part, background: &str) -> Div {
         let card = div().flex_1().min_w_0().flex().flex_col().overflow_hidden().border_1().bg(self.color(background));
+        if !self.modern_ui() {
+            return card.border_color(gpui::transparent_black());
+        }
         if !self.compact_density() {
             return card.rounded(px(8.)).border_color(self.color(if part == Part::Panel { "surface.border" } else { self.theme.side_bar_card_border() }));
         }
@@ -698,6 +731,8 @@ impl Workbench {
     /// title actions, a separator (actionbar.css `.separator`) and the global actions on the right: three tab stops.
     fn pane_composite_title(&self, part: Part, tabs: Vec<AnyElement>, view_actions: Option<(&'static str, AnyElement)>, actions: Vec<GlobalAction>, drop_feedback: bool, cx: &mut Context<Self>) -> Div {
         let tabs_bar = title_bars(part)[0];
+        let modern = self.modern_ui();
+        let height = self.part_title_height();
         let bottom_line = div().absolute().bottom_0().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border(part));
         let bar = self.composite_bar(part);
         let background = if drop_feedback { self.color("editorGroup.dropBackground") } else { self.tab_strip_background() };
@@ -709,17 +744,18 @@ impl Workbench {
         let tab_bar = self.action_bar(tabs_bar, false, div().h_full().flex().when(grows, |bar| bar.flex_1()).children(tabs), cx);
         div()
             .relative()
-            .h(px(TITLE_HEIGHT))
+            .h(px(height))
             .flex_none()
             .flex()
-            .pr(px(4.))
+            .pr(px(if modern { 4. } else { 8. }))
+            .when(!modern, |title| title.pl(px(8.)))
             .bg(background)
             .debug_selector(|| "pane-composite-title".into())
             .on_mouse_down(MouseButton::Right, cx.listener(move |workbench, event: &MouseDownEvent, window, cx| workbench.show_bar_context_menu(part, event.position, window, cx)))
             // connectedPaneTabs.css: the title inherits the part's 8px radius inside its 1px border, which leaves a
             // dark sliver between the two arcs; the card clips at its border box (overflow-clip-margin), not tighter.
-            .when(!self.compact_density(), |title| title.rounded_t(px(8.)))
-            .child(bottom_line)
+            .when(modern && !self.compact_density(), |title| title.rounded_t(px(8.)))
+            .when(modern, |title| title.child(bottom_line))
             .child(size_tracker(bar.title_bounds.clone()))
             .child(self.with_bar_end_drop(tabs_bar, tab_bar, part, cx))
             .child(view_actions)
@@ -740,7 +776,7 @@ impl Workbench {
         });
         let global_actions = div().relative().flex_none().h_full().flex().items_center().child(size_tracker(bar.global_actions_bounds.clone())).child(self.action_bar(global_bar, false, div().flex().items_center().gap(px(4.)).children(actions.into_iter().map(|(icon, title, command, toggled)| {
                 let toggled_background = self.theme.color("actionBar.toggledBackground").unwrap_or(self.color("inputOption.activeBackground"));
-                let action = self.icon(icon, 22., 16., foreground).id(command).debug_selector(move || command.to_owned()).rounded(px(4.)).cursor_pointer().when(toggled, |action| action.bg(toggled_background)).child(self.action_hover(title, command, HoverOptions::managed())).on_click(cx.listener(
+                let action = self.icon(icon, 22., 16., foreground).id(command).debug_selector(move || command.to_owned()).rounded(px(self.action_radius())).cursor_pointer().when(toggled, |action| action.bg(toggled_background)).child(self.action_hover(title, command, HoverOptions::managed())).on_click(cx.listener(
                     move |workbench, _, window, cx| {
                         workbench.execute_command(command, Vec::new(), window, cx);
                     },
@@ -754,13 +790,15 @@ impl Workbench {
     /// the content. Its width is the fractional one Chromium lays out: GPUI rounds a text element's width up, which
     /// made the Problems tab with its badge 2px wider than the reference's.
     fn panel_tab(&self, view: &CompositeTab, active: bool, first: bool, divider: bool, part: Part, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let modern = self.modern_ui();
+        let height = self.part_title_height();
         let background = if part == Part::AuxiliaryBar { "sideBar.background" } else { "panel.background" };
         let foreground = if active { self.foreground_or("panelTitle.activeForeground") } else { self.foreground_or("panelTitle.inactiveForeground") };
         let id = view.id;
         let hover_group = SharedString::from(format!("panel-tab-{id}"));
-        // tabs.css `text-transform: none !important` on panel tabs; only the uppercase setting changes them.
-        let label = self.view_header_text(view.title, true);
-        let dragged = DraggedComposite { id, label: view.title.into(), icon: None, foreground, background: self.color(background) };
+        // tabs.css `text-transform: none !important` on panel tabs; base paneCompositePart.css uppercases them.
+        let label = self.view_header_text(view.title, modern);
+        let dragged = DraggedComposite { id, label: view.title.into(), icon: None, foreground, background: self.color(background), title_height: height, classic: !modern };
         let status_badge = self.tab_status_badge(view).and_then(|content| {
             let foreground = self.foreground_or("activityBarBadge.foreground");
             // paneCompositePart.css: a progress badge's 16px circle around the 13px mask, an icon badge's 3px padding
@@ -775,7 +813,8 @@ impl Workbench {
         let badge = self.painted_tab_badge(view).filter(|_| status_badge.is_none()).map(|badge| {
             let count = badge.number;
             let text = count.to_string();
-            let text_width = text_width(&text, 10., window);
+            let font = if modern { 10. } else { 11. };
+            let text_width = text_width(&text, font, window);
             let width = badge_width(text_width);
             // paneCompositePart.css `.badge` 2px from the label, `.badge-content` 10px text centered with 3px 5px padding.
             div()
@@ -787,13 +826,13 @@ impl Workbench {
                 .flex()
                 .items_center()
                 .rounded(px(8.))
-                .text_size(px(10.))
+                .text_size(px(font))
                 .whitespace_nowrap()
                 .bg(self.color("activityBarBadge.background"))
                 .text_color(self.foreground_or("activityBarBadge.foreground"))
                 .child(text)
         });
-        div()
+        let tab = div()
             .id(id)
             .role(gpui::Role::Tab)
             .aria_label(view.title)
@@ -801,18 +840,36 @@ impl Workbench {
             .h_full()
             .flex_none()
             .w(px(panel_tab_width(view, self, window)))
-            .pl(px(16.))
+            .pl(px(if modern { 16. } else { 10. }))
+            .when(!modern, |tab| tab.pr(px(10.)))
             .flex()
             .items_center()
             .cursor_pointer()
-            .text_color(foreground)
-            .when(active, |tab| tab.child(self.connected_pane_tab_fill(first, false, part)))
-            .when(!active, |tab| tab.hover(|tab| tab.text_color(self.foreground_or("modernTab.hoverForeground"))).child(self.inactive_pane_tab_hover(&hover_group, false)).group(hover_group.clone()))
+            .text_color(foreground);
+        let tab = if active {
+            if modern {
+                tab.child(self.connected_pane_tab_fill(first, false, part))
+            } else {
+                tab.child(div().absolute().bottom(px(2.)).left(px(10.)).right(px(10.)).h(px(1.)).bg(self.classic_pane_tab_border(part)))
+            }
+        } else if modern {
+            tab.hover(|tab| tab.text_color(self.foreground_or("modernTab.hoverForeground"))).child(self.inactive_pane_tab_hover(&hover_group, false)).group(hover_group.clone())
+        } else {
+            tab.hover(|tab| tab.text_color(self.foreground_or("panelTitle.activeForeground")))
+        };
+        tab
             // connectedPaneTabs.css `.tab-divider`: 1x16px between two inactive tabs, transparent without `tab.divider`.
-            .when_some(self.theme.tab_divider().filter(|_| divider), |tab, color| {
-                tab.child(div().debug_selector(|| "panel-tab-divider".into()).absolute().left_0().top(px((TITLE_HEIGHT - 16.) / 2.)).w(px(1.)).h(px(16.)).bg(color))
+            .when_some(self.theme.tab_divider().filter(|_| modern && divider), |tab, color| {
+                tab.child(div().debug_selector(|| "panel-tab-divider".into()).absolute().left_0().top(px((height - 16.) / 2.)).w(px(1.)).h(px(16.)).bg(color))
             })
-            .child(div().flex_none().w(px(text_width(&label, 13., window))).whitespace_nowrap().line_height(px(24.)).child(label))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(text_width(&label, if modern { 13. } else { 11. }, window)))
+                    .whitespace_nowrap()
+                    .line_height(px(if modern { 24. } else { height }))
+                    .child(label),
+            )
             .children(status_badge)
             .children(badge)
             .child(self.panel_tab_hover(view, window))
@@ -823,6 +880,15 @@ impl Workbench {
             }))
     }
 
+    /// Base paneCompositePart.css active tab underline: panelTitle.activeBorder on the panel, activityBarTop.activeBorder
+    /// in the side bars.
+    fn classic_pane_tab_border(&self, part: Part) -> Rgba {
+        match part {
+            Part::Panel => self.color("panelTitle.activeBorder"),
+            _ => self.theme.color("activityBarTop.activeBorder").unwrap_or_else(|| self.color("panelTitle.activeBorder")),
+        }
+    }
+
     pub(super) fn connected_pane_tab_border(&self, part: Part) -> Rgba {
         self.theme.connected_pane_tab_border(part == Part::Panel).unwrap_or(gpui::transparent_black().into())
     }
@@ -831,7 +897,10 @@ impl Workbench {
     /// modernTab.hoverBackground; a dashed contrastActiveBorder outline in high contrast. An icon tab's is 24px square
     /// and centered (connectedPaneTabs.css).
     pub(super) fn inactive_pane_tab_hover(&self, group: &SharedString, icon: bool) -> Div {
-        let indicator = div().absolute().top(px((TITLE_HEIGHT - 24.) / 2.)).h(px(24.)).rounded(px(4.));
+        if !self.modern_ui() {
+            return div().absolute().inset_0();
+        }
+        let indicator = div().absolute().top(px((self.part_title_height() - 24.) / 2.)).h(px(24.)).rounded(px(4.));
         let indicator = if icon { indicator.left(px((ICON_TAB_WIDTH - 24.) / 2.)).w(px(24.)) } else { indicator.left(px(2.)).right(px(2.)) };
         if self.theme.kind.is_high_contrast() {
             let border = self.color("contrastActiveBorder");
@@ -967,7 +1036,7 @@ impl Workbench {
         let pane = panes.sizes()[index];
         match panes.is_horizontal() {
             true => size.width = px(pane),
-            false => size.height = px(pane - super::view_panes::HEADER_SIZE),
+            false => size.height = px(pane - self.pane_header_size()),
         }
         size
     }
@@ -1085,13 +1154,18 @@ fn panel_tab_label(view: &CompositeTab, workbench: &Workbench) -> String {
     }
 }
 
-/// The width `panel_tab` paints: 16px padding each side, the title, and the badge 2px after it.
+/// The width `panel_tab` paints: 16px padding each side under Modern UI (10px classic), the title, and the badge
+/// 2px after it.
 fn panel_tab_width(view: &CompositeTab, workbench: &Workbench, window: &Window) -> f32 {
+    let modern = workbench.modern_ui();
+    let badge_font = if modern { 10. } else { 11. };
     let badge = match workbench.tab_status_badge(view) {
         Some(_) => 18.,
-        None => workbench.painted_tab_badge(view).map_or(0., |badge| 2. + badge_width(text_width(&badge.number.to_string(), 10., window))),
+        None => workbench.painted_tab_badge(view).map_or(0., |badge| 2. + badge_width(text_width(&badge.number.to_string(), badge_font, window))),
     };
-    32. + text_width(&workbench.view_header_text(view.title, true), 13., window) + badge
+    let padding = if modern { 32. } else { 20. };
+    let label_font = if modern { 13. } else { 11. };
+    padding + text_width(&workbench.view_header_text(view.title, modern), label_font, window) + badge
 }
 
 /// `.badge-content`: `min-width: 16px` around the text and its 5px side padding.

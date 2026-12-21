@@ -1034,6 +1034,29 @@ fn a_shrink_sticky_tab_drops_its_name_before_its_badge(cx: &mut TestAppContext) 
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Base editortabscontrol.css `.tab`: without Modern UI the tab is 35px with 10px left padding, the 16px file icon
+/// and its 6px gap before the label, with no pill fill.
+#[gpui::test]
+fn classic_file_tabs_space_the_icon_10_16_and_6(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_with("classic-tab-icon", &["a.ts"], cx);
+    workbench.update(cx, |workbench, cx| {
+        let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+        workbench.settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+        workbench.extensions = vec![scan_extension(&workbench.app_root.join("extensions/theme-seti"), true).unwrap()];
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.experimental.modernUI": false, "workbench.iconTheme": "vs-seti" }"#).unwrap();
+        workbench.reload_changed_settings_files(cx);
+        cx.notify();
+    });
+    cx.update(|window, cx| drop(window.draw(cx)));
+    let tab = cx.debug_bounds("editor-tab-0").expect("the file tab");
+    let name = cx.debug_bounds("tab-name-0").expect("the tab label");
+    assert_eq!(tab.size.height, gpui::px(35.));
+    assert_eq!(name.left() - tab.left(), gpui::px(10. + 16. + 6.));
+    assert!(cx.debug_bounds("tab-pill-0").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// modernUI tabs.css with `workbench.experimental.modernUIEditorTabStyle: pill` (ui-pair bugs/pill-tabs.json): the
 /// strip has 2px before its first tab, each tab a 24px pill 4px below the strip's top and 2px in from the tab's sides,
 /// 26px of each after its name for the close action, shown or not, and a divider before

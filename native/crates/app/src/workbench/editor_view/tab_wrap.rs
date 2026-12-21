@@ -13,7 +13,7 @@ use gpui::{AnyElement, Context, Div, Window, canvas, div, prelude::*, px};
 use super::super::Workbench;
 use super::super::add_tab::AddTabPlace;
 use super::super::editor_groups::TabBar;
-use super::{TabRow, WRAPPED_TAB_ROW_HEIGHT};
+use super::TabRow;
 use super::tab_scroll::{FIT_TAB_MAX_WIDTH, TabWidth};
 use crate::contextkey::KeyContext;
 use crate::workbench::part_view::redraw_after_frame;
@@ -177,7 +177,7 @@ impl Workbench {
 
     pub(super) fn wrapped_strip_height(&self, rows: usize) -> f32 {
         let padding = if self.connected_editor_tabs() { CONNECTED_PADDING + 1. } else { 0. };
-        rows as f32 * WRAPPED_TAB_ROW_HEIGHT + padding
+        rows as f32 * self.wrapped_tab_row_height() + padding
     }
 
     /// Measure only an intrinsic Fit slot. A row-end adjustment must not change its base width.
@@ -252,6 +252,8 @@ impl Workbench {
     /// the editor actions at its end (`.wrapping .editor-toolbars`, absolute at the bottom).
     pub(super) fn wrapped_tab_strip(&self, (rows, slots): (Vec<Range<usize>>, Vec<TabWidth>), actions: Option<Div>, context: &OnceCell<KeyContext>, window: &Window, cx: &mut Context<Self>) -> Div {
         let connected = self.connected_editor_tabs();
+        let modern = self.modern_ui();
+        let wrapped_row = self.wrapped_tab_row_height();
         let active = self.editors.active_index().expect("tab bars are drawn only with an editor open");
         let last = rows.len() - 1;
         let height = self.wrapped_strip_height(rows.len());
@@ -266,7 +268,7 @@ impl Workbench {
                 AddTabPlace::OwnRow { inset: room.clamp(0., TAB_LABEL_PADDING) }
             }
             // tabs.css `.add-tab-follows-last-tab`: the button starts after the last tab's gutter.
-            false => AddTabPlace::AfterLastTab { gap: if connected { CONNECTED_GUTTER } else { PILL_GUTTER } },
+            false => AddTabPlace::AfterLastTab { gap: if connected { CONNECTED_GUTTER } else if modern { PILL_GUTTER } else { 0. } },
         };
         let rows: Vec<AnyElement> = rows
             .into_iter()
@@ -278,7 +280,7 @@ impl Workbench {
                     false => TabRow::Upper { wrapped: true, first: index == first },
                 };
                 // The last row reaches 1px further, through the strip's bottom line, where its shoulders end.
-                let row_height = if at == last && connected { WRAPPED_TAB_ROW_HEIGHT + 1. } else { WRAPPED_TAB_ROW_HEIGHT };
+                let row_height = if at == last && connected { wrapped_row + 1. } else { wrapped_row };
                 div()
                     .flex_none()
                     .h(px(row_height))
@@ -314,7 +316,7 @@ impl Workbench {
                 .absolute()
                 .right_0()
                 .bottom(px(if connected { 1. } else { 0. }))
-                .h(px(WRAPPED_TAB_ROW_HEIGHT))
+                .h(px(wrapped_row))
                 .on_mouse_up(gpui::MouseButton::Left, |event: &gpui::MouseUpEvent, _, cx| {
                     if event.click_count == 2 {
                         cx.stop_propagation();

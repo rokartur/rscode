@@ -118,18 +118,21 @@ impl Workbench {
         decoration.filter(|_| colors)?.color.as_deref().and_then(|color| self.theme.color(color))
     }
 
-    /// iconlabel.css `.monaco-icon-label::after`: the letter at weight 600 and 0.75 opacity, 5px after the label,
-    /// in the decoration's color; a folder with bubbling children shows the filled circle at 0.4 opacity instead
-    /// (decorationsService.ts `_onlyChildren`). Modern UI's fontRamp.css sets both to `fontSize-label2` (11px)
-    /// and 8px from the end, over iconlabel.css's 16px and the bubble rule's 14px.
+    /// iconlabel.css `.monaco-icon-label::after`: the letter at 90% (11.7px of the 13px label font), weight 600 and
+    /// 0.75 opacity, 5px after the label and 16px before the end, in the decoration's color; a folder with bubbling
+    /// children shows the filled circle at 0.4 opacity instead (decorationsService.ts `_onlyChildren`). Modern UI's
+    /// fontRamp.css sets both to `fontSize-label2` (11px) and 8px from the end.
     pub(super) fn decoration_badge(&self, decoration: Option<&Decoration>, foreground: Rgba) -> Option<Div> {
         let decoration = decoration?;
         let color = decoration.color.as_deref().and_then(|color| self.theme.color(color)).unwrap_or(foreground);
+        let modern = self.modern_ui();
         if decoration.bubbled {
-            return Some(self.icon("circle-filled", 11., 11., color).flex_none().ml(px(5.)).mr(px(8.)).opacity(0.4));
+            let (size, right) = if modern { (11., 8.) } else { (14., 16.) };
+            return Some(self.icon("circle-filled", size, size, color).flex_none().ml(px(5.)).mr(px(right)).opacity(0.4));
         }
         let letter = decoration.letter.clone()?;
-        Some(div().flex_none().ml(px(5.)).mr(px(8.)).text_size(px(11.)).font_weight(gpui::FontWeight::SEMIBOLD).opacity(0.75).text_color(color).child(letter))
+        let (size, right) = if modern { (11., 8.) } else { (11.7, 16.) };
+        Some(div().flex_none().ml(px(5.)).mr(px(right)).text_size(px(size)).font_weight(gpui::FontWeight::SEMIBOLD).opacity(0.75).text_color(color).child(letter))
     }
 }
 

@@ -425,7 +425,7 @@ impl Workbench {
             .h(px(ROW_HEIGHT))
             .flex_none()
             .mx(px(self.pane_row_inset()))
-            .rounded(px(4.))
+            .rounded(px(self.list_row_radius()))
             .pl(px(self.tree_indent() * row.depth as f32 + 11.))
             .flex()
             .items_center()

@@ -447,7 +447,7 @@ impl Workbench {
     /// `.monaco-list:focus .monaco-list-row.focused`: the focused row's outline while the list has focus.
     fn open_editors_focus_outline(&self, shown: bool) -> Option<Div> {
         let outline = self.theme.color("list.focusOutline").or(self.theme.color("focusBorder")).filter(|_| shown)?;
-        Some(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(outline))
+        Some(div().absolute().inset_0().rounded(px(self.list_row_radius())).border_1().border_color(outline))
     }
 
     /// `.monaco-action-bar` at the row's start: hidden until the row is hovered, unless `shown` (focused or dirty).
@@ -466,9 +466,9 @@ impl Workbench {
             .flex_none()
             .h(px(ITEM_HEIGHT))
             .line_height(px(ITEM_HEIGHT))
-            // The modern list's rows sit in from the view's edges, rounded.
+            // The list's rows sit in from the view's edges, rounded under Modern UI.
             .mx(px(self.pane_row_inset()))
-            .rounded(px(4.))
+            .rounded(px(self.list_row_radius()))
             .pl(px(8.))
             .flex()
             .items_center()

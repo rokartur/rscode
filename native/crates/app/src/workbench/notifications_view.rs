@@ -30,8 +30,6 @@ pub(super) const NEVER_SHOW_AGAIN_COMMAND: &str = "workbench.notification.neverS
 
 /// `NotificationsToasts.MAX_WIDTH`; the center has the same width.
 const WIDTH: f32 = 450.;
-/// `COMPACT_NOTIFICATION_ROW_HEIGHT`, the row height the workbench sets.
-const ROW_HEIGHT: f32 = 34.;
 const LINE_HEIGHT: f32 = 22.;
 const MAX_TOASTS: usize = 3;
 /// `SPAM_PROTECTION`: at most 3 toasts per 800ms.
@@ -43,10 +41,8 @@ const CENTER_OFFSET: f32 = 8.;
 /// window.ts `DEFAULT_CUSTOM_TITLEBAR_HEIGHT`.
 const TITLE_BAR_HEIGHT: f32 = 35.;
 const CENTER_HEADER_HEIGHT: f32 = 35.;
-/// The center's 8px corners inside its 1px border, which clip its header and rows.
+/// The center's 8px corners inside its 1px border under Modern UI, which clip its header and rows.
 const CENTER_INNER_RADIUS: f32 = 7.;
-/// The status bar's 28px, its 24px items and 2px padding.
-const STATUS_BAR_HEIGHT: f32 = 28.;
 /// `NotificationsCenter.MAX_DIMENSIONS` height.
 const CENTER_MAX_HEIGHT: f32 = 400.;
 const GLOBAL_FILTER_KEY: &str = "notifications.doNotDisturbMode";
@@ -508,7 +504,8 @@ impl Workbench {
         let position = self.notifications_position();
         if self.notifications.center_visible {
             let center = self.notifications_center(viewport, window, cx);
-            return Some(place(center, position, CENTER_OFFSET, self.is_status_bar_visible()).into_any_element());
+            let offset = if self.modern_ui() { CENTER_OFFSET } else { 7. };
+            return Some(place(center, position, offset, self.is_status_bar_visible(), self.modern_ui(), self.status_bar_height()).into_any_element());
         }
         if self.notifications.toasts.is_empty() {
             return None;
@@ -516,6 +513,8 @@ impl Workbench {
         let keys: Vec<u64> = self.notifications.toasts.iter().take(MAX_TOASTS).map(|toast| toast.key).collect();
         let last = keys.len() - 1;
         let animate = !self.is_motion_reduced();
+        let modern = self.modern_ui();
+        let toast_radius = if modern { 8. } else { 4. };
         let toasts = keys.into_iter().enumerate().filter_map(|(index, key)| {
             let item = self.notifications.model.item(key)?.clone();
             let height = self.notification_height(&item, window) + 2.;
@@ -529,9 +528,9 @@ impl Workbench {
                     .w(px(WIDTH + 2.))
                     .border_1()
                     .border_color(self.color("notificationToast.border"))
-                    .rounded(px(8.))
+                    .rounded(px(toast_radius))
                     .relative()
-                    .child(self.frosted_glass("notifications.background", 8.))
+                    .child(self.frosted_glass("notifications.background", toast_radius))
                     .shadow(vec![shadow()])
                     .overflow_hidden()
                     .on_hover(cx.listener(move |workbench, hovered: &bool, _, cx| {
@@ -569,7 +568,8 @@ impl Workbench {
             .occlude()
             .track_focus(&self.notifications.focus)
             .children(toasts);
-        Some(place(container, position, TOASTS_OFFSET, self.is_status_bar_visible()).into_any_element())
+        let offset = if modern { TOASTS_OFFSET } else { 3. };
+        Some(place(container, position, offset, self.is_status_bar_visible(), modern, self.status_bar_height()).into_any_element())
     }
 
     /// `getNotificationsPosition`.
@@ -583,7 +583,9 @@ impl Workbench {
 
     fn notifications_center(&mut self, viewport: Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let items = self.notifications.model.items.clone();
-        let available = f32::from(viewport.height) - STATUS_BAR_HEIGHT - TITLE_BAR_HEIGHT - 24. - CENTER_HEADER_HEIGHT;
+        let modern = self.modern_ui();
+        let status_height = self.status_bar_height();
+        let available = f32::from(viewport.height) - status_height - TITLE_BAR_HEIGHT - 24. - CENTER_HEADER_HEIGHT;
         let top_right = self.notifications_position() == Position::TopRight;
         let list_height: f32 = items.iter().map(|item| self.notification_height(item, window)).sum::<f32>().min(CENTER_MAX_HEIGHT.min(available));
         // notificationsCenter.ts "No new notifications", which Modern UI's fontRamp.css shows `text-transform: capitalize`.
@@ -592,19 +594,28 @@ impl Workbench {
         } else {
             crate::nls::localize_key(Some("vs/workbench/browser/parts/notifications/notificationsCenter#notifications"), "Notifications")
         };
+        let title = if modern { title.into_owned() } else { title.to_uppercase() };
+        let center_radius = if modern { 8. } else { 4. };
+        let inner_radius = if modern { CENTER_INNER_RADIUS } else { 3. };
         let dnd = self.notifications.model.do_not_disturb;
         let header = div()
             .h(px(CENTER_HEADER_HEIGHT))
             .pl(px(8.))
-            .pr(px(2.))
+            .pr(px(if modern { 2. } else { 5. }))
             .flex()
             .items_center()
             .bg(self.color("notificationCenterHeader.background"))
-            // The center clips its content to its 7px inner corners (overflow hidden); GPUI clips to rectangles only.
-            .rounded_t(px(CENTER_INNER_RADIUS))
-            .when(items.is_empty(), |header| header.rounded_b(px(CENTER_INNER_RADIUS)))
+            // The center clips its content to its inner corners (overflow hidden); GPUI clips to rectangles only.
+            .rounded_t(px(inner_radius))
+            .when(items.is_empty(), |header| header.rounded_b(px(inner_radius)))
             .when_some(self.theme.color("notificationCenterHeader.foreground"), |header, color| header.text_color(color))
-            .child(div().flex_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(title.into_owned()))
+            .child(
+                if modern {
+                    div().flex_1().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(title)
+                } else {
+                    div().flex_1().text_size(px(11.)).font_weight(FontWeight::NORMAL).child(title)
+                },
+            )
             .child(self.notification_toolbar_button(
                 "notifications-clear-all",
                 "clear-all",
@@ -640,18 +651,18 @@ impl Workbench {
         let rows = items.iter().enumerate().map(|(index, item)| {
             let row = self.notification_row(item, true, focused == Some(item.key), window, cx);
             row.when(index + 1 < items.len(), |row| row.border_b_1().border_color(self.color("notifications.border")))
-                .when(index + 1 == items.len(), |row| row.rounded_b(px(CENTER_INNER_RADIUS)))
+                .when(index + 1 == items.len(), |row| row.rounded_b(px(inner_radius)))
         }).collect::<Vec<_>>();
         div()
             .id("notifications-center")
             .w(px(WIDTH + 2.))
             .border_1()
             .border_color(self.color("notificationCenter.border"))
-            .rounded(px(8.))
+            .rounded(px(center_radius))
             .overflow_hidden()
             .shadow(vec![shadow()])
             .relative()
-            .child(self.frosted_glass("notifications.background", 8.))
+            .child(self.frosted_glass("notifications.background", center_radius))
             .text_color(self.color("notifications.foreground"))
             .occlude()
             .role(gpui::Role::List)
@@ -661,17 +672,24 @@ impl Workbench {
             .child(self.scrollable("notifications-center-list", None, div().id("notifications-center-list").children(rows), cx).h(px(list_height)))
     }
 
+    /// notificationsViewer.ts `DEFAULT_NOTIFICATION_ROW_HEIGHT` (42px), `COMPACT_NOTIFICATION_ROW_HEIGHT` (34px) under
+    /// Modern UI.
+    fn notification_row_height(&self) -> f32 {
+        if self.modern_ui() { 34. } else { 42. }
+    }
+
     /// `NotificationsListDelegate.getHeight`: a row, plus the message's extra lines and the details row when expanded.
     fn notification_height(&self, item: &Item, window: &Window) -> f32 {
+        let row_height = self.notification_row_height();
         if !item.expanded {
-            return ROW_HEIGHT;
+            return row_height;
         }
         let actions = usize::from(!item.has_active_progress()) + usize::from(item.can_collapse()) + usize::from(!item.secondary.is_empty());
         let width = WIDTH - (10. + 30. + actions as f32 * 30. - actions.saturating_sub(1) as f32 * 4.);
         let lines = message_lines(&item.message.text(), width, window);
-        let mut height = ROW_HEIGHT + (lines - 1) as f32 * LINE_HEIGHT;
+        let mut height = row_height + (lines - 1) as f32 * LINE_HEIGHT;
         if item.source.is_some() || !item.primary.is_empty() {
-            height += ROW_HEIGHT;
+            height += row_height;
         }
         height
     }
@@ -681,7 +699,7 @@ impl Workbench {
         let key = item.key;
         let height = self.notification_height(item, window);
         // An item whose rows fit one line is not expandable (`collapse(true)` in getHeight).
-        let expanded = item.expanded && height > ROW_HEIGHT;
+        let expanded = item.expanded && height > self.notification_row_height();
         let hovered = self.notifications.hovered == Some(key) || in_center && self.notifications.focus.is_focused(window) || focused;
         let message_width = WIDTH - 4. - 30.;
         let overflows = !expanded && text_width(&item.message.text(), window) > message_width - toolbar_width(item, true);
@@ -690,11 +708,17 @@ impl Workbench {
             Severity::Warning => "notificationsWarningIcon.foreground",
             Severity::Error => "notificationsErrorIcon.foreground",
         });
+        let modern = self.modern_ui();
         let toolbar = (expanded || hovered || !in_center && self.notifications.focused == Some(key)).then(|| self.notification_item_toolbar(item, expanded, overflows, cx));
+        let icon = if modern {
+            self.icon(item.severity.codicon(), 16., 16., icon_color).h(px(LINE_HEIGHT)).ml(px(6.)).mr(px(8.))
+        } else {
+            self.icon(item.severity.codicon(), 18., 18., icon_color).h(px(LINE_HEIGHT)).ml(px(4.)).mr(px(4.))
+        };
         let main_row = div()
             .flex_1()
             .flex()
-            .child(self.icon(item.severity.codicon(), 16., 16., icon_color).h(px(LINE_HEIGHT)).ml(px(6.)).mr(px(8.)))
+            .child(icon)
             .child(self.notification_message(item, expanded, cx))
             .children(toolbar);
         let details = (expanded && (item.source.is_some() || !item.primary.is_empty())).then(|| {
@@ -717,8 +741,8 @@ impl Workbench {
             .aria_label(self.notification_aria_label(item, window))
             .when(focused, |row| row.aria_active_descendant())
             .h(px(height))
-            .px(px(2.))
-            .py(px(6.))
+            .px(px(if modern { 2. } else { 5. }))
+            .py(px(if modern { 6. } else { 10. }))
             .flex()
             .flex_col()
             .rounded(px(4.))
@@ -1075,14 +1099,15 @@ enum Position {
 
 /// The toasts and the center sit `offset` from the window corner of `position`, clear of the status or title bar.
 /// modernUI notificationsDialogs.css: the center sits 36px from the window's bottom (`.nostatusbar` 32px) or, at the
-/// top right, its top; the toasts 4px less.
-fn place<E: Styled>(element: E, position: Position, offset: f32, status_bar_visible: bool) -> E {
+/// top right, its top; the toasts 4px less. Without Modern UI, notificationsCenter.css places the center at right 7,
+/// bottom 29 (22px status bar + 7) and top-right 7; the toasts 3px in from those.
+fn place<E: Styled>(element: E, position: Position, offset: f32, status_bar_visible: bool, modern: bool, status_bar_height: f32) -> E {
     let element = element.absolute();
-    let bottom = px(if status_bar_visible { STATUS_BAR_HEIGHT } else { 24. } + offset);
+    let bottom = px((if status_bar_visible { status_bar_height } else { 24. }) + offset);
     match position {
         Position::BottomRight => element.right(px(offset)).bottom(bottom),
         Position::BottomLeft => element.left(px(offset)).bottom(bottom),
-        Position::TopRight => element.right(px(offset)).top(px(28. + offset)),
+        Position::TopRight => element.right(px(offset)).top(px(if modern { 28. + offset } else { offset })),
     }
 }
 

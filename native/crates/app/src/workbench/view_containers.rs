@@ -513,9 +513,14 @@ impl Workbench {
                 (ContainerIcon::Codicon(name), true) => self.active_view_icon(name),
                 (ContainerIcon::Codicon(name), false) => self.inactive_view_icon(name, inactive),
                 (icon, _) => {
-                    let color = if active { self.color("modernActivityBarItem.activeForeground") } else { inactive };
+                    let color = if active {
+                        if self.modern_ui() { self.color("modernActivityBarItem.activeForeground") } else { self.color("activityBar.foreground") }
+                    } else {
+                        inactive
+                    };
+                    let (width, height, glyph) = self.activity_bar_item_metrics();
                     let mask = icon.file_svg().expect("a file icon").mask();
-                    div().w(px(36.)).h(px(36.)).flex().items_center().justify_center().child(mask.size(px(24.)).text_color(color))
+                    div().w(px(width)).h(px(height)).flex().items_center().justify_center().child(mask.size(px(glyph)).text_color(color))
                 }
             };
             let title: &'static str = static_id(&container.title);

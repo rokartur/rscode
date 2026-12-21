@@ -392,7 +392,10 @@ impl Workbench {
         let [width, height] = grid.dimensions();
         let sizes = PartSizes { side_bar: grid.size(Part::SideBar), panel: panel_size, auxiliary_bar: grid.size(Part::AuxiliaryBar) };
         let visible: Vec<Part> = [Part::ActivityBar, Part::SideBar, Part::Editor, Part::Panel, Part::AuxiliaryBar].into_iter().filter(|&part| grid.is_visible(part)).collect();
-        self.part_grid.grid = Some(Grid::new(width, height, sizes, arrangement, |part| visible.contains(&part)));
+        let mut grid = Grid::new(width, height, sizes, arrangement, |part| visible.contains(&part));
+        grid.set_modern_ui(self.modern_ui());
+        grid.set_compact(self.compact_density());
+        self.part_grid.grid = Some(grid);
         self.part_grid.hovered = None;
         self.part_grid.hover = None;
     }
@@ -427,9 +430,37 @@ impl Workbench {
         Duration::from_millis(self.setting("workbench.sash.hoverDelay").as_f64().map_or(SASH_HOVER_DELAY, |delay| delay.clamp(0., 2000.)) as u64)
     }
 
-    /// layoutService.ts `isModernUICompact`: `window.density.layout` is `compact` (the modern UI is always on).
+    /// modernUI.contribution.ts `isEnabled`: `workbench.experimental.modernUI === true` puts the `.modern-ui`
+    /// class on the workbench. Without it the classic workbench styles and layout apply.
+    pub(super) fn modern_ui(&self) -> bool {
+        self.setting("workbench.experimental.modernUI") != json!(false)
+    }
+
+    /// part.ts `PartLayout.TITLE_HEIGHT` (35px) without the floating layout, `AREA_HEIGHT_MODERN_UI` (32px) with it.
+    pub(super) fn part_title_height(&self) -> f32 {
+        if self.modern_ui() { 32. } else { 35. }
+    }
+
+    /// paneview.ts `DEFAULT_PANE_HEADER_SIZE` (22px), modernUI.contribution.ts `MODERN_UI_PANE_HEADER_SIZE` (28px).
+    pub(super) fn pane_header_size(&self) -> f32 {
+        if self.modern_ui() { 28. } else { 22. }
+    }
+
+    /// roundedCorners.css `.monaco-list-row:not(.separator)`: 4px corners under Modern UI; the base stylesheet leaves
+    /// list rows square.
+    pub(super) fn list_row_radius(&self) -> f32 {
+        if self.modern_ui() { 4. } else { 0. }
+    }
+
+    /// actionbar.css `.action-label`: `cornerRadius.medium` (6px) in the base stylesheet; roundedCorners.css sets the
+    /// controls tier, `cornerRadius.small` (4px), under Modern UI.
+    pub(super) fn action_radius(&self) -> f32 {
+        if self.modern_ui() { 4. } else { 6. }
+    }
+
+    /// layoutService.ts `isModernUICompact`: `window.density.layout` is `compact` while the modern UI is on.
     pub(super) fn compact_density(&self) -> bool {
-        self.setting("window.density.layout") == "compact"
+        self.modern_ui() && self.setting("window.density.layout") == "compact"
     }
 
     /// floatingPanels.css `.floating-part-outer-left`: the part meets the window's left edge.
@@ -457,12 +488,18 @@ impl Workbench {
 
     /// statusbarPart.ts: the 22px bar plus `FLOATING_BOTTOM_PADDING`, or `COMPACT_DENSITY_FLOATING_BOTTOM_PADDING`.
     pub(super) fn status_bar_height(&self) -> f32 {
+        if !self.modern_ui() {
+            return 22.;
+        }
         if self.compact_density() { 26. } else { 28. }
     }
 
     /// floatingPanels.css `--modern-ui-statusbar-inline-inset`: 12px beside the activity bar, 8px beside a compact
     /// one or in compact density, 4px without an activity bar or with a compact one in compact density.
     pub(super) fn status_bar_inline_inset(&self) -> f32 {
+        if !self.modern_ui() {
+            return 0.;
+        }
         if !self.is_part_visible(Part::ActivityBar) {
             return 4.;
         }
@@ -475,6 +512,9 @@ impl Workbench {
 
     /// modernUI padding.css: a pane's list rows sit 4px in from its edges, 2px in compact density.
     pub(super) fn pane_row_inset(&self) -> f32 {
+        if !self.modern_ui() {
+            return 0.;
+        }
         if self.compact_density() { 2. } else { 4. }
     }
 
@@ -490,7 +530,8 @@ impl Workbench {
         if !edge && !background {
             return self.status_item_spacing();
         }
-        let padding = if self.compact_density() { 4. } else if edge { 6. } else { 8. };
+        let edge_padding = if self.modern_ui() { 6. } else { 8. };
+        let padding = if self.compact_density() { 4. } else if edge { edge_padding } else { 8. };
         (0., padding)
     }
 
@@ -542,7 +583,10 @@ impl Workbench {
         if self.part_grid.grid.is_none() {
             let sizes = self.stored_part_sizes(width, f32::from(viewport.height), stored.panel);
             let hidden: Vec<Part> = [Part::SideBar, Part::Editor, Part::Panel, Part::AuxiliaryBar].into_iter().filter(|&part| self.stored_part_hidden(part)).collect();
-            self.part_grid.grid = Some(Grid::new(width, height, sizes, stored, |part| if part == Part::ActivityBar { activity_bar_visible } else { !hidden.contains(&part) }));
+            let mut grid = Grid::new(width, height, sizes, stored, |part| if part == Part::ActivityBar { activity_bar_visible } else { !hidden.contains(&part) });
+            grid.set_modern_ui(self.modern_ui());
+            grid.set_compact(self.compact_density());
+            self.part_grid.grid = Some(grid);
             self.restore_zen_mode(window, cx);
             self.restore_named_layout(window, cx);
         }
@@ -554,7 +598,9 @@ impl Workbench {
         }
         let activity_bar_visible = self.is_part_visible(Part::ActivityBar);
         let compact = self.compact_density();
+        let modern_ui = self.modern_ui();
         let grid = self.part_grid.grid.as_mut().expect("laid out above");
+        grid.set_modern_ui(modern_ui);
         grid.set_compact(compact);
         grid.layout(width, height);
         grid.set_surroundings(Surroundings { above, below: status_bar_height, edge_snapping: crate::full_screen::is_full_screen(window) });
@@ -563,14 +609,15 @@ impl Workbench {
         let parts = grid.bounds();
         let sashes = grid.sashes();
         let dragging = grid.dragged_sash().is_some();
+        let flush = !modern_ui || compact;
         if self.is_part_visible(Part::SideBar) {
-            let bottom_gap = if compact { 0. } else { super::layout::CARD_MARGIN };
+            let bottom_gap = if flush { 0. } else { super::layout::CARD_MARGIN };
             self.layout_view_panes(parts.iter().find(|(part, _)| *part == Part::SideBar).map_or(height, |(_, [_, _, _, h])| *h) - bottom_gap, cx);
         }
         self.sync_tree_views(cx);
         let mut section = div().relative().h(px(height)).flex_none();
         for &(part, rect) in &parts {
-            let [left, top, right, bottom] = if compact { [0.; 4] } else { card_margins(part, rect, &parts, arrangement, width, height, false) };
+            let [left, top, right, bottom] = if flush { [0.; 4] } else { card_margins(part, rect, &parts, arrangement, width, height, false) };
             let content = self.part_view(CachedPart::Grid(part), cx);
             let [x, y, w, h] = rect;
             section = section.child(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).flex().pl(px(left)).pt(px(top)).pr(px(right)).pb(px(bottom)).child(content));
@@ -579,7 +626,7 @@ impl Workbench {
         // side bar's or the panel's; in compact density only the border (the event target is then the `.part` itself).
         let outer_right = parts.iter().filter(|(_, [x, _, w, _])| x + w >= width - 0.5).map(|(_, [_, y, _, h])| (*y, y + h));
         let span = outer_right.reduce(|(top, bottom), (y, end)| (top.min(y), bottom.max(end)));
-        if let Some((top, bottom)) = span {
+        if let Some((top, bottom)) = span.filter(|_| modern_ui) {
             let gutter = if compact { 1. } else { super::layout::CARD_MARGIN + 1. };
             section = section.child(self.edge_scrollbar_gutter(width - gutter, top, gutter, bottom - top, cx));
         }
@@ -658,8 +705,11 @@ impl Workbench {
         let grid = self.part_grid.grid.as_ref().expect("sashes are drawn with the grid");
         let active = self.part_grid.hovered == Some(sash) || grid.dragged_sash() == Some(sash);
         // floatingPanels.css: a vertical sash's highlight stops `--modern-ui-floating-card-statusbar-margin` above the status bar.
+        let modern = self.modern_ui();
         let compact = grid.is_compact();
-        let highlight_inset = if vertical && !compact { super::layout::CARD_MARGIN } else { 0. };
+        let flush = !modern || compact;
+        let highlight_inset = if vertical && !flush { super::layout::CARD_MARGIN } else { 0. };
+        let highlight = div().absolute().top_0().left_0().right_0().bottom(px(highlight_inset)).when(modern, |highlight| highlight.rounded(px(self.sash_hover_size() / 2.)));
         let element = div()
             .id(id)
             .absolute()
@@ -667,9 +717,9 @@ impl Workbench {
             .top(px(y))
             .w(px(width))
             .h(px(height))
-            // sashHandles.css: compact cards meet edge to edge, without grips.
-            .when(!active && !compact && !self.part_grid.grippers_hidden, |element| element.child(self.sash_gripper(vertical, width, height)))
-            .children(self.sash_highlight(id, active, div().absolute().top_0().left_0().right_0().bottom(px(highlight_inset)).rounded(px(self.sash_hover_size() / 2.))));
+            // sashHandles.css: Modern UI only, and compact cards meet edge to edge, without grips.
+            .when(modern && !active && !compact && !self.part_grid.grippers_hidden, |element| element.child(self.sash_gripper(vertical, width, height)))
+            .children(self.sash_highlight(id, active, highlight));
         let cursor = match (vertical, state) {
             (true, SashState::AtMinimum) => CursorStyle::ResizeRight,
             (true, SashState::AtMaximum) => CursorStyle::ResizeLeft,

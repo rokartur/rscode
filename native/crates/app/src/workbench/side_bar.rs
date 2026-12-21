@@ -52,6 +52,18 @@ impl Workbench {
         let activity_bar_visible = self.is_part_visible(super::layout::Part::ActivityBar);
         let left = self.arrangement().side_bar == super::layout::Position::Left;
         let compact = self.compact_activity_bar_location();
+        if !self.modern_ui() {
+            let card = div().flex_1().min_w_0().overflow_hidden().flex().flex_col().bg(self.color("sideBar.background"));
+            let content = div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .when(compact == Some(false), |content| content.child(self.compact_activity_bar(false, cx)))
+                .child(self.side_bar_view(window, cx))
+                .when(compact == Some(true), |content| content.child(self.compact_activity_bar(true, cx)));
+            return card.child(content);
+        }
         // floatingPanels.css (1.150.0): the part takes `surface.background`, its `.content` the side bar's color, so the
         // transparent 1px edge at the activity bar shows the surface (white in Light Modern).
         let part_background = self.theme.modern_side_bar_background().unwrap_or_else(|| self.color("surface.background"));
@@ -84,7 +96,14 @@ impl Workbench {
     /// The composite bar in the side bar's header or footer: 36x32 tabs with 16px icons on the tab strip's
     /// background, the checked one in the side bar's color and connected to its content, and the "..." overflow item
     /// (`compositeBar.ts` `updateCompositeSwitcher`, `sidebarPart.ts` `overflowActionSize` 30) when they do not all fit.
+    /// Base paneCompositePart.css active tab underline in the side bar's compact composite bar.
+    fn classic_compact_tab_border(&self) -> Rgba {
+        self.theme.color("activityBarTop.activeBorder").unwrap_or_else(|| self.color("panelTitle.activeBorder"))
+    }
+
     fn compact_activity_bar(&self, footer: bool, cx: &mut Context<Self>) -> Div {
+        let modern = self.modern_ui();
+        let height = self.part_title_height();
         let hover = HoverOptions::composite_bar(if footer { HoverPosition::Above } else { HoverPosition::Below });
         let unpinned = self.unpinned_containers(Part::SideBar);
         let active_id = self.active_bar_composite(Part::SideBar);
@@ -111,14 +130,21 @@ impl Workbench {
                 let view = self.compact_activity_view(command);
                 let active = view == self.side_bar_view;
                 let color = if active { self.color("activityBarTop.foreground") } else { self.color("activityBarTop.inactiveForeground") };
-                let hover_color = if active { color } else { self.foreground_or("modernTab.hoverForeground") };
-                let tab = div()
-                    .id(command)
-                    .relative()
-                    .h(px(32.))
-                    .when(active, |tab| tab.child(self.connected_pane_tab_fill(index == 0, footer, Part::SideBar)))
-                    .when(!active, |tab| tab.child(self.inactive_pane_tab_hover(&hover_group, true)))
-                    .child(self.compact_activity_icon(command, color, hover_color).h(px(32.)));
+                let hover_color = if active { color } else { self.foreground_or(if modern { "modernTab.hoverForeground" } else { "activityBarTop.foreground" }) };
+                let tab = div().id(command).relative().h(px(height));
+                let tab = if active && modern {
+                    tab.child(self.connected_pane_tab_fill(index == 0, footer, Part::SideBar))
+                } else if active {
+                    // Base paneCompositePart.css `.active-item-indicator:before`: a 1px line 2px inside the bar.
+                    let line = div().absolute().left(px(10.)).right(px(10.)).h(px(1.)).bg(self.classic_compact_tab_border());
+                    let line = if footer { line.top(px(2.)) } else { line.bottom(px(2.)) };
+                    tab.child(line)
+                } else if modern {
+                    tab.child(self.inactive_pane_tab_hover(&hover_group, true))
+                } else {
+                    tab
+                };
+                let tab = tab.child(self.compact_activity_icon(command, color, hover_color).h(px(height)));
                 let tab = self.action_bar_item(COMPACT_ACTIVITY_BAR, command, tab, cx);
                 Some(
                     self.activity_composite_item(tab, COMPACT_ACTIVITY_BAR, command, title, self.compact_activity_drag_icon(command), active, cx)
@@ -149,11 +175,16 @@ impl Workbench {
             tabs.push(self.action_bar_item(COMPACT_ACTIVITY_BAR, OVERFLOW_ITEM, overflow, cx).children(line).into_any_element());
         }
         // connectedPaneTabs.css: the strip's line under a header, over a footer; tabs.css `gap: 0` wins over padding.css's 2px.
-        let line = div().absolute().left_0().right_0().h(px(1.)).bg(self.connected_pane_tab_border(Part::SideBar));
+        let border = if modern {
+            self.connected_pane_tab_border(Part::SideBar)
+        } else {
+            self.theme.color("sideBarActivityBarTop.border").or_else(|| self.theme.color("sideBarSectionHeader.border")).unwrap_or(gpui::transparent_black().into())
+        };
+        let line = div().absolute().left_0().right_0().h(px(1.)).bg(border);
         let line = if footer { line.top_0() } else { line.bottom_0() };
         let strip = div()
             .relative()
-            .h(px(32.))
+            .h(px(height))
             .flex_none()
             .flex()
             .bg(self.tab_strip_background())
@@ -182,6 +213,8 @@ impl Workbench {
     /// compositeBarActions.ts `CompositeOverflowActivityActionViewItem`: the 28x32 "..." item in `icon.foreground`
     /// with the 24px hover indicator (modernUI activityBar.css), opening the list of overflowing view containers.
     fn compact_activity_overflow_action(&self, actions: Vec<MenuAction>, item_runs: HashMap<String, ItemRun>, hover: HoverOptions, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let modern = self.modern_ui();
+        let height = self.part_title_height();
         let bounds = self.compact_activity_bar.overflow_bounds.clone();
         let hover_group = SharedString::from("compact-activity-overflow");
         let foreground = self.color("icon.foreground");
@@ -198,16 +231,16 @@ impl Workbench {
             .role(gpui::Role::Button)
             .aria_label(crate::nls::localize_key(Some("vs/workbench/browser/parts/compositeBarActions#additionalViews"), "Additional Views").into_owned())
             .relative()
-            .h(px(32.))
-            .w(px(28.))
+            .h(px(height))
+            .w(px(if modern { 28. } else { 30. }))
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
             .group(hover_group.clone())
-            .child(self.inactive_pane_tab_hover(&hover_group, false))
-            .child(self.icon("ellipsis", 24., 16., foreground))
+            .when(modern, |item| item.child(self.inactive_pane_tab_hover(&hover_group, false)))
+            .child(self.icon("ellipsis", if modern { 24. } else { 16. }, 16., foreground))
             .child(self.action_hover("Additional Views", OVERFLOW_ITEM, hover))
             .child(super::output_view::bounds_tracker(bounds.clone()))
             .on_mouse_down(MouseButton::Left, cx.listener({

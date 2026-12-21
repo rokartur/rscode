@@ -1488,6 +1488,9 @@ impl Workbench {
     /// modernUI sidebarColors.css: inside both side bars, the only places the port reads them by key, `modernSideBar`
     /// colors stand in for `sideBar.background` and `sideBar.foreground`; colors derived from those keep the theme's.
     fn part_color(&self, key: &str) -> Option<Rgba> {
+        if !self.modern_ui() {
+            return self.theme.color(key);
+        }
         match key {
             "sideBar.background" => self.theme.modern_side_bar_background().or_else(|| self.theme.color(key)),
             "sideBar.foreground" => self.theme.color("modernSideBar.foreground").or_else(|| self.theme.color(key)),
@@ -1906,6 +1909,8 @@ impl Workbench {
     fn activity_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         // activitybarPart.ts: the hovers go away from the side bar's edge of the window.
         let left = self.arrangement().side_bar == layout::Position::Left;
+        let modern = self.modern_ui();
+        let compact_setting = self.setting("workbench.activityBar.compact") == true;
         let hover = HoverOptions::composite_bar(if left { HoverPosition::Right } else { HoverPosition::Left });
         let unpinned = self.unpinned_containers(layout::Part::SideBar);
         let containers = side_bar::VIEW_CONTAINERS.into_iter().filter(|(_, _, _, command, _)| !self.container_hidden_if_empty(command) && !unpinned.iter().any(|id| id == command) && self.container_location(command) == layout::Part::SideBar);
@@ -1930,39 +1935,61 @@ impl Workbench {
         items.sort_by_key(|(id, _)| order.iter().position(|(other, _)| other == id));
         // floatingPanels.css and activitybarPart.ts: compact density narrows the lane to 4px and the item gap to 4px.
         let compact = self.compact_density();
-        div()
-            .w(px(if compact { 40. } else { 44. }))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_between()
-            .py(px(if compact { 1. } else { 3. }))
-            .border_1()
-            // activitybarPart.ts `updateStyles` with the modern UI: the inactive background while the window is not focused.
-            .bg(self.color(if window.is_window_active() { "modernActivityBar.background" } else { "modernActivityBar.inactiveBackground" }))
-            .map(|bar| match compact {
-                // A left rail and a right rail after the side bar draw the seam beside them.
-                true => bar.border_color(gpui::transparent_black()).child(self.compact_card_strokes("modernActivityBar.border", [true, true, true, left || self.side_bar_visible()], true)),
-                false => bar
-                    .border_color(self.color("modernActivityBar.border"))
-                    .when(self.side_bar_visible() && left, |bar| bar.rounded_l(px(8.)))
-                    .when(self.side_bar_visible() && !left, |bar| bar.rounded_r(px(8.)))
-                    .when(!self.side_bar_visible(), |bar| bar.rounded(px(8.))),
-            })
-            .child(self.action_bar(
-                "activity",
-                true,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(if compact { 4. } else { 8. }))
-                    .children(items.into_iter().map(|(_, item)| item)),
-                cx,
-            ))
-            .map(|bar| self.with_bar_end_drop("activity", bar, layout::Part::SideBar, cx))
+        let bar = if modern {
+            div()
+                .w(px(if compact { 40. } else { 44. }))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_between()
+                .py(px(if compact { 1. } else { 3. }))
+                .border_1()
+                // activitybarPart.ts `updateStyles` with the modern UI: the inactive background while the window is not focused.
+                .bg(self.color(if window.is_window_active() { "modernActivityBar.background" } else { "modernActivityBar.inactiveBackground" }))
+                .map(|bar| match compact {
+                    // A left rail and a right rail after the side bar draw the seam beside them.
+                    true => bar.border_color(gpui::transparent_black()).child(self.compact_card_strokes("modernActivityBar.border", [true, true, true, left || self.side_bar_visible()], true)),
+                    false => bar
+                        .border_color(self.color("modernActivityBar.border"))
+                        .when(self.side_bar_visible() && left, |bar| bar.rounded_l(px(8.)))
+                        .when(self.side_bar_visible() && !left, |bar| bar.rounded_r(px(8.)))
+                        .when(!self.side_bar_visible(), |bar| bar.rounded(px(8.))),
+                })
+                .child(self.action_bar(
+                    "activity",
+                    true,
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(if compact { 4. } else { 8. }))
+                        .children(items.into_iter().map(|(_, item)| item)),
+                    cx,
+                ))
+                .map(|bar| self.with_bar_end_drop("activity", bar, layout::Part::SideBar, cx))
+        } else {
+            // activitybarPart.ts base layout: 48px (36px compact) without gaps between the action items, an optional
+            // `activityBar.border` edge toward the side bar.
+            let width = if compact_setting { 36. } else { 48. };
+            let mut bar = div()
+                .w(px(width))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_between()
+                .bg(self.color("activityBar.background"))
+                .child(self.action_bar("activity", true, div().flex().flex_col().children(items.into_iter().map(|(_, item)| item)), cx))
+                .map(|bar| self.with_bar_end_drop("activity", bar, layout::Part::SideBar, cx));
+            if let Some(border) = self.theme.color("activityBar.border").or_else(|| self.theme.color("contrastBorder")) {
+                bar = if left { bar.border_r_1().border_color(border) } else { bar.border_l_1().border_color(border) };
+            }
+            bar
+        };
+        let manage_box = if modern { 36. } else if compact_setting { 28. } else { 48. };
+        let manage_icon = if modern { 24. } else if compact_setting { 16. } else { 24. };
+        bar
             .on_mouse_down(MouseButton::Right, cx.listener(|workbench, event: &MouseDownEvent, window, cx| workbench.show_activity_bar_context_menu(event.position, window, cx)))
             .child(self.action_bar("global-activity", true, div().child(self.action_bar_item("global-activity", "manage",
-                self.icon(self.manage_activity_icon(), 36., 24., self.activity_item_foreground("global-activity", "manage", window, cx))
+                self.icon(self.manage_activity_icon(), manage_box, manage_icon, self.activity_item_foreground("global-activity", "manage", window, cx))
                     .id("manage")
                     .role(gpui::Role::Button)
                     .aria_label(self.manage_activity_title())
@@ -2004,9 +2031,39 @@ impl Workbench {
         Some(self.activity_composite_item(self.action_bar_item("activity", command, icon.id(command), cx), "activity", command, self.testing_view.activity_title, self.container_drag_icon("beaker"), active, cx).debug_selector(move || command.to_owned()).cursor_pointer().child(self.composite_hover(self.testing_view.activity_title, command, hover)).on_click(cx.listener(move |workbench, event: &ClickEvent, window, cx| workbench.activity_item_clicked(active, command, event, window, cx))))
     }
 
+    /// activitybarPart.ts item metrics: 36px box with 24px glyph under Modern UI; base 48x48 (compact setting 36x28,
+    /// 16px glyph).
+    fn activity_bar_item_metrics(&self) -> (f32, f32, f32) {
+        if self.modern_ui() {
+            return (36., 36., 24.);
+        }
+        if self.setting("workbench.activityBar.compact") == true {
+            (36., 28., 16.)
+        } else {
+            (48., 48., 24.)
+        }
+    }
+
     /// The checked view: a 32px rounded indicator behind the icon (activityaction.css); High Contrast
     /// hides it and outlines the item in contrastActiveBorder instead (menuActivityBar.css `.hc-black, .hc-light`).
+    /// Without Modern UI the active item keeps the 2px `activityBar.activeBorder` on its edge.
     fn active_view_icon(&self, name: &str) -> Div {
+        if !self.modern_ui() {
+            let (width, height, glyph) = self.activity_bar_item_metrics();
+            let foreground = self.color("activityBar.foreground");
+            let background = self.theme.color("activityBar.activeBackground");
+            let border = self.theme.color("activityBar.activeBorder");
+            return div()
+                .relative()
+                .w(px(width))
+                .h(px(height))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when_some(background, |item, background| item.bg(background))
+                .when_some(border, |item, border| item.child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(border)))
+                .child(self.icon(name, glyph, glyph, foreground));
+        }
         let indicator = div().absolute().top(px(2.)).left(px(2.)).size(px(32.)).rounded(px(4.));
         let indicator = if self.theme.kind.is_high_contrast() {
             indicator.when_some(self.theme.color("contrastActiveBorder"), |indicator, outline| indicator.border_1().border_color(outline))
@@ -2024,8 +2081,15 @@ impl Workbench {
     }
 
     /// modernUI activityBar.css `.action-item:not(.checked):hover`: the same 32px indicator in
-    /// modernActivityBarItem.hoverBackground, and the icon in hoverForeground.
+    /// modernActivityBarItem.hoverBackground, and the icon in hoverForeground. Base activityaction.css only changes
+    /// the glyph's color to `activityBar.foreground` on hover.
     fn inactive_view_icon(&self, name: &str, foreground: Rgba) -> Div {
+        if !self.modern_ui() {
+            let (width, height, glyph) = self.activity_bar_item_metrics();
+            let hover_foreground = self.foreground_or("activityBar.foreground");
+            let icon = self.styled_icon(name, glyph, glyph, |icon| icon.text_color(foreground).group_hover(ACTIVITY_ITEM_GROUP, |icon| icon.text_color(hover_foreground)));
+            return div().relative().w(px(width)).h(px(height)).flex().items_center().justify_center().child(icon);
+        }
         let hover_background = self.color("modernActivityBarItem.hoverBackground");
         let hover_foreground = self.foreground_or("modernActivityBarItem.hoverForeground");
         let indicator = div().absolute().top(px(2.)).left(px(2.)).size(px(32.)).rounded(px(4.)).group_hover(ACTIVITY_ITEM_GROUP, |indicator| indicator.bg(hover_background));
@@ -2243,7 +2307,7 @@ impl Workbench {
                 .mx(px(self.pane_row_inset()))
                 .flex()
                 .items_center()
-                .rounded(px(4.))
+                .rounded(px(self.list_row_radius()))
                 // list.css `.monaco-list-row:hover:not(.selected):not(.focused)`.
                 .when(!is_focused && !is_selected && !sticky, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
                 .map(|row| match (file_icon, twistie.is_some() || has_folder_icons) {
@@ -2271,7 +2335,7 @@ impl Workbench {
                 .when(is_selected, |row| {
                     // Dashed: GPUI has no dotted border.
                     // An overlay, since a border on the row would push its content 1px like a CSS border, not an outline.
-                    let outline = selection_outline.filter(|_| !is_edited).map(|color| div().absolute().inset_0().rounded(px(4.)).border_1().border_dashed().border_color(color));
+                    let outline = selection_outline.filter(|_| !is_edited).map(|color| div().absolute().inset_0().rounded(px(self.list_row_radius())).border_1().border_dashed().border_color(color));
                     row.relative().bg(selection).when_some(selection_foreground, |row, color| row.text_color(color)).children(outline)
                 })
                 .when(is_drop_target, |row| row.bg(drop_background))
@@ -2280,7 +2344,7 @@ impl Workbench {
                     row.relative().child(if top { line.top_0() } else { line.bottom_0() })
                 })
                 .when_some(focus_outline.filter(|_| is_focused && !is_edited), |row, color| {
-                    row.relative().child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(color))
+                    row.relative().child(div().absolute().inset_0().rounded(px(self.list_row_radius())).border_1().border_color(color))
                 })
                 .when_some(drag, |row, drag| row.on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone())))
                 .when(!row.is_new, |row| {
@@ -2404,25 +2468,46 @@ impl Workbench {
     fn side_bar_title_shared(&self, name: String, has_start_debug: bool) -> Div {
         // part.css: the side bar's composite progress bar runs along the title's bottom 2px.
         let container = if self.side_bar_view == SideBarView::Extensions { Some(extensions_view::VIEWLET_ID) } else { self.side_bar_container() };
+        let modern = self.modern_ui();
+        let height = self.part_title_height();
+        let label = div()
+            .debug_selector(|| "side-bar-title-label".into())
+            .self_start()
+            .min_w_0()
+            .when(has_start_debug, |label| label.flex_grow(1.).flex_basis(px(0.)))
+            .truncate()
+            .pl(px(if modern { 8. } else { 12. }))
+            .line_height(px(height))
+            .text_color(self.foreground_or("sideBarTitle.foreground"))
+            .child(name);
+        let label = if modern {
+            label.text_size(px(12.)).font_weight(FontWeight::SEMIBOLD)
+        } else {
+            label.text_size(px(11.)).font_weight(FontWeight::NORMAL)
+        };
         div()
             .relative()
             .children(container.and_then(|container| self.scoped_progress_bar(container)).map(|bar| bar.bottom_0()))
-            .h(px(32.))
+            .h(px(height))
             .flex_none()
             .flex()
             .items_center()
             .justify_between()
-            .px(px(4.))
+            .px(px(if modern { 4. } else { 8. }))
             // compositePart.ts `updateStyles` adds the border-bottom inside the border-box title, under a fixed-height
             // label and actions (part.css), so nothing in the title moves when a theme defines it.
             .when_some(self.theme.color("sideBarTitle.border"), |title, border| title.child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(border)))
             // part.css `.title-label h2`: ellipsis where `.title-actions` (8px padding-left) takes the room.
-            .child(div().debug_selector(|| "side-bar-title-label".into()).self_start().min_w_0().when(has_start_debug, |label| label.flex_grow(1.).flex_basis(px(0.))).truncate().pl(px(8.)).line_height(px(32.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(self.foreground_or("sideBarTitle.foreground")).child(name))
+            .child(label)
     }
 
     /// modernUI fontRamp.css: view, part and panel tab headers capitalize their words, all caps with
     /// `workbench.experimental.modernUIUppercaseViewHeaders`; a workspace name the user chose keeps its case.
+    /// Without Modern UI the base stylesheet uppercases them all.
     fn view_header_text(&self, text: &str, preserve_case: bool) -> String {
+        if !self.modern_ui() {
+            return text.to_uppercase();
+        }
         header_case(text, self.setting("workbench.experimental.modernUIUppercaseViewHeaders") == true, preserve_case)
     }
 
@@ -2492,8 +2577,8 @@ impl Workbench {
                 let radius = px(if is_tahoe_or_newer() { 16. } else { 10. });
                 bar.child(div().absolute().inset_0().border_1().rounded_bl(radius).rounded_br(radius).border_color(border))
             })
-            .child(self.status_bar_side(left).h(px(height - 4.)))
-            .child(self.status_bar_side(right).h(px(height - 4.)))
+            .child(self.status_bar_side(left).h(px(if self.modern_ui() { height - 4. } else { height })))
+            .child(self.status_bar_side(right).h(px(if self.modern_ui() { height - 4. } else { height })))
             .children(self.status_bar_edge_corners(matches_shell, window).map(|corners| status_bar_edge_corner_masks(corners, background)))
             .when(moving, |bar| bar.child(transition::next_frame()))
     }
@@ -2502,7 +2587,7 @@ impl Workbench {
     /// window-facing bottom corners are concentric with the window's: the window radius less its border and the bar's
     /// insets, `cornerRadius.small` at least.
     fn status_bar_edge_corners(&self, matches_shell: bool, window: &Window) -> Option<EdgeCorners> {
-        if !cfg!(target_os = "macos") || crate::full_screen::is_full_screen(window) || self.compact_activity_bar_location().is_none() {
+        if !self.modern_ui() || !cfg!(target_os = "macos") || crate::full_screen::is_full_screen(window) || self.compact_activity_bar_location().is_none() {
             return None;
         }
         let border = if self.theme.color("window.activeBorder").is_some() { 1. } else { 0. };
@@ -2516,6 +2601,9 @@ impl Workbench {
     /// statusbarPart.ts `isPaintedWithShellBackground`: the bar, made opaque over the shell, is the shell's color; compact
     /// density has no gap above the bar to merge with.
     fn status_bar_matches_shell(&self, background: Rgba, active: bool) -> bool {
+        if !self.modern_ui() {
+            return false;
+        }
         let shell = self.shell_background(active);
         let bytes = |color: Rgba| [color.r, color.g, color.b].map(|channel| (channel * 255.).round() as u8);
         !self.compact_density() && bytes(crate::theme::make_opaque(background, shell)) == bytes(shell)

@@ -202,6 +202,28 @@ impl Workbench {
     /// paneCompositePart.css and modernUI/tabs.css use a smaller badge on horizontal activity items.
     pub(super) fn activity_badge(&self, content: BadgeContent, compact: bool) -> Div {
         let foreground = self.color("activityBarBadge.foreground");
+        if !self.modern_ui() {
+            // activityaction.css `.badge .badge-content`: 16px high 9px text at top 24/right 8; compact is 13px high at
+            // top 13/right 6 with 9px min-width and 2px side padding.
+            let (top, right, height, min_width, padding, font) = if compact { (13., 6., 13., 9., 2., 9.) } else { (24., 8., 16., 8., 4., 9.) };
+            let badge = div()
+                .absolute()
+                .top(px(top))
+                .right(px(right))
+                .h(px(height))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(20.))
+                .bg(self.color("activityBarBadge.background"))
+                .text_color(foreground)
+                .when_some(self.theme.color("contrastBorder"), |badge, border| badge.border_1().border_color(border));
+            return match content {
+                BadgeContent::Text(text) => badge.min_w(px(min_width)).px(px(padding)).text_size(px(font)).font_weight(gpui::FontWeight::SEMIBOLD).line_height(px(height)).child(text),
+                BadgeContent::Progress => badge.w(px(height)).child(progress_badge_icon(foreground)),
+                BadgeContent::Icon(icon) => badge.w(px(height)).child(self.badge_icon(icon, 13., foreground)),
+            };
+        }
         let (top, right, size) = if compact { (13., 2., 13.) } else { (18., 3., 16.) };
         let badge = div()
             .absolute()

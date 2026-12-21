@@ -476,7 +476,7 @@ impl Workbench {
             .debug_selector(move || key)
             .h(px(ROW_HEIGHT))
             .mx(px(self.pane_row_inset()))
-            .rounded(px(4.))
+            .rounded(px(self.list_row_radius()))
             .flex()
             .items_center()
             .cursor_pointer()
@@ -726,17 +726,23 @@ impl Workbench {
         let label_background = self.color("debugView.stateLabelBackground");
         let label_foreground = self.color("debugView.stateLabelForeground");
         // callStackView.ts: the state labels are `.monaco-count-badge.long`, which modernUI padding.css and
-        // roundedCorners.css pad 2px 4px to an 18px minimum height with 4px corners.
-        let state_label = |text: String| div().ml_auto().mr(px(8.)).px(px(4.)).py(px(2.)).min_h(px(18.)).flex().items_center().rounded(px(4.)).text_size(px(10.)).bg(label_background).text_color(label_foreground).child(text.to_uppercase());
+        // roundedCorners.css pad 2px 4px to an 18px minimum height with 4px corners; countBadge.css pads it 2px 3px
+        // with 2px corners and no minimum height.
+        let modern = self.modern_ui();
+        let (radius, horizontal, min_height) = if modern { (4., 4., 18.) } else { (2., 3., 0.) };
+        let state_label = |text: String| {
+            let text = if modern { text } else { text.to_uppercase() };
+            div().ml_auto().mr(px(8.)).px(px(horizontal)).py(px(2.)).min_h(px(min_height)).flex().items_center().rounded(px(radius)).text_size(px(11.)).bg(label_background).text_color(label_foreground).child(text)
+        };
         for (session, session_depth) in shown {
             let depth = session_depth + usize::from(several);
             if several {
                 // `SessionsRenderer`: the state of the session's first stopped thread.
                 let state = session.threads.iter().find(|thread| thread.stopped).map_or_else(|| crate::nls::localize_key(Some("vs/workbench/contrib/debug/browser/callStackView#running"), "Running").into_owned(), |thread| thread.state_label());
                 // modernUI fontRamp.css: session state labels are `text-transform: capitalize` at `fontSize.label2`, and
-                // padding.css drops their right margin.
-                let state = super::capitalize_words(&state);
-                let state = div().flex_none().ml_auto().px(px(4.)).py(px(2.)).min_h(px(18.)).flex().items_center().rounded(px(4.)).text_size(px(11.)).bg(label_background).text_color(label_foreground).child(state);
+                // padding.css drops their right margin. Base stylesheet uses uppercase.
+                let state = if modern { super::capitalize_words(&state) } else { state.to_uppercase() };
+                let state = div().flex_none().ml_auto().px(px(horizontal)).py(px(2.)).min_h(px(min_height)).flex().items_center().rounded(px(radius)).text_size(px(11.)).bg(label_background).text_color(label_foreground).child(state);
                 let item = CallStackItem::Session(session.id.clone());
                 rows.push((self.debug_row(format!("session/{}", session.id), session_depth, Some(true), false, list_focused, cx).child(self.icon("bug", 16., 16., self.foreground_or("icon.foreground"))).child(div().min_w_0().truncate().child(session.name.clone())).child(state).on_mouse_down(MouseButton::Right, call_stack_menu(item)).into_any_element(), session_depth, false));
             }

@@ -87,7 +87,7 @@ impl Workbench {
             .icon("add", 22., 16., foreground)
             .id(("add-tab", group as usize))
             .debug_selector(|| "add-tab".into())
-            .rounded(px(4.))
+            .rounded(px(self.action_radius()))
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
             .when(open, |button| button.bg(self.color("toolbar.activeBackground")))
             // A press shows the menu (`BaseDropdown`); one while it shows picks its first entry, the block takes it.

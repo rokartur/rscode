@@ -669,11 +669,11 @@ impl Workbench {
             .pl(px(11. + indent))
             .flex()
             .items_center()
-            .rounded(px(4.))
+            .rounded(px(self.list_row_radius()))
             .when(!is_focused && !is_selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
             .when(is_focused && !is_selected && tree_focused, |row| row.when_some(self.theme.color("list.focusBackground"), |row, color| row.bg(color)))
             .when(is_selected, |row| row.bg(selection).when_some(selection_foreground, |row, color| row.text_color(color)))
-            .when_some(focus_outline, |row, color| row.child(div().absolute().inset_0().rounded(px(4.)).border_1().border_color(color)))
+            .when_some(focus_outline, |row, color| row.child(div().absolute().inset_0().rounded(px(self.list_row_radius())).border_1().border_color(color)))
             .child(twistie)
             .child(content.ml(px(3.)))
             .on_hover({

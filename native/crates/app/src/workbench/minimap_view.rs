@@ -373,7 +373,7 @@ impl Workbench {
         let slider_fill = div()
             .size_full()
             // roundedCorners.css: `.minimap-slider-horizontal` matches the scrollbar sliders' 4px.
-            .rounded(px(super::list_scroll::SLIDER_RADIUS))
+            .rounded(px(self.slider_radius()))
             .bg(if dragging { slider_active } else { slider })
             .when(!dragging, |fill| fill.hover(move |style| style.bg(slider_hover)));
         let slider = div()

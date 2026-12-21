@@ -458,7 +458,7 @@ impl Workbench {
             .debug_selector(move || format!("scm-repositories-row-{handle}"))
             .relative()
             .h(px(ROW_HEIGHT))
-            .rounded(px(4.))
+            .rounded(px(self.list_row_radius()))
             // abstractTree.ts: `DefaultIndent` (8) + (depth - 1) * indent, its depth counting from 1; the twistie's 6px
             // padding-right with its translateX(3px) puts the contents 3px after the chevron. modernUI padding.css: 4px right.
             .pl(px(11. + depth as f32 * self.tree_indent()))
@@ -469,7 +469,7 @@ impl Workbench {
             .text_color(foreground)
             .when(selected, |row| row.bg(selection))
             .when(!selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
-            .children(outline.map(|outline| div().absolute().inset_0().rounded(px(4.)).border_1().border_color(outline)))
+            .children(outline.map(|outline| div().absolute().inset_0().rounded(px(self.list_row_radius())).border_1().border_color(outline)))
             .child(twistie.id(("scm-repositories-twistie", handle)).mr(px(3.)).on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 workbench.toggle_scm_tree_row(handle, None, repository_id(handle), cx);
@@ -566,7 +566,7 @@ impl Workbench {
             .group(row_id.clone())
             .relative()
             .h(px(ROW_HEIGHT))
-            .rounded(px(4.))
+            .rounded(px(self.list_row_radius()))
             // abstractTree.ts: `DefaultIndent` (8) + (depth - 1) * indent, its depth counting from 1; the twistie's 6px
             // padding-right with its translateX(3px) puts the contents 3px after the chevron. modernUI padding.css: 4px right.
             .pl(px(11. + depth as f32 * self.tree_indent()))
@@ -577,7 +577,7 @@ impl Workbench {
             .text_color(foreground)
             .when(selected, |row| row.bg(selection))
             .when(!selected, |row| row.hover(|row| row.bg(self.color("list.hoverBackground"))))
-            .children(outline.map(|outline| div().absolute().inset_0().rounded(px(4.)).border_1().border_color(outline)))
+            .children(outline.map(|outline| div().absolute().inset_0().rounded(px(self.list_row_radius())).border_1().border_color(outline)))
             .child(twistie.id(SharedString::from(format!("scm-repositories-twistie-{id}"))).mr(px(3.)).when(expandable, |twistie| {
                 twistie.on_click(cx.listener(move |workbench, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();

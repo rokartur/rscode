@@ -24,9 +24,10 @@ use crate::list_tree::{SMOOTH_SCROLL_DURATION, paged_scroll_position, smooth_scr
 #[cfg(test)]
 mod tests;
 
-/// listView.ts and the DomScrollableElements leave `verticalScrollbarSize` and `horizontalScrollbarSize` at
-/// scrollableElement.ts's global default, which modernUI.contribution.ts sets to `MODERN_UI_SCROLLBAR_SIZE`.
-pub(super) const SCROLLBAR_SIZE: f32 = 8.;
+/// scrollableElement.ts `DEFAULT_SCROLLBAR_SIZE`: the global default while Modern UI is off.
+pub(super) const DEFAULT_SCROLLBAR_SIZE: f32 = 10.;
+/// modernUI.contribution.ts `MODERN_UI_SCROLLBAR_SIZE`: the global default while Modern UI is on.
+pub(super) const MODERN_UI_SCROLLBAR_SIZE: f32 = 8.;
 /// roundedCorners.css: cornerRadius.small on every `.scrollbar > .slider` under Modern UI.
 pub(super) const SLIDER_RADIUS: f32 = 4.;
 /// scrollableElement.ts `HIDE_TIMEOUT`.
@@ -290,13 +291,26 @@ impl Workbench {
         }
     }
 
+    /// scrollableElement.ts's global default, which modernUI.contribution.ts switches between 10px and 8px.
+    pub(super) fn scrollbar_size(&self) -> f32 {
+        if self.modern_ui() { MODERN_UI_SCROLLBAR_SIZE } else { DEFAULT_SCROLLBAR_SIZE }
+    }
+
+    /// roundedCorners.css: the sliders' 4px corner radius applies under Modern UI only.
+    pub(super) fn slider_radius(&self) -> f32 {
+        if self.modern_ui() { SLIDER_RADIUS } else { 0. }
+    }
+
     /// The (vertical, horizontal) scrollbar sizes, 0 for a bar the list does not have.
     fn scrollbar_sizes(&self, list: ListId) -> (f32, f32) {
         match list {
             // multiEditorTabsControl.ts `createTabsScrollbar`: `vertical: Hidden`, `getTabsScrollbarSizing` 3 or 10.
             ListId::EditorTabs { .. } => (0., if self.setting("workbench.editor.titleScrollbarSizing") == json!("large") { 10. } else { 3. }),
             ListId::MarkerMessage => (6., 6.),
-            _ => (SCROLLBAR_SIZE, if self.horizontal_scrolling(list) { SCROLLBAR_SIZE } else { 0. }),
+            _ => {
+                let size = self.scrollbar_size();
+                (size, if self.horizontal_scrolling(list) { size } else { 0. })
+            }
         }
     }
 
@@ -506,6 +520,7 @@ impl Workbench {
             Rgba { a: color.a * opacity, ..color }
         };
         let colors = [faded("scrollbarSlider.background"), faded("scrollbarSlider.hoverBackground"), faded("scrollbarSlider.activeBackground")];
+        let slider_radius = self.slider_radius();
         let workbench = cx.entity();
         let layer = canvas(
             move |_, window, _| {
@@ -557,7 +572,7 @@ impl Workbench {
                         _ => colors[0],
                     };
                     // tabs.css: the tabs' slider is `cornerRadius-circle`; roundedCorners.css rounds the others 4px.
-                    let radius = if tabs { slider.size.height / 2. } else { px(SLIDER_RADIUS) };
+                    let radius = if tabs { slider.size.height / 2. } else { px(slider_radius) };
                     window.paint_quad(fill(slider, color).corner_radii(radius));
                     sliders.push(slider);
                 }

@@ -297,15 +297,35 @@ fn wrapped_legacy_fit_tabs_reflow_on_resize_and_release_row_end_bases(cx: &mut T
     let mut tabs = Tabs::new("reflow", &[SHORT, MEDIUM, LONG, &format!("second-{LONG}")], cx);
     tabs.style("legacy");
     tabs.set(json!({"workbench.editor.wrapTabs": true}));
+    let legacy_row = 35.;
     for (width, expected) in [(700., [0, 0, 1, 2]), (1000., [0, 0, 0, 1]), (700., [0, 0, 1, 2])] {
         tabs.layout(width);
-        assert_eq!([0, 1, 2, 3].map(|i| tabs.tab(i).top()), expected.map(|row| px(row as f32 * WRAPPED_TAB_ROW_HEIGHT)));
+        assert_eq!([0, 1, 2, 3].map(|i| tabs.tab(i).top()), expected.map(|row| px(row as f32 * legacy_row)));
     }
     for sizing in ["shrink", "fixed"] {
         tabs.set(json!({"workbench.editor.tabSizing": sizing}));
         tabs.layout(700.);
         assert!(tabs.tab(1).size.width < px(400.));
     }
+}
+
+/// Issue #71: with `workbench.experimental.modernUI: false`, classic tabs are 35px tall flat boxes without the pill
+/// fill, and wrapped rows are 35px as well (not 28px).
+#[gpui::test]
+fn classic_tabs_are_35px_flat_and_wrap_in_35px_rows(cx: &mut TestAppContext) {
+    let mut tabs = Tabs::new("classic-height", &[SHORT, NORMAL, LONG], cx);
+    tabs.style("legacy");
+    tabs.layout(700.);
+    let strip = tabs.cx.debug_bounds("editor-tab-strip").unwrap();
+    assert_eq!(strip.size.height, px(35.));
+    assert_eq!(tabs.tab(0).size.height, px(35.));
+    assert!(tabs.cx.debug_bounds("tab-pill-0").is_none(), "classic tabs have no pill fill");
+    assert!(tabs.cx.debug_bounds("tab-divider-1").is_none(), "classic tabs have no pill dividers");
+    tabs.set(json!({"workbench.editor.wrapTabs": true}));
+    tabs.layout(500.);
+    let tops = [0, 1, 2].map(|i| tabs.tab(i).top());
+    let rows: Vec<_> = tops.iter().map(|top| *top - tops[0]).collect();
+    assert!(rows.contains(&px(35.)), "classic wrapped rows are 35px: {rows:?}");
 }
 
 /// sessions/contrib/editor/test/browser/editorTabsLayout.test.ts, using the editor group's title.

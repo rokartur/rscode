@@ -15,7 +15,6 @@ use serde_json::Value;
 
 use super::Workbench;
 use super::context_menu::{LayoutAnchorPosition, layout2d};
-use super::list_scroll::SCROLLBAR_SIZE;
 use super::markdown_view::MarkdownStyle;
 use crate::markdown::{Block, MarkdownString, Span, parse};
 
@@ -779,14 +778,14 @@ impl Workbench {
         let max_height = f32::from(viewport.height) * hover.target.options.max_height_ratio;
         let height = content_height + 2. * PADDING_Y + HOVER_BORDER_WIDTH;
         let scrolls = is_markdown && !measuring && height > max_height;
-        let scrollbar = if scrolls { SCROLLBAR_SIZE } else { 0. };
+        let scrollbar = if scrolls { self.scrollbar_size() } else { 0. };
         let size = Size { width: (content_width + 2. * padding_x + scrollbar).min(MAX_WIDTH - HOVER_BORDER_WIDTH) + HOVER_BORDER_WIDTH, height: if scrolls { max_height } else { height } };
         // A tooltip shown by itself has no hovered target: it points at where the entry was laid out.
         let target = if update { self.update_entry_bounds()? } else { hover.target.bounds };
         let target = Bounds { origin: point(f32::from(target.origin.x), f32::from(target.origin.y)), size: Size { width: f32::from(target.size.width), height: f32::from(target.size.height) } };
         let mouse_x = hover.target.mouse_x.filter(|_| hover.target.options.follows_mouse);
         let layout = layout_hover(Size { width: f32::from(viewport.width), height: f32::from(viewport.height) }, target, size, &hover.target.options, mouse_x);
-        let radius = if layout.pointer.is_some() { POINTER_RADIUS } else { RADIUS };
+        let radius = if layout.pointer.is_some() { POINTER_RADIUS } else if self.modern_ui() { RADIUS } else { 3. };
         let foreground = self.color("editorHoverWidget.foreground");
         let border = self.color("editorHoverWidget.border");
         let high_contrast = self.theme.kind.is_high_contrast();

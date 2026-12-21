@@ -112,6 +112,36 @@ fn terminal_tabs_sit_inside_the_list_with_the_title_a_space_after_the_icon(cx: &
     assert_eq!(title.origin.x - row.origin.x, px(8. + 16.));
 }
 
+/// Base terminal.css `.tabs-container.has-text .tabs-list .terminal-tabs-entry`: without Modern UI the tabs list's rows
+/// are full width and a text tab is padded 10px each side (not the modern 4px row inset and 8px padding).
+#[gpui::test]
+fn classic_terminal_tabs_use_the_10px_padding_and_no_row_inset(cx: &mut gpui::TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
+    let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(std::sync::mpsc::channel().0), cx));
+    cx.simulate_resize(size(px(1024.), px(768.)));
+    let dir = std::env::temp_dir().join(format!("code-gpui-classic-term-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.experimental.modernUI": false }"#).unwrap();
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+    workbench.update(cx, |workbench, _| *workbench.settings.lock().unwrap() = settings);
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx);
+        workbench.execute_command("workbench.action.terminal.new", Vec::new(), window, cx);
+    });
+    cx.run_until_parked();
+    let id = workbench.update(cx, |workbench, _| workbench.terminal_view.group_instances()[0][0]);
+    let list = cx.debug_bounds("terminal-tabs").expect("two terminals show the tabs");
+    let row = cx.debug_bounds(format!("terminal-tab-{id}").leak()).unwrap();
+    let title = cx.debug_bounds(format!("terminal-tab-title-{id}").leak()).unwrap();
+    assert_eq!(row.origin.x - list.origin.x, px(1.));
+    assert_eq!(row.size.height, px(22.));
+    assert_eq!(title.origin.x - row.origin.x, px(10. + 16.));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A 1024x768 workbench with `terminals` terminals in the panel.
 fn workbench_with_terminals(terminals: usize, cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();

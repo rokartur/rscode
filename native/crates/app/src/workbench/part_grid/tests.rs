@@ -614,3 +614,47 @@ fn the_appearance_menu_checks_secondary_side_bar_while_the_auxiliary_bar_shows(c
     assert!(workbench.read_with(window_cx, |workbench, _| workbench.is_part_visible(Part::AuxiliaryBar)));
     assert_eq!(checked(window_cx), Some(true));
 }
+
+/// `workbench.experimental.modernUI: false` restores the classic layout metrics: 35px part titles, 22px pane headers
+/// and status bar, a 48px activity bar flush with the editor (no floating card margins), 10px square scrollbars and
+/// 6px action labels.
+#[gpui::test]
+fn classic_ui_restores_the_base_layout_metrics_and_activity_bar(cx: &mut TestAppContext) {
+    let dir = std::env::temp_dir().join(format!("code-gpui-classic-layout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "workbench.experimental.modernUI": false }"#).unwrap();
+    let stores = stores();
+    let (workbench, window_cx) = open(None, &stores, cx);
+    let settings = config::service::Settings::load(config::registry::Registry::with_extensions(&[]), dir.join("User"), None);
+    workbench.update(window_cx, |workbench, cx| {
+        *workbench.settings.lock().unwrap() = settings;
+        cx.notify();
+    });
+    window_cx.run_until_parked();
+    let metrics = workbench.read_with(window_cx, |workbench, _| {
+        let grid = workbench.part_grid.grid.as_ref().expect("the grid is laid out");
+        let bounds = grid.bounds();
+        let rect = |part: Part| bounds.iter().find(|(shown, _)| *shown == part).map(|(_, rect)| *rect).unwrap();
+        (
+            workbench.modern_ui(),
+            workbench.part_title_height(),
+            workbench.pane_header_size(),
+            workbench.status_bar_height(),
+            workbench.pane_row_inset(),
+            workbench.action_radius(),
+            workbench.scrollbar_size(),
+            workbench.list_row_radius(),
+            grid.is_compact(),
+            rect(Part::ActivityBar),
+            rect(Part::Editor),
+        )
+    });
+    assert_eq!(metrics.0, false);
+    assert_eq!((metrics.1, metrics.2, metrics.3, metrics.4, metrics.5, metrics.6, metrics.7), (35., 22., 22., 0., 6., 10., 0.));
+    assert_eq!(metrics.9, [0., 0., 48., metrics.9[3]], "the activity bar is a 48px flush column");
+    assert_eq!(metrics.10[0], 48., "the editor meets the activity bar without a floating card margin");
+    let item = window_cx.debug_bounds("workbench.view.explorer").expect("the Explorer activity item");
+    assert_eq!((item.size.width, item.size.height), (px(48.), px(48.)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
