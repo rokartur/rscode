@@ -651,9 +651,11 @@ impl Workbench {
         // copies it and clears it, so the next Ctrl+C reaches the shell as an interrupt.
         self.commands.register("workbench.action.terminal.copyAndClearSelection", |workbench, _, _, cx| {
             if let Some(instance) = workbench.terminal_view.active_instance_mut()
-                && let Some(text) = instance.selection_text()
+                && instance.term.has_selection()
             {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                if let Some(text) = instance.selection_text() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
                 instance.term.clear_selection();
                 workbench.sync_terminals_to_host();
                 cx.notify();
