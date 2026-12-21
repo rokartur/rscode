@@ -193,7 +193,7 @@ pub(crate) fn pattern_word_at(pattern: &onig::Regex, line: &str, column: usize) 
 pub(crate) fn pattern_word_at_byte(pattern: &onig::Regex, line: &str, column: usize, byte: usize) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
     const MAX_LEN: usize = 1000;
     const WINDOW_SIZE: usize = 15;
-    // Over `MAX_LEN` chars only the `MAX_LEN` around the column are matched: char `first` up to char `last`.
+    // Over `MAX_LEN` chars only the `MAX_LEN` around the column are matched: from char `first` to `MAX_LEN / 2` chars after it.
     let long = line.len() > MAX_LEN && line.chars().nth(MAX_LEN).is_some();
     let (first, first_byte, last_byte) = if long {
         let first = (column + 1).saturating_sub(MAX_LEN / 2);

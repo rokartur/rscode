@@ -70,8 +70,7 @@ fn matches_supplementary_ambiguous_characters_once() {
 /// at the cap without any word lookup under `nonBasicASCII`, and finds the ambiguous characters of a long line.
 #[test]
 fn a_very_long_line_is_highlighted_without_indexing_it_per_candidate() {
-    let line = "abc123中文".repeat(100_000);
-    let lines = [line.clone()];
+    let lines = ["abc123中文".repeat(100_000)];
     let result = compute_unicode_highlights(&lines, 0, &UnicodeHighlighterOptions { non_basic_ascii: true, ..options() });
     assert_eq!(result.ranges.len(), MAX_RESULT_LENGTH);
     assert!(result.has_more);
