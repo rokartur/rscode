@@ -174,7 +174,7 @@ impl Workbench {
         Stores::from_configuration(&self.settings.lock().unwrap().configuration, &crate::VERSION).0
     }
 
-    /// `extensions.stores` changed: the stores follow, an update found in a store that is gone or disabled is dropped,
+    /// `extensions.stores` changed: the stores follow, an update found in a store that is gone, disabled or moved is dropped,
     /// and a store whose signature check was turned off in settings.json says so, as no dialog asked first.
     pub(super) fn stores_changed(&mut self, cx: &mut Context<Self>) {
         let configured = self.configured_stores();
@@ -185,7 +185,7 @@ impl Workbench {
         }
         self.register_store_searches(&previous);
         let stores = &self.stores;
-        self.extensions_viewlet.gallery.retain(|_, gallery| stores.get(&gallery.store).is_some_and(|store| store.enabled));
+        self.extensions_viewlet.gallery.retain(|_, gallery| stores.same_source(&previous, &gallery.store));
         self.reload_extensions_panes(cx);
         self.refresh_extensions_views(cx);
     }
@@ -290,6 +290,8 @@ impl Workbench {
             }
             let extension = match requested {
                 Requested::Lookup(version) => stores.installable_extension(&id, version.as_deref(), pre_release, store.as_deref())?,
+                // `_install`: a blocked extension is refused before the download. The update check chose a version that fits.
+                Requested::Shown(gallery) if gallery.blocked => anyhow::bail!(exthost::stores::vscode::InstallError::Blocked),
                 Requested::Shown(gallery) => *gallery,
             };
             // Resolve the complete signed selection before consent, including transitive publishers.

@@ -111,9 +111,12 @@ impl Workbench {
     }
 
     /// The editor's extension as the workbench now knows it.
-    fn editor_extension(&self, editor: &ExtensionEditor) -> Option<Extension> {
+    pub(super) fn editor_extension(&self, editor: &ExtensionEditor) -> Option<Extension> {
         if let Some(gallery) = &editor.gallery {
             let local = self.local_extensions_where(|installed| installed.id.eq_ignore_ascii_case(&editor.id));
+            // An installed extension shows what the last update check found, which is what Update installs.
+            let checked = self.extensions_viewlet.gallery.get(&editor.id.to_lowercase()).filter(|checked| !local.is_empty() && checked.store == gallery.store);
+            let gallery = checked.unwrap_or(gallery);
             return Some(self.gallery_extension(gallery, &local));
         }
         self.find_extension(&editor.id)

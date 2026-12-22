@@ -1438,6 +1438,7 @@ impl Workbench {
             return Task::ready(());
         }
         let stores = self.stores.clone();
+        let asked = stores.clone();
         let fetch = cx.background_executor().spawn(async move { stores.updates(&installed) });
         cx.spawn(async move |workbench, cx| {
             let found = match fetch.await {
@@ -1446,7 +1447,8 @@ impl Workbench {
             };
             let _ = workbench.update(cx, |workbench, cx| {
                 let mut checked = std::collections::HashSet::with_capacity(found.len());
-                for gallery in found {
+                // `extensions.stores` can change while the stores answer.
+                for gallery in found.into_iter().filter(|gallery| workbench.stores.same_source(&asked, &gallery.store)).collect::<Vec<_>>() {
                     let id = gallery.id.to_lowercase();
                     checked.insert(id.clone());
                     workbench.extensions_viewlet.gallery.insert(id, gallery);
