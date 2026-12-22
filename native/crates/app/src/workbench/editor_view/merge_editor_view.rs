@@ -606,8 +606,8 @@ impl Workbench {
     fn active_merge_range(&self) -> Option<usize> {
         let model = self.active_merge_model()?;
         let merge = self.editors.active_merge()?;
-        // The last focused editor (`active()`: the focused input's code editor, else the result), at its cursor.
-        let line = self.editors.active()?.selection().head.line + 1;
+        // The last focused editor at its cursor, not `active()`: that is each merge editor in turn while it is drawn.
+        let line = merge.focused_input_editor().or_else(|| self.merge_result())?.selection().head.line + 1;
         let at_cursor = (0..model.ranges.len()).find(|&index| {
             let range = range_in_editor(model, merge.focused_input, index);
             range.contains(line) || (range.is_empty() && range.start == line)

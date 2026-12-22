@@ -492,6 +492,27 @@ fn the_overlays_stay_inside_their_code_editor(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Every pane draws the conflict at the last focused editor's cursor as the focused one.
+#[gpui::test]
+fn each_pane_draws_the_last_focused_editors_conflict(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-active-range", cx);
+    for (file, changed) in [("base.txt", "base"), ("incoming.txt", "incoming"), ("current.txt", "current"), ("result.txt", "base")] {
+        std::fs::write(dir.join(file), format!("{changed}\nsame\nsame\nsame\n{changed}")).unwrap();
+    }
+    open_with_keybindings(&workbench, &dir, cx);
+    let ids = workbench.update_in(cx, |workbench, window, cx| {
+        let [input1, input2] = workbench.editors.active_merge().unwrap().input_editors.each_ref().map(|editor| editor.as_ref().unwrap().model_id);
+        let result = workbench.merge_result().unwrap().model_id;
+        workbench.focus_code_editor(input1, window, cx);
+        [input1, input2, result]
+    });
+    cx.run_until_parked();
+    run(&workbench, cx, "cursorBottom", Vec::new());
+    let ranges = workbench.update(cx, |workbench, _| ids.map(|id| workbench.with_code_editor(id, |workbench| workbench.active_merge_range())));
+    assert_eq!(ranges, [Some(1); 3]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Opens the merge editor of the files in `dir` with the default keybindings and the result focused.
 fn open_with_keybindings(workbench: &gpui::Entity<Workbench>, dir: &Path, cx: &mut VisualTestContext) {
     let args = json!({ "base": file_uri(&dir.join("base.txt")), "input1": { "uri": file_uri(&dir.join("incoming.txt")) }, "input2": { "uri": file_uri(&dir.join("current.txt")) }, "output": file_uri(&dir.join("result.txt")) });
