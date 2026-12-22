@@ -184,7 +184,11 @@ fn word_ranges(lines: &[String], word_pattern: Option<&onig::Regex>, position: P
 
 /// `getWordAtText` with a language's `wordPattern` and the default config (`maxLen` 1000, `windowSize` 15, `timeBudget` 150 ms): the match that touches char `column`, in chars.
 pub(crate) fn pattern_word_at(pattern: &onig::Regex, line: &str, column: usize) -> Option<std::ops::Range<usize>> {
-    let byte = line.char_indices().nth(column).map_or(line.len(), |(offset, _)| offset);
+    let byte = match line.char_indices().nth(column) {
+        Some((offset, _)) => offset,
+        None if column == line.chars().count() => line.len(),
+        None => return None,
+    };
     pattern_word_at_byte(pattern, line, column, byte).map(|(word, _)| word)
 }
 
