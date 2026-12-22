@@ -22,6 +22,17 @@
   Use your VS Code settings, shortcuts and extensions on macOS, Linux and Windows.
 </p>
 
+> [!NOTE]
+> **This fork is the Liquid Glass build of RSCode.** `main` here is [RSCode](https://github.com/rokartur/rscode) plus the glass window work: a translucent, blurred window, the built-in **Liquid Glass** theme as the default, transparency and KWin blur controls in the title bar, and editor windows that follow the glass. See [Liquid Glass build](#liquid-glass-build) for what it adds and how to build it. This fork publishes no binaries yet — the upstream download links below are the upstream project's releases.
+
+## Support this build
+
+This fork is free, and stays free. If it saves you time and you feel like giving back, a Bitcoin tip is welcome:
+
+**BTC (Trust Wallet):** _address coming soon_
+
+Thanks — and enjoy the glass.
+
 ## Benchmark
 
 [Compare RSCode with VS Code and Zed in the latest release notes](https://github.com/rokartur/rscode/releases/latest).
@@ -245,6 +256,29 @@ The macOS app and Windows User Setup update automatically. User Setup also adds 
 The Windows release workflow signs the installer and `rscode.exe` in both packages. Earlier builds are unsigned. SmartScreen may warn about a new release. [Verify a Windows download](SECURITY.md#verify-a-windows-download).
 
 </details>
+
+## Liquid Glass build
+
+This fork keeps upstream RSCode and adds a theme-driven glass mode:
+
+- A color theme whose `modernUI.shellBackground` has alpha makes the window translucent. On KDE Plasma (KWin, Wayland) the compositor blurs the desktop behind it (`ext-background-effect-v1`); where the compositor cannot blur, the theme's alpha still shows the desktop, without a blur.
+- **Liquid Glass** is the built-in default theme: `workbench.colorTheme`, `workbench.preferredDarkColorTheme` and `workbench.preferredLightColorTheme` point at it for a fresh profile; the two high-contrast preferred themes keep their defaults (`Default High Contrast`, `Default High Contrast Light`).
+- `window.glass.opacity` (integer, 5..100) scales how much of the theme's transparency the window keeps.
+- `window.glass.blur` (integer, 0..15, KDE Plasma only) overrides KWin's Blur strength while a glass theme is active. KWin's own strength is recorded before the first override and written back — or the key deleted when it was unset — when the override ends, and the blur controls appear only while KWin's blur effect answers.
+- The sliders button after the menu bar (or the `glass.showMenu` command) opens the glass menu: the transparency and blur in force, their steps, and the glass settings.
+
+Build it the same way as upstream (Rust stable, Bun 1.4.5, Node.js 24, Zig 0.17, the VS Code 1.151.0 source in `./upstream`):
+
+```sh
+git clone https://github.com/zawarudo-coder/rscode rscode
+cd rscode
+git clone --branch 1.151.0 --depth 1 https://github.com/microsoft/vscode upstream
+(cd upstream && npx -y pnpm@12.26.0 install && npx -y pnpm@12.26.0 run compile)
+cargo install cargo-gc --version 0.2.0 --locked
+bun port/tools/build/build-exthost
+(cd native && cargo gc build --release -p app)
+native/target/release/rscode
+```
 
 ## Build
 
