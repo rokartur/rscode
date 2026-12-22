@@ -893,20 +893,33 @@ impl Workbench {
     /// terminalTaskSystem.ts `onExit`: `ProcessStarted` if it did not fire yet, then `ProcessEnded` with the exit code,
     /// a custom execution's included (the code its pseudoterminal closed with).
     fn task_process_ended(&mut self, index: usize, code: Option<i32>) {
-        let active = &mut self.tasks.active[index];
-        let (id, terminal) = (active.task.id.clone(), active.terminal);
-        if !std::mem::replace(&mut active.process_started, true) {
-            let mut event = json!({ "id": id });
-            if let Some(pid) = self.terminal_view.instance(terminal).and_then(|instance| instance.pid) {
-                event["processId"] = json!(pid);
-            }
-            self.host.send("ExtHostTask", "$onDidStartTaskProcess", vec![event]);
-        }
-        let mut event = json!({ "id": id });
+        self.task_process_started(index);
+        let mut event = json!({ "id": self.tasks.active[index].task.id });
         if let Some(code) = code {
             event["exitCode"] = json!(code);
         }
         self.host.send("ExtHostTask", "$onDidEndTaskProcess", vec![event]);
+    }
+
+    /// terminalTaskSystem.ts `terminal.processReady`: a custom execution's pseudoterminal is ready after the task started.
+    pub(super) fn task_process_ready(&mut self, terminal: u32) {
+        if let Some(index) = self.tasks.active.iter().position(|active| active.terminal == terminal) {
+            self.task_process_started(index);
+        }
+    }
+
+    /// `ProcessStarted`, once per task.
+    fn task_process_started(&mut self, index: usize) {
+        let active = &mut self.tasks.active[index];
+        if std::mem::replace(&mut active.process_started, true) {
+            return;
+        }
+        let (id, terminal) = (active.task.id.clone(), active.terminal);
+        let mut event = json!({ "id": id });
+        if let Some(pid) = self.terminal_view.instance(terminal).and_then(|instance| instance.pid) {
+            event["processId"] = json!(pid);
+        }
+        self.host.send("ExtHostTask", "$onDidStartTaskProcess", vec![event]);
     }
 
     /// `setActiveInstance` and `showPanel(false)`: the panel shows the terminal without focus.
@@ -1173,9 +1186,9 @@ mod tests {
         assert!(workbench.read_with(cx, |workbench, _| workbench.running_tasks().is_empty() && workbench.tasks.requested.is_empty()));
     }
 
-    /// terminalTaskSystem.ts `onExit` with mainThreadTask.ts: a custom execution fires `ProcessStarted` if it did not
-    /// yet, then `ProcessEnded` with the code its pseudoterminal closed with, before the task's end; also when the
-    /// host marks it complete first (`$customExecutionComplete`).
+    /// terminalTaskSystem.ts with mainThreadTask.ts: a custom execution fires `ProcessStarted` once its pseudoterminal
+    /// is ready, at the latest in `onExit`, then `ProcessEnded` with the code its pseudoterminal closed with, before the
+    /// task's end; also when the host marks it complete first (`$customExecutionComplete`).
     #[gpui::test]
     fn a_custom_execution_sends_its_process_end_with_the_exit_code(cx: &mut gpui::TestAppContext) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
@@ -1203,24 +1216,29 @@ mod tests {
             }
             terminal.expect("the task started")
         };
-        let ended = |cx: &mut gpui::VisualTestContext| {
+        let events = |cx: &mut gpui::VisualTestContext| {
             cx.run_until_parked();
-            let events: Vec<(&str, Value)> = host.try_iter().filter(|message| message.method.ends_with("TaskProcess") || message.method == "$OnDidEndTask").map(|message| (message.method, message.args[0].clone())).collect();
-            assert_eq!(events.iter().map(|(method, _)| *method).collect::<Vec<_>>(), ["$onDidStartTaskProcess", "$onDidEndTaskProcess", "$OnDidEndTask"]);
-            (events[0].1.clone(), events[1].1.clone())
+            let messages = host.try_iter().filter(|message| message.method.ends_with("TaskProcess") || message.method == "$OnDidEndTask");
+            // The task's end carries the execution, the process events their ids.
+            messages.map(|message| (message.method, if message.method == "$OnDidEndTask" { Value::Null } else { message.args[0].clone() })).collect::<Vec<_>>()
         };
 
         run(cx);
         workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_task_request(request("MainThreadTask", "$customExecutionComplete", vec![json!("gulp-build"), json!(0)]), window, cx)));
-        assert_eq!(ended(cx), (json!({ "id": "gulp-build" }), json!({ "id": "gulp-build", "exitCode": 0 })));
+        let ended = [("$onDidEndTaskProcess", json!({ "id": "gulp-build", "exitCode": 0 })), ("$OnDidEndTask", Value::Null)];
+        let started = events(cx);
+        assert_eq!(started[0], ("$onDidStartTaskProcess", json!({ "id": "gulp-build" })), "completed before it was ready");
+        assert_eq!(started[1..], ended);
 
         let terminal = run(cx);
-        workbench.update_in(cx, |workbench, window, cx| {
-            // extHostTerminalService.ts `ExtHostPseudoterminal`: ready with pid -1, then `onDidClose` with 0.
-            drop(workbench.handle_terminal_request(request("MainThreadTerminalService", "$sendProcessReady", vec![json!(terminal), json!(-1), json!(""), Value::Null]), window, cx));
-            drop(workbench.handle_terminal_request(request("MainThreadTerminalService", "$sendProcessExit", vec![json!(terminal), json!(0)]), window, cx));
-        });
-        assert_eq!(ended(cx), (json!({ "id": "gulp-build", "processId": -1 }), json!({ "id": "gulp-build", "exitCode": 0 })));
+        assert!(events(cx).is_empty(), "the pseudoterminal is not ready yet");
+        // extHostTerminalService.ts `ExtHostPseudoterminal`: ready with pid -1, then `onDidClose` with 0.
+        let ready = request("MainThreadTerminalService", "$sendProcessReady", vec![json!(terminal), json!(-1), json!(""), Value::Null]);
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_terminal_request(ready, window, cx)));
+        assert_eq!(events(cx), [("$onDidStartTaskProcess", json!({ "id": "gulp-build", "processId": -1 }))]);
+        let exit = request("MainThreadTerminalService", "$sendProcessExit", vec![json!(terminal), json!(0)]);
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.handle_terminal_request(exit, window, cx)));
+        assert_eq!(events(cx), ended);
     }
 
     /// terminalTaskSystem.ts `_executeCommand` resolves the matchers' `${workspaceFolder}` (`_collectMatcherVariables`)
