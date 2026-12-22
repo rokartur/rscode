@@ -160,11 +160,25 @@ impl Storage {
         self.connection.is_some() && !self.in_memory_fallback && !self.pending_writes.contains_key(key)
     }
 
-    /// The item the storage file holds: the cached value only while the database holds it (not an in-memory
-    /// fallback, and no queued write or delete for the key). A value `set_durable` did not acknowledge is not one.
-    pub fn get_durable(&self, key: &str) -> Option<&str> {
-        let stored = self.connection.is_some() && !self.in_memory_fallback && !self.pending_writes.contains_key(key);
-        stored.then(|| self.get(key)).flatten()
+    /// The item the storage file holds, read back from the database: the cached value only while the database holds
+    /// it (not an in-memory fallback, and no queued write or delete for the key). A value `set_durable` did not
+    /// acknowledge is not one, and another window's delete cannot be revived from a stale cache.
+    pub fn get_durable(&mut self, key: &str) -> Option<&str> {
+        if self.connection.is_none() || self.in_memory_fallback || self.pending_writes.contains_key(key) {
+            return None;
+        }
+        let result = stored_item(self.connection.as_ref()?, key);
+        match self.check(result, "getDurable()") {
+            Some(Some(value)) => {
+                self.items.insert(key.to_owned(), value);
+            }
+            Some(None) => {
+                self.items.remove(key);
+            }
+            // A read that failed leaves the cache as it was: the record is not proven gone.
+            None => {}
+        }
+        self.get(key)
     }
 
     /// The database file; `None` for a storage in memory.
@@ -399,6 +413,12 @@ fn read_items(connection: &Connection) -> rusqlite::Result<BTreeMap<String, Stri
     let mut statement = connection.prepare("SELECT * FROM ItemTable")?;
     let rows = statement.query_map([], |row| Ok((text(row.get_ref(0)?), text(row.get_ref(1)?))))?;
     rows.collect()
+}
+
+/// One item as the database file holds it, `None` while the key is absent.
+fn stored_item(connection: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    connection.query_row("SELECT value FROM ItemTable WHERE key = ?1", params![key], |row| row.get_ref(0).map(text)).optional()
 }
 
 /// Upstream writes strings, which SQLite stores as TEXT; a BLOB written by another tool is read as UTF-8.
@@ -950,6 +970,21 @@ mod tests {
         assert!(storage.delete_durable("key"));
         assert_eq!(storage.get_durable("key"), None);
         assert_eq!(storage.stored_items().get("key"), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The durable read goes to the database: a record another window cleared cannot come back from this window's
+    /// stale cache.
+    #[test]
+    fn get_durable_reads_the_database_past_a_stale_cache() {
+        let dir = test_dir("durable-stale");
+        let path = dir.join("storage.db");
+        let mut first = Storage::open(&path);
+        assert!(first.set_durable("key", "8".into()));
+        let mut second = Storage::open(&path);
+        assert_eq!(second.get_durable("key"), Some("8"), "the second opener sees the record");
+        assert!(first.delete_durable("key"));
+        assert_eq!(second.get_durable("key"), None, "the cleared record does not come back from the cache");
         let _ = fs::remove_dir_all(&dir);
     }
 

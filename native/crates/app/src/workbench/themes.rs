@@ -752,6 +752,18 @@ impl KwinDesktop {
             None => self.windows.push((window, want)),
         }
         self.settle_request();
+        self.rearm_exhausted();
+    }
+
+    /// A request arriving after the retries for the current request were spent rearms them: KWin may have recovered
+    /// since, and an explicit reconciliation (a settings edit, a glass command) is a fresh chance to restore the
+    /// desktop. Each rearm is still bounded by `KWIN_BLUR_ATTEMPTS`.
+    fn rearm_exhausted(&mut self) {
+        if self.attempts >= KWIN_BLUR_ATTEMPTS {
+            self.attempts = 0;
+            self.reconciled = false;
+            self.generation += 1;
+        }
     }
 
     /// Drops the window's request (it closed) and settles the desktop's request from the windows that remain. Answers
@@ -928,14 +940,22 @@ impl KwinDesktop {
 
 /// Whether the window's glass comes from a workspace: a workspace's value for the theme setting the host scheme
 /// uses (`color_theme_setting_id`: `workbench.colorTheme`, or the preferred dark/light/high-contrast setting when
-/// the host scheme is auto-detected; an inactive preferred setting does not count), or a workspace
-/// `workbench.colorCustomizations` that sets `modernUI.shellBackground` (the key that makes a theme glass) at its
-/// top level or in a `[theme id]` block matching the rendered theme (`theme::theme_scope_matches`), picks the
-/// glass — so it draws glass but does not take over the desktop's KWin blur. Only glass the user's own settings
-/// ask for writes `Effect-blur/BlurStrength`; a workspace customization of any other colour leaves the user's
-/// glass (and its request) alone.
+/// the host scheme is auto-detected; an inactive preferred setting does not count), a workspace value for the
+/// auto-detection toggle that chooses that setting (`window.autoDetectColorScheme`; `window.autoDetectHighContrast`
+/// is application-scoped so a workspace cannot set it), or a workspace `workbench.colorCustomizations` that sets
+/// `modernUI.shellBackground` (the key that makes a theme glass) at its top level or in a `[theme id]` block
+/// matching the rendered theme (`theme::theme_scope_matches`), picks the glass — so it draws glass but does not
+/// take over the desktop's KWin blur. Only glass the user's own settings ask for writes `Effect-blur/BlurStrength`;
+/// a workspace customization of any other colour leaves the user's glass (and its request) alone.
 fn glass_from_workspace(settings: &Settings, host: HostColorScheme, theme_id: &str) -> bool {
     let inspected = |key: &str| settings.configuration.inspect(key, &Default::default());
+    let workspace_sets = |key: &str| {
+        let layer = inspected(key);
+        layer.workspace.value.is_some() || layer.workspace_folder.value.is_some()
+    };
+    if workspace_sets("window.autoDetectColorScheme") {
+        return true;
+    }
     let selected = inspected(color_theme_setting_id(settings, host));
     if selected.workspace.value.is_some() || selected.workspace_folder.value.is_some() {
         return true;
@@ -1018,7 +1038,7 @@ fn kwin_sync(original: Option<Option<i64>>, want: Option<i64>, io: &dyn KwinBlur
         };
         let configured = io.write(Some(target));
         match io.read() {
-            Ok(after) => KwinOutcome { available: true, in_force: Some(after.unwrap_or(KWIN_BLUR_DEFAULT)), original, reconciled: configured && after == Some(target) },
+            Ok(after) => KwinOutcome { available: true, in_force: configured.then(|| after.unwrap_or(KWIN_BLUR_DEFAULT)), original, reconciled: configured && after == Some(target) },
             Err(()) => pending(original),
         }
     } else if let Some(saved) = original {
@@ -1032,7 +1052,7 @@ fn kwin_sync(original: Option<Option<i64>>, want: Option<i64>, io: &dyn KwinBlur
                     KwinOutcome { available: true, in_force: Some(after.unwrap_or(KWIN_BLUR_DEFAULT)), original: Some(saved), reconciled: false }
                 }
             }
-            Ok(after) => KwinOutcome { available: true, in_force: Some(after.unwrap_or(KWIN_BLUR_DEFAULT)), original: Some(saved), reconciled: false },
+            Ok(after) => KwinOutcome { available: true, in_force: configured.then(|| after.unwrap_or(KWIN_BLUR_DEFAULT)), original: Some(saved), reconciled: false },
             Err(()) => pending(Some(saved)),
         }
     } else {
