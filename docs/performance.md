@@ -4,7 +4,7 @@
 
 The goal: the fastest code editor there is, with every feature of VS Code 1.151.0. Fastest means ahead on every benchmark we can run (startup, input latency, frame time, scroll, open a large file, search, terminal throughput, quit) and the lowest memory (RSS, peak footprint, footprint at idle), against Zed and against every smaller native editor we can measure. A feature is never cut to win a number: the port stays 1:1, and the work goes into making the feature cheap.
 
-The targets are two editors today. VS Code 1.148.0 is the floor: the port must not be worse on a budget, and one budget is ([idle CPU](#whole-app-measured-from-outside)). Zed is the bar for a native editor: the port must be ahead of it, and level is a gap. RSS at 90 s may be up to 1.2 times Zed's, for the extension host process Zed does not have ([Zed](#zed)). Another editor joins as a reference through `port/tools/perf/bench`, the way Zed did.
+The release benchmark compares RSCode with VS Code, Zed, Winc and Wu. VS Code 1.148.0 is the floor: the port must not be worse on a budget, and one budget is ([idle CPU](#whole-app-measured-from-outside)). Zed is the bar for a native editor: the port must be ahead of it, and level is a gap. RSS at 90 s may be up to 1.2 times Zed's, for the extension host process Zed does not have ([Zed](#zed)).
 
 ## Budgets
 
@@ -53,6 +53,16 @@ Zed is installed on the Studio (`/Applications/Zed.app`), and `port/tools/perf/b
 
 `bun port/tools/perf/bench-check.ts <run.tsv> rscode zed` fails where the port is behind Zed in one run. The `against` object of `port/budgets.json` holds a ratio per reference and metric for a difference that is a decision. Frame times need a second method, because the headless tests of the port do not run Zed: the same scroll input in both windows and a sample of the main thread of each.
 
+### Run the release comparison
+
+On the macOS benchmark machine, install the five packaged apps in `/Applications` and run the following command from the repository root. To measure a build elsewhere, set `RSCODE`, `VSCODE`, `ZED`, `WINC` or `WU` to its window-owning executable inside the app bundle. The native editor releases are available from [Zed](https://github.com/zed-industries/zed/releases), [Winc](https://github.com/DEEIX-AI/Winc/releases) and [Wu](https://github.com/dstrml/wu/releases).
+
+```sh
+FOLDER="$(cd upstream && pwd)" port/tools/perf/bench > run.tsv
+```
+
+The runner opens the same folder in each editor, warms up each profile once, then alternates the five editors for five measured rounds. Record the app versions with the samples. In the release table, use a dash for the extension host footprint in Zed, Winc and Wu. The sampler identifies only the VS Code and RSCode extension hosts.
+
 ## Rules for hot paths
 
 A hot path is code that runs for each frame, each key or each scroll event: `render` functions, `app/src/workbench/keyboard.rs::key_context`, list rows, the editor's lines in view, tokenization.
@@ -60,7 +70,7 @@ A hot path is code that runs for each frame, each key or each scroll event: `ren
 1. No I/O on the main thread in a hot path. No file read, no `stat`, no process start, no lock that another thread holds across I/O. Do the work on the background executor or a thread, and bring the result back with `cx.spawn`.
 2. Work in proportion to what is in view, not to what exists. A list lays out the rows in view. The editor shapes the lines in view. The minimap and the overview ruler read their own viewport.
 3. Compute once where the state changes, not each time it is read. A regex is compiled once. A value derived from settings is kept until the settings change. A folder listing is kept until its modification time changes (`app/src/explorer.rs::FileTree`).
-4. Notify the smallest view. `cx.notify()` on the `Workbench` draws every part. A scroll, a cursor blink or a late answer for one editor notifies its part view (`app/src/workbench/part_view.rs::notify_editor_view`). An extension's TextEditor call (setSelections, setDecorations, applyEdits, insertSnippet, setOptions) notifies the parts that show the editor, as a key does (`app/src/workbench/part_view.rs::notify_active_editor_parts`). Notify only after a real change. A view also draws again when something it read while drawing changes: a scroll offset read in a render ties the view to every scroll of that list, so `key_context` leaves the focused list's `listScrollAtBoundary` to `app/src/workbench/keyboard.rs::keybinding_context`.
+4. Notify the smallest view. `cx.notify()` on the `Workbench` draws every part. A scroll, a cursor blink or a late answer for one editor notifies its part view (`app/src/workbench/part_view.rs::notify_editor_view`). An extension's TextEditor call (setSelections, setDecorations, applyEdits, insertSnippet, setOptions) notifies the parts that show the editor, as a key does (`app/src/workbench/part_view.rs::notify_active_editor_parts`). Notify only after a real change. A view also draws again when something it read while drawing changes: a scroll offset read in a render ties the view to every scroll of that list, so `key_context` leaves the focused list's `listScrollAtBoundary` to `app/src/workbench/keyboard.rs::keybinding_context`. A view drawn with `window.defer_draw` (a webview's surface) does not widen a redraw: the vendored GPUI copies a deferred draw beside the views it builds again unless a view the draw holds is dirty (`native/vendor/gpui-fast/crates/gpui/src/fast/splice.rs::deferred_beside_gaps_changed`).
 5. No allocation storm per frame. Do not build a `Vec` or a `String` per row or per token for data that did not change. Keep it with the state.
 6. Tokenize and parse in slices. Long work on a document yields, runs in the background, or uses the cheap path upstream uses.
 7. Measure before and after. A change to a hot path comes with the numbers of its gate from before and after the change, from the same machine in the same hour.
