@@ -12,6 +12,7 @@ use std::{cell::RefCell, rc::Rc};
 /// copy of its own. Elements under the same refinements, like the cells of a
 /// table, all ask for the same style, so the style resolved at each depth is
 /// kept until the stack changes there, and handed out as an `Rc`.
+#[derive(Clone)]
 pub(crate) struct TextStyleStack {
     refinements: Vec<TextStyleRefinement>,
     /// `resolved[i]`, when known, is the default text style refined by the
@@ -26,22 +27,6 @@ impl Default for TextStyleStack {
             refinements: Vec::new(),
             resolved: RefCell::new(vec![None]),
         }
-    }
-}
-
-impl Clone for TextStyleStack {
-    fn clone(&self) -> Self {
-        Self {
-            refinements: self.refinements.clone(),
-            resolved: self.resolved.clone(),
-        }
-    }
-
-    fn clone_from(&mut self, source: &Self) {
-        self.refinements.clone_from(&source.refinements);
-        self.resolved
-            .get_mut()
-            .clone_from(&source.resolved.borrow());
     }
 }
 
