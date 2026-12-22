@@ -1380,13 +1380,6 @@ impl Workbench {
         self.local_extensions().into_iter().filter(|extension| extension.outdated()).collect()
     }
 
-    /// `install(extension)` of the gallery's latest version over the installed one.
-    pub(super) fn update_extension(&mut self, extension: &Extension, cx: &mut Context<Self>) -> Outcome {
-        let pre_release = extension.pre_release();
-        let id = extension.identifier().id;
-        self.install_from_gallery(id, None, pre_release, None, cx)
-    }
-
     pub(crate) fn registry_startup_delay(&self, cx: &App) -> Duration {
         if self.stores.enabled().any(|store| store.kind == StoreKind::Static) {
             self.extensions_viewlet.registry_ready_at.saturating_duration_since(cx.background_executor().now())

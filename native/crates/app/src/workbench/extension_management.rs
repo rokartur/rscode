@@ -11,7 +11,7 @@ use futures::StreamExt;
 use futures::channel::mpsc;
 use exthost::extension_management::Job;
 use anyhow::Context as _;
-use exthost::stores::{ExtensionInfo, GalleryVersion, Operation, Stores};
+use exthost::stores::{ExtensionInfo, GalleryExtension, GalleryVersion, Operation, Stores};
 use exthost::scan::ScannedExtension;
 use futures::channel::oneshot;
 use gpui::{Context, PromptLevel, Task, Window};
@@ -29,6 +29,14 @@ use crate::quick_input::{Entry, Item, Kind, QuickInput};
 const SELECT_INSTALL_VSIX: &str = "workbench.extensions.action.installVSIX";
 /// `INSTALL_EXTENSION_FROM_VSIX_COMMAND_ID`.
 const INSTALL_FROM_VSIX: &str = "workbench.extensions.command.installFromVSIX";
+
+/// Which gallery version an install takes.
+enum Requested {
+    /// The one the store answers now: this version, else the latest.
+    Lookup(Option<String>),
+    /// The one an update shows, as `_install` takes `arg.gallery`: a second lookup can answer an older version.
+    Shown(Box<GalleryExtension>),
+}
 
 impl Workbench {
     pub(super) fn register_extension_management_commands(&mut self) {
@@ -237,11 +245,23 @@ impl Workbench {
     /// host installs the VSIX and starts the extension. A built-in cannot be installed from the gallery.
     /// `store` is the store of the row it installs from; `Stores::install_store` decides.
     pub(crate) fn install_from_gallery(&mut self, id: String, version: Option<String>, pre_release: bool, store: Option<String>, cx: &mut Context<Self>) -> Outcome {
-        self.install_from_gallery_verifying(id, version, pre_release, store, true, cx)
+        self.install_from_gallery_verifying(id, Requested::Lookup(version), pre_release, store, true, cx)
+    }
+
+    /// `extensionsWorkbenchService.install(extension)` of an installed extension: the gallery version it shows, or a
+    /// lookup when no update check found one.
+    pub(super) fn update_extension(&mut self, extension: &crate::extensions_model::Extension, cx: &mut Context<Self>) -> Outcome {
+        let id = extension.identifier().id;
+        let requested = match &extension.gallery {
+            // A static registry or Zed store answers from one index, which is checked again at the install.
+            Some(gallery) if gallery.store_kind == exthost::stores::StoreKind::VsCode => Requested::Shown(Box::new(gallery.clone())),
+            _ => Requested::Lookup(None),
+        };
+        self.install_from_gallery_verifying(id, requested, extension.pre_release(), None, true, cx)
     }
 
     /// `install_from_gallery` with `donotVerifySignature` as `!verify`.
-    fn install_from_gallery_verifying(&mut self, id: String, version: Option<String>, pre_release: bool, store: Option<String>, verify: bool, cx: &mut Context<Self>) -> Outcome {
+    fn install_from_gallery_verifying(&mut self, id: String, requested: Requested, pre_release: bool, store: Option<String>, verify: bool, cx: &mut Context<Self>) -> Outcome {
         let installed = self.extensions_viewlet.installed.iter().chain(&self.extensions).find(|extension| extension.id.eq_ignore_ascii_case(&id));
         let builtin = installed.is_some_and(|extension| extension.description["isBuiltin"] == true);
         let operation = if installed.is_some() { Operation::Update } else { Operation::Install };
@@ -268,7 +288,10 @@ impl Workbench {
             if builtin {
                 anyhow::bail!(exthost::stores::vscode::InstallError::NotFound(id, None));
             }
-            let extension = stores.installable_extension(&id, version.as_deref(), pre_release, store.as_deref())?;
+            let extension = match requested {
+                Requested::Lookup(version) => stores.installable_extension(&id, version.as_deref(), pre_release, store.as_deref())?,
+                Requested::Shown(gallery) => *gallery,
+            };
             // Resolve the complete signed selection before consent, including transitive publishers.
             let (mut selection, others) = if extension.store_kind == exthost::stores::StoreKind::Static {
                 (stores.dependencies_and_packs(Some(&extension.store), &extension.id, &extension.dependencies, &extension.extension_pack, &installed_extensions, pre_release)?, Vec::new())
@@ -397,7 +420,7 @@ impl Workbench {
         let answer = crate::dialog::show_message_box(window, crate::dialog::InTests::Refuse, PromptLevel::Warning, &message, Some(&localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#not signed detail"), "Extension is not signed.")), &[&localize_key(Some("vs/workbench/contrib/extensions/browser/extensionsActions#install anyway"), "Install Anyway"), &localize_key(Some("vs/platform/dialogs/common/dialogs#cancelButton"), "Cancel")], None, cx);
         cx.spawn(async move |workbench, cx| {
             if matches!(answer.await, Ok((0, _))) {
-                let _ = workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery_verifying(id, None, false, store, false, cx)));
+                let _ = workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery_verifying(id, Requested::Lookup(None), false, store, false, cx)));
             }
         })
         .detach();
