@@ -99,6 +99,41 @@ fn workbench_diff_opens_a_diff_editor_of_two_files(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// rscode#1529: a reload from disk edits the model through its owner, not the active diff side editor. Sync the
+/// active side before telling the host its selection, so the cursor follows the shrunken model instead of panicking
+/// in `host_sync::selections` with the old line index.
+#[gpui::test]
+fn a_model_reload_syncs_the_active_diff_cursor_before_the_host_hears_its_selection(cx: &mut TestAppContext) {
+    use crate::editor::Position;
+    let (dir, workbench, receiver, cx) = workbench_in("diff-reload-cursor", cx);
+    let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+    std::fs::write(&a, "one\ntwo\nthree\n").unwrap();
+    std::fs::write(&b, "one\ntwo\nthree\n\n\n").unwrap();
+    let (a_uri, b_uri) = (file_uri(&a), file_uri(&b));
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![a_uri, b_uri], window, cx)));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, _| {
+        let editor = workbench.editors.active_mut().unwrap();
+        assert!(editor.document().is("file", &b));
+        editor.move_to(Position::new(4, 0), false);
+    });
+    workbench.update(cx, |workbench, cx| assert!(workbench.update_model("file", &b, "one\ntwo\nthree", true, cx)));
+    cx.run_until_parked();
+    let head = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().selection().head);
+    assert_eq!((head.line, head.column), (2, 5));
+    let selection = receiver
+        .try_iter()
+        .filter(|message| message.method == "$acceptEditorPropertiesChanged")
+        .filter_map(|message| message.args.get(1)?.get("selections")?.get("selections")?.get(0).cloned())
+        .last()
+        .expect("the host heard the selection after the model changed");
+    assert_eq!(selection["selectionStartLineNumber"], 3);
+    assert_eq!(selection["selectionStartColumn"], 6);
+    assert_eq!(selection["positionLineNumber"], 3);
+    assert_eq!(selection["positionColumn"], 6);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// diffEditorOptions.ts: changing the algorithm invalidates a cached diff even with unchanged models.
 #[gpui::test]
 fn diff_algorithm_switches_between_package_and_builtin(cx: &mut TestAppContext) {

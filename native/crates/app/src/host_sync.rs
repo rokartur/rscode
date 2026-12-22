@@ -768,7 +768,14 @@ fn visible_ranges(editor: &OpenEditor, lines: &[(usize, usize)]) -> Value {
 /// The cursors' `ISelection`s, primary first, 1-based with UTF-16 columns as the text model counts them.
 fn selections(editor: &OpenEditor) -> Value {
     let lines = &editor.document().lines;
-    let column = |position: Position| utf16_len(&lines[position.line].chars().take(position.column).collect::<String>()) + 1;
+    let clamp = |position: Position| {
+        let line = position.line.min(lines.len() - 1);
+        Position::new(line, position.column.min(lines[line].chars().count()))
+    };
+    let column = |position: Position| {
+        let position = clamp(position);
+        utf16_len(&lines[position.line].chars().take(position.column).collect::<String>()) + 1
+    };
     let selection = |&Selection { anchor, head }: &Selection| {
         json!({ "selectionStartLineNumber": anchor.line + 1, "selectionStartColumn": column(anchor), "positionLineNumber": head.line + 1, "positionColumn": column(head) })
     };
@@ -1079,6 +1086,24 @@ mod tests {
         let delta = &sent.iter().find(|message| message.method == "$acceptDocumentsAndEditorsDelta").unwrap().args[0];
         assert_eq!(delta["addedDocuments"].as_array().unwrap().len(), 1);
         assert_eq!(delta["addedDocuments"][0]["uri"]["path"], "/w/small.log");
+    }
+
+    /// rscode#1529: a stale cursor past the end of a shortened model must not panic while the selection is
+    /// serialized for the extension host.
+    #[test]
+    fn a_selection_past_the_document_is_clamped_when_sent() {
+        let (sender, receiver) = channel();
+        let sync = HostSync::new(sender);
+        let mut group = EditorGroup::default();
+        group.open(document("/w/a.txt", "plaintext"), true);
+        let editor = group.active_mut().unwrap();
+        editor.selections = vec![Selection::caret(Position::new(99, 99))];
+        sync.send_selection(editor, "keyboard");
+        let sent = drain(&receiver);
+        assert_eq!(sent.len(), 1);
+        let selection = &sent[0].args[1]["selections"]["selections"][0];
+        assert_eq!(selection["positionLineNumber"], 2);
+        assert_eq!(selection["positionColumn"], 1);
     }
 
     #[test]

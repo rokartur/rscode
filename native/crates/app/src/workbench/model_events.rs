@@ -89,6 +89,11 @@ impl Workbench {
     /// in the active editor: false for a model it does not show (a host edit, a save participant), which can show
     /// anywhere, and for one the Search view has matches in; `None` for a move without an active editor.
     fn announce_model_change(&mut self, change: Option<ContentChanged>, cursor: Cursor, cx: &mut Context<Self>) -> Option<bool> {
+        if change.is_some() {
+            // A host edit or a reload edits another editor of a shared model first (`model_mut`); sync the active
+            // editor before reading its selection, as the render does before drawing it (rscode#909, rscode#1529).
+            self.sync_editors(cx);
+        }
         let Some(change) = change else {
             self.editors.active()?;
             self.editor_listeners(None, cursor, cx);
