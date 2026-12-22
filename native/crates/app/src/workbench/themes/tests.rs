@@ -457,7 +457,7 @@ fn customizing_the_theme_inside_a_workbench_update_does_not_lease_it_twice(cx: &
     let (sender, _messages) = std::sync::mpsc::channel();
     let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(sender), cx));
     cx.run_until_parked();
-    workbench.update(cx, |workbench, _| workbench.customize_theme());
+    workbench.update(cx, |workbench, cx| workbench.customize_theme(cx));
     cx.run_until_parked();
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -561,4 +561,139 @@ fn set_running_extensions_reloads_contributed_theme_colors(cx: &mut TestAppConte
         assert_eq!(workbench.theme.color("gitlens.trailingLineForegroundColor"), None);
     });
     let _ = std::fs::remove_dir_all(dir);
+}
+
+
+/// The Liquid Glass theme is the default for the plain dark and light schemes, but it is not a high-contrast theme:
+/// with `window.autoDetectHighContrast` on, both high-contrast host schemes still pick the built-in high-contrast
+/// themes (the bundled extension's `configurationDefaults` leave those settings at their defaults).
+#[test]
+fn liquid_glass_leaves_the_high_contrast_themes_at_their_defaults() {
+    use super::{HostColorScheme, color_theme_setting_id};
+    let repo = Path::new(env!("VSCODE_SRC")).parent().unwrap();
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(repo.join("port/extensions/liquid-glass/package.json")).unwrap()).unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-liquid-glass-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "window.autoDetectHighContrast": true, "window.autoDetectColorScheme": true }"#).unwrap();
+    let settings = Settings::load(Registry::with_extensions(&[("rscode.liquid-glass", &manifest)]), dir.join("User"), None);
+    let chosen = |dark: bool, high_contrast: bool| {
+        let key = color_theme_setting_id(&settings, HostColorScheme { dark, high_contrast });
+        (key, settings.get_value(Some(key), &Default::default()).and_then(|value| value.as_str().map(str::to_owned)))
+    };
+    assert_eq!(chosen(true, true), ("workbench.preferredHighContrastColorTheme", Some("Default High Contrast".to_string())));
+    assert_eq!(chosen(false, true), ("workbench.preferredHighContrastLightColorTheme", Some("Default High Contrast Light".to_string())));
+    assert_eq!(chosen(true, false), ("workbench.preferredDarkColorTheme", Some("Liquid Glass".to_string())));
+    assert_eq!(chosen(false, false), ("workbench.preferredLightColorTheme", Some("Liquid Glass".to_string())));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A KWin for `kwin_sync` that runs no tools: the kwinrc `Effect-blur/BlurStrength` key (`None` while unset), whether
+/// the blur effect answers, whether writes go through, and the writes it was asked for.
+struct FakeKwin {
+    key: std::cell::Cell<Option<i64>>,
+    available: bool,
+    writable: bool,
+    writes: std::cell::RefCell<Vec<Option<i64>>>,
+}
+
+impl FakeKwin {
+    fn new(key: Option<i64>) -> Self {
+        FakeKwin { key: std::cell::Cell::new(key), available: true, writable: true, writes: Default::default() }
+    }
+}
+
+impl super::KwinBlurIo for FakeKwin {
+    fn available(&self) -> bool {
+        self.available
+    }
+
+    fn read(&self) -> Option<i64> {
+        self.key.get()
+    }
+
+    fn write(&self, strength: Option<i64>) -> bool {
+        self.writes.borrow_mut().push(strength);
+        if self.writable {
+            self.key.set(strength);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// `window.glass.blur` overrides a desktop setting: the first override saves KWin's own strength, retargeting keeps
+/// it, and ending the override puts it back and drops the record.
+#[test]
+fn kwin_sync_saves_the_desktops_strength_before_an_override_and_puts_it_back_after() {
+    use super::{KwinOutcome, kwin_sync};
+    let io = FakeKwin::new(Some(8));
+    let started = kwin_sync(None, Some(4), &io);
+    assert_eq!(started, KwinOutcome { available: true, in_force: Some(4), original: Some(Some(8)) });
+    // The same target again is already in KWin: no write.
+    assert_eq!(kwin_sync(started.original, Some(4), &io), started);
+    let retargeted = kwin_sync(started.original, Some(6), &io);
+    assert_eq!(retargeted, KwinOutcome { available: true, in_force: Some(6), original: Some(Some(8)) });
+    let ended = kwin_sync(retargeted.original, None, &io);
+    assert_eq!(ended, KwinOutcome { available: true, in_force: Some(8), original: None });
+    assert_eq!(io.key.get(), Some(8));
+    assert_eq!(*io.writes.borrow(), [Some(4), Some(6), Some(8)]);
+    // With the override gone, a sync holds no record and writes nothing.
+    assert_eq!(kwin_sync(None, None, &io), KwinOutcome { available: true, in_force: Some(8), original: None });
+    assert_eq!(io.writes.borrow().len(), 3);
+}
+
+/// A kwinrc with no `Effect-blur/BlurStrength` key runs KWin's default (15 on KWin 6.8): the sync reads that as the
+/// strength in force, records the absent key (`Some(None)`) and deletes the key again when the override ends.
+#[test]
+fn kwin_sync_restores_an_absent_key_by_deleting_it_and_reports_kwins_default() {
+    use super::{KWIN_BLUR_DEFAULT, KwinOutcome, kwin_sync};
+    let io = FakeKwin::new(None);
+    assert_eq!(kwin_sync(None, None, &io), KwinOutcome { available: true, in_force: Some(KWIN_BLUR_DEFAULT), original: None });
+    assert!(io.writes.borrow().is_empty(), "no override, nothing written");
+    let started = kwin_sync(None, Some(5), &io);
+    assert_eq!(started, KwinOutcome { available: true, in_force: Some(5), original: Some(None) });
+    let ended = kwin_sync(started.original, None, &io);
+    assert_eq!(ended, KwinOutcome { available: true, in_force: Some(KWIN_BLUR_DEFAULT), original: None });
+    assert_eq!(io.key.get(), None);
+    assert_eq!(*io.writes.borrow(), [Some(5), None]);
+}
+
+/// A desktop without KWin's blur effect (another OS, another compositor, or the effect switched off) has nothing to
+/// adjust: the sync reports no strength and writes nothing, and a value saved before stays on record.
+#[test]
+fn kwin_sync_touches_nothing_without_the_blur_effect() {
+    use super::{KwinOutcome, kwin_sync};
+    let mut io = FakeKwin::new(Some(8));
+    io.available = false;
+    assert_eq!(kwin_sync(Some(Some(8)), Some(4), &io), KwinOutcome { available: false, in_force: None, original: Some(Some(8)) });
+    assert!(io.writes.borrow().is_empty());
+}
+
+/// A write KWin did not take (its kwinrc stays at the old value) is not reported as in force: `in_force` is what the
+/// read-back says, and the saved value stays recorded so a later sync can still restore it.
+#[test]
+fn kwin_sync_reports_only_the_strength_kwin_read_back() {
+    use super::{KwinOutcome, kwin_sync};
+    let mut io = FakeKwin::new(Some(8));
+    io.writable = false;
+    assert_eq!(kwin_sync(None, Some(4), &io), KwinOutcome { available: true, in_force: Some(8), original: Some(Some(8)) });
+    assert_eq!(*io.writes.borrow(), [Some(4)]);
+}
+
+/// The blur controls (`show_glass_menu`, `step_glass_blur`) exist only while KWin's blur effect answers; the strength
+/// they show is the read-back one, KWin's default while a sync has not run.
+#[test]
+fn kwin_blur_controls_answer_only_with_an_answering_blur_effect() {
+    use super::KwinBlur;
+    let mut kwin = KwinBlur::default();
+    assert!(!kwin.adjustable());
+    assert_eq!(kwin.strength(), super::KWIN_BLUR_DEFAULT);
+    kwin.available = Some(false);
+    assert!(!kwin.adjustable());
+    kwin.available = Some(true);
+    kwin.in_force = Some(6);
+    assert!(kwin.adjustable());
+    assert_eq!(kwin.strength(), 6);
 }

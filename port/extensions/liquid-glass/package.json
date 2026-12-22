@@ -23,9 +23,7 @@
 		"configurationDefaults": {
 			"workbench.colorTheme": "Liquid Glass",
 			"workbench.preferredDarkColorTheme": "Liquid Glass",
-			"workbench.preferredLightColorTheme": "Liquid Glass",
-			"workbench.preferredHighContrastColorTheme": "Liquid Glass",
-			"workbench.preferredHighContrastLightColorTheme": "Liquid Glass"
+			"workbench.preferredLightColorTheme": "Liquid Glass"
 		}
 	}
 }

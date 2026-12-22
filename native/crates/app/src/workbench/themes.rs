@@ -22,13 +22,24 @@ const COLOR_THEME_SETTING: &str = "workbench.colorTheme";
 const ICON_THEME_SETTING: &str = "workbench.iconTheme";
 const PRODUCT_ICON_THEME_SETTING: &str = "workbench.productIconTheme";
 /// The title bar's Liquid Glass menu (`show_glass_menu`): the steps of the port's `window.glass.opacity` and
-/// `window.glass.blur` (port/notes.md "Glass window").
+/// `window.glass.blur` (port/notes.md "Glass window"), and the command its title bar button (`glass_button`) runs.
 const GLASS_MORE_TRANSPARENT: &str = "glass.moreTransparent";
 const GLASS_LESS_TRANSPARENT: &str = "glass.lessTransparent";
 const GLASS_MORE_BLUR: &str = "glass.moreBlur";
 const GLASS_LESS_BLUR: &str = "glass.lessBlur";
+pub(super) const GLASS_SHOW_MENU: &str = "glass.showMenu";
 /// `window.glass.opacity`'s step, in percent.
 const GLASS_OPACITY_STEP: i64 = 5;
+/// KWin's `Effect-blur/BlurStrength`: `blur.kcfg` (KWin 6.8) defaults it to 15, and the Blur settings slider runs 1..15.
+const KWIN_BLUR_DEFAULT: i64 = 15;
+const KWIN_BLUR_MIN: i64 = 1;
+const KWIN_BLUR_MAX: i64 = 15;
+/// The profile storage key that holds the desktop's own `Effect-blur/BlurStrength` while `window.glass.blur` overrides
+/// it: the number, or `"unset"` when the kwinrc key was absent (KWin's default applied).
+pub(super) const KWIN_BLUR_ORIGINAL_KEY: &str = "glass.kwinBlurOriginal";
+/// A KWin tool that has not exited by then is killed: every sync runs on the background executor, this bounds one call.
+#[cfg(target_os = "linux")]
+const KWIN_TOOL_TIMEOUT: Duration = Duration::from_secs(2);
 /// `ThemeSettingDefaults.COLOR_THEME_DARK` and `COLOR_THEME_LIGHT`: pinned first in their group.
 const DEFAULT_DARK: &str = "Dark 2026";
 const DEFAULT_LIGHT: &str = "Light 2026";
@@ -134,51 +145,106 @@ impl Workbench {
                 Outcome::done()
             });
         }
+        self.commands.register(GLASS_SHOW_MENU, |workbench, _, window, cx| {
+            workbench.show_glass_menu(workbench.glass_button_bounds.get(), window, cx);
+            Outcome::done()
+        });
     }
 
     /// Steps `window.glass.opacity` by `delta` percent (5..100) and re-applies the glass.
     fn step_glass_opacity(&mut self, delta: i64, cx: &mut Context<Self>) {
-        let current = self.setting("window.glass.opacity").as_i64().unwrap_or(100);
+        let current = self.setting("window.glass.opacity").as_i64().unwrap_or(100).clamp(5, 100);
         let value = (current + delta).clamp(5, 100);
         if value != current {
             self.update_setting("window.glass.opacity", json!(value));
-            self.customize_theme();
+            self.customize_theme(cx);
             cx.notify();
         }
     }
 
-    /// Steps `window.glass.blur` by `delta` (1..20), from the KWin strength in force while the setting is unset, and
-    /// re-applies the glass.
+    /// Steps `window.glass.blur` by `delta` from the KWin strength in force, within `Effect-blur/BlurStrength`'s
+    /// range (1..=15), and re-applies the glass. A desktop without KWin's blur effect cannot take the change.
     fn step_glass_blur(&mut self, delta: i64, cx: &mut Context<Self>) {
-        let set = self.setting("window.glass.blur").as_i64().unwrap_or(0);
-        let current = if set > 0 { set } else { kwin_blur_strength().unwrap_or(0) };
-        let value = (current + delta).clamp(1, 20);
-        if value != set {
+        if !self.kwin_blur.adjustable() {
+            return;
+        }
+        let value = (self.kwin_blur.strength() + delta).clamp(KWIN_BLUR_MIN, KWIN_BLUR_MAX);
+        if value != self.setting("window.glass.blur").as_i64().unwrap_or(0) {
             self.update_setting("window.glass.blur", json!(value));
-            self.customize_theme();
+            self.customize_theme(cx);
             cx.notify();
         }
     }
 
     /// The title bar's glass button menu: the transparency and the blur in force, their steps, and the Settings page.
+    /// The blur rows show only while KWin's blur effect answers (`window.glass.blur` is a KWin setting), and the strength
+    /// shown is the one KWin read back (`KwinBlur::strength`), not a request still on its way.
     pub(super) fn show_glass_menu(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let opacity = self.setting("window.glass.opacity").as_i64().unwrap_or(100).clamp(5, 100);
-        let set = self.setting("window.glass.blur").as_i64().unwrap_or(0);
-        let blur = if set > 0 { set } else { kwin_blur_strength().unwrap_or(0) };
+        let label = |english: &str| localize_key(None, english).into_owned();
         let row = |id: &str, title: String, enabled: bool| MenuAction::Command { id: id.to_string(), title, enabled, checked: false, alt: None };
-        let actions = vec![
-            row("glass.opacity", format!("Transparency: {opacity}%"), false),
-            row(GLASS_LESS_TRANSPARENT, format!("Less Transparent  +{GLASS_OPACITY_STEP}%"), opacity < 100),
-            row(GLASS_MORE_TRANSPARENT, format!("More Transparent  −{GLASS_OPACITY_STEP}%"), opacity > 5),
-            MenuAction::Separator,
-            row("glass.blur", format!("Blur: {blur}"), false),
-            row(GLASS_LESS_BLUR, "Less Blur".to_string(), blur > 1),
-            row(GLASS_MORE_BLUR, "More Blur".to_string(), blur < 20),
-            MenuAction::Separator,
-            row("workbench.action.openSettings", "Glass Settings...".to_string(), true),
+        let mut actions = vec![
+            row("glass.opacity", format!("{}: {opacity}%", label("Transparency")), false),
+            row(GLASS_LESS_TRANSPARENT, format!("{}  +{GLASS_OPACITY_STEP}%", label("Less Transparent")), opacity < 100),
+            row(GLASS_MORE_TRANSPARENT, format!("{}  −{GLASS_OPACITY_STEP}%", label("More Transparent")), opacity > 5),
         ];
+        if self.kwin_blur.adjustable() {
+            let strength = self.kwin_blur.strength();
+            actions.push(MenuAction::Separator);
+            actions.push(row("glass.blur", format!("{}: {strength}", label("Blur")), false));
+            actions.push(row(GLASS_LESS_BLUR, label("Less Blur"), strength > KWIN_BLUR_MIN));
+            actions.push(row(GLASS_MORE_BLUR, label("More Blur"), strength < KWIN_BLUR_MAX));
+        }
+        actions.push(MenuAction::Separator);
+        actions.push(row("workbench.action.openSettings", label("Glass Settings..."), true));
         let context = self.key_context(window);
         self.show_context_menu_actions(actions, &context, anchor, vec![json!("glass")], window, cx);
+    }
+
+    /// Reconciles KWin's blur strength with the glass (`window.glass.blur`): a glass theme whose setting is above 0
+    /// holds the override, anything else ends it and puts the desktop's own value back. The KWin tools run on the
+    /// background executor, each sync awaiting the last one, and the outcome lands here in `apply_kwin_blur`; a call
+    /// whose request did not change starts nothing.
+    fn sync_kwin_blur(&mut self, cx: &mut Context<Self>) {
+        let settings = self.settings.lock().unwrap();
+        let strength = settings.get_value(Some("window.glass.blur"), &Default::default()).and_then(|value| value.as_i64()).filter(|&strength| strength > 0).map(|strength| strength.clamp(KWIN_BLUR_MIN, KWIN_BLUR_MAX));
+        drop(settings);
+        let want = if self.theme.glass() { strength } else { None };
+        if self.kwin_blur.requested == Some(want) {
+            return;
+        }
+        self.kwin_blur.requested = Some(want);
+        // gpui's test executor is no desktop: tests run no KWin tools and have no KWin to write to.
+        if cfg!(test) {
+            return;
+        }
+        let previous = self.kwin_blur.queue.take();
+        self.kwin_blur.queue = Some(cx.spawn(async move |workbench, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            // Read the saved strength when this turn comes: a sync queued ahead of it may have changed it.
+            let Ok((original, want)) = workbench.update(cx, |workbench, _| (workbench.kwin_blur.original, workbench.kwin_blur.requested.flatten())) else { return };
+            let outcome = cx.background_executor().spawn(async move { kwin_sync(original, want, &KwinBackend) }).await;
+            let _ = workbench.update(cx, |workbench, cx| workbench.apply_kwin_blur(outcome, cx));
+        }));
+    }
+
+    /// A KWin sync's outcome (`kwin_sync`): the strength KWin read back, and the desktop's saved value, kept in the
+    /// profile storage so an override that is still on after a restart knows what to put back.
+    fn apply_kwin_blur(&mut self, outcome: KwinOutcome, cx: &mut Context<Self>) {
+        self.kwin_blur.available = Some(outcome.available);
+        self.kwin_blur.in_force = outcome.in_force;
+        if outcome.original != self.kwin_blur.original {
+            self.kwin_blur.original = outcome.original;
+            let mut storage = self.profile_storage.lock().unwrap();
+            match outcome.original {
+                Some(None) => storage.set(KWIN_BLUR_ORIGINAL_KEY, "unset".to_string()),
+                Some(Some(strength)) => storage.set(KWIN_BLUR_ORIGINAL_KEY, strength.to_string()),
+                None => storage.delete(KWIN_BLUR_ORIGINAL_KEY),
+            }
+        }
+        cx.notify();
     }
 
     /// The `selectProductIconTheme` action: Default first, then the installed product icon themes.
@@ -401,14 +467,13 @@ impl Workbench {
     /// `ThemeConfiguration`'s `workbench.colorCustomizations` and `editor.tokenColorCustomizations` on the current theme.
     /// The window's background appearance follows in `render`: a theme or a customization can turn the glass on or off,
     /// and a handle update from here cannot reach the window that is running this.
-    pub(crate) fn customize_theme(&mut self) {
+    pub(crate) fn customize_theme(&mut self, cx: &mut Context<Self>) {
         let settings = self.settings.lock().unwrap();
         let value = |key| settings.get_value(Some(key), &Default::default()).unwrap_or_default();
         let (colors, token_colors) = (value("workbench.colorCustomizations"), value("editor.tokenColorCustomizations"));
         let semantic_colors = value("editor.semanticTokenColorCustomizations");
         // `window.glass.opacity`: the percent of a glass theme's own alpha kept, 100 leaves the theme's colors as they are.
         let glass_opacity = value("window.glass.opacity").as_f64().map_or(1., |percent| (percent / 100.).clamp(0.05, 1.) as f32);
-        let glass_blur = value("window.glass.blur").as_i64().filter(|&strength| strength > 0);
         drop(settings);
         self.theme.set_glass_opacity(glass_opacity);
         self.theme.set_customizations(&colors, &token_colors);
@@ -417,9 +482,7 @@ impl Workbench {
             editor.model.borrow_mut().document.tokens.theme_changed();
         }
         self.restyle_webviews();
-        if self.theme.glass() && let Some(strength) = glass_blur {
-            set_kwin_blur_strength(strength);
-        }
+        self.sync_kwin_blur(cx);
     }
 
     /// `restoreColorTheme`: applies the theme the settings name for the host scheme, without writing it back.
@@ -477,7 +540,7 @@ impl Workbench {
                 }
             };
             self.theme = theme;
-            self.customize_theme();
+            self.customize_theme(cx);
             self.semantic_tokens_settings_changed(true, cx);
             self.host.send_color_theme(self.theme.kind);
             self.host.send_syntax_highlighting_theme_changed();
@@ -588,28 +651,153 @@ fn theme_description(theme: &ColorThemeEntry) -> Option<String> {
 /// KWin blurs every window at one strength, `Effect-blur/BlurStrength` (System Settings → Desktop Effects → Blur):
 /// `window.glass.blur` writes it and asks the running effect to reconfigure. Desktops without KWin, and the other
 /// platforms, have no such switch.
-fn set_kwin_blur_strength(strength: i64) {
-    #[cfg(target_os = "linux")]
-    {
-        let wrote = std::process::Command::new(kwin_tool("kwriteconfig6")).args(["--file", "kwinrc", "--group", "Effect-blur", "--key", "BlurStrength", &strength.to_string()]).status().is_ok_and(|status| status.success());
-        if wrote {
-            let _ = std::process::Command::new(kwin_tool("qdbus6")).args(["org.kde.KWin", "/Effects", "org.kde.kwin.Effects.reconfigureEffect", "blur"]).status();
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = strength;
+///
+/// KWin's setting is the desktop's, shared by every window the compositor blurs, so the workbench saves KWin's own
+/// strength before the first override (`KwinBlur::original`, kept in the profile storage) and puts it back when the
+/// override ends. The tools never run on the GPUI thread: `sync_kwin_blur` hands each reconciliation to the background
+/// executor, awaits the one before it so writes land in the order asked, and returns the result through `apply_kwin_blur`.
+#[derive(Default)]
+pub(crate) struct KwinBlur {
+    /// Whether KWin's blur effect answered the last sync; `None` until the backend was first probed.
+    available: Option<bool>,
+    /// The strength KWin uses, read back from kwinrc after the last write (`KWIN_BLUR_DEFAULT` while the key is
+    /// unset); `None` until a sync ran.
+    in_force: Option<i64>,
+    /// The desktop's own strength saved with the first override: `Some(None)` when the kwinrc key was unset.
+    pub(super) original: Option<Option<i64>>,
+    /// The override the workbench last asked for: `None` before the first sync, `Some(None)` for no override.
+    requested: Option<Option<i64>>,
+    /// The sync running on the background executor; the next one awaits it, so writes land in the order asked.
+    queue: Option<Task<()>>,
 }
 
-/// KWin's `Effect-blur/BlurStrength` in force, `None` on a desktop that has none: the glass menu shows it while
-/// `window.glass.blur` is unset.
-fn kwin_blur_strength() -> Option<i64> {
-    #[cfg(target_os = "linux")]
-    {
-        let output = std::process::Command::new(kwin_tool("kreadconfig6")).args(["--file", "kwinrc", "--group", "Effect-blur", "--key", "BlurStrength"]).output().ok()?;
-        return String::from_utf8_lossy(&output.stdout).trim().parse().ok();
+impl KwinBlur {
+    /// Whether the blur strength can be adjusted here: `window.glass.blur` is a KWin setting, so only a desktop whose
+    /// KWin blur effect answered has the controls.
+    fn adjustable(&self) -> bool {
+        self.available == Some(true)
     }
-    #[cfg(not(target_os = "linux"))]
-    None
+
+    /// KWin's strength in force: the value read back from kwinrc, KWin's default while the key is unset.
+    fn strength(&self) -> i64 {
+        self.in_force.unwrap_or(KWIN_BLUR_DEFAULT)
+    }
+}
+
+/// What `kwin_sync` drives: the real backend runs `kreadconfig6`, `kwriteconfig6` and `qdbus6`; tests pass a table.
+trait KwinBlurIo {
+    /// Whether KWin's blur effect is running and answers.
+    fn available(&self) -> bool;
+    /// `Effect-blur/BlurStrength` as kwinrc holds it; `None` while the key is unset.
+    fn read(&self) -> Option<i64>;
+    /// Sets the key (`None` deletes it) and asks KWin to reconfigure its blur; whether the write went through.
+    fn write(&self, strength: Option<i64>) -> bool;
+}
+
+/// What one sync found: the strength KWin read back, and the value that goes back to KWin once the override ends.
+#[derive(Debug, PartialEq)]
+struct KwinOutcome {
+    available: bool,
+    in_force: Option<i64>,
+    original: Option<Option<i64>>,
+}
+
+/// One reconciliation of KWin's strength with `want`: `Some(strength)` holds an override, `None` ends it. The first
+/// override records what KWin had (`original`: `None` keeps a value already recorded); ending it writes that value
+/// back, deleting the key when KWin had none, and drops the record once KWin reads it back. `in_force` is always
+/// read back from KWin, so a write KWin did not take is not reported as in force and the override stays recorded.
+fn kwin_sync(original: Option<Option<i64>>, want: Option<i64>, io: &dyn KwinBlurIo) -> KwinOutcome {
+    if !io.available() {
+        // Nothing to adjust; a value saved before stays saved in case the blur effect comes back.
+        return KwinOutcome { available: false, in_force: None, original };
+    }
+    let before = io.read();
+    if let Some(target) = want {
+        let original = original.or(Some(before));
+        if before != Some(target) {
+            io.write(Some(target));
+        }
+        KwinOutcome { available: true, in_force: Some(io.read().unwrap_or(KWIN_BLUR_DEFAULT)), original }
+    } else if let Some(saved) = original {
+        if before != saved {
+            io.write(saved);
+        }
+        let after = io.read();
+        KwinOutcome { available: true, in_force: Some(after.unwrap_or(KWIN_BLUR_DEFAULT)), original: (after != saved).then_some(saved) }
+    } else {
+        KwinOutcome { available: true, in_force: Some(before.unwrap_or(KWIN_BLUR_DEFAULT)), original: None }
+    }
+}
+
+/// The desktop's KWin: `kreadconfig6` reads the kwinrc key, `kwriteconfig6` writes or deletes it, and `qdbus6` asks
+/// the running blur effect to reconfigure. Off Linux, or on a desktop without KWin, the blur effect does not answer.
+struct KwinBackend;
+
+impl KwinBlurIo for KwinBackend {
+    fn available(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            kwin_run("qdbus6", &["org.kde.KWin", "/Effects", "org.kde.kwin.Effects.isEffectLoaded", "blur"]).is_some_and(|reply| reply.trim() == "true")
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    fn read(&self) -> Option<i64> {
+        #[cfg(target_os = "linux")]
+        {
+            kwin_run("kreadconfig6", &["--file", "kwinrc", "--group", "Effect-blur", "--key", "BlurStrength"])?.trim().parse().ok()
+        }
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
+    fn write(&self, strength: Option<i64>) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let number;
+            let mut args = vec!["--file", "kwinrc", "--group", "Effect-blur", "--key", "BlurStrength"];
+            match strength {
+                Some(strength) => {
+                    number = strength.to_string();
+                    args.push(&number);
+                }
+                None => args.push("--delete"),
+            }
+            kwin_run("kwriteconfig6", &args).is_some() && kwin_run("qdbus6", &["org.kde.KWin", "/Effects", "org.kde.kwin.Effects.reconfigureEffect", "blur"]).is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = strength;
+            false
+        }
+    }
+}
+
+/// Runs one KWin tool with its arguments and answers its standard output when it succeeded: a tool that fails, or has
+/// not exited when `KWIN_TOOL_TIMEOUT` runs out, is killed, so no KWin call holds a thread for long.
+#[cfg(target_os = "linux")]
+fn kwin_run(tool: &str, args: &[&str]) -> Option<String> {
+    use std::io::Read;
+    let mut child = std::process::Command::new(kwin_tool(tool)).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let deadline = std::time::Instant::now() + KWIN_TOOL_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let mut output = String::new();
+    child.stdout.take()?.read_to_string(&mut output).ok()?;
+    Some(output)
 }
 
 /// A KConfig or KWin tool: KDE keeps them in /usr/sbin, which a desktop session's PATH often leaves out.

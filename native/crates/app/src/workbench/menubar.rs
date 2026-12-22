@@ -35,6 +35,11 @@ use crate::update::State;
 /// GTK 3 Adwaita's `menubar > menuitem`: a 16px minimum height and 4px of padding above and below.
 const NATIVE_MENU_BAR_HEIGHT: f32 = 24.;
 const APP_ICON_WIDTH: f32 = 35.;
+/// The glass button's room after the menu bar: its 4px margin, 2×5px padding and 16px icon.
+const GLASS_BUTTON_WIDTH: f32 = 30.;
+/// The action bar of the glass button: it has no toolbar container (the button sits beside the menu bar), so the
+/// button is its only item and Tab reaches it as a tab stop of its own.
+const GLASS_BUTTON_BAR: &str = "title-bar-glass";
 const MENU_TITLE_FONT_SIZE: f32 = 13.;
 const MENU_TITLE_PADDING: f32 = 8.;
 
@@ -293,19 +298,27 @@ impl Workbench {
         // titlebarPart.ts: the app icon only under the custom title bar, the menu bar only without the native menu.
         let native_title_bar = cfg!(target_os = "linux") && self.native_title_bar;
         let show_icon = !crate::full_screen::is_full_screen(window) && !native_title_bar;
-        let menu_width = width.map(|width| if show_icon { width - px(APP_ICON_WIDTH) } else { width });
+        // The glass button (`glass_button`) follows the menu bar and takes its own width off the room the titles fold
+        // into, so a folded title never runs under it.
+        let glass_button = !auxiliary && !native_title_bar && !self.has_native_menu();
+        let menu_width = width.map(|width| {
+            let width = if show_icon { width - px(APP_ICON_WIDTH) } else { width };
+            if glass_button { width - px(GLASS_BUTTON_WIDTH) } else { width }
+        });
         div()
             .flex()
             .when(show_icon, |left| left.child(icon))
             .children((!auxiliary && !self.has_native_menu()).then(|| self.custom_menubar(foreground, context, menu_width, window, cx)).flatten())
-            .when(!auxiliary && !native_title_bar && !self.has_native_menu(), |left| left.child(self.glass_button(foreground, cx)))
+            .when(glass_button, |left| left.child(self.glass_button(foreground, cx)))
     }
 
-    /// The title bar's Liquid Glass button: the `settings` sliders icon after the menu bar, opening the transparency and
-    /// blur menu (`show_glass_menu`) at its bounds.
+    /// The title bar's Liquid Glass button: the `settings` sliders icon after the menu bar, opening `show_glass_menu`
+    /// at its bounds. It is a title bar action like the layout and manage buttons: an action bar item of its own
+    /// (`GLASS_BUTTON_BAR`), so Tab focuses it, Enter and Space press it, and the `glass.showMenu` command opens the
+    /// same menu from the keyboard.
     fn glass_button(&self, foreground: Rgba, cx: &mut Context<Self>) -> Stateful<Div> {
-        let bounds = Rc::new(Cell::new(Bounds::default()));
-        div()
+        let label = crate::nls::localize_key(None, "Glass Transparency and Blur").into_owned();
+        let button = div()
             .id("glass-settings")
             .debug_selector(|| "glass-settings".into())
             .ml(px(4.))
@@ -316,13 +329,21 @@ impl Workbench {
             .justify_center()
             .rounded(px(5.))
             .occlude()
+            .cursor_pointer()
             .hover(|button| button.bg(self.color("toolbar.hoverBackground")))
-            .child(output_view::bounds_tracker(bounds.clone()))
+            .child(output_view::bounds_tracker(self.glass_button_bounds.clone()))
             .child(self.icon("settings", 16., 16., foreground))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |workbench, _, window, cx| {
+            .aria_label(label)
+            .on_mouse_down(MouseButton::Left, cx.listener(|workbench, _, window, cx| {
                 cx.stop_propagation();
-                workbench.show_glass_menu(bounds.get(), window, cx);
+                workbench.show_glass_menu(workbench.glass_button_bounds.get(), window, cx);
             }))
+            .on_click(cx.listener(|workbench, event: &gpui::ClickEvent, window, cx| {
+                if event.is_keyboard() {
+                    workbench.show_glass_menu(workbench.glass_button_bounds.get(), window, cx);
+                }
+            }));
+        self.action_bar_item(GLASS_BUTTON_BAR, super::themes::GLASS_SHOW_MENU, button, cx)
     }
 
     /// The menu bar Electron puts under the desktop's title bar on Linux (window.ts `hasNativeMenu`, GTK's menu bar):

@@ -359,6 +359,8 @@ pub struct Workbench {
     /// Whether the window was given the `Blurred` background on the last draw (`Theme::glass`): `render` compares it
     /// with the theme at hand, since a customization or the theme picker can turn the glass on or off after opening.
     window_glass: bool,
+    /// KWin's `Effect-blur/BlurStrength` behind `window.glass.blur`, probed and written on the background executor.
+    pub(crate) kwin_blur: themes::KwinBlur,
     /// The contributed color themes the theme picker offers.
     pub color_themes: Vec<ColorThemeEntry>,
     /// The extensions the host runs, whose contributions the workbench reads.
@@ -604,6 +606,8 @@ pub struct Workbench {
     pub(crate) context_menu: Option<context_menu::ContextMenu>,
     /// The activity bar's Manage button, the anchor of its menu.
     manage_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
+    /// Where the title bar's glass button was drawn: the anchor of the glass menu (`glass.showMenu`).
+    pub(crate) glass_button_bounds: Rc<Cell<gpui::Bounds<gpui::Pixels>>>,
     /// Each view container title's `...`, the anchor of its menu.
     container_more_bounds: Rc<std::cell::RefCell<HashMap<&'static str, gpui::Bounds<gpui::Pixels>>>>,
     /// The container whose `...` opened the menu, with that menu's `context_menus_shown`.
@@ -887,6 +891,7 @@ impl Workbench {
         let mut workbench = Workbench {
             theme,
             window_glass,
+            kwin_blur: themes::KwinBlur::default(),
             color_themes: Vec::new(),
             extensions: Vec::new(),
             app_root,
@@ -1064,6 +1069,7 @@ impl Workbench {
             menus: crate::menus::workbench_menus(),
             context_menu: None,
             manage_bounds: Rc::default(),
+            glass_button_bounds: Rc::default(),
             container_more_bounds: Rc::default(),
             container_more_menu: None,
             context_menus_shown: 0,
@@ -1354,7 +1360,7 @@ impl Workbench {
         workbench.window_controls_hidden = workbench.setting("window.controlsStyle") == "hidden";
         workbench.stores = workbench.configured_stores();
         workbench.register_store_searches(&exthost::stores::Stores::default());
-        workbench.customize_theme();
+        workbench.customize_theme(cx);
         workbench.editors.set_previews_disabled(workbench.setting("workbench.editor.enablePreview") == false);
         workbench
     }
@@ -1368,7 +1374,18 @@ impl Workbench {
         self.load_quick_input_view_state();
         self.load_notification_filters();
         self.load_hidden_commands();
+        self.load_kwin_blur_original();
         self.leave_moved_side_bar_container();
+    }
+
+    /// The desktop's own KWin blur strength, saved with the first `window.glass.blur` override (`themes::KwinBlur`):
+    /// an override still on after a restart puts this value back when it ends.
+    fn load_kwin_blur_original(&mut self) {
+        let stored = self.profile_storage.lock().unwrap().get(themes::KWIN_BLUR_ORIGINAL_KEY).map(str::to_owned);
+        self.kwin_blur.original = stored.and_then(|stored| match stored.as_str() {
+            "unset" => Some(None),
+            number => number.parse().ok().map(Some),
+        });
     }
 
     /// The opened folders, which quick pick items show their resource paths relative to.

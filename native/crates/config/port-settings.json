@@ -53,7 +53,7 @@
     "restricted": false
   },
   "window.glass.opacity": {
-    "type": "number",
+    "type": "integer",
     "minimum": 5,
     "maximum": 100,
     "default": 100,
@@ -63,12 +63,12 @@
     "restricted": false
   },
   "window.glass.blur": {
-    "type": "number",
+    "type": "integer",
     "minimum": 0,
-    "maximum": 20,
+    "maximum": 15,
     "default": 0,
-    "scope": 4,
-    "markdownDescription": "RSCode: KWin's **Blur strength** (System Settings → Desktop Effects → Blur) while a glass theme is active. Lower is less blur; `0` leaves the desktop's setting alone. KDE Plasma only.",
+    "scope": 2,
+    "markdownDescription": "RSCode: KWin's **Blur strength** (System Settings → Desktop Effects → Blur, `1` to `15`) while a glass theme is active. Lower is less blur; `0` leaves the desktop's setting alone. The desktop's own value comes back when the override ends. KDE Plasma only.",
     "section": { "id": "window", "title": "Window", "order": 8 },
     "restricted": false
   }
