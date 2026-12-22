@@ -65,10 +65,10 @@ fn install_anyway_installs_an_unsigned_extension(cx: &mut TestAppContext) {
     workbench.update(cx, |workbench, _| workbench.settings.lock().unwrap().update_value("extensions.verifySignature", Some(&json!(true)), config::service::Target::User, None, &[]).unwrap());
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.extensions.action.installUnsigned", vec![json!("a.yaml")], window, cx)));
     cx.run_until_parked();
-    workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery_verifying("a.yaml".into(), None, false, None, true, cx)));
+    workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery_verifying("a.yaml".into(), super::Requested::Lookup(None), false, None, true, cx)));
     cx.run_until_parked();
     assert_eq!(sent_jobs(&fixture.messages), Vec::<String>::new(), "refused prompt and the signed install send nothing");
-    workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery_verifying("a.yaml".into(), None, false, None, false, cx)));
+    workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery_verifying("a.yaml".into(), super::Requested::Lookup(None), false, None, false, cx)));
     cx.run_until_parked();
     assert_eq!(sent_jobs(&fixture.messages), ["a.yaml"]);
 }
@@ -136,6 +136,101 @@ fn a_gallery_install_brings_its_dependencies_and_pack_first(cx: &mut TestAppCont
     workbench.update(cx, |workbench, cx| drop(workbench.install_from_gallery("a.root".into(), None, false, None, cx)));
     cx.run_until_parked();
     assert_eq!(sent_jobs(&fixture.messages), ["a.dep", "a.leaf", "a.member", "a.root"]);
+}
+
+/// extensionsWorkbenchService.ts `_install` takes `arg.gallery`: Update installs the version its button names, also
+/// when the store's query still answers an older one.
+#[gpui::test]
+fn an_update_installs_the_version_it_shows(cx: &mut TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_gallery("update-shown", &[("a.yaml", &[], &[])], cx);
+    let description = json!({ "name": "yaml", "publisher": "a", "version": "2.0.0", "uuid": "uuid-a.yaml" });
+    let installed = exthost::scan::ScannedExtension { id: "a.yaml".into(), location: fixture.dir.clone(), description: description.into() };
+    workbench.update_in(cx, |workbench, window, cx| {
+        let queried = workbench.stores.installable_extension("a.yaml", None, false, None).unwrap();
+        assert_eq!(queried.version, "2.0.0");
+        let shown = GalleryExtension { version: "3.0.0".into(), ..queried };
+        std::fs::write(exthost::stores::download_location(&shown, &fixture.dir.join("data/CachedExtensionVSIXs")).unwrap(), b"").unwrap();
+        workbench.extensions = vec![installed.clone()];
+        workbench.extensions_viewlet.installed = vec![installed];
+        workbench.extensions_viewlet.gallery.insert("a.yaml".into(), shown);
+        let extension = workbench.find_extension("a.yaml").unwrap();
+        let button = workbench.extension_buttons(&extension, true).into_iter().find(|button| button.command == "extensions.update").unwrap();
+        assert_eq!(button.label, "Update to v3.0.0");
+        drop(workbench.execute_command(button.command, button.args, window, cx));
+    });
+    cx.run_until_parked();
+    let versions: Vec<String> = fixture.messages.try_iter().filter_map(|message| match message.extensions {
+        Some((Job::InstallGallery(_, extension), _)) => Some(extension.version),
+        _ => None,
+    }).collect();
+    assert_eq!(versions, ["3.0.0"]);
+}
+
+/// `_install` checks `extension.blockingInfo`: a shown version that the store blocked is not installed.
+#[gpui::test]
+fn an_update_refuses_a_blocked_extension(cx: &mut TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_gallery("update-blocked", &[("a.yaml", &[], &[])], cx);
+    let description = json!({ "name": "yaml", "publisher": "a", "version": "1.0.0", "uuid": "uuid-a.yaml" });
+    let installed = exthost::scan::ScannedExtension { id: "a.yaml".into(), location: fixture.dir.clone(), description: description.into() };
+    workbench.update(cx, |workbench, cx| {
+        let shown = GalleryExtension { blocked: true, ..workbench.stores.installable_extension("a.yaml", None, false, None).unwrap() };
+        workbench.extensions = vec![installed.clone()];
+        workbench.extensions_viewlet.installed = vec![installed];
+        workbench.extensions_viewlet.gallery.insert("a.yaml".into(), shown);
+        let extension = workbench.find_extension("a.yaml").unwrap();
+        drop(workbench.update_extension(&extension, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(sent_jobs(&fixture.messages), Vec::<String>::new());
+    assert!(workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().any(|item| item.message.raw.contains("has been blocked"))));
+}
+
+/// An open extension page names the version the last update check found, the one Update installs.
+#[gpui::test]
+fn an_open_extension_page_follows_the_update_check(cx: &mut TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_gallery("update-page", &[("a.yaml", &[], &[])], cx);
+    let description = json!({ "name": "yaml", "publisher": "a", "version": "1.0.0", "uuid": "uuid-a.yaml" });
+    let installed = exthost::scan::ScannedExtension { id: "a.yaml".into(), location: fixture.dir.clone(), description: description.into() };
+    workbench.update_in(cx, |workbench, window, cx| {
+        let older = workbench.stores.installable_extension("a.yaml", None, false, None).unwrap();
+        let newer = GalleryExtension { version: "3.0.0".into(), ..older.clone() };
+        workbench.extensions = vec![installed.clone()];
+        workbench.extensions_viewlet.installed = vec![installed];
+        workbench.extensions_viewlet.gallery.insert("a.yaml".into(), older);
+        let extension = workbench.find_extension("a.yaml").unwrap();
+        workbench.open_extension_editor(extension, false, window, cx);
+        workbench.extensions_viewlet.gallery.insert("a.yaml".into(), newer);
+        let shown = workbench.editor_extension(&workbench.extension_editors[0]).unwrap();
+        assert_eq!(shown.latest_version(), "3.0.0");
+    });
+}
+
+/// `extensions.stores` moves a store to another URL: an update found at the old one is dropped, also when its answer
+/// arrives after the change.
+#[gpui::test]
+fn an_update_found_before_its_store_moved_is_dropped(cx: &mut TestAppContext) {
+    let (fixture, workbench, cx) = workbench_on_gallery("update-moved", &[("a.yaml", &[], &[])], cx);
+    let description = json!({ "name": "yaml", "publisher": "a", "version": "1.0.0", "uuid": "uuid-a.yaml" });
+    let installed = exthost::scan::ScannedExtension { id: "a.yaml".into(), location: fixture.dir.clone(), description: description.into() };
+    workbench.update(cx, |workbench, cx| {
+        workbench.settings.lock().unwrap().update_value("extensions.autoUpdate", Some(&json!(false)), config::service::Target::User, None, &[]).unwrap();
+        workbench.extensions = vec![installed.clone()];
+        workbench.extensions_viewlet.installed = vec![installed];
+        workbench.check_for_updates(cx);
+    });
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.gallery.contains_key("a.yaml")));
+    // The settings name no store, so the store moves from the test's gallery to the product's URL.
+    workbench.update(cx, |workbench, cx| {
+        let before = workbench.stores.clone();
+        workbench.stores_changed(cx);
+        assert!(workbench.extensions_viewlet.gallery.is_empty(), "the found update");
+        workbench.stores = before;
+        workbench.check_for_updates(cx);
+        workbench.stores_changed(cx);
+    });
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.extensions_viewlet.gallery.is_empty()), "the late answer");
 }
 
 /// extensionsActions.ts `InstallAnotherVersionAction`: a pre-release install picks from every compatible version, the

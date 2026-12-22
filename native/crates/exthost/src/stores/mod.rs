@@ -461,6 +461,12 @@ impl Stores {
         self.stores.iter().find(|store| store.id == id)
     }
 
+    /// Whether what the store `id` of `before` answered still holds: it is enabled and its source did not change.
+    pub fn same_source(&self, before: &Stores, id: &str) -> bool {
+        let source = |store: &Store| (store.kind, store.url.clone(), store.origin, store.public_key.clone());
+        self.get(id).is_some_and(|store| store.enabled && before.get(id).is_some_and(|before| source(before) == source(store)))
+    }
+
     /// The store `@store:<text>` names: the one whose id or name is `text`, ignoring case.
     pub fn find(&self, text: &str) -> Option<&Store> {
         self.stores.iter().find(|store| store.id.eq_ignore_ascii_case(text) || store.name.eq_ignore_ascii_case(text))
