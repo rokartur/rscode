@@ -61,6 +61,8 @@ pub(super) struct MediaPreview {
     view_state: Value,
     /// The video shows in the modal part, opened by the player's fullscreen control (`_fullscreenGroup`).
     pub(super) expanded: bool,
+    /// The side of a diff that had the focus last (sideBySideEditor.ts `lastFocusedSide`).
+    last_focused: bool,
 }
 
 /// The built-in previews as the editor resolver ranks them (`RegisteredEditorPriority.builtin`).
@@ -115,9 +117,9 @@ impl Workbench {
             self.activate_column(&options["position"], None);
         }
         // mediaPreview.contribution.ts registers without `singlePerResource`: a preview in another group stays, the
-        // active group gets its own.
+        // active group gets its own. A diff's sides show in the diff editor's tab.
         let in_active_group = |panel: &WebviewPanel| self.editors.editors.iter().any(|editor| panel.shows(editor));
-        let shows = |panel: &WebviewPanel| panel.view_type == view_type && panel.custom.as_ref().is_some_and(|custom| custom.resource == *resource) && in_active_group(panel);
+        let shows = |panel: &WebviewPanel| panel.view_type == view_type && panel.custom.as_ref().is_some_and(|custom| custom.diff.is_none() && custom.resource == *resource) && in_active_group(panel);
         let handle = match self.webview_panels.panels.iter().find(|panel| shows(panel)) {
             Some(panel) => panel.handle.clone(),
             None => {
@@ -184,7 +186,7 @@ impl Workbench {
         let allow_fullscreen = diff.is_none() && self.can_open_media_fullscreen(kind);
         let custom = Some(CustomEditor { resource: resource.clone(), resolved: true, backup_id: None, navigation: super::custom_editors::Navigation::None, outline: None, diff });
         let mut panel = WebviewPanel::new(handle.clone(), scheme.into(), path, view_type, title, &Value::Null, roots, retain, custom);
-        let media = MediaPreview { kind, resource: media_resource.clone(), file_size: None, git_lfs: false, scale: Value::Null, dimensions: None, view_state: Value::Null, expanded: false };
+        let media = MediaPreview { kind, resource: media_resource.clone(), file_size: None, git_lfs: false, scale: Value::Null, dimensions: None, view_state: Value::Null, expanded: false, last_focused: false };
         panel.media = Some(media);
         panel.allow_fullscreen = allow_fullscreen;
         self.webview_panels.panels.push(panel);
@@ -192,7 +194,7 @@ impl Workbench {
     }
 
     /// `DiffEditorInput.copy` of a media diff: the split's tab gets previews of its own, their pages as they are.
-    pub(super) fn copy_media_preview_diff(&mut self, source: u32, copy: u32) {
+    pub(super) fn copy_media_preview_diff(&mut self, source: u32, copy: u32, cx: &mut Context<Self>) {
         let sides: Vec<_> = self
             .webview_panels
             .panels
@@ -205,12 +207,19 @@ impl Workbench {
                 Some((panel.path.clone(), panel.view_type.clone(), panel.title.clone(), custom.resource.clone(), diff, page))
             })
             .collect();
-        for (path, view_type, title, resource, diff, (html, content_options, media)) in sides {
+        for (path, view_type, title, resource, diff, (html, content_options, mut media)) in sides {
+            media.last_focused = false;
+            // Split before the file's stat answered: the copy has no page yet and waits for a stat of its own.
+            let unresolved = html.is_empty().then(|| media.resource.clone());
+            let handle = self.next_custom_editor_handle();
             let custom = CustomEditor { resource, resolved: true, backup_id: None, navigation: super::custom_editors::Navigation::None, outline: None, diff: Some(diff) };
-            let mut panel = WebviewPanel::new(self.next_custom_editor_handle(), DIFF_EDITOR_SCHEME.into(), path, &view_type, title, &Value::Null, content_options, media.kind != MediaKind::Image, Some(custom));
+            let mut panel = WebviewPanel::new(handle.clone(), DIFF_EDITOR_SCHEME.into(), path, &view_type, title, &Value::Null, content_options, media.kind != MediaKind::Image, Some(custom));
             panel.html = html;
             panel.media = Some(media);
             self.webview_panels.panels.push(panel);
+            if let Some(resource) = unresolved {
+                self.resolve_media_preview(handle, resource, cx);
+            }
         }
     }
 
@@ -363,17 +372,35 @@ impl Workbench {
         entries
     }
 
+    /// activeMediaPreview.ts `getActiveInnerEditorPane`: the active tab's preview, for a diff the side focused last,
+    /// at first the modified one. It stays that side while the status bar or a quick pick has the focus.
+    fn active_media_panel(&self) -> Option<&WebviewPanel> {
+        let tab = self.editors.active_tab()?;
+        let shown = || self.webview_panels.panels.iter().filter(|panel| panel.media.is_some() && panel.shows(tab));
+        let original = |panel: &WebviewPanel| panel.diff_part().is_some_and(|part| part.side == DiffSide::Original);
+        shown().find(|panel| panel.media.as_ref().is_some_and(|media| media.last_focused)).or_else(|| shown().find(|panel| !original(panel)))
+    }
+
     fn active_media_preview(&self) -> Option<&MediaPreview> {
-        let editor = self.editors.active()?;
-        self.webview_panels.panels.iter().find(|panel| editor.document().is(&panel.scheme, &panel.path))?.media.as_ref()
+        self.active_media_panel()?.media.as_ref()
+    }
+
+    /// The focus moved into a preview's page: a diff's status entries and zoom commands follow it to that side.
+    pub(super) fn media_preview_focused(&mut self, handle: &str, cx: &mut Context<Self>) {
+        let Some(tab) = self.webview_panel_mut(handle).and_then(|panel| panel.diff_part()).map(|part| part.tab) else { return };
+        for panel in self.webview_panels.panels.iter_mut().filter(|panel| panel.diff_part().is_some_and(|part| part.tab == tab)) {
+            let focused = panel.handle == handle;
+            if let Some(media) = &mut panel.media {
+                media.last_focused = focused;
+            }
+        }
+        cx.notify();
     }
 
     fn post_to_active_image(&mut self, message: Value) -> Outcome {
-        let Some(editor) = self.editors.active() else { return Outcome::done() };
-        let (scheme, path) = (editor.document().scheme.clone(), editor.document().path.clone());
-        let panel = self.webview_panels.panels.iter_mut().find(|panel| panel.scheme == scheme && panel.path == path);
-        if let Some(panel) = panel.filter(|panel| panel.media.as_ref().is_some_and(|media| media.kind == MediaKind::Image)) {
-            post_media_message(panel, message);
+        let active = self.active_media_panel().filter(|panel| panel.media.as_ref().is_some_and(|media| media.kind == MediaKind::Image));
+        if let Some(handle) = active.map(|panel| panel.handle.clone()) {
+            post_media_message(self.webview_panel_mut(&handle).expect("found above"), message);
         }
         Outcome::done()
     }
@@ -594,7 +621,10 @@ fn nanos() -> u128 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::Receiver;
+
     use super::*;
+    use crate::host_sync::HostMessage;
 
     #[test]
     fn formats_labels_as_the_status_bar_does() {
@@ -647,7 +677,7 @@ mod tests {
             },
             "vs/workbench/contrib/mediaPreview/browser/mediaPreviewStatusBar": { "imagePreview.zoomPercent": "% {0}" }
         }));
-        let media = MediaPreview { kind: MediaKind::Image, resource: files::Resource::file("/w/A&B{0}.png"), file_size: None, git_lfs: false, scale: Value::Null, dimensions: None, view_state: Value::Null, expanded: false };
+        let media = MediaPreview { kind: MediaKind::Image, resource: files::Resource::file("/w/A&B{0}.png"), file_size: None, git_lfs: false, scale: Value::Null, dimensions: None, view_state: Value::Null, expanded: false, last_focused: false };
         let page = media.page(&Value::Null, &Value::Null, false);
         assert!(page.contains("A&amp;B{0}.png — podgląd"));
         assert!(page.contains("Otwórz w edytorze"));
@@ -660,7 +690,7 @@ mod tests {
     fn fills_every_placeholder_of_the_pages() {
         for kind in [MediaKind::Image, MediaKind::Video, MediaKind::Audio] {
             for git_lfs in [false, true] {
-                let media = MediaPreview { kind, resource: files::Resource::file("/w/a.png"), file_size: None, git_lfs, scale: Value::Null, dimensions: None, view_state: json!({ "x": "</script>" }), expanded: false };
+                let media = MediaPreview { kind, resource: files::Resource::file("/w/a.png"), file_size: None, git_lfs, scale: Value::Null, dimensions: None, view_state: json!({ "x": "</script>" }), expanded: false, last_focused: false };
                 let page = media.page(&json!(true), &json!(false), true);
                 assert!(!page.contains("{{"), "{page}");
                 assert!(!page.contains("\"</script>"), "{page}");
@@ -768,28 +798,57 @@ mod tests {
         assert_eq!(status, ["2.00KB"]);
     }
 
-    /// mediaPreview.contribution.ts `createDiffEditorInput`: a changed image opens a diff of an Image Preview per side,
-    /// also when both sides are git resources whose query holds the path (git.ts `toGitUri`), as a staged file's are.
-    #[gpui::test]
-    fn an_image_diff_shows_the_image_preview_of_each_side(cx: &mut gpui::TestAppContext) {
+    fn git_image(reference: &str) -> Value {
+        json!({ "scheme": "git", "path": "/w/a.png", "query": json!({ "path": "/w/a.png", "ref": reference }).to_string() })
+    }
+
+    /// The diff of an image's `HEAD` version and `modified`, and the previews' file requests it has not answered yet.
+    fn open_image_diff(modified: Value, cx: &mut gpui::TestAppContext) -> (gpui::Entity<Workbench>, &mut gpui::VisualTestContext, Receiver<HostMessage>, Vec<HostMessage>) {
         let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
         let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
         let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
         let (sender, host) = std::sync::mpsc::channel();
         let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, crate::languages::Languages::new(&[]), crate::default_settings(), crate::host_sync::HostSync::new(sender), cx));
         let image = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/webviews/image.png")).unwrap();
-        let git = |reference: &str| json!({ "scheme": "git", "path": "/w/a.png", "query": json!({ "path": "/w/a.png", "ref": reference }).to_string() });
-        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![git("HEAD"), git("")], window, cx)));
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("_workbench.diff", vec![git_image("HEAD"), modified], window, cx)));
+        let mut files = Vec::new();
         for _ in 0..3 {
-            while let Ok(message) = host.try_recv() {
+            for message in host.try_iter() {
                 if message.method == "resolveTextContent" {
                     let _ = message.reply.expect("a call").send(Ok(json!(image)));
-                } else if let Some(work) = message.files {
-                    work.run(&mut GitFiles);
+                } else if message.files.is_some() {
+                    files.push(message);
                 }
             }
             cx.run_until_parked();
         }
+        (workbench, cx, host, files)
+    }
+
+    fn answer_files(held: Vec<HostMessage>, host: &Receiver<HostMessage>, cx: &mut gpui::VisualTestContext) {
+        held.into_iter().filter_map(|message| message.files).for_each(|work| work.run(&mut GitFiles));
+        for _ in 0..3 {
+            cx.run_until_parked();
+            host.try_iter().filter_map(|message| message.files).for_each(|work| work.run(&mut GitFiles));
+        }
+        cx.run_until_parked();
+    }
+
+    /// The handles of the active diff's sides, original first.
+    fn diff_side_handles(workbench: &Workbench) -> [String; 2] {
+        let tab = workbench.editors.active_tab().expect("the diff's tab");
+        [DiffSide::Original, DiffSide::Modified].map(|side| {
+            let panel = workbench.webview_panels.panels.iter().find(|panel| panel.shows(tab) && panel.diff_part().is_some_and(|part| part.side == side));
+            panel.expect("the side's preview").handle.clone()
+        })
+    }
+
+    /// mediaPreview.contribution.ts `createDiffEditorInput`: a changed image opens a diff of an Image Preview per side,
+    /// also when both sides are git resources whose query holds the path (git.ts `toGitUri`), as a staged file's are.
+    #[gpui::test]
+    fn an_image_diff_shows_the_image_preview_of_each_side(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, host, files) = open_image_diff(git_image(""), cx);
+        answer_files(files, &host, cx);
         let sides = |workbench: &Workbench| {
             let tab = workbench.editors.active_tab().expect("the diff's tab").model_id;
             let sides = workbench.webview_panels.panels.iter().filter_map(|panel| {
@@ -800,12 +859,12 @@ mod tests {
             });
             sides.collect::<Vec<_>>()
         };
-        let query = |reference: &str| json!({ "path": "/w/a.png", "ref": reference }).to_string();
+        let query = |reference: &str| git_image(reference)["query"].clone();
         workbench.update_in(cx, |workbench, window, cx| {
             let diff = workbench.editors.active_diff().expect("the diff editor");
             let image_diff = CustomDiff { view_type: IMAGE_PREVIEW_EDITOR_ID.into(), inline: false };
             assert!(diff.custom == Some(image_diff), "an image diff, not a text diff of the bytes");
-            assert_eq!(sides(workbench), [(true, json!(query("HEAD")), true), (false, json!(query("")), true)]);
+            assert_eq!(sides(workbench), [(true, query("HEAD"), true), (false, query(""), true)]);
             // The breadcrumbs show the modified side's file, without the git query.
             let editor = workbench.editors.active().expect("the diff's editor");
             assert_eq!(workbench.breadcrumbs_resource(editor, None), ("file".to_owned(), PathBuf::from("/w/a.png")));
@@ -813,7 +872,65 @@ mod tests {
         });
         cx.run_until_parked();
         // `DiffEditorInput.copy`: the split's diff gets previews of its own.
-        workbench.read_with(cx, |workbench, _| assert_eq!(sides(workbench), [(true, json!(query("HEAD")), true), (false, json!(query("")), true)]));
+        workbench.read_with(cx, |workbench, _| assert_eq!(sides(workbench), [(true, query("HEAD"), true), (false, query(""), true)]));
+    }
+
+    /// `DiffEditorInput.copy` of a diff split before the file service answered: the copy's previews get their pages too.
+    #[gpui::test]
+    fn an_image_diff_split_before_its_files_are_read_shows_both_images(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, host, files) = open_image_diff(git_image(""), cx);
+        let original = workbench.read_with(cx, |workbench, _| diff_side_handles(workbench));
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.splitEditorRight", Vec::new(), window, cx)));
+        cx.run_until_parked();
+        let copy = workbench.read_with(cx, |workbench, _| diff_side_handles(workbench));
+        assert!(original.iter().all(|handle| !copy.contains(handle)), "the split has previews of its own");
+        answer_files(files, &host, cx);
+        workbench.update_in(cx, |workbench, _, _| {
+            for handle in original.iter().chain(&copy) {
+                let panel = workbench.webview_panel_mut(handle).expect("an open preview");
+                assert!(panel.html.contains("\"https://git+.vscode-resource.vscode-cdn.net/w/a.png?%7B"), "{handle}: {}", panel.html);
+            }
+        });
+    }
+
+    /// mediaPreviewStatusBar.ts and mediaPreviewActions.ts act on the side of a diff that was focused last.
+    #[gpui::test]
+    fn an_image_diffs_status_and_zoom_follow_the_side_focused_last(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, host, files) = open_image_diff(git_image(""), cx);
+        answer_files(files, &host, cx);
+        let [original, modified] = workbench.read_with(cx, |workbench, _| diff_side_handles(workbench));
+        workbench.update_in(cx, |workbench, window, cx| {
+            for (handle, scale, width) in [(&original, 0.5, 10), (&modified, 2., 20)] {
+                workbench.handle_media_preview_message(handle, &json!({ "type": "image-info", "scale": scale, "width": width, "height": width }), window, cx);
+            }
+            let status = |workbench: &Workbench| workbench.media_preview_status_entries().into_iter().map(|entry| entry.0).collect::<Vec<_>>();
+            let zoomed = |workbench: &Workbench| workbench.active_media_panel().map(|panel| panel.handle.clone());
+            assert_eq!((status(workbench), zoomed(workbench)), (vec!["200%".to_owned(), "20x20".to_owned(), "2.00KB".to_owned()], Some(modified.clone())), "the modified side at first");
+            let mut send = |workbench: &mut Workbench, handle: &str, channel: &str| {
+                workbench.handle_webview_event(crate::webview::WebviewEvent { id: handle.to_owned(), channel: channel.to_owned(), data: Value::Null, read: None }, window, cx);
+            };
+            send(workbench, &original, "did-focus");
+            // The zoom entry and its quick pick take the focus from the page.
+            send(workbench, &original, "did-blur");
+            assert_eq!((status(workbench), zoomed(workbench)), (vec!["50%".to_owned(), "10x10".to_owned(), "2.00KB".to_owned()], Some(original.clone())));
+            send(workbench, &modified, "did-focus");
+            assert_eq!(zoomed(workbench), Some(modified.clone()));
+        });
+    }
+
+    /// mediaPreview.contribution.ts `createEditorInput`: the image of an open diff opens in a tab of its own.
+    #[gpui::test]
+    fn the_image_of_an_open_diff_opens_in_its_own_tab(cx: &mut gpui::TestAppContext) {
+        let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../port/fixtures/webviews/image.png");
+        let (workbench, cx, host, files) = open_image_diff(uri_value("file", &image), cx);
+        answer_files(files, &host, cx);
+        workbench.read_with(cx, |workbench, _| assert!(workbench.active_media_panel().is_some_and(|panel| panel.diff_part().is_some())));
+        workbench.update_in(cx, |workbench, window, cx| workbench.open_file(image.clone(), true, window, cx));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            assert_eq!(workbench.editors.active_tab().expect("the preview's tab").document().scheme, WEBVIEW_PANEL_SCHEME);
+            assert!(workbench.active_media_panel().is_some_and(|panel| panel.diff_part().is_none()));
+        });
     }
 
     /// editorGroupView.ts `replaceEditors`: Reopen Editor With puts the replacement in the replaced editor's place.

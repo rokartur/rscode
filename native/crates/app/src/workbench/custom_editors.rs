@@ -1173,8 +1173,8 @@ impl Workbench {
     }
 
     /// customEditorInput.ts `copy`: the copy of a custom text editor's tab that a split makes gets a webview of its own.
-    pub(super) fn copy_custom_text_editor(&mut self, source: u32, copy: u32) {
-        self.copy_custom_editor_diff(source, copy);
+    pub(super) fn copy_custom_text_editor(&mut self, source: u32, copy: u32, cx: &mut Context<Self>) {
+        self.copy_custom_editor_diff(source, copy, cx);
         let Some(panel) = self.webview_panels.panels.iter().find(|panel| panel.editor == Some(source)) else { return };
         let resource = panel.custom.as_ref().expect("a custom text editor's panel").resource.clone();
         let custom = CustomEditor { resource, resolved: false, backup_id: None, navigation: Navigation::None, outline: None, diff: None };
@@ -1183,8 +1183,8 @@ impl Workbench {
     }
 
     /// customEditorDiffInput.ts `copy`: a split custom editor diff gets webviews of its own.
-    fn copy_custom_editor_diff(&mut self, source: u32, copy: u32) {
-        self.copy_media_preview_diff(source, copy);
+    fn copy_custom_editor_diff(&mut self, source: u32, copy: u32, cx: &mut Context<Self>) {
+        self.copy_media_preview_diff(source, copy, cx);
         let is_side = |panel: &&WebviewPanel| panel.media.is_none() && panel.custom.as_ref().and_then(|custom| custom.diff.as_ref()).is_some_and(|part| part.tab == source);
         let sides: Vec<_> = self
             .webview_panels
