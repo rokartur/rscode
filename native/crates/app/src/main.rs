@@ -903,6 +903,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
         cx.quit();
     }
     workbench.restore_profile_state(storage.profile.clone(), application_storage);
+    workbench.start_kwin_blur(cx);
     workbench.restore_workspace_state(storage.workspace.clone());
     workbench.workspace_trust = workspace_trust;
     workbench.shared_storage = shared_storage;

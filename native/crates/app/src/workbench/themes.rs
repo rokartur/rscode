@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::{Bounds, Context, Pixels, Task, WeakEntity, Window};
 use config::service::Settings;
-use serde_json::json;
+use serde_json::{Value, json};
 use storage::Storage;
 
 use super::Workbench;
@@ -219,29 +219,57 @@ impl Workbench {
     /// above 0 requests that strength, anything else drops this window's request. KWin's strength is the desktop's,
     /// shared by every window (`KwinDesktop`): each window's request, the desktop's saved value and what KWin
     /// confirmed live there, not per window. Only glass the user's own settings ask for takes the desktop value: a
-    /// workspace that picks a theme or a shell colour (`glass_from_workspace`) draws glass but does not write KWin's
-    /// blur. The tools run on the desktop's own background task (`KwinDesktop::schedule`), which outlives the window
-    /// that asked.
-    fn sync_kwin_blur(&mut self, cx: &mut Context<Self>) {
+    /// workspace that picks the theme setting its host scheme uses (`color_theme_setting_id`) or a shell colour
+    /// (`glass_from_workspace`) draws glass but does not write KWin's blur. The saved value lives in the shared
+    /// application storage so a fresh process on another profile finds it and restores the desktop. Nothing runs
+    /// until the workbench has the real profile storage (`restore_profile_state`, then `start_kwin_blur`): the
+    /// placeholder storage of `Workbench::new` must not take the first snapshot. The tools run on the desktop's
+    /// own background task (`KwinDesktop::schedule`), which outlives the window that asked.
+    pub(super) fn sync_kwin_blur(&mut self, cx: &mut Context<Self>) {
+        if !self.kwin_blur_ready {
+            return;
+        }
         let (strength, workspace_glass) = {
             let settings = self.settings.lock().unwrap();
             let strength = settings.get_value(Some("window.glass.blur"), &Default::default()).and_then(|value| value.as_i64()).filter(|&strength| strength > 0).map(|strength| strength.clamp(KWIN_BLUR_MIN, KWIN_BLUR_MAX));
-            (strength, glass_from_workspace(&settings))
+            (strength, glass_from_workspace(&settings, self.host_colors, &self.theme.settings_id))
         };
         let want = if self.theme.glass() && !workspace_glass { strength } else { None };
         {
             let mut desktop = KwinDesktop::shared();
-            desktop.load(&self.profile_storage);
+            desktop.load(&self.application_storage);
             desktop.request(cx.entity().downgrade(), want);
         }
-        KwinDesktop::schedule(&cx.background_executor(), Some(self.profile_storage.clone()));
+        KwinDesktop::schedule(&cx.background_executor(), Some(self.application_storage.clone()));
+    }
+
+    /// Drops this window's KWin request and schedules the reconcile of what the remaining windows ask for.
+    fn withdraw_kwin_blur(&mut self, window: &WeakEntity<Workbench>, cx: &mut gpui::App) {
+        if !self.kwin_blur_ready {
+            return;
+        }
+        let removed = KwinDesktop::shared().withdraw(window);
+        if removed {
+            KwinDesktop::schedule(&cx.background_executor(), Some(self.application_storage.clone()));
+        }
     }
 
     /// Drops this window's KWin request when the window is released: the desktop's own task then reconciles what the
     /// remaining windows ask for — the desktop's own value when the last request goes — outliving this workbench.
     pub(super) fn release_kwin_blur(&mut self, window: &WeakEntity<Workbench>, cx: &mut gpui::App) {
-        KwinDesktop::shared().withdraw(window);
-        KwinDesktop::schedule(&cx.background_executor(), Some(self.profile_storage.clone()));
+        self.withdraw_kwin_blur(window, cx);
+    }
+
+    /// Drops this window's KWin request when the app quits and answers the wait for the desktop's own value to be
+    /// back: `None` when nothing is left to reconcile, else the future resolves when the desktop's task settles —
+    /// the quit observer's future, which GPUI polls for up to its shutdown timeout.
+    pub(super) fn release_kwin_blur_on_quit(&mut self, window: &WeakEntity<Workbench>, cx: &mut gpui::App) -> Option<futures::channel::oneshot::Receiver<()>> {
+        if !self.kwin_blur_ready {
+            return None;
+        }
+        let receiver = KwinDesktop::shared().withdraw_for_quit(window);
+        KwinDesktop::schedule(&cx.background_executor(), Some(self.application_storage.clone()));
+        receiver
     }
 
     /// The `selectProductIconTheme` action: Default first, then the installed product icon themes.
@@ -660,17 +688,22 @@ struct KwinDesktop {
     /// The storage that holds the saved strength (`save_original`), kept next to it so clearing the record deletes it
     /// where it is, even after a profile switch.
     record_storage: Option<Arc<Mutex<Storage>>>,
-    /// The profile storage last handed in: where a new record goes and where `load` looks for one.
-    profile_storage: Option<Arc<Mutex<Storage>>>,
+    /// The shared application storage last handed in: where a new record goes and where `load` looks for one. Every
+    /// profile of a user data folder shares it, so a fresh process on another profile finds a stranded override's
+    /// record.
+    application_storage: Option<Arc<Mutex<Storage>>>,
     /// Whether KWin's blur effect answered the last sync; `None` until the backend was first probed.
     available: Option<bool>,
-    /// The strength KWin confirmed, read back after the last write; `None` until one was confirmed.
+    /// The strength KWin confirmed, read back after the last write; `None` until one was confirmed, and cleared when
+    /// a sync leaves KWin unconfirmed.
     in_force: Option<i64>,
     /// Each syncing window's request: `Some(strength)` asks for that override, `None` asks for none.
     windows: Vec<(WeakEntity<Workbench>, Option<i64>)>,
     /// The request KWin is being reconciled to: the strongest `Some` any window asks for, else `None` (the desktop's
     /// own value). `None` before the first sync.
     requested: Option<Option<i64>>,
+    /// Changes with `requested`: a finished sync confirms the request of its own generation only.
+    generation: u64,
     /// Whether KWin confirmed `requested`. A request that failed stays pending, and retried.
     reconciled: bool,
     /// Attempts spent on `requested` since it last changed, for the bounded retry (`KWIN_BLUR_ATTEMPTS`).
@@ -678,6 +711,8 @@ struct KwinDesktop {
     /// A sync is in flight; a request that arrives meanwhile sets `rerun`, and the task starts one more when it lands.
     busy: bool,
     rerun: bool,
+    /// Quitting windows' waits, resolved when the desktop settles (every request confirmed or given up on).
+    settle_waiters: Vec<futures::channel::oneshot::Sender<()>>,
 }
 
 impl KwinDesktop {
@@ -687,18 +722,25 @@ impl KwinDesktop {
         DESKTOP.get_or_init(|| Mutex::new(KwinDesktop::default())).lock().unwrap()
     }
 
-    /// Reads the saved original from the profile storage until one is found: the first sync can run while the
-    /// workbench still holds an empty placeholder storage. A profile switch does not replace a record once known —
-    /// the desktop's value is not the profile's.
+    /// Reads the saved original from the storage until one is found: the first sync can run while the workbench
+    /// still holds an empty placeholder storage. Only a record the storage file holds counts: a cached value the
+    /// storage refused to acknowledge is no recovery record and stays blocked behind `save_original`. Loading one
+    /// reopens reconciliation so a confirmed no-override request restores the saved value. A profile switch does not
+    /// replace a record once known — the desktop's value is not the profile's.
     fn load(&mut self, storage: &Mutex<Storage>) {
         if self.original.is_some() {
             return;
         }
-        let stored = storage.lock().unwrap().get(KWIN_BLUR_ORIGINAL_KEY).map(str::to_owned);
-        self.original = stored.and_then(|stored| match stored.as_str() {
+        let stored = storage.lock().unwrap().get_durable(KWIN_BLUR_ORIGINAL_KEY).map(str::to_owned);
+        let loaded = stored.and_then(|stored| match stored.as_str() {
             "unset" => Some(None),
             number => number.parse().ok().map(Some),
         });
+        if loaded.is_some() {
+            self.original = loaded;
+            self.reconciled = false;
+            self.attempts = 0;
+        }
     }
 
     /// Records what this window asks for (`Some(strength)` holds that override, `None` for none) and settles the
@@ -712,20 +754,57 @@ impl KwinDesktop {
         self.settle_request();
     }
 
-    /// Drops the window's request (it closed) and settles the desktop's request from the windows that remain.
-    fn withdraw(&mut self, window: &WeakEntity<Workbench>) {
+    /// Drops the window's request (it closed) and settles the desktop's request from the windows that remain. Answers
+    /// whether this window held a request.
+    fn withdraw(&mut self, window: &WeakEntity<Workbench>) -> bool {
+        let before = self.windows.len();
         self.windows.retain(|(requesting, _)| requesting.entity_id() != window.entity_id());
         self.settle_request();
+        self.windows.len() != before
+    }
+
+    /// Drops the window's request on quit and answers the wait for the desktop to settle: `None` when every request
+    /// is already confirmed.
+    fn withdraw_for_quit(&mut self, window: &WeakEntity<Workbench>) -> Option<futures::channel::oneshot::Receiver<()>> {
+        self.withdraw(window);
+        self.wait_for_settled()
+    }
+
+    /// The receiver of a quit wait: `None` when the desktop has settled already, else it resolves once the pending
+    /// reconciliation does (or runs out of attempts).
+    fn wait_for_settled(&mut self) -> Option<futures::channel::oneshot::Receiver<()>> {
+        if self.settled() {
+            return None;
+        }
+        let (sender, receiver) = futures::channel::oneshot::channel();
+        self.settle_waiters.push(sender);
+        Some(receiver)
+    }
+
+    /// Whether nothing is left to reconcile: no sync in flight, no rerun or retry pending, and the current request
+    /// either confirmed or out of attempts.
+    fn settled(&self) -> bool {
+        !self.busy && !self.rerun && (self.reconciled || self.attempts >= KWIN_BLUR_ATTEMPTS)
+    }
+
+    /// Resolves the quit waits once the desktop has settled.
+    fn notify_settled(&mut self) {
+        if self.settled() {
+            for waiter in self.settle_waiters.drain(..) {
+                let _ = waiter.send(());
+            }
+        }
     }
 
     /// The desktop's request: the strongest `Some` any window asks for, else `None`. A request that changes starts
-    /// its retries over.
+    /// its retries over and takes a new generation, so a sync already in flight for the old one cannot confirm it.
     fn settle_request(&mut self) {
         let requested = self.windows.iter().filter_map(|(_, want)| *want).max();
         if self.requested != Some(requested) {
             self.requested = Some(requested);
             self.reconciled = false;
             self.attempts = 0;
+            self.generation += 1;
         }
     }
 
@@ -741,40 +820,71 @@ impl KwinDesktop {
         self.in_force.unwrap_or(KWIN_BLUR_DEFAULT)
     }
 
-    /// What the next sync works on: the desktop's saved value, the request, and the storage that holds (or takes)
-    /// the record. `None` when there is nothing to do: KWin confirmed the request, or the retries it has left
-    /// (`KWIN_BLUR_ATTEMPTS`) are spent.
-    fn snapshot(&mut self) -> Option<(Option<Option<i64>>, Option<i64>, Arc<Mutex<Storage>>)> {
+    /// What the next sync works on: the desktop's saved value, the request and its generation, and the storage that
+    /// holds (or takes) the record. `None` when there is nothing to do: KWin confirmed the request, or the retries
+    /// it has left (`KWIN_BLUR_ATTEMPTS`) are spent. A recovery record loaded here reopens a request that was
+    /// already confirmed without one.
+    fn snapshot(&mut self) -> Option<(Option<Option<i64>>, Option<i64>, Arc<Mutex<Storage>>, u64)> {
+        if self.original.is_none()
+            && let Some(application) = self.application_storage.clone()
+        {
+            self.load(&application);
+        }
         if self.reconciled || self.attempts >= KWIN_BLUR_ATTEMPTS {
             return None;
-        }
-        if self.original.is_none()
-            && let Some(profile) = self.profile_storage.clone()
-        {
-            self.load(&profile);
         }
         let storage = match self.record_storage.clone() {
             Some(storage) => storage,
             None => {
-                let storage = self.profile_storage.clone()?;
+                let storage = self.application_storage.clone()?;
                 self.record_storage = Some(storage.clone());
                 storage
             }
         };
-        Some((self.original, self.requested.flatten(), storage))
+        Some((self.original, self.requested.flatten(), storage, self.generation))
+    }
+
+    /// Applies a finished sync's outcome. Only an outcome of the current generation confirms the request; a request
+    /// that changed while the sync ran stays pending and is run again. The saved original, the confirmed strength
+    /// and KWin's availability are the desktop's, so they are taken from every outcome (an unconfirmed sync clears
+    /// the strength and the menu controls).
+    fn complete(&mut self, generation: u64, outcome: KwinOutcome, storage: Arc<Mutex<Storage>>) -> (Option<Duration>, bool) {
+        self.busy = false;
+        self.available = Some(outcome.available);
+        self.original = outcome.original;
+        if outcome.original.is_some() {
+            if self.record_storage.is_none() {
+                self.record_storage = Some(storage);
+            }
+        } else {
+            self.record_storage = None;
+        }
+        self.in_force = outcome.in_force;
+        let current = self.generation == generation;
+        if outcome.reconciled && current {
+            self.reconciled = true;
+        } else if !outcome.reconciled && current {
+            self.attempts += 1;
+        }
+        let retry = (!outcome.reconciled && current && self.attempts < KWIN_BLUR_ATTEMPTS).then_some(KWIN_BLUR_RETRY);
+        let rerun = std::mem::take(&mut self.rerun) || !current;
+        if retry.is_none() && !rerun {
+            self.notify_settled();
+        }
+        (retry, rerun)
     }
 
     /// Starts a reconciliation on the background executor unless one is in flight; the task is the desktop's own, so
     /// it outlives the window that asked. A request that arrives while one runs sets `rerun`, and the task starts
     /// one more when the sync in flight lands. gpui's test executor is no desktop: tests run no KWin tools.
-    fn schedule(executor: &gpui::BackgroundExecutor, profile_storage: Option<Arc<Mutex<Storage>>>) {
+    fn schedule(executor: &gpui::BackgroundExecutor, application_storage: Option<Arc<Mutex<Storage>>>) {
         if cfg!(test) {
             return;
         }
         let snapshot = {
             let mut desktop = Self::shared();
-            if let Some(storage) = profile_storage {
-                desktop.profile_storage = Some(storage);
+            if let Some(storage) = application_storage {
+                desktop.application_storage = Some(storage);
             }
             if desktop.busy {
                 desktop.rerun = true;
@@ -785,42 +895,26 @@ impl KwinDesktop {
                     desktop.busy = true;
                     Some(snapshot)
                 }
-                None => None,
+                None => {
+                    desktop.notify_settled();
+                    None
+                }
             }
         };
-        if let Some((original, want, storage)) = snapshot {
-            Self::run(executor.clone(), original, want, storage);
+        if let Some((original, want, storage, generation)) = snapshot {
+            Self::run(executor.clone(), original, want, storage, generation);
         }
     }
 
     /// The sync, off the GPUI thread: `kwin_sync` drives the KWin tools, the outcome settles here, a failed request
     /// waits `KWIN_BLUR_RETRY` and a request that arrived meanwhile (`rerun`) starts the next sync at once.
-    fn run(executor: gpui::BackgroundExecutor, original: Option<Option<i64>>, want: Option<i64>, storage: Arc<Mutex<Storage>>) {
+    fn run(executor: gpui::BackgroundExecutor, original: Option<Option<i64>>, want: Option<i64>, storage: Arc<Mutex<Storage>>, generation: u64) {
         let task_executor = executor.clone();
         executor
             .spawn(async move {
                 let backend_storage = storage.clone();
                 let outcome = task_executor.spawn(async move { kwin_sync(original, want, &KwinBackend { storage: backend_storage }) }).await;
-                let (retry, rerun) = {
-                    let mut desktop = Self::shared();
-                    desktop.busy = false;
-                    desktop.available = Some(outcome.available);
-                    desktop.original = outcome.original;
-                    if outcome.original.is_some() {
-                        if desktop.record_storage.is_none() {
-                            desktop.record_storage = Some(storage);
-                        }
-                    } else {
-                        desktop.record_storage = None;
-                    }
-                    if outcome.reconciled {
-                        desktop.reconciled = true;
-                        desktop.in_force = outcome.in_force;
-                    } else {
-                        desktop.attempts += 1;
-                    }
-                    ((!outcome.reconciled && desktop.attempts < KWIN_BLUR_ATTEMPTS).then_some(KWIN_BLUR_RETRY), std::mem::take(&mut desktop.rerun))
-                };
+                let (retry, rerun) = Self::shared().complete(generation, outcome, storage);
                 if let Some(delay) = retry {
                     task_executor.timer(delay).await;
                 }
@@ -832,19 +926,38 @@ impl KwinDesktop {
     }
 }
 
-/// Whether the window's glass comes from a workspace: a workspace's `workbench.colorTheme`, or a workspace
-/// `workbench.colorCustomizations` that sets `modernUI.shellBackground` (the key that makes a theme glass), picks the
-/// glass — so it draws glass but does not take over the desktop's KWin blur. Only glass the user's own settings ask
-/// for writes `Effect-blur/BlurStrength`; a workspace customization of any other colour leaves the user's glass (and
-/// its request) alone.
-fn glass_from_workspace(settings: &Settings) -> bool {
+/// Whether the window's glass comes from a workspace: a workspace's value for the theme setting the host scheme
+/// uses (`color_theme_setting_id`: `workbench.colorTheme`, or the preferred dark/light/high-contrast setting when
+/// the host scheme is auto-detected; an inactive preferred setting does not count), or a workspace
+/// `workbench.colorCustomizations` that sets `modernUI.shellBackground` (the key that makes a theme glass) at its
+/// top level or in a `[theme id]` block matching the rendered theme (`theme::theme_scope_matches`), picks the
+/// glass — so it draws glass but does not take over the desktop's KWin blur. Only glass the user's own settings
+/// ask for writes `Effect-blur/BlurStrength`; a workspace customization of any other colour leaves the user's
+/// glass (and its request) alone.
+fn glass_from_workspace(settings: &Settings, host: HostColorScheme, theme_id: &str) -> bool {
     let inspected = |key: &str| settings.configuration.inspect(key, &Default::default());
-    let theme = inspected("workbench.colorTheme");
-    if theme.workspace.value.is_some() || theme.workspace_folder.value.is_some() {
+    let selected = inspected(color_theme_setting_id(settings, host));
+    if selected.workspace.value.is_some() || selected.workspace_folder.value.is_some() {
         return true;
     }
     let customizations = inspected("workbench.colorCustomizations");
-    [customizations.workspace.value, customizations.workspace_folder.value].into_iter().flatten().any(|value| value.get("modernUI.shellBackground").is_some())
+    [customizations.workspace.value, customizations.workspace_folder.value].into_iter().flatten().any(|value| customization_sets_shell(&value, theme_id))
+}
+
+/// Whether a `workbench.colorCustomizations` value sets `modernUI.shellBackground` at its top level or in a
+/// `[theme id]` block matching `theme_id` (multi-id and `*` wildcard scopes, as `Theme::theme_specific`).
+fn customization_sets_shell(colors: &Value, theme_id: &str) -> bool {
+    const SHELL: &str = "modernUI.shellBackground";
+    if colors.get(SHELL).is_some() {
+        return true;
+    }
+    colors.as_object().into_iter().flatten().any(|(key, scoped)| {
+        key.starts_with('[')
+            && key.ends_with(']')
+            && scoped.is_object()
+            && key[1..key.len() - 1].split("][").filter(|id| !id.is_empty()).any(|id| crate::theme::theme_scope_matches(id, theme_id))
+            && scoped.get(SHELL).is_some()
+    })
 }
 
 /// What one sync found: whether KWin's blur effect answered, the strength KWin confirmed, the desktop's own value
@@ -1011,9 +1124,16 @@ fn kwin_run(tool: &str, args: &[&str]) -> Option<String> {
     if !status.success() {
         return None;
     }
-    let mut output = String::new();
-    child.stdout.take()?.read_to_string(&mut output).ok()?;
-    Some(output)
+    // A descendant that inherited the stdout pipe can keep it open after the tool exits: read on a thread and bound
+    // the wait, so such a KWin tool cannot hold the desktop's sync queue.
+    let mut stdout = child.stdout.take()?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut output = String::new();
+        let _ = stdout.read_to_string(&mut output);
+        let _ = sender.send(output);
+    });
+    receiver.recv_timeout(KWIN_TOOL_TIMEOUT).ok()
 }
 
 /// A KConfig or KWin tool: KDE keeps them in /usr/sbin, which a desktop session's PATH often leaves out.

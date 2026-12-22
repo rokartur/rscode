@@ -678,12 +678,7 @@ impl Theme {
     }
 
     fn is_theme_scope_match(&self, theme_id: &str) -> bool {
-        let id = &self.settings_id;
-        let (starts, ends) = (theme_id.starts_with('*'), theme_id.ends_with('*'));
-        theme_id == id
-            || (starts && ends && theme_id.len() >= 2 && id.contains(&theme_id[1..theme_id.len() - 1]))
-            || (ends && id.starts_with(&theme_id[..theme_id.len() - 1]))
-            || (starts && id.ends_with(&theme_id[1..]))
+        theme_scope_matches(theme_id, &self.settings_id)
     }
 
     /// The color `key` paints on the workbench background: `titlebarPart.ts updateStyles` runs it through `makeOpaque`
@@ -732,6 +727,16 @@ impl Theme {
             ColorValue::ThemeColor(key) => self.theme_color(key),
         }
     }
+}
+
+/// `getThemeSpecificColors`'s `IsThemeScopeMatch`: whether one theme id of a `[theme id]` block matches `settings_id`,
+/// with `*` wildcards at either end (`[a][b]` blocks split into their ids first).
+pub(crate) fn theme_scope_matches(theme_id: &str, settings_id: &str) -> bool {
+    let (starts, ends) = (theme_id.starts_with('*'), theme_id.ends_with('*'));
+    theme_id == settings_id
+        || (starts && ends && theme_id.len() >= 2 && settings_id.contains(&theme_id[1..theme_id.len() - 1]))
+        || (ends && settings_id.starts_with(&theme_id[..theme_id.len() - 1]))
+        || (starts && settings_id.ends_with(&theme_id[1..]))
 }
 
 /// `addCustomTokenColors`: the groups (`comments`, `strings`, ...) as their scopes first, so `textMateRules` override them.

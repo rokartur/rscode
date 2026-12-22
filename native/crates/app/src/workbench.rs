@@ -634,6 +634,9 @@ pub struct Workbench {
     host_model_release: Option<(std::time::Instant, Task<()>)>,
     /// StorageScope.PROFILE of the current profile, shared with the extension host's MainThreadStorage.
     pub(crate) profile_storage: Arc<Mutex<Storage>>,
+    /// Whether `restore_profile_state` has installed the real profile and application storage: before that the
+    /// workbench holds in-memory placeholders and must not reconcile KWin's blur against them.
+    pub(super) kwin_blur_ready: bool,
     view_customizations_cache: view_locations::CustomizationsCache,
     /// `movable_views` as last built, cleared by `register_panel_view` and `set_tree_views`. `RefCell` as
     /// `moved_view_panes`: reads happen from `&self`.
@@ -1083,6 +1086,7 @@ impl Workbench {
             menubar_focus: Default::default(),
             host_model_release: None,
             profile_storage: Arc::new(Mutex::new(Storage::in_memory())),
+            kwin_blur_ready: false,
             view_customizations_cache: Default::default(),
             movable_views_cache: Default::default(),
             application_storage: Arc::new(Mutex::new(Storage::in_memory())),
@@ -1326,7 +1330,9 @@ impl Workbench {
             });
         })
         .detach();
-        cx.on_app_quit(|workbench, _| {
+        let kwin_window = cx.entity().downgrade();
+        let quit_kwin_window = kwin_window.clone();
+        cx.on_app_quit(move |workbench, cx| {
             workbench.store_explorer_view_state();
             workbench.store_scm_repositories_view_state();
             workbench.store_scm_view_state();
@@ -1338,10 +1344,16 @@ impl Workbench {
             workbench.store_editor_resolver_cache();
             workbench.store_active_side_bar_container();
             workbench.save_named_layout_on_shutdown();
-            async {}
+            let restore = workbench.release_kwin_blur_on_quit(&quit_kwin_window, cx);
+            async move {
+                // GPUI polls this within its shutdown timeout: the desktop's own blur is back before the process
+                // leaves, when KWin answers in time.
+                if let Some(restore) = restore {
+                    let _ = restore.await;
+                }
+            }
         })
         .detach();
-        let kwin_window = cx.entity().downgrade();
         cx.on_release(move |workbench, cx| {
             workbench.release_kwin_blur(&kwin_window, cx);
             workbench.extension_locks.dispose(cx);
@@ -1369,11 +1381,18 @@ impl Workbench {
     pub fn restore_profile_state(&mut self, profile: Arc<Mutex<Storage>>, application: Arc<Mutex<Storage>>) {
         self.profile_storage = profile;
         self.application_storage = application;
+        self.kwin_blur_ready = true;
         self.load_command_history();
         self.load_quick_input_view_state();
         self.load_notification_filters();
         self.load_hidden_commands();
         self.leave_moved_side_bar_container();
+    }
+
+    /// Reconciles KWin's blur now that the real profile and application storage are installed: the first snapshot
+    /// must not run against the placeholders of `Workbench::new` — a record saved by an earlier run can be restored.
+    pub(crate) fn start_kwin_blur(&mut self, cx: &mut Context<Self>) {
+        self.sync_kwin_blur(cx);
     }
 
     /// The opened folders, which quick pick items show their resource paths relative to.

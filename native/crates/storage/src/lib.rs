@@ -95,6 +95,11 @@ impl Storage {
 
     pub fn set(&mut self, key: &str, value: String) {
         if self.items.get(key) == Some(&value) {
+            // A queued write that failed for the same value is retried: the cache fast path alone would leave it
+            // pending until an unrelated write flushed it.
+            if self.pending_writes.contains_key(key) {
+                self.flush_pending_writes();
+            }
             return;
         }
         self.items.insert(key.to_owned(), value);
@@ -118,6 +123,10 @@ impl Storage {
 
     pub fn delete(&mut self, key: &str) {
         if self.items.remove(key).is_none() && !self.opened_busy {
+            // A queued delete that failed is retried even though the item is already out of the cache.
+            if self.pending_writes.contains_key(key) {
+                self.flush_pending_writes();
+            }
             return;
         }
         if self.in_memory_fallback {
@@ -149,6 +158,13 @@ impl Storage {
     pub fn delete_durable(&mut self, key: &str) -> bool {
         self.delete(key);
         self.connection.is_some() && !self.in_memory_fallback && !self.pending_writes.contains_key(key)
+    }
+
+    /// The item the storage file holds: the cached value only while the database holds it (not an in-memory
+    /// fallback, and no queued write or delete for the key). A value `set_durable` did not acknowledge is not one.
+    pub fn get_durable(&self, key: &str) -> Option<&str> {
+        let stored = self.connection.is_some() && !self.in_memory_fallback && !self.pending_writes.contains_key(key);
+        stored.then(|| self.get(key)).flatten()
     }
 
     /// The database file; `None` for a storage in memory.
@@ -924,13 +940,46 @@ mod tests {
     fn durable_writes_report_whether_the_file_holds_them() {
         let mut memory = Storage::in_memory();
         assert!(!memory.set_durable("key", "value".into()), "in memory, nothing is durable");
+        assert_eq!(memory.get_durable("key"), None, "the cached value of an unacknowledged write is no durable item");
         assert!(!memory.delete_durable("key"));
         let dir = test_dir("durable");
         let mut storage = Storage::open(&dir.join("storage.db"));
         assert!(storage.set_durable("key", "value".into()));
+        assert_eq!(storage.get_durable("key"), Some("value"));
         assert_eq!(storage.stored_items().get("key").map(String::as_str), Some("value"));
         assert!(storage.delete_durable("key"));
+        assert_eq!(storage.get_durable("key"), None);
         assert_eq!(storage.stored_items().get("key"), None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A durable write or delete the database lock refused stays in the cache and the pending queue; repeating the
+    /// durable call retries the queued operation (the cache already holds the value) once the lock is gone.
+    #[test]
+    fn durable_retries_queued_writes_after_the_lock_clears() {
+        let dir = test_dir("durable-retry");
+        let path = dir.join("storage.db");
+        insert(&mut Storage::open(&path), &sample_items());
+        let mut storage = Storage::open_with_busy_timeout(&path, Duration::from_millis(50));
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+        assert!(!storage.set_durable("blocked", "value".into()), "the lock refuses the write");
+        assert_eq!(storage.get("blocked"), Some("value"), "the cache holds what the file does not");
+        assert_eq!(storage.get_durable("blocked"), None, "a queued write is not a durable item");
+        assert!(!storage.delete_durable("foo"));
+        assert_eq!(storage.get_durable("foo"), None, "a queued delete is not a durable drop");
+        assert_eq!(storage.pending_writes.len(), 2);
+
+        blocker.execute_batch("COMMIT").unwrap();
+        drop(blocker);
+        assert!(storage.set_durable("blocked", "value".into()), "the retry flushes the queued write");
+        assert!(storage.pending_writes.is_empty());
+        assert!(storage.delete_durable("foo"), "the retry flushes the queued delete");
+        assert_eq!(storage.get_durable("blocked"), Some("value"));
+        assert_eq!(storage.get_durable("foo"), None);
+        assert_eq!(read_item(&path, "blocked").as_deref(), Some("value"));
+        assert_eq!(read_item(&path, "foo"), None);
         let _ = fs::remove_dir_all(&dir);
     }
 }
