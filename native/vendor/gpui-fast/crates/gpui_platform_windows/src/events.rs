@@ -1426,7 +1426,8 @@ impl WindowsWindowInner {
             )
             .log_err();
         }
-        Some(0)
+        // Let `DefWindowProcW` see `WM_INPUTLANGCHANGE` too, for IME windows and child WebView2 hosts.
+        None
     }
 
     fn handle_window_visibility_changed(
