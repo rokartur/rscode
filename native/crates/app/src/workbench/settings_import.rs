@@ -1,4 +1,4 @@
-//! `workbench.action.importSettings` and its first-run offer (port feature, Artur): pick an installed VS Code,
+//! `workbench.action.importSettings` and its first-run offer (port feature, Artur): pick an installed VS Code (Stable or Insiders),
 //! Cursor or VSCodium, see what will be imported, and write it into the current profile; the extensions are
 //! installed again from Open VSX, and the ones Open VSX cannot give are copied from that editor's extensions folder.
 
@@ -24,16 +24,17 @@ impl Workbench {
         });
     }
 
-    /// The first start with the default user data and no settings of its own offers the import once.
+    /// The first start with the default user data and no settings of its own offers the import once; a portable
+    /// app keeps to its own data folder, so it is not offered there.
     pub(crate) fn offer_settings_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let default_user_data = crate::argv::user_data_dir(&std::env::args().skip(1).collect::<Vec<_>>()).is_none();
+        let default_user_data = crate::argv::user_data_dir(&std::env::args().skip(1).collect::<Vec<_>>()).is_none() && crate::portable::data().is_none();
         let settings_file = self.settings.lock().unwrap().user_files().settings.clone();
         let offered = self.application_storage.lock().unwrap().get(OFFERED_KEY).is_some();
         if !default_user_data || offered || settings_file.exists() || self.skip_dialogs || import_sources().is_empty() {
             return;
         }
         self.application_storage.lock().unwrap().set(OFFERED_KEY, "true".into());
-        let reply = self.prompt_notification(Severity::Info, "Import settings, keyboard shortcuts, snippets and extensions from VS Code, Cursor or VSCodium?", &["Import", "Not Now"]);
+        let reply = self.prompt_notification(Severity::Info, "Import settings, keyboard shortcuts, snippets and extensions from VS Code (Stable or Insiders), Cursor or VSCodium?", &["Import", "Not Now"]);
         cx.spawn_in(window, async move |workbench, cx| {
             let Ok(Ok(Value::Number(choice))) = reply.await else { return };
             if choice.as_u64() == Some(0) {
@@ -46,7 +47,7 @@ impl Workbench {
     fn pick_settings_import_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let sources = import_sources();
         if sources.is_empty() {
-            self.notify_error("No VS Code, Cursor or VSCodium user data was found.");
+            self.notify_error("No VS Code (Stable or Insiders), Cursor or VSCodium user data was found.");
             return;
         }
         let mut input = QuickInput::new(0, Kind::QuickPick);
