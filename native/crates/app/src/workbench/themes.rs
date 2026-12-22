@@ -170,8 +170,13 @@ impl Workbench {
     }
 
     /// Steps `window.glass.blur` by `delta` from the KWin strength in force, within `Effect-blur/BlurStrength`'s
-    /// range (1..=15), and re-applies the glass. A desktop without KWin's blur effect cannot take the change.
+    /// range (1..=15), and re-applies the glass. A desktop without KWin's blur effect cannot take the change, and
+    /// neither can a window whose own glass does not ask for the blur: the step would only save a value a later
+    /// glass window activates.
     fn step_glass_blur(&mut self, delta: i64, cx: &mut Context<Self>) {
+        if !self.controls_kwin_blur() {
+            return;
+        }
         let strength = {
             let desktop = KwinDesktop::shared();
             if !desktop.adjustable() {
@@ -188,15 +193,18 @@ impl Workbench {
     }
 
     /// The title bar's glass button menu: the transparency and the blur in force, their steps, and the Settings page.
-    /// The blur rows show only while KWin's blur effect answers (`window.glass.blur` is a KWin setting), and the strength
-    /// shown is the one KWin confirmed (`KwinDesktop::strength`), never a request still on its way.
+    /// The blur rows show only on a window whose own glass asks for the blur (a glass theme the user picked, not one
+    /// a workspace picked) while KWin's blur effect answers (`window.glass.blur` is a KWin setting): on any other
+    /// window the step would only save a choice for a later glass window to activate. The strength shown is the one
+    /// KWin confirmed (`KwinDesktop::strength`), never a request still on its way.
     pub(super) fn show_glass_menu(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let opacity = self.setting("window.glass.opacity").as_i64().unwrap_or(100).clamp(5, 100);
         let label = |english: &str| localize_key(None, english).into_owned();
         let row = |id: &str, title: String, enabled: bool| MenuAction::Command { id: id.to_string(), title, enabled, checked: false, alt: None };
+        let controls_blur = self.controls_kwin_blur();
         let (adjustable, strength) = {
             let desktop = KwinDesktop::shared();
-            (desktop.adjustable(), desktop.strength())
+            (controls_blur && desktop.adjustable(), desktop.strength())
         };
         let mut actions = vec![
             row("glass.opacity", format!("{}: {opacity}%", label("Transparency")), false),
@@ -213,6 +221,13 @@ impl Workbench {
         actions.push(row("workbench.action.openSettings", label("Glass Settings..."), true));
         let context = self.key_context(window);
         self.show_context_menu_actions(actions, &context, anchor, vec![json!("glass")], window, cx);
+    }
+
+    /// Whether this window's own glass asks for the desktop's blur: a glass theme the user picked, not one a
+    /// workspace picked (`glass_from_workspace`), so `window.glass.blur` reaches KWin now instead of saving a
+    /// preference a later glass window activates.
+    fn controls_kwin_blur(&self) -> bool {
+        self.theme.glass() && !glass_from_workspace(&self.settings.lock().unwrap(), self.host_colors, &self.theme.settings_id)
     }
 
     /// Reconciles KWin's blur strength with this window's glass (`window.glass.blur`): a glass theme whose setting is
@@ -812,19 +827,22 @@ impl KwinDesktop {
 
     /// What the next sync works on: the desktop's saved value, the request and its generation, and the storage that
     /// holds (or takes) the record. `None` when there is nothing to do: KWin confirmed the request, or the retries
-    /// it has left (`KWIN_BLUR_ATTEMPTS`) are spent. The recovery record is read on the background thread
+    /// it has left (`KWIN_BLUR_ATTEMPTS`) are spent. The record is cleared only where it was recorded, so a committed
+    /// record keeps its storage; with no record in hand the latest application storage is used, so a healthy handle
+    /// handed in later replaces an unavailable starter. The recovery record is read on the background thread
     /// (`read_record` inside `run`), never here: `snapshot` runs on the GPUI thread.
     fn snapshot(&mut self) -> Option<(Option<Option<i64>>, Option<i64>, Arc<Mutex<Storage>>, u64)> {
         if self.reconciled || self.attempts >= KWIN_BLUR_ATTEMPTS {
             return None;
         }
-        let storage = match self.record_storage.clone() {
-            Some(storage) => storage,
-            None => {
-                let storage = self.application_storage.clone()?;
-                self.record_storage = Some(storage.clone());
-                storage
+        let storage = match (self.record_storage.clone(), self.application_storage.clone()) {
+            (Some(record), _) if self.original.is_some() => record,
+            (_, Some(application)) => {
+                self.record_storage = Some(application.clone());
+                application
             }
+            (Some(record), None) => record,
+            (None, None) => return None,
         };
         Some((self.original, self.requested.flatten(), storage, self.generation))
     }
@@ -902,21 +920,7 @@ impl KwinDesktop {
         executor
             .spawn(async move {
                 let backend_storage = storage.clone();
-                let outcome = task_executor
-                    .spawn(async move {
-                        // The recovery record is read here, on the background thread: no SQLite read runs on the GPUI
-                        // thread, and the sync in flight is the only reader before KWin is written (serialization).
-                        let original = match original {
-                            Some(saved) => Some(saved),
-                            None => match read_record(&backend_storage) {
-                                Ok(saved) => saved,
-                                // A record that could not be read is not an absent one: nothing is synced on it.
-                                Err(()) => return None,
-                            },
-                        };
-                        Some(kwin_sync(original, want, &KwinBackend { storage: backend_storage }))
-                    })
-                    .await;
+                let outcome = task_executor.spawn(async move { sync_on_worker(original, want, backend_storage) }).await;
                 let (retry, rerun) = Self::shared().complete(generation, outcome, storage);
                 if let Some(delay) = retry {
                     task_executor.timer(delay).await;
@@ -929,9 +933,25 @@ impl KwinDesktop {
     }
 }
 
+/// One sync on the desktop's worker, with the snapshot's values: the saved baseline the desktop already holds, else
+/// the recovery record read here — off the GPUI thread, the only reader before KWin is written (serialization). A
+/// record that cannot be read is not an absent one: nothing is synced on an unknown baseline. `KwinBackend` drives
+/// the real KWin tools and keeps the record in the snapshot's storage.
+fn sync_on_worker(original: Option<Option<i64>>, want: Option<i64>, storage: Arc<Mutex<Storage>>) -> Option<KwinOutcome> {
+    let original = match original {
+        Some(saved) => Some(saved),
+        None => match read_record(&storage) {
+            Ok(saved) => saved,
+            Err(()) => return None,
+        },
+    };
+    Some(kwin_sync(original, want, &KwinBackend { storage }))
+}
+
 /// The desktop's saved strength as the storage file holds it: `Ok(None)` when there is no record, `Ok(Some(saved))`
-/// when there is one, `Err(())` when the storage could not be read or holds a value that is no record — an unreadable
-/// record is not an absent one. Runs on the desktop worker (`KwinDesktop::run`), not on the GPUI thread.
+/// when there is one, `Err(())` when the storage is unavailable on disk, could not be read or holds a value that is
+/// no record — an unreadable record is not an absent one. Runs on the desktop worker (`sync_on_worker`, the task
+/// `KwinDesktop::run` spawns), not on the GPUI thread.
 fn read_record(storage: &Mutex<Storage>) -> Result<Option<Option<i64>>, ()> {
     let stored = {
         let mut storage = storage.lock().unwrap();
@@ -1038,18 +1058,19 @@ fn kwin_sync(original: Option<Option<i64>>, want: Option<i64>, io: &dyn KwinBlur
         return pending(original);
     };
     if let Some(target) = want {
-        let original = original.or(Some(before));
+        let saved = original.or(Some(before));
         // On record before the key changes: a crash between the two can still be undone. The record is written again
         // with every override — the storage may have lost it or still queue a delete from a restore that failed,
         // and a later replay of that delete would leave the override with no baseline. A record the storage did not
-        // keep is no record: KWin is not overwritten without one.
-        if !io.save_original(original.flatten()) {
+        // keep is no record: KWin is not overwritten without one, and the capture stays uncommitted so a withdrawal
+        // cancels it instead of writing it back over a value the user changed meanwhile.
+        if !io.save_original(saved.flatten()) {
             return pending(original);
         }
         let configured = io.write(Some(target));
         match io.read() {
-            Ok(after) => KwinOutcome { available: true, in_force: configured.then(|| after.unwrap_or(KWIN_BLUR_DEFAULT)), original, reconciled: configured && after == Some(target) },
-            Err(()) => pending(original),
+            Ok(after) => KwinOutcome { available: true, in_force: configured.then(|| after.unwrap_or(KWIN_BLUR_DEFAULT)), original: saved, reconciled: configured && after == Some(target) },
+            Err(()) => pending(saved),
         }
     } else if let Some(saved) = original {
         let configured = io.write(saved);
@@ -1079,6 +1100,10 @@ struct KwinBackend {
 
 impl KwinBlurIo for KwinBackend {
     fn available(&self) -> bool {
+        if cfg!(test) {
+            // Tests run no KWin tools: the worker path stops after its recovery read.
+            return false;
+        }
         #[cfg(target_os = "linux")]
         {
             kwin_run("qdbus6", &["org.kde.KWin", "/Effects", "org.kde.kwin.Effects.isEffectLoaded", "blur"]).is_some_and(|reply| reply.trim() == "true")

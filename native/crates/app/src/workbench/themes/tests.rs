@@ -777,16 +777,24 @@ fn kwin_sync_stops_on_a_failed_read_and_keeps_the_saved_value() {
 }
 
 /// A record the storage did not durably keep (in-memory fallback, a write only queued) is no record: the override is
-/// not written to KWin without one.
+/// not written to KWin without one, and the capture stays uncommitted, so a withdrawal after the user changed the
+/// desktop's own strength writes nothing instead of restoring the stale capture.
 #[test]
 fn kwin_sync_refuses_the_override_when_the_record_is_not_durable() {
     use super::{KwinOutcome, kwin_sync};
     let mut io = FakeKwin::new(Some(8));
     io.durable_save = false;
-    assert_eq!(kwin_sync(None, Some(4), &io), KwinOutcome { available: true, in_force: None, original: Some(Some(8)), reconciled: false });
+    assert_eq!(kwin_sync(None, Some(4), &io), KwinOutcome { available: true, in_force: None, original: None, reconciled: false });
     assert!(io.writes.borrow().is_empty(), "no override without a durable record");
     assert_eq!(io.key.get(), Some(8));
     assert_eq!(io.record(), None, "and nothing on record");
+    // The user changes KWin's strength in Plasma, then withdraws the request that never took effect.
+    io.key.set(Some(10));
+    assert_eq!(kwin_sync(None, None, &io), KwinOutcome { available: true, in_force: Some(10), original: None, reconciled: true });
+    assert!(io.writes.borrow().is_empty(), "the uncommitted capture is never written back over the user's later value");
+    // A retry once the storage keeps the record captures what KWin holds now.
+    io.durable_save = true;
+    assert_eq!(kwin_sync(None, Some(4), &io), KwinOutcome { available: true, in_force: Some(4), original: Some(Some(10)), reconciled: true });
 }
 
 /// A record the storage refuses to clear keeps the request pending: KWin has the desktop's value back, but the
@@ -1020,28 +1028,80 @@ fn a_cached_record_the_storage_did_not_acknowledge_is_no_recovery_record() {
     assert_eq!(original, None, "the next sync asks for a durable record again");
 }
 
-/// The desktop worker reads the recovery record itself (`read_record`), off the GPUI thread: a durable record is what
-/// the next sync restores from, a record that cannot be read is no record (the sync is skipped, not run on an
-/// unknown baseline), and a value that is no record at all is an error rather than an absent record.
+/// The desktop worker reads the recovery record itself (`read_record`), off the GPUI thread: the snapshot the GPUI
+/// thread takes carries no record (it never reads the storage), and the function the worker task `KwinDesktop::run`
+/// spawns (`sync_on_worker`) reads the durable record and restores the desktop's own strength from it. A record
+/// that cannot be read — an unavailable storage, a value that is no record — is no record: the sync is skipped, not
+/// run on an unknown baseline. An absent record is no record too, and a sync with nothing to do writes nothing.
 #[test]
 fn the_worker_reads_the_recovery_record_before_syncing() {
-    use super::{KWIN_BLUR_ORIGINAL_KEY, KwinOutcome, kwin_sync, read_record};
+    use super::{KWIN_BLUR_ORIGINAL_KEY, KwinDesktop, KwinOutcome, kwin_sync, read_record, sync_on_worker};
     let dir = std::env::temp_dir().join(format!("code-gpui-themes-worker-read-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut storage = storage::Storage::open(&dir.join("storage.db"));
     assert!(storage.set_durable(KWIN_BLUR_ORIGINAL_KEY, "8".into()));
-    let storage = Mutex::new(storage);
-    let record = read_record(&storage).expect("the durable record is read");
-    assert_eq!(record, Some(Some(8)));
-    assert_eq!(record, Some(Some(8)), "the saved original is what the restore writes back");
-    // With the record in hand the settled no-override request restores the desktop's own strength.
+    let storage = Arc::new(Mutex::new(storage));
+    // The GPUI-side snapshot leaves the record to the worker: it hands over no saved strength.
+    let mut desktop = KwinDesktop::default();
+    desktop.application_storage = Some(storage.clone());
+    desktop.requested = Some(None);
+    let (original, want, record_storage, _) = desktop.snapshot().expect("the restore is pending");
+    assert_eq!(original, None, "the GPUI thread takes no recovery record with it");
+    // The worker task's sync reads the record from the storage file and restores the desktop's value.
+    let outcome = sync_on_worker(original, want, record_storage).expect("the durable record is read");
+    assert_eq!(outcome.original, Some(Some(8)), "the saved original is what the restore writes back");
     let io = FakeKwin::new(Some(4));
-    assert_eq!(kwin_sync(record, None, &io), KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
+    assert_eq!(kwin_sync(outcome.original, None, &io), KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
     assert_eq!(io.key.get(), Some(8));
-    // A record value that is no record is not an absent record: reading it fails, so no sync runs on it.
+    // A record value that is no record is not an absent record: the worker skips the sync.
     assert!(storage.lock().unwrap().set_durable(KWIN_BLUR_ORIGINAL_KEY, "garbage".into()));
     assert_eq!(read_record(&storage), Err(()));
+    assert_eq!(sync_on_worker(None, None, storage.clone()), None);
+    // An on-disk storage that is unavailable is not an empty one either: no sync on an unknown baseline.
+    let unavailable = Arc::new(Mutex::new(storage::Storage::open(&dir.join("missing/storage.db"))));
+    assert_eq!(read_record(&unavailable), Err(()));
+    assert_eq!(sync_on_worker(None, None, unavailable), None);
+    // An absent record is no record: the sync runs with nothing saved and writes nothing.
+    assert!(storage.lock().unwrap().delete_durable(KWIN_BLUR_ORIGINAL_KEY));
+    let absent = sync_on_worker(None, None, storage.clone()).expect("no record, nothing to restore");
+    assert_eq!(absent.original, None);
+    assert_eq!(read_record(&storage), Ok(None));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An unavailable on-disk storage keeps the request pending instead of confirming it, and a healthy storage handle
+/// handed in later takes over: the next snapshot reads the recovery record through it, so a startup that fell back
+/// to memory does not strand KWin on the override.
+#[test]
+fn a_later_healthy_storage_handle_replaces_an_unavailable_one() {
+    use super::{KWIN_BLUR_ORIGINAL_KEY, KwinDesktop, read_record, sync_on_worker};
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-healthy-storage-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut healthy = storage::Storage::open(&dir.join("storage.db"));
+    assert!(healthy.set_durable(KWIN_BLUR_ORIGINAL_KEY, "8".into()));
+    let healthy = Arc::new(Mutex::new(healthy));
+    let unavailable = Arc::new(Mutex::new(storage::Storage::open(&dir.join("missing/storage.db"))));
+    assert_eq!(read_record(&unavailable), Err(()), "an unavailable storage is not an absent record");
+    let mut desktop = KwinDesktop::default();
+    desktop.application_storage = Some(unavailable.clone());
+    desktop.requested = Some(None);
+    let (original, want, record_storage, generation) = desktop.snapshot().expect("the restore is pending");
+    assert_eq!(original, None);
+    assert!(Arc::ptr_eq(&record_storage, &unavailable));
+    // The worker's read fails: nothing is restored and the request stays pending for a retry.
+    assert!(sync_on_worker(original, want, record_storage.clone()).is_none());
+    let (retry, _) = desktop.complete(generation, None, record_storage);
+    assert!(retry.is_some(), "a failed read leaves the request pending");
+    assert!(!desktop.reconciled);
+    // A window later hands in a healthy storage handle: the next snapshot reads the record through it.
+    desktop.application_storage = Some(healthy.clone());
+    let (original, want, record_storage, _) = desktop.snapshot().expect("still pending");
+    assert_eq!((original, want), (None, None));
+    assert!(Arc::ptr_eq(&record_storage, &healthy), "the later healthy storage is used from now on");
+    let outcome = sync_on_worker(original, want, record_storage).expect("the record is read again");
+    assert_eq!(outcome.original, Some(Some(8)), "the saved original is found on the healthy storage");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1222,5 +1282,66 @@ fn removing_a_workspace_auto_detection_toggle_restores_the_users_blur_request(cx
     std::fs::write(&workspace_settings, "{}").unwrap();
     workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
     assert_eq!(request(cx), Some(Some(4)), "removing the toggle reconciles the user's blur request again");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The blur steps belong to a window whose own glass asks for the blur: an opaque theme, or a workspace that picks
+/// the glass theme, cannot change KWin now, so a step would only save `window.glass.blur` for a later glass window
+/// to activate. Such a window takes no step, while a window with the user's own glass theme steps the confirmed
+/// strength.
+#[gpui::test]
+fn blur_steps_are_only_for_a_window_whose_own_glass_asks_for_the_blur(cx: &mut TestAppContext) {
+    use super::KwinDesktop;
+    use config::workspace::Workspace;
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let repo = app_root.parent().unwrap().to_path_buf();
+    let extensions = vec![scan_extension(&repo.join("port/extensions/liquid-glass"), true).unwrap()];
+    let theme = load_theme(&extensions, "Liquid Glass").unwrap();
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(repo.join("port/extensions/liquid-glass/package.json")).unwrap()).unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-blur-steps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
+    std::fs::create_dir_all(dir.join("opaque/User")).unwrap();
+    let workspace_settings = dir.join("folder/.vscode/settings.json");
+    std::fs::write(&workspace_settings, "{}").unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[("rscode.liquid-glass", &manifest)]), dir.join("User"), Some(Workspace::folder(dir.join("folder"))))));
+    let (sender, _messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, repo.clone(), Some(Workspace::folder(dir.join("folder"))), Languages::new(&[]), settings.clone(), HostSync::new(sender), cx);
+        workbench.color_themes = color_themes(&extensions).unwrap();
+        workbench
+    });
+    cx.run_until_parked();
+    // KWin answers with a confirmed strength; only the window's own glass decides who may step it.
+    {
+        let mut desktop = KwinDesktop::shared();
+        desktop.available = Some(true);
+        desktop.in_force = Some(6);
+    }
+    let controls = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.controls_kwin_blur());
+    let blur = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.setting("window.glass.blur"));
+    assert!(controls(cx), "the user's own glass theme takes the blur steps");
+    workbench.update(cx, |workbench, cx| workbench.step_glass_blur(1, cx));
+    assert_eq!(blur(cx), serde_json::json!(7), "the step moves the desktop's blur strength");
+    // A workspace that picks the glass theme draws glass but cannot change the desktop's blur.
+    std::fs::write(&workspace_settings, r#"{ "workbench.colorTheme": "Liquid Glass" }"#).unwrap();
+    workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
+    assert!(!controls(cx), "a workspace's glass does not take the blur steps");
+    workbench.update(cx, |workbench, cx| workbench.step_glass_blur(1, cx));
+    assert_eq!(blur(cx), serde_json::json!(7), "a step from a workspace-glass window saves no preference");
+    // An opaque theme cannot change the desktop's blur either.
+    let opaque = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark 2026").unwrap();
+    let opaque_settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("opaque/User"), None)));
+    let (sender, _messages) = std::sync::mpsc::channel();
+    let (opaque_workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(opaque, app_root.clone(), None, Languages::new(&[]), opaque_settings, HostSync::new(sender), cx));
+    assert!(!opaque_workbench.read_with(cx, |workbench, _| workbench.controls_kwin_blur()), "an opaque theme takes no blur steps");
+    opaque_workbench.update(cx, |workbench, cx| workbench.step_glass_blur(1, cx));
+    assert_eq!(opaque_workbench.read_with(cx, |workbench, _| workbench.setting("window.glass.blur")), serde_json::json!(0), "the opaque window saves no blur preference");
+    {
+        let mut desktop = KwinDesktop::shared();
+        desktop.available = None;
+        desktop.in_force = None;
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

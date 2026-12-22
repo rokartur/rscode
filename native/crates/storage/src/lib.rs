@@ -162,10 +162,15 @@ impl Storage {
 
     /// The item the storage file holds, read back from the database: the cached value only while the database holds
     /// it (not an in-memory fallback, and no queued write or delete for the key). `Err` when the database could not
-    /// be read — a failed read is not an absent item; the cache stays as it was, so the caller can retry instead of
-    /// trusting a value the file may no longer hold.
+    /// be read or the on-disk storage is unavailable (its open fell back to memory, or a corrupt read retired the
+    /// connection) — a failed read is not an absent item; the cache stays as it was, so the caller can retry
+    /// instead of trusting a value the file may no longer hold. A storage that lives in memory by request has no
+    /// file and holds no durable item: `Ok(None)`.
     pub fn get_durable(&mut self, key: &str) -> Result<Option<&str>, ()> {
-        if self.connection.is_none() || self.in_memory_fallback || self.pending_writes.contains_key(key) {
+        if self.in_memory_fallback || (self.connection.is_none() && self.path.is_some()) {
+            return Err(());
+        }
+        if self.connection.is_none() || self.pending_writes.contains_key(key) {
             return Ok(None);
         }
         let result = stored_item(self.connection.as_ref().expect("a connection"), key);
@@ -992,6 +997,18 @@ mod tests {
         blocker.execute_batch("COMMIT").unwrap();
         drop(blocker);
         assert_eq!(second.get_durable("key"), Ok(None), "the released lock reads the empty database as absent, not the stale cache");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// An on-disk storage that is unavailable (its open fell back to memory) is not an empty one: a durable read
+    /// fails instead of answering "absent", while a storage that lives in memory by request holds no record at all.
+    #[test]
+    fn get_durable_reports_an_unavailable_database_as_an_error() {
+        let dir = test_dir("durable-unavailable");
+        let mut fallback = Storage::open(&dir.join("nonexist/storage.db"));
+        assert!(fallback.in_memory_fallback);
+        assert_eq!(fallback.get_durable("key"), Err(()), "an unavailable file is not an absent record");
+        assert_eq!(Storage::in_memory().get_durable("key"), Ok(None), "a storage in memory by request holds no record");
         let _ = fs::remove_dir_all(&dir);
     }
 
