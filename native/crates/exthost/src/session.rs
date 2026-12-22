@@ -209,7 +209,9 @@ pub fn workspace_id(workspace: &Workspace) -> String {
     };
     let birth_time = std::fs::metadata(folder).and_then(|metadata| metadata.created()).ok();
     let millis = birth_time.and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|age| age.as_millis().to_string());
-    let digest = md5::Md5::new().chain_update(folder.to_string_lossy().as_bytes()).chain_update(millis.unwrap_or_default()).finalize();
+    // Windows: upstream hashes `fsPath`, its drive letter lowercased, so `E:\a` and a restored `e:\a` share one id.
+    let path = if cfg!(windows) { workspace.folders[0].uri().fs_path() } else { folder.to_string_lossy().into_owned() };
+    let digest = md5::Md5::new().chain_update(path.as_bytes()).chain_update(millis.unwrap_or_default()).finalize();
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
@@ -973,6 +975,17 @@ mod tests {
         let uri = config::uri::Uri::parse("vscode-vfs://github/hello/test").unwrap();
         let workspace = Workspace { file: None, folders: vec![config::workspace::WorkspaceFolder::new(uri, "test".into())], transient: false };
         assert_eq!(workspace_id(&workspace), "1673cd134fab499ee7be62c30c928905");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_has_one_id_in_both_drive_letter_cases() {
+        let dir = std::env::temp_dir().join(format!("session-drive-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.to_str().unwrap();
+        let id = |drive: String| workspace_id(&Workspace { file: None, folders: vec![WorkspaceFolder::file(PathBuf::from(drive + &path[1..]), String::new())], transient: false });
+        assert_eq!(id(path[..1].to_ascii_uppercase()), id(path[..1].to_ascii_lowercase()));
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
