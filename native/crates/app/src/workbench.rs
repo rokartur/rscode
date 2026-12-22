@@ -434,6 +434,8 @@ pub struct Workbench {
     pub(crate) native_title_bar: bool,
     /// `window.controlsStyle` is `hidden` when the app started, which applies after a restart too.
     window_controls_hidden: bool,
+    /// Whether `observe_window_bounds` was attached to the main window (for WebView2 move notifications on Windows).
+    observed_window_bounds: bool,
     /// The update service's last state (update.ts `UpdateContribution.state`).
     update_state: crate::update::State,
     update_title_bar: update_title_bar::UpdateTitleBar,
@@ -805,6 +807,10 @@ impl Render for Workbench {
         let dialog = if overlays_here { self.custom_dialog_widget(window, cx) } else { None };
         let accessible_view = self.accessible_view_widget(window, cx);
         self.schedule_menubar_update(window, cx);
+        if cfg!(target_os = "windows") && !self.observed_window_bounds {
+            self.observed_window_bounds = true;
+            cx.observe_window_bounds(window, |workbench, _, _| workbench.notify_webviews_parent_moved()).detach();
+        }
         self.with_group(main_group, |workbench| workbench.sync_window_title(window));
         // The labels drawn above asked for the decorations they lack.
         self.send_decoration_requests(window.current_view(), cx);
@@ -921,6 +927,7 @@ impl Workbench {
             title_bar_press: Default::default(),
             native_title_bar: false,
             window_controls_hidden: false,
+            observed_window_bounds: false,
             update_state: crate::update::State::Uninitialized,
             update_title_bar: Default::default(),
             user_activity: Default::default(),
@@ -1305,6 +1312,17 @@ impl Workbench {
             }
             let _ = entity.update(cx, |workbench, cx| {
                 workbench.user_activity(cx);
+                // On Windows, AltGr produces Ctrl+Alt with CharacterInput preference; let text input handle it unless
+                // `keyboard.mapAltGrToCtrlAlt` explicitly requests Ctrl+Alt shortcut dispatch.
+                if cfg!(target_os = "windows")
+                    && event.input_preference == gpui::InputPreference::CharacterInput
+                    && event.keystroke.modifiers.control
+                    && event.keystroke.modifiers.alt
+                    && !event.keystroke.modifiers.platform
+                    && workbench.setting("keyboard.mapAltGrToCtrlAlt") != Value::Bool(true)
+                {
+                    return;
+                }
                 let can_repeat = !crate::webview::PAGE_KEY.get() && !event.context_stack.iter().any(|context| context.contains("Webview"));
                 workbench.dispatch_key(&event.keystroke, can_repeat, window, cx)
             });
@@ -1580,6 +1598,9 @@ impl Workbench {
         // under the custom title bar) or in full screen (titlebarpart.css `.fullscreen`). Electron's window controls
         // overlay (`native`) and the custom controls (`custom`) both draw minimize, maximize and close; the port draws
         // its own for both.
+        let windows_controls = OS == Os::Windows
+            && !crate::full_screen::is_full_screen(window)
+            && (self.native_title_bar || !self.window_controls_hidden);
         let linux_controls = draws_frame
             && !crate::full_screen::is_full_screen(window)
             && (self.native_title_bar || !self.window_controls_hidden);
@@ -1815,7 +1836,7 @@ impl Workbench {
             // On Windows and in a frameless Linux window the toolbar ends at the window controls. A child, not
             // padding: with the 0 flex basis a padding is the area's floor, so the right area would take that much
             // more than the left and push the center off the middle (titlebarpart.css gives both 20%).
-            .child(div().flex_none().w(px(if OS == Os::Windows || linux_controls { 138. + 12. } else { 12. })));
+            .child(div().flex_none().w(px(if windows_controls || linux_controls { 138. + 12. } else { 12. })));
         // titlebarPart.ts `updateStyles`: an auxiliary title bar keeps `titleBar.border` under the modern UI.
         let border = self.theme.color("titleBar.border").filter(|_| auxiliary);
         let left = if OS == Os::Windows && !auxiliary && command_center_visible {
@@ -1852,7 +1873,7 @@ impl Workbench {
             // which moves, snaps and maximizes the window.
             .when(OS == Os::Windows, |bar| {
                 bar.window_control_area(gpui::WindowControlArea::Drag)
-                    .child(div().absolute().right_0().top_0().h_full().child(self.window_controls(foreground, background, window, cx)))
+                    .when(windows_controls, |bar| bar.child(div().absolute().right_0().top_0().h_full().child(self.window_controls(foreground, background, window, cx))))
             })
             .when(linux_controls, |bar| bar.child(div().absolute().right_0().top_0().h_full().opacity(opacity).child(self.window_controls(foreground, background, window, cx))))
             // titlebarpart.css `.titlebar-drag-region`: the bar drags the window and a double click runs the system's
@@ -2472,7 +2493,7 @@ impl Workbench {
             ThemeKind::HighContrastDark => rgb(0x3c3c3c).into(),
             ThemeKind::HighContrastLight => rgb(0xd9d9d9).into(),
         };
-        div().child(svg().external_path(letterpress_path()).size(px(size)).text_color(color))
+        div().child(svg().data(letterpress_svg()).size(px(size)).text_color(color))
     }
 
     fn status_bar(&self, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -2655,15 +2676,9 @@ fn is_tahoe_or_newer() -> bool {
     false
 }
 
-/// gpui draws svgs from paths: the letterpress (port/AppIcon.icon's cursor in one fill, its eyes cut out, cropped to the logo) is
-/// written once to the temporary folder.
-fn letterpress_path() -> String {
-    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        let path = std::env::temp_dir().join(format!("rscode-letterpress-{}.svg", std::process::id()));
-        std::fs::write(&path, include_str!("workbench/letterpress.svg")).expect("the temporary folder is writable");
-        path.to_string_lossy().into_owned()
-    });
-    PATH.clone()
+/// The letterpress logo SVG kept in memory so drawing it touches neither disk nor `%TEMP%`.
+pub(super) fn letterpress_svg() -> &'static [u8] {
+    include_bytes!("workbench/letterpress.svg")
 }
 
 /// CSS `text-transform: capitalize`, which modernUI fontRamp.css puts in place of the part titles' and the call stack

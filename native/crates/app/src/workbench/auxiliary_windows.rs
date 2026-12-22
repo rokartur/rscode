@@ -130,7 +130,7 @@ impl Workbench {
                 if let Some(index) = workbench.context_editor(&args).filter(|_| matches!(transfer, Transfer::MoveEditor | Transfer::CopyEditor)) {
                     workbench.editors.activate(index);
                 }
-                let bounds = new_window_bounds(window.bounds(), None);
+                let bounds = new_window_bounds(window.bounds(), None, &display_bounds(cx));
                 workbench.transfer_to_new_window(transfer, bounds, cx);
                 Outcome::done()
             });
@@ -164,7 +164,7 @@ impl Workbench {
     /// `AUX_WINDOW_GROUP`: a new editor window with one empty group, the active one.
     pub(super) fn open_empty_editor_window(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.leave_panel_group();
-        self.transfer_to_new_window(Transfer::Nothing, new_window_bounds(window.bounds(), None), cx);
+        self.transfer_to_new_window(Transfer::Nothing, new_window_bounds(window.bounds(), None, &display_bounds(cx)), cx);
     }
 
     /// `AUX_WINDOW_GROUP` with `auxiliary: { compact: true }` (`newInNewWindow`): the new window opens compact, its
@@ -321,16 +321,25 @@ impl Workbench {
                 super::title_bar_style::refresh_on_decorations_change(window);
                 crate::full_screen::prepare_window(window, simple_full_screen);
                 let activated = workbench.clone();
-                cx.new(|cx| AuxiliaryWindow {
-                    workbench: workbench.clone(),
-                    part,
-                    _activation: cx.observe_window_activation(window, move |_, window, cx| {
-                        if window.is_window_active() {
-                            let _ = activated.update(cx, |workbench, cx| workbench.window_activated(Some(part), cx));
-                        } else {
-                            let _ = activated.update(cx, |workbench, _| workbench.cancel_keybinding_repeat());
-                        }
-                    }),
+                cx.new(|cx| {
+                    if cfg!(target_os = "windows") {
+                        let moved = workbench.clone();
+                        cx.observe_window_bounds(window, move |_, _, cx| {
+                            let _ = moved.update(cx, |workbench, _| workbench.notify_webviews_parent_moved());
+                        })
+                        .detach();
+                    }
+                    AuxiliaryWindow {
+                        workbench: workbench.clone(),
+                        part,
+                        _activation: cx.observe_window_activation(window, move |_, window, cx| {
+                            if window.is_window_active() {
+                                let _ = activated.update(cx, |workbench, cx| workbench.window_activated(Some(part), cx));
+                            } else {
+                                let _ = activated.update(cx, |workbench, _| workbench.cancel_keybinding_repeat());
+                            }
+                        }),
+                    }
                 })
             });
             let handle = match opened {
@@ -547,7 +556,7 @@ impl Workbench {
             .text_size(px(12.))
             // statusbarpart.css: the focused part's 1px `statusBar.focusBorder` outline, as in the main window.
             .when_some(self.theme.color("statusBar.focusBorder").filter(|_| self.status_bar_focus.is_focused(window) && !self.status_entry_focus.contains_key(&window_id)), |bar, border| {
-                let radius = px(if super::is_tahoe_or_newer() { 16. } else { 10. });
+                let radius = px(if cfg!(target_os = "macos") { if super::is_tahoe_or_newer() { 16. } else { 10. } } else { 0. });
                 bar.child(div().absolute().inset_0().border_1().rounded_bl(radius).rounded_br(radius).border_color(border))
             })
             .child(self.status_bar_side(self.editor_status_items(foreground, window, cx)).h(px(22.)))
@@ -709,7 +718,7 @@ impl Workbench {
             return;
         }
         self.editors.activate(dragged.index);
-        let bounds = new_window_bounds(window.bounds(), Some(screen - dragged.offset));
+        let bounds = new_window_bounds(window.bounds(), Some(screen - dragged.offset), &[]);
         self.transfer_to_new_window(Transfer::MoveEditor, bounds, cx);
     }
 }
@@ -737,16 +746,61 @@ fn forward(handle: AnyWindowHandle, event: PlatformInput, cx: &mut App) {
     let _ = handle.update(cx, |_, window, cx| window.dispatch_event(event, cx));
 }
 
+fn display_bounds(cx: &App) -> Vec<Bounds<Pixels>> {
+    cx.displays().into_iter().map(|display| display.bounds()).collect()
+}
+
 /// auxiliaryWindowService.ts `openWindow`: the default size centered on the active window (30px down and right when
 /// that lands on its origin), or at `origin` (dnd.ts `getNewWindowBoundsAtDragEnd`).
-fn new_window_bounds(active: Bounds<Pixels>, origin: Option<Point<Pixels>>) -> Bounds<Pixels> {
+fn new_window_bounds(active: Bounds<Pixels>, origin: Option<Point<Pixels>>, displays: &[Bounds<Pixels>]) -> Bounds<Pixels> {
+    new_window_bounds_on(active, origin, displays, cfg!(target_os = "windows"))
+}
+
+fn new_window_bounds_on(active: Bounds<Pixels>, origin: Option<Point<Pixels>>, displays: &[Bounds<Pixels>], windows: bool) -> Bounds<Pixels> {
     let window_size = size(px(DEFAULT_WIDTH), px(DEFAULT_HEIGHT));
     let origin = origin.unwrap_or_else(|| {
-        let centered = point((active.origin.x + active.size.width / 2. - window_size.width / 2.).max(px(0.)), (active.origin.y + active.size.height / 2. - window_size.height / 2.).max(px(0.)));
+        let center = point(active.origin.x + active.size.width / 2., active.origin.y + active.size.height / 2.);
+        let raw_x = center.x - window_size.width / 2.;
+        let raw_y = center.y - window_size.height / 2.;
+        let centered = if windows {
+            let min_y = displays.iter().find(|display| display.contains(&center)).map_or(px(0.), |display| display.origin.y);
+            point(raw_x, raw_y.max(min_y))
+        } else {
+            point(raw_x.max(px(0.)), raw_y.max(px(0.)))
+        };
         if centered == active.origin { centered + point(px(30.), px(30.)) } else { centered }
     });
     // A fractional origin (a drop point less the pointer's offset in the tab) grows the window by a point.
     Bounds::new(point(origin.x.round(), origin.y.round()), window_size)
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::*;
+
+    #[test]
+    fn windows_clamps_y_to_display_top_while_keeping_negative_x() {
+        let primary = Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.)));
+        let left = Bounds::new(point(px(-1920.), px(0.)), size(px(1920.), px(1080.)));
+        let above = Bounds::new(point(px(0.), px(-1080.)), size(px(1920.), px(1080.)));
+        let displays = [primary, left, above];
+
+        // Smaller active window at (0, 0): raw_x = -112 stays unclamped, raw_y = -84 clamps to primary top (0).
+        let on_primary = new_window_bounds_on(Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.))), None, &displays, true);
+        assert_eq!(on_primary.origin, point(px(-112.), px(0.)));
+
+        // Active window on a monitor left of primary: negative x stays unclamped, y clamps to that display's top (0).
+        let on_left = new_window_bounds_on(Bounds::new(point(px(-1500.), px(0.)), size(px(800.), px(600.))), None, &displays, true);
+        assert_eq!(on_left.origin, point(px(-1612.), px(0.)));
+
+        // Active window near the top of a monitor above primary: y clamps to -1080, not 0.
+        let on_above = new_window_bounds_on(Bounds::new(point(px(100.), px(-1080.)), size(px(800.), px(600.))), None, &displays, true);
+        assert_eq!(on_above.origin, point(px(-12.), px(-1080.)));
+
+        // Fallback when no display contains the center: y clamps to 0 while keeping negative x.
+        let fallback = new_window_bounds_on(Bounds::new(point(px(-1500.), px(0.)), size(px(800.), px(600.))), None, &[], true);
+        assert_eq!(fallback.origin, point(px(-1612.), px(0.)));
+    }
 }
 
 #[cfg(test)]

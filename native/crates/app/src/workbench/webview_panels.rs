@@ -343,8 +343,28 @@ impl Workbench {
     /// views (`webview::DRAWN_BY_GPUI`) the overlays draw over them instead (`over_webviews`), so the webview stays: hiding
     /// it there blanked its area, white in a light theme, for as long as a context menu showed.
     pub(super) fn webview_covered(&self) -> bool {
-        let overlay = self.quick_inputs.current().is_some() || self.context_menu.is_some() || !self.dialogs.is_empty();
+        let overlay = self.quick_inputs.current().is_some()
+            || self.context_menu.is_some()
+            || !self.dialogs.is_empty()
+            || self.menubar_focus.state == super::menubar::MenubarState::Open;
         self.keybindings_editor.open || (overlay && !webview::DRAWN_BY_GPUI)
+    }
+
+    /// Tells active WebView2 instances that the parent window moved so browser popups stay anchored.
+    pub(super) fn notify_webviews_parent_moved(&mut self) {
+        for panel in &self.webview_panels.panels {
+            if let Some(webview) = &panel.webview {
+                webview.notify_parent_window_position_changed();
+            }
+        }
+        for inset in &self.webview_panels.insets {
+            if let Some(webview) = &inset.webview {
+                webview.notify_parent_window_position_changed();
+            }
+        }
+        for webview in self.notebook_views.webviews_mut() {
+            webview.notify_parent_window_position_changed();
+        }
     }
 
     /// Runs each render: the active panel's webview exists, the others hide or are released, and a webview

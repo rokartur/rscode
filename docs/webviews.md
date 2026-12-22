@@ -59,7 +59,7 @@ The built-in pages (media preview, release notes, image carousel) take `onmessag
 
 ## Resources and the security boundary
 
-`app/src/webview.rs::Resources::serve` is the one function all three request handlers call, and the whole boundary:
+`app/src/webview.rs::Resources::plan_serve` is the shared boundary every request handler goes through. On macOS and Linux `app/src/webview.rs::Resources::serve` runs the disk reads inline; on Windows `app/src/webview/windows.rs::answer` dispatches `app/src/webview.rs::read_host_file` and `app/src/webview.rs::read_resource_file` (with the `is_contained` check) to the `webview-resource-io` background thread while a WebView2 deferral holds the request:
 
 - Host site, `vscode-webview://<hash>`: files inside `pre/` only, 404 for a path with a `..` or a drive component. The hash is `app/src/webview.rs::parent_origin_hash` of a fixed parent origin and the webview's origin, the check `index.html` makes itself. One origin per extension and view type (`webview_origin`) keeps the page's storage across loads.
 - Resource site, `https://<scheme>+<authority>.vscode-resource.vscode-cdn.net/<path>` (`webview.ts` `asWebviewUri`): `app/src/webview.rs::resource_uri` restores the resource, `app/src/webview.rs::is_contained` checks it against the local resource roots. 401 outside the roots, 404 when the read fails, byte ranges for media.

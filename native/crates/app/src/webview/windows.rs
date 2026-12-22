@@ -6,21 +6,25 @@
 //! window holds the frame and visibility the controller takes on.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Once;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, Once, OnceLock};
 
-use gpui::{Bounds, Pixels, Window};
+use gpui::{Bounds, Pixels, Window, px};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 pub use std::rc::Rc as Retained;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_COLOR, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL, CreateCoreWebView2EnvironmentWithOptions,
-    GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2, ICoreWebView2_22, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
+    COREWEBVIEW2_COLOR, COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC, COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ, COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL, CreateCoreWebView2EnvironmentWithOptions, GetAvailableCoreWebView2BrowserVersionString, ICoreWebView2, ICoreWebView2_22,
+    ICoreWebView2CallDevToolsProtocolMethodCompletedHandler, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment, ICoreWebView2EnvironmentOptions,
     ICoreWebView2ExecuteScriptCompletedHandler, ICoreWebView2Settings3, ICoreWebView2WebResourceRequestedEventArgs,
 };
 use webview2_com::{
-    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoreWebView2CustomSchemeRegistration, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
-    NavigationCompletedEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CoreWebView2CustomSchemeRegistration, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler, NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{E_POINTER, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, RGN_OR, SetWindowRgn};
@@ -28,12 +32,12 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GetWindowLongW, IsChild, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetParent, SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WNDCLASSW, WS_CHILD,
-    WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_STYLE, GetWindowLongW, IsChild, IsWindow, PostMessageW, RegisterClassW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER, SetParent,
+    SetWindowPos, ShowWindow, WINDOW_EX_STYLE, WM_DESTROY, WM_USER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 
-use super::{BRIDGE_SCRIPT, HOST_SCHEME, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, Webview, is_subdomain, reason, webview_url_parts};
+use super::{BRIDGE_SCRIPT, HOST_SCHEME, MESSAGE_HANDLER, RESOURCE_AUTHORITY, Resources, Response, ServePlan, Webview, is_subdomain, read_host_file, read_resource_file, reason, webview_url_parts};
 
 /// The native view of a webview, which `place` shows.
 pub type View = Rc<Host>;
@@ -102,6 +106,14 @@ impl Host {
         if let Some(controller) = &*self.controller.borrow() {
             // SAFETY: a controller of this host, on its thread.
             let _ = unsafe { controller.SetIsVisible(visible) };
+        }
+    }
+
+    /// Tells WebView2 the top-level window moved (`WM_MOVE`) so popups/selects stay anchored.
+    pub(super) fn notify_parent_window_position_changed(&self) {
+        if let Some(controller) = &*self.controller.borrow() {
+            // SAFETY: a live controller on its thread.
+            let _ = unsafe { controller.NotifyParentWindowPositionChanged() };
         }
     }
 }
@@ -182,6 +194,24 @@ impl Native {
             let _ = unsafe { webview.ExecuteScript(&HSTRING::from(script), None::<&ICoreWebView2ExecuteScriptCompletedHandler>) };
         }
     }
+
+    pub(super) fn notify_parent_window_position_changed(&self) {
+        self.host.notify_parent_window_position_changed();
+    }
+
+    /// Executes a privileged Blink paste (incl. images) via CDP `Input.dispatchKeyEvent`,
+    /// bypassing `document.execCommand('paste')` restrictions in WebView2 (rscode#760, #895).
+    pub(super) fn paste(&self) {
+        let Some(webview) = &*self.host.webview.borrow() else { return };
+        let down = r#"{"type":"rawKeyDown","modifiers":2,"windowsVirtualKeyCode":86,"key":"v","code":"KeyV","commands":["paste"]}"#;
+        let up = r#"{"type":"keyUp","modifiers":2,"windowsVirtualKeyCode":86,"key":"v","code":"KeyV"}"#;
+        let method = HSTRING::from("Input.dispatchKeyEvent");
+        // SAFETY: `webview` is live on its UI thread; null handler is valid for fire-and-forget CDP dispatch.
+        unsafe {
+            let _ = webview.CallDevToolsProtocolMethod(&method, &HSTRING::from(down), None::<&ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>);
+            let _ = webview.CallDevToolsProtocolMethod(&method, &HSTRING::from(up), None::<&ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>);
+        }
+    }
 }
 
 impl Drop for Native {
@@ -212,7 +242,12 @@ fn create(host: Rc<Host>, resources: Rc<Resources>, url: String) {
         let made = CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |result, controller| {
             result.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))?;
             let controller = controller.ok_or_else(|| windows::core::Error::from(E_POINTER))?;
-            attach(&host, &controller_environment, controller, resources, url).inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
+            let cleanup = controller.clone();
+            attach(&host, &controller_environment, controller, resources, url).inspect_err(|error| {
+                eprintln!("[webview] WebView2: {error}");
+                // SAFETY: `attach` failed before storing `controller`; close it on WebView2's thread so it does not leak.
+                let _ = unsafe { cleanup.Close() };
+            })
         }));
         // SAFETY: the host window is alive: `closed` is not set.
         unsafe { environment.CreateCoreWebView2Controller(hwnd, &made) }.inspect_err(|error| eprintln!("[webview] WebView2: {error}"))
@@ -268,11 +303,12 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
             }
         }
         let mut token = 0;
+        let host_hwnd = host.hwnd;
         let requested_environment = environment.clone();
         let requested_resources = resources.clone();
         webview.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| match args {
-                Some(args) => answer(&requested_environment, &requested_resources, args).inspect_err(|error| eprintln!("[webview] WebView2: {error}")),
+                Some(args) => answer(host_hwnd, &requested_environment, &requested_resources, args).inspect_err(|error| eprintln!("[webview] WebView2: {error}")),
                 None => Ok(()),
             })),
             &mut token,
@@ -302,6 +338,24 @@ fn attach(host: &Host, environment: &ICoreWebView2Environment, controller: ICore
             &NewWindowRequestedEventHandler::create(Box::new(|_, args| match args {
                 Some(args) => args.SetHandled(true),
                 None => Ok(()),
+            })),
+            &mut token,
+        )?;
+
+        // Allow clipboard read inside the trusted `vscode-webview://` host page so `navigator.clipboard.readText()` works as in Electron.
+        webview.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = Default::default();
+                args.PermissionKind(&mut kind)?;
+                if kind == COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ {
+                    let mut uri = PWSTR::null();
+                    args.Uri(&mut uri)?;
+                    if webview_url_parts(&take_pwstr(uri)).is_some_and(|(scheme, ..)| scheme == HOST_SCHEME) {
+                        args.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+                    }
+                }
+                Ok(())
             })),
             &mut token,
         )?;
@@ -357,8 +411,144 @@ fn bridge_script() -> String {
     format!("if (window === window.top) {{ window.webkit = {{ messageHandlers: {{ {MESSAGE_HANDLER}: {{ postMessage: message => window.chrome.webview.postMessage(message) }} }} }}; {BRIDGE_SCRIPT} }}")
 }
 
-/// `Resources::serve` for the filtered hosts; a deferral holds the request until its answer.
-unsafe fn answer(environment: &ICoreWebView2Environment, resources: &Resources, args: ICoreWebView2WebResourceRequestedEventArgs) -> windows::core::Result<()> {
+const WM_WEBVIEW_IO_DONE: u32 = WM_USER + 1;
+
+struct PendingResponse {
+    hwnd: isize,
+    callback: Box<dyn FnOnce(Response)>,
+}
+
+enum IoJob {
+    HostFile { id: u64, hwnd: isize, file: PathBuf },
+    ResourceFile { id: u64, hwnd: isize, resource: files::Resource, roots: Vec<files::Resource>, range: Option<String> },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NotifyOutcome {
+    Delivered,
+    QueueFull,
+    WindowDestroyed,
+}
+
+static NEXT_IO_ID: AtomicU64 = AtomicU64::new(1);
+static COMPLETED_IO: LazyLock<Mutex<Vec<(u64, isize, Response)>>> = LazyLock::new(Mutex::default);
+static IO_WORKER: OnceLock<std::sync::mpsc::Sender<IoJob>> = OnceLock::new();
+
+thread_local! {
+    static PENDING_IO: RefCell<HashMap<u64, PendingResponse>> = RefCell::default();
+}
+
+fn post_io_done(hwnd_raw: isize) -> NotifyOutcome {
+    let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+    // SAFETY: `PostMessageW` and `IsWindow` are thread-safe Win32 operations on an HWND.
+    unsafe {
+        if PostMessageW(Some(hwnd), WM_WEBVIEW_IO_DONE, WPARAM(0), LPARAM(0)).is_ok() {
+            NotifyOutcome::Delivered
+        } else if IsWindow(Some(hwnd)).as_bool() {
+            NotifyOutcome::QueueFull
+        } else {
+            NotifyOutcome::WindowDestroyed
+        }
+    }
+}
+
+/// Queues a completed response and notifies the UI window. Returns `false` when the live window's message queue
+/// rejected the notification so the caller keeps the response queued and retries notification later.
+fn push_completed_io(completed: &Mutex<Vec<(u64, isize, Response)>>, id: u64, hwnd_raw: isize, response: Response, notify: impl FnOnce(isize) -> NotifyOutcome) -> bool {
+    completed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push((id, hwnd_raw, response));
+    match notify(hwnd_raw) {
+        NotifyOutcome::Delivered => true,
+        NotifyOutcome::QueueFull => false,
+        NotifyOutcome::WindowDestroyed => {
+            completed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|(entry_id, _, _)| *entry_id != id);
+            true
+        }
+    }
+}
+
+/// Drains all completed responses on the UI thread, settling each pending deferral at most once.
+fn drain_completed_io(completed: &Mutex<Vec<(u64, isize, Response)>>, pending: &RefCell<HashMap<u64, PendingResponse>>) {
+    let ready = {
+        let mut completed = completed.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::take(&mut *completed)
+    };
+    for (id, _, response) in ready {
+        let entry = pending.borrow_mut().remove(&id);
+        if let Some(entry) = entry {
+            (entry.callback)(response);
+        }
+    }
+}
+
+/// Drops pending callbacks and unread completed responses belonging to a destroyed host window.
+fn discard_window_io(completed: &Mutex<Vec<(u64, isize, Response)>>, pending: &RefCell<HashMap<u64, PendingResponse>>, target: isize) {
+    pending.borrow_mut().retain(|_, entry| entry.hwnd != target);
+    completed.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|(_, hwnd, _)| *hwnd != target);
+}
+
+fn io_sender() -> &'static std::sync::mpsc::Sender<IoJob> {
+    IO_WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<IoJob>();
+        let _ = std::thread::Builder::new().name("webview-resource-io".into()).spawn(move || {
+            let mut retry_hwnds: Vec<isize> = Vec::new();
+            loop {
+                let (job, retry_now) = if retry_hwnds.is_empty() {
+                    match rx.recv() {
+                        Ok(job) => (Some(job), false),
+                        Err(_) => break,
+                    }
+                } else {
+                    match rx.recv_timeout(std::time::Duration::from_millis(10)) {
+                        Ok(job) => (Some(job), false),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (None, true),
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                };
+                if let Some(job) = job {
+                    let (id, hwnd_raw, response) = match job {
+                        IoJob::HostFile { id, hwnd, file } => (id, hwnd, read_host_file(&file)),
+                        IoJob::ResourceFile { id, hwnd, resource, roots, range } => (id, hwnd, read_resource_file(&resource, &roots, range.as_deref())),
+                    };
+                    if !push_completed_io(&COMPLETED_IO, id, hwnd_raw, response, post_io_done) && !retry_hwnds.contains(&hwnd_raw) {
+                        retry_hwnds.push(hwnd_raw);
+                    }
+                }
+                if retry_now {
+                    retry_hwnds.retain(|&hwnd_raw| {
+                        let still_queued = COMPLETED_IO.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().any(|(_, hwnd, _)| *hwnd == hwnd_raw);
+                        if !still_queued {
+                            return false;
+                        }
+                        match post_io_done(hwnd_raw) {
+                            NotifyOutcome::Delivered => false,
+                            NotifyOutcome::QueueFull => true,
+                            NotifyOutcome::WindowDestroyed => {
+                                COMPLETED_IO.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|(_, hwnd, _)| *hwnd != hwnd_raw);
+                                false
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        tx
+    })
+}
+
+fn enqueue_io(hwnd: HWND, callback: Box<dyn FnOnce(Response)>, make_job: impl FnOnce(u64, isize) -> IoJob) {
+    let id = NEXT_IO_ID.fetch_add(1, Ordering::Relaxed);
+    let hwnd_raw = hwnd.0 as isize;
+    PENDING_IO.with(|pending| pending.borrow_mut().insert(id, PendingResponse { hwnd: hwnd_raw, callback }));
+    let job = make_job(id, hwnd_raw);
+    if io_sender().send(job).is_err() {
+        if let Some(pending) = PENDING_IO.with(|pending| pending.borrow_mut().remove(&id)) {
+            (pending.callback)((404, Vec::new(), Vec::new()));
+        }
+    }
+}
+
+/// `Resources::plan_serve` for the filtered hosts; disk reads run off the main thread while a deferral holds the request.
+fn answer(host_hwnd: HWND, environment: &ICoreWebView2Environment, resources: &Resources, args: ICoreWebView2WebResourceRequestedEventArgs) -> windows::core::Result<()> {
     // SAFETY: the event's objects on WebView2's thread.
     unsafe {
         let request = args.Request()?;
@@ -373,10 +563,19 @@ unsafe fn answer(environment: &ICoreWebView2Environment, resources: &Resources, 
         let range = request.Headers()?.GetHeader(w!("Range"), &mut range).ok().map(|()| take_pwstr(range));
         let deferral = args.GetDeferral()?;
         let environment = environment.clone();
-        resources.serve(scheme, &host, &path, &query, range, move |response| {
+        let complete = Box::new(move |response: Response| {
             let _ = respond(&environment, &args, response).inspect_err(|error| eprintln!("[webview] WebView2: {error}"));
             let _ = deferral.Complete();
         });
+        match resources.plan_serve(scheme, &host, &path, &query, range, complete) {
+            ServePlan::Unhandled | ServePlan::Handled => {}
+            ServePlan::HostFile { file, respond: callback } => {
+                enqueue_io(host_hwnd, callback, |id, hwnd| IoJob::HostFile { id, hwnd, file });
+            }
+            ServePlan::ResourceFile { resource, roots, range, respond: callback } => {
+                enqueue_io(host_hwnd, callback, |id, hwnd| IoJob::ResourceFile { id, hwnd, resource, roots, range });
+            }
+        }
         Ok(())
     }
 }
@@ -409,17 +608,28 @@ pub struct ClipView {
     /// GPUI's window, which gets the webview's host back on `remove`.
     parent: HWND,
     host: Rc<Host>,
+    /// The clip frame, visibility, and teardown guard to avoid redundant Win32 calls and double removal.
+    frame: Cell<Option<RECT>>,
+    visible: Cell<bool>,
+    removed: Cell<bool>,
     /// The region last set: the hit rects and the hole, in clip coordinates.
     shape: RefCell<Option<(Vec<RECT>, Option<RECT>)>>,
 }
 
 impl ClipView {
     pub fn hide(&self) {
+        if !self.visible.replace(false) {
+            return;
+        }
         // SAFETY: the clip window is this clip view's.
         let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
     }
 
     pub fn remove(&self) {
+        if self.removed.replace(true) {
+            return;
+        }
+        self.visible.set(false);
         // SAFETY: the host and clip windows are alive; the host goes back to GPUI's window so destroying the clip
         // leaves it to its webview's drop.
         unsafe {
@@ -438,21 +648,25 @@ impl ClipView {
         let _ = unsafe { SetParent(host.hwnd, Some(hwnd)) };
         host.frame.set(None);
         host.set_visible(true);
-        Rc::new(ClipView { hwnd, parent, host: host.clone(), shape: RefCell::default() })
+        Rc::new(ClipView { hwnd, parent, host: host.clone(), frame: Cell::default(), visible: Cell::new(false), removed: Cell::new(false), shape: RefCell::default() })
     }
 
     /// Shows the clip over `bounds` in GPUI window coordinates, its webview at `webview` (relative to the clip's
     /// origin, as `hit_rects` are).
     pub fn place(&self, webview: &View, window: &Window, bounds: Bounds<Pixels>, webview_frame: Bounds<Pixels>, hit_rects: Vec<Bounds<Pixels>>, hole: Option<Bounds<Pixels>>, _cx: &mut gpui::App) {
         let frame = physical(window, bounds);
-        // SAFETY: the clip window is this clip view's.
-        unsafe {
-            let _ = SetWindowPos(self.hwnd, None, frame.left, frame.top, frame.right - frame.left, frame.bottom - frame.top, SWP_NOACTIVATE | SWP_NOZORDER);
-            let _ = ShowWindow(self.hwnd, SW_SHOWNA);
+        if self.frame.get() != Some(frame) {
+            self.frame.set(Some(frame));
+            // SAFETY: the clip window is this clip view's.
+            let _ = unsafe { SetWindowPos(self.hwnd, None, frame.left, frame.top, frame.right - frame.left, frame.bottom - frame.top, SWP_NOACTIVATE | SWP_NOZORDER) };
+        }
+        if !self.visible.replace(true) {
+            // SAFETY: the clip window is this clip view's.
+            let _ = unsafe { ShowWindow(self.hwnd, SW_SHOWNA) };
         }
         webview.move_to(physical(window, webview_frame));
-        let rects: Vec<RECT> = hit_rects.into_iter().map(|rect| physical(window, rect)).collect();
-        let hole = hole.map(|hole| physical(window, hole));
+        let rects: Vec<RECT> = hit_rects.into_iter().filter(|rect| rect.size.width > px(0.) && rect.size.height > px(0.)).map(|rect| physical(window, rect)).collect();
+        let hole = hole.filter(|hole| hole.size.width > px(0.) && hole.size.height > px(0.)).map(|hole| physical(window, hole));
         if self.shape.borrow().as_ref() != Some(&(rects.clone(), hole)) {
             self.set_region(&rects, hole);
             *self.shape.borrow_mut() = Some((rects, hole));
@@ -460,7 +674,7 @@ impl ClipView {
     }
 
     fn set_region(&self, rects: &[RECT], hole: Option<RECT>) {
-        // SAFETY: GDI regions this function owns until SetWindowRgn takes the combined one.
+        // SAFETY: GDI regions this function owns until SetWindowRgn takes the combined one; if SetWindowRgn fails (returns 0), we free it.
         unsafe {
             let region = CreateRectRgn(0, 0, 0, 0);
             let combine = |rect: &RECT, mode| {
@@ -474,8 +688,16 @@ impl ClipView {
             if let Some(hole) = hole {
                 combine(&hole, RGN_DIFF);
             }
-            SetWindowRgn(self.hwnd, Some(region), true);
+            if SetWindowRgn(self.hwnd, Some(region), true) == 0 {
+                let _ = DeleteObject(region.into());
+            }
         }
+    }
+}
+
+impl Drop for ClipView {
+    fn drop(&mut self) {
+        self.remove();
     }
 }
 
@@ -502,12 +724,109 @@ fn child_window(parent: HWND) -> HWND {
 }
 
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // SAFETY: the arguments Windows passed this window procedure.
-    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+    match message {
+        WM_WEBVIEW_IO_DONE => {
+            PENDING_IO.with(|pending| drain_completed_io(&COMPLETED_IO, pending));
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            let target = hwnd.0 as isize;
+            PENDING_IO.with(|pending| discard_window_io(&COMPLETED_IO, pending, target));
+            // SAFETY: the arguments Windows passed this window procedure.
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+        _ => {
+            // SAFETY: the arguments Windows passed this window procedure.
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+    }
 }
 
 fn gpui_hwnd(window: &Window) -> HWND {
     let handle = HasWindowHandle::window_handle(window).expect("an open window has a handle");
     let RawWindowHandle::Win32(handle) = handle.as_raw() else { unreachable!("GPUI on Windows has Win32 handles") };
     HWND(handle.hwnd.get() as *mut std::ffi::c_void)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_notification_recovers_on_later_notification_and_settles_once() {
+        let completed = Mutex::new(Vec::new());
+        let pending = RefCell::new(HashMap::new());
+        let first_calls = Rc::new(Cell::new(0usize));
+        let first_body = Rc::new(RefCell::new(Vec::new()));
+        let second_calls = Rc::new(Cell::new(0usize));
+        let second_body = Rc::new(RefCell::new(Vec::new()));
+
+        pending.borrow_mut().insert(
+            1,
+            PendingResponse {
+                hwnd: 42,
+                callback: Box::new({
+                    let calls = first_calls.clone();
+                    let body = first_body.clone();
+                    move |(_, _, bytes)| {
+                        calls.set(calls.get() + 1);
+                        *body.borrow_mut() = bytes;
+                    }
+                }),
+            },
+        );
+        pending.borrow_mut().insert(
+            2,
+            PendingResponse {
+                hwnd: 42,
+                callback: Box::new({
+                    let calls = second_calls.clone();
+                    let body = second_body.clone();
+                    move |(_, _, bytes)| {
+                        calls.set(calls.get() + 1);
+                        *body.borrow_mut() = bytes;
+                    }
+                }),
+            },
+        );
+
+        // First notification fails because the live window's message queue is transiently full.
+        assert!(!push_completed_io(&completed, 1, 42, (200, Vec::new(), b"first".to_vec()), |_| NotifyOutcome::QueueFull));
+        assert_eq!(first_calls.get(), 0);
+        assert_eq!(completed.lock().unwrap().len(), 1, "response stays queued for later recovery");
+
+        // A subsequent notification succeeds and drains both responses on the UI thread.
+        assert!(push_completed_io(&completed, 2, 42, (200, Vec::new(), b"second".to_vec()), |_| NotifyOutcome::Delivered));
+        drain_completed_io(&completed, &pending);
+        assert_eq!(first_calls.get(), 1);
+        assert_eq!(&*first_body.borrow(), b"first");
+        assert_eq!(second_calls.get(), 1);
+        assert_eq!(&*second_body.borrow(), b"second");
+
+        // A retried or duplicate WM_WEBVIEW_IO_DONE does not settle either request a second time.
+        drain_completed_io(&completed, &pending);
+        assert_eq!(first_calls.get(), 1);
+        assert_eq!(second_calls.get(), 1);
+        assert!(pending.borrow().is_empty());
+        assert!(completed.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn destroyed_window_drops_queued_responses_without_affecting_other_windows() {
+        let completed = Mutex::new(Vec::new());
+        let pending = RefCell::new(HashMap::new());
+        assert!(push_completed_io(&completed, 1, 99, (200, Vec::new(), b"dead".to_vec()), |_| NotifyOutcome::WindowDestroyed));
+        assert!(completed.lock().unwrap().is_empty());
+
+        assert!(!push_completed_io(&completed, 2, 99, (200, Vec::new(), b"stale".to_vec()), |_| NotifyOutcome::QueueFull));
+        assert!(!push_completed_io(&completed, 3, 100, (200, Vec::new(), b"alive".to_vec()), |_| NotifyOutcome::QueueFull));
+        pending.borrow_mut().insert(2, PendingResponse { hwnd: 99, callback: Box::new(|_| {}) });
+        pending.borrow_mut().insert(3, PendingResponse { hwnd: 100, callback: Box::new(|_| {}) });
+
+        discard_window_io(&completed, &pending, 99);
+        assert!(!pending.borrow().contains_key(&2));
+        assert!(pending.borrow().contains_key(&3));
+        assert_eq!(completed.lock().unwrap().len(), 1);
+        assert_eq!(completed.lock().unwrap()[0].0, 3);
+    }
 }

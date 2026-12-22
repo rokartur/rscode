@@ -561,6 +561,9 @@ impl WindowsWindowInner {
         lparam: LPARAM,
     ) -> Option<isize> {
         crate::fast::pointer_exit::release_capture();
+        if button == MouseButton::Left {
+            self.state.nc_button_pressed.set(None);
+        }
 
         let Some(mut func) = self.state.callbacks.input.take() else {
             return Some(1);
@@ -1814,6 +1817,12 @@ fn parse_immutable(vkey: VIRTUAL_KEY) -> Option<String> {
             VK_F22 => "f22",
             VK_F23 => "f23",
             VK_F24 => "f24",
+            VK_MULTIPLY => "multiply",
+            VK_ADD => "add",
+            VK_SEPARATOR => "separator",
+            VK_SUBTRACT => "subtract",
+            VK_DECIMAL => "decimal",
+            VK_DIVIDE => "divide",
             _ => return None,
         }
         .to_string(),
@@ -2060,8 +2069,37 @@ mod tests {
             assert_eq!(plain.key, digit.to_string());
             let top_row = VIRTUAL_KEY(VK_0.0 + digit);
             let ctrl = Modifiers { control: true, ..Default::default() };
-            let (regular, _) = super::parse_normal_key(top_row, LPARAM(0), ctrl).unwrap();
+            let regular = super::parse_normal_key(top_row, LPARAM(0), ctrl).unwrap().0;
             assert_eq!(regular.key, digit.to_string());
+        }
+    }
+
+    #[test]
+    fn numpad_operators_map_to_immutable_names() {
+        use gpui::Modifiers;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            VK_ADD, VK_DECIMAL, VK_DIVIDE, VK_MULTIPLY, VK_SEPARATOR, VK_SUBTRACT,
+        };
+
+        for (vkey, expected) in [
+            (VK_MULTIPLY, "multiply"),
+            (VK_ADD, "add"),
+            (VK_SEPARATOR, "separator"),
+            (VK_SUBTRACT, "subtract"),
+            (VK_DECIMAL, "decimal"),
+            (VK_DIVIDE, "divide"),
+        ] {
+            for modifiers in [
+                Modifiers::default(),
+                Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+            ] {
+                let (stroke, _) = super::parse_normal_key(vkey, LPARAM(0), modifiers).unwrap();
+                assert_eq!(stroke.key, expected);
+                assert_eq!(stroke.modifiers, modifiers);
+            }
         }
     }
 

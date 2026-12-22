@@ -221,12 +221,17 @@ impl Webview {
 
     /// `webviewElement.ts` `cut`, `copy`, `paste`, `selectAll`, `undo`, `redo`. WebKit runs its own editing commands
     /// because enabling clipboard access for `execCommand` would grant it to every page in the view.
-    /// WebView2 handles paste shortcuts directly.
-    /// Paste from a menu still goes through `execCommand`, which WebView2 can reject.
+    /// WebView2 handles paste shortcuts directly, while menu paste goes through CDP `Input.dispatchKeyEvent` because
+    /// WebView2 rejects `document.execCommand('paste')`. Other commands (`cut`, `copy`, `selectAll`, `undo`, `redo`)
+    /// stay on `execCommand` so synthetic `Ctrl+<key>` events do not loop back through `did-keydown`.
     pub fn edit_command(&mut self, command: &str) {
         self.native.take_keyboard();
         #[cfg(target_os = "windows")]
-        self.send("execCommand", json!(command));
+        if command == "paste" {
+            self.native.paste();
+        } else {
+            self.send("execCommand", json!(command));
+        }
         #[cfg(not(target_os = "windows"))]
         self.native.edit_command(command);
     }
@@ -283,6 +288,12 @@ impl Webview {
     pub fn open_inspector(&self) {
         self.native.open_inspector();
     }
+
+    /// Notifies a native host window that its parent window moved (`WM_MOVE` on Windows).
+    pub fn notify_parent_window_position_changed(&self) {
+        #[cfg(target_os = "windows")]
+        self.native.notify_parent_window_position_changed();
+    }
 }
 
 type Response = (u16, Vec<(&'static str, String)>, Vec<u8>);
@@ -305,49 +316,94 @@ impl Resources {
         }
     }
 
-    /// Serves a file from `pre/` for the `vscode-webview://` host page.
-    fn read_host_file(&self, path: &str) -> Response {
+    /// Validates a `vscode-webview://` host page path inside `pre_dir`, rejecting drive, UNC, and parent segments.
+    fn resolve_host_file(&self, path: &str) -> Option<PathBuf> {
         let name = path.trim_start_matches('/');
         // `join` puts a drive (`C:/`) or UNC path in place of pre_dir: only plain names stay inside it.
         let inside = Path::new(name).components().all(|component| matches!(component, Component::Normal(_)));
-        let file = self.pre_dir.join(name);
-        match inside.then(|| std::fs::read(&file)) {
-            Some(Ok(bytes)) => (200, vec![("Content-Type", mime_type(&file).to_string())], bytes),
-            _ => (404, Vec::new(), Vec::new()),
+        inside.then(|| self.pre_dir.join(name))
+    }
+
+    /// Reads a validated `vscode-webview://` host page file synchronously (used by Linux's URI scheme handler).
+    #[cfg(any(target_os = "linux", test))]
+    fn read_host_file(&self, path: &str) -> Response {
+        match self.resolve_host_file(path) {
+            Some(file) => read_host_file(&file),
+            None => (404, Vec::new(), Vec::new()),
         }
+    }
+
+    /// Prepares a response or disk-I/O plan for `serve` (which runs synchronously on Unix and off the UI thread on Windows).
+    fn plan_serve<F: FnOnce(Response) + 'static>(&self, scheme: &str, host: &str, path: &str, query: &str, range: Option<String>, respond: F) -> ServePlan<F> {
+        if scheme == HOST_SCHEME {
+            let Some(file) = self.resolve_host_file(path) else {
+                respond((404, Vec::new(), Vec::new()));
+                return ServePlan::Handled;
+            };
+            return ServePlan::HostFile { file, respond };
+        }
+        if scheme != "https" || !is_subdomain(host, RESOURCE_AUTHORITY) {
+            return ServePlan::Unhandled;
+        }
+        let Some(resource) = resource_uri(host, path, query) else {
+            respond((404, Vec::new(), Vec::new()));
+            return ServePlan::Handled;
+        };
+        if resource.scheme == "file" {
+            return ServePlan::ResourceFile { resource, roots: self.roots.borrow().clone(), range, respond };
+        }
+        if !is_contained(&resource, &self.roots.borrow()) {
+            respond((401, Vec::new(), Vec::new()));
+            return ServePlan::Handled;
+        }
+        let path = resource.path.clone();
+        let respond = Box::new(move |bytes: Option<Vec<u8>>| respond(resource_response(&path, bytes, range.as_deref())));
+        let read = ResourceRead { resource, respond };
+        let _ = self.events.unbounded_send(WebviewEvent { id: self.id.clone(), channel: "load-resource".into(), data: Value::Null, read: Some(read) });
+        ServePlan::Handled
     }
 
     /// What the service worker answers upstream: the `vscode-webview://` host page's files, and `https` resources as
     /// webviewElement.ts `loadResource` with resourceLoading.ts `loadLocalResource` read them, a `file` one here,
     /// another scheme's through the workbench's file service, where extension file system providers answer. `respond`
     /// gets the answer now or once the file service read it; `false` for another host, which goes to the network.
+    #[cfg(any(not(target_os = "windows"), test))]
     fn serve(&self, scheme: &str, host: &str, path: &str, query: &str, range: Option<String>, respond: impl FnOnce(Response) + 'static) -> bool {
-        if scheme == HOST_SCHEME {
-            respond(self.read_host_file(path));
-            return true;
+        match self.plan_serve(scheme, host, path, query, range, respond) {
+            ServePlan::Unhandled => false,
+            ServePlan::Handled => true,
+            ServePlan::HostFile { file, respond } => {
+                respond(read_host_file(&file));
+                true
+            }
+            ServePlan::ResourceFile { resource, roots, range, respond } => {
+                respond(read_resource_file(&resource, &roots, range.as_deref()));
+                true
+            }
         }
-        if scheme != "https" || !is_subdomain(host, RESOURCE_AUTHORITY) {
-            return false;
-        }
-        let Some(resource) = resource_uri(host, path, query) else {
-            respond((404, Vec::new(), Vec::new()));
-            return true;
-        };
-        if !is_contained(&resource, &self.roots.borrow()) {
-            respond((401, Vec::new(), Vec::new()));
-            return true;
-        }
-        if resource.scheme == "file" {
-            let bytes = std::fs::read(crate::uri::fs_path(&resource.scheme, &resource.authority, &resource.path)).ok();
-            respond(resource_response(&resource.path, bytes, range.as_deref()));
-            return true;
-        }
-        let path = resource.path.clone();
-        let respond = Box::new(move |bytes: Option<Vec<u8>>| respond(resource_response(&path, bytes, range.as_deref())));
-        let read = ResourceRead { resource, respond };
-        let _ = self.events.unbounded_send(WebviewEvent { id: self.id.clone(), channel: "load-resource".into(), data: Value::Null, read: Some(read) });
-        true
     }
+}
+
+enum ServePlan<F> {
+    Unhandled,
+    Handled,
+    HostFile { file: PathBuf, respond: F },
+    ResourceFile { resource: files::Resource, roots: Vec<files::Resource>, range: Option<String>, respond: F },
+}
+
+fn read_host_file(file: &Path) -> Response {
+    match std::fs::read(file) {
+        Ok(bytes) => (200, vec![("Content-Type", mime_type(file).to_string())], bytes),
+        Err(_) => (404, Vec::new(), Vec::new()),
+    }
+}
+
+fn read_resource_file(resource: &files::Resource, roots: &[files::Resource], range: Option<&str>) -> Response {
+    if !is_contained(resource, roots) {
+        return (401, Vec::new(), Vec::new());
+    }
+    let bytes = std::fs::read(crate::uri::fs_path(&resource.scheme, &resource.authority, &resource.path)).ok();
+    resource_response(&resource.path, bytes, range)
 }
 
 /// The standard reason phrase of a status `Resources::serve` answers with; 405 is the Linux proxy's other answer.
@@ -465,9 +521,28 @@ pub fn is_contained(resource: &files::Resource, roots: &[files::Resource]) -> bo
     is_contained_on(resource, roots, cfg!(windows))
 }
 
+/// Exact, case-sensitive component containment for already-canonicalized paths, keeping Windows `\\?\` prefix
+/// normalization without folding directory casing (prevents escaping into a case-distinct sibling directory on
+/// per-directory case-sensitive Windows volumes).
+fn resolved_path_is_contained(real: &Path, real_root: &Path) -> bool {
+    let real = config::workspace::strip_verbatim_prefix(real);
+    let real_root = config::workspace::strip_verbatim_prefix(real_root);
+    real.starts_with(real_root)
+}
+
 /// The containment on Windows or elsewhere: `file` paths as `fsPath` gives them, compared ignoring case on Windows
-/// (uriIdentityService's `extUri` for a file system without `PathCaseSensitive`).
+/// (uriIdentityService's `extUri` for a file system without `PathCaseSensitive`) for lexical matching, then verified
+/// case-sensitively once canonicalized on disk.
 fn is_contained_on(resource: &files::Resource, roots: &[files::Resource], windows: bool) -> bool {
+    is_contained_with_canonicalize(resource, roots, windows, |path| std::fs::canonicalize(path))
+}
+
+fn is_contained_with_canonicalize(
+    resource: &files::Resource,
+    roots: &[files::Resource],
+    windows: bool,
+    canonicalize: impl Fn(&Path) -> std::io::Result<PathBuf>,
+) -> bool {
     let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
     let fs_path = |resource: &files::Resource| match resource.scheme.as_str() {
         "file" => crate::uri::fs_path_on(&resource.scheme, &resource.authority, &resource.path, windows),
@@ -491,8 +566,8 @@ fn is_contained_on(resource: &files::Resource, roots: &[files::Resource], window
     if files::unc::check_unc_access(Path::new(&path)).is_err() {
         return false;
     }
-    match (std::fs::canonicalize(&path), std::fs::canonicalize(fs_path(root))) {
-        (Ok(real), Ok(real_root)) => real.starts_with(real_root),
+    match (canonicalize(Path::new(&path)), canonicalize(Path::new(&fs_path(root)))) {
+        (Ok(real), Ok(real_root)) => resolved_path_is_contained(&real, &real_root),
         _ => true,
     }
 }
@@ -1033,6 +1108,10 @@ mod tests {
         // NSURL, WebKitGTK and `webview_url_parts` percent-decode first, so `%2e%2e%2f` arrives as `../`.
         assert_eq!(status(HOST_SCHEME, "x", "/../outside/secret").map(|(status, _)| status), Some(404));
         assert_eq!(status(HOST_SCHEME, "x", &format!("/{}", outside.join("secret").display())).map(|(status, _)| status), Some(404));
+        let (host_status, _, host_body) = resources.read_host_file("/index.html");
+        assert_eq!((host_status, String::from_utf8(host_body).unwrap()), (200, "host".into()));
+        assert_eq!(resources.read_host_file("/../outside/secret").0, 404);
+        assert_eq!(resources.read_host_file(&format!("/{}", outside.join("secret").display())).0, 404);
         let resource_host = format!("file+.{RESOURCE_AUTHORITY}");
         let root_path = root.to_string_lossy().replace('\\', "/");
         assert_eq!(status("https", &resource_host, &format!("/{}/a.png", root_path.trim_start_matches('/'))), Some((200, "inside".into())));
@@ -1042,6 +1121,70 @@ mod tests {
         assert_eq!(status("https", &resource_host, &format!("/{}/link", root_path.trim_start_matches('/'))).map(|(status, _)| status), Some(401), "a link out of the root resolves outside it");
         assert_eq!(status("https", "example.com", "/a"), None, "another host goes to the network");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn resolved_path_containment_rejects_case_distinct_sibling_and_allows_case_alias() {
+        let resource = |path: &str| files::Resource { scheme: "file".into(), authority: String::new(), path: path.into(), query: String::new() };
+        #[cfg(windows)]
+        {
+            let roots = [resource("/C:/w/media")];
+            // A link inside `C:\w\media` pointing to a case-distinct sibling `C:\w\MEDIA` must be rejected (401).
+            let sibling_escape = is_contained_with_canonicalize(&resource("/c:/w/media/link/secret"), &roots, true, |path| {
+                let text = path.to_string_lossy();
+                if text.eq_ignore_ascii_case(r"C:\w\media") {
+                    Ok(PathBuf::from(r"\\?\C:\w\media"))
+                } else {
+                    Ok(PathBuf::from(r"\\?\C:\w\MEDIA\secret"))
+                }
+            });
+            assert!(!sibling_escape, "resolved path under case-distinct sibling directory must be rejected");
+            assert!(!resolved_path_is_contained(Path::new(r"\\?\C:\w\MEDIA\secret"), Path::new(r"\\?\C:\w\media")));
+
+            // A lexical case alias resolving to the same canonical directory (with or without `\\?\`) must be allowed (200).
+            let same_dir_alias = is_contained_with_canonicalize(&resource("/c:/w/MEDIA/a.png"), &roots, true, |path| {
+                let text = path.to_string_lossy();
+                if text.eq_ignore_ascii_case(r"C:\w\media") {
+                    Ok(PathBuf::from(r"C:\w\media"))
+                } else {
+                    Ok(PathBuf::from(r"\\?\C:\w\media\a.png"))
+                }
+            });
+            assert!(same_dir_alias, "lexical case alias to the same canonical directory must be allowed");
+            assert!(resolved_path_is_contained(Path::new(r"\\?\C:\w\media\a.png"), Path::new(r"C:\w\media")));
+
+            // End-to-end serve check: lexical case alias on Windows returns 200.
+            let dir = std::env::temp_dir().join(format!("rscode-webview-case-alias-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let media = dir.join("media");
+            std::fs::create_dir_all(&media).unwrap();
+            std::fs::write(media.join("a.png"), "inside").unwrap();
+            let (events, _receiver) = futures::channel::mpsc::unbounded();
+            let resources = Resources { id: "1".into(), pre_dir: dir.clone(), roots: RefCell::new(file_roots(std::slice::from_ref(&media))), events };
+            let resource_host = format!("file+.{RESOURCE_AUTHORITY}");
+            let alias_path = dir.join("MEDIA").join("a.png").to_string_lossy().replace('\\', "/");
+            let answer = Rc::new(RefCell::new(None));
+            let sink = answer.clone();
+            assert!(resources.serve("https", &resource_host, &format!("/{}", alias_path.trim_start_matches('/')), "", None, move |(status, _, body): Response| {
+                *sink.borrow_mut() = Some((status, String::from_utf8(body).unwrap()));
+            }));
+            assert_eq!(answer.take(), Some((200, "inside".into())));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        #[cfg(not(windows))]
+        {
+            let roots = [resource("/w/media")];
+            let sibling_escape = is_contained_with_canonicalize(&resource("/w/media/link/secret"), &roots, false, |path| {
+                if path == Path::new("/w/media") {
+                    Ok(PathBuf::from("/w/media"))
+                } else {
+                    Ok(PathBuf::from("/w/MEDIA/secret"))
+                }
+            });
+            assert!(!sibling_escape);
+            assert!(!resolved_path_is_contained(Path::new("/w/MEDIA/secret"), Path::new("/w/media")));
+            assert!(resolved_path_is_contained(Path::new("/w/media/a.png"), Path::new("/w/media")));
+        }
     }
 
     #[test]

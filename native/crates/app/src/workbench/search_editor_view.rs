@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use files::watcher::{Change, ChangeType};
 use futures::channel::oneshot;
-use gpui::{Context, Div, Styled, Task, Window, div, prelude::FluentBuilder, px};
+use gpui::{AppContext, Context, Div, Styled, Task, Window, div, prelude::FluentBuilder, px};
 use search::ripgrep::Cancellation;
 use serde_json::Value;
 
@@ -304,12 +304,22 @@ impl Workbench {
     }
 
     /// ErrorPlaceholderEditor's Try Again, and its reload once a missing backing file is added: the search editor of
-    /// `path` reads its `.code-search` file again.
+    /// `path` reads its `.code-search` file again across all groups without changing focus.
     pub(super) fn reopen_search_editor_file(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let Some(index) = self.editors.editors.iter().position(|editor| editor.document().is(SEARCH_EDITOR_SCHEME, path)) else { return };
-        let editor = self.search_editors.get_mut(path).expect("an open search editor has its state");
-        let file = editor.backing_file.clone().expect("only a file's search editor fails to open");
-        let document = match read_search_editor_file(&file) {
+        if self.editors.model(SEARCH_EDITOR_SCHEME, path).is_none() {
+            return;
+        }
+        let Some(file) = self.search_editors.get(path).and_then(|editor| editor.backing_file.clone()) else { return };
+        let read = read_search_editor_file(&file);
+        self.apply_reopened_search_editor_file(path, read, cx);
+    }
+
+    fn apply_reopened_search_editor_file(&mut self, path: &Path, read: Result<(SearchConfiguration, String), OpenError>, cx: &mut Context<Self>) {
+        if self.editors.model(SEARCH_EDITOR_SCHEME, path).is_none() {
+            return;
+        }
+        let Some(editor) = self.search_editors.get_mut(path) else { return };
+        let document = match read {
             Ok((config, text)) => {
                 editor.config = config;
                 self.search_editor_document(path, &text)
@@ -319,24 +329,72 @@ impl Workbench {
         if self.search_editor_widget.path.as_deref() == Some(path) {
             self.search_editor_widget.path = None;
         }
-        self.editors.reload(index, document);
-        self.search_editor_label_changed();
-        self.editors_changed(cx);
-        cx.notify();
+        if self.editors.reload_matching(document, |editor| editor.document().is(SEARCH_EDITOR_SCHEME, path)) {
+            self.search_editor_label_changed();
+            self.editors_changed(cx);
+            cx.notify();
+        }
     }
 
     /// editorPlaceholder.ts: a search editor whose backing file was missing reopens once the file is added or updated.
     pub(super) fn search_editor_files_changed(&mut self, changes: &[Change], cx: &mut Context<Self>) {
-        for change in changes.iter().filter(|change| matches!(change.kind, ChangeType::Added | ChangeType::Updated)) {
-            let missing = self.search_editors.iter().find(|(path, editor)| {
-                editor.backing_file.as_ref() == Some(&change.path)
-                    && self.editors.model(SEARCH_EDITOR_SCHEME, path).is_some_and(|model| model.document().open_error == Some(OpenError::NotFound))
-            });
-            if let Some((path, _)) = missing {
-                let path = path.clone();
-                self.reopen_search_editor_file(&path, cx);
+        let mut immediate: Vec<PathBuf> = Vec::new();
+        let mut rescanned_guards: Vec<(PathBuf, PathBuf, std::rc::Weak<std::cell::RefCell<crate::editor::TextModel>>)> = Vec::new();
+        let mut rescanned_jobs: Vec<PathBuf> = Vec::new();
+        for change in changes.iter().filter(|change| matches!(change.kind, ChangeType::Added | ChangeType::Updated | ChangeType::Rescan)) {
+            for (path, editor) in &self.search_editors {
+                let Some(backing) = editor.backing_file.as_ref() else { continue };
+                let Some(model) = self.editors.model(SEARCH_EDITOR_SCHEME, path) else { continue };
+                if model.document().open_error != Some(OpenError::NotFound) {
+                    continue;
+                }
+                match change.kind {
+                    ChangeType::Rescan => {
+                        if files::path_is_equal_or_parent(backing, &change.path) && !rescanned_guards.iter().any(|(existing, _, _)| existing == path) {
+                            rescanned_guards.push((path.clone(), backing.clone(), std::rc::Rc::downgrade(&model.model)));
+                            rescanned_jobs.push(backing.clone());
+                        }
+                    }
+                    ChangeType::Added | ChangeType::Updated => {
+                        if files::paths_equal(backing, &change.path) && !immediate.contains(path) {
+                            immediate.push(path.clone());
+                        }
+                    }
+                    ChangeType::Deleted => {}
+                }
             }
         }
+        for path in immediate {
+            self.reopen_search_editor_file(&path, cx);
+        }
+        if rescanned_jobs.is_empty() {
+            return;
+        }
+        cx.spawn(async move |workbench, cx| {
+            let outcomes = cx
+                .background_spawn(async move {
+                    rescanned_jobs
+                        .into_iter()
+                        .map(|backing| matches!(backing.try_exists(), Ok(true)).then(|| read_search_editor_file(&backing)))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = workbench.update(cx, |workbench, cx| {
+                for ((path, backing, weak_model), read) in rescanned_guards.into_iter().zip(outcomes) {
+                    let Some(read) = read else { continue };
+                    let Some(expected_model) = weak_model.upgrade() else { continue };
+                    let still_missing = workbench
+                        .editors
+                        .model(SEARCH_EDITOR_SCHEME, &path)
+                        .is_some_and(|model| std::rc::Rc::ptr_eq(&model.model, &expected_model) && model.document().open_error == Some(OpenError::NotFound));
+                    let same_backing = workbench.search_editors.get(&path).and_then(|editor| editor.backing_file.as_ref()).is_some_and(|current| current == &backing);
+                    if still_missing && same_backing {
+                        workbench.apply_reopened_search_editor_file(&path, read, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// `SearchEditorInput.save`: the configuration header and the results written to the backing file, or with

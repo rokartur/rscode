@@ -553,8 +553,8 @@ impl Workbench {
             .bg(self.color("input.background"))
             .border_color(border)
             .text_color(self.foreground_or("input.foreground"))
-            .child(div().flex_1().h_full().flex().child(self.input_text(id, InputLook { password: false, placeholder, focused }, cx)))
-            .child(controls)
+            .child(div().flex_1().min_w_0().overflow_hidden().h_full().flex().child(self.input_text(id, InputLook { password: false, placeholder, focused }, cx)))
+            .child(controls.flex_none())
             .children(message)
     }
 
@@ -853,7 +853,7 @@ impl Workbench {
         let folder = folders.get(file_match.folder);
         match folder {
             Some(folder) => {
-                let relative = parent.strip_prefix(folder).ok()?.to_string_lossy().into_owned();
+                let relative = config::workspace::strip_prefix_platform(parent, folder)?.to_string_lossy().into_owned();
                 match folders.len() > 1 {
                     true => Some(format!("{}{}", folder.file_name()?.to_string_lossy(), if relative.is_empty() { String::new() } else { format!(" \u{2022} {relative}") })),
                     false => Some(relative).filter(|relative| !relative.is_empty()),
@@ -863,13 +863,9 @@ impl Workbench {
         }
     }
 
-    /// The home folder as `~` (labelService `tildify`).
+    /// The home folder as `~` (labelService `tildify`): Unix only, Windows keeps full paths.
     pub(super) fn tildify(&self, path: &Path) -> String {
-        let text = path.to_string_lossy().into_owned();
-        match std::env::var("HOME") {
-            Ok(home) if !home.is_empty() && text.starts_with(&home) => format!("~{}", &text[home.len()..]),
-            _ => text,
-        }
+        tildify_on(path, std::env::var("HOME").ok().as_deref(), cfg!(windows))
     }
 
     pub(super) fn collapse_results(&self) -> String {
@@ -906,4 +902,27 @@ pub(super) fn keep_before_ellipsis(text: &str) -> String {
         }
     }
     kept
+}
+
+fn tildify_on(path: &Path, home: Option<&str>, windows: bool) -> String {
+    let text = path.to_string_lossy().into_owned();
+    if windows {
+        return text;
+    }
+    match home {
+        Some(home) if !home.is_empty() && text.starts_with(home) => format!("~{}", &text[home.len()..]),
+        _ => text,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tildify_on;
+    use std::path::Path;
+
+    #[test]
+    fn tildify_keeps_full_path_on_windows_and_shortens_on_unix() {
+        assert_eq!(tildify_on(Path::new("/Users/me/proj"), Some("/Users/me"), false), "~/proj");
+        assert_eq!(tildify_on(Path::new("C:\\Users\\me\\proj"), Some("C:\\Users\\me"), true), "C:\\Users\\me\\proj");
+    }
 }

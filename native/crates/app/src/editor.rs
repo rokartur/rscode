@@ -1467,13 +1467,175 @@ impl EditorGroup {
         self.activate(index);
     }
 
-    /// Shows `document` in the editor at `index` as a new model, also when its resource is the model it showed (an
-    /// editor placeholder resolving its file again), and activates it.
-    pub fn reload(&mut self, index: usize, document: TextDocument) {
-        self.next_model_id += 1;
-        let editor = OpenEditor::new(document, self.editors[index].preview, self.next_model_id, self.undo_redo.clone());
-        self.swap_editor(index, editor);
-        self.activate(index);
+    /// Shows `document` as a new shared model in every tab (across all groups) and detached model matching `matches`,
+    /// preserving each group's active tab and focus order. Returns whether any matching editor or model was reloaded.
+    pub fn reload_matching(&mut self, document: TextDocument, matches: impl Fn(&OpenEditor) -> bool) -> bool {
+        let active_indices: Vec<usize> = self.editors.iter().enumerate().filter(|(_, editor)| matches(editor)).map(|(index, _)| index).collect();
+        let other_targets: Vec<(u32, u32)> = self
+            .other_groups
+            .iter()
+            .flat_map(|group| {
+                let group_id = group.id;
+                group.editors.iter().filter(|editor| matches(editor)).map(move |editor| (group_id, editor.model_id))
+            })
+            .collect();
+        let model_ids: Vec<u32> = self.models.iter().filter(|editor| matches(editor)).map(|editor| editor.model_id).collect();
+        if active_indices.is_empty() && other_targets.is_empty() && model_ids.is_empty() {
+            return false;
+        }
+        let mut document = Some(document);
+        let mut shared: Option<SharedModel> = None;
+        let mut replaced_editors: Vec<(OpenEditor, Viewport)> = Vec::new();
+        let mut make_editor = |next_model_id: &mut u32, undo_redo: &edit_stack::UndoService, preview: bool, sticky: bool, last_active: u64| {
+            *next_model_id += 1;
+            let mut editor = match &shared {
+                Some(model) => OpenEditor::of_model(model.clone(), preview, *next_model_id),
+                None => {
+                    let editor = OpenEditor::new(document.take().expect("created once"), preview, *next_model_id, undo_redo.clone());
+                    shared = Some(editor.model.clone());
+                    editor
+                }
+            };
+            editor.sticky = sticky;
+            editor.last_active = last_active;
+            editor
+        };
+        if !active_indices.is_empty() {
+            let shown = self.recent.first().copied();
+            let active_viewport = self.viewport;
+            for index in active_indices {
+                let (preview, sticky, last_active, old) = {
+                    let existing = &self.editors[index];
+                    (existing.preview, existing.sticky, existing.last_active, existing.model_id)
+                };
+                let mut editor = make_editor(&mut self.next_model_id, &self.undo_redo, preview, sticky, last_active);
+                let new = editor.model_id;
+                self.restore_view_state(&mut editor);
+                self.recent.iter_mut().filter(|id| **id == old).for_each(|id| *id = new);
+                let replaced = std::mem::replace(&mut self.editors[index], editor);
+                self.remove_input(&replaced.model_id);
+                replaced_editors.push((replaced, active_viewport));
+            }
+            self.shown_model_changed(shown);
+        }
+        for (group_id, target_model_id) in other_targets {
+            let Some((preview, sticky, last_active, old, viewport)) = self
+                .other_groups
+                .iter()
+                .find(|group| group.id == group_id)
+                .and_then(|group| {
+                    group
+                        .editors
+                        .iter()
+                        .find(|editor| editor.model_id == target_model_id)
+                        .map(|existing| (existing.preview, existing.sticky, existing.last_active, existing.model_id, group.viewport))
+                })
+            else {
+                continue;
+            };
+            let mut editor = make_editor(&mut self.next_model_id, &self.undo_redo, preview, sticky, last_active);
+            let new = editor.model_id;
+            self.restore_view_state_with_viewport(&mut editor, viewport);
+            let replaced = {
+                let Some(group) = self.other_groups.iter_mut().find(|group| group.id == group_id) else { continue };
+                let Some(index) = group.editors.iter().position(|editor| editor.model_id == target_model_id) else { continue };
+                group.recent.iter_mut().filter(|id| **id == old).for_each(|id| *id = new);
+                std::mem::replace(&mut group.editors[index], editor)
+            };
+            self.remove_input(&replaced.model_id);
+            replaced_editors.push((replaced, viewport));
+        }
+        let active_viewport = self.viewport;
+        for target_model_id in model_ids {
+            let Some(index) = self.models.iter().position(|editor| editor.model_id == target_model_id) else { continue };
+            let (preview, sticky, last_active) = {
+                let existing = &self.models[index];
+                (existing.preview, existing.sticky, existing.last_active)
+            };
+            let editor = make_editor(&mut self.next_model_id, &self.undo_redo, preview, sticky, last_active);
+            let replaced = std::mem::replace(&mut self.models[index], editor);
+            self.remove_input(&replaced.model_id);
+            replaced_editors.push((replaced, active_viewport));
+        }
+        if let Some(new_model) = &shared {
+            let replaced_models: Vec<SharedModel> = replaced_editors.iter().map(|(editor, _)| editor.model.clone()).collect();
+            self.rebind_embedded_editors(&replaced_models, new_model);
+        }
+        for (replaced, viewport) in replaced_editors {
+            if replaced.document().open_error.is_none() {
+                self.save_view_state_with_viewport(&replaced, viewport);
+            }
+            if Rc::strong_count(&replaced.model) == 1 {
+                self.disposed.insert(replaced);
+            }
+        }
+        shared.is_some()
+    }
+
+    /// Rebinds diff, multi-diff, merge, and peek editors that still hold any model in `replaced_models` to `new_model`.
+    fn rebind_embedded_editors(&mut self, replaced_models: &[SharedModel], new_model: &SharedModel) {
+        let matches_old = |editor: &OpenEditor| replaced_models.iter().any(|old| Rc::ptr_eq(&editor.model, old));
+        let clear_unloadable = new_model.borrow().document.open_error.is_none();
+        for diff in self.diffs.values_mut() {
+            let mut rebound = false;
+            for slot in [&mut diff.original_editor, &mut diff.modified_editor] {
+                if let Some(editor) = slot.as_mut()
+                    && matches_old(editor)
+                {
+                    *editor = OpenEditor::of_model(new_model.clone(), editor.preview, editor.model_id);
+                    rebound = true;
+                }
+            }
+            if rebound {
+                diff.diff = None;
+                diff.unchanged_key = None;
+                diff.symbols_version = None;
+            }
+        }
+        for multi_diff in self.multi_diffs.values_mut() {
+            for file in &mut multi_diff.files {
+                let mut rebound = false;
+                for slot in [&mut file.original_editor, &mut file.modified_editor] {
+                    if let Some(editor) = slot.as_mut()
+                        && matches_old(editor)
+                    {
+                        *editor = OpenEditor::of_model(new_model.clone(), editor.preview, editor.model_id);
+                        rebound = true;
+                    }
+                }
+                if rebound {
+                    file.diff = None;
+                    file.unchanged.clear();
+                    file.symbols_version = None;
+                    if clear_unloadable {
+                        file.unloadable = false;
+                    }
+                }
+            }
+        }
+        for merge in self.merges.values_mut() {
+            let mut rebound = false;
+            for slot in &mut merge.input_editors {
+                if let Some(editor) = slot.as_mut()
+                    && matches_old(editor)
+                {
+                    *editor = OpenEditor::of_model(new_model.clone(), editor.preview, editor.model_id);
+                    rebound = true;
+                }
+            }
+            if rebound {
+                merge.model = None;
+            }
+        }
+        for peek in &mut self.peek_editors {
+            if matches_old(&peek.editor) {
+                let mut editor = OpenEditor::of_model(new_model.clone(), false, peek.editor.model_id);
+                editor.highlights.clear();
+                self.next_model_id += 1;
+                editor.peek_preview = Some(self.next_model_id);
+                peek.editor = editor;
+            }
+        }
     }
 
     /// `replaceEditors`: the editor at `index` shows `model`, in the old editor's place in the tabs and the recency order.
@@ -2004,20 +2166,28 @@ impl EditorGroup {
 
     /// `updateEditorViewState` of a file editor (`tracksEditorViewState`: `FileEditorInput` only).
     pub fn save_view_state(&mut self, editor: &OpenEditor) {
+        self.save_view_state_with_viewport(editor, self.viewport);
+    }
+
+    fn save_view_state_with_viewport(&mut self, editor: &OpenEditor, viewport: Viewport) {
         if on_disk(&editor.document().scheme) {
-            self.view_states.save(&editor.document().uri_string(), editor.view_state(self.viewport));
+            self.view_states.save(&editor.document().uri_string(), editor.view_state(viewport));
         }
     }
 
     /// `loadEditorViewState` for an editor new in the group: not with `workbench.editor.restoreViewState` off.
     fn restore_view_state(&mut self, editor: &mut OpenEditor) {
+        self.restore_view_state_with_viewport(editor, self.viewport);
+    }
+
+    fn restore_view_state_with_viewport(&mut self, editor: &mut OpenEditor, viewport: Viewport) {
         if !on_disk(&editor.document().scheme) || !self.disposed.setting_enabled("workbench.editor.restoreViewState", &editor.document().path) {
             return;
         }
         let uri = editor.document().uri_string();
         if let Some(state) = self.view_states.load(&uri) {
             // The group's viewport may still hold the previous editor's `scrollBeyondLastLine`; clamp with this one's.
-            let viewport = Viewport { scroll_beyond_last_line: self.scroll_beyond_last_line(editor), ..self.viewport };
+            let viewport = Viewport { scroll_beyond_last_line: self.scroll_beyond_last_line(editor), ..viewport };
             editor.restore_view_state(&state, viewport);
         }
     }
@@ -2566,5 +2736,131 @@ mod tests {
         assert_eq!(default_eol_in(true, &settings, path, "lf_lang"), "\n");
         assert_eq!(default_eol_in(false, &settings, path, "crlf_lang"), "\r\n");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn file_document(path: &str, text: &str, open_error: Option<OpenError>) -> TextDocument {
+        let languages = Languages::new(&[]);
+        let settings = crate::default_settings();
+        let mut doc = TextDocument::from_text("file", Path::new(path), text, "utf8".into(), None, &languages, &settings.lock().unwrap());
+        doc.open_error = open_error;
+        doc
+    }
+
+    #[test]
+    fn reload_matching_resolves_other_groups_by_id_after_side_by_side_removal() {
+        let mut group = EditorGroup::default();
+        group.open(file_document("/w/a.txt", "", Some(OpenError::NotFound)), false);
+        let primary_id = group.active_tab_id().unwrap();
+        let secondary_group = group.add_side_group(primary_id);
+        // Put the same missing file in the secondary group too so it is also captured in other_targets.
+        let secondary_editor = OpenEditor::new(file_document("/w/a.txt", "", Some(OpenError::NotFound)), false, 999, group.undo_redo.clone());
+        let side = group.other_groups.iter_mut().find(|g| g.id == secondary_group).unwrap();
+        side.recent.push(secondary_editor.model_id);
+        side.editors.push(secondary_editor);
+
+        // Splitting pushes the copy's secondary group and the split group after the original's secondary group.
+        let split_group = group.add_group(true);
+        assert!(group.other_groups.iter().position(|g| g.id == secondary_group).unwrap() < group.other_groups.iter().position(|g| g.id == split_group).unwrap());
+
+        assert!(group.reload_matching(file_document("/w/a.txt", "recovered", None), |editor| editor.document().is("file", Path::new("/w/a.txt"))));
+        assert!(group.group(secondary_group).is_none(), "original secondary group removed with its primary");
+        assert_eq!(group.active().unwrap().document().open_error, None);
+        assert_eq!(group.active().unwrap().document().lines.join("\n"), "recovered");
+        let split = group.group(split_group).expect("split group still exists");
+        assert_eq!(split.editors[0].document().open_error, None);
+        assert_eq!(split.editors[0].document().lines.join("\n"), "recovered");
+        assert!(Rc::ptr_eq(&group.active().unwrap().model, &split.editors[0].model));
+    }
+
+    #[test]
+    fn reload_matching_restores_other_group_with_its_own_viewport() {
+        let dir = std::env::temp_dir().join(format!("code-gpui-reload-viewport-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("User")).unwrap();
+        std::fs::write(dir.join("User/settings.json"), r#"{ "editor.scrollBeyondLastLine": false }"#).unwrap();
+        let settings = Arc::new(std::sync::Mutex::new(Settings::load(config::registry::Registry::core(), dir.join("User"), None)));
+
+        let text: String = (0..30).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        let mut group = EditorGroup::default();
+        group.disposed.settings = Some(settings);
+        let short_viewport = Viewport { width: 400., height: 100., scroll_beyond_last_line: false, ..Viewport::default() };
+        let tall_viewport = Viewport { width: 400., height: 460., scroll_beyond_last_line: false, ..Viewport::default() };
+
+        // Save a scroll position valid for the shorter other group (max 540 - 100 = 440),
+        // which would be clamped to 80 if restored against the taller active group (max 540 - 460 = 80).
+        group.viewport = short_viewport;
+        group.open(file_document("/w/long.txt", &text, None), false);
+        group.active_mut().unwrap().set_scroll(200., 0., short_viewport);
+        let saved_editor = group.editors.remove(0);
+        group.save_view_state(&saved_editor);
+        group.recent.clear();
+
+        // Put a missing placeholder in the shorter other group and an unrelated file in the taller active group.
+        group.open(file_document("/w/long.txt", "", Some(OpenError::NotFound)), false);
+        let other_id = group.add_group(true);
+        group.close(0);
+        group.open(file_document("/w/other.txt", "active", None), false);
+        group.viewport = tall_viewport;
+        group.other_groups.iter_mut().find(|g| g.id == other_id).unwrap().viewport = short_viewport;
+
+        assert!(group.reload_matching(file_document("/w/long.txt", &text, None), |editor| editor.document().is("file", Path::new("/w/long.txt"))));
+        let other = group.group(other_id).unwrap();
+        assert_eq!(other.editors[0].scroll.top, 200., "other group must clamp scroll with its own viewport, not the taller active group");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reload_matching_rebinds_embedded_editors_when_replacing_detached_model() {
+        let mut group = EditorGroup::default();
+        group.open(file_document("/w/orig.txt", "before", None), false);
+        group.open(file_document("/w/missing.txt", "", Some(OpenError::NotFound)), false);
+        let missing_index = group.editors.iter().position(|e| e.document().is("file", Path::new("/w/missing.txt"))).unwrap();
+
+        let orig_side = crate::diff_editor::Side { scheme: "file".into(), path: PathBuf::from("/w/orig.txt") };
+        let missing_side = crate::diff_editor::Side { scheme: "file".into(), path: PathBuf::from("/w/missing.txt") };
+        let diff_entry = file_document("/w/diff", "", None);
+        group.open_diff(diff_entry, DiffInput::new(orig_side.clone(), missing_side.clone(), None), false);
+        let diff_id = group.active_tab_id().unwrap();
+
+        let mut file_diff = crate::multi_diff_editor::FileDiff::new(Some(orig_side.clone()), Some(missing_side.clone()), None);
+        file_diff.original_editor = group.side_editor(&orig_side);
+        file_diff.modified_editor = group.side_editor(&missing_side);
+        let multi_entry = file_document("/w/multi-diff", "", None);
+        group.open_multi_diff(multi_entry, MultiDiffInput::new(None, None, vec![file_diff]), false);
+        let multi_id = group.active_tab_id().unwrap();
+
+        let input1 = crate::merge_editor::InputData { side: missing_side.clone(), title: None, description: None, detail: None };
+        let input2 = crate::merge_editor::InputData { side: orig_side.clone(), title: None, description: None, detail: None };
+        let merge_entry = file_document("/w/merge", "", None);
+        group.open_merge(merge_entry, MergeInput::new(orig_side.clone(), input1, input2, orig_side, vec!["before".into()]), false);
+        let merge_id = group.active_tab_id().unwrap();
+
+        group.show_in_peek_editor(PeekOwner::References, "file", Path::new("/w/missing.txt"), || file_document("/w/fallback", "", None));
+
+        // Close the standalone missing tab: its model moves to `models` because embedded editors reference it.
+        group.close(missing_index);
+        assert!(group.models.iter().any(|m| m.document().is("file", Path::new("/w/missing.txt"))));
+
+        // File reappears on disk and reloads the detached model.
+        assert!(group.reload_matching(file_document("/w/missing.txt", "restored", None), |editor| editor.document().is("file", Path::new("/w/missing.txt"))));
+
+        let recovered = group.model("file", Path::new("/w/missing.txt")).expect("recovered model");
+        assert_eq!(recovered.document().open_error, None);
+        assert_eq!(recovered.document().lines.join("\n"), "restored");
+        assert_eq!(group.models.iter().filter(|m| m.document().is("file", Path::new("/w/missing.txt"))).count(), 1, "old detached model must not remain in models");
+
+        let diff_modified = group.diffs[&diff_id].modified_editor.as_ref().unwrap();
+        assert!(Rc::ptr_eq(&diff_modified.model, &recovered.model), "diff editor must rebind to recovered model");
+        assert_eq!(diff_modified.document().lines.join("\n"), "restored");
+        assert_eq!(diff_modified.document().open_error, None);
+
+        let multi_modified = group.multi_diffs[&multi_id].files[0].modified_editor.as_ref().unwrap();
+        assert!(Rc::ptr_eq(&multi_modified.model, &recovered.model), "multi-diff editor must rebind to recovered model");
+
+        let merge_input1 = group.merges[&merge_id].input_editors[0].as_ref().unwrap();
+        assert!(Rc::ptr_eq(&merge_input1.model, &recovered.model), "merge editor must rebind to recovered model");
+
+        let peek = group.peek_editor(PeekOwner::References).unwrap();
+        assert!(Rc::ptr_eq(&peek.model, &recovered.model), "peek editor must rebind to recovered model");
     }
 }

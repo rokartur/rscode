@@ -3,7 +3,7 @@
 //! `suggestSavePath`), Save without Formatting, revert, and models following their file on disk
 //! (textFileEditorModelManager.ts and textFileEditorModel.ts `onDidFilesChange`, editorService.ts watchers).
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use files::user_data::FileUserDataProvider;
 use files::watcher::{Change, ChangeType, Watcher};
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
-use gpui::{Context, MouseUpEvent, PromptLevel, Window};
+use gpui::{AppContext, Context, MouseUpEvent, PromptLevel, Window};
 use serde_json::{Value, json};
 
 use super::Workbench;
@@ -104,6 +104,14 @@ pub(super) struct TextFiles {
     /// `resolveTextContent` reply cannot overwrite a newer reload or a reopened model.
     provider_reload_generations: HashMap<(String, PathBuf), u64>,
     next_provider_reload: u64,
+    /// Per-resource generation bumped on every save, reload, revert, deletion, reopen, or ordinary file event,
+    /// so a delayed background rescan cannot apply stale presence, reload, or conflict-model bytes.
+    file_state_generations: HashMap<(String, PathBuf), u64>,
+    next_file_state_generation: u64,
+    /// Per-path generation bumped whenever the `conflictResolution` model is updated, so a delayed rescan
+    /// cannot overwrite a newer conflict-model refresh.
+    conflict_model_generations: HashMap<PathBuf, u64>,
+    next_conflict_model_generation: u64,
     /// The model the group's code editor showed at the last editors change (`onDidChangeModel`).
     shown_model: Option<u32>,
 }
@@ -237,29 +245,26 @@ impl Workbench {
     /// (unless `unlimited`, Open Anyway), one that seems binary (unless `as_text`) or one that does not read is an
     /// empty model with its `OpenError`, which the editor placeholder shows.
     pub(super) fn read_file_editor_document(&mut self, scheme: &str, path: &Path, unlimited: bool, as_text: bool) -> TextDocument {
+        let limit_mb = self.large_file_limit_mb(path);
+        let read = read_file_editor_bytes(path, limit_mb, unlimited, as_text);
+        self.build_file_editor_document(scheme, path, read, as_text)
+    }
+
+    fn large_file_limit_mb(&self, path: &Path) -> f64 {
+        let settings = self.settings.lock().unwrap();
+        let overrides = Overrides { resource: Some(path), ..Overrides::default() };
+        settings.get_value(Some("workbench.editorLargeFileConfirmation"), &overrides).and_then(|value| value.as_f64()).unwrap_or(1024.)
+    }
+
+    fn build_file_editor_document(&mut self, scheme: &str, path: &Path, read: Result<(Vec<u8>, Option<Stat>), OpenError>, as_text: bool) -> TextDocument {
         let settings = self.settings.clone();
         let settings = settings.lock().unwrap();
         let empty = |error| TextDocument { open_error: Some(error), ..TextDocument::from_text(scheme, path, "", "utf8".into(), None, &self.languages, &settings) };
-        let overrides = Overrides { resource: Some(path), ..Overrides::default() };
-        let limit_mb = settings.get_value(Some("workbench.editorLargeFileConfirmation"), &overrides).and_then(|value| value.as_f64()).unwrap_or(1024.);
-        if files::unc::check_unc_access(path).is_err() {
-            return empty(OpenError::Failed);
-        }
-        if let Ok(metadata) = std::fs::metadata(path)
-            && !unlimited
-            && metadata.len() as f64 > limit_mb * 1024. * 1024.
-        {
-            return empty(OpenError::TooLarge(metadata.len()));
-        }
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return empty(OpenError::NotFound),
-            Err(_) => return empty(OpenError::Failed),
+        let (bytes, disk) = match read {
+            Ok(read) => read,
+            Err(error) => return empty(error),
         };
-        if !as_text && encoding::detect(&bytes).seems_binary {
-            return empty(OpenError::Binary(bytes.len() as u64));
-        }
-        if let Some(stat) = stat(path) {
+        if let Some(stat) = disk {
             self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), stat);
         }
         let document = TextDocument::from_bytes(scheme, path, &bytes, None, &self.languages, &settings);
@@ -444,6 +449,7 @@ impl Workbench {
         }
         self.close_save_error(&uri, cx);
         self.text_files.orphaned.remove(path);
+        self.bump_file_state_generation(scheme, path);
         // An editor closed while its model was written has nothing left to mark.
         let Some(model) = self.editors.model_mut(scheme, path) else { return true };
         let was_dirty = model.is_dirty();
@@ -874,6 +880,7 @@ impl Workbench {
             self.host.send_dirty_state(&self.editors, model, false);
         }
         self.close_save_error(&uri_string(scheme, path), cx);
+        self.bump_file_state_generation(scheme, path);
         cx.notify();
         Ok(())
     }
@@ -897,6 +904,9 @@ impl Workbench {
     /// the host hears the change (textFileEditorModel.ts `ignoreDirtyOnModelContentChange`). Answers whether the
     /// host heard a change.
     pub(super) fn update_model(&mut self, scheme: &str, path: &Path, text: &str, clean: bool, cx: &mut Context<Self>) -> bool {
+        if scheme == super::save_conflict::CONFLICT_RESOLUTION_SCHEME {
+            self.bump_conflict_model_generation(path);
+        }
         let model = self.editors.model_mut(scheme, path).expect("the caller found the model");
         let (lines, eol) = crate::editor::split_lines(text);
         let new_eol = eol.unwrap_or(model.document().eol);
@@ -927,6 +937,10 @@ impl Workbench {
         self.text_files.orphaned.retain(|path| models.iter().any(|(scheme, open)| on_disk(scheme) && open == path));
         self.text_files.preferred_languages.retain(|key| models.contains(key));
         self.text_files.provider_reload_generations.retain(|key, _| models.contains(key));
+        self.text_files.file_state_generations.retain(|key, _| models.contains(key));
+        self.text_files.conflict_model_generations.retain(|path, _| {
+            models.iter().any(|(scheme, open)| (on_disk(scheme) || scheme == super::save_conflict::CONFLICT_RESOLUTION_SCHEME) && open == path)
+        });
         self.watch_visible_file();
         let shown = self.editors.active().map(|editor| editor.model_id);
         if shown != std::mem::replace(&mut self.text_files.shown_model, shown) {
@@ -1008,15 +1022,67 @@ impl Workbench {
         // from a folder it shows draws it again; so does a shown folder deleted or added itself, a workspace folder
         // above all, whose parent the tree does not show and whose deleted children `coalesce` drops.
         if let Some(tree) = self.folder.as_ref() {
-            // A `.gitignore` edit or a folder's change lists the rows again for `key_context` too.
-            tree.invalidate_rows();
+            let has_rescan = changes.iter().any(|change| change.kind == ChangeType::Rescan);
+            // A rescan drops cached folder listings so overflowed directories re-read from disk.
+            if has_rescan {
+                tree.refresh();
+            } else {
+                // A `.gitignore` edit or a folder's change lists the rows again for `key_context` too.
+                tree.invalidate_rows();
+            }
             let shown = |folder: &Path| tree.is_expanded(folder) || tree.workspace.folders.iter().any(|root| root.fs_path() == folder);
-            if changes.iter().any(|change| change.kind != ChangeType::Updated && (shown(&change.path) || change.path.parent().is_some_and(shown))) {
+            if has_rescan || changes.iter().any(|change| change.kind != ChangeType::Updated && (shown(&change.path) || change.path.parent().is_some_and(shown))) {
                 cx.notify();
             }
         }
+        let (guards, jobs) = self.prepare_rescan(&changes);
+        if !jobs.is_empty() {
+            cx.spawn(async move |workbench, cx| {
+                let outcomes = cx
+                    .background_spawn(async move {
+                        jobs.into_iter().map(run_rescan_job).collect::<Vec<_>>()
+                    })
+                    .await;
+                let mut missing_to_confirm: Vec<(String, PathBuf, Weak<RefCell<crate::editor::TextModel>>, u64)> = Vec::new();
+                let _ = workbench.update(cx, |workbench, cx| {
+                    missing_to_confirm = workbench.apply_rescan_outcomes(guards, outcomes, cx);
+                });
+                if !missing_to_confirm.is_empty() {
+                    cx.background_executor().timer(Duration::from_millis(100)).await;
+                    let check_paths: Vec<PathBuf> = missing_to_confirm.iter().map(|(_, path, _, _)| path.clone()).collect();
+                    let confirmed = cx
+                        .background_spawn(async move {
+                            check_paths.into_iter().map(|path| is_confirmed_not_found(&path)).collect::<Vec<_>>()
+                        })
+                        .await;
+                    let _ = workbench.update(cx, |workbench, cx| {
+                        for ((scheme, path, weak_model, generation), still_missing) in missing_to_confirm.into_iter().zip(confirmed) {
+                            if !still_missing || workbench.text_files.orphaned.contains(&path) {
+                                continue;
+                            }
+                            if workbench.file_state_generation(&scheme, &path) != generation {
+                                continue;
+                            }
+                            let Some(expected_model) = weak_model.upgrade() else { continue };
+                            let still_same = workbench
+                                .editors
+                                .model(&scheme, &path)
+                                .is_some_and(|model| Rc::ptr_eq(&model.model, &expected_model) && model.document().open_error.is_none());
+                            if still_same {
+                                let scheme_static = if scheme == files::user_data::SCHEME { files::user_data::SCHEME } else { "file" };
+                                workbench.file_deleted(scheme_static, path, cx);
+                            }
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
         // FileUserDataProvider.handleFileChanges: a disk change reaches the `vscode-userdata` model of the path too.
-        let resources = changes.into_iter().flat_map(|change| ["file", files::user_data::SCHEME].map(|scheme| (scheme, change.clone())));
+        let resources = changes
+            .into_iter()
+            .filter(|change| change.kind != ChangeType::Rescan)
+            .flat_map(|change| ["file", files::user_data::SCHEME].map(|scheme| (scheme, change.clone())));
         for (scheme, change) in resources {
             let Some(model) = self.editors.model(scheme, &change.path) else { continue };
             // editorPlaceholder.ts: a missing file's placeholder reopens once the file is there; other placeholders keep no model.
@@ -1030,6 +1096,7 @@ impl Workbench {
             let dirty = model.is_dirty();
             match change.kind {
                 ChangeType::Updated | ChangeType::Added => {
+                    self.bump_file_state_generation(scheme, &change.path);
                     if self.text_files.orphaned.remove(&change.path) {
                         cx.notify();
                     }
@@ -1044,21 +1111,153 @@ impl Workbench {
                     let path = change.path;
                     cx.spawn(async move |workbench, cx| {
                         cx.background_executor().timer(Duration::from_millis(100)).await;
-                        if !path.exists() {
+                        let check_path = path.clone();
+                        let confirmed_deleted = cx.background_spawn(async move { is_confirmed_not_found(&check_path) }).await;
+                        if confirmed_deleted {
                             let _ = workbench.update(cx, |workbench, cx| workbench.file_deleted(scheme, path, cx));
                         }
                     })
                     .detach();
                 }
-                ChangeType::Deleted => {}
+                ChangeType::Deleted | ChangeType::Rescan => {}
             }
         }
+    }
+
+    fn file_state_generation(&self, scheme: &str, path: &Path) -> u64 {
+        self.text_files.file_state_generations.get(&(scheme.to_string(), path.to_path_buf())).copied().unwrap_or(0)
+    }
+
+    pub(super) fn bump_file_state_generation(&mut self, scheme: &str, path: &Path) {
+        self.text_files.next_file_state_generation = self.text_files.next_file_state_generation.wrapping_add(1);
+        let generation = self.text_files.next_file_state_generation;
+        self.text_files.file_state_generations.insert((scheme.to_string(), path.to_path_buf()), generation);
+    }
+
+    fn conflict_model_generation(&self, path: &Path) -> u64 {
+        self.text_files.conflict_model_generations.get(path).copied().unwrap_or(0)
+    }
+
+    fn bump_conflict_model_generation(&mut self, path: &Path) {
+        self.text_files.next_conflict_model_generation = self.text_files.next_conflict_model_generation.wrapping_add(1);
+        let generation = self.text_files.next_conflict_model_generation;
+        self.text_files.conflict_model_generations.insert(path.to_path_buf(), generation);
+    }
+
+    fn prepare_rescan(&self, changes: &[Change]) -> (Vec<RescanGuard>, Vec<RescanJob>) {
+        // A watcher buffer overflow (`ChangeType::Rescan`) may have dropped events for any descendant under `path`,
+        // so check every open disk/user-data model at or below the rescanned root off the main thread.
+        let mut rescanned: Vec<(String, PathBuf)> = Vec::new();
+        for change in changes.iter().filter(|change| change.kind == ChangeType::Rescan) {
+            for editor in self.editors.all_editors() {
+                let doc = editor.document();
+                if matches!(doc.scheme.as_str(), "file" | files::user_data::SCHEME)
+                    && files::path_is_equal_or_parent(&doc.path, &change.path)
+                {
+                    let key = (doc.scheme.clone(), doc.path.clone());
+                    if !rescanned.contains(&key) {
+                        rescanned.push(key);
+                    }
+                }
+            }
+        }
+        let mut guards: Vec<RescanGuard> = Vec::new();
+        let mut jobs: Vec<RescanJob> = Vec::new();
+        for (scheme, path) in rescanned {
+            let Some(model) = self.editors.model(&scheme, &path) else { continue };
+            let open_error = model.document().open_error.clone();
+            let dirty = model.is_dirty();
+            let version = model.alternative_version_id();
+            let weak_model = Rc::downgrade(&model.model);
+            let already_orphaned = self.text_files.orphaned.contains(&path);
+            let last_stat = self.text_files.stats.get(&(scheme.clone(), path.clone())).copied();
+            let generation = self.file_state_generation(&scheme, &path);
+            let conflict_generation = self.conflict_model_generation(&path);
+            let has_conflict_model = self.editors.model(super::save_conflict::CONFLICT_RESOLUTION_SCHEME, &path).is_some();
+            let limit_mb = if open_error == Some(OpenError::NotFound) { self.large_file_limit_mb(&path) } else { 1024. };
+            guards.push(RescanGuard { scheme, path: path.clone(), model: weak_model, version, stat: last_stat, generation, conflict_generation });
+            jobs.push(RescanJob { path, dirty, open_error, already_orphaned, last_stat, has_conflict_model, limit_mb });
+        }
+        (guards, jobs)
+    }
+
+    fn apply_rescan_outcomes(
+        &mut self,
+        guards: Vec<RescanGuard>,
+        outcomes: Vec<RescanOutcome>,
+        cx: &mut Context<Self>,
+    ) -> Vec<(String, PathBuf, Weak<RefCell<crate::editor::TextModel>>, u64)> {
+        let mut missing_to_confirm = Vec::new();
+        for (guard, outcome) in guards.into_iter().zip(outcomes) {
+            let Some(expected_model) = guard.model.upgrade() else { continue };
+            let (open_error, dirty, version, encoding) = {
+                let Some(current) = self.editors.model(&guard.scheme, &guard.path) else { continue };
+                if !Rc::ptr_eq(&current.model, &expected_model) {
+                    continue;
+                }
+                (current.document().open_error.clone(), current.is_dirty(), current.alternative_version_id(), current.document().encoding.clone())
+            };
+            if self.file_state_generation(&guard.scheme, &guard.path) != guard.generation {
+                continue;
+            }
+            match outcome {
+                RescanOutcome::Unchanged => {}
+                RescanOutcome::Reopen(read) => {
+                    if open_error == Some(OpenError::NotFound) {
+                        let document = self.build_file_editor_document(&guard.scheme, &guard.path, read, false);
+                        self.apply_reopened_file_editor(&guard.scheme, &guard.path, document, cx);
+                    }
+                }
+                RescanOutcome::Present { reload, conflict_bytes } => {
+                    if open_error.is_some() {
+                        continue;
+                    }
+                    let mut applied = false;
+                    if self.text_files.orphaned.remove(&guard.path) {
+                        cx.notify();
+                        applied = true;
+                    }
+                    if let Some((bytes, disk)) = reload {
+                        let key = (guard.scheme.clone(), guard.path.clone());
+                        if !dirty
+                            && version == guard.version
+                            && self.text_files.stats.get(&key) == guard.stat.as_ref()
+                            && self.text_files.stats.get(&key) != Some(&disk)
+                        {
+                            self.update_model(&guard.scheme, &guard.path, &encoding::decode(&bytes, &encoding), true, cx);
+                            self.text_files.stats.insert(key, disk);
+                            cx.notify();
+                            applied = true;
+                        }
+                    }
+                    if let Some(bytes) = conflict_bytes
+                        && self.conflict_model_generation(&guard.path) == guard.conflict_generation
+                        && self.editors.model(super::save_conflict::CONFLICT_RESOLUTION_SCHEME, &guard.path).is_some()
+                    {
+                        let text = encoding::decode(&bytes, &encoding);
+                        self.update_model(super::save_conflict::CONFLICT_RESOLUTION_SCHEME, &guard.path, &text, true, cx);
+                        applied = true;
+                    }
+                    if applied {
+                        self.bump_file_state_generation(&guard.scheme, &guard.path);
+                    }
+                }
+                RescanOutcome::Missing => {
+                    if open_error.is_none() && !self.text_files.orphaned.contains(&guard.path) {
+                        missing_to_confirm.push((guard.scheme, guard.path, guard.model, guard.generation));
+                    }
+                }
+            }
+        }
+        missing_to_confirm
     }
 
     fn file_deleted(&mut self, scheme: &str, path: PathBuf, cx: &mut Context<Self>) {
         self.file_deleted_from_history(&path);
         let Some(model) = self.editors.model(scheme, &path) else { return };
-        let close = !model.is_dirty() && self.settings.lock().unwrap().get_value(Some("workbench.editor.closeOnFileDelete"), &Overrides::default()) == Some(json!(true));
+        let is_dirty = model.is_dirty();
+        self.bump_file_state_generation(scheme, &path);
+        let close = !is_dirty && self.settings.lock().unwrap().get_value(Some("workbench.editor.closeOnFileDelete"), &Overrides::default()) == Some(json!(true));
         if close {
             let mut indices: Vec<usize> = (0..self.editors.editors.len()).filter(|index| self.editors.editors[*index].document().is(scheme, &path)).collect();
             indices.reverse();
@@ -1084,6 +1283,7 @@ impl Workbench {
         let encoding = self.editors.model(scheme, path).expect("the caller found the model").document().encoding.clone();
         self.update_model(scheme, path, &encoding::decode(&bytes, &encoding), true, cx);
         self.text_files.stats.insert(key, disk);
+        self.bump_file_state_generation(scheme, path);
         cx.notify();
     }
 
@@ -1180,6 +1380,109 @@ fn write_elevated(path: &Path, bytes: &[u8], unlock: bool) -> Result<(), SaveErr
     match output.status.success() {
         true => Ok(()),
         false => Err(SaveError::Other(String::from_utf8_lossy(&output.stderr).trim().to_string())),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PathPresence {
+    Present,
+    NotFound,
+    Inaccessible,
+}
+
+fn classify_try_exists(result: std::io::Result<bool>) -> PathPresence {
+    match result {
+        Ok(true) => PathPresence::Present,
+        Ok(false) => PathPresence::NotFound,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => PathPresence::NotFound,
+        Err(_) => PathPresence::Inaccessible,
+    }
+}
+
+fn path_presence(path: &Path) -> PathPresence {
+    if files::unc::check_unc_access(path).is_err() {
+        return PathPresence::Inaccessible;
+    }
+    classify_try_exists(path.try_exists())
+}
+
+fn is_confirmed_not_found(path: &Path) -> bool {
+    path_presence(path) == PathPresence::NotFound
+}
+
+struct RescanGuard {
+    scheme: String,
+    path: PathBuf,
+    model: Weak<RefCell<crate::editor::TextModel>>,
+    version: u32,
+    stat: Option<Stat>,
+    generation: u64,
+    conflict_generation: u64,
+}
+
+struct RescanJob {
+    path: PathBuf,
+    dirty: bool,
+    open_error: Option<OpenError>,
+    already_orphaned: bool,
+    last_stat: Option<Stat>,
+    has_conflict_model: bool,
+    limit_mb: f64,
+}
+
+enum RescanOutcome {
+    Unchanged,
+    Reopen(Result<(Vec<u8>, Option<Stat>), OpenError>),
+    Present { reload: Option<(Vec<u8>, Stat)>, conflict_bytes: Option<Vec<u8>> },
+    Missing,
+}
+
+fn read_file_editor_bytes(path: &Path, limit_mb: f64, unlimited: bool, as_text: bool) -> Result<(Vec<u8>, Option<Stat>), OpenError> {
+    if files::unc::check_unc_access(path).is_err() {
+        return Err(OpenError::Failed);
+    }
+    if let Ok(metadata) = std::fs::metadata(path)
+        && !unlimited
+        && metadata.len() as f64 > limit_mb * 1024. * 1024.
+    {
+        return Err(OpenError::TooLarge(metadata.len()));
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(OpenError::NotFound),
+        Err(_) => return Err(OpenError::Failed),
+    };
+    if !as_text && encoding::detect(&bytes).seems_binary {
+        return Err(OpenError::Binary(bytes.len() as u64));
+    }
+    Ok((bytes, stat(path)))
+}
+
+fn run_rescan_job(job: RescanJob) -> RescanOutcome {
+    match path_presence(&job.path) {
+        PathPresence::Inaccessible => RescanOutcome::Unchanged,
+        PathPresence::NotFound => {
+            if job.open_error.is_none() && !job.already_orphaned {
+                RescanOutcome::Missing
+            } else {
+                RescanOutcome::Unchanged
+            }
+        }
+        PathPresence::Present => {
+            if job.open_error == Some(OpenError::NotFound) {
+                return RescanOutcome::Reopen(read_file_editor_bytes(&job.path, job.limit_mb, false, false));
+            }
+            if job.open_error.is_some() {
+                return RescanOutcome::Unchanged;
+            }
+            let reload = (!job.dirty)
+                .then(|| stat(&job.path))
+                .flatten()
+                .filter(|disk| job.last_stat != Some(*disk))
+                .and_then(|disk| std::fs::read(&job.path).ok().map(|bytes| (bytes, disk)));
+            let conflict_bytes = job.has_conflict_model.then(|| std::fs::read(&job.path).ok()).flatten();
+            RescanOutcome::Present { reload, conflict_bytes }
+        }
     }
 }
 

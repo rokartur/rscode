@@ -223,11 +223,13 @@ impl Workbench {
         }
         let text = &expanded.as_ref().expect("set above").1;
         // walkThroughPart.ts `multiCursorModifier`: `UILabelProvider.modifierLabels[OS]` of the add-cursor modifier.
-        let modifier = match self.setting(MULTI_CURSOR_MODIFIER.key) == json!("ctrlCmd") {
-            true => "\u{2318}",
-            false => "\u{2325}",
+        let modifier = match (crate::keybindings::OS, self.setting(MULTI_CURSOR_MODIFIER.key) == json!("ctrlCmd")) {
+            (crate::keybindings::Os::Macintosh, true) => "\u{2318}",
+            (crate::keybindings::Os::Macintosh, false) => "\u{2325}",
+            (_, true) => "Ctrl",
+            (_, false) => "Alt",
         };
-        parse(&expand_spans(text, modifier))
+        parse(&expand_spans_on(text, modifier, crate::keybindings::OS))
     }
 
     /// The page: `.walkThroughContent` in a scrollable element, the snippets' editors where their code blocks are.
@@ -572,11 +574,16 @@ fn expand_macros(text: &str, label: impl Fn(&str) -> Option<String>) -> String {
     expanded
 }
 
-/// The page's `<span class="...">`s as walkThroughPart.css draws them on macOS: `.windows-only` and `.linux-only`
-/// without `.mac-only` hidden, `.multi-cursor-modifier` filled with `modifier`, `.shortcut` as a code span.
-fn expand_spans(text: &str, modifier: &str) -> String {
+/// The page's `<span class="...">`s as walkThroughPart.css draws them on `os`: spans tagged only for other
+/// platforms are hidden, `.multi-cursor-modifier` filled with `modifier`, `.shortcut` as a code span.
+fn expand_spans_on(text: &str, modifier: &str, os: crate::keybindings::Os) -> String {
     const OPEN: &str = "<span class=\"";
     const CLOSE: &str = "</span>";
+    let current_platform = match os {
+        crate::keybindings::Os::Macintosh => "mac-only",
+        crate::keybindings::Os::Windows => "windows-only",
+        crate::keybindings::Os::Linux => "linux-only",
+    };
     let mut expanded = String::new();
     // Per open span: where its content starts in `expanded`, and its classes.
     let mut open: Vec<(usize, String)> = Vec::new();
@@ -598,8 +605,8 @@ fn expand_spans(text: &str, modifier: &str) -> String {
                 let Some((content_start, classes)) = open.pop() else { continue };
                 let content = expanded.split_off(content_start);
                 let classes: Vec<&str> = classes.split_whitespace().collect();
-                let other_platform = classes.iter().any(|class| matches!(*class, "windows-only" | "linux-only"));
-                if other_platform && !classes.contains(&"mac-only") {
+                let platform_only = classes.iter().any(|class| matches!(*class, "mac-only" | "windows-only" | "linux-only"));
+                if platform_only && !classes.contains(&current_platform) {
                     continue;
                 }
                 let content = if classes.contains(&"multi-cursor-modifier") { modifier.to_owned() } else { content };
@@ -613,4 +620,18 @@ fn expand_spans(text: &str, modifier: &str) -> String {
     }
     expanded.push_str(rest);
     expanded
+}
+
+#[cfg(test)]
+mod platform_span_tests {
+    use super::expand_spans_on;
+    use crate::keybindings::Os;
+
+    #[test]
+    fn spans_filter_to_target_platform() {
+        let line = "press <span class=\"mac-only windows-only\">A</span><span class=\"linux-only\">B</span> <span class=\"shortcut mac-only\">`⇧⌥`</span><span class=\"shortcut windows-only linux-only\">`Shift+Alt`</span>";
+        assert_eq!(expand_spans_on(line, "Alt", Os::Windows), "press A `Shift+Alt`");
+        assert_eq!(expand_spans_on(line, "Alt", Os::Linux), "press B `Shift+Alt`");
+        assert_eq!(expand_spans_on(line, "⌥", Os::Macintosh), "press A `⇧⌥`");
+    }
 }
