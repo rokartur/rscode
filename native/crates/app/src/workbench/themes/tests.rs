@@ -597,13 +597,16 @@ struct FakeKwin {
     writable: bool,
     reconfigures: bool,
     unreadable: bool,
+    durable_save: bool,
+    durable_clear: bool,
     writes: std::cell::RefCell<Vec<Option<i64>>>,
     record: std::cell::RefCell<Option<Option<i64>>>,
+    ops: std::cell::RefCell<Vec<&'static str>>,
 }
 
 impl FakeKwin {
     fn new(key: Option<i64>) -> Self {
-        FakeKwin { key: std::cell::Cell::new(key), available: true, writable: true, reconfigures: true, unreadable: false, writes: Default::default(), record: Default::default() }
+        FakeKwin { key: std::cell::Cell::new(key), available: true, writable: true, reconfigures: true, unreadable: false, durable_save: true, durable_clear: true, writes: Default::default(), record: Default::default(), ops: Default::default() }
     }
 
     fn record(&self) -> Option<Option<i64>> {
@@ -621,6 +624,7 @@ impl super::KwinBlurIo for FakeKwin {
     }
 
     fn write(&self, strength: Option<i64>) -> bool {
+        self.ops.borrow_mut().push("write");
         self.writes.borrow_mut().push(strength);
         if !self.writable {
             return false;
@@ -629,12 +633,22 @@ impl super::KwinBlurIo for FakeKwin {
         self.reconfigures
     }
 
-    fn save_original(&self, original: Option<i64>) {
+    fn save_original(&self, original: Option<i64>) -> bool {
+        self.ops.borrow_mut().push("save");
+        if !self.durable_save {
+            return false;
+        }
         *self.record.borrow_mut() = Some(original);
+        true
     }
 
-    fn clear_original(&self) {
+    fn clear_original(&self) -> bool {
+        self.ops.borrow_mut().push("clear");
+        if !self.durable_clear {
+            return false;
+        }
         *self.record.borrow_mut() = None;
+        true
     }
 }
 
@@ -648,6 +662,7 @@ fn kwin_sync_records_the_desktops_strength_before_an_override_and_puts_it_back_a
     let started = kwin_sync(None, Some(4), &io);
     assert_eq!(started, KwinOutcome { available: true, in_force: Some(4), original: Some(Some(8)), reconciled: true });
     assert_eq!(io.record(), Some(Some(8)), "KWin's own strength is on record before the key changes");
+    assert_eq!(&io.ops.borrow()[..2], ["save", "write"], "the record is made before the key is written");
     let retargeted = kwin_sync(started.original, Some(6), &io);
     assert_eq!(retargeted, KwinOutcome { available: true, in_force: Some(6), original: Some(Some(8)), reconciled: true });
     assert_eq!(io.record(), Some(Some(8)));
@@ -743,8 +758,38 @@ fn kwin_sync_stops_on_a_failed_read_and_keeps_the_saved_value() {
     assert_eq!(kwin_sync(failed_read.original, None, &io), KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
 }
 
-/// The blur controls (`show_glass_menu`, `step_glass_blur`) exist only while KWin's blur effect answers; the strength
-/// they show is the confirmed read-back, KWin's default while none was confirmed.
+/// A record the storage did not durably keep (in-memory fallback, a write only queued) is no record: the override is
+/// not written to KWin without one.
+#[test]
+fn kwin_sync_refuses_the_override_when_the_record_is_not_durable() {
+    use super::{KwinOutcome, kwin_sync};
+    let mut io = FakeKwin::new(Some(8));
+    io.durable_save = false;
+    assert_eq!(kwin_sync(None, Some(4), &io), KwinOutcome { available: true, in_force: None, original: None, reconciled: false });
+    assert!(io.writes.borrow().is_empty(), "no override without a durable record");
+    assert_eq!(io.key.get(), Some(8));
+}
+
+/// A record the storage refuses to clear keeps the request pending: KWin has the desktop's value back, but the
+/// record stays on file until the storage drops it.
+#[test]
+fn kwin_sync_keeps_the_record_when_the_storage_refuses_to_clear_it() {
+    use super::{KwinOutcome, kwin_sync};
+    let mut io = FakeKwin::new(Some(8));
+    let started = kwin_sync(None, Some(4), &io);
+    io.durable_clear = false;
+    let stuck = kwin_sync(started.original, None, &io);
+    assert_eq!(stuck, KwinOutcome { available: true, in_force: Some(8), original: Some(Some(8)), reconciled: false });
+    assert_eq!(io.record(), Some(Some(8)));
+    io.durable_clear = true;
+    let retried = kwin_sync(stuck.original, None, &io);
+    assert_eq!(retried, KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
+    assert_eq!(io.record(), None);
+}
+
+/// The blur controls (`show_glass_menu`, `step_glass_blur`) exist only while KWin's blur effect answered — with a
+/// confirmed strength, KWin's default is no base to step from; and when it has answered, the strength they show is
+/// the confirmed read-back.
 #[test]
 fn kwin_blur_controls_answer_only_with_an_answering_blur_effect() {
     use super::KwinDesktop;
@@ -754,34 +799,65 @@ fn kwin_blur_controls_answer_only_with_an_answering_blur_effect() {
     desktop.available = Some(false);
     assert!(!desktop.adjustable());
     desktop.available = Some(true);
+    assert!(!desktop.adjustable(), "no confirmed strength: the controls stay hidden");
     desktop.in_force = Some(6);
     assert!(desktop.adjustable());
     assert_eq!(desktop.strength(), 6);
 }
 
-/// A workspace's own theme settings draw glass, but they do not take over KWin's blur: only the user's settings do.
+/// A queued sync rechecks the desktop before its snapshot: no work once KWin confirmed the request, none when the
+/// retries (`KWIN_BLUR_ATTEMPTS`) are spent, and otherwise the saved value, the request and the storage that takes
+/// the record.
 #[test]
-fn a_workspaces_theme_or_customizations_do_not_take_the_desktop_blur() {
+fn kwin_desktop_snapshot_stops_when_reconciled_or_out_of_attempts() {
+    use super::{KWIN_BLUR_ATTEMPTS, KwinDesktop};
+    let mut desktop = KwinDesktop::default();
+    assert!(desktop.snapshot().is_none(), "no profile storage, nothing to sync against");
+    let storage = std::sync::Arc::new(Mutex::new(storage::Storage::in_memory()));
+    desktop.profile_storage = Some(storage.clone());
+    let (original, want, record_storage) = desktop.snapshot().expect("a pending sync");
+    assert_eq!((original, want), (None, None));
+    assert!(std::sync::Arc::ptr_eq(&record_storage, &storage), "the profile storage takes the record");
+    desktop.reconciled = true;
+    assert!(desktop.snapshot().is_none(), "KWin confirmed the request: nothing to do");
+    desktop.reconciled = false;
+    desktop.attempts = KWIN_BLUR_ATTEMPTS;
+    assert!(desktop.snapshot().is_none(), "the retries are spent: nothing to do");
+    desktop.attempts = KWIN_BLUR_ATTEMPTS - 1;
+    assert!(desktop.snapshot().is_some());
+}
+
+/// A workspace's own theme or shell colour draws glass, but it does not take over KWin's blur: only the user's
+/// settings do. A workspace customization of any other colour changes nothing — not the glass, and not the user's
+/// request.
+#[test]
+fn a_workspaces_theme_or_shell_colour_does_not_take_the_desktop_blur() {
     use config::workspace::Workspace;
     let dir = std::env::temp_dir().join(format!("code-gpui-themes-workspace-glass-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
     std::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
+    let load = || Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(Workspace::folder(dir.join("folder"))));
     let registry = Registry::with_extensions(&[]);
     let user = Settings::load(registry.clone(), dir.join("User"), None);
     assert!(!super::glass_from_workspace(&user));
-    let workspace = Settings::load(registry, dir.join("User"), Some(Workspace::folder(dir.join("folder"))));
     // Before the workspace sets anything, it decides nothing.
-    assert!(!super::glass_from_workspace(&workspace));
-    std::fs::write(dir.join("folder/.vscode/settings.json"), r##"{ "workbench.colorCustomizations": { "editor.background": "#101010B0" } }"##).unwrap();
-    let workspace = Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(Workspace::folder(dir.join("folder"))));
-    assert!(super::glass_from_workspace(&workspace));
+    assert!(!super::glass_from_workspace(&load()));
+    let workspace_settings = dir.join("folder/.vscode/settings.json");
+    std::fs::write(&workspace_settings, r##"{ "workbench.colorCustomizations": { "editor.background": "#101010B0" } }"##).unwrap();
+    assert!(!super::glass_from_workspace(&load()), "an unrelated colour customization is not the workspace asking for glass");
+    std::fs::write(&workspace_settings, r##"{ "workbench.colorCustomizations": { "modernUI.shellBackground": "#0E1116A6" } }"##).unwrap();
+    assert!(super::glass_from_workspace(&load()), "a workspace's own shell colour asks for glass");
+    std::fs::write(&workspace_settings, r#"{ "workbench.colorTheme": "Dark Modern" }"#).unwrap();
+    assert!(super::glass_from_workspace(&load()), "a workspace's own theme decides the look");
     let _ = std::fs::remove_dir_all(dir);
 }
 
 
 /// The glass button's action bar is forgotten with the title bar's toolbars on every rebuild: prepaint appends a
-/// `DrawnItem` per draw, so a bar that was never cleared piled up stale entries and bounds frame after frame.
+/// `DrawnItem` per draw, so a bar that was never cleared piled up stale entries and bounds frame after frame. macOS
+/// draws no custom title bar left (`title_bar`), so the button never registers there: the test runs where it does.
+#[cfg(not(target_os = "macos"))]
 #[gpui::test]
 fn the_glass_button_action_bar_holds_one_item_after_repeated_draws(cx: &mut TestAppContext) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();

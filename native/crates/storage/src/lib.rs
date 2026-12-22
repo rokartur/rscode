@@ -137,6 +137,20 @@ impl Storage {
         }
     }
 
+    /// `set`, answering whether the storage file holds the value: a storage with no database (in-memory), an
+    /// in-memory fallback, and a write that failed and is only queued all count as not saved.
+    pub fn set_durable(&mut self, key: &str, value: String) -> bool {
+        self.set(key, value);
+        self.connection.is_some() && !self.in_memory_fallback && !self.pending_writes.contains_key(key)
+    }
+
+    /// `delete`, answering whether the storage file dropped the item (`false` without a database, on an in-memory
+    /// fallback or a queued failed delete).
+    pub fn delete_durable(&mut self, key: &str) -> bool {
+        self.delete(key);
+        self.connection.is_some() && !self.in_memory_fallback && !self.pending_writes.contains_key(key)
+    }
+
     /// The database file; `None` for a storage in memory.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
@@ -902,5 +916,21 @@ mod tests {
 
         assert_eq!(fs::read(&path).unwrap(), b"This is now a broken DB");
         assert_eq!(read_file_items(&backup_path(&path)), expected_sample_map());
+    }
+
+    /// `set_durable` / `delete_durable`: a storage in memory reports its items as not saved; the database file
+    /// reports them as saved (and the file holds them).
+    #[test]
+    fn durable_writes_report_whether_the_file_holds_them() {
+        let mut memory = Storage::in_memory();
+        assert!(!memory.set_durable("key", "value".into()), "in memory, nothing is durable");
+        assert!(!memory.delete_durable("key"));
+        let dir = test_dir("durable");
+        let mut storage = Storage::open(&dir.join("storage.db"));
+        assert!(storage.set_durable("key", "value".into()));
+        assert_eq!(storage.stored_items().get("key").map(String::as_str), Some("value"));
+        assert!(storage.delete_durable("key"));
+        assert_eq!(storage.stored_items().get("key"), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

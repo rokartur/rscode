@@ -359,8 +359,6 @@ pub struct Workbench {
     /// Whether the window was given the `Blurred` background on the last draw (`Theme::glass`): `render` compares it
     /// with the theme at hand, since a customization or the theme picker can turn the glass on or off after opening.
     window_glass: bool,
-    /// The last KWin blur reconciliation this window queued (`themes::sync_kwin_blur`): the next one awaits it.
-    kwin_queue: Option<Task<()>>,
     /// The contributed color themes the theme picker offers.
     pub color_themes: Vec<ColorThemeEntry>,
     /// The extensions the host runs, whose contributions the workbench reads.
@@ -891,7 +889,6 @@ impl Workbench {
         let mut workbench = Workbench {
             theme,
             window_glass,
-            kwin_queue: None,
             color_themes: Vec::new(),
             extensions: Vec::new(),
             app_root,
@@ -1344,7 +1341,9 @@ impl Workbench {
             async {}
         })
         .detach();
-        cx.on_release(|workbench, cx| {
+        let kwin_window = cx.entity().downgrade();
+        cx.on_release(move |workbench, cx| {
+            workbench.release_kwin_blur(&kwin_window, cx);
             workbench.extension_locks.dispose(cx);
             workbench.flush_environment_collections();
             workbench.store_explorer_view_state();
