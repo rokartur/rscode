@@ -442,6 +442,56 @@ fn the_result_and_base_mark_their_diffs(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// The action rows and range blocks are part of their code editor: under its sticky scroll, cut at its edges and, as
+/// blockDecorations.ts lays them out, short of its vertical scrollbar.
+#[gpui::test]
+fn the_overlays_stay_inside_their_code_editor(cx: &mut TestAppContext) {
+    let (dir, workbench, _receiver, cx) = workbench_in("merge-overlays", cx);
+    let base: Vec<String> = std::iter::once("top".to_string()).chain((1..200).map(|line| format!("    line {line}"))).chain(["end".to_string()]).collect();
+    for (file, changed) in [("base.txt", None), ("incoming.txt", Some("    incoming")), ("current.txt", Some("    current")), ("result.txt", None)] {
+        let mut lines = base.clone();
+        if let Some(changed) = changed {
+            lines[60] = changed.to_string();
+        }
+        std::fs::write(dir.join(file), lines.join("\n")).unwrap();
+    }
+    open_with_keybindings(&workbench, &dir, cx);
+    // The focused editor folds, and its folding regions are what sticks.
+    workbench.update_in(cx, |workbench, window, cx| {
+        let input1 = workbench.editors.active_merge().unwrap().input_editors[0].as_ref().unwrap().model_id;
+        workbench.focus_code_editor(input1, window, cx);
+    });
+    cx.executor().advance_clock(std::time::Duration::from_millis(1000));
+    cx.run_until_parked();
+    let click_link_at = |cx: &mut VisualTestContext, y: gpui::Pixels| {
+        let row = cx.debug_bounds("merge-input1-action-row-0").unwrap();
+        workbench.update(cx, |workbench, cx| {
+            let viewport = workbench.editors.viewport;
+            let input = workbench.editors.active_merge_mut().unwrap().input_editors[0].as_mut().unwrap();
+            input.set_scroll(input.scroll.top + f32::from(row.origin.y - y), 0., viewport);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let row = cx.debug_bounds("merge-input1-action-row-0").unwrap();
+        let stuck = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().sticky_scroll_state(workbench.editors.viewport).start_line_numbers);
+        assert_eq!(stuck, [1], "the line above the conflict sticks");
+        cx.simulate_click(gpui::point(row.origin.x + gpui::px(10.), row.center().y), gpui::Modifiers::default());
+        cx.run_until_parked();
+        unhandled_after_frame(&workbench, cx)
+    };
+
+    let block = cx.debug_bounds("merge-result-action-block-0").unwrap();
+    let model_id = workbench.read_with(cx, |workbench, _| workbench.merge_result().unwrap().model_id);
+    let ruler = cx.debug_bounds(format!("overview-ruler-{model_id}").leak()).unwrap();
+    assert!(block.right() <= ruler.left(), "the block ends before the scrollbar: {block:?} {ruler:?}");
+
+    let pane = cx.debug_bounds("merge-input1-gutter").unwrap();
+    assert_eq!(click_link_at(cx, pane.bottom() + gpui::px(4.)), 1, "a row below its editor takes no click");
+    assert_eq!(click_link_at(cx, pane.top()), 1, "a row under the sticky scroll takes no click");
+    assert_eq!(click_link_at(cx, pane.top() + gpui::px(100.)), 0, "a row in view accepts its input");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Opens the merge editor of the files in `dir` with the default keybindings and the result focused.
 fn open_with_keybindings(workbench: &gpui::Entity<Workbench>, dir: &Path, cx: &mut VisualTestContext) {
     let args = json!({ "base": file_uri(&dir.join("base.txt")), "input1": { "uri": file_uri(&dir.join("incoming.txt")) }, "input2": { "uri": file_uri(&dir.join("current.txt")) }, "output": file_uri(&dir.join("result.txt")) });
