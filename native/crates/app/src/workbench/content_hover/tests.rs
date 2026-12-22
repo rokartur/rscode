@@ -80,18 +80,18 @@ fn the_mouse_over_another_groups_editor_shows_its_hover(cx: &mut TestAppContext)
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// contentHoverController.ts's mouse listeners go with their editor (`dispose`). Here the listener another group's
-/// editor saved in the last frame still runs for a move that comes before the next frame, after that editor closed:
-/// the move does nothing, and the hover it showed goes with the next frame (#1501).
-#[gpui::test]
-fn a_move_for_an_editor_closed_since_the_last_frame_does_nothing(cx: &mut TestAppContext) {
+/// A window with `a.txt` (`café`) split into two groups and drawn, the right one focused: the workspace folder to
+/// remove, the left group, its editor's model id, the window point on its `é` and the character width. The left
+/// editor is unfocused, so its frame saves its own mouse-move listener. `close_right` closes the right group's
+/// editor first, so the left one holds the model alone.
+fn split_window<'a>(cx: &'a mut TestAppContext, name: &str, close_right: bool) -> (gpui::Entity<Workbench>, &'a mut gpui::VisualTestContext, std::path::PathBuf, u32, u32, gpui::Point<gpui::Pixels>, f32) {
     let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
     let themes = exthost::scan::scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap();
     let theme = crate::theme::load_theme(&[themes], "Dark Modern").unwrap();
-    let dir = std::env::temp_dir().join(format!("rscode-hover-closed-editor-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rscode-hover-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("User")).unwrap();
-    // `nonBasicASCII` highlights the `é`, so a move over it shows a hover. The emptied group stays, so its
+    // `nonBasicASCII` highlights the `é`, so a move over it shows a hover. An emptied group stays, so its
     // listener runs into the editor that is gone, not into a group that is gone.
     std::fs::write(dir.join("User/settings.json"), r#"{ "editor.unicodeHighlight.nonBasicASCII": true, "workbench.editor.closeEmptyGroups": false }"#).unwrap();
     let file = dir.join("a.txt");
@@ -103,9 +103,13 @@ fn a_move_for_an_editor_closed_since_the_last_frame_does_nothing(cx: &mut TestAp
         workbench
     });
     workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.splitEditor", vec![], window, cx)));
+    if close_right {
+        workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.closeActiveEditor", Vec::new(), window, cx)));
+    }
     cx.run_until_parked();
     let (left, left_id) = workbench.update(cx, |workbench, _| {
         let left = workbench.groups_in_grid_order()[0];
+        assert_ne!(workbench.editors.id, left, "the right group is focused");
         (left, workbench.with_group(left, |workbench| workbench.editors.active().unwrap().model_id))
     });
     cx.update(|window, _| window.refresh());
@@ -118,6 +122,15 @@ fn a_move_for_an_editor_closed_since_the_last_frame_does_nothing(cx: &mut TestAp
     });
     let bounds = cx.debug_bounds(format!("text-area-{left_id}").leak()).unwrap();
     let on_char = bounds.origin + point(gpui::px(content_left + 3.25 * char_width), gpui::px(line_height / 2.));
+    (workbench, cx, dir, left, left_id, on_char, char_width)
+}
+
+/// contentHoverController.ts's mouse listeners go with their editor (`dispose`). Here the listener another group's
+/// editor saved in the last frame still runs for a move that comes before the next frame, after that editor closed:
+/// the move does nothing, and the hover it showed goes with the next frame (#1501).
+#[gpui::test]
+fn a_move_for_an_editor_closed_since_the_last_frame_does_nothing(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, left, left_id, on_char, char_width) = split_window(cx, "closed-editor", false);
     let modifiers = gpui::Modifiers::default();
     // The listener is there: a move over the `é` shows the left editor's hover.
     cx.simulate_mouse_move(on_char, None, modifiers);
@@ -138,6 +151,32 @@ fn a_move_for_an_editor_closed_since_the_last_frame_does_nothing(cx: &mut TestAp
         assert!(workbench.with_group(left, |workbench| workbench.editors.active().is_none()), "the left editor closed and its group stayed");
         assert!(workbench.content_hover.shown.is_none() && workbench.content_hover.operation.is_none(), "the closed editor's hover goes with the next frame");
     });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// textModelResolverService.ts keeps the model of a closed editor the extension host still references (`models`),
+/// but no editor shows it any more: the move that reaches its last frame's listener still does nothing (#1501).
+#[gpui::test]
+fn a_move_for_a_closed_editor_whose_model_the_host_keeps_does_nothing(cx: &mut TestAppContext) {
+    let (workbench, cx, dir, left, left_id, on_char, char_width) = split_window(cx, "kept-model", true);
+    let modifiers = gpui::Modifiers::default();
+    // The listener is there: a move over the `é` reaches the left editor's hover.
+    cx.simulate_mouse_move(on_char, None, modifiers);
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.content_hover.last_move.map(|mouse| mouse.position), Some(on_char.map(f32::from))));
+    // No new frame, and hence no new mouse listeners, between the close and the move.
+    let moved = point(on_char.x + gpui::px(char_width / 4.), on_char.y);
+    cx.update(|window, cx| {
+        workbench.update(cx, |workbench, cx| {
+            workbench.with_group(left, |workbench| {
+                workbench.editors.code_editor_mut(left_id).unwrap().text_model_mut().add_host_reference(std::time::Instant::now());
+                drop(workbench.execute_command("workbench.action.closeActiveEditor", Vec::new(), window, cx));
+                assert!(workbench.editors.active().is_none(), "the left editor closed");
+                assert!(workbench.editors.models.iter().any(|model| model.model_id == left_id), "the host still references its model");
+            });
+        });
+        window.dispatch_event(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: moved, pressed_button: None, modifiers }), cx);
+    });
+    workbench.read_with(cx, |workbench, _| assert_eq!(workbench.content_hover.last_move.map(|mouse| mouse.position), Some(on_char.map(f32::from)), "the move does not reach the hover"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

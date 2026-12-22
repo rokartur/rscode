@@ -327,9 +327,9 @@ impl Workbench {
             return;
         };
         // The listener the editor's last frame saved runs until the next frame: an editor closed since then has no
-        // listeners upstream, so its move does nothing (#1501). Checked before `with_code_editor`, which would park an
-        // area for it.
-        if self.editors.editor_by_id(model_id).is_none() {
+        // listeners upstream, so its move does nothing (#1501). Its model is gone, or stays in `models` while the host
+        // references it, where no editor shows it. Checked before `with_code_editor`, which would park an area for it.
+        if self.editors.editor_by_id(model_id).is_none() || self.editors.models.iter().any(|model| model.model_id == model_id) {
             return;
         }
         self.with_code_editor(model_id, |workbench| {
