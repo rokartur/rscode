@@ -360,7 +360,7 @@ pub struct Workbench {
     /// The opened folder; `None` is the empty window.
     pub folder: Option<FileTree>,
     pub languages: Languages,
-    workbench_font: std::cell::OnceCell<Option<gpui::Font>>,
+    workbench_font: std::cell::OnceCell<gpui::Font>,
     /// `None` draws files without icons, as `workbench.iconTheme: null` does.
     pub file_icons: Option<FileIconTheme>,
     /// `None` is the Default product icon theme: the codicons.

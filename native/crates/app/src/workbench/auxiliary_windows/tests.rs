@@ -65,18 +65,30 @@ fn editor_window(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext
 #[cfg(target_os = "macos")]
 #[gpui::test]
 fn both_windows_measure_text_with_the_current_workbench_font(cx: &mut TestAppContext) {
-    let (_dir, workbench, cx) = workbench_with("font", &["a.txt", "b.txt"], cx);
+    use gpui::{FontFallbacks, TextStyle, px};
+
+    let mut app = TestAppContext::build_with_text_system(cx.dispatcher.clone(), cx.test_function_name(), gpui_platform::current_text_system());
+    let (_dir, workbench, cx) = workbench_with_settings("font", &["iiiiii.txt", "iiiiiii.txt"], r#"{ "window.commandCenter": false }"#, &mut app);
     run(&workbench, "workbench.action.moveEditorToNewWindow", cx);
     let windows = [cx.update(|window, _| window.window_handle()), editor_window(&workbench, cx)];
-    for (setting, expected) in [("Menlo", "Menlo"), ("", ".SystemUIFont")] {
+    let custom = TextStyle { font_family: "Menlo".into(), font_fallbacks: Some(FontFallbacks::from_fonts(vec!["Zapf Dingbats".into()])), ..Default::default() };
+    for (setting, expected) in [("Menlo, Zapf Dingbats", custom), ("", TextStyle::default())] {
         let request = serde_json::json!({ "target": 2, "key": "workbench.fontFamily", "value": setting });
         workbench.update(cx, |workbench, cx| workbench.update_configuration(&request, cx).unwrap());
         cx.run_until_parked();
         for window in windows {
-            let family = window.update(cx, |_, window, _| window.text_style().font_family).unwrap();
-            assert_eq!(family.as_ref(), expected);
+            let mut view = VisualTestContext::from_window(window, cx);
+            view.update(|window, _| assert_eq!(window.text_style().font(), expected.font()));
+            if cfg!(debug_assertions) {
+                let title = view.window_title().unwrap();
+                let run = expected.to_run(title.len());
+                let width = view.update(|window, _| window.text_system().shape_line(title.into(), px(12.), &[run], None).width);
+                let drawn = view.debug_bounds("window-title").unwrap().size.width;
+                assert!((drawn - width).abs() <= px(1.), "{setting}: title measured {drawn:?}, expected {width:?}");
+            }
         }
     }
+    app.quit();
 }
 
 #[gpui::test]
