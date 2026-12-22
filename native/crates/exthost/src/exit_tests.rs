@@ -174,7 +174,7 @@ fn quit_reaps_hosts_paused_during_startup() {
         assert!(start.join().unwrap().is_err(), "shutdown cancels the startup");
         assert!(!alive(pid), "the session reaped its paused host");
         assert_eq!(read(&dir, "pid.editor"), std::process::id().to_string());
-        assert_eq!(PathBuf::from(read(&dir, "pid.exec")), std::env::current_exe().unwrap());
+        assert_eq!(read(&dir, "pid.exec"), std::env::current_exe().unwrap().to_string_lossy());
         std::fs::remove_dir_all(&dir).unwrap();
         return;
     }
