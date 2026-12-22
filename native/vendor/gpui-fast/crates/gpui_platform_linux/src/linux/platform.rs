@@ -551,6 +551,10 @@ impl LinuxPlatform {
 
 impl Drop for LinuxPlatform {
     fn drop(&mut self) {
+        // The shared GPU context holds objects Mesa's Wayland WSI keeps on the display connection; release it
+        // before the connection closes, as a switch to headless does in `apply_pending_mode`.
+        #[cfg(any(feature = "wayland", feature = "x11"))]
+        gpui_renderer_wgpu::release_gpu_context();
         self.replace_connection(DisplayConnection::Headless(HeadlessConnection::new()));
         #[cfg(feature = "x11")]
         crate::linux::wait_for_clipboard_handovers();

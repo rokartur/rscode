@@ -1077,6 +1077,17 @@ pub struct App {
     _ref_counts: Arc<RwLock<EntityRefCounts>>,
 }
 
+impl Drop for App {
+    fn drop(&mut self) {
+        // Drop windows before the platform closes the display connection: a Wayland window's renderer releases
+        // its Vulkan swapchain through that connection. An orderly quit clears windows in `shutdown`; a panic
+        // that unwinds out of the event loop does not (rscode#1529).
+        self.windows.clear();
+        self.window_handles.clear();
+        self.platform_owned_drag = None;
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct WindowUpdateEntry {
     window_id: WindowId,
