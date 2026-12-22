@@ -436,11 +436,36 @@ struct WithPopover {
 
 impl Render for WithPopover {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().child(
+        div().font_family("Popover").child(
             self.row
                 .clone()
                 .cached(StyleRefinement::default().w(px(100.)).h(px(20.))),
         )
+    }
+}
+
+#[test]
+fn reusing_a_popover_preserves_the_current_window_font() {
+    let mut cx = TestAppContext::single();
+    let builds = Rc::new(Cell::new(0));
+    let window = cx.add_window(|window, cx| {
+        window.set_default_font(crate::font("Old"));
+        WithPopover {
+            row: cx.new(|_| PopoverRow {
+                builds: builds.clone(),
+            }),
+        }
+    });
+
+    for family in ["Old", "New", "New"] {
+        window.update(&mut cx, |_, _, cx| cx.notify()).unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.set_default_font(crate::font(family));
+            window.draw(cx).clear(cx);
+            assert_eq!(builds.get(), 1, "the cached popover must be reused");
+            assert_eq!(window.text_style().font_family.as_ref(), family);
+        })
+        .unwrap();
     }
 }
 

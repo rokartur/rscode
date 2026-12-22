@@ -46,6 +46,24 @@ impl Clone for TextStyleStack {
 }
 
 impl TextStyleStack {
+    /// A reused draw may inherit an older base font than the window now has.
+    pub(crate) fn restore_deferred(&mut self, saved: &Self) {
+        self.refinements.clone_from(&saved.refinements);
+        let styles = self.resolved.get_mut();
+        let old = saved.resolved.borrow();
+        let same_base = match (&styles[0], &old[0]) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if same_base {
+            styles.clone_from(&old);
+        } else {
+            styles.truncate(1);
+            styles.resize(old.len(), None);
+        }
+    }
+
     pub(crate) fn push(&mut self, refinement: TextStyleRefinement) {
         self.refinements.push(refinement);
         self.resolved.get_mut().push(None);
