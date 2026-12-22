@@ -161,13 +161,14 @@ impl Storage {
     }
 
     /// The item the storage file holds, read back from the database: the cached value only while the database holds
-    /// it (not an in-memory fallback, and no queued write or delete for the key). A value `set_durable` did not
-    /// acknowledge is not one, and another window's delete cannot be revived from a stale cache.
-    pub fn get_durable(&mut self, key: &str) -> Option<&str> {
+    /// it (not an in-memory fallback, and no queued write or delete for the key). `Err` when the database could not
+    /// be read — a failed read is not an absent item; the cache stays as it was, so the caller can retry instead of
+    /// trusting a value the file may no longer hold.
+    pub fn get_durable(&mut self, key: &str) -> Result<Option<&str>, ()> {
         if self.connection.is_none() || self.in_memory_fallback || self.pending_writes.contains_key(key) {
-            return None;
+            return Ok(None);
         }
-        let result = stored_item(self.connection.as_ref()?, key);
+        let result = stored_item(self.connection.as_ref().expect("a connection"), key);
         match self.check(result, "getDurable()") {
             Some(Some(value)) => {
                 self.items.insert(key.to_owned(), value);
@@ -175,10 +176,9 @@ impl Storage {
             Some(None) => {
                 self.items.remove(key);
             }
-            // A read that failed leaves the cache as it was: the record is not proven gone.
-            None => {}
+            None => return Err(()),
         }
-        self.get(key)
+        Ok(self.get(key))
     }
 
     /// The database file; `None` for a storage in memory.
@@ -960,31 +960,38 @@ mod tests {
     fn durable_writes_report_whether_the_file_holds_them() {
         let mut memory = Storage::in_memory();
         assert!(!memory.set_durable("key", "value".into()), "in memory, nothing is durable");
-        assert_eq!(memory.get_durable("key"), None, "the cached value of an unacknowledged write is no durable item");
+        assert_eq!(memory.get_durable("key"), Ok(None), "the cached value of an unacknowledged write is no durable item");
         assert!(!memory.delete_durable("key"));
         let dir = test_dir("durable");
         let mut storage = Storage::open(&dir.join("storage.db"));
         assert!(storage.set_durable("key", "value".into()));
-        assert_eq!(storage.get_durable("key"), Some("value"));
+        assert_eq!(storage.get_durable("key"), Ok(Some("value")));
         assert_eq!(storage.stored_items().get("key").map(String::as_str), Some("value"));
         assert!(storage.delete_durable("key"));
-        assert_eq!(storage.get_durable("key"), None);
+        assert_eq!(storage.get_durable("key"), Ok(None));
         assert_eq!(storage.stored_items().get("key"), None);
         let _ = fs::remove_dir_all(&dir);
     }
 
     /// The durable read goes to the database: a record another window cleared cannot come back from this window's
-    /// stale cache.
+    /// stale cache, and a read the database lock refused is an error, not a stale answer — once the lock is gone the
+    /// empty database reads as absent.
     #[test]
     fn get_durable_reads_the_database_past_a_stale_cache() {
         let dir = test_dir("durable-stale");
         let path = dir.join("storage.db");
         let mut first = Storage::open(&path);
         assert!(first.set_durable("key", "8".into()));
-        let mut second = Storage::open(&path);
-        assert_eq!(second.get_durable("key"), Some("8"), "the second opener sees the record");
+        let mut second = Storage::open_with_busy_timeout(&path, Duration::from_millis(50));
+        assert_eq!(second.get_durable("key"), Ok(Some("8")), "the second opener sees the record");
         assert!(first.delete_durable("key"));
-        assert_eq!(second.get_durable("key"), None, "the cleared record does not come back from the cache");
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert_eq!(second.get_durable("key"), Err(()), "a locked read fails instead of trusting the stale cache");
+        assert_eq!(second.get("key"), Some("8"), "the failed read leaves the cache as it was");
+        blocker.execute_batch("COMMIT").unwrap();
+        drop(blocker);
+        assert_eq!(second.get_durable("key"), Ok(None), "the released lock reads the empty database as absent, not the stale cache");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1001,9 +1008,9 @@ mod tests {
 
         assert!(!storage.set_durable("blocked", "value".into()), "the lock refuses the write");
         assert_eq!(storage.get("blocked"), Some("value"), "the cache holds what the file does not");
-        assert_eq!(storage.get_durable("blocked"), None, "a queued write is not a durable item");
+        assert_eq!(storage.get_durable("blocked"), Ok(None), "a queued write is not a durable item");
         assert!(!storage.delete_durable("foo"));
-        assert_eq!(storage.get_durable("foo"), None, "a queued delete is not a durable drop");
+        assert_eq!(storage.get_durable("foo"), Ok(None), "a queued delete is not a durable drop");
         assert_eq!(storage.pending_writes.len(), 2);
 
         blocker.execute_batch("COMMIT").unwrap();
@@ -1011,8 +1018,8 @@ mod tests {
         assert!(storage.set_durable("blocked", "value".into()), "the retry flushes the queued write");
         assert!(storage.pending_writes.is_empty());
         assert!(storage.delete_durable("foo"), "the retry flushes the queued delete");
-        assert_eq!(storage.get_durable("blocked"), Some("value"));
-        assert_eq!(storage.get_durable("foo"), None);
+        assert_eq!(storage.get_durable("blocked"), Ok(Some("value")));
+        assert_eq!(storage.get_durable("foo"), Ok(None));
         assert_eq!(read_item(&path, "blocked").as_deref(), Some("value"));
         assert_eq!(read_item(&path, "foo"), None);
         let _ = fs::remove_dir_all(&dir);

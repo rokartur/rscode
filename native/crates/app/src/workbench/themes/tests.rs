@@ -750,7 +750,7 @@ fn a_disk_only_strength_is_not_exposed_as_confirmed() {
     let mut desktop = KwinDesktop::default();
     desktop.available = Some(true);
     desktop.in_force = Some(8);
-    let (_, _) = desktop.complete(0, outcome, storage);
+    let (_, _) = desktop.complete(0, Some(outcome), storage);
     assert!(!desktop.adjustable(), "the blur controls hide the unconfirmed strength");
     assert_eq!(desktop.strength(), super::KWIN_BLUR_DEFAULT);
 }
@@ -783,9 +783,10 @@ fn kwin_sync_refuses_the_override_when_the_record_is_not_durable() {
     use super::{KwinOutcome, kwin_sync};
     let mut io = FakeKwin::new(Some(8));
     io.durable_save = false;
-    assert_eq!(kwin_sync(None, Some(4), &io), KwinOutcome { available: true, in_force: None, original: None, reconciled: false });
+    assert_eq!(kwin_sync(None, Some(4), &io), KwinOutcome { available: true, in_force: None, original: Some(Some(8)), reconciled: false });
     assert!(io.writes.borrow().is_empty(), "no override without a durable record");
     assert_eq!(io.key.get(), Some(8));
+    assert_eq!(io.record(), None, "and nothing on record");
 }
 
 /// A record the storage refuses to clear keeps the request pending: KWin has the desktop's value back, but the
@@ -803,6 +804,25 @@ fn kwin_sync_keeps_the_record_when_the_storage_refuses_to_clear_it() {
     let retried = kwin_sync(stuck.original, None, &io);
     assert_eq!(retried, KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
     assert_eq!(io.record(), None);
+}
+
+/// A new override after a restore whose record clear failed is recorded again before KWin is written: the storage's
+/// queued delete cannot later replay over the record and leave the renewed override with no baseline.
+#[test]
+fn kwin_sync_records_the_original_again_when_an_override_is_renewed() {
+    use super::{KwinOutcome, kwin_sync};
+    let mut io = FakeKwin::new(Some(8));
+    let started = kwin_sync(None, Some(4), &io);
+    io.durable_clear = false;
+    let stuck = kwin_sync(started.original, None, &io);
+    assert_eq!(stuck.original, Some(Some(8)), "the restore could not clear the record");
+    io.durable_clear = true;
+    io.ops.borrow_mut().clear();
+    let renewed = kwin_sync(stuck.original, Some(6), &io);
+    assert_eq!(renewed, KwinOutcome { available: true, in_force: Some(6), original: Some(Some(8)), reconciled: true });
+    assert_eq!(&io.ops.borrow()[..2], ["save", "write"], "the record is written again before the renewed override");
+    assert_eq!(io.record(), Some(Some(8)));
+    assert_eq!(io.key.get(), Some(6));
 }
 
 /// The blur controls (`show_glass_menu`, `step_glass_blur`) exist only while KWin's blur effect answered — with a
@@ -866,6 +886,10 @@ fn a_workspaces_theme_or_shell_colour_does_not_take_the_desktop_blur() {
     let workspace_settings = dir.join("folder/.vscode/settings.json");
     std::fs::write(&workspace_settings, r##"{ "workbench.colorCustomizations": { "editor.background": "#101010B0" } }"##).unwrap();
     assert!(!glass_from_workspace(&load(), host, "Dark Modern"), "an unrelated colour customization is not the workspace asking for glass");
+    std::fs::write(&workspace_settings, r##"{ "workbench.colorCustomizations": { "modernUI.shellBackground": null } }"##).unwrap();
+    assert!(!glass_from_workspace(&load(), host, "Dark Modern"), "a shell entry the theme merger ignores (null) is not the workspace choosing glass");
+    std::fs::write(&workspace_settings, r##"{ "workbench.colorCustomizations": { "[Dark Modern]": { "modernUI.shellBackground": null } } }"##).unwrap();
+    assert!(!glass_from_workspace(&load(), host, "Dark Modern"), "nor is an ignored shell entry in the rendered theme's block");
     std::fs::write(&workspace_settings, r##"{ "workbench.colorCustomizations": { "modernUI.shellBackground": "#0E1116A6" } }"##).unwrap();
     assert!(glass_from_workspace(&load(), host, "Dark Modern"), "a workspace's own shell colour asks for glass");
     // A theme-scoped block counts only for the theme it names (multi-id and wildcard scopes as in theme customization).
@@ -951,7 +975,7 @@ fn a_finished_sync_only_confirms_the_request_it_processed() {
     desktop.requested = Some(None);
     desktop.generation += 1;
     let outcome = KwinOutcome { available: true, in_force: Some(4), original: Some(Some(8)), reconciled: true };
-    let (retry, rerun) = desktop.complete(generation, outcome, record_storage);
+    let (retry, rerun) = desktop.complete(generation, Some(outcome), record_storage);
     assert!(retry.is_none());
     assert!(rerun, "the new request runs next");
     assert!(!desktop.reconciled, "the old outcome does not confirm the new request");
@@ -959,7 +983,7 @@ fn a_finished_sync_only_confirms_the_request_it_processed() {
     let (original, want, _, next_generation) = desktop.snapshot().expect("the withdrawal stays pending");
     assert_eq!((original, want), (Some(Some(8)), None));
     assert_ne!(next_generation, generation);
-    let (retry, rerun) = desktop.complete(next_generation, KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true }, storage);
+    let (retry, rerun) = desktop.complete(next_generation, Some(KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true }), storage);
     assert!(retry.is_none() && !rerun);
     assert!(desktop.reconciled);
     assert!(desktop.settled());
@@ -975,7 +999,7 @@ fn an_unconfirmed_sync_clears_the_strength_in_force() {
     desktop.available = Some(true);
     desktop.in_force = Some(4);
     assert!(desktop.adjustable());
-    let (retry, rerun) = desktop.complete(0, KwinOutcome { available: true, in_force: None, original: Some(Some(8)), reconciled: false }, storage);
+    let (retry, rerun) = desktop.complete(0, Some(KwinOutcome { available: true, in_force: None, original: Some(Some(8)), reconciled: false }), storage);
     assert!(retry.is_some() && !rerun);
     assert_eq!(desktop.in_force, None, "the unconfirmed sync leaves no strength to step from");
     assert!(!desktop.adjustable());
@@ -985,34 +1009,39 @@ fn an_unconfirmed_sync_clears_the_strength_in_force() {
 /// `save_original` instead of trusting the cache and writing the override.
 #[test]
 fn a_cached_record_the_storage_did_not_acknowledge_is_no_recovery_record() {
-    use super::{KWIN_BLUR_ORIGINAL_KEY, KwinDesktop};
+    use super::{KWIN_BLUR_ORIGINAL_KEY, KwinDesktop, read_record};
     let storage = std::sync::Arc::new(Mutex::new(storage::Storage::in_memory()));
     storage.lock().unwrap().set(KWIN_BLUR_ORIGINAL_KEY, "8".into());
+    assert_eq!(read_record(&storage), Ok(None), "a value only in memory is not a recovery record");
     let mut desktop = KwinDesktop::default();
-    desktop.load(&storage);
-    assert_eq!(desktop.original, None, "a value only in memory is not a recovery record");
     desktop.application_storage = Some(storage.clone());
     desktop.requested = Some(Some(4));
     let (original, _, _, _) = desktop.snapshot().expect("still pending");
     assert_eq!(original, None, "the next sync asks for a durable record again");
 }
 
-/// A recovery record that is durably saved reopens a request that had already settled without one, so `snapshot`
-/// restores the desktop's saved value instead of skipping the sync.
+/// The desktop worker reads the recovery record itself (`read_record`), off the GPUI thread: a durable record is what
+/// the next sync restores from, a record that cannot be read is no record (the sync is skipped, not run on an
+/// unknown baseline), and a value that is no record at all is an error rather than an absent record.
 #[test]
-fn loading_a_recovery_record_reopens_reconciliation() {
-    use super::{KWIN_BLUR_ORIGINAL_KEY, KwinDesktop};
-    let dir = std::env::temp_dir().join(format!("code-gpui-themes-reopen-{}", std::process::id()));
+fn the_worker_reads_the_recovery_record_before_syncing() {
+    use super::{KWIN_BLUR_ORIGINAL_KEY, KwinOutcome, kwin_sync, read_record};
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-worker-read-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut storage = storage::Storage::open(&dir.join("storage.db"));
     assert!(storage.set_durable(KWIN_BLUR_ORIGINAL_KEY, "8".into()));
-    let mut desktop = KwinDesktop::default();
-    desktop.reconciled = true;
-    desktop.requested = Some(None);
-    desktop.application_storage = Some(std::sync::Arc::new(Mutex::new(storage)));
-    let (original, want, _, _) = desktop.snapshot().expect("the saved original is restored");
-    assert_eq!((original, want), (Some(Some(8)), None));
+    let storage = Mutex::new(storage);
+    let record = read_record(&storage).expect("the durable record is read");
+    assert_eq!(record, Some(Some(8)));
+    assert_eq!(record, Some(Some(8)), "the saved original is what the restore writes back");
+    // With the record in hand the settled no-override request restores the desktop's own strength.
+    let io = FakeKwin::new(Some(4));
+    assert_eq!(kwin_sync(record, None, &io), KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
+    assert_eq!(io.key.get(), Some(8));
+    // A record value that is no record is not an absent record: reading it fails, so no sync runs on it.
+    assert!(storage.lock().unwrap().set_durable(KWIN_BLUR_ORIGINAL_KEY, "garbage".into()));
+    assert_eq!(read_record(&storage), Err(()));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1031,12 +1060,12 @@ fn a_cleared_recovery_record_does_not_come_back_from_another_windows_cache() {
     let first = Arc::new(Mutex::new(first));
     let mut desktop = KwinDesktop::default();
     desktop.application_storage = Some(first.clone());
-    desktop.load(&first);
-    assert_eq!(desktop.original, Some(Some(8)), "the record is loaded");
+    assert_eq!(super::read_record(&first), Ok(Some(Some(8))), "the record is loaded");
+    desktop.original = Some(Some(8));
     assert!(first.lock().unwrap().delete_durable(KWIN_BLUR_ORIGINAL_KEY));
     desktop.requested = Some(None);
     let (_, _, storage, generation) = desktop.snapshot().expect("the restore is pending");
-    let (_, _) = desktop.complete(generation, KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true }, storage);
+    let (_, _) = desktop.complete(generation, Some(KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true }), storage);
     assert_eq!(desktop.original, None, "the restored record is cleared");
     desktop.application_storage = Some(Arc::new(Mutex::new(stale)));
     desktop.requested = Some(None);
@@ -1063,7 +1092,7 @@ fn a_quit_wait_resolves_only_when_the_desktop_settles() {
     let mut wait = desktop.wait_for_settled().expect("the restore is pending");
     assert_eq!(wait.try_recv().unwrap(), None, "nothing is restored yet");
     let (_, _, record_storage, generation) = desktop.snapshot().expect("the restore is queued");
-    let (retry, rerun) = desktop.complete(generation, KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true }, record_storage);
+    let (retry, rerun) = desktop.complete(generation, Some(KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true }), record_storage);
     assert!(retry.is_none() && !rerun);
     assert_eq!(wait.try_recv().unwrap(), Some(()), "the wait resolves once KWin has the desktop's value back");
     assert!(desktop.settled());
@@ -1150,5 +1179,48 @@ fn a_request_after_spent_retries_rearms_the_restore(cx: &mut TestAppContext) {
     assert_eq!(desktop.attempts, 0, "a fresh request after the retries were spent rearms the restore");
     assert!(!desktop.reconciled);
     assert!(desktop.snapshot().is_some(), "the restore runs again");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+
+/// Removing a workspace's theme auto-detection toggle gives the user's glass request back even when the rendered
+/// theme stays the same (`workbench.preferredLightColorTheme` resolves to the same Liquid Glass, so `set_color_theme`
+/// skips `customize_theme`): `restore_color_theme` reconciles the blur itself.
+#[gpui::test]
+fn removing_a_workspace_auto_detection_toggle_restores_the_users_blur_request(cx: &mut TestAppContext) {
+    use super::KwinDesktop;
+    use config::workspace::Workspace;
+    let repo = Path::new(env!("VSCODE_SRC")).parent().unwrap().to_path_buf();
+    let extensions = vec![scan_extension(&repo.join("port/extensions/liquid-glass"), true).unwrap()];
+    let theme = load_theme(&extensions, "Liquid Glass").unwrap();
+    let manifest: Value = serde_json::from_str(&std::fs::read_to_string(repo.join("port/extensions/liquid-glass/package.json")).unwrap()).unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-toggle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
+    std::fs::write(dir.join("User/settings.json"), r#"{ "window.glass.blur": 4 }"#).unwrap();
+    let workspace_settings = dir.join("folder/.vscode/settings.json");
+    std::fs::write(&workspace_settings, r#"{ "window.autoDetectColorScheme": true }"#).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[("rscode.liquid-glass", &manifest)]), dir.join("User"), Some(Workspace::folder(dir.join("folder"))))));
+    let (sender, _messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| {
+        let mut workbench = Workbench::new(theme, repo.clone(), Some(Workspace::folder(dir.join("folder"))), Languages::new(&[]), settings.clone(), HostSync::new(sender), cx);
+        workbench.color_themes = color_themes(&extensions).unwrap();
+        workbench
+    });
+    cx.run_until_parked();
+    let storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    workbench.update(cx, |workbench, cx| {
+        workbench.restore_profile_state(storage.clone(), storage.clone());
+        workbench.start_kwin_blur(cx);
+    });
+    let request = |_: &mut gpui::VisualTestContext| {
+        let id = workbench.entity_id();
+        KwinDesktop::shared().windows.iter().find(|(window, _)| window.entity_id() == id).map(|(_, want)| *want)
+    };
+    assert_eq!(request(cx), Some(None), "the workspace's auto-detection toggle holds the user's blur request back");
+    std::fs::write(&workspace_settings, "{}").unwrap();
+    workbench.update(cx, |workbench, cx| workbench.reload_changed_settings_files(cx));
+    assert_eq!(request(cx), Some(Some(4)), "removing the toggle reconciles the user's blur request again");
     let _ = std::fs::remove_dir_all(dir);
 }

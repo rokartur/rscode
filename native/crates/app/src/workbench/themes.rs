@@ -235,11 +235,7 @@ impl Workbench {
             (strength, glass_from_workspace(&settings, self.host_colors, &self.theme.settings_id))
         };
         let want = if self.theme.glass() && !workspace_glass { strength } else { None };
-        {
-            let mut desktop = KwinDesktop::shared();
-            desktop.load(&self.application_storage);
-            desktop.request(cx.entity().downgrade(), want);
-        }
+        KwinDesktop::shared().request(cx.entity().downgrade(), want);
         KwinDesktop::schedule(&cx.background_executor(), Some(self.application_storage.clone()));
     }
 
@@ -518,6 +514,9 @@ impl Workbench {
         if let Some(id) = configured.as_ref().and_then(|id| id.as_str()) {
             self.set_color_theme(id, SettingTarget::Preview, cx);
         }
+        // The rendered theme can be the same one while the setting that selects it changed (`window.autoDetectColorScheme`),
+        // in which case `set_color_theme` skips `customize_theme`: the blur reconciliation runs here regardless.
+        self.sync_kwin_blur(cx);
     }
 
     /// `hostColorService.onDidChangeColorScheme` with `isPreferredColorSchemeChange`.
@@ -722,27 +721,6 @@ impl KwinDesktop {
         DESKTOP.get_or_init(|| Mutex::new(KwinDesktop::default())).lock().unwrap()
     }
 
-    /// Reads the saved original from the storage until one is found: the first sync can run while the workbench
-    /// still holds an empty placeholder storage. Only a record the storage file holds counts: a cached value the
-    /// storage refused to acknowledge is no recovery record and stays blocked behind `save_original`. Loading one
-    /// reopens reconciliation so a confirmed no-override request restores the saved value. A profile switch does not
-    /// replace a record once known — the desktop's value is not the profile's.
-    fn load(&mut self, storage: &Mutex<Storage>) {
-        if self.original.is_some() {
-            return;
-        }
-        let stored = storage.lock().unwrap().get_durable(KWIN_BLUR_ORIGINAL_KEY).map(str::to_owned);
-        let loaded = stored.and_then(|stored| match stored.as_str() {
-            "unset" => Some(None),
-            number => number.parse().ok().map(Some),
-        });
-        if loaded.is_some() {
-            self.original = loaded;
-            self.reconciled = false;
-            self.attempts = 0;
-        }
-    }
-
     /// Records what this window asks for (`Some(strength)` holds that override, `None` for none) and settles the
     /// desktop's request from every open window's.
     fn request(&mut self, window: WeakEntity<Workbench>, want: Option<i64>) {
@@ -834,14 +812,9 @@ impl KwinDesktop {
 
     /// What the next sync works on: the desktop's saved value, the request and its generation, and the storage that
     /// holds (or takes) the record. `None` when there is nothing to do: KWin confirmed the request, or the retries
-    /// it has left (`KWIN_BLUR_ATTEMPTS`) are spent. A recovery record loaded here reopens a request that was
-    /// already confirmed without one.
+    /// it has left (`KWIN_BLUR_ATTEMPTS`) are spent. The recovery record is read on the background thread
+    /// (`read_record` inside `run`), never here: `snapshot` runs on the GPUI thread.
     fn snapshot(&mut self) -> Option<(Option<Option<i64>>, Option<i64>, Arc<Mutex<Storage>>, u64)> {
-        if self.original.is_none()
-            && let Some(application) = self.application_storage.clone()
-        {
-            self.load(&application);
-        }
         if self.reconciled || self.attempts >= KWIN_BLUR_ATTEMPTS {
             return None;
         }
@@ -859,26 +832,30 @@ impl KwinDesktop {
     /// Applies a finished sync's outcome. Only an outcome of the current generation confirms the request; a request
     /// that changed while the sync ran stays pending and is run again. The saved original, the confirmed strength
     /// and KWin's availability are the desktop's, so they are taken from every outcome (an unconfirmed sync clears
-    /// the strength and the menu controls).
-    fn complete(&mut self, generation: u64, outcome: KwinOutcome, storage: Arc<Mutex<Storage>>) -> (Option<Duration>, bool) {
+    /// the strength and the menu controls). `None` is a sync that could not read its recovery record: nothing was
+    /// written, and the request stays pending for the next attempt.
+    fn complete(&mut self, generation: u64, outcome: Option<KwinOutcome>, storage: Arc<Mutex<Storage>>) -> (Option<Duration>, bool) {
         self.busy = false;
-        self.available = Some(outcome.available);
-        self.original = outcome.original;
-        if outcome.original.is_some() {
-            if self.record_storage.is_none() {
-                self.record_storage = Some(storage);
-            }
-        } else {
-            self.record_storage = None;
-        }
-        self.in_force = outcome.in_force;
         let current = self.generation == generation;
-        if outcome.reconciled && current {
+        let reconciled = outcome.as_ref().is_some_and(|outcome| outcome.reconciled);
+        if let Some(outcome) = outcome {
+            self.available = Some(outcome.available);
+            self.original = outcome.original;
+            if outcome.original.is_some() {
+                if self.record_storage.is_none() {
+                    self.record_storage = Some(storage);
+                }
+            } else {
+                self.record_storage = None;
+            }
+            self.in_force = outcome.in_force;
+        }
+        if reconciled && current {
             self.reconciled = true;
-        } else if !outcome.reconciled && current {
+        } else if current {
             self.attempts += 1;
         }
-        let retry = (!outcome.reconciled && current && self.attempts < KWIN_BLUR_ATTEMPTS).then_some(KWIN_BLUR_RETRY);
+        let retry = (!reconciled && current && self.attempts < KWIN_BLUR_ATTEMPTS).then_some(KWIN_BLUR_RETRY);
         let rerun = std::mem::take(&mut self.rerun) || !current;
         if retry.is_none() && !rerun {
             self.notify_settled();
@@ -925,7 +902,21 @@ impl KwinDesktop {
         executor
             .spawn(async move {
                 let backend_storage = storage.clone();
-                let outcome = task_executor.spawn(async move { kwin_sync(original, want, &KwinBackend { storage: backend_storage }) }).await;
+                let outcome = task_executor
+                    .spawn(async move {
+                        // The recovery record is read here, on the background thread: no SQLite read runs on the GPUI
+                        // thread, and the sync in flight is the only reader before KWin is written (serialization).
+                        let original = match original {
+                            Some(saved) => Some(saved),
+                            None => match read_record(&backend_storage) {
+                                Ok(saved) => saved,
+                                // A record that could not be read is not an absent one: nothing is synced on it.
+                                Err(()) => return None,
+                            },
+                        };
+                        Some(kwin_sync(original, want, &KwinBackend { storage: backend_storage }))
+                    })
+                    .await;
                 let (retry, rerun) = Self::shared().complete(generation, outcome, storage);
                 if let Some(delay) = retry {
                     task_executor.timer(delay).await;
@@ -935,6 +926,24 @@ impl KwinDesktop {
                 }
             })
             .detach();
+    }
+}
+
+/// The desktop's saved strength as the storage file holds it: `Ok(None)` when there is no record, `Ok(Some(saved))`
+/// when there is one, `Err(())` when the storage could not be read or holds a value that is no record — an unreadable
+/// record is not an absent one. Runs on the desktop worker (`KwinDesktop::run`), not on the GPUI thread.
+fn read_record(storage: &Mutex<Storage>) -> Result<Option<Option<i64>>, ()> {
+    let stored = {
+        let mut storage = storage.lock().unwrap();
+        match storage.get_durable(KWIN_BLUR_ORIGINAL_KEY) {
+            Ok(stored) => stored.map(str::to_owned),
+            Err(()) => return Err(()),
+        }
+    };
+    match stored {
+        None => Ok(None),
+        Some(stored) if stored == "unset" => Ok(Some(None)),
+        Some(stored) => stored.parse().map(|strength| Some(Some(strength))).map_err(|_| ()),
     }
 }
 
@@ -968,7 +977,10 @@ fn glass_from_workspace(settings: &Settings, host: HostColorScheme, theme_id: &s
 /// `[theme id]` block matching `theme_id` (multi-id and `*` wildcard scopes, as `Theme::theme_specific`).
 fn customization_sets_shell(colors: &Value, theme_id: &str) -> bool {
     const SHELL: &str = "modernUI.shellBackground";
-    if colors.get(SHELL).is_some() {
+    // A colour is a string: an entry the theme merger ignores (a `null`, a number) does not set the shell, and a
+    // workspace writing one has not chosen the glass.
+    let sets_shell = |colors: &Value| colors.get(SHELL).is_some_and(Value::is_string);
+    if sets_shell(colors) {
         return true;
     }
     colors.as_object().into_iter().flatten().any(|(key, scoped)| {
@@ -976,7 +988,7 @@ fn customization_sets_shell(colors: &Value, theme_id: &str) -> bool {
             && key.ends_with(']')
             && scoped.is_object()
             && key[1..key.len() - 1].split("][").filter(|id| !id.is_empty()).any(|id| crate::theme::theme_scope_matches(id, theme_id))
-            && scoped.get(SHELL).is_some()
+            && sets_shell(scoped)
     })
 }
 
@@ -1009,9 +1021,10 @@ trait KwinBlurIo {
     fn clear_original(&self) -> bool;
 }
 
-/// One reconciliation of KWin's strength with `want`: `Some(strength)` holds an override, `None` ends it. The first
-/// override puts what KWin had durably on record (`original`; `None` keeps a value already on record) before the key
-/// changes — a record the storage did not keep means no override; ending it writes that value back, deleting the
+/// One reconciliation of KWin's strength with `want`: `Some(strength)` holds an override, `None` ends it. Every
+/// override puts what KWin had durably on record (`original`; `None` takes what KWin holds now) before the key
+/// changes, again on each write so a record a failed restore left half-deleted is re-recorded — a record the
+/// storage did not keep means no override; ending it writes that value back, deleting the
 /// key when KWin had none, and clears the record once KWin confirms the value and the reconfiguration and the
 /// storage dropped the record. `reconciled` is true only then: a read failure, a write KWin refused, a
 /// reconfiguration that did not answer or a record the storage refused leave the request pending.
@@ -1025,17 +1038,14 @@ fn kwin_sync(original: Option<Option<i64>>, want: Option<i64>, io: &dyn KwinBlur
         return pending(original);
     };
     if let Some(target) = want {
-        let original = match original {
-            Some(saved) => Some(saved),
-            // On record before the key changes: a crash between the two can still be undone. A record the storage
-            // did not keep is no record: KWin is not overwritten without one.
-            None => {
-                if !io.save_original(before) {
-                    return pending(None);
-                }
-                Some(before)
-            }
-        };
+        let original = original.or(Some(before));
+        // On record before the key changes: a crash between the two can still be undone. The record is written again
+        // with every override — the storage may have lost it or still queue a delete from a restore that failed,
+        // and a later replay of that delete would leave the override with no baseline. A record the storage did not
+        // keep is no record: KWin is not overwritten without one.
+        if !io.save_original(original.flatten()) {
+            return pending(original);
+        }
         let configured = io.write(Some(target));
         match io.read() {
             Ok(after) => KwinOutcome { available: true, in_force: configured.then(|| after.unwrap_or(KWIN_BLUR_DEFAULT)), original, reconciled: configured && after == Some(target) },
