@@ -589,17 +589,25 @@ fn liquid_glass_leaves_the_high_contrast_themes_at_their_defaults() {
 }
 
 /// A KWin for `kwin_sync` that runs no tools: the kwinrc `Effect-blur/BlurStrength` key (`None` while unset), whether
-/// the blur effect answers, whether writes go through, and the writes it was asked for.
+/// the blur effect answers, whether the key write lands, whether the reconfiguration answers, whether KWin can be
+/// read, and the durable record the sync keeps in the profile storage.
 struct FakeKwin {
     key: std::cell::Cell<Option<i64>>,
     available: bool,
     writable: bool,
+    reconfigures: bool,
+    unreadable: bool,
     writes: std::cell::RefCell<Vec<Option<i64>>>,
+    record: std::cell::RefCell<Option<Option<i64>>>,
 }
 
 impl FakeKwin {
     fn new(key: Option<i64>) -> Self {
-        FakeKwin { key: std::cell::Cell::new(key), available: true, writable: true, writes: Default::default() }
+        FakeKwin { key: std::cell::Cell::new(key), available: true, writable: true, reconfigures: true, unreadable: false, writes: Default::default(), record: Default::default() }
+    }
+
+    fn record(&self) -> Option<Option<i64>> {
+        self.record.borrow().clone()
     }
 }
 
@@ -608,92 +616,187 @@ impl super::KwinBlurIo for FakeKwin {
         self.available
     }
 
-    fn read(&self) -> Option<i64> {
-        self.key.get()
+    fn read(&self) -> Result<Option<i64>, ()> {
+        if self.unreadable { Err(()) } else { Ok(self.key.get()) }
     }
 
     fn write(&self, strength: Option<i64>) -> bool {
         self.writes.borrow_mut().push(strength);
-        if self.writable {
-            self.key.set(strength);
-            true
-        } else {
-            false
+        if !self.writable {
+            return false;
         }
+        self.key.set(strength);
+        self.reconfigures
+    }
+
+    fn save_original(&self, original: Option<i64>) {
+        *self.record.borrow_mut() = Some(original);
+    }
+
+    fn clear_original(&self) {
+        *self.record.borrow_mut() = None;
     }
 }
 
-/// `window.glass.blur` overrides a desktop setting: the first override saves KWin's own strength, retargeting keeps
-/// it, and ending the override puts it back and drops the record.
+/// `window.glass.blur` overrides a desktop setting: the first override puts KWin's own strength on record before the
+/// key changes, retargeting keeps it, and ending the override writes it back and clears the record once KWin reads
+/// it back.
 #[test]
-fn kwin_sync_saves_the_desktops_strength_before_an_override_and_puts_it_back_after() {
+fn kwin_sync_records_the_desktops_strength_before_an_override_and_puts_it_back_after() {
     use super::{KwinOutcome, kwin_sync};
     let io = FakeKwin::new(Some(8));
     let started = kwin_sync(None, Some(4), &io);
-    assert_eq!(started, KwinOutcome { available: true, in_force: Some(4), original: Some(Some(8)) });
-    // The same target again is already in KWin: no write.
-    assert_eq!(kwin_sync(started.original, Some(4), &io), started);
+    assert_eq!(started, KwinOutcome { available: true, in_force: Some(4), original: Some(Some(8)), reconciled: true });
+    assert_eq!(io.record(), Some(Some(8)), "KWin's own strength is on record before the key changes");
     let retargeted = kwin_sync(started.original, Some(6), &io);
-    assert_eq!(retargeted, KwinOutcome { available: true, in_force: Some(6), original: Some(Some(8)) });
+    assert_eq!(retargeted, KwinOutcome { available: true, in_force: Some(6), original: Some(Some(8)), reconciled: true });
+    assert_eq!(io.record(), Some(Some(8)));
     let ended = kwin_sync(retargeted.original, None, &io);
-    assert_eq!(ended, KwinOutcome { available: true, in_force: Some(8), original: None });
+    assert_eq!(ended, KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
     assert_eq!(io.key.get(), Some(8));
+    assert_eq!(io.record(), None, "the record is cleared once KWin has the desktop's value back");
     assert_eq!(*io.writes.borrow(), [Some(4), Some(6), Some(8)]);
     // With the override gone, a sync holds no record and writes nothing.
-    assert_eq!(kwin_sync(None, None, &io), KwinOutcome { available: true, in_force: Some(8), original: None });
+    assert_eq!(kwin_sync(None, None, &io), KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
     assert_eq!(io.writes.borrow().len(), 3);
 }
 
-/// A kwinrc with no `Effect-blur/BlurStrength` key runs KWin's default (15 on KWin 6.8): the sync reads that as the
-/// strength in force, records the absent key (`Some(None)`) and deletes the key again when the override ends.
+/// A kwinrc with no `Effect-blur/BlurStrength` key runs KWin's default (15 on KWin 6.8): the sync reports that as the
+/// strength in force, records the absent key (`None`) and deletes the key again when the override ends.
 #[test]
 fn kwin_sync_restores_an_absent_key_by_deleting_it_and_reports_kwins_default() {
     use super::{KWIN_BLUR_DEFAULT, KwinOutcome, kwin_sync};
     let io = FakeKwin::new(None);
-    assert_eq!(kwin_sync(None, None, &io), KwinOutcome { available: true, in_force: Some(KWIN_BLUR_DEFAULT), original: None });
+    assert_eq!(kwin_sync(None, None, &io), KwinOutcome { available: true, in_force: Some(KWIN_BLUR_DEFAULT), original: None, reconciled: true });
     assert!(io.writes.borrow().is_empty(), "no override, nothing written");
     let started = kwin_sync(None, Some(5), &io);
-    assert_eq!(started, KwinOutcome { available: true, in_force: Some(5), original: Some(None) });
+    assert_eq!(started, KwinOutcome { available: true, in_force: Some(5), original: Some(None), reconciled: true });
+    assert_eq!(io.record(), Some(None), "the record says the kwinrc key was unset");
     let ended = kwin_sync(started.original, None, &io);
-    assert_eq!(ended, KwinOutcome { available: true, in_force: Some(KWIN_BLUR_DEFAULT), original: None });
+    assert_eq!(ended, KwinOutcome { available: true, in_force: Some(KWIN_BLUR_DEFAULT), original: None, reconciled: true });
     assert_eq!(io.key.get(), None);
+    assert_eq!(io.record(), None);
     assert_eq!(*io.writes.borrow(), [Some(5), None]);
 }
 
 /// A desktop without KWin's blur effect (another OS, another compositor, or the effect switched off) has nothing to
-/// adjust: the sync reports no strength and writes nothing, and a value saved before stays on record.
+/// adjust: the sync reports no strength, writes nothing, and a value saved before stays on record.
 #[test]
 fn kwin_sync_touches_nothing_without_the_blur_effect() {
     use super::{KwinOutcome, kwin_sync};
     let mut io = FakeKwin::new(Some(8));
     io.available = false;
-    assert_eq!(kwin_sync(Some(Some(8)), Some(4), &io), KwinOutcome { available: false, in_force: None, original: Some(Some(8)) });
+    assert_eq!(kwin_sync(Some(Some(8)), Some(4), &io), KwinOutcome { available: false, in_force: None, original: Some(Some(8)), reconciled: false });
     assert!(io.writes.borrow().is_empty());
 }
 
-/// A write KWin did not take (its kwinrc stays at the old value) is not reported as in force: `in_force` is what the
-/// read-back says, and the saved value stays recorded so a later sync can still restore it.
+/// A write KWin did not take is no reconciliation: the report is pending, the record holds (it was made before the
+/// write), and the disk value is not claimed as confirmed.
 #[test]
-fn kwin_sync_reports_only_the_strength_kwin_read_back() {
+fn kwin_sync_reports_a_failed_write_as_pending() {
     use super::{KwinOutcome, kwin_sync};
     let mut io = FakeKwin::new(Some(8));
     io.writable = false;
-    assert_eq!(kwin_sync(None, Some(4), &io), KwinOutcome { available: true, in_force: Some(8), original: Some(Some(8)) });
+    assert_eq!(kwin_sync(None, Some(4), &io), KwinOutcome { available: true, in_force: Some(8), original: Some(Some(8)), reconciled: false });
+    assert_eq!(io.record(), Some(Some(8)), "the record was made before the write attempt");
     assert_eq!(*io.writes.borrow(), [Some(4)]);
 }
 
+/// A key write whose reconfiguration failed is no reconciliation: the record stays, the request stays pending, and
+/// the next sync reconfigures again even though kwinrc already holds the value.
+#[test]
+fn kwin_sync_keeps_the_restore_pending_until_kwin_reconfigures() {
+    use super::{KwinOutcome, kwin_sync};
+    let mut io = FakeKwin::new(Some(8));
+    let started = kwin_sync(None, Some(4), &io);
+    assert_eq!(started.reconciled, true);
+    io.reconfigures = false;
+    let failed = kwin_sync(started.original, None, &io);
+    assert_eq!(failed, KwinOutcome { available: true, in_force: Some(8), original: Some(Some(8)), reconciled: false });
+    assert_eq!(io.key.get(), Some(8), "kwinrc already holds the desktop's value");
+    assert_eq!(io.record(), Some(Some(8)), "the record stays until KWin reconfigures");
+    io.reconfigures = true;
+    let retried = kwin_sync(failed.original, None, &io);
+    assert_eq!(retried, KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
+    assert_eq!(io.record(), None);
+    assert_eq!(*io.writes.borrow(), [Some(4), Some(8), Some(8)], "the retry writes and reconfigures again although kwinrc already matches");
+}
+
+/// A read that failed is not an absent key: the sync stops (no write, no record change), so an unreadable KWin
+/// never loses the desktop's own strength.
+#[test]
+fn kwin_sync_stops_on_a_failed_read_and_keeps_the_saved_value() {
+    use super::{KwinOutcome, kwin_sync};
+    let mut io = FakeKwin::new(Some(8));
+    io.unreadable = true;
+    assert_eq!(kwin_sync(None, Some(4), &io), KwinOutcome { available: true, in_force: None, original: None, reconciled: false });
+    assert!(io.writes.borrow().is_empty(), "nothing is written when KWin cannot be read");
+    assert_eq!(io.record(), None, "no record is made from an unknown strength");
+    io.unreadable = false;
+    let started = kwin_sync(None, Some(4), &io);
+    assert_eq!(started.original, Some(Some(8)));
+    io.unreadable = true;
+    let failed_read = kwin_sync(started.original, None, &io);
+    assert_eq!(failed_read, KwinOutcome { available: true, in_force: None, original: Some(Some(8)), reconciled: false });
+    assert_eq!(io.record(), Some(Some(8)), "the record stays when the read-back fails");
+    io.unreadable = false;
+    assert_eq!(kwin_sync(failed_read.original, None, &io), KwinOutcome { available: true, in_force: Some(8), original: None, reconciled: true });
+}
+
 /// The blur controls (`show_glass_menu`, `step_glass_blur`) exist only while KWin's blur effect answers; the strength
-/// they show is the read-back one, KWin's default while a sync has not run.
+/// they show is the confirmed read-back, KWin's default while none was confirmed.
 #[test]
 fn kwin_blur_controls_answer_only_with_an_answering_blur_effect() {
-    use super::KwinBlur;
-    let mut kwin = KwinBlur::default();
-    assert!(!kwin.adjustable());
-    assert_eq!(kwin.strength(), super::KWIN_BLUR_DEFAULT);
-    kwin.available = Some(false);
-    assert!(!kwin.adjustable());
-    kwin.available = Some(true);
-    kwin.in_force = Some(6);
-    assert!(kwin.adjustable());
-    assert_eq!(kwin.strength(), 6);
+    use super::KwinDesktop;
+    let mut desktop = KwinDesktop::default();
+    assert!(!desktop.adjustable());
+    assert_eq!(desktop.strength(), super::KWIN_BLUR_DEFAULT);
+    desktop.available = Some(false);
+    assert!(!desktop.adjustable());
+    desktop.available = Some(true);
+    desktop.in_force = Some(6);
+    assert!(desktop.adjustable());
+    assert_eq!(desktop.strength(), 6);
+}
+
+/// A workspace's own theme settings draw glass, but they do not take over KWin's blur: only the user's settings do.
+#[test]
+fn a_workspaces_theme_or_customizations_do_not_take_the_desktop_blur() {
+    use config::workspace::Workspace;
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-workspace-glass-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    std::fs::create_dir_all(dir.join("folder/.vscode")).unwrap();
+    let registry = Registry::with_extensions(&[]);
+    let user = Settings::load(registry.clone(), dir.join("User"), None);
+    assert!(!super::glass_from_workspace(&user));
+    let workspace = Settings::load(registry, dir.join("User"), Some(Workspace::folder(dir.join("folder"))));
+    // Before the workspace sets anything, it decides nothing.
+    assert!(!super::glass_from_workspace(&workspace));
+    std::fs::write(dir.join("folder/.vscode/settings.json"), r##"{ "workbench.colorCustomizations": { "editor.background": "#101010B0" } }"##).unwrap();
+    let workspace = Settings::load(Registry::with_extensions(&[]), dir.join("User"), Some(Workspace::folder(dir.join("folder"))));
+    assert!(super::glass_from_workspace(&workspace));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+
+/// The glass button's action bar is forgotten with the title bar's toolbars on every rebuild: prepaint appends a
+/// `DrawnItem` per draw, so a bar that was never cleared piled up stale entries and bounds frame after frame.
+#[gpui::test]
+fn the_glass_button_action_bar_holds_one_item_after_repeated_draws(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark 2026").unwrap();
+    let dir = std::env::temp_dir().join(format!("code-gpui-themes-glass-bar-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("User")).unwrap();
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), dir.join("User"), None)));
+    let (sender, _messages) = std::sync::mpsc::channel();
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root.clone(), None, Languages::new(&[]), settings.clone(), HostSync::new(sender), cx));
+    cx.run_until_parked();
+    let items = |cx: &mut gpui::VisualTestContext| workbench.read_with(cx, |workbench, _| workbench.drawn_action_bar_item_count(crate::workbench::menubar::GLASS_BUTTON_BAR));
+    assert_eq!(items(cx), 1, "the first draw registers the glass button once");
+    workbench.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(items(cx), 1, "the next draw clears the bar instead of appending a second item");
+    let _ = std::fs::remove_dir_all(dir);
 }

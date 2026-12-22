@@ -687,7 +687,8 @@ impl Theme {
     }
 
     /// The color `key` paints on the workbench background: `titlebarPart.ts updateStyles` runs it through `makeOpaque`
-    /// over `WORKBENCH_BACKGROUND` of the theme's kind, unless the theme is glass and keeps the alpha (`flattened`).
+    /// over `WORKBENCH_BACKGROUND` of the theme's kind, unless the theme is glass and keeps the alpha (`color` applies
+    /// `window.glass.opacity`). An opaque theme composites what the theme resolved, before the opacity rounding.
     pub fn on_workbench(&self, key: &str) -> Option<Rgba> {
         let workbench = match self.kind {
             ThemeKind::Light => "#F3F3F3",
@@ -695,7 +696,11 @@ impl Theme {
             ThemeKind::HighContrastDark => "#000000",
             ThemeKind::Dark => "#252526",
         };
-        Some(self.flattened(self.color(key)?, parse_hex(workbench).expect("a hex color")))
+        if self.glass() {
+            self.color(key)
+        } else {
+            Some(make_opaque(self.resolve(key)?, parse_hex(workbench).expect("a hex color")))
+        }
     }
 
     fn evaluate(&self, value: &ColorValue) -> Option<Rgba> {
@@ -707,7 +712,15 @@ impl Theme {
             ColorValue::Opacity(inner, opacity) => self.evaluate(inner).map(|color| Rgba { a: *opacity, ..color }),
             ColorValue::Darken(inner, factor) => self.evaluate(inner).map(|color| darken(color, *factor)),
             ColorValue::Lighten(inner, factor) => self.evaluate(inner).map(|color| lighten(color, *factor)),
-            ColorValue::Opaque(inner, background) => Some(make_opaque(self.evaluate(inner)?, self.evaluate(background)?)),
+            ColorValue::Opaque(inner, background) => {
+                let color = self.evaluate(inner)?;
+                // A glass theme keeps the alpha (`flattened`): the tab action backgrounds let the desktop through.
+                if self.glass() {
+                    Some(color)
+                } else {
+                    Some(make_opaque(color, self.evaluate(background)?))
+                }
+            }
             ColorValue::LessProminent(inner, background, factor, transparency) => {
                 let color = self.evaluate(inner)?;
                 let Some(background) = self.evaluate(background) else {
@@ -2051,6 +2064,33 @@ mod tests {
         theme.set_glass_opacity(0.5);
         assert_eq!(hex(theme.color("editor.background").unwrap()), "#0e11165c", "half of the theme's 0.72 alpha");
         assert_eq!(hex(theme.color("foreground").unwrap()), hex(foreground), "opaque colors stay opaque");
+    }
+
+    /// An opaque theme composites what the theme resolved, before `color`'s two-decimal alpha rounding: alpha 81 is
+    /// the regression case (rounding alpha first turned `#931212` into `#941212`). A glass theme keeps the alpha and
+    /// `window.glass.opacity` scales it.
+    #[test]
+    fn on_workbench_composites_the_theme_color_for_an_opaque_theme() {
+        let mut theme = builtin_theme("Dark 2026");
+        theme.set_customizations(&json!({ "titleBar.activeBackground": "#FF000081" }), &json!({}));
+        assert!(!theme.glass());
+        assert_eq!(hex(theme.on_workbench("titleBar.activeBackground").unwrap()), "#931212ff");
+        theme.set_customizations(&json!({ "modernUI.shellBackground": "#0E1116A6", "titleBar.activeBackground": "#FF000080" }), &json!({}));
+        assert!(theme.glass());
+        assert_eq!(hex(theme.on_workbench("titleBar.activeBackground").unwrap()), "#ff000080");
+    }
+
+    /// The Modern UI tab action backgrounds derive from the tab background over the editor (`ColorValue::Opaque`):
+    /// a glass theme keeps their alpha with no legacy tab color customization, an opaque theme composites them.
+    #[test]
+    fn tab_action_backgrounds_follow_the_glass() {
+        let colors = json!({ "editor.background": "#000000", "modernEditorTab.activeBackground": "#FFFFFF80" });
+        let opaque = theme_with_colors(colors.clone(), json!({}));
+        assert!(!opaque.glass());
+        assert_eq!(opaque.color("modernEditorTab.activeActionBackground").map(hex).as_deref(), Some("#808080ff"), "an opaque theme composites over the editor");
+        let glass = theme_with_colors(colors, json!({ "modernUI.shellBackground": "#0E1116A6" }));
+        assert!(glass.glass());
+        assert_eq!(glass.color("modernEditorTab.activeActionBackground").map(hex).as_deref(), Some("#ffffff80"), "glass keeps the tab background's alpha");
     }
 
     /// The reference's hovered inactive tab under Dark Modern: `color(srgb 0.20651 ...)`, foreground 6% over #2B2B2B.

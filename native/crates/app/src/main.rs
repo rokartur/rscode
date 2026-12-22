@@ -547,7 +547,11 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
 #[cfg(not(test))]
 pub(crate) fn load_in_window(handle: gpui::AnyWindowHandle, request: WindowRequest, activate: bool, cx: &mut App) -> anyhow::Result<()> {
     let (prepared, _) = prepare_window(request, cx)?;
-    workbench::host::replace_workbench(handle, activate, cx, |window, cx| build_workbench(prepared, window, cx))
+    workbench::host::replace_workbench(handle, activate, cx, |window, cx| {
+        // The window keeps the appearance it opened with; the workbench it takes now starts from this theme.
+        window.set_background_appearance(prepared.theme.window_background());
+        build_workbench(prepared, window, cx)
+    })
 }
 
 /// A window's request with what `prepare_window` read for it: everything its workbench starts from but the platform

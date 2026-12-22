@@ -39,7 +39,7 @@ const APP_ICON_WIDTH: f32 = 35.;
 const GLASS_BUTTON_WIDTH: f32 = 30.;
 /// The action bar of the glass button: it has no toolbar container (the button sits beside the menu bar), so the
 /// button is its only item and Tab reaches it as a tab stop of its own.
-const GLASS_BUTTON_BAR: &str = "title-bar-glass";
+pub(super) const GLASS_BUTTON_BAR: &str = "title-bar-glass";
 const MENU_TITLE_FONT_SIZE: f32 = 13.;
 const MENU_TITLE_PADDING: f32 = 8.;
 
@@ -269,7 +269,10 @@ impl Workbench {
             "compact" => px(APP_ICON_WIDTH),
             _ => px(16. + 2. * MENU_TITLE_PADDING),
         };
-        icon + menu
+        // The glass button (`glass_button`) follows the menu bar under the custom title bar: its room is part of the
+        // floor too, or the left area's minimum would leave the button no room beside the folded menu.
+        let glass_button = if (cfg!(target_os = "linux") && self.native_title_bar) || self.has_native_menu() { px(0.) } else { px(GLASS_BUTTON_WIDTH) };
+        icon + menu + glass_button
     }
 
     /// titlebarPart.ts `.titlebar-left` of a custom title bar on Windows and Linux: the app icon, 35px wide with the

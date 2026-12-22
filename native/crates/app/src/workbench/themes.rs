@@ -2,11 +2,13 @@
 //! `SelectColorThemeCommandId`, `SelectFileIconThemeCommandId` and `InstalledThemesPicker`) and `setColorTheme` and
 //! `setFileIconTheme` of workbenchThemeService.ts.
 
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use gpui::{Bounds, Context, Pixels, Task, Window};
+use gpui::{Bounds, Context, Pixels, Task, WeakEntity, Window};
 use config::service::Settings;
 use serde_json::json;
+use storage::Storage;
 
 use super::Workbench;
 use super::quick_access::show_failure;
@@ -40,6 +42,11 @@ pub(super) const KWIN_BLUR_ORIGINAL_KEY: &str = "glass.kwinBlurOriginal";
 /// A KWin tool that has not exited by then is killed: every sync runs on the background executor, this bounds one call.
 #[cfg(target_os = "linux")]
 const KWIN_TOOL_TIMEOUT: Duration = Duration::from_secs(2);
+/// Attempts at one KWin request before the workbench leaves it to the next settings change: a request KWin did not
+/// confirm stays pending and is retried this many times.
+const KWIN_BLUR_ATTEMPTS: u32 = 3;
+/// How long a failed KWin reconciliation waits before it tries the same request again.
+const KWIN_BLUR_RETRY: Duration = Duration::from_millis(750);
 /// `ThemeSettingDefaults.COLOR_THEME_DARK` and `COLOR_THEME_LIGHT`: pinned first in their group.
 const DEFAULT_DARK: &str = "Dark 2026";
 const DEFAULT_LIGHT: &str = "Light 2026";
@@ -165,10 +172,14 @@ impl Workbench {
     /// Steps `window.glass.blur` by `delta` from the KWin strength in force, within `Effect-blur/BlurStrength`'s
     /// range (1..=15), and re-applies the glass. A desktop without KWin's blur effect cannot take the change.
     fn step_glass_blur(&mut self, delta: i64, cx: &mut Context<Self>) {
-        if !self.kwin_blur.adjustable() {
-            return;
-        }
-        let value = (self.kwin_blur.strength() + delta).clamp(KWIN_BLUR_MIN, KWIN_BLUR_MAX);
+        let strength = {
+            let desktop = KwinDesktop::shared();
+            if !desktop.adjustable() {
+                return;
+            }
+            desktop.strength()
+        };
+        let value = (strength + delta).clamp(KWIN_BLUR_MIN, KWIN_BLUR_MAX);
         if value != self.setting("window.glass.blur").as_i64().unwrap_or(0) {
             self.update_setting("window.glass.blur", json!(value));
             self.customize_theme(cx);
@@ -178,18 +189,21 @@ impl Workbench {
 
     /// The title bar's glass button menu: the transparency and the blur in force, their steps, and the Settings page.
     /// The blur rows show only while KWin's blur effect answers (`window.glass.blur` is a KWin setting), and the strength
-    /// shown is the one KWin read back (`KwinBlur::strength`), not a request still on its way.
+    /// shown is the one KWin confirmed (`KwinDesktop::strength`), never a request still on its way.
     pub(super) fn show_glass_menu(&mut self, anchor: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let opacity = self.setting("window.glass.opacity").as_i64().unwrap_or(100).clamp(5, 100);
         let label = |english: &str| localize_key(None, english).into_owned();
         let row = |id: &str, title: String, enabled: bool| MenuAction::Command { id: id.to_string(), title, enabled, checked: false, alt: None };
+        let (adjustable, strength) = {
+            let desktop = KwinDesktop::shared();
+            (desktop.adjustable(), desktop.strength())
+        };
         let mut actions = vec![
             row("glass.opacity", format!("{}: {opacity}%", label("Transparency")), false),
             row(GLASS_LESS_TRANSPARENT, format!("{}  +{GLASS_OPACITY_STEP}%", label("Less Transparent")), opacity < 100),
             row(GLASS_MORE_TRANSPARENT, format!("{}  −{GLASS_OPACITY_STEP}%", label("More Transparent")), opacity > 5),
         ];
-        if self.kwin_blur.adjustable() {
-            let strength = self.kwin_blur.strength();
+        if adjustable {
             actions.push(MenuAction::Separator);
             actions.push(row("glass.blur", format!("{}: {strength}", label("Blur")), false));
             actions.push(row(GLASS_LESS_BLUR, label("Less Blur"), strength > KWIN_BLUR_MIN));
@@ -201,50 +215,104 @@ impl Workbench {
         self.show_context_menu_actions(actions, &context, anchor, vec![json!("glass")], window, cx);
     }
 
-    /// Reconciles KWin's blur strength with the glass (`window.glass.blur`): a glass theme whose setting is above 0
-    /// holds the override, anything else ends it and puts the desktop's own value back. The KWin tools run on the
-    /// background executor, each sync awaiting the last one, and the outcome lands here in `apply_kwin_blur`; a call
-    /// whose request did not change starts nothing.
+    /// Reconciles KWin's blur strength with this window's glass (`window.glass.blur`): a glass theme whose setting is
+    /// above 0 requests that strength, anything else drops this window's request. KWin's strength is the desktop's,
+    /// shared by every window (`KwinDesktop`): the requests, the desktop's saved value and what KWin confirmed live
+    /// there, not per window. Only glass the user's own settings ask for takes the desktop value: a workspace's
+    /// `workbench.colorTheme` or `workbench.colorCustomizations` draws glass but does not write KWin's blur. The tools
+    /// run on the background executor (`queue_kwin_sync`); a request KWin did not confirm is retried a bounded number
+    /// of times (`apply_kwin_blur`).
     fn sync_kwin_blur(&mut self, cx: &mut Context<Self>) {
-        let settings = self.settings.lock().unwrap();
-        let strength = settings.get_value(Some("window.glass.blur"), &Default::default()).and_then(|value| value.as_i64()).filter(|&strength| strength > 0).map(|strength| strength.clamp(KWIN_BLUR_MIN, KWIN_BLUR_MAX));
-        drop(settings);
-        let want = if self.theme.glass() { strength } else { None };
-        if self.kwin_blur.requested == Some(want) {
-            return;
+        let (strength, workspace_glass) = {
+            let settings = self.settings.lock().unwrap();
+            let strength = settings.get_value(Some("window.glass.blur"), &Default::default()).and_then(|value| value.as_i64()).filter(|&strength| strength > 0).map(|strength| strength.clamp(KWIN_BLUR_MIN, KWIN_BLUR_MAX));
+            (strength, glass_from_workspace(&settings))
+        };
+        let want = if self.theme.glass() && !workspace_glass { strength } else { None };
+        let pending = {
+            let mut desktop = KwinDesktop::shared();
+            desktop.load(&self.profile_storage);
+            let window = cx.entity().downgrade();
+            // A closed window's request goes with it.
+            desktop.windows.retain(|(requesting, _)| requesting.is_upgradable());
+            match desktop.windows.iter_mut().find(|(requesting, _)| requesting.entity_id() == window.entity_id()) {
+                Some((_, request)) => *request = want,
+                None => desktop.windows.push((window, want)),
+            }
+            let requested = desktop.windows.iter().filter_map(|(_, want)| *want).max();
+            if desktop.requested != Some(requested) {
+                desktop.requested = Some(requested);
+                desktop.reconciled = false;
+                desktop.attempts = 0;
+            }
+            // Nothing to do while KWin confirmed the request, or while the retries it has left are spent.
+            !desktop.reconciled && desktop.attempts < KWIN_BLUR_ATTEMPTS
+        };
+        if pending {
+            self.queue_kwin_sync(cx);
         }
-        self.kwin_blur.requested = Some(want);
+    }
+
+    /// Queues one KWin reconciliation behind the last one this window started: the request, the saved value and the
+    /// profile storage are read when its turn comes (a sync queued ahead may have changed them), the KWin tools run
+    /// on the background executor, and the outcome lands in `apply_kwin_blur`.
+    fn queue_kwin_sync(&mut self, cx: &mut Context<Self>) {
         // gpui's test executor is no desktop: tests run no KWin tools and have no KWin to write to.
         if cfg!(test) {
             return;
         }
-        let previous = self.kwin_blur.queue.take();
-        self.kwin_blur.queue = Some(cx.spawn(async move |workbench, cx| {
+        let previous = self.kwin_queue.take();
+        self.kwin_queue = Some(cx.spawn(async move |workbench, cx| {
             if let Some(previous) = previous {
                 previous.await;
             }
-            // Read the saved strength when this turn comes: a sync queued ahead of it may have changed it.
-            let Ok((original, want)) = workbench.update(cx, |workbench, _| (workbench.kwin_blur.original, workbench.kwin_blur.requested.flatten())) else { return };
-            let outcome = cx.background_executor().spawn(async move { kwin_sync(original, want, &KwinBackend) }).await;
+            let Ok((original, want, storage)) = workbench.update(cx, |workbench, _| {
+                let mut desktop = KwinDesktop::shared();
+                desktop.load(&workbench.profile_storage);
+                (desktop.original, desktop.requested.flatten(), workbench.profile_storage.clone())
+            }) else {
+                return;
+            };
+            let outcome = cx.background_executor().spawn(async move { kwin_sync(original, want, &KwinBackend { storage }) }).await;
             let _ = workbench.update(cx, |workbench, cx| workbench.apply_kwin_blur(outcome, cx));
         }));
     }
 
-    /// A KWin sync's outcome (`kwin_sync`): the strength KWin read back, and the desktop's saved value, kept in the
-    /// profile storage so an override that is still on after a restart knows what to put back.
+    /// A KWin sync's outcome (`kwin_sync`): the desktop's saved value moves into `KwinDesktop` (the tools put it in the
+    /// profile storage before writing KWin), and a request KWin did not confirm stays pending: the same reconcile runs
+    /// again after `KWIN_BLUR_RETRY`, up to `KWIN_BLUR_ATTEMPTS`.
     fn apply_kwin_blur(&mut self, outcome: KwinOutcome, cx: &mut Context<Self>) {
-        self.kwin_blur.available = Some(outcome.available);
-        self.kwin_blur.in_force = outcome.in_force;
-        if outcome.original != self.kwin_blur.original {
-            self.kwin_blur.original = outcome.original;
-            let mut storage = self.profile_storage.lock().unwrap();
-            match outcome.original {
-                Some(None) => storage.set(KWIN_BLUR_ORIGINAL_KEY, "unset".to_string()),
-                Some(Some(strength)) => storage.set(KWIN_BLUR_ORIGINAL_KEY, strength.to_string()),
-                None => storage.delete(KWIN_BLUR_ORIGINAL_KEY),
+        let retry = {
+            let mut desktop = KwinDesktop::shared();
+            desktop.available = Some(outcome.available);
+            desktop.original = outcome.original;
+            if outcome.reconciled {
+                desktop.reconciled = true;
+                desktop.in_force = outcome.in_force;
+            } else {
+                desktop.attempts += 1;
             }
+            (!outcome.reconciled && desktop.attempts < KWIN_BLUR_ATTEMPTS).then_some(KWIN_BLUR_RETRY)
+        };
+        if let Some(delay) = retry {
+            cx.spawn(async move |workbench, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = workbench.update(cx, |workbench, cx| workbench.retry_kwin_blur(cx));
+            })
+            .detach();
         }
         cx.notify();
+    }
+
+    /// Retries the pending KWin request after a failed reconciliation, while `KWIN_BLUR_ATTEMPTS` has room.
+    fn retry_kwin_blur(&mut self, cx: &mut Context<Self>) {
+        let pending = {
+            let desktop = KwinDesktop::shared();
+            !desktop.reconciled && desktop.attempts < KWIN_BLUR_ATTEMPTS
+        };
+        if pending {
+            self.queue_kwin_sync(cx);
+        }
     }
 
     /// The `selectProductIconTheme` action: Default first, then the installed product icon themes.
@@ -652,86 +720,149 @@ fn theme_description(theme: &ColorThemeEntry) -> Option<String> {
 /// `window.glass.blur` writes it and asks the running effect to reconfigure. Desktops without KWin, and the other
 /// platforms, have no such switch.
 ///
-/// KWin's setting is the desktop's, shared by every window the compositor blurs, so the workbench saves KWin's own
-/// strength before the first override (`KwinBlur::original`, kept in the profile storage) and puts it back when the
-/// override ends. The tools never run on the GPUI thread: `sync_kwin_blur` hands each reconciliation to the background
-/// executor, awaits the one before it so writes land in the order asked, and returns the result through `apply_kwin_blur`.
+/// KWin's setting is the desktop's, shared by every window the compositor blurs, so the state that reconciles it is
+/// shared too (`KwinDesktop`): the desktop's own strength saved with the first override, each window's request, and
+/// what KWin confirmed. The tools never run on the GPUI thread: `queue_kwin_sync` hands a reconciliation to the
+/// background executor, each window's queue awaiting the last, and its outcome lands in `apply_kwin_blur`.
 #[derive(Default)]
-pub(crate) struct KwinBlur {
+struct KwinDesktop {
+    /// The desktop's own strength saved with the first override: `Some(None)` when the kwinrc key was unset.
+    original: Option<Option<i64>>,
     /// Whether KWin's blur effect answered the last sync; `None` until the backend was first probed.
     available: Option<bool>,
-    /// The strength KWin uses, read back from kwinrc after the last write (`KWIN_BLUR_DEFAULT` while the key is
-    /// unset); `None` until a sync ran.
+    /// The strength KWin confirmed, read back after the last write; `None` until one was confirmed.
     in_force: Option<i64>,
-    /// The desktop's own strength saved with the first override: `Some(None)` when the kwinrc key was unset.
-    pub(super) original: Option<Option<i64>>,
-    /// The override the workbench last asked for: `None` before the first sync, `Some(None)` for no override.
+    /// Each syncing window's request: `Some(strength)` asks for that override, `None` asks for none.
+    windows: Vec<(WeakEntity<Workbench>, Option<i64>)>,
+    /// The request KWin is being reconciled to: the strongest `Some` any window asks for, else `None` (the desktop's
+    /// own value). `None` before the first sync.
     requested: Option<Option<i64>>,
-    /// The sync running on the background executor; the next one awaits it, so writes land in the order asked.
-    queue: Option<Task<()>>,
+    /// Whether KWin confirmed `requested`. A request that failed stays pending, and retried.
+    reconciled: bool,
+    /// Attempts spent on `requested` since it last changed, for the bounded retry (`KWIN_BLUR_ATTEMPTS`).
+    attempts: u32,
 }
 
-impl KwinBlur {
-    /// Whether the blur strength can be adjusted here: `window.glass.blur` is a KWin setting, so only a desktop whose
-    /// KWin blur effect answered has the controls.
+impl KwinDesktop {
+    /// The one desktop every window reconciles against.
+    fn shared() -> std::sync::MutexGuard<'static, KwinDesktop> {
+        static DESKTOP: OnceLock<Mutex<KwinDesktop>> = OnceLock::new();
+        DESKTOP.get_or_init(|| Mutex::new(KwinDesktop::default())).lock().unwrap()
+    }
+
+    /// Reads the saved original from the profile storage until one is found: the first sync can run while the
+    /// workbench still holds an empty placeholder storage. A profile switch does not replace a record once known —
+    /// the desktop's value is not the profile's.
+    fn load(&mut self, storage: &Mutex<Storage>) {
+        if self.original.is_some() {
+            return;
+        }
+        let stored = storage.lock().unwrap().get(KWIN_BLUR_ORIGINAL_KEY).map(str::to_owned);
+        self.original = stored.and_then(|stored| match stored.as_str() {
+            "unset" => Some(None),
+            number => number.parse().ok().map(Some),
+        });
+    }
+
+    /// Whether the blur strength can be adjusted here: `window.glass.blur` is a KWin setting, so only a desktop
+    /// whose KWin blur effect answered has the menu's controls.
     fn adjustable(&self) -> bool {
         self.available == Some(true)
     }
 
-    /// KWin's strength in force: the value read back from kwinrc, KWin's default while the key is unset.
+    /// KWin's strength in force: the value read back from kwinrc when KWin confirmed it, KWin's default while the
+    /// kwinrc key is unset.
     fn strength(&self) -> i64 {
         self.in_force.unwrap_or(KWIN_BLUR_DEFAULT)
     }
 }
 
-/// What `kwin_sync` drives: the real backend runs `kreadconfig6`, `kwriteconfig6` and `qdbus6`; tests pass a table.
-trait KwinBlurIo {
-    /// Whether KWin's blur effect is running and answers.
-    fn available(&self) -> bool;
-    /// `Effect-blur/BlurStrength` as kwinrc holds it; `None` while the key is unset.
-    fn read(&self) -> Option<i64>;
-    /// Sets the key (`None` deletes it) and asks KWin to reconfigure its blur; whether the write went through.
-    fn write(&self, strength: Option<i64>) -> bool;
+/// Whether the window's glass comes from a workspace: a workspace's `workbench.colorTheme` or
+/// `workbench.colorCustomizations` decides the look, so it does not take over the desktop's KWin blur — only glass
+/// the user's own settings ask for writes `Effect-blur/BlurStrength`.
+fn glass_from_workspace(settings: &Settings) -> bool {
+    ["workbench.colorTheme", "workbench.colorCustomizations"].iter().any(|key| {
+        let inspected = settings.configuration.inspect(key, &Default::default());
+        inspected.workspace.value.is_some() || inspected.workspace_folder.value.is_some()
+    })
 }
 
-/// What one sync found: the strength KWin read back, and the value that goes back to KWin once the override ends.
+/// What one sync found: whether KWin's blur effect answered, the strength KWin confirmed, the desktop's own value
+/// that goes back once the override ends, and whether KWin confirmed the request.
 #[derive(Debug, PartialEq)]
 struct KwinOutcome {
     available: bool,
     in_force: Option<i64>,
     original: Option<Option<i64>>,
+    reconciled: bool,
+}
+
+/// What `kwin_sync` drives: the real backend runs `kreadconfig6`, `kwriteconfig6` and `qdbus6` and keeps the
+/// recovery record in the profile storage; tests pass a table.
+trait KwinBlurIo {
+    /// Whether KWin's blur effect is running and answers.
+    fn available(&self) -> bool;
+    /// `Effect-blur/BlurStrength` as kwinrc holds it: `Ok(None)` while the key is unset, `Err` when KWin could not
+    /// be read (that is not the same as an absent key).
+    fn read(&self) -> Result<Option<i64>, ()>;
+    /// Sets the key (`None` deletes it) and asks KWin to reconfigure its blur; whether both went through.
+    fn write(&self, strength: Option<i64>) -> bool;
+    /// Durably records the desktop's own strength before the first override (`None`: the kwinrc key was unset), so
+    /// an override cut short by a crash or a relaunch can still be undone.
+    fn save_original(&self, original: Option<i64>);
+    /// Clears the record once KWin has the desktop's value back.
+    fn clear_original(&self);
 }
 
 /// One reconciliation of KWin's strength with `want`: `Some(strength)` holds an override, `None` ends it. The first
-/// override records what KWin had (`original`: `None` keeps a value already recorded); ending it writes that value
-/// back, deleting the key when KWin had none, and drops the record once KWin reads it back. `in_force` is always
-/// read back from KWin, so a write KWin did not take is not reported as in force and the override stays recorded.
+/// override puts what KWin had on record (`original`; `None` keeps a value already on record) before the key
+/// changes; ending it writes that value back, deleting the key when KWin had none, and clears the record once KWin
+/// confirms the value and the reconfiguration. `reconciled` is true only then: a read failure, a write KWin refused
+/// or a reconfiguration that did not answer leaves the request pending with the saved value on record.
 fn kwin_sync(original: Option<Option<i64>>, want: Option<i64>, io: &dyn KwinBlurIo) -> KwinOutcome {
+    let pending = |original: Option<Option<i64>>| KwinOutcome { available: true, in_force: None, original, reconciled: false };
     if !io.available() {
-        // Nothing to adjust; a value saved before stays saved in case the blur effect comes back.
-        return KwinOutcome { available: false, in_force: None, original };
+        return KwinOutcome { available: false, in_force: None, original, reconciled: false };
     }
-    let before = io.read();
+    let Ok(before) = io.read() else {
+        // The strength KWin holds is unknown: writing now could overwrite it; the record stays as it was.
+        return pending(original);
+    };
     if let Some(target) = want {
-        let original = original.or(Some(before));
-        if before != Some(target) {
-            io.write(Some(target));
+        let original = match original {
+            Some(saved) => Some(saved),
+            // On record before the key changes: a crash between the two can still be undone.
+            None => {
+                io.save_original(before);
+                Some(before)
+            }
+        };
+        let configured = io.write(Some(target));
+        match io.read() {
+            Ok(after) => KwinOutcome { available: true, in_force: Some(after.unwrap_or(KWIN_BLUR_DEFAULT)), original, reconciled: configured && after == Some(target) },
+            Err(()) => pending(original),
         }
-        KwinOutcome { available: true, in_force: Some(io.read().unwrap_or(KWIN_BLUR_DEFAULT)), original }
     } else if let Some(saved) = original {
-        if before != saved {
-            io.write(saved);
+        let configured = io.write(saved);
+        match io.read() {
+            Ok(after) if configured && after == saved => {
+                io.clear_original();
+                KwinOutcome { available: true, in_force: Some(after.unwrap_or(KWIN_BLUR_DEFAULT)), original: None, reconciled: true }
+            }
+            Ok(after) => KwinOutcome { available: true, in_force: Some(after.unwrap_or(KWIN_BLUR_DEFAULT)), original: Some(saved), reconciled: false },
+            Err(()) => pending(Some(saved)),
         }
-        let after = io.read();
-        KwinOutcome { available: true, in_force: Some(after.unwrap_or(KWIN_BLUR_DEFAULT)), original: (after != saved).then_some(saved) }
     } else {
-        KwinOutcome { available: true, in_force: Some(before.unwrap_or(KWIN_BLUR_DEFAULT)), original: None }
+        KwinOutcome { available: true, in_force: Some(before.unwrap_or(KWIN_BLUR_DEFAULT)), original: None, reconciled: true }
     }
 }
 
 /// The desktop's KWin: `kreadconfig6` reads the kwinrc key, `kwriteconfig6` writes or deletes it, and `qdbus6` asks
-/// the running blur effect to reconfigure. Off Linux, or on a desktop without KWin, the blur effect does not answer.
-struct KwinBackend;
+/// the running blur effect to reconfigure; the recovery record lives in the profile storage. Off Linux, or on a
+/// desktop without KWin, the blur effect does not answer.
+struct KwinBackend {
+    storage: std::sync::Arc<Mutex<Storage>>,
+}
 
 impl KwinBlurIo for KwinBackend {
     fn available(&self) -> bool {
@@ -743,13 +874,16 @@ impl KwinBlurIo for KwinBackend {
         false
     }
 
-    fn read(&self) -> Option<i64> {
+    fn read(&self) -> Result<Option<i64>, ()> {
         #[cfg(target_os = "linux")]
         {
-            kwin_run("kreadconfig6", &["--file", "kwinrc", "--group", "Effect-blur", "--key", "BlurStrength"])?.trim().parse().ok()
+            let reply = kwin_run("kreadconfig6", &["--file", "kwinrc", "--group", "Effect-blur", "--key", "BlurStrength"]).ok_or(())?;
+            // An unset key prints an empty line; a value that is not a number is no answer either.
+            let reply = reply.trim();
+            if reply.is_empty() { Ok(None) } else { reply.parse().map(Some).map_err(|_| ()) }
         }
         #[cfg(not(target_os = "linux"))]
-        None
+        Err(())
     }
 
     fn write(&self, strength: Option<i64>) -> bool {
@@ -771,6 +905,18 @@ impl KwinBlurIo for KwinBackend {
             let _ = strength;
             false
         }
+    }
+
+    fn save_original(&self, original: Option<i64>) {
+        let record = match original {
+            Some(strength) => strength.to_string(),
+            None => "unset".to_string(),
+        };
+        self.storage.lock().unwrap().set(KWIN_BLUR_ORIGINAL_KEY, record);
+    }
+
+    fn clear_original(&self) {
+        self.storage.lock().unwrap().delete(KWIN_BLUR_ORIGINAL_KEY);
     }
 }
 

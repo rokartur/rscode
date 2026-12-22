@@ -359,8 +359,8 @@ pub struct Workbench {
     /// Whether the window was given the `Blurred` background on the last draw (`Theme::glass`): `render` compares it
     /// with the theme at hand, since a customization or the theme picker can turn the glass on or off after opening.
     window_glass: bool,
-    /// KWin's `Effect-blur/BlurStrength` behind `window.glass.blur`, probed and written on the background executor.
-    pub(crate) kwin_blur: themes::KwinBlur,
+    /// The last KWin blur reconciliation this window queued (`themes::sync_kwin_blur`): the next one awaits it.
+    kwin_queue: Option<Task<()>>,
     /// The contributed color themes the theme picker offers.
     pub color_themes: Vec<ColorThemeEntry>,
     /// The extensions the host runs, whose contributions the workbench reads.
@@ -891,7 +891,7 @@ impl Workbench {
         let mut workbench = Workbench {
             theme,
             window_glass,
-            kwin_blur: themes::KwinBlur::default(),
+            kwin_queue: None,
             color_themes: Vec::new(),
             extensions: Vec::new(),
             app_root,
@@ -1374,18 +1374,7 @@ impl Workbench {
         self.load_quick_input_view_state();
         self.load_notification_filters();
         self.load_hidden_commands();
-        self.load_kwin_blur_original();
         self.leave_moved_side_bar_container();
-    }
-
-    /// The desktop's own KWin blur strength, saved with the first `window.glass.blur` override (`themes::KwinBlur`):
-    /// an override still on after a restart puts this value back when it ends.
-    fn load_kwin_blur_original(&mut self) {
-        let stored = self.profile_storage.lock().unwrap().get(themes::KWIN_BLUR_ORIGINAL_KEY).map(str::to_owned);
-        self.kwin_blur.original = stored.and_then(|stored| match stored.as_str() {
-            "unset" => Some(None),
-            number => number.parse().ok().map(Some),
-        });
     }
 
     /// The opened folders, which quick pick items show their resource paths relative to.
@@ -1659,7 +1648,8 @@ impl Workbench {
             }));
         let toolbars = self.title_bar_toolbars(window);
         let [command_center_bar, update_bar, actions_bar] = toolbars;
-        for bar in toolbars {
+        // The glass button has no toolbar container; its bar is forgotten here, whether the button shows or not.
+        for bar in toolbars.into_iter().chain([menubar::GLASS_BUTTON_BAR]) {
             self.forget_action_bar_items(bar);
         }
         // commandCenterControl.ts: the center is a nested toolbar, a tab stop of its own after the navigation buttons'.
