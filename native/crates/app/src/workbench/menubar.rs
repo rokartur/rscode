@@ -410,8 +410,7 @@ impl Workbench {
     /// menubarControl.ts `CustomMenubarControl`, the menu bar titlebarPart.ts puts after the app icon on Windows:
     /// a title per top-level menu, or one `menu` button under `compact`.
     pub(super) fn custom_menubar(&self, foreground: Rgba, context: Option<&crate::contextkey::KeyContext>, width: Option<Pixels>, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        let setting = self.setting("window.menuBarVisibility");
-        let visibility = menubar_visibility(&setting);
+        let visibility = self.menubar_effective_visibility();
         // menubar.ts `HIDDEN`: `toggle` shows the bar only while Alt has focused it or a menu is open.
         let shown = match visibility {
             "hidden" => false,
@@ -555,6 +554,7 @@ impl Workbench {
             Some(index) => custom_menu_actions(&menubar, &menubar.menus[index].1),
             None => menubar.menus.iter().map(|(title, actions)| MenuAction::Submenu { title: title.clone(), actions: custom_menu_actions(&menubar, actions), checked: false }).collect(),
         };
+        self.menubar_focus.recent = menubar.recent.iter().map(|(_, entry)| entry.clone()).collect();
         let context = self.key_context(window);
         match beside {
             true => self.show_context_menu_beside(actions, &context, anchor, window, cx),

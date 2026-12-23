@@ -545,6 +545,7 @@ fn the_custom_open_recent_menu_lists_the_entries(cx: &mut TestAppContext) {
     assert_eq!(file, [MenuAction::Submenu { title: "Open &&Recent".into(), actions: recent, checked: false }]);
 }
 
+#[cfg(not(target_os = "macos"))]
 fn compact_menu_placement(workbench: &gpui::Entity<Workbench>, cx: &mut gpui::VisualTestContext) -> (bool, bool) {
     cx.update(|window, cx| {
         workbench.update(cx, |workbench, cx| (workbench.custom_menubar(gpui::rgba(0xffffffff), None, None, window, cx).is_some(), workbench.activity_bar_compact_menu(window, cx).is_some()))
@@ -566,6 +567,33 @@ fn a_compact_menu_moves_to_the_activity_bar(cx: &mut TestAppContext) {
     assert_eq!(compact_menu_placement(&workbench, cx), (true, false), "a classic menu bar stays in the title bar");
 }
 
+/// activitybarpart.css `.menubar.compact .toolbar-toggle-more`: the button is as wide as the bar inside its 1px border.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn the_compact_menu_button_spans_the_activity_bar(cx: &mut TestAppContext) {
+    let (_, cx) = workbench_with_settings(None, r#"{ "window.menuBarVisibility": "compact" }"#, cx);
+    cx.run_until_parked();
+    let menu = cx.debug_bounds("activitybar-menubar").expect("the compact menu");
+    let explorer = cx.debug_bounds("workbench.view.explorer").expect("the Explorer item");
+    assert_eq!(menu.size.width, px(42.));
+    assert_eq!(explorer.center().x, menu.center().x, "the items stay centered under it");
+}
+
+/// window.ts `getMenuBarVisibility`: with the native menu `compact` is `classic`, a row of titles that Alt focuses.
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_native_menu_ignores_compact(cx: &mut TestAppContext) {
+    let (workbench, cx) = workbench_with_settings(None, r#"{ "window.menuBarVisibility": "compact" }"#, cx);
+    workbench.update(cx, |workbench, cx| {
+        workbench.native_title_bar = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("menubar-0").is_some(), "the File title");
+    assert!(cx.debug_bounds("menubar-compact").is_none());
+    assert!(cx.debug_bounds("activitybar-menubar").is_none());
+}
+
 /// menubar.ts `compactMode`: the activity bar's compact menu lists the menus beside its button.
 #[cfg(not(target_os = "macos"))]
 #[gpui::test]
@@ -573,7 +601,9 @@ fn the_activity_bar_compact_menu_lists_the_menus(cx: &mut TestAppContext) {
     let (workbench, cx) = workbench_with_settings(None, r#"{ "window.menuBarVisibility": "compact" }"#, cx);
     let anchor = gpui::bounds(gpui::point(px(4.), px(40.)), gpui::size(px(36.), px(36.)));
     let titles = workbench.update_in(cx, |workbench, window, cx| {
+        workbench.recently_opened.files = vec![crate::recently_opened::entry(crate::recently_opened::Kind::File, Path::new("/a.txt"), None)];
         workbench.show_custom_menu(None, anchor, true, window, cx);
+        assert_eq!(workbench.menubar_focus.recent, workbench.recently_opened.files, "Open Recent's items open these entries");
         let menu = &workbench.context_menu.as_ref().unwrap().levels[0];
         let titles: Vec<String> = menu.actions.iter().map(|action| match action {
             MenuAction::Submenu { title, .. } => title.clone(),
@@ -619,6 +649,16 @@ fn appearance_and_the_command_palette_toggle_the_menu_bar(cx: &mut TestAppContex
     assert_eq!(menu_bar_item(cx), Some(("Menu &&Bar".to_owned(), true)));
     workbench.update(cx, |workbench, _| workbench.update_setting("window.menuBarVisibility", json!("compact")));
     assert_eq!(menu_bar_item(cx), Some(("Menu &&Bar".to_owned(), false)));
+    let in_title_bar_menu = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            let workbench = workbench.read(cx);
+            let actions = crate::menus::menu_actions(&workbench.menus, MenuId::TitleBarContext, &workbench.key_context(window));
+            actions.iter().any(|action| matches!(action, MenuAction::Command { id, .. } if id == "workbench.action.toggleMenuBar"))
+        })
+    };
+    assert!(in_title_bar_menu(cx));
+    workbench.update(cx, |workbench, _| workbench.update_setting("window.titleBarStyle", json!("native")));
+    assert!(!in_title_bar_menu(cx), "not under the desktop's title bar");
     let palette = crate::command_palette::menu(&[]);
     let item = palette.iter().find(|item| item.id == "workbench.action.toggleMenuBar").expect("a Command Palette item");
     assert_eq!(item.label(), "View: Toggle Menu Bar");

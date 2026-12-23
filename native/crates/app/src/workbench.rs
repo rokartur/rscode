@@ -1980,12 +1980,13 @@ impl Workbench {
                     .when(!self.side_bar_visible(), |bar| bar.rounded(px(8.))),
             })
             .child(
-                div().flex().flex_col().gap(px(if compact { 4. } else { 8. })).children(self.activity_bar_compact_menu(window, cx)).child(self.action_bar(
+                div().w_full().flex().flex_col().gap(px(if compact { 4. } else { 8. })).children(self.activity_bar_compact_menu(window, cx)).child(self.action_bar(
                     "activity",
                     true,
                     div()
                         .flex()
                         .flex_col()
+                        .items_center()
                         .gap(px(if compact { 4. } else { 8. }))
                         .children(items.into_iter().map(|(_, item)| item)),
                     cx,

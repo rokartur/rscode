@@ -1205,7 +1205,7 @@ fn build_workbench_menus(stable: bool) -> Vec<MenuItem> {
         let entry = || Entry::Command { id: TOGGLE_MENU_BAR.into(), precondition: Expr::deserialize("!isSessionsWindow"), toggled: Toggled::when(Expr::deserialize(CUSTOM_MENU_BAR_VISIBLE)), alt: None };
         items.push(MenuItem { menu: MenuId::MenubarAppearanceMenu, entry: entry(), title: "Menu &&Bar".into(), group: "2_workbench_layout".into(), order: 0., when: Expr::deserialize("!isSessionsWindow") });
         for menu in [MenuId::TitleBarContext, MenuId::TitleBarTitleContext] {
-            let when = Expr::deserialize("!isAuxiliaryWindowFocusedContext && titleBarStyle != 'native' && !isFullscreen");
+            let when = Expr::deserialize("!isAuxiliaryWindowFocusedContext && config.window.titleBarStyle != 'native' && !isFullscreen");
             items.push(MenuItem { menu, entry: entry(), title: "Menu Bar".into(), group: "2_config".into(), order: 0., when });
         }
     }
