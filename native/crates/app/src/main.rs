@@ -986,6 +986,7 @@ fn build_workbench(prepared: PreparedWindow, window: &mut Window, cx: &mut gpui:
     }
     perf::mark("code/didStartWorkbench");
     workbench.restored_at = Some(std::time::Instant::now());
+    workbench.report_startup_timings(argv::parse_and_validate(args.get(1..).unwrap_or_default()).map(|(parsed, _)| parsed).unwrap_or_default(), cx);
     workbench
 }
 
