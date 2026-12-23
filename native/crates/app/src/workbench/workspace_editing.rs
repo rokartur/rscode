@@ -271,6 +271,7 @@ impl Workbench {
         if let Some(window) = window.filter(|_| first_changed && !std::env::args().any(|arg| arg.starts_with("--extensionTestsPath"))) {
             self.restart_extension_host(&crate::nls::localize_key(Some("vs/workbench/contrib/relauncher/browser/relauncher.contribution#restartExtensionHost.reason"), "Changing workspace folders"), window, cx);
         }
+        super::lifecycle::schedule_save_windows_state(cx);
         cx.notify();
     }
 

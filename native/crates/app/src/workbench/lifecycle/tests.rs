@@ -358,3 +358,23 @@ fn localized_dialogs_keep_button_indices_and_user_text(cx: &mut TestAppContext) 
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn development_windows_do_not_overwrite_saved_session(cx: &mut TestAppContext) {
+    let (workbench, cx, dir) = open(cx, "{}");
+    std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
+    let saved = WindowState { folder: Some(crate::uri::Uri::file(&dir.to_string_lossy())), ..Default::default() };
+    windows_state::save(&dir, Some(&saved), &[], None);
+
+    let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+    let app_state = crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: dir.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage };
+    cx.update(|_, cx| cx.set_global(app_state));
+    workbench.update(cx, |workbench, _| workbench.extension_development = true);
+
+    cx.update(|_, cx| {
+        assert!(windows_state_snapshot(cx).is_none());
+        save_windows_state(cx);
+    });
+    assert_eq!(windows_state::load(&dir), (Some(saved), Vec::new()));
+    std::fs::remove_dir_all(dir).unwrap();
+}

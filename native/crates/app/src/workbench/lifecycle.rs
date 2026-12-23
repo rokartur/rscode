@@ -100,7 +100,8 @@ impl Workbench {
 
     fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shutdown(ShutdownReason::Close, window, cx, |workbench, window, cx| {
-            if cx.windows().into_iter().filter(|handle| handle.downcast::<Workbench>().is_some()).count() == 1 {
+            let is_last = cx.windows().into_iter().filter(|handle| handle.downcast::<Workbench>().is_some()).count() == 1;
+            if is_last {
                 let state = workbench.window_state(window, cx);
                 cx.set_global(LastClosedWindow(Some(state)));
 
@@ -111,6 +112,9 @@ impl Workbench {
             workbench.delete_wait_markers();
             workbench.remove_auxiliary_windows(cx);
             window.remove_window();
+            if !is_last {
+                schedule_save_windows_state(cx);
+            }
         });
     }
 
@@ -249,9 +253,8 @@ pub(crate) fn watch_macos_quit(cx: &App) {
 
 /// windowsStateHandler.ts `saveWindowsState`: the last window closed, else the active window, else the first; all
 /// windows when there are two or more.
-fn save_windows_state(cx: &mut App) {
-    let Some(app) = cx.try_global::<crate::AppState>() else { return };
-    let user_data = app.user_data.clone();
+fn windows_state_snapshot(cx: &mut App) -> Option<(std::path::PathBuf, WindowState, Vec<WindowState>, Option<windows_state::ExactRestore>)> {
+    let user_data = cx.try_global::<crate::AppState>()?.user_data.clone();
     let mut last_active = cx.try_global::<LastClosedWindow>().and_then(|closed| closed.0.clone());
     let exact = cx.try_global::<NextExactRestore>().and_then(|next| next.0);
     let frontmost = cx.window_stack().into_iter().flatten().find_map(|handle| handle.downcast::<Workbench>()).map(|handle| handle.window_id());
@@ -275,11 +278,28 @@ fn save_windows_state(cx: &mut App) {
             opened.push(state);
         });
     }
-    last_active = last_active.or(active).or(frontmost_state).or_else(|| opened.first().cloned());
+    let last_active = last_active.take().or(active).or(frontmost_state).or_else(|| opened.first().cloned())?;
     if opened.len() < 2 {
         opened.clear();
     }
-    windows_state::save(&user_data, last_active.as_ref(), &opened, exact);
+    Some((user_data, last_active, opened, exact))
+}
+
+fn save_windows_state(cx: &mut App) {
+    if let Some((user_data, last_active, opened, exact)) = windows_state_snapshot(cx) {
+        windows_state::save(&user_data, Some(&last_active), &opened, exact);
+    }
+}
+
+pub(crate) fn schedule_save_windows_state(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let _ = cx.update(|cx| {
+            if let Some((user_data, last_active, opened, exact)) = windows_state_snapshot(cx) {
+                windows_state::enqueue_save(user_data, last_active, opened, exact);
+            }
+        });
+    })
+    .detach();
 }
 
 /// The `onBeforeShutdown` participants in order; true when one vetoes.

@@ -537,6 +537,7 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
     if enters_simple_full_screen {
         window.update(cx, |_, window, _| full_screen::set_full_screen(window, true, true))?;
     }
+    workbench::schedule_save_windows_state(cx);
     perf::mark("code/didCreateCodeWindow");
     Ok(window)
 }
@@ -547,7 +548,11 @@ pub(crate) fn open_window(request: WindowRequest, cx: &mut App) -> anyhow::Resul
 #[cfg(not(test))]
 pub(crate) fn load_in_window(handle: gpui::AnyWindowHandle, request: WindowRequest, activate: bool, cx: &mut App) -> anyhow::Result<()> {
     let (prepared, _) = prepare_window(request, cx)?;
-    workbench::host::replace_workbench(handle, activate, cx, |window, cx| build_workbench(prepared, window, cx))
+    let result = workbench::host::replace_workbench(handle, activate, cx, |window, cx| build_workbench(prepared, window, cx));
+    if result.is_ok() {
+        workbench::schedule_save_windows_state(cx);
+    }
+    result
 }
 
 /// A window's request with what `prepare_window` read for it: everything its workbench starts from but the platform

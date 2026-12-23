@@ -4,8 +4,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde_json::{Map, Value};
+
+static STORAGE_LOCK: Mutex<()> = Mutex::new(());
 
 pub struct FileStorage {
     path: PathBuf,
@@ -25,6 +28,14 @@ impl FileStorage {
         let mut storage = FileStorage::new(path);
         storage.init();
         storage
+    }
+
+    /// Runs `f` with exclusive access to `path` across threads so concurrent read-modify-write
+    /// updates do not race on `.vsctmp` or overwrite each other's keys.
+    pub fn edit<T>(path: &Path, f: impl FnOnce(&mut FileStorage) -> T) -> T {
+        let _guard = STORAGE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut storage = FileStorage::open(path);
+        f(&mut storage)
     }
 
     /// Reads the file. A missing or unreadable file keeps the items set so far; one that is not a JSON object too,

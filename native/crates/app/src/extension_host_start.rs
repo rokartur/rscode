@@ -208,7 +208,7 @@ fn run_extension_host(
     // StateService of main.ts: `storage.json` in the global storage folder.
     let global_storage = user_data.join("User/globalStorage");
     std::fs::create_dir_all(&global_storage)?;
-    init.fields["telemetryInfo"] = storage.telemetry_info(&mut FileStorage::open(&global_storage.join("storage.json")));
+    init.fields["telemetryInfo"] = FileStorage::edit(&global_storage.join("storage.json"), |file| storage.telemetry_info(file));
     if let Some(development) = &development {
         development.add_to_init_data(&mut init.fields);
     }

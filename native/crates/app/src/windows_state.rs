@@ -2,6 +2,7 @@
 //! without paths opens again (`window.restoreWindows`), and their size and place.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, LazyLock, Mutex};
 
 use config::workspace::Workspace;
 use gpui::{App, Bounds, DisplayId, Pixels, Window, WindowBounds, point, px, size};
@@ -129,14 +130,74 @@ pub fn load(user_data: &Path) -> (Option<WindowState>, Vec<WindowState>) {
 
 /// `getWindowsStateStoreData` written as the app quits, with `nextExactRestore` (`onWillShutdown`).
 pub fn save(user_data: &Path, last_active: Option<&WindowState>, opened: &[WindowState], exact: Option<ExactRestore>) {
-    let mut storage = FileStorage::open(&storage_file(user_data));
-    let mut state = json!({ "openedWindows": opened.iter().map(serialize).collect::<Vec<_>>() });
-    if let Some(last_active) = last_active {
-        state["lastActiveWindow"] = serialize(last_active);
+    WRITER.clear_pending();
+    let _guard = WRITER.write_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    save_inner(user_data, last_active, opened, exact);
+}
+
+/// Enqueues a `windowsState` write to the serialized background writer, coalescing to the latest snapshot.
+pub fn enqueue_save(user_data: PathBuf, last_active: WindowState, opened: Vec<WindowState>, exact: Option<ExactRestore>) {
+    WRITER.enqueue(PendingWindowsState { user_data, last_active, opened, exact });
+}
+
+fn save_inner(user_data: &Path, last_active: Option<&WindowState>, opened: &[WindowState], exact: Option<ExactRestore>) {
+    FileStorage::edit(&storage_file(user_data), |storage| {
+        let mut state = json!({ "openedWindows": opened.iter().map(serialize).collect::<Vec<_>>() });
+        if let Some(last_active) = last_active {
+            state["lastActiveWindow"] = serialize(last_active);
+        }
+        storage.set_item(WINDOWS_STATE_KEY, Some(state));
+        if let Some(exact) = exact {
+            storage.set_item(EXACT_RESTORE_KEY, Some(json!({ "hideApplication": exact.hide_application })));
+        }
+    });
+}
+
+struct PendingWindowsState {
+    user_data: PathBuf,
+    last_active: WindowState,
+    opened: Vec<WindowState>,
+    exact: Option<ExactRestore>,
+}
+
+struct WindowsStateWriter {
+    pending: Mutex<Option<PendingWindowsState>>,
+    wake: Condvar,
+    write_lock: Mutex<()>,
+}
+
+static WRITER: LazyLock<WindowsStateWriter> = LazyLock::new(WindowsStateWriter::new);
+
+impl WindowsStateWriter {
+    fn new() -> Self {
+        let writer = Self { pending: Mutex::new(None), wake: Condvar::new(), write_lock: Mutex::new(()) };
+        let _ = std::thread::Builder::new().name("windows-state-writer".into()).spawn(|| {
+            loop {
+                let item = {
+                    let mut pending = WRITER.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    loop {
+                        if let Some(item) = pending.take() {
+                            break item;
+                        }
+                        pending = WRITER.wake.wait(pending).unwrap_or_else(|poisoned| poisoned.into_inner());
+                    }
+                };
+                let _guard = WRITER.write_lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                save_inner(&item.user_data, Some(&item.last_active), &item.opened, item.exact);
+            }
+        });
+        writer
     }
-    storage.set_item(WINDOWS_STATE_KEY, Some(state));
-    if let Some(exact) = exact {
-        storage.set_item(EXACT_RESTORE_KEY, Some(json!({ "hideApplication": exact.hide_application })));
+
+    fn enqueue(&self, item: PendingWindowsState) {
+        let mut pending = self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *pending = Some(item);
+        self.wake.notify_one();
+    }
+
+    fn clear_pending(&self) {
+        let mut pending = self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *pending = None;
     }
 }
 
@@ -156,11 +217,12 @@ fn app_hidden() -> bool {
 
 /// `takeExactRestore`: the exact restore the last quit asked for, which applies to this start only.
 pub fn take_exact_restore(user_data: &Path) -> Option<ExactRestore> {
-    let mut storage = FileStorage::open(&storage_file(user_data));
-    let hide_application = storage.get_item(EXACT_RESTORE_KEY)?["hideApplication"].as_bool();
-    storage.set_item(EXACT_RESTORE_KEY, None);
-    eprintln!("[WindowsStateHandler] restoring windows exactly");
-    Some(ExactRestore { hide_application: hide_application? })
+    FileStorage::edit(&storage_file(user_data), |storage| {
+        let hide_application = storage.get_item(EXACT_RESTORE_KEY)?["hideApplication"].as_bool();
+        storage.set_item(EXACT_RESTORE_KEY, None);
+        eprintln!("[WindowsStateHandler] restoring windows exactly");
+        Some(ExactRestore { hide_application: hide_application? })
+    })
 }
 
 /// `doGetPathsFromLastSession`: `none` nothing, `one` the last active window, `folders` the opened windows and the
@@ -423,6 +485,14 @@ mod tests {
         save(&dir, Some(&memfs), &[], None);
         assert_eq!(load(&dir).0, Some(memfs.clone()));
         assert_eq!(to_restore("all", Some(memfs.clone()), Vec::new()), vec![memfs], "not checked on the disk");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn corrupt_storage_json_falls_back_to_empty_state() {
+        let dir = scratch("corrupt");
+        std::fs::write(storage_file(&dir), "{not valid json").unwrap();
+        assert_eq!(load(&dir), (None, Vec::new()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
