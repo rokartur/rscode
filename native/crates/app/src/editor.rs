@@ -1479,6 +1479,72 @@ impl EditorGroup {
         self.activate(index);
     }
 
+    /// `reload` without activating: the replacement takes the old editor's place in the tabs and in the recency
+    /// order, so an automatic recovery (a placeholder whose file appeared) never switches the user's tab.
+    pub fn reload_inactive(&mut self, index: usize, document: TextDocument) {
+        let previous = self.recent.first().copied();
+        self.next_model_id += 1;
+        let mut editor = OpenEditor::new(document, self.editors[index].preview, self.next_model_id, self.undo_redo.clone());
+        editor.sticky = self.editors[index].sticky;
+        editor.last_active = self.editors[index].last_active;
+        self.restore_view_state(&mut editor);
+        let new_id = editor.model_id;
+        let replaced = std::mem::replace(&mut self.editors[index], editor);
+        self.recent.iter_mut().filter(|id| **id == replaced.model_id).for_each(|id| *id = new_id);
+        self.remove_input(&replaced.model_id);
+        self.keep_or_dispose(replaced);
+        self.shown_model_changed(previous);
+    }
+
+    /// `reload_inactive` for a tab of the group with `id`: the group is looked up when the reload runs, not
+    /// by a position captured earlier — replacing another group’s side-by-side primary removes its secondary
+    /// group from `other_groups` and shifts every later position. That group's recency order is preserved the
+    /// same way, and neither group switches.
+    /// `reload_inactive` with an existing tab's model: recovering several placeholders of one path shares a
+    /// single text model, so their edits and the path-keyed stat stay consistent.
+    pub fn reload_inactive_shared(&mut self, index: usize, model: SharedModel) {
+        let previous = self.recent.first().copied();
+        self.next_model_id += 1;
+        let mut editor = OpenEditor::of_model(model, self.editors[index].preview, self.next_model_id);
+        editor.sticky = self.editors[index].sticky;
+        editor.last_active = self.editors[index].last_active;
+        self.restore_view_state(&mut editor);
+        let new_id = editor.model_id;
+        let replaced = std::mem::replace(&mut self.editors[index], editor);
+        self.recent.iter_mut().filter(|id| **id == replaced.model_id).for_each(|id| *id = new_id);
+        self.remove_input(&replaced.model_id);
+        self.keep_or_dispose(replaced);
+        self.shown_model_changed(previous);
+    }
+
+    pub fn reload_inactive_in_group_shared(&mut self, id: u32, index: usize, model: SharedModel) {
+        let Some(group) = self.other_groups.iter().position(|state| state.id == id) else { return };
+        self.next_model_id += 1;
+        let mut editor = OpenEditor::of_model(model, self.other_groups[group].editors[index].preview, self.next_model_id);
+        editor.sticky = self.other_groups[group].editors[index].sticky;
+        editor.last_active = self.other_groups[group].editors[index].last_active;
+        self.restore_view_state(&mut editor);
+        let new_id = editor.model_id;
+        let replaced = std::mem::replace(&mut self.other_groups[group].editors[index], editor);
+        self.other_groups[group].recent.iter_mut().filter(|id| **id == replaced.model_id).for_each(|id| *id = new_id);
+        self.remove_input(&replaced.model_id);
+        self.keep_or_dispose(replaced);
+    }
+
+    pub fn reload_inactive_in_group(&mut self, id: u32, index: usize, document: TextDocument) {
+        let Some(group) = self.other_groups.iter().position(|state| state.id == id) else { return };
+        self.next_model_id += 1;
+        let mut editor = OpenEditor::new(document, self.other_groups[group].editors[index].preview, self.next_model_id, self.undo_redo.clone());
+        editor.sticky = self.other_groups[group].editors[index].sticky;
+        editor.last_active = self.other_groups[group].editors[index].last_active;
+        self.restore_view_state(&mut editor);
+        let new_id = editor.model_id;
+        let replaced = std::mem::replace(&mut self.other_groups[group].editors[index], editor);
+        self.other_groups[group].recent.iter_mut().filter(|id| **id == replaced.model_id).for_each(|id| *id = new_id);
+        self.remove_input(&replaced.model_id);
+        self.keep_or_dispose(replaced);
+    }
+
     /// `replaceEditors`: the editor at `index` shows `model`, in the old editor's place in the tabs and the recency order.
     pub fn replace_model(&mut self, index: usize, model: SharedModel) {
         self.next_model_id += 1;

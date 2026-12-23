@@ -103,6 +103,10 @@ pub(super) struct TextFiles {
     /// Latest `reload_provider_model` generation per `(scheme, path)`, so an older in-flight
     /// `resolveTextContent` reply cannot overwrite a newer reload or a reopened model.
     provider_reload_generations: HashMap<(String, PathBuf), u64>,
+    /// Latest background reload generation per model: a reload applies only while its generation is still the
+    /// latest, so overlapping reloads cannot land out of order over a newer text.
+    pub(super) reload_generations: HashMap<(String, PathBuf), u64>,
+    next_reload_generation: u64,
     next_provider_reload: u64,
     /// The model the group's code editor showed at the last editors change (`onDidChangeModel`).
     shown_model: Option<u32>,
@@ -239,34 +243,31 @@ impl Workbench {
     pub(super) fn read_file_editor_document(&mut self, scheme: &str, path: &Path, unlimited: bool, as_text: bool) -> TextDocument {
         let settings = self.settings.clone();
         let settings = settings.lock().unwrap();
-        let empty = |error| TextDocument { open_error: Some(error), ..TextDocument::from_text(scheme, path, "", "utf8".into(), None, &self.languages, &settings) };
-        let overrides = Overrides { resource: Some(path), ..Overrides::default() };
-        let limit_mb = settings.get_value(Some("workbench.editorLargeFileConfirmation"), &overrides).and_then(|value| value.as_f64()).unwrap_or(1024.);
-        if files::unc::check_unc_access(path).is_err() {
-            return empty(OpenError::Failed);
-        }
-        if let Ok(metadata) = std::fs::metadata(path)
-            && !unlimited
-            && metadata.len() as f64 > limit_mb * 1024. * 1024.
-        {
-            return empty(OpenError::TooLarge(metadata.len()));
-        }
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return empty(OpenError::NotFound),
-            Err(_) => return empty(OpenError::Failed),
-        };
-        if !as_text && encoding::detect(&bytes).seems_binary {
-            return empty(OpenError::Binary(bytes.len() as u64));
-        }
-        if let Some(stat) = stat(path) {
-            self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), stat);
-        }
-        let document = TextDocument::from_bytes(scheme, path, &bytes, None, &self.languages, &settings);
-        match as_text {
-            // binaryFileEditor.ts `setPreferredLanguageId(BINARY_TEXT_FILE_MODE)`.
-            true => TextDocument::from_text(scheme, path, &encoding::decode(&bytes, &document.encoding), document.encoding, Some(BINARY_TEXT_FILE_MODE), &self.languages, &settings),
-            false => document,
+        let limit_mb = file_read_limit(&settings, path);
+        self.document_from_read(scheme, path, as_text, &settings, read_editor_file(path, unlimited, as_text, limit_mb))
+    }
+
+    /// The document for a file already read: builds it from the bytes (no filesystem access) and records the
+    /// stat it was read with, as `read_file_editor_document` did inline.
+    pub(super) fn document_from_read(&mut self, scheme: &str, path: &Path, as_text: bool, settings: &config::service::Settings, read: FileRead) -> TextDocument {
+        let empty = |error| TextDocument { open_error: Some(error), ..TextDocument::from_text(scheme, path, "", "utf8".into(), None, &self.languages, settings) };
+        match read {
+            FileRead::Denied => empty(OpenError::Failed),
+            FileRead::TooLarge(size) => empty(OpenError::TooLarge(size)),
+            FileRead::NotFound => empty(OpenError::NotFound),
+            FileRead::Failed => empty(OpenError::Failed),
+            FileRead::Binary(size) => empty(OpenError::Binary(size)),
+            FileRead::Bytes(bytes, stat) => {
+                if let Some(stat) = stat {
+                    self.text_files.stats.insert((scheme.to_string(), path.to_path_buf()), stat);
+                }
+                let document = TextDocument::from_bytes(scheme, path, &bytes, None, &self.languages, settings);
+                match as_text {
+                    // binaryFileEditor.ts `setPreferredLanguageId(BINARY_TEXT_FILE_MODE)`.
+                    true => TextDocument::from_text(scheme, path, &encoding::decode(&bytes, &document.encoding), document.encoding, Some(BINARY_TEXT_FILE_MODE), &self.languages, settings),
+                    false => document,
+                }
+            }
         }
     }
 
@@ -445,6 +446,8 @@ impl Workbench {
         self.close_save_error(&uri, cx);
         self.text_files.orphaned.remove(path);
         // An editor closed while its model was written has nothing left to mark.
+        // This save is newer than any background reload still reading the pre-save file.
+        self.bump_reload_generation(scheme, path);
         let Some(model) = self.editors.model_mut(scheme, path) else { return true };
         let was_dirty = model.is_dirty();
         model.mark_saved_at(version);
@@ -914,6 +917,10 @@ impl Workbench {
             model.mark_saved();
         }
         let Some(change) = change.or(eol_change) else { return false };
+        // Text landed: any background disk reload still in flight for this model is now stale (a reload applying
+        // its own text bumps past the older generations the same way). An identical-text echo lands nothing and
+        // leaves a pending reload to apply the disk state.
+        self.bump_reload_generation(scheme, path);
         self.model_content_changed(Some(change), crate::workbench::model_events::Cursor::model_change(), cx);
         true
     }
@@ -927,7 +934,8 @@ impl Workbench {
         self.text_files.orphaned.retain(|path| models.iter().any(|(scheme, open)| on_disk(scheme) && open == path));
         self.text_files.preferred_languages.retain(|key| models.contains(key));
         self.text_files.provider_reload_generations.retain(|key, _| models.contains(key));
-        self.watch_visible_file();
+        self.text_files.reload_generations.retain(|key, _| models.contains(key));
+        self.watch_visible_files();
         let shown = self.editors.active().map(|editor| editor.model_id);
         if shown != std::mem::replace(&mut self.text_files.shown_model, shown) {
             self.warn_large_file();
@@ -957,7 +965,7 @@ impl Workbench {
         }
         self.file_changes.set_workspace_watcher(&watcher);
         self.text_files.watcher = Some(watcher);
-        self.watch_visible_file();
+        self.watch_visible_files();
         cx.spawn(async move |workbench, cx| {
             while let Some(changes) = receiver.next().await {
                 if workbench.update(cx, |workbench, cx| workbench.files_changed(changes, cx)).is_err() {
@@ -968,35 +976,114 @@ impl Workbench {
         .detach();
     }
 
-    /// editorService.ts `handleVisibleEditorsChange`: the visible file outside the folders is watched alone. A file is
+    /// editorService.ts `handleVisibleEditorsChange`: the out-of-workspace resources of the active editor of every
+    /// visible group are watched. Both sides of a diff editor, every file's sides of a multi diff editor, the
+    /// merge editor's four inputs, a side by side editor's secondary side and a notebook's file are included.
+    pub(super) fn visible_disk_resources(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = Vec::new();
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        let add = |path: PathBuf, paths: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>| {
+            if seen.insert(path.clone()) {
+                paths.push(path);
+            }
+        };
+        let collect = |tab: &OpenEditor, paths: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>| {
+            if let Some(diff) = self.editors.diffs.get(&tab.model_id) {
+                for side in [&diff.original, &diff.modified] {
+                    if on_disk(&side.scheme) {
+                        add(side.path.clone(), paths, seen);
+                    }
+                }
+                return;
+            }
+            if let Some(multi) = self.editors.multi_diffs.get(&tab.model_id) {
+                for file in &multi.files {
+                    for side in [&file.original, &file.modified].into_iter().flatten() {
+                        if on_disk(&side.scheme) {
+                            add(side.path.clone(), paths, seen);
+                        }
+                    }
+                }
+                return;
+            }
+            if let Some(merge) = self.editors.merges.get(&tab.model_id) {
+                for side in [&merge.base, &merge.input1.side, &merge.input2.side, &merge.result] {
+                    if on_disk(&side.scheme) {
+                        add(side.path.clone(), paths, seen);
+                    }
+                }
+                return;
+            }
+            // A notebook tab's path is its notebook URI string; resolve the model's URI to the disk path.
+            if tab.document().scheme == crate::notebook::NOTEBOOK_EDITOR_SCHEME {
+                let key = tab.document().path.to_string_lossy().into_owned();
+                if let Some(model) = self.host.notebooks.model(&key)
+                    && let Ok((scheme, path)) = super::host_requests::uri_parts(&model.uri)
+                    && on_disk(scheme)
+                {
+                    add(path, paths, seen);
+                }
+                return;
+            }
+            let document = self.editors.editor_model(tab).document();
+            let path = match document.scheme.as_str() {
+                // A search editor's resource is its backing file (`SearchEditorInput.resource`).
+                super::search_editor_view::SEARCH_EDITOR_SCHEME => self.search_editors.get(&document.path).and_then(|search_editor| search_editor.backing_file.clone()),
+                scheme if on_disk(scheme) => Some(document.path.clone()),
+                _ => None,
+            };
+            if let Some(path) = path {
+                add(path, paths, seen);
+            }
+        };
+        for group in self.groups_including_modal() {
+            let Some(tab) = self.editors.group_active_tab(group) else { continue };
+            collect(tab, &mut paths, &mut seen);
+            if let Some(side) = self.editors.side_by_sides.get(&tab.model_id)
+                && let Some(side_tab) = self.editors.group_active_tab(*side)
+            {
+                collect(side_tab, &mut paths, &mut seen);
+            }
+        }
+        paths
+    }
+
+    /// editorService.ts `handleVisibleEditorsChange`: the visible files outside the folders are watched. A file is
     /// inside a folder by URI, so a folder of another scheme, which no disk watcher covers, holds none.
-    fn watch_visible_file(&mut self) {
+    fn watch_visible_files(&mut self) {
         if self.text_files.watcher.is_none() {
             return;
         }
+        // Lexical containment only: no filesystem access on this path, which editor changes reach synchronously.
+        // Whether a flat watch is already covered by a recursive folder watch (an alias into a folder) is the
+        // watcher registrar's call on its queue thread, not this one's.
         let inside = |path: &Path| self.workspace().is_some_and(|workspace| workspace.folders.iter().filter_map(|folder| folder.local_path()).any(|folder| path.starts_with(folder)));
-        // A search editor's resource is its backing file (`SearchEditorInput.resource`).
-        let visible = self.editors.active().and_then(|editor| match editor.document().scheme.as_str() {
-            super::search_editor_view::SEARCH_EDITOR_SCHEME => self.search_editors.get(&editor.document().path).and_then(|search_editor| search_editor.backing_file.clone()),
-            scheme if on_disk(scheme) => Some(editor.document().path.clone()),
-            _ => None,
-        });
-        let visible = visible.filter(|path| !inside(path));
+        // A path the UNC policy refuses (a failed editor's placeholder can carry one) never reaches the watcher,
+        // whose queue would canonicalize it before any authorization check.
+        let visible: HashSet<PathBuf> = self.visible_disk_resources().into_iter().filter(|path| files::unc::is_unc_access_allowed(path) && !inside(path)).collect();
         let text_files = &mut self.text_files;
         let watcher = text_files.watcher.as_mut().expect("started above");
         text_files.watched_files.retain(|path, id| {
-            let keep = Some(path) == visible.as_ref();
+            let keep = visible.contains(path);
             if !keep {
                 watcher.queue_unwatch(*id);
             }
             keep
         });
-        if let Some(path) = visible.filter(|path| !text_files.watched_files.contains_key(path)) {
+        for path in visible.into_iter().collect::<Vec<_>>() {
+            if text_files.watched_files.contains_key(&path) {
+                continue;
+            }
             // Queued behind the folders' watches, which hold the watcher until their walk ends.
             text_files.next_watch += 1;
             watcher.queue_watch(text_files.next_watch, path.clone(), false, Vec::new());
             text_files.watched_files.insert(path, text_files.next_watch);
         }
+    }
+
+    /// The path with links resolved through its existing parent when the path itself is gone (a deleted file).
+    fn resolved_path(path: &Path) -> Option<PathBuf> {
+        std::fs::canonicalize(path).ok().or_else(|| Some(std::fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?)))
     }
 
     /// `onDidFilesChange`: a clean model whose file was updated or added reads it again; a deleted file orphans
@@ -1018,30 +1105,82 @@ impl Workbench {
         // FileUserDataProvider.handleFileChanges: a disk change reaches the `vscode-userdata` model of the path too.
         let resources = changes.into_iter().flat_map(|change| ["file", files::user_data::SCHEME].map(|scheme| (scheme, change.clone())));
         for (scheme, change) in resources {
-            let Some(model) = self.editors.model(scheme, &change.path) else { continue };
+                        // The delivering watch may name the file by a folder path while an open model addresses it through a
+            // link into that folder (the registrar covered the alias's flat watch). Resolving which models those
+            // are touches the filesystem, so it runs on the background executor, never in this foreground update;
+            // the resolved targets are rechecked on the foreground thread before they are applied.
+            if files::unc::is_unc_access_allowed(&change.path) {
+                let candidates: Vec<PathBuf> = self.editors.all_editors().filter_map(|model| {
+                    let document = model.document();
+                    (document.scheme == scheme && document.path != change.path && files::unc::is_unc_access_allowed(&document.path)).then(|| document.path.clone())
+                }).collect();
+                if !candidates.is_empty() {
+                    let event_path = change.path.clone();
+                    let deleted = change.kind == ChangeType::Deleted;
+                    let resolved_path = Self::resolved_path;
+                    cx.spawn(async move |workbench, cx| {
+                        let resolved = cx.background_executor().spawn(async move {
+                            let Some(real) = resolved_path(&event_path) else { return Vec::new() };
+                            candidates.into_iter().filter(|candidate| resolved_path(candidate).is_some_and(|resolved| resolved == real)).collect::<Vec<_>>()
+                        }).await;
+                        if resolved.is_empty() {
+                            return;
+                        }
+                        drop(workbench.update(cx, |workbench, cx| {
+                            for path in resolved {
+                                let Some(model) = workbench.editors.model(scheme, &path) else { continue };
+                                if model.document().open_error == Some(OpenError::NotFound) && !deleted {
+                                    workbench.reopen_file_editor(scheme, &path, false, false, cx);
+                                    continue;
+                                }
+                                if model.document().open_error.is_some() || model.is_dirty() {
+                                    continue;
+                                }
+                                if deleted {
+                                    if !workbench.text_files.orphaned.contains(&path) {
+                                        cx.spawn(async move |workbench, cx| {
+                                            cx.background_executor().timer(Duration::from_millis(100)).await;
+                                            if !path.exists() {
+                                                let _ = workbench.update(cx, |workbench, cx| workbench.file_deleted(scheme, path, cx));
+                                            }
+                                        })
+                                        .detach();
+                                    }
+                                } else {
+                                    workbench.text_files.orphaned.remove(&path);
+                                    workbench.reload_model(scheme, path.clone(), cx);
+                                    cx.notify();
+                                }
+                            }
+                        }));
+                    })
+                    .detach();
+                }
+            }
+            let path = change.path.clone();
+            let Some(model) = self.editors.model(scheme, &path) else { continue };
             // editorPlaceholder.ts: a missing file's placeholder reopens once the file is there; other placeholders keep no model.
             let open_error = model.document().open_error.clone();
             if let Some(error) = open_error {
                 if error == OpenError::NotFound && matches!(change.kind, ChangeType::Added | ChangeType::Updated) {
-                    self.reopen_file_editor(scheme, &change.path, false, false, cx);
+                    self.reopen_file_editor(scheme, &path, false, false, cx);
                 }
                 continue;
             }
             let dirty = model.is_dirty();
             match change.kind {
                 ChangeType::Updated | ChangeType::Added => {
-                    if self.text_files.orphaned.remove(&change.path) {
+                    if self.text_files.orphaned.remove(&path) {
                         cx.notify();
                     }
                     if !dirty {
-                        self.reload_model(scheme, &change.path, cx);
+                        self.reload_model(scheme, path.clone(), cx);
                     }
-                    if self.editors.model(super::save_conflict::CONFLICT_RESOLUTION_SCHEME, &change.path).is_some() {
-                        let _ = self.read_conflict_resolution_model(scheme, &change.path, cx);
+                    if self.editors.model(super::save_conflict::CONFLICT_RESOLUTION_SCHEME, &path).is_some() {
+                        let _ = self.read_conflict_resolution_model(scheme, &path, cx);
                     }
                 }
-                ChangeType::Deleted if !self.text_files.orphaned.contains(&change.path) => {
-                    let path = change.path;
+                ChangeType::Deleted if !self.text_files.orphaned.contains(&path) => {
                     cx.spawn(async move |workbench, cx| {
                         cx.background_executor().timer(Duration::from_millis(100)).await;
                         if !path.exists() {
@@ -1072,19 +1211,60 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `resolveFromFile` after a change on disk: a file with the stat the model last saw is not read again
-    /// (`FILE_NOT_MODIFIED_SINCE`), else its text replaces the model's as `updateModel` does and the model is clean.
-    fn reload_model(&mut self, scheme: &str, path: &Path, cx: &mut Context<Self>) {
-        let Some(disk) = stat(path) else { return };
-        let key = (scheme.to_string(), path.to_path_buf());
-        if self.text_files.stats.get(&key) == Some(&disk) {
-            return;
-        }
-        let Ok(bytes) = std::fs::read(path) else { return };
-        let encoding = self.editors.model(scheme, path).expect("the caller found the model").document().encoding.clone();
-        self.update_model(scheme, path, &encoding::decode(&bytes, &encoding), true, cx);
-        self.text_files.stats.insert(key, disk);
-        cx.notify();
+    pub(super) fn bump_reload_generation(&mut self, scheme: &str, path: &Path) -> u64 {
+        self.text_files.next_reload_generation = self.text_files.next_reload_generation.wrapping_add(1);
+        let generation = self.text_files.next_reload_generation;
+        self.text_files.reload_generations.insert((scheme.to_string(), path.to_path_buf()), generation);
+        generation
+    }
+
+    /// `resolveFromFile` after a change on disk, off the foreground thread: the background executor stats the
+    /// file (skipping the read when the stat is the one the model last saw), reads and decodes it, and the
+    /// foreground applies the text as `updateModel` does and marks the model clean — only while this reload is
+    /// still the model's latest generation, the model is still there and clean, and its stat moved.
+    fn reload_model(&mut self, scheme: &str, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(model) = self.editors.model(scheme, &path) else { return };
+        let encoding = model.document().encoding.clone();
+        let generation = self.bump_reload_generation(scheme, &path);
+        let known = self.text_files.stats.get(&(scheme.to_string(), path.clone())).cloned();
+        let scheme = scheme.to_string();
+        let applied_path = path.clone();
+        cx.spawn(async move |workbench, cx| {
+            let read = cx.background_executor().spawn(async move {
+                // Pair the bytes with the stat of the same version: stat, read, then stat again, retrying once
+                // if the file moved under the read (the next watcher event would reload anyway).
+                let mut pair = None;
+                for _ in 0..2 {
+                    let disk = stat(&path)?;
+                    if known == Some(disk) {
+                        return None;
+                    }
+                    let bytes = std::fs::read(&path).ok()?;
+                    if stat(&path) == Some(disk) {
+                        pair = Some((disk, bytes));
+                        break;
+                    }
+                }
+                pair.map(|(disk, bytes)| (disk, encoding::decode(&bytes, &encoding)))
+            }).await;
+            let Some((disk, text)) = read else { return };
+            drop(workbench.update(cx, |workbench, cx| {
+                if workbench.text_files.reload_generations.get(&(scheme.clone(), applied_path.clone())) != Some(&generation) {
+                    return;
+                }
+                let Some(model) = workbench.editors.model(&scheme, &applied_path) else { return };
+                if model.is_dirty() || model.document().open_error.is_some() {
+                    return;
+                }
+                let key = (scheme.clone(), applied_path.clone());
+                if workbench.text_files.stats.get(&key) == Some(&disk) {
+                    return;
+                }
+                workbench.update_model(&scheme, &applied_path, &text, true, cx);
+                workbench.text_files.stats.insert(key, disk);
+                cx.notify();
+            }));
+        }).detach();
     }
 
     /// `FileService.onDidFilesChange` for a non-disk scheme (for example `git:`): reloads a clean open model
@@ -1181,6 +1361,46 @@ fn write_elevated(path: &Path, bytes: &[u8], unlock: bool) -> Result<(), SaveErr
         true => Ok(()),
         false => Err(SaveError::Other(String::from_utf8_lossy(&output.stderr).trim().to_string())),
     }
+}
+
+/// `editorLargeFileConfirmation` for `path`, in MB.
+pub(super) fn file_read_limit(settings: &config::service::Settings, path: &Path) -> f64 {
+    let overrides = Overrides { resource: Some(path), ..Overrides::default() };
+    settings.get_value(Some("workbench.editorLargeFileConfirmation"), &overrides).and_then(|value| value.as_f64()).unwrap_or(1024.)
+}
+
+/// The filesystem half of reading a file editor's model: the UNC check, the size limit, the read, the binary
+/// sniff and the stat paired with the bytes. Runs on the background executor; building the document from the
+/// bytes is foreground work with no filesystem access.
+#[derive(Clone)]
+pub(super) enum FileRead {
+    Denied,
+    TooLarge(u64),
+    NotFound,
+    Failed,
+    Binary(u64),
+    Bytes(Vec<u8>, Option<Stat>),
+}
+
+pub(super) fn read_editor_file(path: &Path, unlimited: bool, as_text: bool, limit_mb: f64) -> FileRead {
+    if files::unc::check_unc_access(path).is_err() {
+        return FileRead::Denied;
+    }
+    if let Ok(metadata) = std::fs::metadata(path)
+        && !unlimited
+        && metadata.len() as f64 > limit_mb * 1024. * 1024.
+    {
+        return FileRead::TooLarge(metadata.len());
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return FileRead::NotFound,
+        Err(_) => return FileRead::Failed,
+    };
+    if !as_text && encoding::detect(&bytes).seems_binary {
+        return FileRead::Binary(bytes.len() as u64);
+    }
+    FileRead::Bytes(bytes, stat(path))
 }
 
 fn stat(path: &Path) -> Option<Stat> {

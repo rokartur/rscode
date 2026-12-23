@@ -115,12 +115,77 @@ impl Workbench {
         }
     }
 
-    /// `group.openEditor(input)` again: the active group's editor of `path` resolves its model anew.
+    /// `group.openEditor(input)` again: the editor of `path` in whichever group holds it resolves its model
+    /// anew, without activating it — a placeholder recovering from a disk event must not switch the user's
+    /// tab or group (or reconcile the visible watches against the wrong active tab). The file is read once,
+    /// on the background executor, for every matching tab; the recovery applies on the foreground only while
+    /// this reopen is still the model's latest generation and each tab is still the one that was found.
     pub(super) fn reopen_file_editor(&mut self, scheme: &str, path: &Path, unlimited: bool, as_text: bool, cx: &mut Context<Self>) {
-        let Some(index) = self.editors.editors.iter().position(|editor| editor.document().is_on_disk(scheme, path)) else { return };
-        let document = self.read_file_editor_document(scheme, path, unlimited, as_text);
-        self.editors.reload(index, document);
-        self.editors_changed(cx);
-        cx.notify();
+        // Every group holding the path recovers, not only the first: capture each tab's model id, because
+        // the read is pending while the user may switch groups, move the tab to another group, or close
+        // preceding tabs — the tab is found again by identity when the read completes, in whichever group
+        // holds it then, never by a captured position or group.
+        let mut found: Vec<u32> = self.editors.editors.iter().filter_map(|editor| editor.document().is_on_disk(scheme, path).then_some(editor.model_id)).collect();
+        found.extend(self.editors.other_groups.iter().flat_map(|state| state.editors.iter().filter_map(move |editor| editor.document().is_on_disk(scheme, path).then_some(editor.model_id))));
+        if found.is_empty() {
+            return;
+        }
+        // The model identity changes under any background reload still in flight for this path.
+        let generation = self.bump_reload_generation(scheme, path);
+        let limit_mb = super::text_files::file_read_limit(&self.settings.lock().unwrap(), path);
+        let scheme = scheme.to_string();
+        let path = path.to_path_buf();
+        let applied_path = path.clone();
+        cx.spawn(async move |workbench, cx| {
+            let read = cx.background_executor().spawn(async move { super::text_files::read_editor_file(&path, unlimited, as_text, limit_mb) }).await;
+            drop(workbench.update(cx, |workbench, cx| {
+                if workbench.text_files.reload_generations.get(&(scheme.clone(), applied_path.clone())) != Some(&generation) {
+                    return;
+                }
+                // One text model per path: the first recovered tab's model is shared by every other recovered
+                // tab (and by a healthy tab already showing the path), so two recovered tabs cannot diverge
+                // into independent edits the path-keyed stat cannot tell apart. Documents are built under a
+                // settings lock that ends before each reload, whose view-state restore locks settings again.
+                let mut shared: Option<crate::editor::SharedModel> = None;
+                let mut recovered = false;
+                for model_id in found {
+                    let located = workbench.editors.editors.iter().position(|editor| editor.model_id == model_id && editor.document().is_on_disk(&scheme, &applied_path)).map(|index| (workbench.editors.id, index))
+                        .or_else(|| workbench.editors.other_groups.iter().find_map(|state| state.editors.iter().position(|editor| editor.model_id == model_id && editor.document().is_on_disk(&scheme, &applied_path)).map(|index| (state.id, index))));
+                    let Some((group_id, index)) = located else { continue };
+                    if shared.is_none() {
+                        shared = workbench.editors.all_tabs().find(|editor| editor.model_id != model_id && editor.document().is(&scheme, &applied_path) && editor.document().open_error.is_none()).map(|editor| editor.model.clone());
+                    }
+                    if let Some(model) = &shared {
+                        if group_id == workbench.editors.id {
+                            workbench.editors.reload_inactive_shared(index, model.clone());
+                        } else {
+                            workbench.editors.reload_inactive_in_group_shared(group_id, index, model.clone());
+                        }
+                    } else {
+                        let document = {
+                            let settings = workbench.settings.clone();
+                            let settings = settings.lock().unwrap();
+                            workbench.document_from_read(&scheme, &applied_path, as_text, &settings, read.clone())
+                        };
+                        if group_id == workbench.editors.id {
+                            workbench.editors.reload_inactive(index, document);
+                        } else {
+                            workbench.editors.reload_inactive_in_group(group_id, index, document);
+                        }
+                        shared = if group_id == workbench.editors.id {
+                            workbench.editors.editors.get(index).map(|editor| editor.model.clone())
+                        } else {
+                            workbench.editors.other_groups.iter().find(|state| state.id == group_id).and_then(|state| state.editors.get(index)).map(|editor| editor.model.clone())
+                        };
+                    }
+                    recovered = true;
+                }
+                if recovered {
+                    workbench.editors_changed(cx);
+                    cx.notify();
+                }
+            }));
+        }).detach();
+
     }
 }

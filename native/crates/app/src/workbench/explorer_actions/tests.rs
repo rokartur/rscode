@@ -1059,6 +1059,7 @@ fn files_that_do_not_resolve_open_editor_placeholders_with_their_actions(cx: &mu
         let uri = workbench.editors.active().unwrap().document().uri();
         drop(workbench.reopen_with(&uri, "default", "default", false, window, cx));
     });
+    cx.run_until_parked();
     assert_eq!(active(cx), (None, "code-text-binary".into(), 2));
 
     workbench.update(cx, |workbench, _| {
@@ -1070,11 +1071,13 @@ fn files_that_do_not_resolve_open_editor_placeholders_with_their_actions(cx: &mu
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("large.txt"), true, window, cx));
     assert_eq!(active(cx).0, Some(OpenError::TooLarge(1024 * 1024 + 1)));
     workbench.update_in(cx, |workbench, window, cx| workbench.run_placeholder_action("Open Anyway", window, cx));
+    cx.run_until_parked();
     assert_eq!(active(cx), (None, "plaintext".into(), 1));
 
     workbench.update_in(cx, |workbench, window, cx| workbench.open_file(dir.join("missing.txt"), true, window, cx));
     assert_eq!(active(cx).0, Some(OpenError::NotFound));
     workbench.update_in(cx, |workbench, window, cx| workbench.run_placeholder_action("Create File", window, cx));
+    cx.run_until_parked();
     assert!(dir.join("missing.txt").exists());
     assert_eq!(active(cx).0, None);
     std::fs::remove_dir_all(&dir).unwrap();

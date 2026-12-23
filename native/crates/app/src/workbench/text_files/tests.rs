@@ -64,6 +64,466 @@ fn active_text(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext) 
     })
 }
 
+/// editorService.ts `handleVisibleEditorsChange`: a visible diff watches both resources, and a notebook tab
+/// watches its notebook file rather than its focused cell.
+#[gpui::test]
+fn a_visible_diff_and_notebook_watch_their_disk_resources(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("visible-resources", "{}", cx);
+    let original = dir.join("original.txt");
+    let modified = dir.join("modified.txt");
+    let notebook = dir.join("note book.ipynb");
+    std::fs::write(&original, "one").unwrap();
+    std::fs::write(&modified, "two").unwrap();
+    std::fs::write(&notebook, "{}").unwrap();
+    let uri = |path: &Path| crate::editor::uri_value("file", path);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("_workbench.diff", vec![uri(&original), uri(&modified)], window, cx));
+    });
+    cx.run_until_parked();
+    let diff_paths = workbench.read_with(cx, |workbench, _| workbench.visible_disk_resources());
+    assert!(diff_paths.contains(&original), "the diff's original side is watched: {diff_paths:?}");
+    assert!(diff_paths.contains(&modified), "the diff's modified side is watched: {diff_paths:?}");
+    let notebook_uri = crate::editor::uri_value("file", &notebook);
+    let key = crate::notebook::uri_string(&notebook_uri);
+    workbench.update(cx, |workbench, _| {
+        let (model, _) = crate::notebook::NotebookModel::new(notebook_uri, "plaintext", &json!({"cells": [], "metadata": {}}), json!({}));
+        workbench.host.notebooks.models.push(model);
+        let settings = workbench.settings.lock().unwrap();
+        let document = crate::editor::TextDocument::from_text(crate::notebook::NOTEBOOK_EDITOR_SCHEME, Path::new(&key), "", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        drop(settings);
+        workbench.editors.open(document, false);
+    });
+    cx.run_until_parked();
+    let paths = workbench.read_with(cx, |workbench, _| workbench.visible_disk_resources());
+    assert!(paths.contains(&notebook), "the notebook file is watched instead of its focused cell: {paths:?}");
+    // A multi diff tab's own document has a non-file scheme; every file's sides are watched instead.
+    let extra_a = dir.join("extra-a.txt");
+    let extra_b = dir.join("extra-b.txt");
+    std::fs::write(&extra_a, "a").unwrap();
+    std::fs::write(&extra_b, "b").unwrap();
+    let resources = json!([
+        { "originalUri": uri(&original), "modifiedUri": uri(&modified) },
+        { "originalUri": uri(&extra_a), "modifiedUri": uri(&extra_b) },
+        { "originalUri": uri(&original), "modifiedUri": uri(&modified) },
+    ]);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("_workbench.openMultiDiffEditor", vec![json!({ "title": "Changes", "resources": resources })], window, cx));
+    });
+    cx.run_until_parked();
+    let paths = workbench.read_with(cx, |workbench, _| workbench.visible_disk_resources());
+    assert!(paths.contains(&original) && paths.contains(&modified), "the multi diff's sides are watched: {paths:?}");
+    assert!(paths.contains(&extra_a) && paths.contains(&extra_b), "every multi diff file's sides are watched: {paths:?}");
+    assert_eq!(paths.iter().filter(|path| *path == &original).count(), 1, "a repeated multi diff file is collected once: {paths:?}");
+    // A merge editor tab likewise watches its base, both inputs and its result.
+    let merge_files: Vec<PathBuf> = ["base", "input1", "input2", "result"].iter().map(|name| dir.join(format!("{name}.txt"))).collect();
+    for file in &merge_files {
+        std::fs::write(file, "text").unwrap();
+    }
+    workbench.update(cx, |workbench, _| {
+        let side = |path: &Path| crate::diff_editor::Side { scheme: "file".into(), path: path.to_path_buf() };
+        let input = |path: &Path| crate::merge_editor::InputData { side: side(path), title: None, description: None, detail: None };
+        let settings = workbench.settings.lock().unwrap();
+        let entry = crate::editor::TextDocument::from_text(crate::merge_editor::MERGE_EDITOR_SCHEME, Path::new("/merge-test"), "", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        drop(settings);
+        let input = crate::merge_editor::MergeInput::new(side(&merge_files[0]), input(&merge_files[1]), input(&merge_files[2]), side(&merge_files[3]), Vec::new());
+        workbench.editors.open_merge(entry, input, false);
+    });
+    cx.run_until_parked();
+    let paths = workbench.read_with(cx, |workbench, _| workbench.visible_disk_resources());
+    assert!(merge_files.iter().all(|file| paths.contains(file)), "the merge editor's four inputs are watched: {paths:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A visible editor whose file the UNC policy refuses (its open failed into a placeholder) must not hand the
+/// denied path to the watcher, which would canonicalize it before any authorization check.
+#[gpui::test]
+fn a_visible_unc_path_the_policy_refuses_is_not_watched(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("unc-watch", "{}", cx);
+    workbench.update(cx, |workbench, cx| workbench.start_file_watcher(cx));
+    let denied = PathBuf::from(r"\\host\share\denied.txt");
+    files::unc::restrict_unc_access_on_this_thread(Some(&[]));
+    workbench.update(cx, |workbench, _| {
+        let settings = workbench.settings.lock().unwrap();
+        let document = crate::editor::TextDocument::from_text("file", &denied, "", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        drop(settings);
+        workbench.editors.open(document, false);
+        workbench.text_files_editors_changed();
+    });
+    files::unc::restrict_unc_access_on_this_thread(None);
+    let watched = workbench.read_with(cx, |workbench, _| workbench.text_files.watched_files.keys().cloned().collect::<Vec<_>>());
+    assert!(!watched.contains(&denied), "the refused UNC path is not watched: {watched:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A workspace folder with a link into it, its watcher started after `setup` wrote the files: tests then
+/// simulate the folder watch's events through `files_changed`, so the real watcher thread stays quiet.
+#[cfg(unix)]
+fn alias_workbench<'a>(name: &str, setup: impl Fn(&Path), cx: &'a mut TestAppContext) -> (PathBuf, PathBuf, gpui::Entity<Workbench>, &'a mut VisualTestContext) {
+    let (dir, workbench, cx) = workbench_in(name, "{}", cx);
+    let workspace_dir = dir.join("ws");
+    std::fs::create_dir_all(&workspace_dir).unwrap();
+    setup(&workspace_dir);
+    std::os::unix::fs::symlink(&workspace_dir, dir.join("alias")).unwrap();
+    // A watcher with a silent callback, not `start_file_watcher`: its receiver loop would wake the test
+    // scheduler from the watcher thread whenever a registration reports an event. The tests simulate events
+    // through `files_changed` instead.
+    workbench.update(cx, |workbench, _| {
+        workbench.text_files.watcher = files::watcher::Watcher::new(|_| {}).ok();
+        workbench.folder = Some(crate::explorer::FileTree::new(config::workspace::Workspace::folder(workspace_dir.clone()), workbench.settings.clone()));
+    });
+    (dir, workspace_dir, workbench, cx)
+}
+
+/// A visible file addressed through a link into a workspace folder: its flat watch is queued like any outside
+/// file (the watcher registrar dedups it against the recursive folder watch on its own thread), and when the
+/// folder watch reports the file by its folder path, the alias model reloads too.
+#[cfg(unix)]
+#[gpui::test]
+fn a_visible_alias_into_the_workspace_reloads_from_the_folder_watch_event(cx: &mut TestAppContext) {
+    let (dir, workspace_dir, workbench, cx) = alias_workbench("alias-watch", |ws| std::fs::write(ws.join("real.txt"), "new").unwrap(), cx);
+    let alias_file = dir.join("alias").join("real.txt");
+    workbench.update(cx, |workbench, _| {
+        let settings = workbench.settings.lock().unwrap();
+        let document = crate::editor::TextDocument::from_text("file", &alias_file, "old", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        drop(settings);
+        workbench.editors.open(document, false);
+        workbench.text_files_editors_changed();
+    });
+    // Asserted while the alias editor is still the visible one: its flat watch is queued.
+    let watched = workbench.read_with(cx, |workbench, _| workbench.text_files.watched_files.keys().cloned().collect::<Vec<_>>());
+    assert!(watched.contains(&alias_file), "the visible alias file's watch is queued: {watched:?}");
+    workbench.update(cx, |workbench, cx| {
+        workbench.files_changed(vec![Change { path: workspace_dir.join("real.txt"), kind: ChangeType::Updated }], cx);
+    });
+    cx.run_until_parked();
+    let lines = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &alias_file).unwrap().document().lines.clone());
+    assert_eq!(lines, ["new"], "the alias model reloads from the folder watch's event");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_deleted_target_orphans_the_alias_model(cx: &mut TestAppContext) {
+    let (dir, workspace_dir, workbench, cx) = alias_workbench("alias-deleted", |ws| {
+        std::fs::write(ws.join("real.txt"), "old").unwrap();
+        std::fs::remove_file(ws.join("real.txt")).unwrap();
+    }, cx);
+    let alias_file = dir.join("alias").join("real.txt");
+    workbench.update(cx, |workbench, _| {
+        let settings = workbench.settings.lock().unwrap();
+        let document = crate::editor::TextDocument::from_text("file", &alias_file, "old", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        drop(settings);
+        workbench.editors.open(document, false);
+    });
+    // The target is gone, so resolution goes through the folder path's parent.
+    workbench.update(cx, |workbench, cx| {
+        workbench.files_changed(vec![Change { path: workspace_dir.join("real.txt"), kind: ChangeType::Deleted }], cx);
+    });
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(workbench.read_with(cx, |workbench, _| workbench.text_files.orphaned.contains(&alias_file)), "the deleted target orphans the alias model");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_missing_alias_placeholder_reopens_when_the_target_appears(cx: &mut TestAppContext) {
+    let (dir, workspace_dir, workbench, cx) = alias_workbench("alias-missing", |ws| std::fs::write(ws.join("missing.txt"), "created").unwrap(), cx);
+    let missing_alias = dir.join("alias").join("missing.txt");
+    let outside = dir.join("outside.txt");
+    std::fs::write(&outside, "outside").unwrap();
+    workbench.update(cx, |workbench, _| {
+        let settings = workbench.settings.lock().unwrap();
+        let mut document = crate::editor::TextDocument::from_text("file", &missing_alias, "", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        document.open_error = Some(crate::editor::OpenError::NotFound);
+        drop(settings);
+        workbench.editors.open(document, false);
+        // Another editor hides the placeholder tab.
+        let settings = workbench.settings.lock().unwrap();
+        let document = crate::editor::TextDocument::from_text("file", &outside, "outside", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        drop(settings);
+        workbench.editors.open(document, false);
+    });
+    let placeholder_active = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &missing_alias).unwrap().last_active);
+    workbench.update(cx, |workbench, cx| {
+        workbench.files_changed(vec![Change { path: workspace_dir.join("missing.txt"), kind: ChangeType::Added }], cx);
+    });
+    cx.run_until_parked();
+    let (open_error, lines) = workbench.read_with(cx, |workbench, _| {
+        let document = workbench.editors.model("file", &missing_alias).unwrap().document();
+        (document.open_error.clone(), document.lines.clone())
+    });
+    assert_eq!((open_error, lines), (None, vec!["created".to_string()]), "the hidden alias placeholder reopens when the target appears");
+    let recovered_active = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &missing_alias).unwrap().last_active);
+    assert_eq!(recovered_active, placeholder_active, "recovery preserves the tab's activation order for the editor limit");
+    let active_path = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().path.clone());
+    assert_eq!(active_path, outside, "automatic recovery does not switch the user's tab");
+    let watched = workbench.read_with(cx, |workbench, _| workbench.text_files.watched_files.keys().cloned().collect::<Vec<_>>());
+    assert!(watched.contains(&outside), "the restored active file stays watched: {watched:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The direct folder-path recovery preserves the selection too: a hidden NotFound placeholder reopened by an
+/// `Added` event does not become the active editor.
+#[cfg(unix)]
+#[gpui::test]
+fn a_hidden_direct_placeholder_reopens_without_switching_tabs(cx: &mut TestAppContext) {
+    let (dir, workspace_dir, workbench, cx) = alias_workbench("direct-placeholder", |ws| std::fs::write(ws.join("direct.txt"), "direct").unwrap(), cx);
+    let direct = workspace_dir.join("direct.txt");
+    let outside = dir.join("outside.txt");
+    std::fs::write(&outside, "outside").unwrap();
+    workbench.update(cx, |workbench, _| {
+        let settings = workbench.settings.lock().unwrap();
+        let mut document = crate::editor::TextDocument::from_text("file", &direct, "", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        document.open_error = Some(crate::editor::OpenError::NotFound);
+        drop(settings);
+        workbench.editors.open(document, false);
+        let settings = workbench.settings.lock().unwrap();
+        let document = crate::editor::TextDocument::from_text("file", &outside, "outside", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        drop(settings);
+        workbench.editors.open(document, false);
+    });
+    workbench.update(cx, |workbench, cx| {
+        workbench.files_changed(vec![Change { path: direct.clone(), kind: ChangeType::Added }], cx);
+    });
+    cx.run_until_parked();
+    let (open_error, lines) = workbench.read_with(cx, |workbench, _| {
+        let document = workbench.editors.model("file", &direct).unwrap().document();
+        (document.open_error.clone(), document.lines.clone())
+    });
+    assert_eq!((open_error, lines), (None, vec!["direct".to_string()]), "the hidden placeholder reopened with its text");
+    let active_path = workbench.read_with(cx, |workbench, _| workbench.editors.active().unwrap().document().path.clone());
+    assert_eq!(active_path, outside, "automatic recovery does not switch the user's tab");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A placeholder in another group reopens by searching every group, without switching the active group.
+#[gpui::test]
+fn a_placeholder_in_another_group_reopens_without_switching_groups(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("other-group-placeholder", "{}", cx);
+    let target = dir.join("target.txt");
+    let outside = dir.join("outside.txt");
+    std::fs::write(&target, "created").unwrap();
+    std::fs::write(&outside, "outside").unwrap();
+    workbench.update(cx, |workbench, _| {
+        let settings = workbench.settings.lock().unwrap();
+        let mut document = crate::editor::TextDocument::from_text("file", &target, "", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        document.open_error = Some(crate::editor::OpenError::NotFound);
+        drop(settings);
+        workbench.editors.open(document, false);
+        let group = workbench.editors.add_group(false);
+        workbench.editors.activate_group(group);
+        let settings = workbench.settings.lock().unwrap();
+        let document = crate::editor::TextDocument::from_text("file", &outside, "outside", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        drop(settings);
+        workbench.editors.open(document, false);
+    });
+    workbench.update(cx, |workbench, cx| {
+        workbench.files_changed(vec![Change { path: target.clone(), kind: ChangeType::Added }], cx);
+    });
+    cx.run_until_parked();
+    let (open_error, lines) = workbench.read_with(cx, |workbench, _| {
+        let document = workbench.editors.model("file", &target).unwrap().document();
+        (document.open_error.clone(), document.lines.clone())
+    });
+    assert_eq!((open_error, lines), (None, vec!["created".to_string()]), "the other group's placeholder reopened");
+    let active_path = workbench.read_with(cx, |workbench, _| workbench.editors.active_tab().unwrap().document().path.clone());
+    assert_eq!(active_path, outside, "the active group did not switch");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Recovery keeps a diff tab active: the saved selection is the group's tab, not the focused side editor.
+#[gpui::test]
+fn a_hidden_placeholder_recovery_keeps_the_active_diff_tab(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("diff-placeholder", "{}", cx);
+    let target = dir.join("target.txt");
+    let original = dir.join("original.txt");
+    let modified = dir.join("modified.txt");
+    std::fs::write(&target, "created").unwrap();
+    std::fs::write(&original, "one").unwrap();
+    std::fs::write(&modified, "two").unwrap();
+    workbench.update(cx, |workbench, _| {
+        let settings = workbench.settings.lock().unwrap();
+        let mut document = crate::editor::TextDocument::from_text("file", &target, "", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        document.open_error = Some(crate::editor::OpenError::NotFound);
+        drop(settings);
+        workbench.editors.open(document, false);
+    });
+    let uri = |path: &Path| crate::editor::uri_value("file", path);
+    workbench.update_in(cx, |workbench, window, cx| {
+        drop(workbench.execute_command("_workbench.diff", vec![uri(&original), uri(&modified)], window, cx));
+    });
+    cx.run_until_parked();
+    let diff_tab = workbench.read_with(cx, |workbench, _| workbench.editors.active_tab().unwrap().model_id);
+    workbench.update(cx, |workbench, cx| {
+        workbench.files_changed(vec![Change { path: target.clone(), kind: ChangeType::Added }], cx);
+    });
+    cx.run_until_parked();
+    let active_tab = workbench.read_with(cx, |workbench, _| workbench.editors.active_tab().unwrap().model_id);
+    assert_eq!(active_tab, diff_tab, "the diff tab stays active");
+    let lines = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &target).unwrap().document().lines.clone());
+    assert_eq!(lines, ["created"], "the hidden placeholder reopened");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The same missing file open as a placeholder in two groups recovers in both when it is created.
+#[gpui::test]
+fn a_placeholder_open_in_two_groups_recovers_in_both(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("two-group-placeholder", "{}", cx);
+    let target = dir.join("target.txt");
+    std::fs::write(&target, "created").unwrap();
+    let placeholder = |workbench: &mut Workbench| {
+        let settings = workbench.settings.lock().unwrap();
+        let mut document = crate::editor::TextDocument::from_text("file", &target, "", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        document.open_error = Some(crate::editor::OpenError::NotFound);
+        drop(settings);
+        workbench.editors.open(document, false);
+    };
+    workbench.update(cx, |workbench, _| placeholder(workbench));
+    workbench.update(cx, |workbench, _| {
+        let group = workbench.editors.add_group(false);
+        workbench.editors.activate_group(group);
+        placeholder(workbench);
+    });
+    let order_before: Vec<u64> = workbench.read_with(cx, |workbench, _| workbench.editors.all_tabs().filter(|editor| editor.document().path == target).map(|editor| editor.last_active).collect());
+    assert_eq!(order_before.len(), 2, "the placeholder is open in both groups");
+    workbench.update(cx, |workbench, cx| {
+        workbench.files_changed(vec![Change { path: target.clone(), kind: ChangeType::Added }], cx);
+    });
+    cx.run_until_parked();
+    let recovered: Vec<(Option<crate::editor::OpenError>, Vec<String>, u64)> = workbench.read_with(cx, |workbench, _| workbench.editors.all_tabs().filter(|editor| editor.document().path == target).map(|editor| (editor.document().open_error.clone(), editor.document().lines.clone(), editor.last_active)).collect());
+    assert_eq!(recovered.iter().map(|(error, _, _)| error.clone()).collect::<Vec<_>>(), [None, None], "both placeholders reopened");
+    assert!(recovered.iter().all(|(_, lines, _)| lines == &["created".to_string()]), "both tabs show the created text: {recovered:?}");
+    // The hidden group's placeholder keeps its activation order exactly; the active group's tab may be
+    // re-marked by `record_active_tab` during `editors_changed`, which only moves it newer.
+    assert_eq!(recovered[1].2, order_before[1], "the hidden placeholder keeps its activation order");
+    assert!(recovered[0].2 >= order_before[0], "the active placeholder is not made older: {recovered:?}");
+    let models: Vec<_> = workbench.read_with(cx, |workbench, _| workbench.editors.all_tabs().filter(|editor| editor.document().path == target).map(|editor| editor.model.clone()).collect());
+    assert!(models.len() == 2 && std::rc::Rc::ptr_eq(&models[0], &models[1]), "both recovered tabs share one text model");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Recovery reaches every group even when replacing the active group's side-by-side primary removes its
+/// secondary group from `other_groups` first, shifting the positions of the groups behind it.
+#[gpui::test]
+fn a_placeholder_behind_a_side_group_recovers_after_the_primary_is_replaced(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("side-shift-placeholder", "{}", cx);
+    let target = dir.join("target.txt");
+    std::fs::write(&target, "created").unwrap();
+    let placeholder = |workbench: &mut Workbench| {
+        let settings = workbench.settings.lock().unwrap();
+        let mut document = crate::editor::TextDocument::from_text("file", &target, "", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        document.open_error = Some(crate::editor::OpenError::NotFound);
+        drop(settings);
+        workbench.editors.open(document, false);
+    };
+    // Active group: the placeholder, as a side-by-side primary with an (empty) secondary group.
+    let first_group = workbench.update(cx, |workbench, _| {
+        placeholder(workbench);
+        let primary = workbench.editors.active_tab().unwrap().model_id;
+        let first = workbench.editors.id;
+        workbench.editors.add_side_group(primary);
+        first
+    });
+    // A second group after the secondary, holding the same placeholder; then back to the first group.
+    workbench.update(cx, |workbench, _| {
+        let group = workbench.editors.add_group(false);
+        workbench.editors.activate_group(group);
+        placeholder(workbench);
+        workbench.editors.activate_group(first_group);
+    });
+    workbench.update(cx, |workbench, cx| {
+        workbench.files_changed(vec![Change { path: target.clone(), kind: ChangeType::Added }], cx);
+    });
+    cx.run_until_parked();
+    let recovered: Vec<(Option<crate::editor::OpenError>, Vec<String>)> = workbench.read_with(cx, |workbench, _| workbench.editors.all_tabs().filter(|editor| editor.document().path == target).map(|editor| (editor.document().open_error.clone(), editor.document().lines.clone())).collect());
+    assert_eq!(recovered.len(), 2, "both placeholders are still there");
+    assert!(recovered.iter().all(|(error, lines)| error.is_none() && lines == &["created".to_string()]), "both placeholders reopened, in their own groups: {recovered:?}");
+    assert_eq!(workbench.read_with(cx, |workbench, _| workbench.editors.id), first_group, "the active group did not switch");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Switching groups while the recovery read is pending does not lose the recovery: the placeholder is found
+/// by identity in its (now other) group, and the user's new active group is unchanged.
+#[gpui::test]
+fn a_placeholder_recovers_after_switching_groups_during_the_read(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("group-switch-placeholder", "{}", cx);
+    let target = dir.join("target.txt");
+    let outside = dir.join("outside.txt");
+    std::fs::write(&target, "created").unwrap();
+    std::fs::write(&outside, "outside").unwrap();
+    let first_group = workbench.update(cx, |workbench, _| {
+        let settings = workbench.settings.lock().unwrap();
+        let mut document = crate::editor::TextDocument::from_text("file", &target, "", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        document.open_error = Some(crate::editor::OpenError::NotFound);
+        drop(settings);
+        workbench.editors.open(document, false);
+        workbench.editors.id
+    });
+    let second_group = workbench.update(cx, |workbench, _| {
+        let group = workbench.editors.add_group(false);
+        workbench.editors.activate_group(group);
+        let settings = workbench.settings.lock().unwrap();
+        let document = crate::editor::TextDocument::from_text("file", &outside, "outside", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        drop(settings);
+        workbench.editors.open(document, false);
+        group
+    });
+    workbench.update(cx, |workbench, _| workbench.editors.activate_group(first_group));
+    // The create event starts the background read; the user switches groups before it completes.
+    workbench.update(cx, |workbench, cx| {
+        workbench.files_changed(vec![Change { path: target.clone(), kind: ChangeType::Added }], cx);
+    });
+    workbench.update(cx, |workbench, _| workbench.editors.activate_group(second_group));
+    cx.run_until_parked();
+    let (open_error, lines) = workbench.read_with(cx, |workbench, _| {
+        let document = workbench.editors.model("file", &target).unwrap().document();
+        (document.open_error.clone(), document.lines.clone())
+    });
+    assert_eq!((open_error, lines), (None, vec!["created".to_string()]), "the placeholder recovered in its group");
+    let (active_group, active_path) = workbench.read_with(cx, |workbench, _| (workbench.editors.id, workbench.editors.active_tab().unwrap().document().path.clone()));
+    assert_eq!((active_group, active_path), (second_group, outside), "the user's group and tab did not switch");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Moving the placeholder tab to another group while its recovery read is pending does not strand it: the
+/// tab is found by identity in its new group, and the user's active group is unchanged.
+#[gpui::test]
+fn a_placeholder_moved_to_another_group_during_the_read_still_recovers(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("moved-placeholder", "{}", cx);
+    let target = dir.join("target.txt");
+    std::fs::write(&target, "created").unwrap();
+    let first_group = workbench.update(cx, |workbench, _| {
+        let settings = workbench.settings.lock().unwrap();
+        let mut document = crate::editor::TextDocument::from_text("file", &target, "", "utf8".into(), Some("plaintext"), &workbench.languages, &settings);
+        document.open_error = Some(crate::editor::OpenError::NotFound);
+        drop(settings);
+        workbench.editors.open(document, false);
+        workbench.editors.id
+    });
+    workbench.update(cx, |workbench, cx| {
+        workbench.files_changed(vec![Change { path: target.clone(), kind: ChangeType::Added }], cx);
+    });
+    let second_group = workbench.update(cx, |workbench, _| {
+        let group = workbench.editors.add_group(false);
+        let editor = workbench.editors.take_editor(0);
+        workbench.with_group(group, |workbench| workbench.insert_moved_editor(editor));
+        group
+    });
+    cx.run_until_parked();
+    let (open_error, lines) = workbench.read_with(cx, |workbench, _| {
+        let document = workbench.editors.model("file", &target).unwrap().document();
+        (document.open_error.clone(), document.lines.clone())
+    });
+    assert_eq!((open_error, lines), (None, vec!["created".to_string()]), "the moved placeholder recovered in its new group");
+    let (active_group, in_second) = workbench.read_with(cx, |workbench, _| {
+        (workbench.editors.id, workbench.editors.group(second_group).is_some_and(|state| state.editors.iter().any(|editor| editor.document().path == target)))
+    });
+    assert_eq!(active_group, first_group, "the active group did not switch");
+    assert!(in_second, "the recovered tab lives in the second group");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn new_untitled_files_are_named_by_their_first_line(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("untitled", "{}", cx);
@@ -211,6 +671,29 @@ fn save_without_formatting_skips_the_save_participants(cx: &mut TestAppContext) 
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Two overlapping background reloads cannot land out of order: a save landing while the first reload is still
+/// reading invalidates it, so the older text never replaces the newer one marked clean.
+#[gpui::test]
+fn a_stale_background_reload_does_not_replace_a_newer_model(cx: &mut TestAppContext) {
+    let (dir, workbench, cx) = workbench_in("stale-reload", "{}", cx);
+    let file = dir.join("a.txt");
+    std::fs::write(&file, "one").unwrap();
+    open(&workbench, &file, cx);
+    std::thread::sleep(Duration::from_millis(20));
+    // A different size than "one", so the stat differs even within one mtime tick.
+    std::fs::write(&file, "two!").unwrap();
+    workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: file.clone(), kind: ChangeType::Updated }], cx));
+    // A save lands before the queued reload reads (update_model stands in for finish_save's generation bump):
+    // its text is newer, the disk is back at the reload's version.
+    workbench.update(cx, |workbench, cx| {
+        workbench.update_model("file", &file, "three", true, cx);
+    });
+    std::fs::write(&file, "two!").unwrap();
+    cx.run_until_parked();
+    assert_eq!(active_text(&workbench, cx), ("three".to_string(), false), "the stale reload is rejected");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn clean_models_follow_their_file_and_deleted_files_orphan_them(cx: &mut TestAppContext) {
     let (dir, workbench, cx) = workbench_in("on-disk", "{}", cx);
@@ -221,6 +704,7 @@ fn clean_models_follow_their_file_and_deleted_files_orphan_them(cx: &mut TestApp
     std::fs::write(&file, "two\nlines").unwrap();
     let changed = |kind| vec![Change { path: file.clone(), kind }];
     workbench.update(cx, |workbench, cx| workbench.files_changed(changed(ChangeType::Updated), cx));
+    cx.run_until_parked();
     assert_eq!(active_text(&workbench, cx), ("two\nlines".to_string(), false));
 
     // textFileEditorModelManager.ts: never reload dirty models.
@@ -228,6 +712,7 @@ fn clean_models_follow_their_file_and_deleted_files_orphan_them(cx: &mut TestApp
     type_text(&workbench, "x", cx);
     std::fs::write(&file, "three").unwrap();
     workbench.update(cx, |workbench, cx| workbench.files_changed(changed(ChangeType::Updated), cx));
+    cx.run_until_parked();
     assert_eq!(active_text(&workbench, cx), ("xtwo\nlines".to_string(), true));
 
     std::fs::remove_file(&file).unwrap();
@@ -326,6 +811,7 @@ fn user_data_models_save_and_follow_their_file(cx: &mut TestAppContext) {
     std::thread::sleep(Duration::from_millis(20));
     std::fs::write(&file, "{ \"a\": 1 }").unwrap();
     workbench.update(cx, |workbench, cx| workbench.files_changed(vec![Change { path: file.clone(), kind: ChangeType::Updated }], cx));
+    cx.run_until_parked();
     assert_eq!(active_text(&workbench, cx), ("{ \"a\": 1 }".to_string(), false));
     std::fs::remove_dir_all(dir).unwrap();
 }

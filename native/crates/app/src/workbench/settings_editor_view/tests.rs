@@ -539,3 +539,33 @@ fn editing_a_setting_of_an_inactive_layout_follows_the_language_pack(cx: &mut Te
     let messages: Vec<String> = workbench.read_with(cx, |workbench, _| workbench.notifications.model.items.iter().map(|item| item.message.raw.clone()).collect());
     assert!(messages.contains(&"Das Layout dieser Einstellungsdatei ist nicht aktiv. Wechsle zum Layout, um hier Einstellungen zu ändern.".to_owned()), "{messages:?}");
 }
+
+/// editorService.ts `handleVisibleEditorsChange`: while the Settings editor modal is active, the settings.json
+/// of the main group stays watched, and the file event reloads its clean model, as textFileEditorModelManager does.
+#[gpui::test]
+fn a_settings_ui_write_reloads_an_open_settings_json(cx: &mut TestAppContext) {
+    let (workbench, cx) = settings_editor_window(cx);
+    let path = workbench.read_with(cx, |workbench, _| workbench.settings.lock().unwrap().user_home().join("settings.json"));
+    std::fs::write(&path, "{\n}\n").unwrap();
+    workbench.update_in(cx, |workbench, window, cx| {
+        workbench.close_modal_editor(window, cx);
+        workbench.open_file(path.clone(), true, window, cx);
+    });
+    cx.run_until_parked();
+    workbench.update_in(cx, |workbench, window, cx| drop(workbench.execute_command("workbench.action.openSettings2", Vec::new(), window, cx)));
+    cx.run_until_parked();
+    workbench.update(cx, |workbench, cx| workbench.start_file_watcher(cx));
+    assert!(workbench.read_with(cx, |workbench, _| workbench.visible_disk_resources().contains(&path)), "settings.json stays visible behind the modal");
+    assert!(workbench.read_with(cx, |workbench, _| workbench.text_files.watched_files.contains_key(&path)), "the visible settings.json is watched while the modal is active");
+    workbench.update(cx, |workbench, cx| {
+        let index = workbench.settings_editor.model.index_of("editor.tabSize").expect("a setting");
+        workbench.write_setting(index, Some(json!(2)), false, cx);
+    });
+    cx.run_until_parked();
+    let on_disk = std::fs::read_to_string(&path).unwrap();
+    assert!(on_disk.contains("\"editor.tabSize\": 2"), "the write reaches settings.json: {on_disk}");
+    workbench.update(cx, |workbench, cx| workbench.files_changed(vec![files::watcher::Change { path: path.clone(), kind: files::watcher::ChangeType::Updated }], cx));
+    cx.run_until_parked();
+    let in_editor = workbench.read_with(cx, |workbench, _| workbench.editors.model("file", &path).expect("settings.json is open").document().lines.join("\n"));
+    assert!(in_editor.contains("\"editor.tabSize\": 2"), "the open settings.json follows the write: {in_editor}");
+}

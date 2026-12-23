@@ -382,6 +382,9 @@ fn a_history_item_source_lists_its_changes_and_the_file_list_toggles(cx: &mut Te
 #[gpui::test]
 fn an_scm_group_editor_follows_the_group_and_keeps_each_file_state(cx: &mut TestAppContext) {
     let (dir, workbench, _receiver, cx) = workbench_in("multi-diff-scm-group", cx);
+    // A silent watcher: the assertions read `watched_files`, and a real receiver loop would wake the test
+    // scheduler from the watcher thread nondeterministically.
+    workbench.update(cx, |workbench, _| workbench.text_files.watcher = files::watcher::Watcher::new(|_| {}).ok());
     std::fs::write(dir.join("c.txt"), "c").unwrap();
     let root = dir.to_string_lossy().to_string();
     let raw = |handle: u64, name: &str| {
@@ -403,6 +406,10 @@ fn an_scm_group_editor_follows_the_group_and_keeps_each_file_state(cx: &mut Test
         input.files.iter().map(|file| (file.modified.as_ref().unwrap().path.file_name().unwrap().to_string_lossy().to_string(), file.collapsed)).collect::<Vec<_>>()
     });
     assert_eq!(files, [("a.txt".to_string(), true), ("c.txt".to_string(), false)]);
+    // The splice replaced the file list without any editor change: the visible watches followed it.
+    let watched = workbench.read_with(cx, |workbench, _| workbench.text_files.watched_files.keys().cloned().collect::<Vec<_>>());
+    assert!(watched.contains(&dir.join("c.txt")), "the spliced-in file is watched: {watched:?}");
+    assert!(watched.contains(&dir.join("a.txt")), "the kept file stays watched: {watched:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -333,9 +333,13 @@ impl Workbench {
                 let resolved = loaded.await;
                 drop(workbench.update(cx, |workbench, cx| {
                     workbench.open_multi_diff_models(resolved, cx);
-                    let Some(input) = workbench.editors.multi_diffs.get_mut(&id) else { return };
-                    input.set_files(files);
+                    {
+                        let Some(input) = workbench.editors.multi_diffs.get_mut(&id) else { return };
+                        input.set_files(files);
+                    }
                     workbench.update_multi_diff_editor();
+                    // The file list changed under the same tab: the visible watches follow it.
+                    workbench.text_files_editors_changed();
                     cx.notify();
                 }));
             })
