@@ -1083,14 +1083,35 @@ impl X11Client {
                 if crate::fast::x11_focus::is_inferior(event.detail) => {}
             Event::FocusIn(event) => {
                 let window = self.get_window(event.event)?;
+                let modifiers_event = {
+                    let mut state = self.0.borrow_mut();
+                    state.keyboard_focused_window = Some(event.event);
+                    if let Some(handler) = state.xim_handler.as_mut() {
+                        handler.window = event.event;
+                    }
+                    let current_modifiers = modifiers_from_xkb(&state.xkb);
+                    let current_capslock = capslock_from_xkb(&state.xkb);
+                    let mut modifiers = state.modifiers;
+                    let mut capslock = state.capslock;
+                    let mut last_modifiers = state.last_modifiers_changed_event;
+                    let mut last_capslock = state.last_capslock_changed_event;
+                    let modifiers_event = focus_in_modifiers(
+                        current_modifiers,
+                        current_capslock,
+                        &mut modifiers,
+                        &mut capslock,
+                        &mut last_modifiers,
+                        &mut last_capslock,
+                    );
+                    state.modifiers = modifiers;
+                    state.capslock = capslock;
+                    state.last_modifiers_changed_event = last_modifiers;
+                    state.last_capslock_changed_event = last_capslock;
+                    modifiers_event
+                };
                 window.set_active(true);
-                let mut state = self.0.borrow_mut();
-                state.keyboard_focused_window = Some(event.event);
-                if let Some(handler) = state.xim_handler.as_mut() {
-                    handler.window = event.event;
-                }
-                drop(state);
                 self.enable_ime();
+                window.handle_input(PlatformInput::ModifiersChanged(modifiers_event));
             }
             Event::FocusOut(event) => {
                 let window = self.get_window(event.event)?;
@@ -1139,27 +1160,32 @@ impl X11Client {
                     event.latched_group as u32,
                     event.locked_group.into(),
                 );
-                let modifiers = modifiers_from_xkb(&state.xkb);
-                let capslock = capslock_from_xkb(&state.xkb);
-                if state.last_modifiers_changed_event == modifiers
-                    && state.last_capslock_changed_event == capslock
-                {
-                    drop(state);
-                } else {
-                    let focused_window_id = state.keyboard_focused_window?;
-                    state.modifiers = modifiers;
-                    state.last_modifiers_changed_event = modifiers;
-                    state.capslock = capslock;
-                    state.last_capslock_changed_event = capslock;
-                    drop(state);
+                let current_modifiers = modifiers_from_xkb(&state.xkb);
+                let current_capslock = capslock_from_xkb(&state.xkb);
+                let mut modifiers = state.modifiers;
+                let mut capslock = state.capslock;
+                let mut last_modifiers = state.last_modifiers_changed_event;
+                let mut last_capslock = state.last_capslock_changed_event;
+                let modifiers_changed = report_modifiers_changed(
+                    current_modifiers,
+                    current_capslock,
+                    &mut modifiers,
+                    &mut capslock,
+                    &mut last_modifiers,
+                    &mut last_capslock,
+                );
+                state.modifiers = modifiers;
+                state.capslock = capslock;
+                state.last_modifiers_changed_event = last_modifiers;
+                state.last_capslock_changed_event = last_capslock;
+                let focused_window_id = state.keyboard_focused_window;
+                drop(state);
 
+                if let (Some(modifiers_changed), Some(focused_window_id)) =
+                    (modifiers_changed, focused_window_id)
+                {
                     let focused_window = self.get_window(focused_window_id)?;
-                    focused_window.handle_input(PlatformInput::ModifiersChanged(
-                        ModifiersChangedEvent {
-                            modifiers,
-                            capslock,
-                        },
-                    ));
+                    focused_window.handle_input(PlatformInput::ModifiersChanged(modifiers_changed));
                 }
 
                 if new_layout != old_layout {
@@ -3036,6 +3062,47 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
     key_event_state
 }
 
+fn report_modifiers_changed(
+    current_modifiers: Modifiers,
+    current_capslock: Capslock,
+    modifiers: &mut Modifiers,
+    capslock: &mut Capslock,
+    last_modifiers: &mut Modifiers,
+    last_capslock: &mut Capslock,
+) -> Option<ModifiersChangedEvent> {
+    *modifiers = current_modifiers;
+    *capslock = current_capslock;
+    if *last_modifiers == current_modifiers && *last_capslock == current_capslock {
+        return None;
+    }
+    *last_modifiers = current_modifiers;
+    *last_capslock = current_capslock;
+    Some(ModifiersChangedEvent {
+        modifiers: current_modifiers,
+        capslock: current_capslock,
+        is_snapshot: false,
+    })
+}
+
+fn focus_in_modifiers(
+    current_modifiers: Modifiers,
+    current_capslock: Capslock,
+    modifiers: &mut Modifiers,
+    capslock: &mut Capslock,
+    last_modifiers: &mut Modifiers,
+    last_capslock: &mut Capslock,
+) -> ModifiersChangedEvent {
+    *modifiers = current_modifiers;
+    *capslock = current_capslock;
+    *last_modifiers = current_modifiers;
+    *last_capslock = current_capslock;
+    ModifiersChangedEvent {
+        modifiers: current_modifiers,
+        capslock: current_capslock,
+        is_snapshot: true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3076,6 +3143,66 @@ mod tests {
         }
 
         panic!("test keymap should support a non-locked secondary layout");
+    }
+
+    #[test]
+    fn focus_in_resyncs_modifiers_released_while_unfocused_before_a_fresh_alt_tap() {
+        let keymap = test_keymap("us");
+        let mut xkb = xkbc::State::new(&keymap);
+        let alt_mask: xkbc::ModMask = 1 << keymap.mod_get_index(xkbc::MOD_NAME_ALT);
+
+        let mut modifiers = Modifiers::default();
+        let mut capslock = Capslock::default();
+        let mut last_modifiers = Modifiers::default();
+        let mut last_capslock = Capslock::default();
+
+        // Alt is pressed while the window is focused and is reported to GPUI.
+        xkb.update_mask(alt_mask, 0, 0, 0, 0, 0);
+        let pressed = report_modifiers_changed(
+            modifiers_from_xkb(&xkb),
+            capslock_from_xkb(&xkb),
+            &mut modifiers,
+            &mut capslock,
+            &mut last_modifiers,
+            &mut last_capslock,
+        )
+        .expect("Alt press while focused is reported");
+        assert!(pressed.modifiers.alt);
+
+        // Focus leaves and Alt is released elsewhere: X11 updates its XKB state,
+        // but no focused window receives the neutral report.
+        xkb.update_mask(0, 0, 0, 0, 0, 0);
+        assert!(last_modifiers.alt, "stale reported modifier before FocusIn");
+
+        // FocusIn resynchronizes from XKB and reports neutral to the window, so the
+        // pending modifier state is reset before a fresh press.
+        let focus_in = focus_in_modifiers(
+            modifiers_from_xkb(&xkb),
+            capslock_from_xkb(&xkb),
+            &mut modifiers,
+            &mut capslock,
+            &mut last_modifiers,
+            &mut last_capslock,
+        );
+        assert_eq!(focus_in.modifiers, Modifiers::none());
+        assert!(focus_in.is_snapshot);
+        assert_eq!(modifiers, Modifiers::none());
+        assert_eq!(last_modifiers, Modifiers::none());
+
+        // The first fresh Alt press is reported instead of being swallowed by a
+        // stale last-reported Alt state.
+        xkb.update_mask(alt_mask, 0, 0, 0, 0, 0);
+        let fresh = report_modifiers_changed(
+            modifiers_from_xkb(&xkb),
+            capslock_from_xkb(&xkb),
+            &mut modifiers,
+            &mut capslock,
+            &mut last_modifiers,
+            &mut last_capslock,
+        )
+        .expect("fresh Alt press after FocusIn is reported");
+        assert!(fresh.modifiers.alt);
+        assert!(!fresh.is_snapshot);
     }
 
     #[test]

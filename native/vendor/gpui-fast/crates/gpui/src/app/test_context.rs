@@ -1038,6 +1038,16 @@ impl VisualTestContext {
         self.simulate_event(ModifiersChangedEvent {
             modifiers,
             capslock: Capslock { on: false },
+            is_snapshot: false,
+        })
+    }
+
+    /// Simulate the modifier state reported when the window gains focus.
+    pub fn simulate_modifiers_snapshot(&mut self, modifiers: Modifiers) {
+        self.simulate_event(ModifiersChangedEvent {
+            modifiers,
+            capslock: Capslock { on: false },
+            is_snapshot: true,
         })
     }
 
@@ -1046,6 +1056,7 @@ impl VisualTestContext {
         self.simulate_event(ModifiersChangedEvent {
             modifiers: Modifiers::none(),
             capslock: Capslock { on },
+            is_snapshot: false,
         })
     }
 

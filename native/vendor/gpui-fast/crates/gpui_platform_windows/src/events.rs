@@ -870,6 +870,7 @@ impl WindowsWindowInner {
                 let input = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
                     modifiers: current_modifiers(),
                     capslock: current_capslock(),
+                    is_snapshot: false,
                 });
                 func(input);
                 this.state.callbacks.input.set(Some(func));
@@ -1744,6 +1745,7 @@ where
             Some(PlatformInput::ModifiersChanged(ModifiersChangedEvent {
                 modifiers,
                 capslock: current_capslock(),
+                is_snapshot: false,
             }))
         }
         VK_PACKET => None,
@@ -1760,6 +1762,7 @@ where
             Some(PlatformInput::ModifiersChanged(ModifiersChangedEvent {
                 modifiers,
                 capslock,
+                is_snapshot: false,
             }))
         }
         vkey => {

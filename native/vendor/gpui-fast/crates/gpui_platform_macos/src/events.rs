@@ -141,6 +141,7 @@ pub(crate) unsafe fn platform_input_from_native(
                             .modifierFlags()
                             .contains(NSEventModifierFlags::CapsLock),
                     },
+                    is_snapshot: false,
                 }))
             }
             NSEventType::KeyDown => Some(PlatformInput::KeyDown(KeyDownEvent {

@@ -1575,6 +1575,189 @@ mod tests {
         assert_eq!(action_count.get(), 1);
     }
 
+    fn restart_window_activation(cx: &mut VisualTestContext) {
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+    }
+
+    #[crate::test]
+    fn test_modifier_released_after_window_reactivation_is_not_standalone(cx: &mut TestAppContext) {
+        let (cx, action_count, _) =
+            setup_pending_input_test(cx, [KeyBinding::new("alt", TestAction, Some("Terminal"))]);
+        let (observed_keystrokes, _observer) = capture_observed_keystrokes(cx);
+        cx.run_until_parked();
+
+        // Alt went down for Alt+Tab; it comes up after the window is active again.
+        cx.simulate_modifiers_change(Modifiers::alt());
+        restart_window_activation(cx);
+        cx.simulate_modifiers_change(Modifiers::none());
+        assert!(observed_keystrokes.borrow().is_empty());
+        assert_eq!(action_count.get(), 0);
+
+        simulate_modifier_tap(cx, Modifiers::alt());
+        assert_eq!(action_count.get(), 1);
+        assert_eq!(
+            observed_keystrokes.borrow().as_slice(),
+            &[ObservedKeystroke {
+                keystroke: Keystroke::parse("alt").expect("valid modifier"),
+                action_name: Some(TestAction.name()),
+                context_stack: vec![terminal_context()],
+            }]
+        );
+    }
+
+    #[crate::test]
+    fn test_modifier_still_held_on_reactivation_is_not_standalone(cx: &mut TestAppContext) {
+        let (cx, action_count, _) =
+            setup_pending_input_test(cx, [KeyBinding::new("alt", TestAction, Some("Terminal"))]);
+        let (observed_keystrokes, _observer) = capture_observed_keystrokes(cx);
+        cx.run_until_parked();
+
+        // Returning while Alt is still down reports Alt held on activation; releasing it after the
+        // switch is not a standalone tap.
+        cx.simulate_modifiers_change(Modifiers::alt());
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.simulate_modifiers_change(Modifiers::alt());
+        cx.simulate_modifiers_change(Modifiers::none());
+        assert!(observed_keystrokes.borrow().is_empty());
+        assert_eq!(action_count.get(), 0);
+
+        simulate_modifier_tap(cx, Modifiers::alt());
+        assert_eq!(action_count.get(), 1);
+    }
+
+    #[crate::test]
+    fn test_taskbar_activation_with_alt_released_away_is_not_standalone(cx: &mut TestAppContext) {
+        let (cx, action_count, _) =
+            setup_pending_input_test(cx, [KeyBinding::new("alt", TestAction, Some("Terminal"))]);
+        let (observed_keystrokes, _observer) = capture_observed_keystrokes(cx);
+        cx.run_until_parked();
+
+        // Alt+Tab away; Alt is released while another window has the focus, and the taskbar
+        // reports the empty modifier state as this window is activated again.
+        cx.simulate_modifiers_change(Modifiers::alt());
+        cx.deactivate_window();
+        cx.run_until_parked();
+        cx.simulate_modifiers_change(Modifiers::none());
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(observed_keystrokes.borrow().is_empty());
+        assert_eq!(action_count.get(), 0);
+    }
+
+    #[crate::test]
+    fn test_repeated_activation_cycles_do_not_emit_standalone_modifiers(cx: &mut TestAppContext) {
+        let (cx, action_count, _) =
+            setup_pending_input_test(cx, [KeyBinding::new("alt", TestAction, Some("Terminal"))]);
+        let (observed_keystrokes, _observer) = capture_observed_keystrokes(cx);
+        cx.run_until_parked();
+
+        for _ in 0..3 {
+            cx.simulate_modifiers_change(Modifiers::alt());
+            restart_window_activation(cx);
+            cx.simulate_modifiers_change(Modifiers::none());
+        }
+        assert!(observed_keystrokes.borrow().is_empty());
+        assert_eq!(action_count.get(), 0);
+
+        simulate_modifier_tap(cx, Modifiers::alt());
+        assert_eq!(action_count.get(), 1);
+        assert_eq!(observed_keystrokes.borrow().len(), 1);
+    }
+
+    #[crate::test]
+    fn test_x11_focus_resync_restores_first_standalone_alt_tap(cx: &mut TestAppContext) {
+        let (cx, action_count, _) =
+            setup_pending_input_test(cx, [KeyBinding::new("alt", TestAction, Some("Terminal"))]);
+        let (observed_keystrokes, _observer) = capture_observed_keystrokes(cx);
+        cx.run_until_parked();
+
+        // Alt is held when focus leaves; it is released while another window is
+        // focused, so GPUI receives no event for that release.
+        cx.simulate_modifiers_change(Modifiers::alt());
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+
+        // X11 FocusIn resyncs the current neutral state as a snapshot before a fresh Alt tap.
+        cx.simulate_modifiers_snapshot(Modifiers::none());
+        simulate_modifier_tap(cx, Modifiers::alt());
+
+        assert_eq!(action_count.get(), 1);
+        assert_eq!(
+            observed_keystrokes.borrow().as_slice(),
+            &[ObservedKeystroke {
+                keystroke: Keystroke::parse("alt").expect("valid modifier"),
+                action_name: Some(TestAction.name()),
+                context_stack: vec![terminal_context()],
+            }]
+        );
+    }
+
+    #[crate::test]
+    fn test_x11_focus_snapshot_with_held_alt_does_not_arm_standalone_tap(
+        cx: &mut TestAppContext,
+    ) {
+        let (cx, action_count, _) =
+            setup_pending_input_test(cx, [KeyBinding::new("alt", TestAction, Some("Terminal"))]);
+        let (observed_keystrokes, _observer) = capture_observed_keystrokes(cx);
+        cx.run_until_parked();
+
+        // Focus leaves while modifiers are neutral; Alt is pressed in another app and
+        // is still held when X11 reports the FocusIn snapshot.
+        cx.deactivate_window();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.simulate_modifiers_snapshot(Modifiers::alt());
+
+        // Releasing the held Alt in RSCode is not a fresh standalone Alt tap.
+        cx.simulate_modifiers_change(Modifiers::none());
+        assert!(observed_keystrokes.borrow().is_empty());
+        assert_eq!(action_count.get(), 0);
+
+        // A genuine fresh Alt tap still dispatches.
+        simulate_modifier_tap(cx, Modifiers::alt());
+        assert_eq!(action_count.get(), 1);
+        assert_eq!(observed_keystrokes.borrow().len(), 1);
+    }
+
+    #[crate::test]
+    fn test_standalone_modifiers_and_shortcuts_work_after_window_reactivation(
+        cx: &mut TestAppContext,
+    ) {
+        let (cx, action_count, _) = setup_pending_input_test(
+            cx,
+            [
+                KeyBinding::new("alt", TestAction, Some("Terminal")),
+                KeyBinding::new("shift-f1", TestAction, Some("Terminal")),
+            ],
+        );
+        let (observed_keystrokes, _observer) = capture_observed_keystrokes(cx);
+        cx.run_until_parked();
+        restart_window_activation(cx);
+
+        simulate_modifier_tap(cx, Modifiers::alt());
+        assert_eq!(action_count.get(), 1);
+        observed_keystrokes.borrow_mut().clear();
+
+        cx.simulate_modifiers_change(Modifiers::shift());
+        cx.simulate_keystrokes("shift-f1");
+        cx.simulate_modifiers_change(Modifiers::none());
+        let shift_f1 = Keystroke::parse("shift-f1").expect("valid keystroke");
+        assert_eq!(
+            observed_keystrokes.borrow().as_slice(),
+            &[ObservedKeystroke {
+                keystroke: shift_f1,
+                action_name: Some(TestAction.name()),
+                context_stack: vec![terminal_context()],
+            }]
+        );
+        assert_eq!(action_count.get(), 2);
+    }
+
     #[crate::test]
     fn test_keystroke_input_preference(cx: &mut TestAppContext) {
         let (test, cx) = setup_altgr_test(cx);

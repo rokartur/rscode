@@ -1429,6 +1429,7 @@ extern "C" fn become_first_responder(this: &AnyObject, _: Sel) -> Bool {
                 let event = PlatformInput::ModifiersChanged(ModifiersChangedEvent {
                     modifiers: current_modifiers(),
                     capslock: current_capslock(),
+                    is_snapshot: false,
                 });
                 let mut lock = window_state.lock();
                 let unchanged = matches!(
