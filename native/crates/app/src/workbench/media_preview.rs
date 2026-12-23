@@ -292,7 +292,14 @@ impl Workbench {
                 })
                 .detach();
             }
-            "reopen-as-text" => drop(self.reopen_active_editor_with(Some("default".into()), window, cx)),
+            // mediaPreviewErrors.ts `reopenInTextEditor`: a diff stays, its side opens in a text editor of its own.
+            "reopen-as-text" => {
+                let side = panel.custom.as_ref().filter(|custom| custom.diff.is_some()).map(|custom| custom.resource.clone());
+                drop(match side {
+                    Some(resource) => self.open_with_resolver(&resource, Some("default"), json!({ "pinned": true }), window, cx),
+                    None => self.reopen_active_editor_with(Some("default".into()), window, cx),
+                });
+            }
             // The native control went fullscreen: the page leaves it, then asks for the modal part.
             "prepare-fullscreen" => post_media_message(panel, json!({ "type": "exit-native-fullscreen" })),
             "toggle-fullscreen" => self.toggle_media_fullscreen(handle, window, cx),
@@ -915,6 +922,22 @@ mod tests {
             assert_eq!((status(workbench), zoomed(workbench)), (vec!["50%".to_owned(), "10x10".to_owned(), "2.00KB".to_owned()], Some(original.clone())));
             send(workbench, &modified, "did-focus");
             assert_eq!(zoomed(workbench), Some(modified.clone()));
+        });
+    }
+
+    /// mediaPreviewErrors.test.ts 'opens previews shown in diffs separately'.
+    #[gpui::test]
+    fn an_image_diffs_open_in_text_editor_keeps_the_diff(cx: &mut gpui::TestAppContext) {
+        let (workbench, cx, host, files) = open_image_diff(git_image(""), cx);
+        answer_files(files, &host, cx);
+        let [original, _] = workbench.read_with(cx, |workbench, _| diff_side_handles(workbench));
+        workbench.update_in(cx, |workbench, window, cx| workbench.handle_media_preview_message(&original, &json!({ "type": "reopen-as-text" }), window, cx));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| {
+            let tabs: Vec<_> = workbench.editors.editors.iter().map(|editor| editor.document().scheme.clone()).collect();
+            assert_eq!(tabs, [DIFF_EDITOR_SCHEME, "git"]);
+            assert_eq!(workbench.editors.active_tab().expect("the side's text editor").document().uri()["query"], git_image("HEAD")["query"]);
+            assert!(workbench.webview_panels.panels.iter().any(|panel| panel.handle == original), "the diff keeps its previews");
         });
     }
 
