@@ -143,6 +143,28 @@ pub fn list(home: &Path) -> Vec<PathBuf> {
     backups
 }
 
+/// Whether `home` holds backups, or may: only a folder read to its end without one, or that is not there, holds none.
+pub fn may_hold_any(home: &Path) -> bool {
+    let holds = |schemes: std::fs::ReadDir| -> std::io::Result<bool> {
+        for scheme in schemes {
+            let scheme = scheme?.path();
+            if !scheme.metadata()?.is_dir() {
+                continue;
+            }
+            for backup in std::fs::read_dir(scheme)? {
+                if !backup?.file_name().to_string_lossy().ends_with(TEMP_SUFFIX) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    };
+    match std::fs::read_dir(home) {
+        Ok(schemes) => holds(schemes).unwrap_or(true),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 /// `discardBackup`.
 pub fn discard(home: &Path, resource: &Uri, type_id: &str) {
     let _ = std::fs::remove_file(backup_path(home, resource, type_id));
@@ -154,16 +176,24 @@ pub fn workspaces_file(user_data: &Path) -> PathBuf {
 }
 
 /// backupMainService.ts `registerEmptyWindowBackup`, `registerFolderBackup` and `registerWorkspaceBackup`: adds the
-/// entry under `key` unless it is there.
-pub fn register(user_data: &Path, key: &str, entry: Value) {
+/// entry under `key` unless it is there. The file is the only way back to the backups of empty windows, so it is replaced
+/// whole, and never while it cannot be read. As upstream's, one that is not JSON starts over: its entries are gone.
+pub fn register(user_data: &Path, key: &str, entry: Value) -> std::io::Result<()> {
     let file = workspaces_file(user_data);
+    if file.exists() {
+        std::fs::read(&file)?;
+    }
     let mut workspaces = read_workspaces(&file);
     let list = workspaces[key].as_array_mut().expect("read_workspaces gives arrays");
     if !list.contains(&entry) {
         list.push(entry);
-        let _ = std::fs::create_dir_all(file.parent().expect("in Backups"));
-        let _ = std::fs::write(&file, workspaces.to_string());
+        std::fs::create_dir_all(file.parent().expect("in Backups"))?;
+        let temporary = file.with_extension(format!("{}{TEMP_SUFFIX}", std::process::id()));
+        std::fs::write(&temporary, workspaces.to_string()).and_then(|()| std::fs::rename(&temporary, &file)).inspect_err(|_| {
+            let _ = std::fs::remove_file(&temporary);
+        })?;
     }
+    Ok(())
 }
 
 /// backupMainService.ts `getEmptyWindowBackups`: the backup folders of empty windows that still hold backups.
@@ -171,6 +201,17 @@ pub fn empty_window_backups(user_data: &Path) -> Vec<String> {
     let workspaces = read_workspaces(&workspaces_file(user_data));
     let folders = workspaces["emptyWindows"].as_array().into_iter().flatten().filter_map(|entry| entry["backupFolder"].as_str());
     folders.filter(|folder| !list(&user_data.join("Backups").join(folder)).is_empty()).map(str::to_owned).collect()
+}
+
+/// backupMainService.ts `convertToEmptyWindowBackup`: the backups in `home` move to a new empty window's folder
+/// (`prepareNewEmptyWindowBackup`). Registered first: a folder without backups does no harm, but one that could not be
+/// registered would never open, so then the backups stay in `home`.
+pub fn convert_to_empty_window(user_data: &Path, home: &Path) -> std::io::Result<()> {
+    let backups = user_data.join("Backups");
+    let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis());
+    let folder = (millis..).map(|id| id.to_string()).find(|folder| !backups.join(folder).exists()).expect("a free name");
+    register(user_data, "emptyWindows", json!({ "backupFolder": folder }))?;
+    std::fs::rename(home, backups.join(folder))
 }
 
 fn read_workspaces(file: &Path) -> Value {

@@ -550,7 +550,7 @@ fn an_empty_window_backs_up_in_the_folder_its_storage_was_opened_for(cx: &mut Te
     assert!(new.parse::<u128>().is_ok(), "`Date.now()` plus up to a second: {new}");
     std::fs::create_dir_all(user_data.join("Backups/1700000000000/file")).unwrap();
     std::fs::write(user_data.join("Backups/1700000000000/file/a"), "file:///a {}\nx").unwrap();
-    backups::register(&user_data, "emptyWindows", json!({ "backupFolder": "1700000000000" }));
+    backups::register(&user_data, "emptyWindows", json!({ "backupFolder": "1700000000000" })).unwrap();
     assert_eq!(empty_window_backup_folder(&user_data, None, &[]), "1700000000000", "the last session's empty window backup");
 
     let theme = load_theme(&[scan_extension(&Path::new(env!("VSCODE_SRC")).join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
@@ -572,7 +572,7 @@ fn a_new_empty_window_does_not_take_an_open_windows_backup_folder(cx: &mut TestA
     let user_data = dir.join("user");
     std::fs::create_dir_all(user_data.join("Backups/1700000000000/untitled")).unwrap();
     std::fs::write(user_data.join("Backups/1700000000000/untitled/a"), "untitled:Untitled-1\nx").unwrap();
-    backups::register(&user_data, "emptyWindows", json!({ "backupFolder": "1700000000000" }));
+    backups::register(&user_data, "emptyWindows", json!({ "backupFolder": "1700000000000" })).unwrap();
     let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), user_data.join("User"), None)));
     let open_empty_window = |cx: &mut TestAppContext| {
         let folder = cx.update(|cx| empty_window_backup_folder(&user_data, None, &backup_folders_in_use(cx)));

@@ -103,12 +103,57 @@ fn broken_meta_and_invalid_backups() {
 #[test]
 fn empty_window_backups_are_the_registered_folders_with_backups() {
     let user_data = home("workspaces");
-    register(&user_data, "emptyWindows", json!({ "backupFolder": "1" }));
-    register(&user_data, "emptyWindows", json!({ "backupFolder": "2" }));
-    register(&user_data, "emptyWindows", json!({ "backupFolder": "2" }));
+    register(&user_data, "emptyWindows", json!({ "backupFolder": "1" })).unwrap();
+    register(&user_data, "emptyWindows", json!({ "backupFolder": "2" })).unwrap();
+    register(&user_data, "emptyWindows", json!({ "backupFolder": "2" })).unwrap();
     write(&user_data.join("Backups/2"), &untitled("Untitled-1"), "", None, b"x").unwrap();
     assert_eq!(empty_window_backups(&user_data), vec!["2".to_owned()]);
     let workspaces: Value = serde_json::from_slice(&std::fs::read(workspaces_file(&user_data)).unwrap()).unwrap();
     assert_eq!(workspaces["emptyWindows"], json!([{ "backupFolder": "1" }, { "backupFolder": "2" }]));
+    std::fs::remove_dir_all(&user_data).unwrap();
+}
+
+#[test]
+fn backups_that_cannot_be_registered_stay_where_they_are() {
+    let user_data = home("unregistered");
+    let backups = user_data.join("Backups/of-a-gone-folder");
+    write(&backups, &untitled("Untitled-1"), "", None, b"x").unwrap();
+    // Nothing can be written at a folder's path.
+    std::fs::create_dir(workspaces_file(&user_data)).unwrap();
+    assert!(convert_to_empty_window(&user_data, &backups).is_err());
+    assert_eq!(list(&backups).len(), 1);
+    std::fs::remove_dir_all(&user_data).unwrap();
+}
+
+#[test]
+fn a_registration_replaces_the_index_and_never_one_it_cannot_read() {
+    let user_data = home("index");
+    let (index, before) = (workspaces_file(&user_data), user_data.join("before"));
+    register(&user_data, "emptyWindows", json!({ "backupFolder": "1" })).unwrap();
+    let first = std::fs::read(&index).unwrap();
+    std::fs::hard_link(&index, &before).unwrap();
+    register(&user_data, "emptyWindows", json!({ "backupFolder": "2" })).unwrap();
+    assert_eq!(std::fs::read(&before).unwrap(), first, "written next to it, then renamed: a write cut short leaves the old index");
+    assert_eq!(read_workspaces(&index)["emptyWindows"], json!([{ "backupFolder": "1" }, { "backupFolder": "2" }]));
+    std::fs::remove_dir_all(&user_data).unwrap();
+}
+
+/// `Path::is_dir` is false for a folder that cannot be looked up, as in one without the search permission.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_looked_up_may_hold_backups() {
+    let user_data = home("unread");
+    let backups = user_data.join("Backups/1");
+    assert!(!may_hold_any(&backups), "not there");
+    std::fs::create_dir_all(backups.join("file")).unwrap();
+    std::fs::write(backups.join("file/a.vsctmp"), "").unwrap();
+    std::fs::write(backups.join("not-a-scheme"), "").unwrap();
+    assert!(!may_hold_any(&backups), "no backup, only one cut short");
+    std::fs::write(backups.join("file/a"), "").unwrap();
+    assert!(may_hold_any(&backups), "a backup");
+    std::fs::remove_file(backups.join("file/a")).unwrap();
+    // A link to itself fails for any user, root too.
+    std::os::unix::fs::symlink("untitled", backups.join("untitled")).unwrap();
+    assert!(may_hold_any(&backups));
     std::fs::remove_dir_all(&user_data).unwrap();
 }

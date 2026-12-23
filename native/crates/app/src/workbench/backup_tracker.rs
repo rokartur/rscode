@@ -146,7 +146,9 @@ pub(super) fn backup_home(user_data: &Path, workspace: BackupWorkspace) -> PathB
             ("emptyWindows", json!({ "backupFolder": folder }), folder)
         }
     };
-    backups::register(user_data, key, entry);
+    if let Err(error) = backups::register(user_data, key, entry) {
+        eprintln!("[Backup] Could not register backup folder {folder}: {error}");
+    }
     user_data.join("Backups").join(folder)
 }
 

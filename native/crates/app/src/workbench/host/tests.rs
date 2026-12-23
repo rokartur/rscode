@@ -554,7 +554,7 @@ fn a_folder_of_another_scheme_comes_back_from_the_last_session(cx: &mut TestAppC
     let window = |folder: &Uri| WindowState { folder: Some(folder.clone()), ..Default::default() };
     crate::windows_state::save(&dir, None, &[window(local.folders[0].uri()), window(&gone), window(&vfs)], None);
     for window in crate::last_session_windows(&dir, false, false) {
-        cx.update(|cx| open_request_window(crate::restored_request(window), cx));
+        cx.update(|cx| open_request_window(crate::restored_request(window, &Default::default()), cx));
     }
     let folders: Vec<(Uri, String, bool)> = open_workspaces(cx).into_iter().flatten().map(|workspace| (workspace.folders[0].uri().clone(), workspace.folders[0].name.clone(), workspace.file.is_none())).collect();
     assert_eq!(folders, [(local.folders[0].uri().clone(), "p".into(), true), (vfs, "gone".into(), true)], "the name is `basenameOrAuthority`");
@@ -589,7 +589,7 @@ fn a_window_of_the_last_session_comes_back_once_on_its_sanitized_path() {
     let alone = dir.join("v.code-workspace");
     let stored = [folder(&dir.join("p").join(".").join("")), folder(&dir.join("p")), file(dir.join(".").join("w.code-workspace")), file(workspace.clone()), file(alone.join(""))];
     crate::windows_state::save(&dir, None, &stored, None);
-    let restored: Vec<_> = crate::last_session_windows(&dir, false, false).into_iter().map(|window| crate::restored_request(window).workspace.unwrap()).collect();
+    let restored: Vec<_> = crate::last_session_windows(&dir, false, false).into_iter().map(|window| crate::restored_request(window, &Default::default()).workspace.unwrap()).collect();
     let locations: Vec<_> = restored.iter().map(|workspace| (workspace.folders.first().map(|folder| folder.uri().clone()), workspace.file.clone().map(PathBuf::into_os_string))).collect();
     assert_eq!(locations, [(Some(local.folders[0].uri().clone()), None), (None, Some(workspace.into_os_string())), (None, Some(alone.into_os_string()))]);
     std::fs::remove_dir_all(dir).unwrap();
@@ -612,11 +612,63 @@ fn a_window_stored_with_a_dot_keeps_its_hot_exit_backups() {
         std::fs::write(dir.join("User/workspaceStorage").join(id).join("state.vscdb"), state).unwrap();
     }
     crate::windows_state::save(&dir, None, &[WindowState { folder: Some(Uri::file(&given.to_string_lossy())), ..Default::default() }], None);
-    let restored: Vec<_> = crate::last_session_windows(&dir, false, false).into_iter().map(|window| crate::restored_request(window).workspace.unwrap()).collect();
+    let restored: Vec<_> = crate::last_session_windows(&dir, false, false).into_iter().map(|window| crate::restored_request(window, &Default::default()).workspace.unwrap()).collect();
     assert_eq!(restored, [local]);
     assert_eq!(crate::backups::list(&dir.join("Backups").join(&new)).len(), 1, "the backup is under the restored window's id");
     let state = |id: &str| std::fs::read_to_string(dir.join("User/workspaceStorage").join(id).join("state.vscdb")).unwrap();
     assert_eq!((state(&old), state(&new)), ("old".into(), "new".into()), "nothing is overwritten");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// rscode#1476: a window whose workspace file or folder is gone does not come back on it. backupMainService.ts
+/// `initialize` moves its unsaved editors to an empty window, and windowsMainService.ts `open` opens every empty window
+/// with backups at startup, whatever `window.restoreWindows` and the command line say.
+#[gpui::test]
+fn unsaved_editors_of_a_gone_workspace_and_folder_reopen_in_empty_windows(cx: &mut TestAppContext) {
+    let (dir, local, _) = local_and_vfs("restore-gone");
+    std::fs::create_dir_all(dir.join("User/globalStorage")).unwrap();
+    std::fs::create_dir_all(dir.join("q")).unwrap();
+    let file = dir.join("w.code-workspace");
+    std::fs::write(&file, "{}").unwrap();
+    let edited = dir.join("q/edited.txt");
+    // A window that quit on `workspace`, with `text` unsaved in `edited`.
+    let quit_on = |workspace: &config::workspace::Workspace, text: &str| {
+        let home = dir.join("Backups").join(exthost::session::workspace_id(workspace));
+        crate::backups::write(&home, &Uri::file(&edited.to_string_lossy()), "", None, text.as_bytes()).unwrap();
+        WindowState::of(Some(workspace), Some(home), None)
+    };
+    let on_file = quit_on(&config::workspace::Workspace::open(file.clone()), "in the workspace");
+    let on_folder = quit_on(&config::workspace::Workspace::folder(dir.join("q")), "in the folder");
+    let on_local = quit_on(&local, "in a folder that is still there");
+    let on_empty = WindowState { backup_path: Some(dir.join("Backups/1700000000000")), ..Default::default() };
+    crate::backups::write(on_empty.backup_path.as_ref().unwrap(), &Uri::file(&edited.to_string_lossy()), "", None, b"in an empty window").unwrap();
+    crate::backups::register(&dir, "emptyWindows", json!({ "backupFolder": "1700000000000" })).unwrap();
+    crate::windows_state::save(&dir, Some(&on_file), &[on_folder, on_empty, on_local.clone(), on_file.clone()], None);
+    std::fs::remove_file(file).unwrap();
+    std::fs::remove_dir_all(dir.join("q")).unwrap();
+
+    // The state on disk stays the last quit's: a start after a crash finds the same windows again.
+    for (setting, cli_paths, others) in [("all", false, vec![on_local.clone()]), ("all", true, vec![]), ("none", false, vec![]), ("folders", false, vec![on_local.clone()])] {
+        std::fs::write(dir.join("User/settings.json"), json!({ "window.restoreWindows": setting }).to_string()).unwrap();
+        let windows = crate::last_session_windows(&dir, cli_paths, false);
+        let (empty, rest): (Vec<_>, Vec<_>) = windows.into_iter().partition(|window| window.workspace.is_none() && window.folder.is_none());
+        assert_eq!(rest, others, "{setting}, paths on the command line: {cli_paths}");
+        let mut unsaved = Vec::new();
+        for window in empty {
+            let request = crate::restored_request(window, &Default::default());
+            let backup_folder = request.backup_folder.clone();
+            cx.update(|cx| open_request_window(request, cx));
+            let handle = *workbenches(cx).last().unwrap();
+            handle.update(cx, |workbench, window, cx| workbench.start_backups(&dir, backup_folder, window, cx)).unwrap();
+            unsaved.push(cx.update(|cx| {
+                let model = handle.read(cx).unwrap().editors.model("file", &edited).expect("the unsaved editor is open");
+                (model.document().lines.join("\n"), model.is_dirty())
+            }));
+        }
+        unsaved.sort();
+        assert_eq!(unsaved, ["in an empty window", "in the folder", "in the workspace"].map(|text| (text.to_owned(), true)), "each once");
+    }
+    assert_eq!(crate::backups::list(&on_local.backup_path.unwrap()).len(), 1, "a folder that is still there keeps its backups");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

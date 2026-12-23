@@ -245,6 +245,56 @@ fn adding_a_folder_enters_an_untitled_workspace_in_the_same_window(cx: &mut Test
     assert_eq!(cx.update(|_, cx| cx.windows().len()), 1);
 }
 
+/// `enterWorkspace` stays in its workspace when `doEnterWorkspace` fails. Backups that cannot move are such a failure here
+/// (upstream logs it and goes on): the window would track the unsaved editors as backed up in a folder without them.
+#[gpui::test]
+fn a_window_whose_backups_cannot_move_stays_in_its_workspace(cx: &mut TestAppContext) {
+    let app_root = Path::new(env!("VSCODE_SRC")).to_path_buf();
+    let theme = load_theme(&[scan_extension(&app_root.join("extensions/theme-defaults"), true).unwrap()], "Dark Modern").unwrap();
+    let dir = std::env::temp_dir().join(format!("rscode-unmoved-backups-window-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for folder in ["user-data/User", "a", "extensions"] {
+        std::fs::create_dir_all(dir.join(folder)).unwrap();
+    }
+    let user_data = dir.join("user-data");
+    let (folder, target) = (Workspace::folder(dir.join("a")), dir.join("saved.code-workspace"));
+    std::fs::write(&target, "{}").unwrap();
+    let backups_of = |workspace: &Workspace| user_data.join("Backups").join(exthost::session::workspace_id(workspace));
+    let (old, new) = (backups_of(&folder), backups_of(&Workspace::open(target.clone())));
+    let backup = |home: &Path, name: &str| crate::backups::write(home, &Uri::file(&dir.join(name).to_string_lossy()), "", None, name.as_bytes()).unwrap();
+    backup(&old, "of-the-window");
+    backup(&new, "of-the-target");
+    let settings = Arc::new(Mutex::new(Settings::load(Registry::with_extensions(&[]), user_data.join("User"), Some(folder.clone()))));
+    cx.update(|cx| {
+        let shared_storage = Arc::new(Mutex::new(storage::Storage::in_memory()));
+        cx.set_global(crate::AppState { args: Vec::new(), runtime: exthost::Runtime::Bun, user_data: user_data.clone(), app_root: dir.clone(), builtins: Vec::new(), user_extensions_folder: dir.join("extensions"), shared_storage });
+    });
+    let (workbench, cx) = cx.add_window_view(|_, cx| Workbench::new(theme, app_root, Some(folder), Languages::new(&[]), settings, HostSync::new(std::sync::mpsc::channel().0), cx));
+    workbench.update_in(cx, |workbench, window, cx| workbench.start_backups(&user_data, None, window, cx));
+    cx.executor().allow_parking();
+    cx.run_until_parked();
+    // Nothing can be written at a folder's path.
+    let index = crate::backups::workspaces_file(&user_data);
+    std::fs::remove_file(&index).unwrap();
+    std::fs::create_dir(&index).unwrap();
+    let save_as = |cx: &mut gpui::VisualTestContext| {
+        workbench.update_in(cx, |workbench, window, cx| workbench.save_workspace_as(target.clone(), window, cx));
+        cx.run_until_parked();
+        workbench.read_with(cx, |workbench, _| (workbench.workspace().unwrap().file.clone(), workbench.lifecycle.backups.home.clone(), workbench.extension_host_starts, workbench.notifications.model.items.len()))
+    };
+
+    assert_eq!(save_as(cx), (None, Some(old.clone()), 1, 1), "the window keeps its folder and backups, says so, and its extension host runs again");
+    assert_eq!([&old, &new].map(|home| crate::backups::list(home).len()), [1, 1]);
+
+    std::fs::remove_dir(&index).unwrap();
+    assert_eq!(save_as(cx), (Some(target.clone()), Some(new.clone()), 2, 1), "the next try enters the workspace");
+    let text = |home: &Path| crate::backups::list(home).iter().map(|backup| std::fs::read_to_string(backup).unwrap().lines().last().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!((text(&new), old.exists()), (vec!["of-the-window".to_owned()], false));
+    let empty = crate::backups::empty_window_backups(&user_data);
+    assert_eq!(empty.iter().map(|folder| text(&user_data.join("Backups").join(folder))).collect::<Vec<_>>(), [["of-the-target"]]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// abstractWorkspaceEditingService.ts `updateFolders`: replacing the folder of a single-folder window (one of any
 /// scheme: `includesSingleFolderWorkspace` is `extUri.isEqual` with its folder) creates an untitled workspace of the
 /// folder added, not of both.

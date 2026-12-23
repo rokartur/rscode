@@ -386,6 +386,22 @@ impl Workbench {
     fn do_enter_workspace(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let old_workspace = self.workspace().cloned();
         let workspace = Workspace::open(file.clone());
+        let user_data = cx.global::<crate::AppState>().user_data.clone();
+        let id = exthost::session::workspace_id(&workspace);
+        // `doEnterWorkspace` first, as upstream: without it the window stays in its workspace. Difference: backups that
+        // cannot move are a failure too, as the window would look for them in the new workspace's folder.
+        self.backup_before_shutdown();
+        if let Some(old_backups) = self.lifecycle.backups.home.clone() {
+            let new_backups = backup_home(&user_data, BackupWorkspace::Workspace { id: &id, config: &file });
+            if old_backups.exists()
+                && let Err(error) = move_backups(&user_data, &old_backups, &new_backups)
+            {
+                self.notify_error(format!("Unable to move the unsaved editors to '{}': {error}", file.display()));
+                delete_untitled_workspace(&user_data, &file);
+                return self.start_extension_hosts(window, cx);
+            }
+            self.lifecycle.backups.home = Some(new_backups);
+        }
         if old_workspace.as_ref().is_some_and(|workspace| workspace.file.is_none())
             && let Err(error) = self.copy_workspace_settings(&file, |scope| scope == Scope::Window)
         {
@@ -394,18 +410,6 @@ impl Workbench {
         let before = self.model_creation_options();
         let change = self.settings.lock().unwrap().set_workspace(workspace.clone());
 
-        let user_data = cx.global::<crate::AppState>().user_data.clone();
-        let id = exthost::session::workspace_id(&workspace);
-        self.backup_before_shutdown();
-        if let Some(old_backups) = self.lifecycle.backups.home.take() {
-            let new_backups = backup_home(&user_data, BackupWorkspace::Workspace { id: &id, config: &file });
-            if old_backups.exists()
-                && let Err(error) = move_backups(&user_data, &old_backups, &new_backups)
-            {
-                eprintln!("[workspaces] moving the backups to {}: {error}", new_backups.display());
-            }
-            self.lifecycle.backups.home = Some(new_backups);
-        }
         if let Some(old_file) = old_workspace.and_then(|workspace| workspace.file) {
             delete_untitled_workspace(&user_data, &old_file);
         }
@@ -674,10 +678,7 @@ fn copy_storage(from: &storage::Storage, folder: &Path) -> std::io::Result<stora
 /// the new one already had become an empty window's (`convertToEmptyWindowBackup`), so none is lost.
 fn move_backups(user_data: &Path, from: &Path, to: &Path) -> std::io::Result<()> {
     if to.exists() {
-        let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis());
-        let folder = millis.to_string();
-        std::fs::rename(to, user_data.join("Backups").join(&folder))?;
-        crate::backups::register(user_data, "emptyWindows", json!({ "backupFolder": folder }));
+        crate::backups::convert_to_empty_window(user_data, to)?;
     }
     std::fs::create_dir_all(to.parent().expect("in Backups"))?;
     std::fs::rename(from, to)

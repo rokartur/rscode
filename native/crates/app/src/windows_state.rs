@@ -39,6 +39,22 @@ impl WindowState {
             ui,
         }
     }
+
+    /// The window's backup folder, by its name in `user_data`.
+    pub fn backup_home(&self, user_data: &Path) -> Option<PathBuf> {
+        self.backup_path.as_deref().and_then(Path::file_name).map(|folder| user_data.join("Backups").join(folder))
+    }
+
+    /// Whether the workspace file, else the folder, is there; none for an empty window. Only a `file` folder is checked
+    /// on disk, on its normalized path as `resolveOpenable`. As `Promises.exists`, a root that cannot be read is not there.
+    pub fn root_exists(&self) -> Option<bool> {
+        use crate::workbench::command_line::normalize_path;
+        match (&self.workspace, &self.folder) {
+            (Some(file), _) => Some(normalize_path(file).is_file()),
+            (None, Some(folder)) => Some(folder.scheme != "file" || normalize_path(Path::new(&folder.fs_path())).is_dir()),
+            (None, None) => None,
+        }
+    }
 }
 
 /// `IWindowUIState`: the mode, and the bounds in points from the top left of the display.
@@ -121,15 +137,29 @@ fn cascade(mut bounds: Bounds<Pixels>, open: &[Bounds<Pixels>]) -> Bounds<Pixels
 
 /// `restoreWindowsState`: the last active window and the opened windows.
 pub fn load(user_data: &Path) -> (Option<WindowState>, Vec<WindowState>) {
-    let storage = FileStorage::open(&storage_file(user_data));
+    stored(&FileStorage::open(&storage_file(user_data)))
+}
+
+fn stored(storage: &FileStorage) -> (Option<WindowState>, Vec<WindowState>) {
     let Some(state) = storage.get_item(WINDOWS_STATE_KEY) else { return (None, Vec::new()) };
     let opened = state["openedWindows"].as_array().into_iter().flatten().map(parse).collect();
     (state.get("lastActiveWindow").filter(|window| window.is_object()).map(parse), opened)
 }
 
-/// `getWindowsStateStoreData` written as the app quits, with `nextExactRestore` (`onWillShutdown`).
+/// `getWindowsStateStoreData` written as the app quits, with `nextExactRestore` (`onWillShutdown`). Difference: a window of
+/// the state before stays while it has backups that no workspace file or folder leads to. Nothing else names the ones that
+/// a start could not read, move or register (`empty_windows_with_backups`).
 pub fn save(user_data: &Path, last_active: Option<&WindowState>, opened: &[WindowState], exact: Option<ExactRestore>) {
     let mut storage = FileStorage::open(&storage_file(user_data));
+    let mut opened = opened.to_vec();
+    let (last, before) = stored(&storage);
+    for window in before.into_iter().chain(last) {
+        let Some(home) = window.backup_home(user_data) else { continue };
+        let named = opened.iter().chain(last_active).any(|other| other.backup_path == window.backup_path);
+        if !named && crate::backups::may_hold_any(&home) && window.root_exists() != Some(true) {
+            opened.push(window);
+        }
+    }
     let mut state = json!({ "openedWindows": opened.iter().map(serialize).collect::<Vec<_>>() });
     if let Some(last_active) = last_active {
         state["lastActiveWindow"] = serialize(last_active);
@@ -184,10 +214,8 @@ pub fn to_restore(setting: &str, last_active: Option<WindowState>, opened: Vec<W
             true => Uri::file(&sanitized(Path::new(&folder.fs_path())).to_string_lossy()),
             false => folder,
         });
-        // Only a `file` folder is checked on disk.
-        let has_workspace = window.workspace.as_ref().is_some_and(|file| file.is_file()) || window.folder.as_ref().is_some_and(|folder| folder.scheme != "file" || Path::new(&folder.fs_path()).is_dir());
-        let empty_with_backups = window.backup_path.is_some() && setting != "folders";
-        if !has_workspace && !empty_with_backups {
+        // Every window has a backup path; it reopens only an empty one.
+        if !window.root_exists().unwrap_or(window.backup_path.is_some() && setting != "folders") {
             continue;
         }
         let same = |other: &WindowState| (other.workspace.is_some() && other.workspace == window.workspace) || other.folder.as_ref().zip(window.folder.as_ref()).is_some_and(|(other, folder)| other.is_equal_biased_ignore_path_case(folder)) || (other.backup_path.is_some() && other.backup_path == window.backup_path);
@@ -413,6 +441,13 @@ mod tests {
         assert_eq!(to_restore("one", Some(empty.clone()), opened.clone()), vec![empty]);
         assert_eq!(to_restore("folders", None, opened.clone()), vec![folder]);
         assert!(to_restore("none", None, opened).is_empty());
+        // `doGetPathsFromLastSession` takes the backup path of a window that had neither (rscode#1476).
+        for (workspace, folder) in [(Some(dir.join("gone.code-workspace")), None), (None, Some(file_uri(&dir.join("gone"))))] {
+            let gone = WindowState { workspace, folder, backup_path: Some(dir.join("Backups/2")), ui: None };
+            for setting in ["all", "one", "preserve", "folders"] {
+                assert!(to_restore(setting, Some(gone.clone()), vec![gone.clone()]).is_empty(), "{setting}: {gone:?}");
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -424,5 +459,20 @@ mod tests {
         assert_eq!(load(&dir).0, Some(memfs.clone()));
         assert_eq!(to_restore("all", Some(memfs.clone()), Vec::new()), vec![memfs], "not checked on the disk");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `resolveOpenable` normalizes a path before it looks at the disk, so a root is there even when a folder its stored path
+    /// goes through and back out of is not.
+    #[test]
+    fn a_root_is_looked_up_on_its_normalized_path() {
+        let dir = std::env::temp_dir().join(format!("rscode-normalized-root-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("w.code-workspace"), "{}").unwrap();
+        let through = |name: &str| dir.join("removed").join("..").join(name);
+        let folder = |name: &str| WindowState { folder: Some(Uri::file(&through(name).to_string_lossy())), ..Default::default() };
+        let file = |name: &str| WindowState { workspace: Some(through(name)), ..Default::default() };
+        assert_eq!([folder("folder"), file("w.code-workspace"), folder("gone"), file("gone")].map(|window| window.root_exists()), [Some(true), Some(true), Some(false), Some(false)]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
