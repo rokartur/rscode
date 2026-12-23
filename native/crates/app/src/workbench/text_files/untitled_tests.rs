@@ -553,3 +553,49 @@ fn save_as_confirmations_follow_the_dialog_style(cx: &mut TestAppContext) {
     assert_eq!(saved.try_recv(), Ok(Some(false)), "Cancel keeps the file");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
 }
+
+impl Untitled<'_> {
+    /// An untitled document created with `text` and shown by the host in columns One and Two, one model edited from
+    /// both groups (mainThreadEditors.ts `$tryShowTextDocument`).
+    fn draft_in_two_groups(&mut self, text: &str) -> PathBuf {
+        let uri = self.host_request("MainThreadDocuments", "$tryCreateDocument", &[json!({ "content": text })]);
+        for position in [0, 1] {
+            self.host_request("MainThreadTextEditors", "$tryShowTextDocument", &[uri.clone(), json!({ "position": position, "pinned": true })]);
+        }
+        self.cx.run_until_parked();
+        let path = PathBuf::from(uri["path"].as_str().unwrap());
+        assert_eq!(self.tabs_per_group("untitled", &path), [1, 1]);
+        path
+    }
+
+    /// The tabs of `scheme`/`path` in each group, in grid order.
+    fn tabs_per_group(&mut self, scheme: &str, path: &Path) -> Vec<usize> {
+        self.read(|workbench| workbench.groups_in_grid_order().into_iter().map(|group| workbench.editors.group_tabs(group).0.iter().filter(|editor| editor.document().is(scheme, path)).count()).collect())
+    }
+}
+
+/// editorService.ts `save`: "untitled replaces across all groups", so Save As of a draft two groups show leaves the
+/// saved file in both, no group on the emptied draft.
+#[gpui::test]
+fn save_as_replaces_an_untitled_draft_in_every_group(cx: &mut TestAppContext) {
+    let mut untitled = untitled("save-as-every-group", "{}", cx);
+    let path = untitled.draft_in_two_groups("draft");
+    let target = untitled.dir.join("saved.txt");
+    let saved = untitled.workbench.update(untitled.cx, |workbench, cx| workbench.do_save_as("untitled", &path, target.clone(), super::SaveOptions::default(), cx));
+    untitled.cx.run_until_parked();
+    assert!(saved);
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "draft");
+    assert_eq!(untitled.tabs_per_group("untitled", &path), [0, 0]);
+    assert_eq!(untitled.tabs_per_group("file", &target), [1, 1]);
+}
+
+/// untitledTextEditorInput.ts: a reverted untitled model disposes its input, which every group closes, so Revert of a
+/// draft two groups show leaves no tab of it and no model.
+#[gpui::test]
+fn reverting_an_untitled_draft_closes_it_in_every_group(cx: &mut TestAppContext) {
+    let mut untitled = untitled("revert-every-group", "{}", cx);
+    let path = untitled.draft_in_two_groups("draft");
+    untitled.run("workbench.action.files.revert", Vec::new());
+    assert_eq!(untitled.read(|workbench| workbench.editors.all_tabs().filter(|editor| editor.document().is("untitled", &path)).count()), 0);
+    assert!(!untitled.exists(&path.to_string_lossy()));
+}

@@ -2,12 +2,15 @@
 //! (`window.confirmBeforeClose`) and the native working copy backup tracker (workingCopyBackupTracker.ts: auto save,
 //! then the "Do you want to save" confirm), the Quit menu's `confirmBeforeQuit` (menubar.ts), then the shutdown.
 
+use std::path::PathBuf;
+
 use futures::channel::oneshot;
 use gpui::{App, AsyncApp, AsyncWindowContext, Context, PromptLevel, WeakEntity, Window, WindowHandle};
 use serde_json::{Value, json};
 
 use super::Workbench;
 use super::actions::{file_names_message, save_confirm_text};
+use super::auto_save::SaveReason;
 use crate::commands::Outcome;
 use crate::dialog;
 use crate::windows_state::{self, LastClosedWindow, NextExactRestore, WindowState};
@@ -38,7 +41,7 @@ pub struct Lifecycle {
     /// The title, document edited state and represented file last set on the window.
     pub(super) title: String,
     pub(super) document_edited: bool,
-    pub(super) represented_filename: Option<std::path::PathBuf>,
+    pub(super) represented_filename: Option<PathBuf>,
 }
 
 /// `ConfirmResult` of `showSaveConfirm`.
@@ -50,10 +53,11 @@ pub enum ConfirmResult {
 }
 
 impl Workbench {
-    /// The names of the modified working copies (`workingCopyService.modifiedWorkingCopies`): dirty editors, then
-    /// dirty notebooks, whose tabs are not dirty editors.
+    /// The names of the modified working copies (`workingCopyService.modifiedWorkingCopies`): dirty editors, the
+    /// dirty models no tab holds, then dirty notebooks, whose tabs are not dirty editors.
     fn modified_working_copy_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.dirty_editors_in_groups().into_iter().map(|(group, index)| self.editor_name(&self.group_editors(group)[index])).collect();
+        names.extend(self.dirty_models_without_tab().map(|model| self.editor_name(model)));
         names.extend(self.host.notebooks.models.iter().filter(|model| model.dirty).map(|model| crate::notebook::label(&model.uri)));
         names
     }
@@ -358,7 +362,10 @@ fn asks_before_close(setting: &Value, keyboard: bool) -> bool {
 async fn backup_tracker_before_shutdown(workbench: &WeakEntity<Workbench>, reason: ShutdownReason, cx: &mut AsyncWindowContext) -> bool {
     let Ok(auto_saves) = workbench.update(cx, |workbench, cx| {
         let dirty: Vec<(u32, usize)> = workbench.dirty_editors_in_groups().into_iter().filter(|&(group, index)| workbench.auto_saved_on_shutdown(&workbench.group_editors(group)[index])).collect();
-        dirty.into_iter().map(|(group, index)| workbench.with_group(group, |workbench| workbench.save_editor(index, cx))).collect::<Vec<_>>()
+        let without_tab: Vec<(String, PathBuf)> = workbench.dirty_models_without_tab().filter(|model| workbench.auto_saved_on_shutdown(model)).map(|model| (model.document().scheme.clone(), model.document().path.clone())).collect();
+        let mut saves: Vec<_> = dirty.into_iter().map(|(group, index)| workbench.with_group(group, |workbench| workbench.save_editor(index, cx))).collect();
+        saves.extend(without_tab.into_iter().map(|(scheme, path)| workbench.save_model(scheme, path, SaveReason::Explicit, cx)));
+        saves
     }) else {
         return false;
     };
@@ -441,7 +448,10 @@ async fn confirm_before_shutdown(workbench: &WeakEntity<Workbench>, cx: &mut Asy
         ConfirmResult::Save => {
             let Ok(saves) = workbench.update(cx, |workbench, cx| {
                 let dirty = workbench.dirty_editors_in_groups();
+                let without_tab: Vec<(String, PathBuf)> = workbench.dirty_models_without_tab().map(|model| (model.document().scheme.clone(), model.document().path.clone())).collect();
                 let mut saves: Vec<_> = dirty.into_iter().map(|(group, index)| workbench.with_group(group, |workbench| workbench.save_editor(index, cx))).collect();
+                // `doSaveAllBeforeShutdown`: the working copies no editor saved, saved directly.
+                saves.extend(without_tab.into_iter().map(|(scheme, path)| workbench.save_model(scheme, path, SaveReason::Explicit, cx)));
                 saves.extend(workbench.save_dirty_notebook_editors(cx));
                 saves
             }) else {
@@ -452,8 +462,13 @@ async fn confirm_before_shutdown(workbench: &WeakEntity<Workbench>, cx: &mut Asy
         }
         ConfirmResult::DontSave => {
             let _ = workbench.update(cx, |workbench, cx| {
+                let without_tab: Vec<(String, PathBuf)> = workbench.dirty_models_without_tab().map(|model| (model.document().scheme.clone(), model.document().path.clone())).collect();
                 for (group, index) in workbench.dirty_editors_in_groups() {
                     workbench.with_group(group, |workbench| workbench.revert_editor(index, cx));
+                }
+                // `doRevertAllBeforeShutdown`: the working copies no editor reverted, reverted directly.
+                for (scheme, path) in without_tab {
+                    workbench.revert_model_without_tab(&scheme, &path, cx);
                 }
                 workbench.revert_dirty_notebooks(cx);
             });

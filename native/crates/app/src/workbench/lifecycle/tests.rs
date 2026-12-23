@@ -358,3 +358,42 @@ fn localized_dialogs_keep_button_indices_and_user_text(cx: &mut TestAppContext) 
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// `open`'s window with `a.txt` reverted and an untitled document an extension created with text and never showed,
+/// which `textFileEditorTracker` leaves without a tab: the window's one modified working copy.
+fn untitled_without_tab<'a>(cx: &'a mut TestAppContext, settings_json: &str) -> (gpui::Entity<Workbench>, &'a mut VisualTestContext, PathBuf) {
+    let (workbench, cx, dir) = open(cx, settings_json);
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("workbench.action.files.revert", vec![], window, cx));
+    let uri = workbench.update_in(cx, |workbench, window, cx| workbench.answer_host_request("MainThreadDocuments", "$tryCreateDocument", &[json!({ "content": "draft" })], window, cx)).unwrap();
+    cx.run_until_parked();
+    assert!(!a_is_dirty(&workbench, cx, &dir));
+    let path = PathBuf::from(uri["path"].as_str().unwrap());
+    let (tabs, names) = workbench.read_with(cx, |workbench, _| (workbench.editors.all_tabs().filter(|editor| editor.document().is("untitled", &path)).count(), workbench.modified_working_copy_names().len()));
+    assert_eq!((tabs, names), (0, 1), "no tab shows the draft, which `modifiedWorkingCopies` holds");
+    (workbench, cx, path)
+}
+
+fn untitled_is_dirty(workbench: &gpui::Entity<Workbench>, cx: &mut VisualTestContext, path: &Path) -> bool {
+    workbench.read_with(cx, |workbench, _| workbench.editors.model("untitled", path).is_some_and(|model| model.is_dirty()))
+}
+
+/// workingCopyBackupTracker.ts `onBeforeShutdown` reads `workingCopyService.modifiedWorkingCopies`, a draft no tab
+/// shows included: the shutdown asks about it (Don't Save without dialogs, which reverts it) instead of finding
+/// nothing modified and discarding the window's backups.
+#[gpui::test]
+fn the_shutdown_asks_about_an_untitled_document_no_tab_shows(cx: &mut TestAppContext) {
+    let (workbench, cx, path) = untitled_without_tab(cx, r#"{ "files.hotExit": "off" }"#);
+    workbench.update(cx, |workbench, _| workbench.skip_dialogs = true);
+    assert!(quit(&workbench, cx));
+    assert!(!untitled_is_dirty(&workbench, cx, &path), "Don't Save reverted the draft");
+}
+
+/// mainThreadEditors.ts `_workbench.revertAllDirty` reverts `workingCopyService.dirtyWorkingCopies`, a draft no tab
+/// shows included.
+#[gpui::test]
+fn revert_all_dirty_reverts_an_untitled_document_no_tab_shows(cx: &mut TestAppContext) {
+    let (workbench, cx, path) = untitled_without_tab(cx, "{}");
+    workbench.update_in(cx, |workbench, window, cx| _ = workbench.execute_command("_workbench.revertAllDirty", vec![], window, cx));
+    cx.run_until_parked();
+    assert!(!untitled_is_dirty(&workbench, cx, &path));
+}

@@ -562,7 +562,7 @@ fn document_key(resource: &Value, view_type: &str) -> (String, String) {
 }
 
 /// The text working copies the port backs up: text files and untitled editors.
-fn tracked(model: &OpenEditor) -> bool {
+pub(super) fn tracked(model: &OpenEditor) -> bool {
     matches!(model.document().scheme.as_str(), "file" | "untitled")
 }
 

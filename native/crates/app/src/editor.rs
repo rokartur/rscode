@@ -1800,6 +1800,13 @@ impl EditorGroup {
         self.editors.iter_mut().chain(&mut self.models).chain(others).chain(diff_editors).chain(file_editors).chain(input_editors).chain(peek_editors)
     }
 
+    /// Open the same text model in another group, as editorService.ts `openEditor` does for the same input.
+    pub fn open_model_editor(&mut self, model: SharedModel, preview: bool) {
+        self.next_model_id += 1;
+        let editor = OpenEditor::of_model(model, preview, self.next_model_id);
+        self.insert(editor, preview);
+    }
+
     /// Shows the model at `index` of `models` in a new editor.
     pub fn show_model(&mut self, index: usize, preview: bool) {
         let mut editor = self.models.remove(index);

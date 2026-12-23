@@ -762,27 +762,40 @@ impl Workbench {
             editor.set_selections(selections);
             editor.scroll = scroll;
         }
+        // editorService.ts `save`: "untitled replaces across all groups"; a file's other groups keep the file.
+        if scheme == "untitled" {
+            let active = self.editors.id;
+            for group in self.editors.group_ids_mru().into_iter().filter(|group| *group != active) {
+                self.with_group(group, |workbench| {
+                    if let Some(index) = workbench.editors.editors.iter().position(|editor| editor.document().is("untitled", path)) {
+                        workbench.replace_editor_with_model(index, &target);
+                    }
+                });
+            }
+        }
         self.editors_changed(cx);
         true
     }
 
     /// `replaceEditors`: the editor at `index` closes and `target`'s editor shows in its place, the one already open
-    /// moved there.
+    /// moved there; a target another group's editor holds gets an editor of that model.
     fn replace_editor_with_model(&mut self, index: usize, target: &Path) {
         let pinned_target = self.editors.editors.iter().position(|editor| editor.document().is("file", target));
-        match pinned_target {
-            Some(open) => {
-                self.editors.activate(open);
-                self.editors.pin(open);
-                self.editors.close(index);
-            }
+        if let Some(open) = pinned_target {
+            self.editors.activate(open);
+            self.editors.pin(open);
+            self.editors.close(index);
+            return;
+        }
+        self.editors.activate(index);
+        match self.editors.models.iter().position(|model| model.document().is("file", target)) {
+            Some(model) => self.editors.show_model(model, false),
             None => {
-                self.editors.activate(index);
-                let model = self.editors.models.iter().position(|model| model.document().is("file", target)).expect("opened by the save");
-                self.editors.show_model(model, false);
-                self.editors.close(index);
+                let model = self.editors.model("file", target).expect("opened by the save").model.clone();
+                self.editors.open_model_editor(model, false);
             }
         }
+        self.editors.close(index);
     }
 
     /// `suggestSavePath`: an untitled model's associated file; else its name, with the language's extension when

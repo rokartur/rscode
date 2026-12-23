@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use futures::channel::oneshot;
@@ -95,10 +95,21 @@ impl Workbench {
         self.commands.register("vscode.open", |workbench, args, window, cx| workbench.execute_command("_workbench.open", args.into_iter().take(1).collect(), window, cx));
         self.commands.register("_workbench.revertAllDirty", |workbench, _, _, cx| {
             for group in workbench.editors.group_ids_mru() {
+                // A reverted untitled model closes its tabs in every group, which can remove a group still listed.
+                if group != workbench.editors.id && workbench.editors.group(group).is_none() {
+                    continue;
+                }
                 workbench.with_group(group, |workbench| {
                     let dirty = workbench.dirty_editors();
                     workbench.revert_and_close_untitled(dirty, cx);
                 });
+            }
+            let without_tab: Vec<(String, PathBuf)> = workbench.dirty_models_without_tab().map(|model| (model.document().scheme.clone(), model.document().path.clone())).collect();
+            if !without_tab.is_empty() {
+                for (scheme, path) in without_tab {
+                    workbench.revert_model_without_tab(&scheme, &path, cx);
+                }
+                workbench.editors_changed(cx);
             }
             workbench.revert_dirty_notebooks(cx);
             Outcome::done()
@@ -215,6 +226,26 @@ impl Workbench {
             }
         }
         dirty
+    }
+
+    /// The modified text models no tab holds: an untitled document an extension created with text and has not shown,
+    /// a file edited only in a diff editor's side. `workingCopyService.modifiedWorkingCopies` holds them with the
+    /// tabs' working copies, so the shutdown asks about, saves and reverts them too.
+    pub(super) fn dirty_models_without_tab(&self) -> impl Iterator<Item = &crate::editor::OpenEditor> {
+        self.editors.models.iter().filter(|model| super::backup_tracker::tracked(model) && model.is_dirty())
+    }
+
+    /// `workingCopy.revert` of a model no tab holds: a file reads its file again; an untitled model is emptied and
+    /// disposed, as `do_save_as` disposes it.
+    pub(super) fn revert_model_without_tab(&mut self, scheme: &str, path: &Path, cx: &mut Context<Self>) {
+        if scheme != "untitled" {
+            if let Err(error) = self.revert_text_file(scheme, path, cx) {
+                self.notify_error(error);
+            }
+            return;
+        }
+        self.revert_untitled(path, cx);
+        self.editors.models.retain(|model| !model.document().is("untitled", path));
     }
 
     /// The editors of `group` in tab order, the active group's included.
@@ -490,7 +521,7 @@ impl Workbench {
         indices.sort_unstable();
         let mut closed = false;
         for index in indices.into_iter().rev() {
-            if self.revert_editor(index, cx) {
+            if self.revert_tab(index, cx) {
                 self.editors.close(index);
                 closed = true;
             }
@@ -498,6 +529,30 @@ impl Workbench {
         if closed {
             self.editors_changed(cx);
         }
+    }
+
+    /// `revert_editor` of the tab at `index`. A reverted untitled model disposes its input (untitledTextEditorInput.ts),
+    /// which every group closes (`onWillDispose`), a group left empty by it included (`closeEmptyGroups`): the other
+    /// groups' tabs of it close here, and true leaves the tab at `index` to the caller.
+    fn revert_tab(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        if !self.revert_editor(index, cx) {
+            return false;
+        }
+        let path = self.editors.editors[index].document().path.clone();
+        let active = self.editors.id;
+        for group in self.editors.group_ids_mru().into_iter().filter(|group| *group != active) {
+            let emptied = self.with_group(group, |workbench| {
+                let shown: Vec<usize> = workbench.editors.editors.iter().enumerate().filter(|(_, editor)| editor.document().is("untitled", &path)).map(|(index, _)| index).collect();
+                for index in shown.into_iter().rev() {
+                    workbench.editors.close(index);
+                }
+                std::mem::take(&mut workbench.editors.closed_last_editor)
+            });
+            if emptied {
+                self.close_group_if_empty(group);
+            }
+        }
+        true
     }
 
     /// editorGroupView.ts `isOpenedInOtherGroup`: another group has a tab of the same document, a diff or merge
@@ -529,7 +584,7 @@ impl Workbench {
 
     fn close_confirmed(&mut self, dirty: &[usize], indices: &[usize], cx: &mut Context<Self>) {
         for index in dirty {
-            self.revert_editor(*index, cx);
+            self.revert_tab(*index, cx);
         }
         for &index in indices.iter().rev() {
             self.editors.close(index);
